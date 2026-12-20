@@ -72,10 +72,10 @@ use budget::{
     all_thirds_backgas_turn, backgas_fraction, backgas_turn_pressure, cylinder_usable_bars,
     effective_preset, free_backgas_turn, penetration_budget,
 };
-use collapse::{one_per_shown, Runs};
+use collapse::{one_per_shown, DisplayedTwins, Runs};
 use drops::{
-    apply_stage_drop_overrides, cumulative, default_drop_indices, default_drop_stations,
-    place_stage_drops, stage_drop_plans,
+    apply_stage_drop_overrides, cumulative, default_drop_stations, place_stage_drops,
+    stage_drop_plans,
 };
 use physics::edge_gas_basis;
 pub use profile::GasProfilePoint;
@@ -435,29 +435,11 @@ impl Project {
         // which depends on these very overrides - and the two coincide whenever the delta is 0.
         let default_thresholds = cumulative(plans.iter().map(|p| p.safe_in_litres));
         let base_view = budget_view(&walk, endpoint_idx, base_budget, scooter_limit);
-        let default_drop_idx = default_drop_indices(&base_view, &default_thresholds);
-        let default_drop_nodes = default_drop_stations(&base_view, &default_drop_idx);
-        // A drop pinned on another node of its default station (the loop end its station shows
-        // across a tie, RS 6) is the same place, so it is the no-op a release in place is (D18:
-        // likewise another slot of a junction).
-        let base_runs = Runs::of(base_view.route.len(), |i| {
-            one_station(base_view.route[i], base_view.route[i + 1])
-        });
-        let resolved_overrides: Vec<Option<usize>> = resolved_overrides
-            .iter()
-            .enumerate()
-            .map(|(k, &pin)| {
-                let (Some(si), Some(&j)) = (pin, default_drop_idx.get(k)) else {
-                    return pin;
-                };
-                match base_runs.run_holding(j) {
-                    Some((first, last)) if base_view.route[first..=last].contains(&si) => {
-                        base_view.route.get(j).copied()
-                    }
-                    _ => pin,
-                }
-            })
-            .collect();
+        let default_drop_nodes = default_drop_stations(&base_view, &default_thresholds);
+        // A drop pinned on another node of the same displayed station (a loop end showing one
+        // identity across zero-cost closure ties, RS 6) is the same place - both for the default
+        // drop no-op check and for arrival-gas resolution along the route or its continuation.
+        let twins = DisplayedTwins::of(&stations, &shown_index, &self.closure_edges_by_id());
 
         let (thresholds, stage_drop_bars, stage_drop_over_reserve, budget_delta) =
             apply_stage_drop_overrides(
@@ -466,6 +448,7 @@ impl Project {
                 &base_view,
                 &walk,
                 &default_drop_nodes,
+                &twins,
                 conservative,
             );
         // A pathological-but-valid cylinder (huge finite fill × volume) can overflow deliverable_gas

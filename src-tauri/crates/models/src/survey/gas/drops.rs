@@ -10,6 +10,7 @@ use crate::config::ReservePreset;
 use crate::gas::{CylRole, Cylinder};
 
 use super::budget::{cyl_basis, free_in_gas, free_usable_bar, required_stages, stage_in_gas};
+use super::collapse::DisplayedTwins;
 use super::physics::deliverable_gas;
 use super::walk::{path_to, BudgetView, WaypointWalk};
 
@@ -41,17 +42,12 @@ pub(super) fn place_stage_drops(route_gas: &[f64], thresholds: &[f64]) -> Vec<us
         .collect()
 }
 
-/// The route indices a strategy's un-overridden drops land on (none without a target).
-pub(super) fn default_drop_indices(view: &BudgetView, thresholds: &[f64]) -> Vec<usize> {
+/// The stations a strategy's un-overridden drops land on, for the pin-to-default no-op check.
+pub(super) fn default_drop_stations(view: &BudgetView, thresholds: &[f64]) -> Vec<usize> {
     if view.target.is_none() {
         return Vec::new();
     }
     place_stage_drops(&view.route_gas, thresholds)
-}
-
-/// The stations a strategy's un-overridden drops land on, for the pin-to-default no-op check.
-pub(super) fn default_drop_stations(view: &BudgetView, indices: &[usize]) -> Vec<usize> {
-    indices
         .iter()
         .filter_map(|&j| view.route.get(j).copied())
         .collect()
@@ -182,31 +178,45 @@ pub(super) fn apply_stage_drop_overrides(
     base: &BudgetView,
     walk: &WaypointWalk,
     default_drop_nodes: &[usize],
+    twins: &DisplayedTwins,
     conservative: bool,
 ) -> (Vec<f64>, Vec<f64>, Vec<bool>, f64) {
-    // Gas burned on arrival at `si`, in the two cases where "along the route" is meaningful:
+    // Gas burned on arrival at `si` (or an unambiguous displayed twin across zero-cost closure
+    // ties), in the two cases where "along the route" is meaningful:
     //
-    //   1. `si` IS on the route - take the route's own cumulative gas at the FIRST pass. First
-    //      because a way-point route can double back over a station, and the earliest pass is the
-    //      smallest figure, hence the smallest budget: the conservative direction.
-    //   2. `si` is past the end of the route on the SAME line, i.e. the route's target lies on the
-    //      path to it. The route here is the BASE-budget one, and a drop pinned deeper legitimately
-    //      pushes the budget out past it, so the deeper station the diver dragged to is off the base
-    //      route by construction. Its `gas_in` IS the gas along that continuation, so it is exact.
+    //   1. `si` (or a displayed twin) IS on the route - take the route's own cumulative gas at the
+    //      FIRST pass. First because a way-point route can double back over a station, and the
+    //      earliest pass is the smallest figure, hence the smallest budget: the conservative
+    //      direction.
+    //   2. `si` (or a displayed twin) is past the end of the route on the SAME line, i.e. the
+    //      route's target (or its twin) lies on the path to it. The route here is the BASE-budget
+    //      one, and a drop pinned deeper legitimately pushes the budget out past it, so the deeper
+    //      station the diver dragged to is off the base route by construction. Its `gas_in` IS the
+    //      gas along that continuation, so it is exact.
     //
-    // Anything else - a station on a DIFFERENT branch - yields `None`, which the caller reads as
-    // "keep the strategy default". That is the only honest answer: a drop is a position along the
-    // route, so a station the plan never passes has no arrival gas at all, and pricing it from its
-    // own shortest path folds a passage the dive never enters into the penetration budget, which
-    // extends the reach: the unsafe direction (§6). Reachable without a hand-edited file, since
-    // `.plnx` persists overrides and a plan reloaded after the survey, the endpoint or the way
-    // points moved can carry a pin the new route no longer passes.
+    // Anything else - an unreachable station, a stalled walk, or a station on a DIFFERENT branch -
+    // yields `None`, which the caller reads as "keep the strategy default". That is the only honest
+    // answer: a drop is a position along the route, so a station the plan never passes has no
+    // arrival gas at all, and pricing it from its own shortest path folds a passage the dive never
+    // enters into the penetration budget, which extends the reach: the unsafe direction (§6).
+    // Reachable without a hand-edited file, since `.plnx` persists overrides and a plan reloaded
+    // after the survey, the endpoint or the way points moved can carry a pin the new route no
+    // longer passes.
     let arrival_gas = |si: usize| -> Option<f64> {
-        if let Some(p) = base.route.iter().position(|&n| n == si) {
+        if !walk.gas_in.get(si).is_some_and(|g| g.is_finite()) {
+            return None;
+        }
+        if let Some(p) = base.route.iter().position(|&n| twins.same(n, si)) {
             return base.route_gas.get(p).copied().filter(|g| g.is_finite());
         }
         let target = base.target?;
-        if path_to(&walk.pred, si).contains(&target) {
+        let on_continuation = twins.any_member(si, |u| {
+            walk.gas_in.get(u).is_some_and(|g| g.is_finite())
+                && path_to(&walk.pred, u)
+                    .iter()
+                    .any(|&p| twins.same(p, target))
+        });
+        if on_continuation {
             return walk.gas_in.get(si).copied().filter(|g| g.is_finite());
         }
         None
@@ -219,9 +229,14 @@ pub(super) fn apply_stage_drop_overrides(
     for (k, p) in plans.iter().enumerate() {
         let pinned = overrides.get(k).copied().flatten();
         let (contribution, bar, is_over) = match pinned {
-            // Pinned to the stage's OWN default drop station: reproduce the un-dragged default so a
-            // jiggle / release-in-place can't fabricate over-reserve or extend the reach.
-            Some(si) if default_drop_nodes.get(k) == Some(&si) => {
+            // Pinned to the stage's OWN default drop station (or a displayed twin of it): reproduce
+            // the un-dragged default so a jiggle / release-in-place can't fabricate over-reserve or
+            // extend the reach.
+            Some(si)
+                if default_drop_nodes
+                    .get(k)
+                    .is_some_and(|&def| twins.same(si, def)) =>
+            {
                 (p.safe_in_litres, p.default_bar, false)
             }
             Some(si) => match arrival_gas(si) {
