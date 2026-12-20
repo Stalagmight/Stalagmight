@@ -632,21 +632,21 @@ impl AppState {
 
         // Serialize the session switch against concurrent commands/undo/redo,
         // re-check cancellation, then commit atomically under one project lock.
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
+        let Ok(cmd_guard) = self.command_lock.lock() else {
             if let Some(created) = created_file.as_ref() {
                 cleanup_uncommitted_file(created);
             }
             return fail(LoadError::internal("Failed to acquire command lock"));
         };
         if progress.is_cancelled() {
-            drop(_cmd_guard);
+            drop(cmd_guard);
             if let Some(created) = created_file.as_ref() {
                 cleanup_uncommitted_file(created);
             }
             return fail(LoadError::cancelled());
         }
         self.commit_new_project(project, file_state, defer_initial_save);
-        drop(_cmd_guard);
+        drop(cmd_guard);
 
         if !defer_initial_save {
             self.note_recent_project(&final_path);
