@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { saveDialog } from '../../utils/fileDialogs';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { useGlobalViewStore } from '../../store/globalViewStore';
 import { invokeIpc } from '../../utils/ipc';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
@@ -23,7 +24,7 @@ interface ResultInfo {
 
 export default function CorruptionRecoveryDialog() {
   const { closeDialog, dialogData } = useUIStore();
-  const { loadProject } = useProjectStore();
+  const { loadProject, loadRecentProjects } = useProjectStore();
 
   const filePath = dialogData.corruptPath as string;
   const errorMessage = (dialogData.errorMessage as string) ?? 'The project file is damaged and cannot be opened normally.';
@@ -38,6 +39,20 @@ export default function CorruptionRecoveryDialog() {
   const [result, setResult] = useState<ResultInfo | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Refresh Recents and drop the affected project's overview-map geometry cache
+  // after an on-disk repair/restore succeeds, so List/Table cards, MetadataPanel
+  // and Map view immediately reflect the replaced file (whether the user later
+  // chooses Close, Open Project, or dismisses the dialog).
+  const refreshAfterRecovery = useCallback(async (recoveredPath: string) => {
+    try {
+      await loadRecentProjects();
+    } catch (e) {
+      console.error('Failed to refresh recent projects after recovery:', e);
+    } finally {
+      useGlobalViewStore.getState().invalidateGeometry(recoveredPath);
+    }
+  }, [loadRecentProjects]);
+
   // ── Attempt Repair ──────────────────────────────────────────────
   const handleRepair = useCallback(async () => {
     setStep('repairing');
@@ -46,6 +61,9 @@ export default function CorruptionRecoveryDialog() {
       const res = await invokeIpc<RepairResult>('attempt_repair', { path: filePath }, {
         purpose: 'repair a damaged project file',
       });
+      if (res.success) {
+        await refreshAfterRecovery(filePath);
+      }
       setResult({
         success: res.success,
         title: res.success ? 'Repair Succeeded' : 'Repair Incomplete',
@@ -63,7 +81,7 @@ export default function CorruptionRecoveryDialog() {
       setBusy(false);
       setStep('result');
     }
-  }, [filePath]);
+  }, [filePath, refreshAfterRecovery]);
 
   // ── List & Pick Backup ──────────────────────────────────────────
   const handleListBackups = useCallback(async () => {
@@ -110,6 +128,7 @@ export default function CorruptionRecoveryDialog() {
       }, {
         purpose: 'restore from backup',
       });
+      await refreshAfterRecovery(filePath);
       setResult({
         success: true,
         title: 'Restore Succeeded',
@@ -127,7 +146,7 @@ export default function CorruptionRecoveryDialog() {
       setBusy(false);
       setStep('result');
     }
-  }, [filePath]);
+  }, [filePath, refreshAfterRecovery]);
 
   // Restore-only: list the backups once, on open.
   const listedOnOpen = useRef(false);

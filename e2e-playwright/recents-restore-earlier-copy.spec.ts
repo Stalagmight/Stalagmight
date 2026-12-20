@@ -113,4 +113,123 @@ test.describe('Recent Projects - Restore an earlier copy', () => {
       '/projects/cave-alpha.stalx.pre-restore',
     ]);
   });
+
+  test('Restore -> Close updates card metadata immediately and invalidates only that project map cache (D6)', async ({ page }) => {
+    const BETA = '/projects/cave-beta.stalx';
+    const card = page.getByTestId(systemCardTestId(ALPHA));
+    await expect(card).toContainText('Lines: 5');
+    await expect(card).toContainText('Length: 1.3 km');
+
+    // Seed map geometry cache for both ALPHA and BETA, and configure
+    // list_recent_projects to return the smaller restored survey on refresh.
+    await page.evaluate(({ alpha, beta }) => {
+      const e2e = (window as any).__E2E_TEST__;
+      const fakeGeom = () => ({
+        origin: [-87.4631, 20.2137],
+        shots: [
+          { from: [-87.4631, 20.2137], to: [-87.462, 20.2137], kind: 'Normal', line_id: 1 },
+        ],
+      });
+      e2e.globalViewStore.setState({
+        geometryStates: new Map([
+          [alpha, { state: 'loaded', geometry: fakeGeom() }],
+          [beta, { state: 'loaded', geometry: fakeGeom() }],
+        ]),
+        geometryData: new Map([
+          [alpha, fakeGeom()],
+          [beta, fakeGeom()],
+        ]),
+      });
+
+      const overrides = (window as any).__MOCK_IPC_OVERRIDES__ ?? {};
+      overrides.list_recent_projects = [
+        {
+          name: 'Cave System Alpha',
+          location: 'Yucatan, Mexico',
+          file_path: alpha,
+          modified_at: new Date().toISOString(),
+          line_count: 1,
+          total_length: 20.0,
+          gps_center: [-87.4631, 20.2137],
+          gps_bounds: null,
+        },
+        {
+          name: 'Underwater Cave Beta',
+          location: 'Florida, USA',
+          file_path: beta,
+          modified_at: new Date(Date.now() - 86400000).toISOString(),
+          line_count: 3,
+          total_length: 820.0,
+          gps_center: [-82.4584, 29.6516],
+          gps_bounds: null,
+        },
+      ];
+      (window as any).__MOCK_IPC_OVERRIDES__ = overrides;
+    }, { alpha: ALPHA, beta: BETA });
+
+    await openRestore(page);
+    await page.getByTestId('recovery-backup-row-0').click();
+    await page.getByTestId('recovery-backup-restore').click();
+    await expect(page.getByTestId('corruption-recovery-dialog')).toContainText('Restore Succeeded');
+
+    await page.getByTestId('recovery-result-close').click();
+    await expect(page.getByTestId('corruption-recovery-dialog')).toBeHidden();
+
+    // Card reflects the restored survey immediately without manually refreshing.
+    await expect(card).toContainText('Lines: 1');
+    await expect(card).toContainText('Length: 20.0 m');
+
+    // ALPHA's overview map geometry cache was invalidated; BETA's was preserved.
+    const cacheAfter = await page.evaluate(({ alpha, beta }) => {
+      const gv = (window as any).__E2E_TEST__.globalViewStore.getState();
+      return {
+        alphaHasData: gv.geometryData.has(alpha),
+        alphaState: gv.getLoadingState(alpha),
+        betaHasData: gv.geometryData.has(beta),
+        betaState: gv.getLoadingState(beta),
+      };
+    }, { alpha: ALPHA, beta: BETA });
+
+    expect(cacheAfter).toEqual({
+      alphaHasData: false,
+      alphaState: 'idle',
+      betaHasData: true,
+      betaState: 'loaded',
+    });
+  });
+
+  test('failed restore preserves existing card metadata and overview map cache (D6)', async ({ page }) => {
+    const card = page.getByTestId(systemCardTestId(ALPHA));
+    await expect(card).toContainText('Lines: 5');
+
+    await page.evaluate(({ alpha }) => {
+      const e2e = (window as any).__E2E_TEST__;
+      const fakeGeom = {
+        origin: [-87.4631, 20.2137],
+        shots: [
+          { from: [-87.4631, 20.2137], to: [-87.462, 20.2137], kind: 'Normal', line_id: 1 },
+        ],
+      };
+      e2e.globalViewStore.setState({
+        geometryStates: new Map([[alpha, { state: 'loaded', geometry: fakeGeom }]]),
+        geometryData: new Map([[alpha, fakeGeom]]),
+      });
+      const overrides = (window as any).__MOCK_IPC_OVERRIDES__ ?? {};
+      overrides.restore_from_backup = { __throw: 'Restore failed: permission denied' };
+      (window as any).__MOCK_IPC_OVERRIDES__ = overrides;
+    }, { alpha: ALPHA });
+
+    await openRestore(page);
+    await page.getByTestId('recovery-backup-row-0').click();
+    await page.getByTestId('recovery-backup-restore').click();
+    await expect(page.getByTestId('corruption-recovery-dialog')).toContainText('Restore Failed');
+    await page.getByTestId('recovery-result-close').click();
+
+    await expect(card).toContainText('Lines: 5');
+    const stillCached = await page.evaluate(({ alpha }) => {
+      const gv = (window as any).__E2E_TEST__.globalViewStore.getState();
+      return gv.geometryData.has(alpha) && gv.getLoadingState(alpha) === 'loaded';
+    }, { alpha: ALPHA });
+    expect(stillCached).toBe(true);
+  });
 });

@@ -19,10 +19,15 @@ vi.mock('../../../utils/ipc', async (importOriginal) => ({
 import CorruptionRecoveryDialog from '../CorruptionRecoveryDialog';
 import { preRestoreName, restoreConfirmText, restoreOverwriteWarning } from '../RestoreBackupPicker';
 import { useUIStore } from '../../../store/uiStore';
+import { useProjectStore } from '../../../store/projectStore';
+import { useGlobalViewStore } from '../../../store/globalViewStore';
 import type { BackupInfo } from '../../../types/ipc/BackupInfo';
+import type { ProjectMetadata } from '../../../types/project';
+import type { SurveyGeometry } from '../../../types/survey';
 
 const closeDialog = vi.fn();
 const PATH = '/caves/Main Sump.stalx';
+const OTHER_PATH = '/caves/Other Cave.stalx';
 const KEPT_NAME = 'Main Sump.0123456789ab.20261120T101112.123456789Z.pre-v2.stalx';
 const KEPT = `/data/backups/${KEPT_NAME}`;
 const SAFETY = '/caves/Main Sump.stalx.pre-restore';
@@ -33,21 +38,73 @@ const original: BackupInfo = { path: KEPT, modifiedAt: '2026-11-20T12:11:12.000Z
 const safety: BackupInfo = { path: SAFETY, modifiedAt: '2026-11-21T12:30:00.000Z', sizeBytes: 4_500n, kind: 'pre_restore' };
 const repair: BackupInfo = { path: REPAIR, modifiedAt: '2026-11-20T13:00:00.000Z', sizeBytes: 4_400n, kind: 'backup' };
 
+const beforeMetadata: ProjectMetadata = {
+  name: 'Main Sump',
+  location: 'Yucatan',
+  file_path: PATH,
+  modified_at: '2026-11-21T12:00:00.000Z',
+  line_count: 3,
+  station_count: 8,
+  total_length: 80,
+  gps_center: [-87.46, 20.21],
+  gps_bounds: null,
+  is_remote: false,
+};
+
+const restoredMetadata: ProjectMetadata = {
+  ...beforeMetadata,
+  line_count: 1,
+  station_count: 2,
+  total_length: 20,
+};
+
+const cachedGeom: SurveyGeometry = {
+  origin: [-87.46, 20.21],
+  shots: [
+    {
+      from: [-87.46, 20.21],
+      to: [-87.459, 20.21],
+      kind: 'Normal',
+      line_id: 1,
+    },
+  ],
+};
+
 /** What `list_backups` returns, in the backend's (newest first) order. */
 let listed: BackupInfo[] = [original];
+let recentList: ProjectMetadata[] = [restoredMetadata];
 
 beforeEach(() => {
   vi.clearAllMocks();
   listed = [original];
+  recentList = [restoredMetadata];
   invokeIpc.mockImplementation(async (command: string) => {
     if (command === 'list_backups') return listed;
     if (command === 'restore_from_backup') return 'Restored the original from before the upgrade to the new format.';
+    if (command === 'attempt_repair') return { success: true, message: 'Repaired the project.', backup_path: REPAIR };
+    if (command === 'list_recent_projects') return recentList;
     return undefined;
+  });
+  useProjectStore.setState({ recentProjects: [beforeMetadata] });
+  useGlobalViewStore.setState({
+    generation: 0,
+    fileGenerations: new Map(),
+    invalidationVersion: 0,
+    geometryStates: new Map([
+      [PATH, { state: 'loaded', geometry: cachedGeom }],
+      [OTHER_PATH, { state: 'loaded', geometry: cachedGeom }],
+    ]),
+    geometryData: new Map([
+      [PATH, cachedGeom],
+      [OTHER_PATH, cachedGeom],
+    ]),
+    selectedSystemIds: new Set(),
   });
   useUIStore.setState({ closeDialog, dialogData: { corruptPath: PATH, mode: 'restore' } } as never);
 });
 
 const restoreCalls = () => invokeIpc.mock.calls.filter(([command]) => command === 'restore_from_backup');
+const recentCalls = () => invokeIpc.mock.calls.filter(([command]) => command === 'list_recent_projects');
 
 describe('CorruptionRecoveryDialog restore-only', () => {
   it('lists the backups at once and offers no damaged-file option', async () => {
@@ -195,5 +252,157 @@ describe('restore wording', () => {
     expect(restoreConfirmText(PATH, [original], original, false)).not.toContain('last restore');
     expect(restoreOverwriteWarning([original], original)).toBeNull();
     expect(restoreOverwriteWarning([safety, original], safety)).toBeNull();
+  });
+});
+
+describe('D6: recents metadata refresh and overview map cache invalidation', () => {
+  it('refreshes recents and invalidates only the restored file immediately on Restore -> Close', async () => {
+    render(<CorruptionRecoveryDialog />);
+    await waitFor(() => expect(screen.getByTestId('recovery-backup-item-0')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('recovery-backup-row-0'));
+    fireEvent.click(screen.getByTestId('recovery-backup-restore'));
+
+    await waitFor(() => expect(screen.getByText('Restore Succeeded')).toBeInTheDocument());
+
+    // Already refreshed before the user clicks Close.
+    expect(recentCalls()).toHaveLength(1);
+    expect(useProjectStore.getState().recentProjects).toEqual([restoredMetadata]);
+    expect(useGlobalViewStore.getState().geometryData.has(PATH)).toBe(false);
+    expect(useGlobalViewStore.getState().getLoadingState(PATH)).toBe('idle');
+    // Unrelated cached systems remain intact.
+    expect(useGlobalViewStore.getState().geometryData.get(OTHER_PATH)).toEqual(cachedGeom);
+    expect(useGlobalViewStore.getState().getLoadingState(OTHER_PATH)).toBe('loaded');
+
+    fireEvent.click(screen.getByTestId('recovery-result-close'));
+    expect(closeDialog).toHaveBeenCalledOnce();
+    expect(useProjectStore.getState().recentProjects).toEqual([restoredMetadata]);
+  });
+
+  it('refreshes recents and invalidates map cache before Open Project on Restore -> Open', async () => {
+    const loadProject = vi.fn(async () => ({ success: true, line_ids: [] }));
+    const origLoadProject = useProjectStore.getState().loadProject;
+    useProjectStore.setState({ loadProject } as never);
+    try {
+      render(<CorruptionRecoveryDialog />);
+      await waitFor(() => expect(screen.getByTestId('recovery-backup-item-0')).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId('recovery-backup-row-0'));
+      fireEvent.click(screen.getByTestId('recovery-backup-restore'));
+      await waitFor(() => expect(screen.getByText('Restore Succeeded')).toBeInTheDocument());
+
+      expect(recentCalls()).toHaveLength(1);
+      expect(useGlobalViewStore.getState().geometryData.has(PATH)).toBe(false);
+
+      fireEvent.click(screen.getByTestId('recovery-result-reopen'));
+      expect(closeDialog).toHaveBeenCalledOnce();
+      expect(loadProject).toHaveBeenCalledWith(PATH);
+    } finally {
+      useProjectStore.setState({ loadProject: origLoadProject } as never);
+    }
+  });
+
+  it('refreshes recents and invalidates map cache (including error state) on successful Attempt Repair', async () => {
+    useUIStore.setState({
+      closeDialog,
+      dialogData: { corruptPath: PATH, errorMessage: 'Corrupt database.' },
+    } as never);
+    useGlobalViewStore.setState({
+      geometryStates: new Map([
+        [PATH, { state: 'error', error: 'Corrupt database.' }],
+        [OTHER_PATH, { state: 'loaded', geometry: cachedGeom }],
+      ]),
+    });
+
+    render(<CorruptionRecoveryDialog />);
+    fireEvent.click(screen.getByTestId('recovery-attempt-repair'));
+    await waitFor(() => expect(screen.getByText('Repair Succeeded')).toBeInTheDocument());
+
+    expect(recentCalls()).toHaveLength(1);
+    expect(useProjectStore.getState().recentProjects).toEqual([restoredMetadata]);
+    expect(useGlobalViewStore.getState().getLoadingState(PATH)).toBe('idle');
+    expect(useGlobalViewStore.getState().geometryData.has(PATH)).toBe(false);
+    expect(useGlobalViewStore.getState().geometryData.get(OTHER_PATH)).toEqual(cachedGeom);
+  });
+
+  it('keeps original metadata and map preview on cancel, failed restore, and incomplete/failed repair', async () => {
+    // 1. Cancel in restore-only mode
+    const { unmount } = render(<CorruptionRecoveryDialog />);
+    await waitFor(() => expect(screen.getByTestId('recovery-backup-item-0')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('recovery-backup-cancel'));
+    expect(recentCalls()).toHaveLength(0);
+    expect(useProjectStore.getState().recentProjects).toEqual([beforeMetadata]);
+    expect(useGlobalViewStore.getState().geometryData.get(PATH)).toEqual(cachedGeom);
+    unmount();
+
+    // 2. Failed restore
+    invokeIpc.mockImplementation(async (command: string) => {
+      if (command === 'list_backups') return listed;
+      if (command === 'restore_from_backup') throw new Error('Permission denied');
+      if (command === 'list_recent_projects') return recentList;
+      return undefined;
+    });
+    const r2 = render(<CorruptionRecoveryDialog />);
+    await waitFor(() => expect(screen.getByTestId('recovery-backup-item-0')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('recovery-backup-row-0'));
+    fireEvent.click(screen.getByTestId('recovery-backup-restore'));
+    await waitFor(() => expect(screen.getByText('Restore Failed')).toBeInTheDocument());
+    expect(recentCalls()).toHaveLength(0);
+    expect(useProjectStore.getState().recentProjects).toEqual([beforeMetadata]);
+    expect(useGlobalViewStore.getState().geometryData.get(PATH)).toEqual(cachedGeom);
+    r2.unmount();
+
+    // 3. Incomplete repair (success: false)
+    useUIStore.setState({
+      closeDialog,
+      dialogData: { corruptPath: PATH, errorMessage: 'Corrupt database.' },
+    } as never);
+    invokeIpc.mockImplementation(async (command: string) => {
+      if (command === 'attempt_repair') return { success: false, message: 'Nothing was changed.', backup_path: '' };
+      if (command === 'list_recent_projects') return recentList;
+      return undefined;
+    });
+    const r3 = render(<CorruptionRecoveryDialog />);
+    fireEvent.click(screen.getByTestId('recovery-attempt-repair'));
+    await waitFor(() => expect(screen.getByText('Repair Incomplete')).toBeInTheDocument());
+    expect(recentCalls()).toHaveLength(0);
+    expect(useProjectStore.getState().recentProjects).toEqual([beforeMetadata]);
+    expect(useGlobalViewStore.getState().geometryData.get(PATH)).toEqual(cachedGeom);
+    r3.unmount();
+
+    // 4. Repair IPC rejection
+    invokeIpc.mockImplementation(async (command: string) => {
+      if (command === 'attempt_repair') throw new Error('IO error');
+      if (command === 'list_recent_projects') return recentList;
+      return undefined;
+    });
+    const r4 = render(<CorruptionRecoveryDialog />);
+    fireEvent.click(screen.getByTestId('recovery-attempt-repair'));
+    await waitFor(() => expect(screen.getByText('Repair Failed')).toBeInTheDocument());
+    expect(recentCalls()).toHaveLength(0);
+    expect(useProjectStore.getState().recentProjects).toEqual([beforeMetadata]);
+    expect(useGlobalViewStore.getState().geometryData.get(PATH)).toEqual(cachedGeom);
+    r4.unmount();
+  });
+
+  it('still reports Restore Succeeded and invalidates map cache if refreshing recents throws', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const origLoadRecent = useProjectStore.getState().loadRecentProjects;
+    useProjectStore.setState({
+      loadRecentProjects: vi.fn(async () => {
+        throw new Error('Refresh failed');
+      }),
+    } as never);
+    try {
+      render(<CorruptionRecoveryDialog />);
+      await waitFor(() => expect(screen.getByTestId('recovery-backup-item-0')).toBeInTheDocument());
+      fireEvent.click(screen.getByTestId('recovery-backup-row-0'));
+      fireEvent.click(screen.getByTestId('recovery-backup-restore'));
+      await waitFor(() => expect(screen.getByText('Restore Succeeded')).toBeInTheDocument());
+      expect(useGlobalViewStore.getState().geometryData.has(PATH)).toBe(false);
+    } finally {
+      useProjectStore.setState({ loadRecentProjects: origLoadRecent } as never);
+      errSpy.mockRestore();
+    }
   });
 });

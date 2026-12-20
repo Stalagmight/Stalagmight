@@ -302,4 +302,73 @@ test.describe('Corruption Recovery Dialog', () => {
     const dialog = page.getByTestId('corruption-recovery-dialog');
     await expect(dialog).toContainText('UNIQUE constraint violated');
   });
+
+  test('successful Attempt Repair refreshes recents and invalidates only the repaired project map cache (D6)', async ({ page }) => {
+    const CORRUPT = '/mock/corrupt-project.stalx';
+    const OTHER = '/projects/cave-beta.stalx';
+
+    await page.evaluate(({ corrupt, other }) => {
+      const e2e = (window as any).__E2E_TEST__;
+      const fakeGeom = {
+        origin: [-82.4584, 29.6516],
+        shots: [
+          { from: [-82.4584, 29.6516], to: [-82.457, 29.6516], kind: 'Normal', line_id: 1 },
+        ],
+      };
+      e2e.globalViewStore.setState({
+        geometryStates: new Map([
+          [corrupt, { state: 'error', error: 'Corrupt database' }],
+          [other, { state: 'loaded', geometry: fakeGeom }],
+        ]),
+        geometryData: new Map([[other, fakeGeom]]),
+      });
+
+      const overrides = (window as any).__MOCK_IPC_OVERRIDES__ ?? {};
+      overrides.list_recent_projects = [
+        {
+          name: 'Repaired Project',
+          location: 'Yucatan, Mexico',
+          file_path: corrupt,
+          modified_at: new Date().toISOString(),
+          line_count: 2,
+          total_length: 45.0,
+          gps_center: [-87.4631, 20.2137],
+          gps_bounds: null,
+        },
+        {
+          name: 'Underwater Cave Beta',
+          location: 'Florida, USA',
+          file_path: other,
+          modified_at: new Date(Date.now() - 86400000).toISOString(),
+          line_count: 3,
+          total_length: 820.0,
+          gps_center: [-82.4584, 29.6516],
+          gps_bounds: null,
+        },
+      ];
+      (window as any).__MOCK_IPC_OVERRIDES__ = overrides;
+    }, { corrupt: CORRUPT, other: OTHER });
+
+    await openRecoveryDialog(page);
+    await page.getByTestId('recovery-attempt-repair').click();
+    await expect(page.getByTestId('corruption-recovery-dialog')).toContainText('Repair Succeeded', { timeout: 5000 });
+    await page.getByTestId('recovery-result-close').click();
+
+    const stateAfter = await page.evaluate(({ corrupt, other }) => {
+      const e2e = (window as any).__E2E_TEST__;
+      const gv = e2e.globalViewStore.getState();
+      const recents = e2e.projectStore.getState().recentProjects as Array<{ file_path: string; line_count: number }>;
+      return {
+        corruptState: gv.getLoadingState(corrupt),
+        otherState: gv.getLoadingState(other),
+        otherHasData: gv.geometryData.has(other),
+        repairedEntry: recents.find((p) => p.file_path === corrupt) ?? null,
+      };
+    }, { corrupt: CORRUPT, other: OTHER });
+
+    expect(stateAfter.corruptState).toBe('idle');
+    expect(stateAfter.otherState).toBe('loaded');
+    expect(stateAfter.otherHasData).toBe(true);
+    expect(stateAfter.repairedEntry?.line_count).toBe(2);
+  });
 });
