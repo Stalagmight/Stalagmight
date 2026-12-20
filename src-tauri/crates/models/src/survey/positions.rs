@@ -519,6 +519,20 @@ impl Project {
         depths
     }
 
+    /// Every slot of the stations in `group`, in canonical sorted slot order
+    /// (the order [`Self::depths`] sums their readings in).
+    pub fn depth_group_slots(&self, group: &[StationId]) -> Vec<StationRef> {
+        let topology = self.topology();
+        let mut slots: Vec<StationRef> = group
+            .iter()
+            .flat_map(|&station| topology.slots_of(station).iter().copied())
+            .collect();
+        if slots.len() > 1 {
+            slots.sort_unstable();
+        }
+        slots
+    }
+
     /// Every depth reading that goes into `station`'s depth in `positions`
     /// (this state's [`Self::raw_positions`]), with its slot, in the order the
     /// mean sums them: the readings at the station and at every station tied
@@ -555,11 +569,7 @@ impl Project {
                 }
             }
         }
-        let mut slots: Vec<StationRef> = group
-            .iter()
-            .flat_map(|&s| topology.slots_of(s).iter().copied())
-            .collect();
-        slots.sort_unstable();
+        let slots = self.depth_group_slots(&group);
         self.depth_readings_by_slot(&slots)
     }
 }
