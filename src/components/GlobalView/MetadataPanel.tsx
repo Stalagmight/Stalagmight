@@ -12,6 +12,7 @@ import { useUIStore } from '../../store/uiStore';
 import { formatDate, formatFixed, formatNumber } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { TOAST_KEYS } from '../../utils/toastKeys';
+import { classifySaveError } from '../../utils/saveErrors';
 
 interface MetadataPanelProps {
   /** The selected project metadata to display (legacy single-selection) */
@@ -151,6 +152,10 @@ const MetadataPanel: FC<MetadataPanelProps> = ({
       const result = await setProjectNameForPath(singleProject.file_path, next);
       if (result.success) {
         setEditingName(false);
+        await loadRecentProjects();
+      } else if (classifySaveError(result.error) === 'externally-modified') {
+        // Re-sync Recents with disk truth (e.g. file moved/deleted or renamed
+        // by another program while closed).
         await loadRecentProjects();
       }
     } catch (e) {
