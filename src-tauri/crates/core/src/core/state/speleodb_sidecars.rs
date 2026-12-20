@@ -172,6 +172,8 @@ impl SetAsideSidecars {
     /// exists any more. Best-effort - a leftover under the set-aside name is inert.
     pub(super) fn discard(self) {
         for (_, parked) in &self.moved {
+            #[cfg(not(unix))]
+            clear_readonly_file(parked);
             if let Err(error) = std::fs::remove_file(parked) {
                 tracing::warn!(
                     %error,
@@ -181,4 +183,20 @@ impl SetAsideSidecars {
             }
         }
     }
+}
+
+#[cfg(not(unix))]
+fn clear_readonly_file(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    let mut permissions = meta.permissions();
+    if !permissions.readonly() {
+        return;
+    }
+    permissions.set_readonly(false);
+    let _ = std::fs::set_permissions(path, permissions);
 }
