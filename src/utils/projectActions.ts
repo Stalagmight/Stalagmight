@@ -96,6 +96,7 @@ export async function newProjectGuarded(): Promise<void> {
  */
 export async function saveProjectAs(opts?: {
   closeAfterSave?: boolean;
+  refreshRecents?: boolean;
 }): Promise<CommandResult | null> {
   const { openDialog } = useUIStore.getState();
   if (useProjectStore.getState().project && notifyIfFileReadOnly()) return null;
@@ -112,6 +113,7 @@ export async function saveProjectAs(opts?: {
           path: finalPath,
           fileName: extractFilename(finalPath),
           closeAfterSave: opts?.closeAfterSave ?? false,
+          refreshRecents: opts?.refreshRecents ?? false,
         });
         return null;
       }
@@ -122,6 +124,8 @@ export async function saveProjectAs(opts?: {
     const result = await useProjectStore.getState().saveProject(finalPath);
     if (result && !result.success) {
       surfaceSaveFailure(result.error, openDialog);
+    } else if (result?.success && opts?.refreshRecents) {
+      void useProjectStore.getState().loadRecentProjects();
     }
     return result;
   } catch (e) {

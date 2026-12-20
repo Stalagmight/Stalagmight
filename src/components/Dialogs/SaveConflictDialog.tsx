@@ -98,7 +98,7 @@ export default function SaveConflictDialog() {
         // Save As opens its own dialogs (the picker, the overwrite confirm, a
         // failure); this prompt steps aside first so they are not stacked on it.
         finish();
-        await saveProjectAs();
+        await saveProjectAs({ refreshRecents });
         return;
       }
       const path = filePath;

@@ -186,8 +186,8 @@ describe('CorruptionRecoveryDialog damaged-file restore', () => {
 describe('restore wording', () => {
   it('names the copy a restore keeps as the backend does', () => {
     expect(preRestoreName('/caves/cave.stalx', [])).toBe('cave.stalx.pre-restore');
-    expect(preRestoreName('/caves/cave.STALX', [])).toBe('cave.stalx.pre-restore');
-    expect(preRestoreName('/caves/cave', [])).toBe('cave.stalx.pre-restore');
+    expect(preRestoreName('/caves/cave.STALX', [])).toBe('cave.STALX.pre-restore');
+    expect(preRestoreName('/caves/cave', [])).toBe('cave.pre-restore');
     expect(preRestoreName('C:\\caves\\cave.stalx', [safety])).toBe('Main Sump.stalx.pre-restore');
   });
 

@@ -8,7 +8,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 const saveProjectAs = vi.fn();
-vi.mock('../../../utils/projectActions', () => ({ saveProjectAs: () => saveProjectAs() }));
+vi.mock('../../../utils/projectActions', () => ({
+  saveProjectAs: (...args: unknown[]) => saveProjectAs(...args),
+}));
 const surfaceSaveFailure = vi.fn();
 vi.mock('../../../utils/saveFeedback', () => ({
   surfaceSaveFailure: (...args: unknown[]) => surfaceSaveFailure(...args),
@@ -77,7 +79,7 @@ describe('SaveConflictDialog', () => {
     expect(surfaceSaveFailure).not.toHaveBeenCalled();
   });
 
-  it('refreshes recent projects after resolving a rename-originated conflict', async () => {
+  it('refreshes recent projects after resolving a rename-originated conflict via reload, overwrite, or saveAs', async () => {
     useUIStore.setState({
       activeDialog: 'save-conflict',
       dialogData: {
@@ -85,11 +87,25 @@ describe('SaveConflictDialog', () => {
         refreshRecents: true,
       },
     } as never);
-    render(<SaveConflictDialog />);
+    const { unmount } = render(<SaveConflictDialog />);
     fireEvent.click(screen.getByTestId('save-conflict-reload'));
     await waitFor(() => expect(closeDialog).toHaveBeenCalled());
     expect(loadProject).toHaveBeenCalledWith('/caves/Main Sump.stalx', { reload: true });
     expect(loadRecentProjects).toHaveBeenCalledOnce();
+    unmount();
+
+    vi.clearAllMocks();
+    const { unmount: unmountOverwrite } = render(<SaveConflictDialog />);
+    fireEvent.click(screen.getByTestId('save-conflict-overwrite'));
+    await waitFor(() => expect(closeDialog).toHaveBeenCalled());
+    expect(saveProjectOverwriting).toHaveBeenCalledOnce();
+    expect(loadRecentProjects).toHaveBeenCalledOnce();
+    unmountOverwrite();
+
+    vi.clearAllMocks();
+    render(<SaveConflictDialog />);
+    fireEvent.click(screen.getByTestId('save-conflict-save-as'));
+    await waitFor(() => expect(saveProjectAs).toHaveBeenCalledWith({ refreshRecents: true }));
   });
 
   it('routes another failure of the overwrite to the usual save failure surface', async () => {

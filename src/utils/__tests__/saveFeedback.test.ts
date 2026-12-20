@@ -649,7 +649,7 @@ describe('import-context lifetime', () => {
   });
 });
 
-describe('surfaceCommandFailure (issue #838 D8 rename conflicts)', () => {
+describe('surfaceCommandFailure rename and external-modification conflicts', () => {
   beforeEach(() => {
     useUIStore.setState({ activeDialog: null, dialogData: {}, toasts: [] } as never);
   });
@@ -703,5 +703,39 @@ describe('surfaceCommandFailure (issue #838 D8 rename conflicts)', () => {
     expect(ui.activeDialog).toBeNull();
     expect(ui.toasts).toHaveLength(1);
     expect(ui.toasts[0]?.message).toBe(i18n.t('globalView.metadata.renameConflict.changed'));
+  });
+
+  it('does not open save-conflict when a project switch happened mid-rename', () => {
+    const error = `${EXTERNALLY_MODIFIED}: /caves/Demo.stalx was changed by another program`;
+    surfaceCommandFailure(error, {
+      command: 'set_project_name_for_path',
+      args: { path: '/caves/Demo.stalx', name: 'Renamed' },
+      openPath: '/caves/Demo.stalx',
+      projectSwitched: true,
+    });
+
+    const ui = useUIStore.getState();
+    expect(ui.activeDialog).toBeNull();
+    expect(ui.toasts).toHaveLength(1);
+    expect(ui.toasts[0]?.message).toBe(i18n.t('globalView.metadata.renameConflict.changed'));
+  });
+
+  it('drops stale or orphaned non-rename external-modification errors without showing rename wording', () => {
+    const error = `${EXTERNALLY_MODIFIED}: /caves/Demo.stalx was changed by another program`;
+    surfaceCommandFailure(error, {
+      command: 'set_display_setting',
+      args: { key: 'grid', value: 'true' },
+      openPath: null,
+    });
+    surfaceCommandFailure(error, {
+      command: 'set_display_setting',
+      args: { key: 'grid', value: 'true' },
+      openPath: '/caves/Demo.stalx',
+      projectSwitched: true,
+    });
+
+    const ui = useUIStore.getState();
+    expect(ui.activeDialog).toBeNull();
+    expect(ui.toasts).toHaveLength(0);
   });
 });

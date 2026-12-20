@@ -1434,8 +1434,8 @@ fn the_open_check_refuses_a_copy_over_the_size_cap_without_reading_it() {
     assert!(err.contains("Nothing was changed"), "{err}");
 }
 
-/// Issue #838 D8: uppercase extensions (`Demo.STALX`) must agree across backup
-/// creation (`attempt_repair` and `pre_restore_path`) and discovery
+/// Uppercase extensions (`Demo.STALX`) must agree across backup creation
+/// (`attempt_repair` and `pre_restore_path`) and discovery
 /// (`list_project_backups`). Injection: replacing the extension with hardcoded
 /// lowercase `"stalx.backup"` / `"stalx.pre-restore"` hides backups on
 /// case-sensitive filesystems and fails the path equality checks below.

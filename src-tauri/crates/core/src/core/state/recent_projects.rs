@@ -694,6 +694,12 @@ impl AppState {
     fn rename_closed_project(&self, path: &Path, name: &str) -> CommandResult {
         let (bytes, fingerprint) = match Fingerprint::read(path, MAX_PROJECT_FILE_BYTES) {
             Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return rename_local_save_failure(&LocalSaveError::Missing(format!(
+                    "{} was moved or deleted by another program",
+                    path.display()
+                )));
+            }
             Err(e) => return CommandResult::failure(format!("Failed to open project: {e}")),
         };
         match sniff(&bytes) {

@@ -293,10 +293,16 @@ fn file_schema_version(conn: &Connection) -> i32 {
 }
 
 /// Copy `path` to `<path>.backup`, else the first free `<path>.backup.N`
-/// (never overwrites a backup, and preserves the exact filename and extension
-/// casing so backup discovery always matches).
-fn create_numbered_backup(path: &Path) -> Result<PathBuf> {
+/// (never overwrites a backup, preserves the exact filename and extension
+/// casing so backup discovery always matches, and preserves Unix permission
+/// bits atomically at creation time).
+pub fn create_numbered_backup(path: &Path) -> Result<PathBuf> {
     let mut source = std::fs::File::open(path)?;
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt as _;
+        source.metadata()?.permissions().mode() & 0o777
+    };
     for i in 0..100 {
         let mut candidate = path.as_os_str().to_os_string();
         candidate.push(if i == 0 {
@@ -305,11 +311,14 @@ fn create_numbered_backup(path: &Path) -> Result<PathBuf> {
             format!(".backup.{i}")
         });
         let candidate = PathBuf::from(candidate);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(mode);
+        }
+        match options.open(&candidate) {
             Ok(mut out) => {
                 let copied = std::io::copy(&mut source, &mut out).and_then(|_| out.sync_all());
                 if let Err(err) = copied {
@@ -390,7 +399,7 @@ mod tests {
     use tempfile::TempDir;
 
     /// Appending `.backup` / `.backup.N` directly to the actual filename
-    /// preserves uppercase extensions (issue #838 D8) and extensionless names.
+    /// preserves uppercase extensions and extensionless names.
     /// Injection: reverting to `path.with_extension("stalx.backup")` turns
     /// `Demo.STALX` into `Demo.stalx.backup` and fails the assertion.
     #[test]
@@ -414,5 +423,24 @@ mod tests {
         std::fs::write(&bare, b"bare").unwrap();
         let bare_backup = create_numbered_backup(&bare).unwrap();
         assert_eq!(bare_backup, dir.path().join("NoExtension.backup"));
+    }
+
+    /// Creating a numbered backup preserves restrictive Unix permissions
+    /// (`0600`) atomically without exposing a world-readable copy.
+    /// Injection: dropping `OpenOptionsExt::mode(mode)` widens the copy under
+    /// a default `0022` umask and fails the assertion.
+    #[cfg(unix)]
+    #[test]
+    fn numbered_backup_preserves_unix_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = TempDir::new().unwrap();
+        let secret = dir.path().join("Private.STALX");
+        std::fs::write(&secret, b"private survey").unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let backup = create_numbered_backup(&secret).unwrap();
+        let backup_mode = std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777;
+        assert_eq!(backup_mode, 0o600);
     }
 }

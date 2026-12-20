@@ -495,9 +495,9 @@ fn renaming_the_open_project_respects_the_external_modification_guard() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
-/// Issue #838 D8: renaming an open project whose file was deleted/moved on disk
-/// preserves both `EXTERNALLY_MODIFIED` and `FILE_MISSING` at the front of the
-/// error so callers open the missing-file conflict prompt.
+/// Renaming an open project whose file was deleted/moved on disk preserves both
+/// `EXTERNALLY_MODIFIED` and `FILE_MISSING` at the front of the error so
+/// callers open the missing-file conflict prompt.
 #[test]
 fn renaming_the_open_project_after_deletion_preserves_missing_code() {
     let dir = TempDir::new().unwrap();
@@ -522,9 +522,34 @@ fn renaming_the_open_project_after_deletion_preserves_missing_code() {
     assert_eq!(state.get_project_state().unwrap().name, "Cave");
 }
 
-/// Issue #838 D8: both rename failure mappers preserve leading conflict codes
-/// (modified, missing, occupied/exists) and only wrap unstructured I/O or
-/// encode errors behind `"Failed to rename project: "`.
+/// Renaming a closed project whose file was moved or deleted externally before
+/// the rename started emits `EXTERNALLY_MODIFIED: FILE_MISSING:` so the UI
+/// shows the missing-file notice and refreshes Recents.
+/// Injection: mapping `NotFound` to `"Failed to open project: ..."` breaks `starts_with`.
+#[test]
+fn renaming_a_deleted_closed_project_preserves_missing_code() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("gone.stalx");
+    let state = AppState::new().unwrap();
+
+    let r = state.set_project_name_for_path(path, "Renamed".to_string());
+
+    let expected_prefix = format!(
+        "{}: {}: ",
+        super::EXTERNALLY_MODIFIED_CODE,
+        super::FILE_MISSING_MARKER
+    );
+    assert!(
+        r.error
+            .as_deref()
+            .is_some_and(|e| e.starts_with(&expected_prefix)),
+        "expected leading {expected_prefix:?}, got: {r:?}"
+    );
+}
+
+/// Both rename failure mappers preserve leading conflict codes (modified,
+/// missing, occupied/exists) and only wrap unstructured I/O or encode errors
+/// behind `"Failed to rename project: "`.
 #[test]
 fn rename_failure_mappers_preserve_conflict_codes_and_wrap_io_errors() {
     use super::open_file::LocalSaveError;

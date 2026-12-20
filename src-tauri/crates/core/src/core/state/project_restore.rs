@@ -76,11 +76,24 @@ use crate::persistence::stalx_v2::{
 use crate::persistence::{same_file_on_disk, BackupInfo, BackupKind};
 
 /// Where a restore keeps a copy of the file it replaces (`<project>.pre-restore`,
-/// preserving the exact filename and extension casing).
+/// preserving the exact filename and extension casing, or a UTF-8-capped +
+/// full-name-hashed `<prefix>.<hash>.pre-restore` when `<project>.pre-restore`
+/// would exceed 255 bytes).
 pub(super) fn pre_restore_path(project: &Path) -> PathBuf {
-    let mut name = project.as_os_str().to_os_string();
-    name.push(".pre-restore");
-    PathBuf::from(name)
+    const SUFFIX: &str = ".pre-restore";
+    let raw = project
+        .file_name()
+        .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+    if raw.len() + SUFFIX.len() <= super::project_io::MAX_FILENAME_BYTES {
+        let mut name = project.as_os_str().to_os_string();
+        name.push(SUFFIX);
+        return PathBuf::from(name);
+    }
+    let key = super::project_io::fnv1a_48_hex(raw.as_bytes());
+    let tail = format!(".{key}{SUFFIX}");
+    let budget = super::project_io::MAX_FILENAME_BYTES.saturating_sub(tail.len());
+    let base = super::project_io::truncate_utf8_bytes(&raw, budget);
+    project.with_file_name(format!("{base}{tail}"))
 }
 
 impl AppState {

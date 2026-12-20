@@ -75,10 +75,20 @@ export function surfaceSaveFailure(
   });
 }
 
-/** Normalize separators and trailing slashes for comparing two project paths. */
+/** Whether paths are compared case-insensitively on the current OS (Windows/macOS). */
+function isCaseInsensitivePathPlatform(): boolean {
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+  const platform = (nav?.platform ?? '').toLowerCase();
+  const ua = (nav?.userAgent ?? '').toLowerCase();
+  return platform.includes('win') || platform.includes('mac') || ua.includes('windows') || ua.includes('mac os');
+}
+
+/** Normalize separators, Windows verbatim prefix, and trailing slashes for comparing two project paths. */
 function normalizePathForCompare(p: string): string {
-  const slashes = p.replace(/\\/g, '/');
-  return slashes.length > 1 ? slashes.replace(/\/+$/, '') : slashes;
+  const stripped = p.replace(/^\\\\\?\\/, '');
+  const slashes = stripped.replace(/\\/g, '/');
+  const trimmed = slashes.length > 1 ? slashes.replace(/\/+$/, '') : slashes;
+  return isCaseInsensitivePathPlatform() ? trimmed.toLowerCase() : trimmed;
 }
 
 /** Friendly, code-stripped message for a closed-project rename conflict. */
@@ -95,9 +105,10 @@ function closedRenameConflictMessage(error: string): string {
  * - Read-only edit / newer-file rejections get their worded warning notice.
  * - External-modification guard refusals (`EXTERNALLY_MODIFIED`, plus
  *   `FILE_MISSING` / `FILE_EXISTS`) open the Save Conflict dialog when the
- *   target is the currently open project, or show a friendly, code-stripped
- *   toast when renaming a closed project (where Save Conflict would act on
- *   no project or the wrong open project).
+ *   target is the still-open project, or show a friendly, code-stripped toast
+ *   when renaming a closed project (or if the user switched away mid-rename).
+ *   Stale non-rename conflicts whose originating project is no longer open are
+ *   dropped so the dialog never acts on a different open project.
  * - Other failures fall back to the catch-all toast when no modal dialog
  *   owns inline error display.
  */
@@ -107,6 +118,7 @@ export function surfaceCommandFailure(
     command: string;
     args?: Record<string, unknown> | undefined;
     openPath: string | null;
+    projectSwitched?: boolean;
   },
 ): void {
   const ui = useUIStore.getState();
@@ -120,19 +132,21 @@ export function surfaceCommandFailure(
   }
   if (classifySaveError(error) === 'externally-modified') {
     const isRename = context.command === 'set_project_name_for_path';
-    const targetPath = isRename && typeof context.args?.path === 'string'
-      ? context.args.path
-      : context.openPath;
-    const isOpenTarget = context.openPath !== null
-      && targetPath !== null
-      && normalizePathForCompare(context.openPath) === normalizePathForCompare(targetPath);
-    if (isOpenTarget) {
-      ui.openDialog('save-conflict', {
-        error,
-        ...(isRename ? { refreshRecents: true } : {}),
-      });
-    } else {
-      ui.showToast(closedRenameConflictMessage(error ?? ''), TOAST_KEYS.RENAME, 'error');
+    if (isRename) {
+      const targetPath = typeof context.args?.path === 'string' ? context.args.path : null;
+      const isOpenTarget = !context.projectSwitched
+        && context.openPath !== null
+        && targetPath !== null
+        && normalizePathForCompare(context.openPath) === normalizePathForCompare(targetPath);
+      if (isOpenTarget) {
+        ui.openDialog('save-conflict', { error, refreshRecents: true });
+      } else {
+        ui.showToast(closedRenameConflictMessage(error ?? ''), TOAST_KEYS.RENAME, 'error');
+      }
+      return;
+    }
+    if (!context.projectSwitched && context.openPath !== null) {
+      ui.openDialog('save-conflict', { error });
     }
     return;
   }

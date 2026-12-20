@@ -19,7 +19,7 @@ const projectFixture: ProjectMetadata = {
   is_remote: false,
 };
 
-describe('MetadataPanel rename conflict refresh (#838 D8)', () => {
+describe('MetadataPanel rename conflict refresh', () => {
   const setProjectNameForPath = vi.fn();
   const loadRecentProjects = vi.fn();
 

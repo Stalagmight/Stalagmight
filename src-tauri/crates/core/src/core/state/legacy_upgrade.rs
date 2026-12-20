@@ -334,11 +334,10 @@ fn remove_sidecars(original: &Path) -> Result<(), UpgradeError> {
                 removed = true;
                 kill_point(Step::SidecarRemoved);
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidFilename
-                ) => {}
+                if e.kind() == std::io::ErrorKind::InvalidFilename
+                    && super::project_io::filename_exceeds_component_limit(&sidecar) => {}
             Err(error) => {
                 return Err(UpgradeError::Sidecar {
                     path: sidecar,
@@ -453,13 +452,19 @@ fn discard_backup(kept: &Path, original: &Path, expected: &Fingerprint) {
 }
 
 /// Prefix for a hidden sibling staged beside `path`, capped on a UTF-8
-/// boundary so the full sibling name stays within 255-byte filesystem limits.
+/// boundary with a 12-hex hash of the full filename when truncated so two
+/// long-named projects sharing a prefix never collide or delete each other's
+/// staged files.
 fn hidden_sibling_prefix(path: &Path, what: &str) -> String {
     let raw = path
         .file_name()
         .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
-    let base = super::project_io::truncate_utf8_bytes(&raw, 200);
-    format!(".{base}.{what}-")
+    if raw.len() <= 200 {
+        return format!(".{raw}.{what}-");
+    }
+    let key = super::project_io::fnv1a_48_hex(raw.as_bytes());
+    let base = super::project_io::truncate_utf8_bytes(&raw, 180);
+    format!(".{base}.{key}.{what}-")
 }
 
 /// Remove what an upgrade of `original` killed earlier left behind: a staged

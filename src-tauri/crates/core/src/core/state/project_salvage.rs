@@ -30,7 +30,7 @@
 //! edit validates before it commits, so there is nothing to repair in it (0.6.0's
 //! integrity banner and its Repair are gone).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::project_io::{generator, same_file};
 use super::project_restore::name;
@@ -208,7 +208,7 @@ fn repair_v2(path: &Path, bytes: &[u8], fingerprint: &Fingerprint) -> Result<Rep
     project.file_path = None;
     project.touch();
     let repaired = repaired_bytes(&project, &report).map_err(|e| format!("Repair failed: {e}"))?;
-    let backup = numbered_backup(path).map_err(|e| {
+    let backup = recovery::create_numbered_backup(path).map_err(|e| {
         format!(
             "Repair failed: could not keep a copy of {} before repairing it ({e})",
             name(path)
@@ -352,35 +352,6 @@ fn legacy_repaired(
         backup_path: backup.display().to_string(),
         message,
     }
-}
-
-/// `<file>.backup`, else the first free `<file>.backup.N`, holding a copy of
-/// `path` (never overwrites a file).
-fn numbered_backup(path: &Path) -> std::io::Result<PathBuf> {
-    let mut source = std::fs::File::open(path)?;
-    for i in 0..100 {
-        let mut candidate = path.as_os_str().to_os_string();
-        candidate.push(if i == 0 {
-            ".backup".to_string()
-        } else {
-            format!(".backup.{i}")
-        });
-        let candidate = PathBuf::from(candidate);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(mut out) => {
-                std::io::copy(&mut source, &mut out)?;
-                out.sync_all()?;
-                return Ok(candidate);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Err(std::io::Error::other("too many existing backups (100)"))
 }
 
 fn salvage_v2(bytes: &[u8]) -> SalvagedData {

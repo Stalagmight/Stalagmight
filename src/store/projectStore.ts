@@ -683,14 +683,16 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     // identity inside the callback would capture B and run A's line ids against B's
     // lines - which, since line ids are small per-project integers, would mostly RESOLVE.
     const requestProjectKey = get().project?.created_at ?? null;
-    return runSerialized(() => executeCommandInner(command, args, meta, requestProjectKey));
+    const requestOpenPath = get().project?.file_path ?? null;
+    return runSerialized(() => executeCommandInner(command, args, meta, requestProjectKey, requestOpenPath));
   };
 
   const executeCommandInner = async (
     command: string,
     args: Record<string, unknown> | undefined,
     meta: { purpose: string; fields?: Record<string, unknown> },
-    requestProjectKey: string | null
+    requestProjectKey: string | null,
+    requestOpenPath: string | null
   ): Promise<CommandResult> => {
     // Refuse before the IPC leaves: a command issued against a project that is no longer open
     // must not mutate whatever replaced it.
@@ -759,7 +761,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
           surfaceCommandFailure(result.error, {
             command,
             args,
-            openPath: get().project?.file_path ?? null,
+            openPath: requestOpenPath,
+            projectSwitched: lostProject(requestProjectKey),
           });
         }
       }

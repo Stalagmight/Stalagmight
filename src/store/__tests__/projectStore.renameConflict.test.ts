@@ -13,15 +13,16 @@ vi.mock('../../utils/ipc', () => ({
 }));
 
 /**
- * Issue #838 D8: `setProjectNameForPath` routes `EXTERNALLY_MODIFIED` guard
- * refusals through `executeCommand` -> `surfaceCommandFailure`:
+ * `setProjectNameForPath` routes `EXTERNALLY_MODIFIED` guard refusals through
+ * `executeCommand` -> `surfaceCommandFailure`:
  * - renaming the currently open project opens `save-conflict` with
  *   `refreshRecents: true` (preserving modified / missing / exists variants);
- * - renaming a closed project (no project open, or a different project open)
- *   never opens `save-conflict` against the wrong session and instead shows a
- *   friendly, code-stripped toast.
+ * - renaming a closed project (no project open, a different project open, or
+ *   when the project switched while the rename was in flight) never opens
+ *   `save-conflict` against the wrong session and instead shows a friendly,
+ *   code-stripped toast.
  */
-describe('projectStore setProjectNameForPath conflict routing (#838 D8)', () => {
+describe('projectStore setProjectNameForPath conflict routing', () => {
   let showToast: ReturnType<typeof vi.fn>;
   let openDialog: ReturnType<typeof vi.fn>;
   let refreshProjectState: ReturnType<typeof vi.fn>;
@@ -75,6 +76,29 @@ describe('projectStore setProjectNameForPath conflict routing (#838 D8)', () => 
     expect(openDialog).not.toHaveBeenCalled();
     expect(showToast).toHaveBeenCalledWith(
       i18n.t('globalView.metadata.renameConflict.missing'),
+      'rename',
+      'error',
+    );
+  });
+
+  it('never opens save-conflict on a newly opened project when a closed rename fails mid-flight', async () => {
+    // Closed rename starts with no project open; while in flight, user opens B.
+    invokeIpcMock.mockImplementation(async () => {
+      useProjectStore.setState({
+        project: { file_path: '/caves/B.stalx', created_at: '2026-02-02T00:00:00Z', lines: [] },
+      } as never);
+      return {
+        success: false,
+        error: `${EXTERNALLY_MODIFIED}: /caves/B.stalx was changed by another program`,
+      };
+    });
+
+    const result = await useProjectStore.getState().setProjectNameForPath('/caves/B.stalx', 'Renamed');
+
+    expect(result.success).toBe(false);
+    expect(openDialog).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith(
+      i18n.t('globalView.metadata.renameConflict.changed'),
       'rename',
       'error',
     );
