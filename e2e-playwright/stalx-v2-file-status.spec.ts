@@ -191,10 +191,10 @@ test.describe('.stalx v2 file status', () => {
     expect(await isDirty(page)).toBe(true);
   });
 
-  // #838 D4: a failed reload ("Use the file's version") keeps the open dirty
-  // session, so the autosave warning banner must stay visible and autosave must
-  // stay paused (no countdown resuming) until a replacement succeeds.
-  test('a failed reload keeps the autosave warning banner and stays paused until reload succeeds (#838 D4)', async ({ page }) => {
+  // A failed reload ("Use the file's version") keeps the open dirty session, so
+  // the autosave warning banner must stay visible and autosave must stay paused
+  // (no countdown resuming, even on further edits) until a replacement succeeds.
+  test('a failed reload keeps the autosave warning banner and stays paused until reload succeeds', async ({ page }) => {
     await createProject(page, 'Failed Reload Keeps Banner');
     await makeDirty(page);
     await page.evaluate(() => (window as unknown as MockWindow).__MOCK_SET_EXTERNALLY_MODIFIED__(true));
@@ -206,6 +206,7 @@ test.describe('.stalx v2 file status', () => {
 
     const banner = page.getByTestId('autosave-banner');
     await expect(banner).toBeVisible();
+    await expect(page.getByTestId('save-status')).toContainText("Auto-save didn't run");
 
     await page.getByTestId('autosave-save-button').click();
     const dialog = page.getByTestId('save-conflict-dialog');
@@ -216,11 +217,15 @@ test.describe('.stalx v2 file status', () => {
     await page.getByTestId('save-conflict-reload').click();
     await expect(page.getByTestId('save-conflict-error')).toContainText('your unsaved changes were kept');
 
-    // Choose "Decide later": the banner must still be visible and no countdown resumes.
+    // Choose "Decide later": the banner must stay visible and even another edit
+    // while unresolved must not restart the autosave countdown.
     await page.getByTestId('save-conflict-cancel').click();
     await expect(dialog).toHaveCount(0);
     await expect(banner).toBeVisible();
     expect(await isDirty(page)).toBe(true);
+    await makeDirty(page);
+    await expect(banner).toBeVisible();
+    await expect(page.getByTestId('save-status')).toContainText("Auto-save didn't run");
     await expect(page.getByTestId('save-status')).not.toContainText(/Auto-save in \d+s/);
 
     // Once the file is readable again and reload succeeds, the banner clears.

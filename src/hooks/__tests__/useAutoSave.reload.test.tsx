@@ -1,10 +1,10 @@
 /**
- * #838 D4: A failed reload (or failed open / new project) must NOT clear
+ * A failed reload (or failed open / new project) must NOT clear
  * `autosaveFailure` / `autosaveFailureKind` or resume the autosave countdown
  * while the dirty project and its unsaved edits remain open. Those fields
  * reset only once a replacement session commits (successful reload/open,
- * successful new project, or close), and no autosave retry fires while a
- * load/reload is pending or after it fails.
+ * successful new project, tree replacement, or close), and no autosave retry
+ * fires while a load/reload is pending or after it fails.
  *
  * `.tsx` is load-bearing - `vite.config.ts` routes only `*.test.tsx` to jsdom.
  */
@@ -34,7 +34,9 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 import { useAutoSave } from '../useAutoSave';
 import { useProjectStore } from '../../store/projectStore';
+import { useSpeleoStore } from '../../store/speleoStore';
 import { useUIStore } from '../../store/uiStore';
+import { applySpeleoTreeReplacement } from '../../utils/speleoTreeReplacement';
 import type { CommandResult } from '../../types/commands';
 import type { DisplaySettings } from '../../types/loading';
 
@@ -117,7 +119,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-describe('useAutoSave across reload / open / new-project transitions (#838 D4)', () => {
+describe('useAutoSave across reload / open / new-project transitions', () => {
   let saveCalls: number;
   let nextSaveResult: () => CommandResult;
 
@@ -484,5 +486,120 @@ describe('useAutoSave across reload / open / new-project transitions (#838 D4)',
     });
     expect(useProjectStore.getState().autosaveFailure).toBeNull();
     expect(hook.result.current.status).toBe('pending');
+  });
+
+  it('cancels an armed countdown and enters error immediately when an external autosave records a pausing failure', async () => {
+    const hook = renderHook(() => useAutoSave());
+    act(() => {
+      useProjectStore.setState({ isDirty: true });
+    });
+    expect(hook.result.current.status).toBe('pending');
+    expect(hook.result.current.countdown).toBe(1);
+
+    // Another caller (e.g. post-push flush) triggers saveProject(undefined, true)
+    // before the 1s debounce fires and hits EXTERNALLY_MODIFIED.
+    await act(async () => {
+      const res = await useProjectStore.getState().saveProject(undefined, true);
+      expect(res.success).toBe(false);
+    });
+
+    expect(saveCalls).toBe(1);
+    expect(hook.result.current.status).toBe('error');
+    expect(hook.result.current.countdown).toBe(0);
+
+    // Advancing past the original timer and making another edit must not retry.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(saveCalls).toBe(1);
+    act(() => {
+      useProjectStore.setState({ projectTreeGeneration: 2, isDirty: true });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(saveCalls).toBe(1);
+    expect(hook.result.current.status).toBe('error');
+  });
+
+  it.each(['success', 'failure'] as const)(
+    'recovers cleanly when an in-flight autosave (%s) is dropped by a failed reload',
+    async (outcome) => {
+      const pendingSave = deferred<CommandResult>();
+      const prevImpl = invokeIpcMock.getMockImplementation()!;
+      let firstSave = true;
+      invokeIpcMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+        if (command === 'save_project') {
+          saveCalls += 1;
+          if (firstSave) {
+            firstSave = false;
+            return pendingSave.promise;
+          }
+          return SAVED_RESULT;
+        }
+        return prevImpl(command, args);
+      });
+
+      const hook = renderHook(() => useAutoSave());
+      act(() => {
+        useProjectStore.setState({ isDirty: true });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(saveCalls).toBe(1);
+      expect(hook.result.current.status).toBe('saving');
+
+      // A reload starts (bumping loading.clientOpId) and fails while save_project is in flight.
+      reloadBinaryMock.mockRejectedValueOnce(new Error('File is unreadable'));
+      await act(async () => {
+        const res = await useProjectStore.getState().loadProject('/cave.stalx', { reload: true });
+        expect(res.success).toBe(false);
+      });
+
+      // The in-flight save now settles; projectSaveActions drops it because clientOpId moved.
+      await act(async () => {
+        pendingSave.resolve(outcome === 'success' ? SAVED_RESULT : EXTERNALLY_MODIFIED_RESULT);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      // Neither stuck in 'saving' nor showing phantom 'error' without a banner.
+      expect(useProjectStore.getState().autosaveFailure).toBeNull();
+      expect(hook.result.current.status).toBe('idle');
+
+      // A subsequent edit still autosaves normally (savingRef was not leaked).
+      act(() => {
+        useProjectStore.setState({ projectTreeGeneration: 2, isDirty: true });
+      });
+      expect(hook.result.current.status).toBe('pending');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(saveCalls).toBe(2);
+      expect(useProjectStore.getState().isDirty).toBe(false);
+    },
+  );
+
+  it('resets to idle without flashing saved when an in-place SpeleoDB tree replacement commits', async () => {
+    const hook = await reachPausedExternalChange();
+    useProjectStore.setState({
+      refreshProjectState: vi.fn(async () => {}),
+      checkHistoryDiscarded: vi.fn(async () => {}),
+      checkFileStatus: vi.fn(async () => {}),
+    } as never);
+    useSpeleoStore.setState({
+      refreshLinkStatus: vi.fn(async () => {}),
+    } as never);
+
+    await act(async () => {
+      const applied = await applySpeleoTreeReplacement(undefined, true);
+      expect(applied).toBe(true);
+    });
+
+    expect(useProjectStore.getState().isDirty).toBe(false);
+    expect(useProjectStore.getState().autosaveFailure).toBeNull();
+    expect(useProjectStore.getState().autosaveFailureKind).toBeNull();
+    // Must not flash 'saved' over discarded edits.
+    expect(hook.result.current.status).toBe('idle');
   });
 });

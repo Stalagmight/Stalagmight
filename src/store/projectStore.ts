@@ -156,7 +156,7 @@ function nextProjectTreeGeneration(): number {
 
 let projectOpenGenerationCounter = 0;
 
-function nextProjectOpenGeneration(): number {
+export function nextProjectOpenGeneration(): number {
   projectOpenGenerationCounter += 1;
   return projectOpenGenerationCounter;
 }
@@ -939,7 +939,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
       },
       // Do not clear autosaveFailure/autosaveFailureKind here: if this load,
       // reload, or create fails, the previous dirty project stays open and its
-      // warning banner and paused autosave must stay intact (#838 D4).
+      // warning banner and paused autosave must stay intact.
     });
     return newClientOpId;
   },

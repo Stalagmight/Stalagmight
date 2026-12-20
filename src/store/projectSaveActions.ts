@@ -15,7 +15,7 @@ import { noticeOlderVersionsDropFixes } from '../utils/gpsFixSaveNotice';
  * `HISTORY_BANNER_CLEARED` and `FILE_STATUS_CLEARED`). Reset only when a
  * replacement session commits (load, reload, create, close, delete, or remote
  * tree swap), when a save lands, or when the user dismisses the banner - never
- * when a load/reload merely starts (#838 D4).
+ * when a load/reload merely starts.
  */
 export const AUTOSAVE_FAILURE_CLEARED = {
   autosaveFailure: null,
@@ -42,6 +42,7 @@ export function createSaveProjectAction(
     let ownerPath = issued.project?.file_path;
     const current = () => get().project?.file_path === ownerPath &&
       get().project?.created_at === issued.project?.created_at &&
+      get().projectOpenGeneration === issued.projectOpenGeneration &&
       get().loading.clientOpId === issued.loading.clientOpId;
     const result = await invokeIpc<CommandResult>(
       command,

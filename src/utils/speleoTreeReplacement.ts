@@ -1,5 +1,5 @@
 import { useGasPlanStore } from '../store/gasPlanStore';
-import { useProjectStore } from '../store/projectStore';
+import { nextProjectOpenGeneration, useProjectStore } from '../store/projectStore';
 import {
   speleoProjectSessionStillCurrent,
   type SpeleoProjectSessionIdentity,
@@ -49,8 +49,7 @@ export async function applySpeleoTreeReplacement(
     await useProjectStore.getState().refreshProjectState();
     if (issuedFor && !speleoProjectSessionStillCurrent(issuedFor)) return false;
 
-    useProjectStore.setState({ isDirty: false });
-    // [#473] Re-ask whether the SWAPPED tree could read its history.
+    // Re-ask whether the SWAPPED tree could read its history.
     //
     // This seam is the reason the check belongs here rather than in the App effect that
     // normally drives it. That effect keys on `file_path` + `isLoading`, and an in-place
@@ -58,26 +57,31 @@ export async function applySpeleoTreeReplacement(
     // the SAME path (`speleodb_revisions.rs`), and the frontend deliberately does not
     // call `loadProject` (it would short-circuit on the already-open project, and
     // its `cancel_loading` would move the backend's session on and end the edit
-    // session the reload kept: sdbdemo2 issues 1 and 2), so the effect never re-fires. Without this a restored revision with an unreadable history
+    // session the reload kept), so the effect never re-fires. Without this a restored revision with an unreadable history
     // showed no banner at all, and restoring a clean revision left the previous tree's
     // banner standing over a healthy project.
     //
-    // Both fields are reset in ONE synchronous write, before the async re-read. Clearing
-    // only the dismissal would leave the PREVIOUS tree's `historyDiscarded` on screen
-    // until the reply lands, which flashes a false data-loss banner over a healthy
-    // project - the reply then corrects it, but the flash is the same wrong claim the
-    // banner exists to avoid making.
+    // All per-session state resets in ONE synchronous write, before the async re-read,
+    // advancing `projectOpenGeneration` on a real replacement so autosave drops any
+    // pre-swap timers/saves and returns to idle without flashing "Saved" over
+    // discarded edits.
     if (treeReplaced) {
-      // A revision from SpeleoDB replaced the copy: the open's "copy may be out of
-      // date" / "SpeleoDB has a newer revision ... which is older" toast no longer
-      // describes what is on screen (sdbdemo2 P3: it stayed up after Resume
-      // editing had downloaded that revision).
+      // A revision from SpeleoDB replaced the copy: the open's offline-open toast
+      // no longer describes what is on screen.
       ui.dismissToastsByKey(TOAST_KEYS.SPELEODB_OFFLINE_OPEN);
-      useProjectStore.setState({ ...AUTOSAVE_FAILURE_CLEARED, ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED });
+      useProjectStore.setState({
+        projectOpenGeneration: nextProjectOpenGeneration(),
+        isDirty: false,
+        ...AUTOSAVE_FAILURE_CLEARED,
+        ...HISTORY_BANNER_CLEARED,
+        ...FILE_STATUS_CLEARED,
+      });
       void useProjectStore.getState().checkHistoryDiscarded();
       // The new bytes may be a version 2 file a newer Stalagmight wrote, or an
       // old-format revision the backend converted: ask about them as a load does.
       void useProjectStore.getState().checkFileStatus();
+    } else {
+      useProjectStore.setState({ isDirty: false, ...AUTOSAVE_FAILURE_CLEARED });
     }
     await useSpeleoStore.getState().refreshLinkStatus();
     if (issuedFor && !speleoProjectSessionStillCurrent(issuedFor)) return false;
