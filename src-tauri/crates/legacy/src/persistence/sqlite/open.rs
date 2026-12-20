@@ -88,8 +88,13 @@ impl Database {
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
         conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, max_value_bytes)?;
-        let expires = std::time::Instant::now() + deadline;
-        conn.progress_handler(1_000, Some(move || std::time::Instant::now() > expires))?;
+        let expires = std::time::Instant::now().checked_add(deadline);
+        if let Some(expires) = expires {
+            if std::time::Instant::now() >= expires {
+                anyhow::bail!("interrupted: Downloaded SQLite processing deadline exceeded");
+            }
+            conn.progress_handler(1_000, Some(move || std::time::Instant::now() >= expires))?;
+        }
         // SQLite's guidance for untrusted files: no memory-mapping (a crafted
         // page is read through the checked path), validate cell sizes as pages
         // are read, and keep temporary sort data on disk, not in RAM.
@@ -110,13 +115,13 @@ impl Database {
             let mut statement = db.conn.prepare(&format!("SELECT * FROM \"{quoted}\""))?;
             let mut rows = statement.query([])?;
             while rows.next()?.is_some() {
-                if std::time::Instant::now() > expires {
-                    anyhow::bail!("Downloaded SQLite processing deadline exceeded");
+                if expires.is_some_and(|e| std::time::Instant::now() >= e) {
+                    anyhow::bail!("interrupted: Downloaded SQLite processing deadline exceeded");
                 }
             }
         }
-        if std::time::Instant::now() > expires {
-            anyhow::bail!("Downloaded SQLite processing deadline exceeded");
+        if expires.is_some_and(|e| std::time::Instant::now() >= e) {
+            anyhow::bail!("interrupted: Downloaded SQLite processing deadline exceeded");
         }
         Ok(db)
     }
