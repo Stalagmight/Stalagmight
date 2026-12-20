@@ -147,4 +147,17 @@ describe('useGlobalViewStore.invalidateGeometry', () => {
     expect(useGlobalViewStore.getState().getLoadingState(ALPHA)).toBe('idle');
     expect(useGlobalViewStore.getState().geometryStates.has(ALPHA)).toBe(false);
   });
+
+  it('clearGeometryCache clears state without bumping invalidationVersion', async () => {
+    invokeIpc.mockResolvedValueOnce(makeGeometry(80));
+    await useGlobalViewStore.getState().loadGeometry(ALPHA);
+    const versionBefore = useGlobalViewStore.getState().invalidationVersion;
+
+    useGlobalViewStore.getState().clearGeometryCache();
+
+    const after = useGlobalViewStore.getState();
+    expect(after.geometryData.size).toBe(0);
+    expect(after.geometryStates.size).toBe(0);
+    expect(after.invalidationVersion).toBe(versionBefore);
+  });
 });

@@ -391,6 +391,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
       setWebgl2Unavailable(true);
       return;
     }
+    setWebgl2Unavailable(false);
     map.current = created;
 
     // Disable rotation
@@ -662,7 +663,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
   // Update survey layer selection when selected systems change (from store)
   useEffect(() => {
     surveyLayerRef.current?.setSelectedSystems(selectedSystemIds);
-  }, [selectedSystemIds]);
+  }, [selectedSystemIds, mapLoaded]);
 
   // Apply theme colors to survey layer when theme changes
   useEffect(() => {
@@ -676,7 +677,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     if (surveyLayerRef.current) {
       surveyLayerRef.current.setPrecision(precision);
     }
-  }, [precision]);
+  }, [precision, mapLoaded]);
 
   // Sync search filter to survey layer (searchTerm is owned by GlobalView, passed as prop)
   useEffect(() => {

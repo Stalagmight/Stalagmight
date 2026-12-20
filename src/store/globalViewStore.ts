@@ -223,7 +223,6 @@ export const useGlobalViewStore = create<GlobalViewStore>((set, get) => ({
     set((state) => ({
       generation: state.generation + 1,
       fileGenerations: new Map(),
-      invalidationVersion: state.invalidationVersion + 1,
       geometryStates: new Map(),
       geometryData: new Map(),
     }));

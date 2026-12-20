@@ -1,13 +1,14 @@
-import { act, render, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectMetadata } from '../../../types/project';
+import type { SpeleoLocalStateMap } from '../../../utils/speleoLocalState';
 
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => undefined) }));
 
-const fetchSpeleoLocalStates = vi.fn();
+const fetchSpeleoLocalStates = vi.fn<(projectIds: string[]) => Promise<SpeleoLocalStateMap>>();
 vi.mock('../../../utils/speleoLocalState', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../utils/speleoLocalState')>()),
-  fetchSpeleoLocalStates: (...args: unknown[]) => fetchSpeleoLocalStates(...args),
+  fetchSpeleoLocalStates: (ids: string[]) => fetchSpeleoLocalStates(ids),
 }));
 
 const invokeIpc = vi.fn();
@@ -40,6 +41,19 @@ const linkedRecent: ProjectMetadata = {
   speleodb_project_id: SPELEO_ID,
 };
 
+function makeLocalState(hasUnpushedEdits: boolean): SpeleoLocalStateMap {
+  return {
+    [SPELEO_ID]: {
+      has_local_copy: true,
+      has_unpushed_edits: hasUnpushedEdits,
+      last_edit_at: hasUnpushedEdits ? '2026-11-21T12:05:00.000Z' : null,
+      is_open: false,
+      state_unknown: false,
+      lock_claimed_here: false,
+    },
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   if (typeof globalThis.ResizeObserver === 'undefined') {
@@ -54,9 +68,7 @@ beforeEach(() => {
     if (command === 'speleodb_cached_projects') return [];
     return undefined;
   });
-  fetchSpeleoLocalStates.mockResolvedValue({
-    [SPELEO_ID]: { has_local_edits: false, state_unknown: false },
-  });
+  fetchSpeleoLocalStates.mockResolvedValue(makeLocalState(false));
   useProjectStore.setState({
     recentProjects: [linkedRecent],
     loadRecentProjects: vi.fn(async () => {}),
@@ -85,23 +97,34 @@ beforeEach(() => {
 });
 
 describe('GlobalView SpeleoDB local-state refresh after recovery invalidation', () => {
-  it('re-fetches SpeleoDB local states for unchanged project IDs when invalidateGeometry runs', async () => {
+  it('re-fetches SpeleoDB local states and updates the card accent on invalidateGeometry, but not on clearGeometryCache', async () => {
     render(<GlobalView />);
 
-    // Initial mount fetches once for the linked project ID.
+    const cardTestId = `system-card-${encodeURIComponent(LINKED_PATH)}`;
     await waitFor(() => expect(fetchSpeleoLocalStates).toHaveBeenCalledTimes(1));
     expect(fetchSpeleoLocalStates).toHaveBeenLastCalledWith([SPELEO_ID]);
+    await waitFor(() =>
+      expect(screen.getByTestId(cardTestId)).toHaveAttribute('data-local-edits', 'false'),
+    );
 
-    // After repair/restore sets unpushed_edits on disk, invalidateGeometry bumps
-    // invalidationVersion -> GlobalView reloads local states even though the ID set did not change.
-    fetchSpeleoLocalStates.mockResolvedValueOnce({
-      [SPELEO_ID]: { has_local_edits: true, state_unknown: false },
+    // clearGeometryCache (entering single-system view) must NOT re-fetch local states.
+    act(() => {
+      useGlobalViewStore.getState().clearGeometryCache();
     });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(fetchSpeleoLocalStates).toHaveBeenCalledTimes(1);
+
+    // After repair/restore writes unpushed_edits on disk, invalidateGeometry bumps
+    // invalidationVersion -> GlobalView reloads local states and updates the card accent.
+    fetchSpeleoLocalStates.mockResolvedValueOnce(makeLocalState(true));
     act(() => {
       useGlobalViewStore.getState().invalidateGeometry(LINKED_PATH);
     });
 
     await waitFor(() => expect(fetchSpeleoLocalStates).toHaveBeenCalledTimes(2));
     expect(fetchSpeleoLocalStates).toHaveBeenLastCalledWith([SPELEO_ID]);
+    await waitFor(() =>
+      expect(screen.getByTestId(cardTestId)).toHaveAttribute('data-local-edits', 'true'),
+    );
   });
 });

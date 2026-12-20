@@ -5,6 +5,8 @@ import type { SurveyGeometry } from '../../../types/survey';
 
 const mocks = vi.hoisted(() => {
   const layerUpdates: unknown[][] = [];
+  const selectedUpdates: Array<Set<string>> = [];
+  const precisionUpdates: unknown[] = [];
   let hasDataValue = false;
   const popupRemovals: number[] = [];
   let popupCounter = 0;
@@ -19,9 +21,13 @@ const mocks = vi.hoisted(() => {
     hasData() {
       return hasDataValue;
     }
-    setSelectedSystems() {}
+    setSelectedSystems(ids: Set<string>) {
+      selectedUpdates.push(new Set(ids));
+    }
     applyThemeColors() {}
-    setPrecision() {}
+    setPrecision(p: unknown) {
+      precisionUpdates.push(p);
+    }
     setSearchFilter() {}
     setVisible() {}
     destroy() {}
@@ -146,11 +152,15 @@ const mocks = vi.hoisted(() => {
 
   return {
     layerUpdates,
+    selectedUpdates,
+    precisionUpdates,
     popupRemovals,
     getMapCreateCount: () => mapCreateCount,
     getMapRemoveCount: () => mapRemoveCount,
     reset() {
       layerUpdates.length = 0;
+      selectedUpdates.length = 0;
+      precisionUpdates.length = 0;
       hasDataValue = false;
       popupRemovals.length = 0;
       popupCounter = 0;
@@ -426,6 +436,54 @@ describe('GlobalViewMap geometry invalidation and error stability', () => {
 
       await waitFor(() => expect(mocks.getMapCreateCount()).toBe(2));
       await waitFor(() => expect(loadGeometryBatch).toHaveBeenCalledTimes(2));
+      // Fresh GlobalSurveyLayer receives current selection and precision once mapLoaded turns true.
+      expect(mocks.selectedUpdates.length).toBeGreaterThanOrEqual(2);
+      expect(mocks.precisionUpdates.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      useGlobalViewStore.setState({ loadGeometryBatch: origBatch });
+    }
+  });
+
+  it('does not re-trigger loadGeometryBatch when clearGeometryCache runs while entering single-system view', async () => {
+    const loadGeometryBatch = vi.fn(async () => {});
+    const origBatch = useGlobalViewStore.getState().loadGeometryBatch;
+    useGlobalViewStore.setState({
+      loadGeometryBatch,
+      geometryStates: new Map([[ALPHA, { state: 'loaded', geometry: sampleGeom }]]),
+      geometryData: new Map([[ALPHA, sampleGeom]]),
+    });
+
+    const projects = [alphaProject];
+    try {
+      const { rerender } = render(
+        <GlobalViewMap
+          projects={projects}
+          selectedProjectId={null}
+          onProjectSelect={() => {}}
+          onProjectOpen={() => {}}
+          geometryData={useGlobalViewStore.getState().geometryData}
+          geometryStates={useGlobalViewStore.getState().geometryStates}
+        />,
+      );
+
+      await waitFor(() => expect(loadGeometryBatch).toHaveBeenCalledTimes(1));
+
+      act(() => {
+        useGlobalViewStore.getState().clearGeometryCache();
+      });
+      rerender(
+        <GlobalViewMap
+          projects={projects}
+          selectedProjectId={null}
+          onProjectSelect={() => {}}
+          onProjectOpen={() => {}}
+          geometryData={useGlobalViewStore.getState().geometryData}
+          geometryStates={useGlobalViewStore.getState().geometryStates}
+        />,
+      );
+
+      await new Promise((r) => setTimeout(r, 50));
+      expect(loadGeometryBatch).toHaveBeenCalledTimes(1);
     } finally {
       useGlobalViewStore.setState({ loadGeometryBatch: origBatch });
     }

@@ -47,15 +47,16 @@ export default function CorruptionRecoveryDialog() {
   // Close, Open Project, or dismisses the dialog).
   const refreshAfterRecovery = useCallback(async (recoveredPath: string) => {
     try {
-      await Promise.all([
-        loadRecentProjects(),
-        useSpeleoCacheStore.getState().refresh(),
-      ]);
+      await loadRecentProjects();
     } catch (e) {
       console.error('Failed to refresh recent projects after recovery:', e);
     } finally {
+      // Flush invalidation in the same turn as loadRecentProjects so a mounted
+      // GlobalViewMap never renders new metadata paired with stale geometry or
+      // kicks off a duplicate geometry load before invalidation runs.
       useGlobalViewStore.getState().invalidateGeometry(recoveredPath);
     }
+    void useSpeleoCacheStore.getState().refresh();
   }, [loadRecentProjects]);
 
   // ── Attempt Repair ──────────────────────────────────────────────
