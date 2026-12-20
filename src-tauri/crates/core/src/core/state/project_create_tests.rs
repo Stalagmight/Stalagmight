@@ -527,15 +527,9 @@ fn create_rejects_malformed_save_paths_empty_names_and_file_parents() {
         dir.path().join(".."),
     ] {
         let err = state
-            .do_create_project_full(
-                "Valid Name".to_string(),
-                None,
-                None,
-                Some(bad.clone()),
-                false,
-            )
+            .do_create_project_full("Valid Name".to_string(), None, None, Some(bad), false)
             .err()
-            .unwrap_or_else(|| panic!("expected invalid save_path {bad:?} to fail"));
+            .expect("invalid save_path must fail");
         assert_eq!(err.code, "IO");
     }
 
@@ -557,13 +551,7 @@ fn create_rejects_malformed_save_paths_empty_names_and_file_parents() {
     let dir_target = dir.path().join("DirTarget.stalx");
     std::fs::create_dir(&dir_target).expect("mkdir target");
     let err = state
-        .do_create_project_full(
-            "DirTarget".to_string(),
-            None,
-            None,
-            Some(dir_target.clone()),
-            false,
-        )
+        .do_create_project_full("DirTarget".to_string(), None, None, Some(dir_target), false)
         .err()
         .expect("directory at target path must fail");
     assert_eq!(err.code, "IO");
