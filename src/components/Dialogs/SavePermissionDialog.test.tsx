@@ -86,8 +86,10 @@ describe('SavePermissionDialog - Open System Settings', () => {
     } as never);
     render(<SavePermissionDialog />);
 
-    expect(screen.getByTestId('save-permission-dialog').textContent).toContain(
-      'create this project',
-    );
+    const text = screen.getByTestId('save-permission-dialog').textContent;
+    expect(text).toContain('create this project');
+    expect(text).toContain('Your existing projects were not changed.');
+    expect(text).not.toContain('Your data is not corrupted.');
+    expect(text).toContain('Choose a writable folder');
   });
 });
