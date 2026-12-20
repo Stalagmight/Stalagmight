@@ -303,7 +303,7 @@ test.describe('Corruption Recovery Dialog', () => {
     await expect(dialog).toContainText('UNIQUE constraint violated');
   });
 
-  test('successful Attempt Repair refreshes recents and invalidates only the repaired project map cache (D6)', async ({ page }) => {
+  test('successful Attempt Repair refreshes recents and invalidates only the repaired project map cache', async ({ page }) => {
     const CORRUPT = '/mock/corrupt-project.stalx';
     const OTHER = '/projects/cave-beta.stalx';
 

@@ -206,7 +206,7 @@ export default function GlobalView() {
   // Note: Context menu escape is handled in the main keyboard handler below
 
   // Access global view store for lazy loading and selection
-  const { geometryData, geometryStates, selectedSystemIds } = useGlobalViewStore();
+  const { geometryData, geometryStates, selectedSystemIds, invalidationVersion } = useGlobalViewStore();
 
   // Sync store selection to local state when map Ctrl+click changes store
   // This ensures keyboard shortcuts work with map multi-selection
@@ -686,6 +686,16 @@ export default function GlobalView() {
     [recentProjects, remoteSummaries]
   );
   const { states: localStates, loaded: localStatesLoaded, reload: reloadLocalStates } = useSpeleoLocalStates(localStateIds);
+  // Re-read SpeleoDB local-edits state when an on-disk repair or restore
+  // invalidates cached survey state: `useSpeleoLocalStates` keys off the sorted
+  // project-id set, which is unchanged when a linked file is repaired or
+  // restored in place.
+  const lastInvalidationVersionRef = useRef(invalidationVersion);
+  useEffect(() => {
+    if (invalidationVersion === lastInvalidationVersionRef.current) return;
+    lastInvalidationVersionRef.current = invalidationVersion;
+    reloadLocalStates();
+  }, [invalidationVersion, reloadLocalStates]);
   // SpeleoDB projects a recent file is linked to (every recent, hidden or not, as
   // the held-lock prompt reads them): a lock of this account on one of them may
   // be this computer's, so its card never says "not by this computer".

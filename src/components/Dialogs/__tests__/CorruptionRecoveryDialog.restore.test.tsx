@@ -83,6 +83,7 @@ beforeEach(() => {
     if (command === 'restore_from_backup') return 'Restored the original from before the upgrade to the new format.';
     if (command === 'attempt_repair') return { success: true, message: 'Repaired the project.', backup_path: REPAIR };
     if (command === 'list_recent_projects') return recentList;
+    if (command === 'speleodb_cached_projects') return [];
     return undefined;
   });
   useProjectStore.setState({ recentProjects: [beforeMetadata] });
@@ -105,6 +106,7 @@ beforeEach(() => {
 
 const restoreCalls = () => invokeIpc.mock.calls.filter(([command]) => command === 'restore_from_backup');
 const recentCalls = () => invokeIpc.mock.calls.filter(([command]) => command === 'list_recent_projects');
+const cachedCopiesCalls = () => invokeIpc.mock.calls.filter(([command]) => command === 'speleodb_cached_projects');
 
 describe('CorruptionRecoveryDialog restore-only', () => {
   it('lists the backups at once and offers no damaged-file option', async () => {
@@ -255,8 +257,8 @@ describe('restore wording', () => {
   });
 });
 
-describe('D6: recents metadata refresh and overview map cache invalidation', () => {
-  it('refreshes recents and invalidates only the restored file immediately on Restore -> Close', async () => {
+describe('recents metadata refresh and overview map cache invalidation after recovery', () => {
+  it('refreshes recents, SpeleoDB cached copies, and invalidates only the restored file immediately on Restore -> Close', async () => {
     render(<CorruptionRecoveryDialog />);
     await waitFor(() => expect(screen.getByTestId('recovery-backup-item-0')).toBeInTheDocument());
 
@@ -267,6 +269,7 @@ describe('D6: recents metadata refresh and overview map cache invalidation', () 
 
     // Already refreshed before the user clicks Close.
     expect(recentCalls()).toHaveLength(1);
+    expect(cachedCopiesCalls()).toHaveLength(1);
     expect(useProjectStore.getState().recentProjects).toEqual([restoredMetadata]);
     expect(useGlobalViewStore.getState().geometryData.has(PATH)).toBe(false);
     expect(useGlobalViewStore.getState().getLoadingState(PATH)).toBe('idle');
@@ -319,6 +322,7 @@ describe('D6: recents metadata refresh and overview map cache invalidation', () 
     await waitFor(() => expect(screen.getByText('Repair Succeeded')).toBeInTheDocument());
 
     expect(recentCalls()).toHaveLength(1);
+    expect(cachedCopiesCalls()).toHaveLength(1);
     expect(useProjectStore.getState().recentProjects).toEqual([restoredMetadata]);
     expect(useGlobalViewStore.getState().getLoadingState(PATH)).toBe('idle');
     expect(useGlobalViewStore.getState().geometryData.has(PATH)).toBe(false);
@@ -331,6 +335,7 @@ describe('D6: recents metadata refresh and overview map cache invalidation', () 
     await waitFor(() => expect(screen.getByTestId('recovery-backup-item-0')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('recovery-backup-cancel'));
     expect(recentCalls()).toHaveLength(0);
+    expect(cachedCopiesCalls()).toHaveLength(0);
     expect(useProjectStore.getState().recentProjects).toEqual([beforeMetadata]);
     expect(useGlobalViewStore.getState().geometryData.get(PATH)).toEqual(cachedGeom);
     unmount();
@@ -348,6 +353,7 @@ describe('D6: recents metadata refresh and overview map cache invalidation', () 
     fireEvent.click(screen.getByTestId('recovery-backup-restore'));
     await waitFor(() => expect(screen.getByText('Restore Failed')).toBeInTheDocument());
     expect(recentCalls()).toHaveLength(0);
+    expect(cachedCopiesCalls()).toHaveLength(0);
     expect(useProjectStore.getState().recentProjects).toEqual([beforeMetadata]);
     expect(useGlobalViewStore.getState().geometryData.get(PATH)).toEqual(cachedGeom);
     r2.unmount();
@@ -366,6 +372,7 @@ describe('D6: recents metadata refresh and overview map cache invalidation', () 
     fireEvent.click(screen.getByTestId('recovery-attempt-repair'));
     await waitFor(() => expect(screen.getByText('Repair Incomplete')).toBeInTheDocument());
     expect(recentCalls()).toHaveLength(0);
+    expect(cachedCopiesCalls()).toHaveLength(0);
     expect(useProjectStore.getState().recentProjects).toEqual([beforeMetadata]);
     expect(useGlobalViewStore.getState().geometryData.get(PATH)).toEqual(cachedGeom);
     r3.unmount();
@@ -380,6 +387,7 @@ describe('D6: recents metadata refresh and overview map cache invalidation', () 
     fireEvent.click(screen.getByTestId('recovery-attempt-repair'));
     await waitFor(() => expect(screen.getByText('Repair Failed')).toBeInTheDocument());
     expect(recentCalls()).toHaveLength(0);
+    expect(cachedCopiesCalls()).toHaveLength(0);
     expect(useProjectStore.getState().recentProjects).toEqual([beforeMetadata]);
     expect(useGlobalViewStore.getState().geometryData.get(PATH)).toEqual(cachedGeom);
     r4.unmount();

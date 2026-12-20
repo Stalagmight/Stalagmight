@@ -183,6 +183,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     () => projects.filter((p) => p.gps_center !== null),
     [projects],
   );
+  const hasGpsProjects = gpsProjects.length > 0;
 
   // Store gpsProjects and geometryData in refs for imperative handle
   const gpsProjectsRef = useRef(gpsProjects);
@@ -332,10 +333,13 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     }
   }, [calculateRawBounds, addPaddingToBounds, calculateHardBounds]);
 
-  // Initialize map
+  // Initialize map whenever GPS projects exist (and tear it down cleanly if
+  // the last GPS project is restored to a pre-GPS copy or removed, so a later
+  // 0 -> 1 transition mounts a fresh MapLibre instance instead of a blank canvas).
   useEffect(() => {
-    if (!mapContainer.current || map.current) return;
+    if (!hasGpsProjects || !mapContainer.current || map.current) return;
 
+    let disposed = false;
     const bounds = calculateBounds();
     const defaultCenter = bounds.getCenter();
 
@@ -413,9 +417,10 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     );
 
     map.current.on('load', () => {
+      if (disposed || !map.current) return;
       // Fit to bounds after load only if no persisted state
       // (persisted state is already applied via initial center/zoom)
-      if (gpsProjects.length > 0 && map.current && !persistedState) {
+      if (gpsProjectsRef.current.length > 0 && !persistedState) {
         map.current.fitBounds(bounds, { padding: 50, maxZoom: 15 });
       }
 
@@ -452,7 +457,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
         // Only apply if still in survey mode (user may have toggled to markers while map was loading)
         if (pendingGeometryRef.current && pendingGeometryRef.current.size > 0 && viewModeRef.current === 'survey') {
           const systems: SystemGeometry[] = [];
-          for (const project of gpsProjects) {
+          for (const project of gpsProjectsRef.current) {
             const geometry = pendingGeometryRef.current.get(project.file_path);
             if (geometry) {
               systems.push({ metadata: project, geometry });
@@ -570,6 +575,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     const detachDragReleaseForwarder = attachDragReleaseForwarder(() => map.current);
 
     return () => {
+      disposed = true;
       detachDragReleaseForwarder();
       // Clean up rubber-band handler and any pending idle listener
       if (rubberBandIdleHandler && map.current) {
@@ -593,8 +599,10 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
       markersRef.current.clear();
       map.current?.remove();
       map.current = null;
+      setMapLoaded(false);
+      setWebgl2Unavailable(false);
     };
-  }, []);
+  }, [hasGpsProjects]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Reload stale satellite tiles after offline→online recovery
   const tileReloadGeneration = useNetworkStore((s) => s.tileReloadGeneration);

@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => {
   let hasDataValue = false;
   const popupRemovals: number[] = [];
   let popupCounter = 0;
+  let mapCreateCount = 0;
+  let mapRemoveCount = 0;
 
   class FakeSurveyLayer {
     update(systems: unknown[]) {
@@ -99,6 +101,7 @@ const mocks = vi.hoisted(() => {
 
     constructor(opts: { container: HTMLElement }) {
       this.container = opts.container;
+      mapCreateCount += 1;
     }
     addControl() {}
     on(event: string, cb: (...args: unknown[]) => void) {
@@ -136,17 +139,23 @@ const mocks = vi.hoisted(() => {
       return null;
     }
     triggerRepaint() {}
-    remove() {}
+    remove() {
+      mapRemoveCount += 1;
+    }
   }
 
   return {
     layerUpdates,
     popupRemovals,
+    getMapCreateCount: () => mapCreateCount,
+    getMapRemoveCount: () => mapRemoveCount,
     reset() {
       layerUpdates.length = 0;
       hasDataValue = false;
       popupRemovals.length = 0;
       popupCounter = 0;
+      mapCreateCount = 0;
+      mapRemoveCount = 0;
     },
     FakeSurveyLayer,
     FakeLngLatBounds,
@@ -212,7 +221,7 @@ beforeEach(() => {
   });
 });
 
-describe('GlobalViewMap geometry invalidation and error stability (D6)', () => {
+describe('GlobalViewMap geometry invalidation and error stability', () => {
   it('clears the survey layer when the last cached geometry is invalidated and re-triggers batch load', async () => {
     const loadGeometryBatch = vi.fn(async () => {});
     const origBatch = useGlobalViewStore.getState().loadGeometryBatch;
@@ -346,6 +355,77 @@ describe('GlobalViewMap geometry invalidation and error stability (D6)', () => {
       );
 
       await waitFor(() => expect(mocks.popupRemovals).toEqual([1]));
+    } finally {
+      useGlobalViewStore.setState({ loadGeometryBatch: origBatch });
+    }
+  });
+
+  it('initializes MapLibre when GPS projects transition 0 -> 1 and tears down / re-inits on 1 -> 0 -> 1', async () => {
+    const loadGeometryBatch = vi.fn(async () => {});
+    const origBatch = useGlobalViewStore.getState().loadGeometryBatch;
+    useGlobalViewStore.setState({ loadGeometryBatch });
+
+    const noGpsProject: ProjectMetadata = { ...alphaProject, gps_center: null };
+    try {
+      const { rerender } = render(
+        <GlobalViewMap
+          projects={[noGpsProject]}
+          selectedProjectId={null}
+          onProjectSelect={() => {}}
+          onProjectOpen={() => {}}
+          geometryData={new Map()}
+          geometryStates={new Map()}
+        />,
+      );
+
+      // Mounted with 0 GPS projects: no MapLibre instance created yet.
+      expect(mocks.getMapCreateCount()).toBe(0);
+      expect(loadGeometryBatch).not.toHaveBeenCalled();
+
+      // 0 -> 1: e.g. recovering a damaged or pre-GPS project while Map tab is open.
+      rerender(
+        <GlobalViewMap
+          projects={[alphaProject]}
+          selectedProjectId={null}
+          onProjectSelect={() => {}}
+          onProjectOpen={() => {}}
+          geometryData={new Map()}
+          geometryStates={new Map()}
+        />,
+      );
+
+      await waitFor(() => expect(mocks.getMapCreateCount()).toBe(1));
+      await waitFor(() => expect(loadGeometryBatch).toHaveBeenCalledTimes(1));
+      expect(loadGeometryBatch).toHaveBeenLastCalledWith([ALPHA]);
+
+      // 1 -> 0: restoring the sole GPS project to a pre-GPS copy cleans up the map.
+      rerender(
+        <GlobalViewMap
+          projects={[noGpsProject]}
+          selectedProjectId={null}
+          onProjectSelect={() => {}}
+          onProjectOpen={() => {}}
+          geometryData={new Map()}
+          geometryStates={new Map()}
+        />,
+      );
+
+      await waitFor(() => expect(mocks.getMapRemoveCount()).toBe(1));
+
+      // 0 -> 1 again: swapping back creates a fresh MapLibre instance and loads geometry.
+      rerender(
+        <GlobalViewMap
+          projects={[alphaProject]}
+          selectedProjectId={null}
+          onProjectSelect={() => {}}
+          onProjectOpen={() => {}}
+          geometryData={new Map()}
+          geometryStates={new Map()}
+        />,
+      );
+
+      await waitFor(() => expect(mocks.getMapCreateCount()).toBe(2));
+      await waitFor(() => expect(loadGeometryBatch).toHaveBeenCalledTimes(2));
     } finally {
       useGlobalViewStore.setState({ loadGeometryBatch: origBatch });
     }

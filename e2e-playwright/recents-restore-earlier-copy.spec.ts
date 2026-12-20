@@ -114,7 +114,7 @@ test.describe('Recent Projects - Restore an earlier copy', () => {
     ]);
   });
 
-  test('Restore -> Close updates card metadata immediately and invalidates only that project map cache (D6)', async ({ page }) => {
+  test('Restore -> Close updates card metadata immediately and invalidates only that project map cache', async ({ page }) => {
     const BETA = '/projects/cave-beta.stalx';
     const card = page.getByTestId(systemCardTestId(ALPHA));
     await expect(card).toContainText('Lines: 5');
@@ -198,7 +198,7 @@ test.describe('Recent Projects - Restore an earlier copy', () => {
     });
   });
 
-  test('failed restore preserves existing card metadata and overview map cache (D6)', async ({ page }) => {
+  test('failed restore preserves existing card metadata and overview map cache', async ({ page }) => {
     const card = page.getByTestId(systemCardTestId(ALPHA));
     await expect(card).toContainText('Lines: 5');
 

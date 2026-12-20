@@ -3,6 +3,7 @@ import { saveDialog } from '../../utils/fileDialogs';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useGlobalViewStore } from '../../store/globalViewStore';
+import { useSpeleoCacheStore } from '../../store/speleoCacheStore';
 import { invokeIpc } from '../../utils/ipc';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
@@ -39,13 +40,17 @@ export default function CorruptionRecoveryDialog() {
   const [result, setResult] = useState<ResultInfo | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Refresh Recents and drop the affected project's overview-map geometry cache
-  // after an on-disk repair/restore succeeds, so List/Table cards, MetadataPanel
-  // and Map view immediately reflect the replaced file (whether the user later
-  // chooses Close, Open Project, or dismisses the dialog).
+  // Refresh Recents, SpeleoDB cached-copy metadata, and drop the affected
+  // project's overview-map geometry cache after an on-disk repair/restore
+  // succeeds, so List/Table cards, SpeleoDB badges, MetadataPanel and Map view
+  // immediately reflect the replaced file (whether the user later chooses
+  // Close, Open Project, or dismisses the dialog).
   const refreshAfterRecovery = useCallback(async (recoveredPath: string) => {
     try {
-      await loadRecentProjects();
+      await Promise.all([
+        loadRecentProjects(),
+        useSpeleoCacheStore.getState().refresh(),
+      ]);
     } catch (e) {
       console.error('Failed to refresh recent projects after recovery:', e);
     } finally {
