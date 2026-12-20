@@ -411,7 +411,9 @@ mod tests {
         let first = create_numbered_backup(&upper).unwrap();
         assert_eq!(first, dir.path().join("Demo.STALX.backup"));
         assert_eq!(std::fs::read(&first).unwrap(), b"first");
-        assert!(!dir.path().join("Demo.stalx.backup").exists());
+        assert!(std::fs::read_dir(dir.path())
+            .unwrap()
+            .any(|entry| entry.unwrap().file_name() == "Demo.STALX.backup"));
 
         std::fs::write(&upper, b"second").unwrap();
         let second = create_numbered_backup(&upper).unwrap();

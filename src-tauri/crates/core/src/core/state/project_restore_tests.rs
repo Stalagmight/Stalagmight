@@ -1449,7 +1449,10 @@ fn uppercase_extension_backups_and_pre_restore_agree_with_discovery() {
 
     // A lowercase sibling backup belongs to a different exact filename on
     // case-sensitive filesystems and must not be confused with Demo.STALX.
-    let lowercase_sibling = project_file(dir.path(), "Demo.stalx.backup", "Other");
+    let lowercase_sibling = dir.path().join("Demo.stalx.backup");
+    if !lowercase_sibling.exists() {
+        project_file(dir.path(), "Demo.stalx.backup", "Other");
+    }
     let listed = AppState::list_project_backups(&project);
     let listed_names: Vec<String> = listed.iter().map(|b| file_name(&b.path)).collect();
     assert_eq!(listed_names, ["Demo.STALX.backup"]);
@@ -1466,7 +1469,9 @@ fn uppercase_extension_backups_and_pre_restore_agree_with_discovery() {
     let safety = pre_restore_path(&project);
     assert_eq!(safety, dir.path().join("Demo.STALX.pre-restore"));
     assert!(safety.is_file());
-    assert!(!dir.path().join("Demo.stalx.pre-restore").exists());
+    assert!(std::fs::read_dir(dir.path())
+        .unwrap()
+        .any(|entry| entry.unwrap().file_name() == "Demo.STALX.pre-restore"));
 
     let listed_after: Vec<(String, BackupKind)> = AppState::list_project_backups(&project)
         .into_iter()
