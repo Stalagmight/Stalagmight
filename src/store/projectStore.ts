@@ -684,7 +684,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     // lines - which, since line ids are small per-project integers, would mostly RESOLVE.
     const requestProjectKey = get().project?.created_at ?? null;
     const requestOpenPath = get().project?.file_path ?? null;
-    return runSerialized(() => executeCommandInner(command, args, meta, requestProjectKey, requestOpenPath));
+    const requestOpenGeneration = get().projectOpenGeneration;
+    return runSerialized(() =>
+      executeCommandInner(command, args, meta, requestProjectKey, requestOpenPath, requestOpenGeneration),
+    );
   };
 
   const executeCommandInner = async (
@@ -692,7 +695,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     args: Record<string, unknown> | undefined,
     meta: { purpose: string; fields?: Record<string, unknown> },
     requestProjectKey: string | null,
-    requestOpenPath: string | null
+    requestOpenPath: string | null,
+    requestOpenGeneration: number
   ): Promise<CommandResult> => {
     // Refuse before the IPC leaves: a command issued against a project that is no longer open
     // must not mutate whatever replaced it.
@@ -758,11 +762,15 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         if (isReverifyDivergedError(result.error)) {
           useSpeleoStore.getState().notifyReverifyDivergence();
         } else {
+          const current = get();
+          const projectChanged = lostProject(requestProjectKey)
+            || current.projectOpenGeneration !== requestOpenGeneration
+            || (requestOpenPath !== null && current.project?.file_path !== requestOpenPath);
           surfaceCommandFailure(result.error, {
             command,
             args,
             openPath: requestOpenPath,
-            projectSwitched: lostProject(requestProjectKey),
+            projectSwitched: projectChanged,
           });
         }
       }

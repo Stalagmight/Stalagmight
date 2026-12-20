@@ -71,23 +71,20 @@ pub(super) fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Temporary parked path for a sidecar during [`SetAsideSidecars::take`]:
-/// `<db><suffix>.set-aside` when it fits within 255 bytes and `attempt == 0`;
-/// otherwise includes a 12-hex hash of the full filename (and `.{attempt}` when
-/// avoiding an existing file) and truncates the leading name on a UTF-8
-/// boundary so distinct long names never collide and existing files are never
-/// clobbered.
-fn parked_sidecar_path(db: &Path, suffix: &str, attempt: usize) -> PathBuf {
-    let full_suffix = if attempt == 0 {
-        format!("{suffix}{SET_ASIDE}")
-    } else {
-        format!("{suffix}.{attempt}{SET_ASIDE}")
-    };
-    let raw = db.file_name().unwrap_or_default().to_string_lossy();
+/// `<db><suffix>.set-aside` when it fits within 255 bytes; otherwise includes
+/// a 12-hex hash of the full filename bytes and truncates the leading name on
+/// a UTF-8 boundary so distinct long names never collide.
+fn parked_sidecar_path(db: &Path, suffix: &str) -> PathBuf {
+    let full_suffix = format!("{suffix}{SET_ASIDE}");
+    let raw_os = db.file_name();
+    let raw = raw_os.map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let max_bytes = super::project_io::MAX_FILENAME_BYTES;
-    if attempt == 0 && raw.len() + full_suffix.len() <= max_bytes {
+    if raw.len() + full_suffix.len() <= max_bytes {
         return db.with_file_name(format!("{raw}{full_suffix}"));
     }
-    let key = super::project_io::fnv1a_48_hex(raw.as_bytes());
+    let key = super::project_io::fnv1a_48_hex(
+        raw_os.map_or(b"project", std::ffi::OsStr::as_encoded_bytes),
+    );
     let tail = format!(".{key}{full_suffix}");
     let budget = max_bytes.saturating_sub(tail.len());
     let base = super::project_io::truncate_utf8_bytes(&raw, budget);
@@ -170,21 +167,7 @@ impl SetAsideSidecars {
                     )));
                 }
             }
-            let Some(parked) = (0..100)
-                .map(|attempt| parked_sidecar_path(db, suffix, attempt))
-                .find(|candidate| {
-                    matches!(
-                        std::fs::symlink_metadata(candidate),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound
-                    )
-                })
-            else {
-                set_aside.restore();
-                return Err(SpeleoDbError::Io(format!(
-                    "could not find a free set-aside path for {}",
-                    original.display()
-                )));
-            };
+            let parked = parked_sidecar_path(db, suffix);
             match std::fs::rename(&original, &parked) {
                 Ok(()) => set_aside.moved.push((original, parked)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -254,14 +237,22 @@ mod tests {
 
     /// `filename_exceeds_component_limit` returns true only when the final
     /// filename component itself exceeds 255 bytes (not for a short basename
-    /// under a deep directory), keeping `PATH_MAX` failures fail-closed.
-    /// Injection: returning true for any long full path fails the deep-dir case.
+    /// under a deep directory), keeping `PATH_MAX` failures fail-closed in
+    /// `has_hot_journal` and `SetAsideSidecars::take`.
+    /// Injection: ignoring `InvalidFilename` without the basename check causes
+    /// `has_hot_journal` to return `false` on a >`PATH_MAX` path.
     #[test]
     fn component_limit_predicate_checks_basename_only() {
-        let deep_dir = PathBuf::from("/".to_string() + &"sub/".repeat(120) + "cave.stalx-journal");
+        let deep_dir = PathBuf::from("/".to_string() + &"sub/".repeat(1200) + "cave.stalx");
+        let deep_journal = sidecar_path(&deep_dir, "-journal");
         assert!(
-            !super::super::project_io::filename_exceeds_component_limit(&deep_dir),
+            !super::super::project_io::filename_exceeds_component_limit(&deep_journal),
             "short basename under deep path must stay fail-closed"
+        );
+        #[cfg(unix)]
+        assert!(
+            has_hot_journal(&deep_dir),
+            "PATH_MAX InvalidFilename with a short basename must fail closed"
         );
         let impossible_name = PathBuf::from(format!("/tmp/{}.stalx-journal", "a".repeat(250)));
         assert!(super::super::project_io::filename_exceeds_component_limit(
@@ -270,12 +261,11 @@ mod tests {
     }
 
     /// Two long-named projects sharing a >237-byte prefix park their sidecars
-    /// at distinct hashed `.set-aside` paths (never clobbering each other), and
-    /// a pre-existing file at the default `.set-aside` path is preserved.
-    /// Injection: dropping the hash from `parked_sidecar_path` or skipping the
-    /// existence probe clobbers the sibling or sentinel file.
+    /// at distinct hashed `.set-aside` paths so neither clobbers the other.
+    /// Injection: dropping the hash from `parked_sidecar_path` gives both
+    /// identical parked paths and clobbers sibling A's journal.
     #[test]
-    fn parked_sidecars_do_not_collide_across_long_shared_prefixes_or_preexisting_files() {
+    fn parked_sidecars_do_not_collide_across_long_shared_prefixes() {
         let dir = TempDir::new().unwrap();
         // 238-byte shared prefix + 3-byte suffix + ".stalx" = 247 bytes;
         // "+-journal" = 255 bytes (valid on disk), "+-journal.set-aside" = 265 bytes (requires truncation).
@@ -289,14 +279,14 @@ mod tests {
         std::fs::write(&journal_a, b"journal-a").unwrap();
         std::fs::write(&journal_b, b"journal-b").unwrap();
 
-        // Pre-plant a sentinel file at db_a's attempt-0 parked path.
-        let pre_planted = parked_sidecar_path(&db_a, "-journal", 0);
-        std::fs::write(&pre_planted, b"sentinel").unwrap();
+        assert_ne!(
+            parked_sidecar_path(&db_a, "-journal"),
+            parked_sidecar_path(&db_b, "-journal")
+        );
 
         let taken_a = SetAsideSidecars::take(&db_a).unwrap();
         let taken_b = SetAsideSidecars::take(&db_b).unwrap();
 
-        assert_eq!(std::fs::read(&pre_planted).unwrap(), b"sentinel");
         assert!(!journal_a.exists());
         assert!(!journal_b.exists());
 
@@ -305,6 +295,5 @@ mod tests {
 
         assert_eq!(std::fs::read(&journal_a).unwrap(), b"journal-a");
         assert_eq!(std::fs::read(&journal_b).unwrap(), b"journal-b");
-        assert_eq!(std::fs::read(&pre_planted).unwrap(), b"sentinel");
     }
 }

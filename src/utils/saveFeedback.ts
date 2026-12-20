@@ -83,9 +83,11 @@ function isCaseInsensitivePathPlatform(): boolean {
   return platform.includes('win') || platform.includes('mac') || ua.includes('windows') || ua.includes('mac os');
 }
 
-/** Normalize separators, Windows verbatim prefix, and trailing slashes for comparing two project paths. */
+/** Normalize separators, Windows verbatim/UNC prefixes, and trailing slashes for comparing two project paths. */
 function normalizePathForCompare(p: string): string {
-  const stripped = p.replace(/^\\\\\?\\/, '');
+  const stripped = /^\\\\\?\\unc\\/i.test(p)
+    ? `//${p.slice(8)}`
+    : p.replace(/^\\\\\?\\/, '');
   const slashes = stripped.replace(/\\/g, '/');
   const trimmed = slashes.length > 1 ? slashes.replace(/\/+$/, '') : slashes;
   return isCaseInsensitivePathPlatform() ? trimmed.toLowerCase() : trimmed;

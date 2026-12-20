@@ -103,4 +103,52 @@ describe('projectStore setProjectNameForPath conflict routing', () => {
       'error',
     );
   });
+
+  it('never opens save-conflict when the open project is closed mid-rename', async () => {
+    useProjectStore.setState({
+      project: { file_path: '/caves/A.stalx', created_at: '2026-01-01T00:00:00Z', lines: [] },
+    } as never);
+    invokeIpcMock.mockImplementation(async () => {
+      useProjectStore.setState({ project: null } as never);
+      return {
+        success: false,
+        error: `${EXTERNALLY_MODIFIED}: /caves/A.stalx was changed by another program`,
+      };
+    });
+
+    const result = await useProjectStore.getState().setProjectNameForPath('/caves/A.stalx', 'Renamed');
+
+    expect(result.success).toBe(false);
+    expect(openDialog).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith(
+      i18n.t('globalView.metadata.renameConflict.changed'),
+      'rename',
+      'error',
+    );
+  });
+
+  it('never opens save-conflict when the open project relocates to another path with the same created_at mid-rename', async () => {
+    useProjectStore.setState({
+      project: { file_path: '/caves/A.stalx', created_at: '2026-01-01T00:00:00Z', lines: [] },
+    } as never);
+    invokeIpcMock.mockImplementation(async () => {
+      useProjectStore.setState({
+        project: { file_path: '/caves/A-copy.stalx', created_at: '2026-01-01T00:00:00Z', lines: [] },
+      } as never);
+      return {
+        success: false,
+        error: `${EXTERNALLY_MODIFIED}: /caves/A.stalx was changed by another program`,
+      };
+    });
+
+    const result = await useProjectStore.getState().setProjectNameForPath('/caves/A.stalx', 'Renamed');
+
+    expect(result.success).toBe(false);
+    expect(openDialog).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith(
+      i18n.t('globalView.metadata.renameConflict.changed'),
+      'rename',
+      'error',
+    );
+  });
 });

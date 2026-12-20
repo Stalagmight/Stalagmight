@@ -456,13 +456,14 @@ fn discard_backup(kept: &Path, original: &Path, expected: &Fingerprint) {
 /// long-named projects sharing a prefix never collide or delete each other's
 /// staged files.
 fn hidden_sibling_prefix(path: &Path, what: &str) -> String {
-    let raw = path
-        .file_name()
-        .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+    let raw_os = path.file_name();
+    let raw = raw_os.map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
     if raw.len() <= 200 {
         return format!(".{raw}.{what}-");
     }
-    let key = super::project_io::fnv1a_48_hex(raw.as_bytes());
+    let key = super::project_io::fnv1a_48_hex(
+        raw_os.map_or(b"project", std::ffi::OsStr::as_encoded_bytes),
+    );
     let base = super::project_io::truncate_utf8_bytes(&raw, 180);
     format!(".{base}.{key}.{what}-")
 }

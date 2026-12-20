@@ -738,4 +738,18 @@ describe('surfaceCommandFailure rename and external-modification conflicts', () 
     expect(ui.activeDialog).toBeNull();
     expect(ui.toasts).toHaveLength(0);
   });
+
+  it('matches Windows verbatim UNC openPath against plain UNC rename path', () => {
+    const error = `${EXTERNALLY_MODIFIED}: \\\\server\\share\\cave.stalx was changed by another program`;
+    surfaceCommandFailure(error, {
+      command: 'set_project_name_for_path',
+      args: { path: '\\\\server\\share\\cave.stalx', name: 'Renamed' },
+      openPath: '\\\\?\\UNC\\server\\share\\cave.stalx',
+    });
+
+    const ui = useUIStore.getState();
+    expect(ui.activeDialog).toBe('save-conflict');
+    expect(ui.dialogData).toEqual({ error, refreshRecents: true });
+    expect(ui.toasts).toHaveLength(0);
+  });
 });

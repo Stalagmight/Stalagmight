@@ -81,15 +81,16 @@ use crate::persistence::{same_file_on_disk, BackupInfo, BackupKind};
 /// would exceed 255 bytes).
 pub(super) fn pre_restore_path(project: &Path) -> PathBuf {
     const SUFFIX: &str = ".pre-restore";
-    let raw = project
-        .file_name()
-        .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+    let raw_os = project.file_name();
+    let raw = raw_os.map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
     if raw.len() + SUFFIX.len() <= super::project_io::MAX_FILENAME_BYTES {
         let mut name = project.as_os_str().to_os_string();
         name.push(SUFFIX);
         return PathBuf::from(name);
     }
-    let key = super::project_io::fnv1a_48_hex(raw.as_bytes());
+    let key = super::project_io::fnv1a_48_hex(
+        raw_os.map_or(b"project", std::ffi::OsStr::as_encoded_bytes),
+    );
     let tail = format!(".{key}{SUFFIX}");
     let budget = super::project_io::MAX_FILENAME_BYTES.saturating_sub(tail.len());
     let base = super::project_io::truncate_utf8_bytes(&raw, budget);
