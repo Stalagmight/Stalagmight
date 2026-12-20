@@ -670,12 +670,19 @@ fn legacy_header_sql_error(e: rusqlite::Error) -> LegacyError {
 }
 
 fn is_missing_schema_error(e: &rusqlite::Error) -> bool {
-    matches!(
-        e,
+    match e {
         rusqlite::Error::SqliteFailure(err, Some(msg))
-            if err.code == rusqlite::ErrorCode::Unknown
-                && (msg.contains("no such table") || msg.contains("no such column"))
-    )
+            if err.code == rusqlite::ErrorCode::Unknown =>
+        {
+            msg.contains("no such table") || msg.contains("no such column")
+        }
+        rusqlite::Error::SqlInputError { error, msg, .. }
+            if error.code == rusqlite::ErrorCode::Unknown =>
+        {
+            msg.contains("no such table") || msg.contains("no such column")
+        }
+        _ => false,
+    }
 }
 
 fn open_legacy_header_connection(
