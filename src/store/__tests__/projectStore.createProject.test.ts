@@ -215,4 +215,88 @@ describe('projectStore.createProject', () => {
     expect(invokeIpcMock).not.toHaveBeenCalled();
   });
 
+  it('opens SavePermissionDialog with create context and preserves project A on PERMISSION error (#838 D3)', async () => {
+    const existingProject = { name: 'Colour check', file_path: '/tmp/Colour_check.stalx', lines: [{ id: 1 }] };
+    useProjectStore.setState({ project: existingProject as never });
+    useUIStore.setState({ activeDialog: 'new-project', dialogData: {} });
+    invokeIpcMock.mockImplementation(async (command: string) => {
+      if (command === 'cancel_loading') return undefined;
+      if (command === 'create_project_full') {
+        throw JSON.stringify({
+          code: 'PERMISSION',
+          message: 'Failed to write new project: Permission denied',
+          details: '/readonly/New_Survey.stalx',
+        });
+      }
+      return undefined;
+    });
+
+    const result = await useProjectStore.getState().createProject('New Survey', undefined, {
+      saveDirectory: '/readonly',
+      deferInitialSave: false,
+    });
+
+    expect(result.success).toBe(false);
+    expect(useProjectStore.getState().project).toBe(existingProject);
+    expect(useProjectStore.getState().loading.isLoading).toBe(false);
+    expect(useProjectStore.getState().loading.error).toBeUndefined();
+    expect(useUIStore.getState().activeDialog).toBe('save-permission');
+    expect(useUIStore.getState().dialogData).toEqual(
+      expect.objectContaining({ context: 'create' }),
+    );
+  });
+
+  it('resets loading without wedging SingleSystemView on non-permission create failure while project A is open', async () => {
+    const existingProject = { name: 'Colour check', file_path: '/tmp/Colour_check.stalx', lines: [{ id: 1 }] };
+    useProjectStore.setState({ project: existingProject as never });
+    useUIStore.setState({ activeDialog: null, dialogData: {} });
+    invokeIpcMock.mockImplementation(async (command: string) => {
+      if (command === 'cancel_loading') return undefined;
+      if (command === 'create_project_full') {
+        throw JSON.stringify({
+          code: 'IO',
+          message: 'Failed to write new project: no space left on device',
+        });
+      }
+      return undefined;
+    });
+
+    const result = await useProjectStore.getState().createProject('New Survey', undefined, {
+      savePath: '/tmp/New_Survey.stalx',
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('no space left on device');
+    expect(useProjectStore.getState().project).toBe(existingProject);
+    expect(useProjectStore.getState().loading.isLoading).toBe(false);
+    expect(useProjectStore.getState().loading.error).toBeUndefined();
+  });
+
+  it('sets loading error when create fails on home screen with no open dialog or project', async () => {
+    useProjectStore.setState({ project: null });
+    useUIStore.setState({ activeDialog: null, dialogData: {} });
+    invokeIpcMock.mockImplementation(async (command: string) => {
+      if (command === 'cancel_loading') return undefined;
+      if (command === 'create_project_full') {
+        throw JSON.stringify({
+          code: 'IO',
+          message: 'Failed to write new project: disk full',
+          details: '/tmp/New_Survey.stalx',
+        });
+      }
+      return undefined;
+    });
+
+    const result = await useProjectStore.getState().createProject('New Survey', undefined, {
+      savePath: '/tmp/New_Survey.stalx',
+    });
+
+    expect(result.success).toBe(false);
+    expect(useProjectStore.getState().loading.isLoading).toBe(true);
+    expect(useProjectStore.getState().loading.error).toEqual({
+      message: 'Failed to write new project: disk full',
+      details: '/tmp/New_Survey.stalx',
+    });
+  });
+
 });

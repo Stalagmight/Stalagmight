@@ -77,4 +77,17 @@ describe('SavePermissionDialog - Open System Settings', () => {
     render(<SavePermissionDialog />);
     expect(screen.getByTestId('save-permission-dialog').textContent).toContain('macOS');
   });
+
+  it('uses create-specific wording when opened for a failed New Project (#838 D3)', () => {
+    isMacMock.mockReturnValue(false);
+    useUIStore.setState({
+      activeDialog: 'save-permission',
+      dialogData: { context: 'create' },
+    } as never);
+    render(<SavePermissionDialog />);
+
+    expect(screen.getByTestId('save-permission-dialog').textContent).toContain(
+      'create this project',
+    );
+  });
 });

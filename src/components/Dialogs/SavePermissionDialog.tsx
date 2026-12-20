@@ -26,7 +26,12 @@ const MACOS_PRIVACY_SETTINGS_URL =
 export default function SavePermissionDialog() {
   const { closeDialog, dialogData } = useUIStore();
   const mac = isMac();
-  const context = dialogData.context === 'open' ? 'open' : 'save';
+  const context =
+    dialogData.context === 'open'
+      ? 'open'
+      : dialogData.context === 'create'
+        ? 'create'
+        : 'save';
 
   const handleClose = useCallback(() => {
     trackDialogComplete('save-permission');
@@ -41,7 +46,12 @@ export default function SavePermissionDialog() {
     void openUrl(MACOS_PRIVACY_SETTINGS_URL).catch(() => setSettingsOpenFailed(true));
   }, []);
 
-  const action = context === 'open' ? 'open this project' : 'save your changes';
+  const action =
+    context === 'open'
+      ? 'open this project'
+      : context === 'create'
+        ? 'create this project'
+        : 'save your changes';
 
   return (
     <DialogWrapper title="Folder Access Needed" onClose={handleClose} size="md" data-testid="save-permission-dialog">

@@ -1368,7 +1368,24 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
       // mis-attribute a later, unrelated project command. Mirrors loadProject.
       clearProjectActionSource();
       const error = parseLoadError(e);
-      get().setLoadingError(error.message, error.details);
+      // Handle PERMISSION identically to loadProject: open folder-access
+      // guidance instead of leaving a stuck loading error behind (#838 D3).
+      if (error.code === 'PERMISSION') {
+        get().resetLoading();
+        useUIStore.getState().openDialog('save-permission', {
+          detail: error.message,
+          context: 'create',
+        });
+        return emptyCommandResult(false, error.message);
+      }
+      // When a project is already open (SingleSystemView has no GlobalView
+      // loading overlay) or a dialog is open to render the error inline, reset
+      // loading instead of leaving loading.isLoading wedged true.
+      if (get().project !== null || useUIStore.getState().activeDialog !== null) {
+        get().resetLoading();
+      } else {
+        get().setLoadingError(error.message, error.details);
+      }
       return emptyCommandResult(false, error.message);
     }
     }),
