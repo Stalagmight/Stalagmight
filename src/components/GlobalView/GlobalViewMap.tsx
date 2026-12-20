@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback, useState, forwardRef, useImperativeHandle } from 'react';
+import { useEffect, useMemo, useRef, useCallback, useState, forwardRef, useImperativeHandle } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as maplibregl from 'maplibre-gl';
 import type { ProjectMetadata } from '../../types/project';
@@ -175,8 +175,14 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
   // source simplification) has no vector-tile equivalent, so there is nothing
   // left for an FPS monitor to throttle.
 
-  // Filter to only projects with GPS coordinates (null check only, no sentinel)
-  const gpsProjects = projects.filter((p) => p.gps_center !== null);
+  // Filter to only projects with GPS coordinates (null check only, no sentinel).
+  // Memoized on `projects` so geometryStates updates (such as a damaged project
+  // settling into 'error') do not produce a new array identity and re-trigger
+  // the viewport lazy-loader in a tight retry loop.
+  const gpsProjects = useMemo(
+    () => projects.filter((p) => p.gps_center !== null),
+    [projects],
+  );
 
   // Store gpsProjects and geometryData in refs for imperative handle
   const gpsProjectsRef = useRef(gpsProjects);
