@@ -22,11 +22,12 @@
 //!   piece that holds no datum, in a project where some piece does, on the
 //!   first shot of its first line.
 //! - **Junction depth readings that disagree** (`JUNCTION_DEPTH_SPREAD` /
-//!   `JUNCTION_DEPTH_SPREAD_START`, demo issue I-4): one advisory per station
-//!   on two or more lines whose depth readings span more than
+//!   `JUNCTION_DEPTH_SPREAD_START`): one advisory per aligned depth group with
+//!   two or more slots (a merged junction, or stations joined transitively by
+//!   rigid ties / aligned snaps) whose depth readings span more than
 //!   [`JUNCTION_DEPTH_SPREAD_M`], on the shot arriving at it (else the one
-//!   leaving it, under the `_START` code), naming the station so "Go to
-//!   station" finds it.
+//!   leaving it, under the `_START` code), naming the anchored slot's station
+//!   so "Go to station" finds it.
 //!
 //! A warning that names a shot, a station or a line carries the message's
 //! words as prose parts too (RS-PROSE, [`ProjectWarning::message_parts`]):
@@ -101,10 +102,17 @@ fn project_warnings(
     let ignored = Ignored::of(ignores);
     let mut all = shot_warnings(project, &ignored);
     all.extend(gps_gap_warnings(project, raw, &ignored));
-    all.extend(closure_across_one_shot_warnings(project, raw));
+    let aligned = if project.closures.is_empty() {
+        Vec::new()
+    } else {
+        project.closure_alignment(raw)
+    };
+    all.extend(closure_across_one_shot_warnings(project, &aligned));
     all.extend(adjustment_failure_warnings(project, failures, &ignored));
     all.extend(unconnected_piece_warnings(project, &ignored));
-    all.extend(junction_depth_spread_warnings(project, raw, &ignored));
+    all.extend(junction_depth_spread_warnings(
+        project, raw, &aligned, &ignored,
+    ));
     // Stable: the rows of one shot keep the order of the kinds above.
     all.sort_by(|a, b| {
         let severity_order = |s: WarningSeverity| match s {
@@ -267,14 +275,13 @@ fn gps_gap_warnings(
 /// Carries the closure id so the Resolve view can remove exactly it. Never
 /// ignorable. The ends are named on their `via` lines, the shot and the ends
 /// as parts.
-fn closure_across_one_shot_warnings(project: &Project, raw: &RawPositions) -> Vec<ProjectWarning> {
+fn closure_across_one_shot_warnings(project: &Project, aligned: &[bool]) -> Vec<ProjectWarning> {
     if project.closures.is_empty() {
         return Vec::new();
     }
-    let aligned = project.closure_alignment(raw);
     let mut texts: Option<SlotTexts<'_>> = None;
     project
-        .closures_across_one_shot_with(&aligned)
+        .closures_across_one_shot_with(aligned)
         .into_iter()
         .filter_map(|skipped| {
             let (line_id, shot_index) = skipped.collapsed_shot;
@@ -410,33 +417,28 @@ fn unconnected_piece_warnings(project: &Project, ignored: &Ignored) -> Vec<Proje
         .collect()
 }
 
-/// One advisory warning per junction (a station on two or more lines) whose
-/// depth readings span more than [`JUNCTION_DEPTH_SPREAD_M`] (demo issue
-/// I-4): the station's depth is the mean of its readings, so a reading off by
-/// metres, or two lines surveyed with gauges that disagree, moves it without
-/// a word. On the shot arriving at the junction on its first line (slot
-/// order) that has one, under [`JUNCTION_DEPTH_SPREAD`], else on the shot
-/// leaving it, under [`JUNCTION_DEPTH_SPREAD_START`]: a shot arrives at one
-/// station and only shot 0 leaves a line's start, so no two rows share an
-/// Ignore key. `datum_station_index` names the junction's slot on the row's
-/// line for "Go to station". A non-finite reading has its own error
-/// (`NON_FINITE_VALUE`) and raises none here. The station is a part.
+/// One advisory warning per aligned depth group with two or more slots (a
+/// merged junction, or stations joined transitively by rigid ties and aligned
+/// snaps) whose depth readings span more than [`JUNCTION_DEPTH_SPREAD_M`].
+/// Anchored on the first arriving shot in sorted `(line_id, station_index)`
+/// slot order (`JUNCTION_DEPTH_SPREAD`), else the first leaving shot at
+/// station 0 (`JUNCTION_DEPTH_SPREAD_START`), so no two groups share an Ignore
+/// key. `datum_station_index` names the anchored slot for "Go to station".
+/// Any non-finite reading, spread, or mean raises no row here.
 fn junction_depth_spread_warnings(
     project: &Project,
     raw: &RawPositions,
+    aligned: &[bool],
     ignored: &Ignored,
 ) -> Vec<ProjectWarning> {
     let topology = project.topology();
     let mut out = Vec::new();
     let mut texts: Option<SlotTexts<'_>> = None;
-    for &station in topology.stations() {
-        let slots = topology.slots_of(station);
-        if slots.len() < 2 {
-            continue;
+    let mut check_slots = |slots: &[StationRef]| {
+        let readings = project.depth_readings_at(slots);
+        if readings.len() < 2 || readings.iter().any(|d| !d.is_finite()) {
+            return;
         }
-        let mut slots = slots.to_vec();
-        slots.sort_unstable();
-        let readings = project.depth_readings_at(&slots);
         let (low, high) = readings
             .iter()
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &d| {
@@ -444,7 +446,7 @@ fn junction_depth_spread_warnings(
             });
         let spread = high - low;
         if !spread.is_finite() || spread <= JUNCTION_DEPTH_SPREAD_M {
-            continue;
+            return;
         }
         let has_shot = |slot: &StationRef, index: usize| {
             project
@@ -461,22 +463,42 @@ fn junction_depth_spread_warnings(
                 .find(|slot| slot.station_index == 0 && has_shot(slot, 0))
                 .map(|slot| (*slot, 0, JUNCTION_DEPTH_SPREAD_START))
         }) else {
-            continue;
+            return;
         };
-        let name = bounded_name(
-            &texts
-                .get_or_insert_with(|| SlotTexts::new(project))
-                .station_marked(station, Some(slot.line_id)),
+        let Some(slot_station) = topology.station_at(slot) else {
+            return;
+        };
+        let Some(mean) = raw.z(slot_station).filter(|z| z.is_finite()) else {
+            return;
+        };
+        let texts = texts.get_or_insert_with(|| SlotTexts::new(project));
+        let marked = texts.slot_part(slot, true).map_or_else(
+            || texts.station_marked(slot_station, Some(slot.line_id)),
+            |part| prose::mark(&part),
         );
-        let mean = raw.z(station).unwrap_or(f64::NAN);
+        let name = bounded_name(&marked);
+        let distinct_lines = slots
+            .iter()
+            .fold((0usize, None), |(count, prev), s| {
+                if prev == Some(s.line_id) {
+                    (count, prev)
+                } else {
+                    (count + 1, Some(s.line_id))
+                }
+            })
+            .0;
+        let meeting = if distinct_lines >= 2 {
+            format!(", where {distinct_lines} lines meet,")
+        } else {
+            String::new()
+        };
         let message = format!(
-            "The depth readings at {name}, where {} lines meet, differ by {spread:.1} m \
+            "The depth readings at {name}{meeting} differ by {spread:.1} m \
              ({low:.1} m to {high:.1} m). The station's depth is their mean, {mean:.1} m. \
-             Check the depths of the shots that meet here.",
-            slots.len(),
+             Check the depths of the shots that meet here."
         );
         let Some(mut warning) = row(project, slot.line_id, shot_index, code, &message) else {
-            continue;
+            return;
         };
         warning.is_resolved = warning
             .shot_uuid
@@ -484,6 +506,28 @@ fn junction_depth_spread_warnings(
             .is_some_and(|uuid| ignored.covers(uuid, code, code));
         warning.datum_station_index = Some(slot.station_index);
         out.push(warning);
+    };
+    if aligned.iter().any(|&a| a) {
+        let ties = project.tie_groups(aligned);
+        for group in ties.groups() {
+            if group.len() == 1 && topology.slots_of(group[0]).len() < 2 {
+                continue;
+            }
+            let slots = project.depth_group_slots(group);
+            if slots.len() >= 2 {
+                check_slots(&slots);
+            }
+        }
+    } else {
+        for &station in topology.stations() {
+            let slots = topology.slots_of(station);
+            if slots.len() < 2 {
+                continue;
+            }
+            let mut slots = slots.to_vec();
+            slots.sort_unstable();
+            check_slots(&slots);
+        }
     }
     out
 }

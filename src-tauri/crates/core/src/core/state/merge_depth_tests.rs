@@ -15,7 +15,7 @@ use tempfile::TempDir;
 use super::legacy_fixture_kit::{frozen, old, slot, write_legacy_file, Legacy};
 use super::AppState;
 use crate::core::Command;
-use crate::models::survey::{LineMeta, Project, StartAt};
+use crate::models::survey::{ClosureStrategy, LineMeta, Project, StartAt};
 use crate::models::{
     LineId, ProjectWarning, ShotData, StationRef, JUNCTION_DEPTH_SPREAD, JUNCTION_DEPTH_SPREAD_M,
     JUNCTION_DEPTH_SPREAD_START,
@@ -412,4 +412,598 @@ fn a_merge_onto_a_junction_lists_every_reading_and_says_it_is_one() {
         .ok()
         .and_then(|c| c.merge_preview);
     assert!(preview.is_none_or(|m| m.junctions.is_empty()));
+}
+
+/// A snapped (`Move` aligned) or rigidly tied (`Tie`) neighbour participates in
+/// the displayed mean depth, so the spread warning must cover the same aligned
+/// tie group. West (4, 4 at West/1) merged with North (7 at North/0), aligned
+/// to East (19 at East/1), has mean 8.5 m and range 4.0 m to 19.0 m across 3
+/// lines. Also checks a junction whose own readings agree (4, 4, 4) tied to
+/// 19 m. Injection: read only `topology.slots_of(station)` per node and the
+/// first case reports "4.0 m to 7.0 m" with mean "8.5 m" while the
+/// agreeing-junction case emits no warning at all.
+#[test]
+fn a_snapped_or_tied_neighbour_joins_the_junction_depth_spread_warning() {
+    crate::app_dirs::init_for_test();
+    for strategy in [ClosureStrategy::Move, ClosureStrategy::Tie] {
+        for (north_depth, expected_mean) in [(7.0, 8.5), (4.0, 7.75)] {
+            let mut p = Project::new("G3 junction plus tie", None);
+            let west = p
+                .add_line(
+                    LineMeta {
+                        name: Some("West".to_owned()),
+                        ..LineMeta::default()
+                    },
+                    StartAt::New,
+                    vec![shot(90.0, 10.0, 4.0, 4.0), shot(90.0, 10.0, 4.0, 4.0)],
+                )
+                .expect("West");
+            let west0 = p.line(west).expect("West").start;
+            let west1 = p.station_at(StationRef::new(west, 1)).expect("West/1");
+            let west2 = p.station_at(StationRef::new(west, 2)).expect("West/2");
+            p.set_placement(west0, 0.0, 0.0).expect("west placement");
+
+            let north = p
+                .add_line(
+                    LineMeta {
+                        name: Some("North".to_owned()),
+                        ..LineMeta::default()
+                    },
+                    StartAt::Station(west1),
+                    vec![shot(0.0, 10.0, north_depth, north_depth)],
+                )
+                .expect("North");
+            // East branches from West/2 (20, 0) and runs west back to (10, 0),
+            // co-locating East/1 with West/1 in the same connected component.
+            // East/0 reads 4.0 m so West/2 has zero spread; East/1 reads 19.0 m.
+            // Slope length = hypot(10, 15) so horizontal run is exactly 10 m.
+            let east = p
+                .add_line(
+                    LineMeta {
+                        name: Some("East".to_owned()),
+                        ..LineMeta::default()
+                    },
+                    StartAt::Station(west2),
+                    vec![shot(270.0, 10.0_f64.hypot(15.0), 4.0, 19.0)],
+                )
+                .expect("East");
+            let east1 = p.station_at(StationRef::new(east, 1)).expect("East/1");
+            p.push_closure(west1, Some(west), east1, Some(east), strategy);
+
+            let dir = TempDir::new().expect("dir");
+            let state = open_v2(dir.path(), &p);
+            assert!((depth_at(&state, StationRef::new(west, 1)) - expected_mean).abs() < TOL);
+            assert!((depth_at(&state, StationRef::new(east, 1)) - expected_mean).abs() < TOL);
+            assert!((depth_at(&state, StationRef::new(north, 0)) - expected_mean).abs() < TOL);
+
+            let rows = of_code(&state, JUNCTION_DEPTH_SPREAD);
+            assert_eq!(rows.len(), 1, "{strategy:?} north={north_depth}: {rows:?}");
+            assert!(of_code(&state, JUNCTION_DEPTH_SPREAD_START).is_empty());
+            let row = &rows[0];
+            assert_eq!((row.line_id, row.shot_index), (west, 0));
+            assert_eq!(row.datum_station_index, Some(1));
+            assert!(
+                row.message.contains("West / 1")
+                    && row.message.contains("where 3 lines meet")
+                    && row.message.contains("differ by 15.0 m (4.0 m to 19.0 m)")
+                    && row
+                        .message
+                        .contains(&format!("their mean, {expected_mean:.1} m")),
+                "{strategy:?} north={north_depth}: {}",
+                row.message
+            );
+        }
+    }
+}
+
+/// Two single-line ends aligned by a snap or rigid tie must emit one spread
+/// warning (neither station has two slots of its own), and ignoring that
+/// warning must stay bound to the same deterministic shot across edits, line
+/// reorders, and save/reopen. A torn `Move` snap (>= 1 cm apart) does not
+/// average depths and raises no warning. Injection: keep the per-station
+/// `slots.len() < 2` gate and no warning is emitted for aligned ends; drop the
+/// alignment check and the torn snap emits a spurious warning.
+#[test]
+fn two_single_line_ends_tied_or_snapped_emit_one_warning_with_stable_ignore() {
+    crate::app_dirs::init_for_test();
+    for strategy in [ClosureStrategy::Move, ClosureStrategy::Tie] {
+        let mut p = Project::new("Single-line ends", None);
+        let first = p
+            .add_line(
+                LineMeta {
+                    name: Some("Alpha".to_owned()),
+                    ..LineMeta::default()
+                },
+                StartAt::New,
+                vec![shot(90.0, 10.0_f64.hypot(1.0), 5.0, 4.0)],
+            )
+            .expect("Alpha");
+        let a0 = p.line(first).expect("Alpha").start;
+        let a1 = p.station_at(StationRef::new(first, 1)).expect("Alpha/1");
+        p.set_placement(a0, 0.0, 0.0).expect("a0");
+        // Beta shares Alpha/0 at 5.0 m (zero spread) and loops around to land
+        // at (10, 0) with depth 6.0 m at Beta/3.
+        let second = p
+            .add_line(
+                LineMeta {
+                    name: Some("Beta".to_owned()),
+                    ..LineMeta::default()
+                },
+                StartAt::Station(a0),
+                vec![
+                    shot(0.0, 10.0, 5.0, 5.0),
+                    shot(90.0, 10.0, 5.0, 5.0),
+                    shot(180.0, 10.0_f64.hypot(1.0), 5.0, 6.0),
+                ],
+            )
+            .expect("Beta");
+        let b3 = p.station_at(StationRef::new(second, 3)).expect("Beta/3");
+        p.push_closure(a1, Some(first), b3, Some(second), strategy);
+
+        let dir = TempDir::new().expect("dir");
+        let state = open_v2(dir.path(), &p);
+        let rows = of_code(&state, JUNCTION_DEPTH_SPREAD);
+        assert_eq!(rows.len(), 1, "{strategy:?}: {rows:?}");
+        assert!(of_code(&state, JUNCTION_DEPTH_SPREAD_START).is_empty());
+        let row = &rows[0];
+        assert_eq!((row.line_id, row.shot_index), (first, 0));
+        assert_eq!(row.datum_station_index, Some(1));
+        assert!(
+            row.message.contains("Alpha / 1")
+                && row.message.contains("where 2 lines meet")
+                && row.message.contains("differ by 2.0 m (4.0 m to 6.0 m)")
+                && row.message.contains("their mean, 5.0 m"),
+            "{}",
+            row.message
+        );
+
+        // Ignore the warning, make an unrelated edit, save, and reopen: the
+        // same shot must stay targeted and resolved.
+        state
+            .save_resolved_warning_gated(&ResolvedWarning {
+                line_id: row.line_id,
+                shot_id: row.shot_id,
+                warning_code: row.code.clone(),
+                resolved_at: Utc::now(),
+                resolved_comment: None,
+                shot_uuid: row.shot_uuid.clone(),
+            })
+            .expect("ignore");
+        let add_unrelated = state.execute(Command::CreateShot {
+            line_id: second,
+            shot: shot(0.0, 10.0, 6.0, 6.0),
+            after_shot_id: None,
+            before_shot_id: None,
+        });
+        assert!(add_unrelated.success, "{:?}", add_unrelated.error);
+        let after_edit = of_code(&state, JUNCTION_DEPTH_SPREAD);
+        assert_eq!(after_edit.len(), 1);
+        assert_eq!(after_edit[0].shot_uuid, row.shot_uuid);
+        assert_eq!(after_edit[0].line_id, first);
+        assert!(after_edit[0].is_resolved);
+
+        let saved = state.execute(Command::SaveProject { path: None });
+        assert!(saved.success, "{:?}", saved.error);
+        let reopened = open(&dir.path().join("survey.stalx"));
+        let after_reopen = of_code(&reopened, JUNCTION_DEPTH_SPREAD);
+        assert_eq!(after_reopen.len(), 1);
+        assert_eq!(after_reopen[0].shot_uuid, row.shot_uuid);
+        assert!(after_reopen[0].is_resolved);
+
+        // Reversing the line list order must still anchor on the exact same
+        // shot (sorting is by `(line_id, station_index)`, not list order).
+        let mut reversed = reopened.get_project_state().expect("project");
+        reversed.lines_mut().reverse();
+        let after_reverse = reopened
+            .compute_project_warnings(&reversed)
+            .into_iter()
+            .filter(|w| w.code == JUNCTION_DEPTH_SPREAD)
+            .collect::<Vec<_>>();
+        assert_eq!(after_reverse.len(), 1);
+        assert_eq!(after_reverse[0].shot_uuid, row.shot_uuid);
+        assert_eq!(
+            (after_reverse[0].line_id, after_reverse[0].shot_index),
+            (first, 0)
+        );
+        assert!(after_reverse[0].is_resolved);
+    }
+
+    // Both single-line endpoints are line starts -> `_START` code on shot 0.
+    // Alpha and Beta share their ends (station 1, 5.0 m == 5.0 m) while their
+    // starts at (0, 0) are separate stations reading 4.0 m and 6.0 m.
+    let mut p = Project::new("Two starts tied", None);
+    let a = p
+        .add_line(
+            LineMeta::default(),
+            StartAt::New,
+            vec![shot(90.0, 10.0, 4.0, 5.0)],
+        )
+        .expect("a");
+    let a0 = p.line(a).expect("a").start;
+    let shared_end = p.station_at(StationRef::new(a, 1)).expect("a1");
+    p.set_placement(a0, 0.0, 0.0).expect("a0");
+    let b0 = p.mint_station("0").expect("b0");
+    let b = p
+        .add_line_on_stations(
+            LineMeta::default(),
+            &[b0, shared_end],
+            vec![shot(90.0, 10.0, 6.0, 5.0)],
+        )
+        .expect("b");
+    p.push_closure(a0, Some(a), b0, Some(b), ClosureStrategy::Move);
+    let dir = TempDir::new().expect("dir");
+    let state = open_v2(dir.path(), &p);
+    let start_rows = of_code(&state, JUNCTION_DEPTH_SPREAD_START);
+    assert_eq!(start_rows.len(), 1, "{:?}", state.open_project_warnings());
+    assert_eq!((start_rows[0].line_id, start_rows[0].shot_index), (a, 0));
+    assert_eq!(start_rows[0].datum_station_index, Some(0));
+    assert!(of_code(&state, JUNCTION_DEPTH_SPREAD).is_empty());
+
+    // Torn `Move` snap (1 m apart horizontally): depths are not averaged and
+    // no spread warning should appear.
+    let mut p = Project::new("Torn snap", None);
+    let a = p
+        .add_line(
+            LineMeta::default(),
+            StartAt::New,
+            vec![shot(90.0, 10.0, 5.0, 4.0)],
+        )
+        .expect("a");
+    let a0 = p.line(a).expect("a").start;
+    let a1 = p.station_at(StationRef::new(a, 1)).expect("a1");
+    p.set_placement(a0, 0.0, 0.0).expect("a0");
+    let b = p
+        .add_line(
+            LineMeta::default(),
+            StartAt::Station(a0),
+            vec![
+                shot(0.0, 10.0, 5.0, 5.0),
+                shot(90.0, 11.0, 5.0, 5.0),
+                shot(180.0, 10.0, 5.0, 6.0),
+            ],
+        )
+        .expect("b");
+    let b3 = p.station_at(StationRef::new(b, 3)).expect("b3");
+    p.push_closure(a1, Some(a), b3, Some(b), ClosureStrategy::Move);
+    let dir = TempDir::new().expect("dir");
+    let state = open_v2(dir.path(), &p);
+    assert!((depth_at(&state, StationRef::new(a, 1)) - 4.0).abs() < TOL);
+    assert!((depth_at(&state, StationRef::new(b, 3)) - 6.0).abs() < TOL);
+    assert!(of_code(&state, JUNCTION_DEPTH_SPREAD).is_empty());
+    assert!(of_code(&state, JUNCTION_DEPTH_SPREAD_START).is_empty());
+
+    // Exact boundary (`spread == JUNCTION_DEPTH_SPREAD_M`): no warning.
+    let mut p = Project::new("Tied boundary", None);
+    let a = p
+        .add_line(
+            LineMeta::default(),
+            StartAt::New,
+            vec![shot(90.0, 10.0_f64.hypot(1.0), 5.0, 4.0)],
+        )
+        .expect("a");
+    let a0 = p.line(a).expect("a").start;
+    let a1 = p.station_at(StationRef::new(a, 1)).expect("a1");
+    p.set_placement(a0, 0.0, 0.0).expect("a0");
+    let b = p
+        .add_line(
+            LineMeta::default(),
+            StartAt::Station(a0),
+            vec![
+                shot(0.0, 10.0, 5.0, 5.0),
+                shot(90.0, 10.0, 5.0, 5.0),
+                shot(
+                    180.0,
+                    10.0_f64.hypot(0.5),
+                    5.0,
+                    4.0 + JUNCTION_DEPTH_SPREAD_M,
+                ),
+            ],
+        )
+        .expect("b");
+    let b3 = p.station_at(StationRef::new(b, 3)).expect("b3");
+    p.push_closure(a1, Some(a), b3, Some(b), ClosureStrategy::Move);
+    let dir = TempDir::new().expect("dir");
+    let state = open_v2(dir.path(), &p);
+    assert!(of_code(&state, JUNCTION_DEPTH_SPREAD).is_empty());
+    assert!(of_code(&state, JUNCTION_DEPTH_SPREAD_START).is_empty());
+
+    // Transitive chain across 3 single-line ends (A snapped to B, B tied to C):
+    // readings 4.0, 4.0, 10.0 -> one warning, 4.0 m to 10.0 m, mean 6.0 m.
+    let mut p = Project::new("Transitive chain", None);
+    let a = p
+        .add_line(
+            LineMeta {
+                name: Some("First".to_owned()),
+                ..LineMeta::default()
+            },
+            StartAt::New,
+            vec![shot(90.0, 10.0, 4.0, 4.0)],
+        )
+        .expect("First");
+    let a0 = p.line(a).expect("First").start;
+    let a1 = p.station_at(StationRef::new(a, 1)).expect("First/1");
+    p.set_placement(a0, 0.0, 0.0).expect("a0");
+    let b = p
+        .add_line(
+            LineMeta {
+                name: Some("Second".to_owned()),
+                ..LineMeta::default()
+            },
+            StartAt::Station(a0),
+            vec![
+                shot(0.0, 10.0, 4.0, 4.0),
+                shot(90.0, 10.0, 4.0, 4.0),
+                shot(180.0, 10.0, 4.0, 4.0),
+            ],
+        )
+        .expect("Second");
+    let b3 = p.station_at(StationRef::new(b, 3)).expect("Second/3");
+    let c = p
+        .add_line(
+            LineMeta {
+                name: Some("Third".to_owned()),
+                ..LineMeta::default()
+            },
+            StartAt::Station(a0),
+            vec![
+                shot(180.0, 10.0, 4.0, 4.0),
+                shot(90.0, 10.0, 4.0, 4.0),
+                shot(0.0, 10.0_f64.hypot(6.0), 4.0, 10.0),
+            ],
+        )
+        .expect("Third");
+    let c3 = p.station_at(StationRef::new(c, 3)).expect("Third/3");
+    p.push_closure(a1, Some(a), b3, Some(b), ClosureStrategy::Move);
+    p.push_closure(b3, Some(b), c3, Some(c), ClosureStrategy::Tie);
+    let dir = TempDir::new().expect("dir");
+    let state = open_v2(dir.path(), &p);
+    let rows = of_code(&state, JUNCTION_DEPTH_SPREAD);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].message.contains("First / 1")
+            && rows[0].message.contains("where 3 lines meet")
+            && rows[0]
+                .message
+                .contains("differ by 6.0 m (4.0 m to 10.0 m)")
+            && rows[0].message.contains("their mean, 6.0 m"),
+        "{}",
+        rows[0].message
+    );
+}
+
+/// (a) Two merged junctions tied together emit ONE warning anchored on the
+/// arriving slot and naming THAT slot's station (not an unrelated group
+/// member); (b) a single line rigidly closed onto itself emits one warning
+/// without falsely claiming "where 2 lines meet". Injection: name `group[0]`
+/// instead of the anchored slot's station and (a) names the start junction
+/// instead of "Gamma / 1"; format `slots.len()` instead of distinct line count
+/// and (b) claims "where 2 lines meet".
+#[test]
+fn tied_junctions_and_single_line_self_tie_emit_one_consistent_warning() {
+    crate::app_dirs::init_for_test();
+    // (a) Junction 1: lines Alpha and Beta both start at hub1 (no arriving shot).
+    //     Junction 2: Gamma arrives at hub2 (Gamma/1) and Delta starts there.
+    //     Gamma starts at Alpha/1 (depth 4 == 4, zero spread) so everything is
+    //     one connected component. Tying hub1 to hub2 must pick Gamma/1
+    //     (arriving shot) and name Gamma / 1.
+    let mut p = Project::new("Two junctions tied", None);
+    let a = p
+        .add_line(
+            LineMeta {
+                name: Some("Alpha".to_owned()),
+                ..LineMeta::default()
+            },
+            StartAt::New,
+            vec![shot(90.0, 10.0, 4.0, 4.0)],
+        )
+        .expect("Alpha");
+    let hub1 = p.line(a).expect("Alpha").start;
+    let a1 = p.station_at(StationRef::new(a, 1)).expect("Alpha/1");
+    p.set_placement(hub1, 0.0, 0.0).expect("hub1");
+    let _b = p
+        .add_line(
+            LineMeta {
+                name: Some("Beta".to_owned()),
+                ..LineMeta::default()
+            },
+            StartAt::Station(hub1),
+            vec![shot(0.0, 10.0, 4.0, 4.0)],
+        )
+        .expect("Beta");
+
+    let c = p
+        .add_line(
+            LineMeta {
+                name: Some("Gamma".to_owned()),
+                ..LineMeta::default()
+            },
+            StartAt::Station(a1),
+            vec![shot(270.0, 10.0, 4.0, 12.0)],
+        )
+        .expect("Gamma");
+    let hub2 = p.station_at(StationRef::new(c, 1)).expect("Gamma/1");
+    let _d = p
+        .add_line(
+            LineMeta {
+                name: Some("Delta".to_owned()),
+                ..LineMeta::default()
+            },
+            StartAt::Station(hub2),
+            vec![shot(180.0, 10.0, 4.0, 4.0)],
+        )
+        .expect("Delta");
+    p.push_closure(hub1, Some(a), hub2, Some(c), ClosureStrategy::Tie);
+
+    let dir = TempDir::new().expect("dir");
+    let state = open_v2(dir.path(), &p);
+    let rows = of_code(&state, JUNCTION_DEPTH_SPREAD);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(of_code(&state, JUNCTION_DEPTH_SPREAD_START).is_empty());
+    let row = &rows[0];
+    assert_eq!((row.line_id, row.shot_index), (c, 0));
+    assert_eq!(row.datum_station_index, Some(1));
+    assert!(
+        row.message.contains("Gamma / 1")
+            && row.message.contains("where 4 lines meet")
+            && row.message.contains("differ by 8.0 m (4.0 m to 12.0 m)")
+            && row.message.contains("their mean, 6.0 m"),
+        "{}",
+        row.message
+    );
+
+    // (b) Single line rigidly closed onto itself: start (4 m) tied to end (6 m).
+    let mut p = Project::new("Self-tie loop", None);
+    let loop_line = p
+        .add_line(
+            LineMeta {
+                name: Some("Ring".to_owned()),
+                ..LineMeta::default()
+            },
+            StartAt::New,
+            vec![
+                shot(0.0, 10.0_f64.hypot(1.0), 4.0, 5.0),
+                shot(120.0, 10.0, 5.0, 5.0),
+                shot(240.0, 10.0_f64.hypot(1.0), 5.0, 6.0),
+            ],
+        )
+        .expect("Ring");
+    let start = p.line(loop_line).expect("Ring").start;
+    let end = p.station_at(StationRef::new(loop_line, 3)).expect("Ring/3");
+    p.set_placement(start, 0.0, 0.0).expect("start");
+    p.push_closure(
+        start,
+        Some(loop_line),
+        end,
+        Some(loop_line),
+        ClosureStrategy::Move,
+    );
+
+    let dir = TempDir::new().expect("dir");
+    let state = open_v2(dir.path(), &p);
+    let rows = of_code(&state, JUNCTION_DEPTH_SPREAD);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!((row.line_id, row.shot_index), (loop_line, 2));
+    assert_eq!(row.datum_station_index, Some(3));
+    assert!(
+        row.message
+            .contains("The depth readings at Ring / 3 differ by 2.0 m (4.0 m to 6.0 m)")
+            && row.message.contains("their mean, 5.0 m")
+            && !row.message.contains("lines meet"),
+        "{}",
+        row.message
+    );
+}
+
+/// Any non-finite reading (NaN or +/-inf) or overflowed mean must suppress
+/// `JUNCTION_DEPTH_SPREAD` so invalid numbers never appear in warning prose;
+/// non-finite shots still raise `NON_FINITE_VALUE`. Injection: drop the
+/// `mean.is_finite()` filter on `raw.z(slot_station)` and `[1e308, 1e308, 0.0]`
+/// emits "their mean, inf m"; drop both the per-reading `is_finite` check and
+/// the `mean.is_finite()` filter and `[4.0, 5.0, NaN]` emits "their mean, NaN m".
+#[test]
+fn non_finite_readings_or_overflowed_mean_never_format_invalid_numbers_in_prose() {
+    crate::app_dirs::init_for_test();
+    let state = AppState::new().expect("state");
+
+    // Non-finite third reading at a junction (both direct and via a tie).
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut p = Project::new("Non-finite depth", None);
+        let main = p
+            .add_line(
+                LineMeta::default(),
+                StartAt::New,
+                vec![shot(0.0, 10.0, 4.0, 4.0), shot(0.0, 10.0, 5.0, 5.0)],
+            )
+            .expect("main");
+        let main0 = p.line(main).expect("main").start;
+        let main1 = p.station_at(StationRef::new(main, 1)).expect("main1");
+        p.set_placement(main0, 0.0, 0.0).expect("main0");
+        p.add_line(
+            LineMeta::default(),
+            StartAt::Station(main1),
+            vec![shot(90.0, 10.0, bad, 5.0)],
+        )
+        .expect("side");
+
+        let warnings = state.compute_project_warnings(&p);
+        assert!(
+            warnings.iter().any(|w| w.code == "NON_FINITE_VALUE"),
+            "bad={bad}: expected NON_FINITE_VALUE in {warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .all(|w| w.code != JUNCTION_DEPTH_SPREAD && w.code != JUNCTION_DEPTH_SPREAD_START),
+            "bad={bad}: unexpected spread warning in {warnings:?}"
+        );
+        if bad.is_nan() {
+            assert!(
+                warnings.iter().all(|w| !w.message.contains("NaN")),
+                "NaN leaked into prose: {warnings:?}"
+            );
+        }
+    }
+
+    // Non-finite reading coming from a tied neighbour (not directly on the junction).
+    let mut p = Project::new("Non-finite tied depth", None);
+    let main = p
+        .add_line(
+            LineMeta::default(),
+            StartAt::New,
+            vec![shot(90.0, 10.0, 4.0, 4.0), shot(90.0, 10.0, 5.0, 5.0)],
+        )
+        .expect("main");
+    let main0 = p.line(main).expect("main").start;
+    let main1 = p.station_at(StationRef::new(main, 1)).expect("main1");
+    let main2 = p.station_at(StationRef::new(main, 2)).expect("main2");
+    p.set_placement(main0, 0.0, 0.0).expect("main0");
+    let tied = p
+        .add_line(
+            LineMeta::default(),
+            StartAt::Station(main2),
+            vec![shot(270.0, 10.0, 5.0, f64::NAN)],
+        )
+        .expect("tied");
+    let tied1 = p.station_at(StationRef::new(tied, 1)).expect("tied1");
+    p.push_closure(main1, Some(main), tied1, Some(tied), ClosureStrategy::Tie);
+    let warnings = state.compute_project_warnings(&p);
+    assert!(warnings.iter().any(|w| w.code == "NON_FINITE_VALUE"));
+    assert!(warnings
+        .iter()
+        .all(|w| w.code != JUNCTION_DEPTH_SPREAD && w.code != JUNCTION_DEPTH_SPREAD_START));
+    assert!(warnings.iter().all(|w| !w.message.contains("NaN")));
+
+    // Finite readings whose spread is finite (1e308) but whose sum overflows
+    // the mean to +inf: must still suppress the spread warning.
+    let mut p = Project::new("Overflow mean", None);
+    let main = p
+        .add_line(
+            LineMeta::default(),
+            StartAt::New,
+            vec![shot(0.0, 10.0, 0.0, 1e308), shot(0.0, 10.0, 1e308, 0.0)],
+        )
+        .expect("main");
+    let main0 = p.line(main).expect("main").start;
+    let main1 = p.station_at(StationRef::new(main, 1)).expect("main1");
+    p.set_placement(main0, 0.0, 0.0).expect("main0");
+    p.add_line(
+        LineMeta::default(),
+        StartAt::Station(main1),
+        vec![shot(90.0, 10.0, 0.0, 0.0)],
+    )
+    .expect("side");
+    let warnings = state.compute_project_warnings(&p);
+    assert!(
+        warnings
+            .iter()
+            .all(|w| w.code != JUNCTION_DEPTH_SPREAD && w.code != JUNCTION_DEPTH_SPREAD_START),
+        "overflow mean emitted spread warning: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .all(|w| !w.message.contains("NaN") && !w.message.contains("inf")),
+        "invalid number in prose: {warnings:?}"
+    );
 }

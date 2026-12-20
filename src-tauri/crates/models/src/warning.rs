@@ -105,15 +105,13 @@ pub const CLOSURE_ADJUSTMENT_FAILED: &str = "CLOSURE_ADJUSTMENT_FAILED";
 /// string, and `the_not_connected_code_keeps_masters_spelling` pins it.
 pub const LINE_NOT_CONNECTED: &str = "SECTION_NOT_CONNECTED";
 
-/// Warning code for a junction whose depth readings disagree by more than
-/// [`JUNCTION_DEPTH_SPREAD_M`] (demo issue I-4): the station takes the mean
-/// of its readings (as 0.6.0 did), so a reading off by metres, or two lines
-/// surveyed from gauges that disagree, moves it silently. One advisory row
-/// per such station, on the shot that ARRIVES at it on its first line that
-/// has one (station `i` -> shot `i - 1`), else on the shot that LEAVES it
-/// (shot 0) under [`JUNCTION_DEPTH_SPREAD_START`], so two junctions never
-/// share an Ignore key (as [`DATUM_GPS_GAP`] / [`DATUM_GPS_GAP_START`]).
-/// Ignorable: the surveyor may know the readings are right.
+/// Warning code for a junction or aligned tie group whose depth readings
+/// disagree by more than [`JUNCTION_DEPTH_SPREAD_M`]: the group takes the mean
+/// of its readings, so a reading off by metres moves it silently otherwise.
+/// One advisory row per group, on the shot arriving at its first slot in sorted
+/// order that has one (station `i` -> shot `i - 1`), else on the shot leaving
+/// it (shot 0) under [`JUNCTION_DEPTH_SPREAD_START`], so no two groups share an
+/// Ignore key. Ignorable: the surveyor may know the readings are right.
 pub const JUNCTION_DEPTH_SPREAD: &str = "JUNCTION_DEPTH_SPREAD";
 
 /// [`JUNCTION_DEPTH_SPREAD`] for a junction where every line starts (no
