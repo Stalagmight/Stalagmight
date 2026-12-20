@@ -17,16 +17,20 @@
  *
  * `labelScore` is the score without the warn floor: it ranks and colours the
  * Errors labels, which show the metric values. A station combines the shots
- * touching it the same way (worst or average), is raised to the severity of a
- * datum warning naming it (`datum_gps_gap`), and shares its score across its merge
- * group (`stationMergedWith` is transitive, so one sweep per group is exact).
+ * touching it the same way (worst or average), shares its score across its
+ * merge group (`stationMergedWith` is transitive, so one sweep per group is
+ * exact), and is then raised to the severity of any station-targeted warning
+ * (`datum_gps_gap`, `JUNCTION_DEPTH_SPREAD`, `JUNCTION_DEPTH_SPREAD_START`)
+ * across its merge group - and across aligned closures for depth-spread
+ * warnings - so averaging and overlaid co-located lines cannot hide the dot.
  *
  * Pure: aligned to the global shot / station indices `SurveyData` uses.
  */
 import type { LineMetadata, SurveyData } from '../../../types/survey-data';
 import type { ProjectWarning } from '../../../types/commands';
 import type { DecimalPrecision, LengthUnit } from '../../../types/config';
-import type { LoopClosure } from '../../../types/project';
+import type { LoopClosure, StationRef } from '../../../types/project';
+import { alignedClosureTargets } from '../../../utils/closureTies';
 import type { ResolvedPalette } from '../../../utils/palettes/sample';
 import { buildStationLookup } from './customRender/tessellate';
 import { computeShotQualityMetrics, shotMetricScore, WARNING_CODE_METRICS, type ShotQualityMetrics } from './shotQuality';
@@ -56,6 +60,7 @@ export function computeIssueScores(
   metrics: ShotQualityMetrics,
   warnings: readonly ProjectWarning[],
   scale: IssueScale,
+  closures: readonly LoopClosure[] = EMPTY_CLOSURES,
 ): IssueScores {
   const n = data.shotCount;
   const shotScore = new Float32Array(n);
@@ -152,15 +157,99 @@ export function computeIssueScores(
     }
   }
 
-  // (6) A warning about a station (`datum_gps_gap`, #741; a junction whose
-  //     depth readings disagree, `JUNCTION_DEPTH_SPREAD`) is attached to a shot
-  //     next to its station but names the station itself in
-  //     `datumStationIndex`, so colour that station directly. After the
-  //     sharing: a station's own warning is not averaged away.
+  // (6) A station-targeted warning (datum GPS gap or depth spread) attaches to
+  //     an adjacent shot and names the station in `datumStationIndex`. Raise
+  //     that station directly after merge sharing so averaging cannot dilute
+  //     it. Propagate in `StationRef` space over the sparse merge star graph
+  //     and, for depth-spread warnings, aligned closures plus visible
+  //     far-transitive `stationClosuresWith` targets (which expose every slot
+  //     of a hidden merged hub) while reusing `stationLookup` with no O(N)
+  //     per-station string map.
+  let mergeAdj: Map<string, StationRef[]> | null = null;
+  let alignedAdj: Map<string, StationRef[]> | null = null;
+  const refKey = (r: StationRef) => `${r.line_id}:${r.station_index}`;
+  const addEdge = (map: Map<string, StationRef[]>, a: StationRef, b: StationRef) => {
+    const ka = refKey(a);
+    const kb = refKey(b);
+    if (ka === kb) return;
+    const la = map.get(ka);
+    if (la) la.push(b);
+    else map.set(ka, [b]);
+    const lb = map.get(kb);
+    if (lb) lb.push(a);
+    else map.set(kb, [a]);
+  };
+  const getMergeAdj = (): Map<string, StationRef[]> => {
+    if (mergeAdj) return mergeAdj;
+    mergeAdj = new Map();
+    if (data.stationMergedWith.size === 0) return mergeAdj;
+    const visitedMerge = new Uint8Array(data.stationCount);
+    for (const [g, peers] of data.stationMergedWith) {
+      if (visitedMerge[g] || peers.length === 0) continue;
+      visitedMerge[g] = 1;
+      const rep: StationRef = { line_id: data.stationLineIds[g]!, station_index: data.stationIndices[g]! };
+      for (const ref of peers) {
+        const mg = stationLookup.get(ref.line_id)?.get(ref.station_index);
+        if (mg !== undefined) visitedMerge[mg] = 1;
+        addEdge(mergeAdj, rep, ref);
+      }
+    }
+    return mergeAdj;
+  };
+  const getAlignedAdj = (): Map<string, StationRef[]> => {
+    if (alignedAdj) return alignedAdj;
+    alignedAdj = new Map();
+    const alignedIds = new Set<bigint>();
+    for (const c of closures) {
+      if (!c.is_aligned) continue;
+      alignedIds.add(c.id);
+      addEdge(alignedAdj, c.station_a, c.station_b);
+    }
+    if (alignedIds.size === 0 || data.stationClosuresWith.size === 0) return alignedAdj;
+    for (const [g, list] of data.stationClosuresWith) {
+      if (list.length === 0) continue;
+      const holder: StationRef = { line_id: data.stationLineIds[g]!, station_index: data.stationIndices[g]! };
+      for (const target of alignedClosureTargets(holder, data.stationMergedWith.get(g), list, alignedIds)) {
+        addEdge(alignedAdj, holder, target);
+      }
+    }
+    return alignedAdj;
+  };
   for (const w of warnings) {
     if (w.isResolved || w.datumStationIndex === undefined) continue;
     const s = w.severity === 'error' ? SCORE_MAX : SCORE_WARNING;
-    raise(stationScore, stationLookup.get(w.lineId)?.get(w.datumStationIndex), s);
+    const followAligned = w.code === 'JUNCTION_DEPTH_SPREAD' || w.code === 'JUNCTION_DEPTH_SPREAD_START';
+    const startRef: StationRef = { line_id: w.lineId, station_index: w.datumStationIndex };
+    const startKey = refKey(startRef);
+    const merge = getMergeAdj();
+    if (!followAligned && !merge.has(startKey)) {
+      raise(stationScore, stationLookup.get(w.lineId)?.get(w.datumStationIndex), s);
+      continue;
+    }
+    const aligned = followAligned ? getAlignedAdj() : null;
+    const queue: StationRef[] = [startRef];
+    const seen = new Set<string>([startKey]);
+    while (queue.length > 0) {
+      const cur = queue.pop()!;
+      raise(stationScore, stationLookup.get(cur.line_id)?.get(cur.station_index), s);
+      const curKey = refKey(cur);
+      for (const peer of merge.get(curKey) ?? []) {
+        const pk = refKey(peer);
+        if (!seen.has(pk)) {
+          seen.add(pk);
+          queue.push(peer);
+        }
+      }
+      if (aligned) {
+        for (const nb of aligned.get(curKey) ?? []) {
+          const nk = refKey(nb);
+          if (!seen.has(nk)) {
+            seen.add(nk);
+            queue.push(nb);
+          }
+        }
+      }
+    }
   }
 
   return { shotScore, stationScore, labelScore, ignored };
@@ -253,19 +342,19 @@ export function resolveIssueRender(
   if (!input || (!input.color && !input.labels)) return null;
   const closureList = closures ?? EMPTY_CLOSURES;
   const prev = renderMemo.get(data);
-  const sameScores = !!prev && prev.warnings === input.warnings && sameIssueScale(prev.scale, input.scale);
+  const sameScores =
+    !!prev && prev.warnings === input.warnings && prev.closures === closureList && sameIssueScale(prev.scale, input.scale);
   if (
     prev &&
     sameScores &&
     prev.input.labels === input.labels &&
     prev.input.color === input.color &&
-    prev.input.palette?.key === input.palette?.key &&
-    prev.closures === closureList
+    prev.input.palette?.key === input.palette?.key
   ) {
     return prev.render;
   }
   const metrics = computeShotQualityMetrics(data);
-  const scores = prev && sameScores ? prev.scores : computeIssueScores(data, metrics, input.warnings, input.scale);
+  const scores = prev && sameScores ? prev.scores : computeIssueScores(data, metrics, input.warnings, input.scale, closureList);
   const render: IssueRender = {
     scores,
     labels: input.labels
