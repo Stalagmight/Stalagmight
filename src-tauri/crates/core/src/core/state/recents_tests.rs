@@ -567,11 +567,39 @@ fn an_oversized_headerless_version_2_file_is_skipped_and_valid_entries_still_lis
         .unwrap()
         .set_len(stalx_v2::MAX_V2_FILE_BYTES + 1)
         .unwrap();
+    // Also cover a >256 MiB v2 file with no body key in its first 64 KiB.
+    let padded_oversized = dir.path().join("padded-oversized.stalx");
+    std::fs::write(
+        &padded_oversized,
+        b"{\"format\":\"stalx\",\"version\":2,\"pad\":\"",
+    )
+    .unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&padded_oversized)
+        .unwrap()
+        .set_len(stalx_v2::MAX_V2_FILE_BYTES + 1)
+        .unwrap();
     let legacy = dir.path().join("legacy.stalx");
     legacy_file(&legacy, "Legacy");
     let state = AppState::new().unwrap();
 
-    let names: Vec<String> = recents_of(&state, &[&good, &oversized, &legacy])
+    // Direct check pins read_capped's pre-decode refusal message (distinct
+    // from DecodeError::TooLarge's "over the ...-byte limit"), so reverting to
+    // std::fs::read fails deterministically.
+    for path in [&oversized, &padded_oversized] {
+        let err = super::recent_projects::recent_metadata_with_max_v2_bytes(
+            path,
+            stalx_v2::MAX_V2_FILE_BYTES,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("larger than 256 MiB"),
+            "expected pre-decode 256 MiB cap refusal for {path:?}, got: {err}"
+        );
+    }
+
+    let names: Vec<String> = recents_of(&state, &[&good, &oversized, &padded_oversized, &legacy])
         .into_iter()
         .map(|m| m.name)
         .collect();

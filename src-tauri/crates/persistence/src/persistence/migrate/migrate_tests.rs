@@ -1322,13 +1322,13 @@ fn legacy_header_enforces_deadline_and_interrupts_long_queries() {
     let conn = open_legacy_header_connection(
         &path,
         &LegacyHeaderOptions::default(),
-        Some(Instant::now() + Duration::from_millis(10)),
+        Some(Instant::now() + Duration::from_millis(100)),
     )
     .unwrap();
     let query_err = conn
         .query_row(
             "WITH RECURSIVE cnt(x) AS (
-                SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5000000
+                SELECT 1 UNION ALL SELECT x + 1 FROM cnt
              ) SELECT SUM(x) FROM cnt",
             [],
             |row| row.get::<_, i64>(0),
@@ -1391,4 +1391,105 @@ fn legacy_header_refuses_hostile_schema_and_keeps_missing_optional_tables_readab
         Some("interrupted".to_string()),
     );
     assert!(!super::is_missing_schema_error(&interrupted));
+}
+
+#[test]
+fn legacy_header_counts_wal_sidecar_against_max_file_bytes() {
+    use super::{legacy_header_with, LegacyHeaderOptions};
+    let mut p = project();
+    line(&mut p, "Main", &[(0.0, 10.0)]);
+    let bytes = write_v18(&p, &LegacyExtras::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wal-legacy.stalx");
+    std::fs::write(&path, &bytes).unwrap();
+    let main_len = bytes.len() as u64;
+
+    let mut wal_name = path.as_os_str().to_owned();
+    wal_name.push("-wal");
+    let wal_path = std::path::PathBuf::from(wal_name);
+    let wal_len = 4096u64;
+    std::fs::write(&wal_path, vec![0u8; wal_len as usize]).unwrap();
+
+    let combined = main_len + wal_len;
+    let err = legacy_header_with(
+        &path,
+        &LegacyHeaderOptions {
+            max_file_bytes: combined - 1,
+            ..LegacyHeaderOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            stalagmight_legacy::LegacyError::TooLarge { max } if max == combined - 1
+        ),
+        "expected TooLarge when main + -wal exceeds cap, got: {err}"
+    );
+}
+
+#[test]
+fn legacy_header_enforces_datum_row_cap_for_valid_and_invalid_rows() {
+    use super::{legacy_header_with, LegacyHeaderOptions};
+    let mut p = project();
+    let section_id = line(&mut p, "Main", &[(0.0, 10.0), (90.0, 12.0), (180.0, 8.0)]);
+    let bytes = write_v18(&p, &LegacyExtras::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    let valid_path = dir.path().join("datums-valid.stalx");
+    std::fs::write(&valid_path, &bytes).unwrap();
+    rusqlite::Connection::open(&valid_path)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO zero_datums (section_id, station_index, latitude, longitude, depth_reference)
+             VALUES ({section_id}, 0, 20.0, -87.0, 0.0), ({section_id}, 1, 20.1, -87.1, 0.0);"
+        ))
+        .unwrap();
+
+    // Exact boundary: 2 rows under max_datums = 2 succeeds; max_datums = 1 fails.
+    let ok = legacy_header_with(
+        &valid_path,
+        &LegacyHeaderOptions {
+            max_datums: 2,
+            ..LegacyHeaderOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ok.summary.as_ref().unwrap().center, Some([-87.0, 20.0]));
+
+    let err = legacy_header_with(
+        &valid_path,
+        &LegacyHeaderOptions {
+            max_datums: 1,
+            ..LegacyHeaderOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, stalagmight_legacy::LegacyError::Corrupt(msg) if msg.contains("zero_datums exceeds")),
+        "expected datum row cap error, got: {err}"
+    );
+
+    // Invalid (out-of-range) rows still count toward max_datums.
+    let invalid_path = dir.path().join("datums-invalid.stalx");
+    std::fs::write(&invalid_path, &bytes).unwrap();
+    rusqlite::Connection::open(&invalid_path)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO zero_datums (section_id, station_index, latitude, longitude, depth_reference)
+             VALUES ({section_id}, 0, 999.0, 999.0, 0.0), ({section_id}, 1, 999.0, 999.0, 0.0), ({section_id}, 2, 999.0, 999.0, 0.0);"
+        ))
+        .unwrap();
+    let inv_err = legacy_header_with(
+        &invalid_path,
+        &LegacyHeaderOptions {
+            max_datums: 2,
+            ..LegacyHeaderOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&inv_err, stalagmight_legacy::LegacyError::Corrupt(msg) if msg.contains("zero_datums exceeds")),
+        "invalid rows must still trip max_datums, got: {inv_err}"
+    );
 }

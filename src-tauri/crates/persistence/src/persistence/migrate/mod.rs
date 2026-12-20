@@ -438,15 +438,22 @@ pub const DEFAULT_LEGACY_HEADER_MAX_VALUE_BYTES: i32 = 16 * 1024 * 1024;
 /// Default time budget for reading a legacy SQLite header for Recents.
 pub const DEFAULT_LEGACY_HEADER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Default cap on scanned `zero_datums` rows when reading a legacy header for
+/// Recents (bounds memory and sort work on the listing hot path).
+pub const DEFAULT_LEGACY_HEADER_MAX_DATUMS: usize = 100_000;
+
 /// Resource caps for [`legacy_header_with`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LegacyHeaderOptions {
-    /// Files larger than this are refused before SQLite opens them.
+    /// Combined byte cap on the `.stalx` file and any `-wal`/`-journal`
+    /// sidecars before SQLite opens it.
     pub max_file_bytes: u64,
     /// Caps any single string or blob value SQLite produces (`SQLITE_LIMIT_LENGTH`).
     pub max_value_bytes: i32,
     /// Interrupts SQLite queries if the header read exceeds this budget.
     pub sqlite_deadline: std::time::Duration,
+    /// Caps how many `zero_datums` rows (valid or invalid) the listing scans.
+    pub max_datums: usize,
 }
 
 impl Default for LegacyHeaderOptions {
@@ -455,6 +462,7 @@ impl Default for LegacyHeaderOptions {
             max_file_bytes: stalagmight_legacy::DEFAULT_MAX_FILE_BYTES,
             max_value_bytes: DEFAULT_LEGACY_HEADER_MAX_VALUE_BYTES,
             sqlite_deadline: DEFAULT_LEGACY_HEADER_DEADLINE,
+            max_datums: DEFAULT_LEGACY_HEADER_MAX_DATUMS,
         }
     }
 }
@@ -492,14 +500,20 @@ pub fn legacy_header_with(
 
     use rusqlite::OptionalExtension as _;
 
-    use super::stalx_v2::{
-        CountLimits, Format, Header, ProjectInfo, SpeleoDbLink, Summary, SQLITE_MAGIC,
-    };
-    use crate::models::survey::ZeroDatum;
+    use super::stalx_v2::{Format, Header, ProjectInfo, SpeleoDbLink, Summary, SQLITE_MAGIC};
     use crate::models::{GpsCoordinates, UndoMode};
 
     let mut file = std::fs::File::open(path)?;
-    if file.metadata()?.len() > opts.max_file_bytes {
+    let mut total_bytes = file.metadata()?.len();
+    for suffix in ["-wal", "-journal"] {
+        let sidecar = sidecar_path(path, suffix);
+        if let Ok(meta) = std::fs::metadata(&sidecar) {
+            if meta.is_file() {
+                total_bytes = total_bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    if total_bytes > opts.max_file_bytes {
         return Err(LegacyError::TooLarge {
             max: opts.max_file_bytes,
         });
@@ -574,17 +588,27 @@ pub fn legacy_header_with(
         Err(e) => return Err(sql(e)),
     };
     // The datums' GPS only, for the summary's center and bounds (list order:
-    // the first row is the center, as 0.6.0 listed it).
-    let max_datums = CountLimits::default().datums;
-    let mut datums = Project::new(name.clone(), None);
+    // the first valid row is the center, as 0.6.0 listed it). Count every
+    // scanned row (valid or invalid) and check the deadline inside the loop so
+    // a crafted table of NULL rows cannot stall or bypass the cap.
+    let mut center: Option<[f64; 2]> = None;
+    let mut south = f64::INFINITY;
+    let mut north = f64::NEG_INFINITY;
+    let mut longitudes: Vec<f64> = Vec::new();
     match conn.prepare("SELECT latitude, longitude, depth_reference FROM zero_datums") {
         Ok(mut stmt) => {
             let mut rows = stmt.query([]).map_err(sql)?;
+            let mut scanned_rows: usize = 0;
             while let Some(row) = rows.next().map_err(sql)? {
-                if datums.datums.len() >= max_datums {
+                scanned_rows = scanned_rows.saturating_add(1);
+                if scanned_rows > opts.max_datums {
                     return Err(LegacyError::Corrupt(format!(
-                        "zero_datums exceeds the {max_datums}-row listing cap"
+                        "zero_datums exceeds the {}-row listing cap",
+                        opts.max_datums
                     )));
+                }
+                if scanned_rows.is_multiple_of(256) {
+                    check_deadline()?;
                 }
                 let Ok(latitude) = row.get::<_, f64>(0) else {
                     continue;
@@ -596,14 +620,12 @@ pub fn legacy_header_with(
                     continue;
                 };
                 if let Ok(gps) = GpsCoordinates::new(latitude, longitude, depth) {
-                    datums.datums.push(ZeroDatum {
-                        station: 0,
-                        via: None,
-                        gps,
-                        accuracy_m: None,
-                        entrance: None,
-                        correction: None,
-                    });
+                    if center.is_none() {
+                        center = Some([gps.longitude, gps.latitude]);
+                    }
+                    south = south.min(gps.latitude);
+                    north = north.max(gps.latitude);
+                    longitudes.push(gps.longitude);
                 }
             }
         }
@@ -632,17 +654,20 @@ pub fn legacy_header_with(
         Err(e) if is_missing_schema_error(&e) => None,
         Err(e) => return Err(sql(e)),
     };
+    let bounds = (!longitudes.is_empty()).then(|| {
+        let (west, east) = super::stalx_v2::longitude_bounds(&longitudes);
+        [west, south, east, north]
+    });
     check_deadline()?;
-    let geo = Summary::of(&datums, speleodb.as_ref());
     let summary = Summary {
         name: name.clone(),
         lines,
         stations: shots.saturating_add(lines),
         shots,
         length: length.is_finite().then_some(length),
-        center: geo.center,
-        bounds: geo.bounds,
-        speleodb: geo.speleodb,
+        center,
+        bounds,
+        speleodb: speleodb.as_ref().map(|link| link.project_id.clone()),
     };
     Ok(Header {
         format: Format::Legacy,
@@ -660,6 +685,12 @@ pub fn legacy_header_with(
         local: None,
         complete: true,
     })
+}
+
+fn sidecar_path(path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    std::path::PathBuf::from(name)
 }
 
 fn legacy_header_sql_error(e: rusqlite::Error) -> LegacyError {

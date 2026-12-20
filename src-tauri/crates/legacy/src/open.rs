@@ -209,6 +209,11 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
             .load_speleo_undo_watermark()
             .map_err(|e| LegacyError::from_load(&e))?,
     };
+    // Verify the deadline before dropping `db`: best-effort queries above
+    // (`backfill_resolved_warning_uuids`, `unrecognised_shot_kinds`,
+    // `load_display_settings`) discard SQLite errors, so an interrupt there
+    // must not return a silently truncated LegacySurvey.
+    remaining_budget(expires, opts.sqlite_deadline)?;
     drop(db);
 
     let (adjusted_positions, adjustment_failures) = if opts.with_adjusted {
@@ -515,12 +520,12 @@ mod tests {
         )
         .unwrap();
 
-        let expires = Some(Instant::now() + Duration::from_millis(10));
+        let expires = Some(Instant::now() + Duration::from_millis(100));
         let conn = open_inspection_connection(&path, i32::MAX, expires).unwrap();
         let err = conn
             .query_row(
                 "WITH RECURSIVE cnt(x) AS (
-                    SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5000000
+                    SELECT 1 UNION ALL SELECT x + 1 FROM cnt
                  ) SELECT SUM(x) FROM cnt",
                 [],
                 |row| row.get::<_, i64>(0),
