@@ -129,10 +129,10 @@ impl AppState {
         {
             stage_settled(&files.backup_real, backup, &files.dir, &files.project)?
         } else {
-            stage_copy(&files.backup_real, &files.dir, &files.project)?
+            stage_copy(&files.backup_real, &files.dir, &files.project, false)?
         };
-        let checked = self.check_opens(&staged, backup);
-        remove_sidecars_of(&staged);
+        let checked = self.check_opens(&staged.path, backup);
+        remove_sidecars_of(&staged.path);
         checked?;
 
         let project_slot = self
@@ -595,7 +595,7 @@ impl<'a> Files<'a> {
     }
 
     /// Steps 2 and 3: the safety copy, then the backup takes the project's name.
-    fn replace(&self, staged: tempfile::TempPath) -> Result<String, String> {
+    fn replace(&self, staged: StagedCopy) -> Result<String, String> {
         let project_meta = match std::fs::metadata(&self.project) {
             Ok(meta) => Some(meta),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -612,12 +612,22 @@ impl<'a> Files<'a> {
         } else {
             None
         };
-        // The restored file takes the place of the project, permissions included.
-        let permissions = project_meta.map(|meta| meta.permissions());
-        let installed = permissions
-            .map_or(Ok(()), |p| std::fs::set_permissions(&staged, p))
-            .map_err(|e| e.to_string())
-            .and_then(|()| install(staged, &self.project));
+        // The restored file takes the place of the project, permissions included
+        // (falling back to the backup's mode when the project was missing).
+        // Unix only, through the open handle (`fchmod`): see
+        // `copy_unix_permissions_file`.
+        #[cfg(unix)]
+        let installed = {
+            let project_permissions = project_meta.as_ref().map(std::fs::Metadata::permissions);
+            let target_permissions = project_permissions
+                .as_ref()
+                .unwrap_or(&staged.source_permissions);
+            copy_unix_permissions_file(&staged.file, target_permissions)
+                .map_err(|e| e.to_string())
+                .and_then(|()| install(staged.path, &self.project))
+        };
+        #[cfg(not(unix))]
+        let installed = install(staged.path, &self.project);
         if let Err(e) = installed {
             let outcome = previous.map_or_else(|| Ok(()), |p| self.put_back(p));
             return Err(format!(
@@ -626,8 +636,11 @@ impl<'a> Files<'a> {
                 after_failure(outcome)
             ));
         }
-        // The previous safety copy (parked) is deleted when `previous` drops.
-        drop(previous);
+        // The previous safety copy (parked) is no longer needed once the
+        // replacement is in place.
+        if let Some(previous) = previous {
+            previous.discard();
+        }
 
         if kept && self.undo {
             return Ok(format!(
@@ -657,9 +670,9 @@ impl<'a> Files<'a> {
     /// Step 2: a copy of the project replaces the safety copy, and the one that
     /// was there is parked until the restore is done.
     fn keep_safety_copy(&self) -> Result<Previous, String> {
-        let copy = stage_copy(&self.project, &self.dir, &self.project)?;
+        let copy = stage_copy(&self.project, &self.dir, &self.project, true)?;
         let previous = park(&self.safety, &self.dir)?;
-        if let Err(e) = install(copy, &self.safety) {
+        if let Err(e) = install(copy.path, &self.safety) {
             let outcome = self.put_back(previous);
             return Err(format!(
                 "Not restored: could not keep a copy of {} as {} ({e}).{}",
@@ -687,16 +700,14 @@ impl<'a> Files<'a> {
                     ))
                 }
             },
-            Previous::File(parked) => match parked.persist(&self.safety) {
+            Previous::File(parked) => match std::fs::rename(&parked, &self.safety) {
                 Ok(()) => {
                     sync_dir(&self.safety);
                     Ok(())
                 }
                 Err(e) => {
-                    tracing::error!(error = %e.error, path = %self.safety.display(), "could not put the previous safety copy back");
+                    tracing::error!(error = %e, path = %self.safety.display(), "could not put the previous safety copy back");
                     // Never delete the only copy of it.
-                    let mut parked = e.path;
-                    parked.disable_cleanup(true);
                     Err(format!(
                         "The project is unchanged, but the previous {} could not be put back: it \
                          is in {}.",
@@ -718,31 +729,88 @@ fn after_failure(put_back: Result<(), String>) -> String {
 }
 
 /// What was at the safety copy's name before this restore.
+#[must_use = "discard after a successful restore, put_back after a failed one"]
 enum Previous {
     /// Nothing: a failed restore removes the new copy again.
     Nothing,
-    /// The previous safety copy, under a hidden name. Deleted when dropped.
-    File(tempfile::TempPath),
+    /// The previous safety copy, parked under a hidden path. Discarded after a
+    /// successful restore or renamed back on failure (preserving attributes).
+    File(PathBuf),
+}
+
+impl Previous {
+    /// Remove the parked previous safety copy once the restore has succeeded.
+    fn discard(self) {
+        let Self::File(parked) = self else {
+            return;
+        };
+        // On Windows a pre-existing read-only safety copy keeps its read-only
+        // attribute when renamed to `parked`, which would block deletion and
+        // leave an orphan temp file behind. Clear it only now that the restore
+        // has succeeded and the parked copy is disposable.
+        #[cfg(not(unix))]
+        clear_readonly(&parked);
+        if let Err(error) = std::fs::remove_file(&parked) {
+            tracing::warn!(
+                %error,
+                path = %parked.display(),
+                "could not remove the previous safety copy after restore"
+            );
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn clear_readonly(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    let mut permissions = meta.permissions();
+    if !permissions.readonly() {
+        return;
+    }
+    permissions.set_readonly(false);
+    if let Err(error) = std::fs::set_permissions(path, permissions) {
+        tracing::warn!(
+            %error,
+            path = %path.display(),
+            "could not clear read-only attribute on parked safety copy before removal"
+        );
+    }
 }
 
 /// Move the safety copy out of the way, under a hidden name in `dir`.
 fn park(safety: &Path, dir: &Path) -> Result<Previous, String> {
-    if std::fs::symlink_metadata(safety).is_err() {
-        return Ok(Previous::Nothing);
-    }
     let failed = |e: &dyn std::fmt::Display| {
         format!(
             "Not restored: could not set {} aside ({e}). Nothing was changed.",
             name(safety)
         )
     };
-    let parked = tempfile::Builder::new()
+    match std::fs::symlink_metadata(safety) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!("Not restored: {} is not a file.", name(safety)));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Previous::Nothing),
+        Err(e) => return Err(failed(&e)),
+    }
+    let mut parked = tempfile::Builder::new()
         .prefix(&format!(".{}.previous-", name(safety)))
         .tempfile_in(dir)
         .map_err(|e| failed(&e))?
         .into_temp_path();
     std::fs::rename(safety, &parked).map_err(|e| failed(&e))?;
-    Ok(Previous::File(parked))
+    let path = parked.to_path_buf();
+    // Once renamed over the placeholder, `path` holds the user's real previous
+    // safety copy. Disarm `TempPath` so rollback uses `std::fs::rename`
+    // directly instead of `TempPath::persist` (which clears Windows file
+    // attributes and sets `FILE_ATTRIBUTE_TEMPORARY` on failure).
+    parked.disable_cleanup(true);
+    Ok(Previous::File(path))
 }
 
 /// Why a backup does not open, as the dialog says it.
@@ -862,9 +930,27 @@ fn refuse_unfinished(db: &Path, what: &str, consequence: &str) -> Result<(), Str
     ))
 }
 
+/// A staged copy beside the project, awaiting validation and installation.
+/// On Unix, keeps the open file handle so `replace` can apply final mode bits
+/// via `fchmod` without following any path swap; on Windows, the handle is
+/// closed before validation and rename.
+struct StagedCopy {
+    path: tempfile::TempPath,
+    #[cfg(unix)]
+    file: std::fs::File,
+    #[cfg(unix)]
+    source_permissions: std::fs::Permissions,
+}
+
 /// A full, durable copy of `source` beside the project, under a hidden name the
-/// backup list never offers, with the permissions of `source`.
-fn stage_copy(source: &Path, dir: &Path, project: &Path) -> Result<tempfile::TempPath, String> {
+/// backup list never offers. When `apply_mode` is true on Unix, `source`'s
+/// `rwx` mode bits are applied through the open file handle before syncing.
+fn stage_copy(
+    source: &Path,
+    dir: &Path,
+    project: &Path,
+    apply_mode: bool,
+) -> Result<StagedCopy, String> {
     let failed = |what: &str, e: &dyn std::fmt::Display| {
         format!(
             "Not restored: could not {what} {} ({e}). Nothing was changed.",
@@ -878,15 +964,17 @@ fn stage_copy(source: &Path, dir: &Path, project: &Path) -> Result<tempfile::Tem
     if metadata.len() > MAX_PROJECT_FILE_BYTES {
         return Err(too_large(source));
     }
+    let permissions = metadata.permissions();
     let staged = stage_from(
         &mut std::io::Read::take(&mut reader, MAX_PROJECT_FILE_BYTES.saturating_add(1)),
-        metadata.permissions(),
+        permissions,
+        apply_mode,
         source,
         dir,
         project,
     )?;
     // It grew while it was copied: the copy stopped one byte past the cap.
-    if std::fs::metadata(&staged)
+    if std::fs::metadata(&staged.path)
         .map_err(|e| failed("copy", &e))?
         .len()
         > MAX_PROJECT_FILE_BYTES
@@ -925,7 +1013,7 @@ fn stage_settled(
     named: &Path,
     dir: &Path,
     project: &Path,
-) -> Result<tempfile::TempPath, String> {
+) -> Result<StagedCopy, String> {
     let read = Fingerprint::read(backup, MAX_PROJECT_FILE_BYTES)
         .and_then(|(bytes, _)| std::fs::metadata(backup).map(|meta| (bytes, meta.permissions())));
     let (bytes, permissions) = read.map_err(|e| {
@@ -942,18 +1030,44 @@ fn stage_settled(
             name(named)
         )
     })?;
-    stage_from(&mut settled.as_slice(), permissions, backup, dir, project)
+    stage_from(
+        &mut settled.as_slice(),
+        permissions,
+        false,
+        backup,
+        dir,
+        project,
+    )
 }
 
-/// Write everything `reader` yields to a staged file beside the project, sync
-/// it and give it `permissions` (those of `source`, named in messages).
+/// Carry a file's Unix permission bits (`rwx` only, dropping special bits) onto
+/// an open staged file handle (`fchmod`).
+///
+/// Unix only: on Windows `set_permissions` only toggles `FILE_ATTRIBUTE_READONLY`,
+/// and a read-only temp file cannot be deleted if a later restore step fails
+/// (`atomic::write_atomic` and `legacy_upgrade` follow the same rule).
+#[cfg(unix)]
+fn copy_unix_permissions_file(
+    file: &std::fs::File,
+    permissions: &std::fs::Permissions,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = permissions.mode() & 0o777;
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+/// Write everything `reader` yields to a staged file beside the project,
+/// apply `source_permissions` via `fchmod` on Unix when `apply_mode` is true,
+/// and sync it. Staged backups pass `apply_mode = false` so they stay private
+/// (`0o600`) until `replace` installs them.
 fn stage_from(
     reader: &mut dyn std::io::Read,
-    permissions: std::fs::Permissions,
+    source_permissions: std::fs::Permissions,
+    apply_mode: bool,
     source: &Path,
     dir: &Path,
     project: &Path,
-) -> Result<tempfile::TempPath, String> {
+) -> Result<StagedCopy, String> {
     let failed = |what: &str, e: &dyn std::fmt::Display| {
         format!(
             "Not restored: could not {what} {} ({e}). Nothing was changed.",
@@ -971,14 +1085,34 @@ fn stage_from(
             )
         })?;
     std::io::copy(reader, staged.as_file_mut()).map_err(|e| failed("copy", &e))?;
-    // Through the handle that wrote it, so a read-only source does not stop it.
+    #[cfg(unix)]
+    if apply_mode {
+        copy_unix_permissions_file(staged.as_file(), &source_permissions)
+            .map_err(|e| failed("copy", &e))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (&source_permissions, apply_mode);
+    // Through the handle that wrote it, so a read-only mode does not stop it,
+    // and after `fchmod` so data and mode flush together.
     staged
         .as_file()
         .sync_all()
         .map_err(|e| failed("write a copy of", &e))?;
-    let staged = staged.into_temp_path();
-    std::fs::set_permissions(&staged, permissions).map_err(|e| failed("copy", &e))?;
-    Ok(staged)
+    #[cfg(unix)]
+    {
+        let (file, path) = staged.into_parts();
+        Ok(StagedCopy {
+            path,
+            file,
+            source_permissions,
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(StagedCopy {
+            path: staged.into_temp_path(),
+        })
+    }
 }
 
 /// Delete what SQLite left beside a staged copy it opened (never a user's file).
