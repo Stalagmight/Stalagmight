@@ -1230,3 +1230,165 @@ fn an_untrusted_file_is_migrated_under_its_caps() {
         "the deadline interrupts the load"
     );
 }
+
+#[test]
+fn legacy_header_enforces_file_size_boundary() {
+    use super::{legacy_header_with, LegacyHeaderOptions};
+    let mut p = project();
+    line(&mut p, "Main", &[(0.0, 10.0), (90.0, 12.0)]);
+    let bytes = write_v18(&p, &LegacyExtras::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.stalx");
+    std::fs::write(&path, &bytes).unwrap();
+    let exact_len = bytes.len() as u64;
+
+    let ok = legacy_header_with(
+        &path,
+        &LegacyHeaderOptions {
+            max_file_bytes: exact_len,
+            ..LegacyHeaderOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ok.summary.as_ref().unwrap().lines, 1);
+
+    let err = legacy_header_with(
+        &path,
+        &LegacyHeaderOptions {
+            max_file_bytes: exact_len - 1,
+            ..LegacyHeaderOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, stalagmight_legacy::LegacyError::TooLarge { max } if max == exact_len - 1),
+        "{err}"
+    );
+}
+
+#[test]
+fn legacy_header_enforces_value_size_cap() {
+    use super::{legacy_header_with, LegacyHeaderOptions};
+    let long_name = "A".repeat(4096);
+    let mut p = stalagmight_legacy::LegacyProject::new(long_name.clone(), None);
+    line(&mut p, "Main", &[(0.0, 10.0)]);
+    let bytes = write_v18(&p, &LegacyExtras::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long-name.stalx");
+    std::fs::write(&path, &bytes).unwrap();
+
+    let err = legacy_header_with(
+        &path,
+        &LegacyHeaderOptions {
+            max_value_bytes: 1024,
+            ..LegacyHeaderOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, stalagmight_legacy::LegacyError::Corrupt(_)),
+        "expected SQLITE_TOOBIG failure under 1 KiB cap, got: {err}"
+    );
+
+    let ok = super::legacy_header(&path).unwrap();
+    assert_eq!(ok.project.unwrap().name, long_name);
+}
+
+#[test]
+fn legacy_header_enforces_deadline_and_interrupts_long_queries() {
+    use super::{legacy_header_with, open_legacy_header_connection, LegacyHeaderOptions};
+    use std::time::{Duration, Instant};
+
+    let mut p = project();
+    line(&mut p, "Main", &[(0.0, 10.0)]);
+    let bytes = write_v18(&p, &LegacyExtras::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deadline.stalx");
+    std::fs::write(&path, &bytes).unwrap();
+
+    let err = legacy_header_with(
+        &path,
+        &LegacyHeaderOptions {
+            sqlite_deadline: Duration::ZERO,
+            ..LegacyHeaderOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, stalagmight_legacy::LegacyError::Corrupt(msg) if msg.contains("interrupted")),
+        "expected deadline interrupt, got: {err}"
+    );
+
+    let conn = open_legacy_header_connection(
+        &path,
+        &LegacyHeaderOptions::default(),
+        Some(Instant::now() + Duration::from_millis(10)),
+    )
+    .unwrap();
+    let query_err = conn
+        .query_row(
+            "WITH RECURSIVE cnt(x) AS (
+                SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5000000
+             ) SELECT SUM(x) FROM cnt",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_err();
+    assert_eq!(
+        query_err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::OperationInterrupted),
+        "expected progress_handler to interrupt long query, got: {query_err}"
+    );
+}
+
+#[test]
+fn legacy_header_refuses_hostile_schema_and_keeps_missing_optional_tables_readable() {
+    let mut p = project();
+    line(&mut p, "Main", &[(0.0, 10.0)]);
+    let bytes = write_v18(&p, &LegacyExtras::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    let hostile = dir.path().join("hostile.stalx");
+    std::fs::write(&hostile, &bytes).unwrap();
+    rusqlite::Connection::open(&hostile)
+        .unwrap()
+        .execute_batch("CREATE VIEW sneaky AS SELECT 1;")
+        .unwrap();
+    let err = super::legacy_header(&hostile).unwrap_err();
+    assert!(
+        matches!(&err, stalagmight_legacy::LegacyError::RefusedSchema(r) if r.name == "sneaky"),
+        "expected RefusedSchema, got: {err}"
+    );
+
+    let minimal = dir.path().join("minimal.stalx");
+    std::fs::write(&minimal, &bytes).unwrap();
+    rusqlite::Connection::open(&minimal)
+        .unwrap()
+        .execute_batch("DROP TABLE speleo_link; DROP TABLE zero_datums;")
+        .unwrap();
+    let header = super::legacy_header(&minimal).unwrap();
+    assert_eq!(header.summary.as_ref().unwrap().lines, 1);
+    assert!(header.summary.as_ref().unwrap().center.is_none());
+    assert!(header.speleodb.is_none());
+
+    // Pre-kind schema: `shots` exists without a `kind` column.
+    let pre_kind = dir.path().join("pre-kind.stalx");
+    std::fs::write(&pre_kind, &bytes).unwrap();
+    rusqlite::Connection::open(&pre_kind)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE shots_old AS SELECT id, section_id, length FROM shots;
+             DROP TABLE shots;
+             ALTER TABLE shots_old RENAME TO shots;",
+        )
+        .unwrap();
+    let pre_kind_header = super::legacy_header(&pre_kind).unwrap();
+    assert_eq!(pre_kind_header.summary.as_ref().unwrap().shots, 1);
+    assert_eq!(pre_kind_header.summary.as_ref().unwrap().length, Some(10.0));
+
+    let interrupted = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+        Some("interrupted".to_string()),
+    );
+    assert!(!super::is_missing_schema_error(&interrupted));
+}
