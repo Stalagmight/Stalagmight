@@ -327,18 +327,6 @@ impl AppState {
         Ok(full_path)
     }
 
-    /// Resolve the project file path from a name and optional directory.
-    /// Sanitizes the name and ensures .stalx extension.
-    #[cfg(test)]
-    fn resolve_project_path(
-        &self,
-        name: &str,
-        directory: Option<&PathBuf>,
-    ) -> Result<PathBuf, String> {
-        self.resolve_project_path_for_create(name, directory)
-            .map_err(|e| e.message)
-    }
-
     /// Return an available project path by appending `_N` before the extension when needed.
     ///
     /// Examples:
@@ -673,6 +661,17 @@ impl AppState {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    impl AppState {
+        fn resolve_project_path(
+            &self,
+            name: &str,
+            directory: Option<&PathBuf>,
+        ) -> Result<PathBuf, String> {
+            self.resolve_project_path_for_create(name, directory)
+                .map_err(|e| e.message)
+        }
+    }
 
     #[test]
     fn resolve_project_path_sanitizes_and_validates() {
