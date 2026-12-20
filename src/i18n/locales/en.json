@@ -2609,6 +2609,11 @@
         "cancel": "Cancel rename",
         "failed": "Failed to rename project"
       },
+      "renameConflict": {
+        "changed": "Another program changed this project file while renaming it. Nothing was changed - try again.",
+        "missing": "This project file was moved or deleted by another program. Nothing was changed.",
+        "exists": "Another file appeared at this location while renaming. Nothing was changed - try again."
+      },
       "actions": {
         "openProject": "Open project",
         "openProjectAria": "Open {{name}}",

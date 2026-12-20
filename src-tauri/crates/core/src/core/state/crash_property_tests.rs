@@ -442,7 +442,7 @@ fn inspect(seed: u32, dir: &Path, reference: &Reference, crash: &Crash) -> Outco
                             "restoring the complete temp did not install the interrupted save",
                         )),
                     }
-                    let safety = destination.with_extension("stalx.pre-restore");
+                    let safety = super::project_restore::pre_restore_path(&destination);
                     if std::fs::read(&safety).ok().as_deref() != Some(reference.old.as_slice()) {
                         outcome.problems.push(label(
                             "the restore did not keep the old file as the safety copy",

@@ -130,11 +130,11 @@ const MetadataPanel: FC<MetadataPanelProps> = ({
     setEditingName(false);
   }, []);
 
-  // Leave edit mode when the selection changes so a stale draft can't apply to
-  // a different project.
+  // Leave edit mode when the selection or its loaded name changes so a stale
+  // draft can't apply to a different project or hide a reloaded name.
   useEffect(() => {
     setEditingName(false);
-  }, [singleProject?.file_path]);
+  }, [singleProject?.file_path, singleProject?.name]);
 
   const commitName = useCallback(async () => {
     if (!singleProject?.file_path) return;

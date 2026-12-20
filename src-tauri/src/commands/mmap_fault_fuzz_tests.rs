@@ -181,9 +181,12 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
     std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
-/// Where `restore_from_backup` writes its safety copy of `project`.
+/// Where `restore_from_backup` writes its safety copy of `project`
+/// (`<project>.pre-restore`, preserving the exact filename and extension).
 fn safety_copy_of(project: &Path) -> PathBuf {
-    project.with_extension("stalx.pre-restore")
+    let mut name = project.as_os_str().to_os_string();
+    name.push(".pre-restore");
+    PathBuf::from(name)
 }
 
 fn write_project(path: &Path, project: &Project) {

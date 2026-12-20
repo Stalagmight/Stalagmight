@@ -65,6 +65,7 @@ export default function SaveConflictDialog() {
   // exit's keep-the-lock save): moved or deleted, or a file that appeared
   // where a first save goes, reads differently and offers no reopen.
   const variant = useUIStore((s): Variant => conflictVariant(typeof s.dialogData.error === 'string' ? s.dialogData.error : null));
+  const refreshRecents = useUIStore((s) => s.dialogData.refreshRecents === true);
   const [busy, setBusy] = useState<Choice | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,6 +83,7 @@ export default function SaveConflictDialog() {
       if (choice === 'overwrite') {
         const result = await useProjectStore.getState().saveProjectOverwriting();
         if (result.success) {
+          if (refreshRecents) void useProjectStore.getState().loadRecentProjects();
           finish();
         } else if (classifySaveError(result.error) === 'externally-modified') {
           // Cannot happen (the overwrite skips the guard); say so rather than loop.
@@ -108,6 +110,7 @@ export default function SaveConflictDialog() {
       // client rewrites meanwhile, keeps the session and its changes.
       const reloaded = await useProjectStore.getState().loadProject(path, { reload: true });
       if (reloaded.success || reloaded.superseded) {
+        if (reloaded.success && refreshRecents) void useProjectStore.getState().loadRecentProjects();
         // The load may have raised a question of its own (an unreadable shot
         // kind); this prompt only steps aside if it still holds the slot.
         if (useUIStore.getState().activeDialog === 'save-conflict') finish();

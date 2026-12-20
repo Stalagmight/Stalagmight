@@ -7,6 +7,7 @@ vi.mock('../ipc', async (importOriginal) => ({
 
 import {
   autosaveFailureMessage,
+  surfaceCommandFailure,
   surfaceSaveFailure,
   surfaceImportFailure,
   completeImportToSingleView,
@@ -645,5 +646,62 @@ describe('import-context lifetime', () => {
     surfaceImportFailure('tml-import', mockUi(), failure);
 
     expect(useUIStore.getState().importContext).toBeNull();
+  });
+});
+
+describe('surfaceCommandFailure (issue #838 D8 rename conflicts)', () => {
+  beforeEach(() => {
+    useUIStore.setState({ activeDialog: null, dialogData: {}, toasts: [] } as never);
+  });
+
+  it.each([
+    ['modified', `${EXTERNALLY_MODIFIED}: /caves/Demo.stalx was changed by another program`],
+    ['missing', `${EXTERNALLY_MODIFIED}: ${FILE_MISSING}: /caves/Demo.stalx was moved or deleted`],
+    ['exists', `${EXTERNALLY_MODIFIED}: ${FILE_EXISTS}: /caves/Demo.stalx already exists`],
+  ])('opens save-conflict dialog when renaming the open project hits %s', (_label, error) => {
+    surfaceCommandFailure(error, {
+      command: 'set_project_name_for_path',
+      args: { path: '/caves/Demo.stalx', name: 'Renamed' },
+      openPath: '/caves/Demo.stalx',
+    });
+
+    const ui = useUIStore.getState();
+    expect(ui.activeDialog).toBe('save-conflict');
+    expect(ui.dialogData).toEqual({ error, refreshRecents: true });
+    expect(ui.toasts).toHaveLength(0);
+  });
+
+  it.each([
+    ['modified', `${EXTERNALLY_MODIFIED}: /caves/Closed.stalx was changed by another program`, i18n.t('globalView.metadata.renameConflict.changed')],
+    ['missing', `${EXTERNALLY_MODIFIED}: ${FILE_MISSING}: /caves/Closed.stalx was moved or deleted`, i18n.t('globalView.metadata.renameConflict.missing')],
+    ['exists', `${EXTERNALLY_MODIFIED}: ${FILE_EXISTS}: /caves/Closed.stalx already exists`, i18n.t('globalView.metadata.renameConflict.exists')],
+  ])('shows a friendly code-stripped toast (never save-conflict) when renaming a closed project hits %s', (_label, error, expectedMessage) => {
+    surfaceCommandFailure(error, {
+      command: 'set_project_name_for_path',
+      args: { path: '/caves/Closed.stalx', name: 'Renamed' },
+      openPath: '/caves/DifferentOpen.stalx',
+    });
+
+    const ui = useUIStore.getState();
+    expect(ui.activeDialog).toBeNull();
+    expect(ui.toasts).toHaveLength(1);
+    expect(ui.toasts[0]?.message).toBe(expectedMessage);
+    expect(ui.toasts[0]?.message).not.toContain(EXTERNALLY_MODIFIED);
+    expect(ui.toasts[0]?.message).not.toContain(FILE_MISSING);
+    expect(ui.toasts[0]?.message).not.toContain(FILE_EXISTS);
+  });
+
+  it('also shows the closed-project toast when no project is open', () => {
+    const error = `${EXTERNALLY_MODIFIED}: /caves/Closed.stalx was changed by another program`;
+    surfaceCommandFailure(error, {
+      command: 'set_project_name_for_path',
+      args: { path: '/caves/Closed.stalx', name: 'Renamed' },
+      openPath: null,
+    });
+
+    const ui = useUIStore.getState();
+    expect(ui.activeDialog).toBeNull();
+    expect(ui.toasts).toHaveLength(1);
+    expect(ui.toasts[0]?.message).toBe(i18n.t('globalView.metadata.renameConflict.changed'));
   });
 });

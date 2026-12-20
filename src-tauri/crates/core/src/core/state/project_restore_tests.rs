@@ -1433,3 +1433,47 @@ fn the_open_check_refuses_a_copy_over_the_size_cap_without_reading_it() {
     assert!(err.contains("larger than"), "{err}");
     assert!(err.contains("Nothing was changed"), "{err}");
 }
+
+/// Issue #838 D8: uppercase extensions (`Demo.STALX`) must agree across backup
+/// creation (`attempt_repair` and `pre_restore_path`) and discovery
+/// (`list_project_backups`). Injection: replacing the extension with hardcoded
+/// lowercase `"stalx.backup"` / `"stalx.pre-restore"` hides backups on
+/// case-sensitive filesystems and fails the path equality checks below.
+#[test]
+fn uppercase_extension_backups_and_pre_restore_agree_with_discovery() {
+    let dir = TempDir::new().unwrap();
+    let project = legacy_file(dir.path(), "Demo.STALX", "Current");
+
+    let (repair_backup, _ok) = crate::persistence::recovery::attempt_repair(&project).unwrap();
+    assert_eq!(repair_backup, dir.path().join("Demo.STALX.backup"));
+
+    // A lowercase sibling backup belongs to a different exact filename on
+    // case-sensitive filesystems and must not be confused with Demo.STALX.
+    let lowercase_sibling = project_file(dir.path(), "Demo.stalx.backup", "Other");
+    let listed = AppState::list_project_backups(&project);
+    let listed_names: Vec<String> = listed.iter().map(|b| file_name(&b.path)).collect();
+    assert_eq!(listed_names, ["Demo.STALX.backup"]);
+    assert!(!listed
+        .iter()
+        .any(|b| Path::new(&b.path) == lowercase_sibling));
+
+    // Restoring from Demo.STALX.backup keeps its safety copy at
+    // Demo.STALX.pre-restore (exact casing) and lists it next.
+    let newer_backup = project_file(dir.path(), "Demo.STALX.backup.1", "Restored");
+    state()
+        .restore_project_from_backup(&project, &newer_backup)
+        .unwrap();
+    let safety = pre_restore_path(&project);
+    assert_eq!(safety, dir.path().join("Demo.STALX.pre-restore"));
+    assert!(safety.is_file());
+    assert!(!dir.path().join("Demo.stalx.pre-restore").exists());
+
+    let listed_after: Vec<(String, BackupKind)> = AppState::list_project_backups(&project)
+        .into_iter()
+        .map(|b| (file_name(&b.path), b.kind))
+        .collect();
+    assert!(
+        listed_after.contains(&("Demo.STALX.pre-restore".to_string(), BackupKind::PreRestore)),
+        "{listed_after:?}"
+    );
+}

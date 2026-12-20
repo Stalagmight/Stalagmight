@@ -211,17 +211,48 @@ pub(super) fn upgrade_backup_dir() -> Option<PathBuf> {
     Some(crate::app_dirs::data_local_dir()?.join("backups"))
 }
 
+/// Maximum UTF-8 byte length of a single filename component on Linux (ext4),
+/// macOS (APFS), and Windows (NTFS, where UTF-16 code units are always <= UTF-8
+/// bytes).
+const MAX_FILENAME_BYTES: usize = 255;
+
+/// Bytes added around `<stem>` by the longest generated pre-upgrade backup name:
+/// `.<stem>.<12-hex-key>.<26-byte-UTC-stamp>.pre-v2.stalx.partial`.
+const UPGRADE_BACKUP_OVERHEAD_BYTES: usize = 1 + 14 + 26 + 13 + 8;
+
+/// Cap on the `<stem>` portion of [`upgrade_backup_prefix`] so both the staged
+/// `.partial` file and the final `.pre-v2.stalx` file stay within
+/// [`MAX_FILENAME_BYTES`].
+const MAX_UPGRADE_BACKUP_STEM_BYTES: usize = MAX_FILENAME_BYTES - UPGRADE_BACKUP_OVERHEAD_BYTES;
+
+/// Truncate `s` to at most `max_bytes` UTF-8 bytes without splitting a
+/// multi-byte character.
+pub(super) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// The name prefix of the pre-upgrade originals kept for the project file at
 /// `original`: `<stem>.<path key>.`, then the UTC stamp and `.pre-v2.stalx`.
 /// The key is a hash of the file's full path (its folder resolved), so two
-/// projects with the same file name in different folders never share their
-/// backups in the one app-data folder (review findings D-migration-upgrade-3,
-/// J-docs-tests-truth-1). A file moved after its upgrade no longer lists the
-/// original kept before the move; it is still in the folder.
+/// projects with the same file name in different folders (or long names that
+/// truncate to the same stem prefix) never share their backups in the one
+/// app-data folder (review findings D-migration-upgrade-3,
+/// J-docs-tests-truth-1). A long stem is capped on a UTF-8 character boundary
+/// so the generated backup and staging filenames stay within filesystem limits.
+/// A file moved after its upgrade no longer lists the original kept before the
+/// move; it is still in the folder.
 pub(super) fn upgrade_backup_prefix(original: &Path) -> String {
-    let stem = original
+    let raw_stem = original
         .file_stem()
         .map_or_else(|| "project".into(), |s| s.to_string_lossy().into_owned());
+    let stem = truncate_utf8_bytes(&raw_stem, MAX_UPGRADE_BACKUP_STEM_BYTES);
     let full = match (original.parent(), original.file_name()) {
         (Some(folder), Some(name)) => {
             let folder = if folder.as_os_str().is_empty() {

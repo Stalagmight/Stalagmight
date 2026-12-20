@@ -26,7 +26,7 @@ import { useAdjustmentReportStore } from './adjustmentReportStore';
 import { afterSurveyEdit, applyEditAftermath, beforeSurveyEdit, type SurveyEdit } from '../utils/reverseAftermath';
 import { useUIStore } from './uiStore';
 import { splitSecondHalfColor } from '../utils/colors';
-import { surfaceSaveFailure } from '../utils/saveFeedback';
+import { surfaceCommandFailure, surfaceSaveFailure } from '../utils/saveFeedback';
 import { useGlobalViewStore } from './globalViewStore';
 import { useSpeleoStore } from './speleoStore';
 import { useExportStore } from './exportStore';
@@ -755,23 +755,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         // the feedback, and the backend already dropped its edit gate.
         if (isReverifyDivergedError(result.error)) {
           useSpeleoStore.getState().notifyReverifyDivergence();
-        } else if (isEditDisabledError(result.error)) {
-          useUIStore.getState().showToast(READ_ONLY_EDIT_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
-        } else if (isReadOnlyFileError(result.error)) {
-          useUIStore.getState().showToast(READ_ONLY_FILE_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
         } else {
-          // Catch-all (docs/notifications.md): a failure no specific handler
-          // claims must not die silently. Dialogs own their inline errors and
-          // are open when they issue commands, so the catch-all yields to them.
-          // The context menu is the exception: it issues commands but renders
-          // no errors (its actions await the command before closing), so it
-          // must not suppress.
-          const dialog = useUIStore.getState().activeDialog;
-          if (dialog === null || dialog === 'context-menu') {
-            useUIStore
-              .getState()
-              .showToast(result.error ?? i18n.t('editGate.commandFailed'), TOAST_KEYS.COMMAND_FAILED, 'error');
-          }
+          surfaceCommandFailure(result.error, {
+            command,
+            args,
+            openPath: get().project?.file_path ?? null,
+          });
         }
       }
       return result;

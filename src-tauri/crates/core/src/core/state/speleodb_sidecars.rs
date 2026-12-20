@@ -70,6 +70,17 @@ pub(super) fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
     db.with_file_name(name)
 }
 
+/// Temporary parked path for a sidecar during [`SetAsideSidecars::take`]:
+/// `<db><suffix>.set-aside`, truncating the leading name on a UTF-8 boundary
+/// when the combined filename would exceed 255 bytes.
+fn parked_sidecar_path(db: &Path, suffix: &str) -> PathBuf {
+    let full_suffix = format!("{suffix}{SET_ASIDE}");
+    let raw = db.file_name().unwrap_or_default().to_string_lossy();
+    let budget = 255usize.saturating_sub(full_suffix.len());
+    let base = super::project_io::truncate_utf8_bytes(&raw, budget);
+    db.with_file_name(format!("{base}{full_suffix}"))
+}
+
 /// Whether the rollback journal beside `db` is armed, i.e. may hold committed
 /// pages that a read-write open would roll back into `db`.
 ///
@@ -86,7 +97,10 @@ pub(super) fn has_hot_journal(db: &Path) -> bool {
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => false,
             Err(_) => true,
         },
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Err(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidFilename
+        ),
     }
 }
 
@@ -121,7 +135,25 @@ impl SetAsideSidecars {
         let mut set_aside = Self { moved: Vec::new() };
         for suffix in SIDECARS {
             let original = sidecar_path(db, suffix);
-            let parked = sidecar_path(db, &format!("{suffix}{SET_ASIDE}"));
+            match std::fs::symlink_metadata(&original) {
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidFilename
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) => {
+                    set_aside.restore();
+                    return Err(SpeleoDbError::Io(format!(
+                        "could not move {} aside before replacing the project: {e}",
+                        original.display()
+                    )));
+                }
+            }
+            let parked = parked_sidecar_path(db, suffix);
             match std::fs::rename(&original, &parked) {
                 Ok(()) => set_aside.moved.push((original, parked)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

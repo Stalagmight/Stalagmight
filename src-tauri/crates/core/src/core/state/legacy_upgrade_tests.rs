@@ -1434,3 +1434,113 @@ fn the_app_open_rolls_a_hot_journal_back_before_the_first_save() {
     assert_eq!(opened_as(&kept[0]).as_deref(), Ok(original.survey.as_str()));
     forget_backups(&stem);
 }
+
+/// Issue #838 D8: a long multi-byte UTF-8 project stem must be capped on a
+/// character boundary when deriving the pre-upgrade backup prefix so the
+/// staged `.partial` and final `.pre-v2.stalx` filenames stay within the
+/// 255-byte filesystem component limit, distinct long stems sharing a prefix
+/// do not collide, and the full upgrade -> discovery -> restore loop succeeds.
+/// Injection: removing the stem cap from `upgrade_backup_prefix` overflows 255
+/// bytes and causes `upgrade()` to fail with `ENAMETOOLONG`.
+#[test]
+fn long_utf8_stem_upgrades_creates_discoverable_backup_and_restores() {
+    let _config = isolated_config();
+    crate::app_dirs::init_for_test();
+    let dir = TempDir::new().unwrap();
+
+    // 78 x 3-byte CJK chars = 234 UTF-8 bytes; with `.stalx` (6 bytes) the
+    // project filename is 240 bytes (valid on ext4/APFS/NTFS), while the
+    // uncapped staged backup name would be 234 + 62 = 296 bytes (> 255).
+    let shared_base = "洞".repeat(75);
+    let stem_a = format!("{shared_base}甲甲甲");
+    let stem_b = format!("{shared_base}乙乙乙");
+    let path_a = dir.path().join(format!("{stem_a}.stalx"));
+    let path_b = dir.path().join(format!("{stem_b}.stalx"));
+
+    // Verify prefix invariants for 1-, 2-, 3-, and 4-byte UTF-8 stems.
+    let sample_stamp = "20261220T172542.123456789Z";
+    for long_stem in ["a".repeat(240), "é".repeat(120), stem_a, "🌊".repeat(60)] {
+        let p = dir.path().join(format!("{long_stem}.stalx"));
+        let prefix = super::project_io::upgrade_backup_prefix(&p);
+        let staged_name = format!(".{prefix}{sample_stamp}.pre-v2.stalx.partial");
+        assert!(
+            staged_name.len() <= 255,
+            "staged name is {} bytes (> 255): {staged_name}",
+            staged_name.len()
+        );
+    }
+
+    // Two distinct long names that truncate to the same stem prefix keep
+    // distinct path hashes and therefore distinct prefixes.
+    let prefix_a = super::project_io::upgrade_backup_prefix(&path_a);
+    let prefix_b = super::project_io::upgrade_backup_prefix(&path_b);
+    assert_ne!(prefix_a, prefix_b);
+
+    // End-to-end upgrade on disk with the 240-byte UTF-8 filename.
+    write_legacy(&path_a, &mut Rng::new(42), "Long UTF-8 Legacy");
+    let state = AppState::new().unwrap();
+    let opened = state.execute(crate::core::Command::OpenProject {
+        path: path_a.clone(),
+    });
+    assert!(opened.success, "open failed: {:?}", opened.error);
+    let saved = state.save_project(None);
+    assert!(saved.success, "upgrading save failed: {:?}", saved.error);
+    drop(state);
+
+    let listed = AppState::list_project_backups(&path_a);
+    let pre_upgrade: Vec<_> = listed
+        .iter()
+        .filter(|b| b.kind == crate::persistence::BackupKind::PreUpgrade)
+        .collect();
+    assert_eq!(
+        pre_upgrade.len(),
+        1,
+        "expected 1 pre-upgrade backup: {listed:?}"
+    );
+
+    let backup_path = PathBuf::from(&pre_upgrade[0].path);
+    let backup_name = backup_path.file_name().unwrap().to_string_lossy();
+    assert!(
+        backup_name.len() <= 255,
+        "backup name too long: {backup_name}"
+    );
+
+    // Restoring from that backup brings back the original legacy file.
+    let restore_state = AppState::new().unwrap();
+    restore_state
+        .restore_project_from_backup(&path_a, &backup_path)
+        .unwrap();
+    assert_eq!(
+        stalx_v2::sniff(&std::fs::read(&path_a).unwrap()),
+        Format::Legacy
+    );
+
+    let _ = std::fs::remove_file(&backup_path);
+
+    // Also verify a 249-byte filename (where `-journal` exceeds 255 bytes while
+    // `.tmp` at +4 bytes = 253 bytes fits) upgrades without hitting
+    // ENAMETOOLONG on sidecar checks or cleanup.
+    let near_max = dir.path().join(format!("{}.stalx", "洞".repeat(81))); // 243 + 6 = 249 bytes
+    write_legacy(&near_max, &mut Rng::new(43), "Near Max Legacy");
+    let near_state = AppState::new().unwrap();
+    let near_opened = near_state.execute(crate::core::Command::OpenProject {
+        path: near_max.clone(),
+    });
+    assert!(
+        near_opened.success,
+        "near-max open failed: {:?}",
+        near_opened.error
+    );
+    let near_saved = near_state.save_project(None);
+    assert!(
+        near_saved.success,
+        "near-max save failed: {:?}",
+        near_saved.error
+    );
+    drop(near_state);
+    for backup in AppState::list_project_backups(&near_max) {
+        if backup.kind == crate::persistence::BackupKind::PreUpgrade {
+            let _ = std::fs::remove_file(&backup.path);
+        }
+    }
+}

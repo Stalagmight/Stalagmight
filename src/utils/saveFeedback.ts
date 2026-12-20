@@ -13,6 +13,12 @@ import i18n from '../i18n';
 import { importReceiptSummaryParts, isEmptyImportReceipt } from './importReceipt';
 import { TOAST_KEYS } from './toastKeys';
 import { showReadOnlyFileNotice } from './blockedNotice';
+import {
+  isEditDisabledError,
+  isReadOnlyFileError,
+  READ_ONLY_EDIT_NOTICE,
+  READ_ONLY_FILE_NOTICE,
+} from './editErrors';
 import type { ValidationWarning } from '../types/ipc/ValidationWarning';
 import type { ImportReceipt } from '../types/ipc/ImportReceipt';
 import type { ToastKind } from '../store/uiStore';
@@ -67,6 +73,77 @@ export function surfaceSaveFailure(
     message: saveFailureMessage(kind, error),
     title: opts?.title ?? i18n.t('dialogs.saveFailure.title'),
   });
+}
+
+/** Normalize separators and trailing slashes for comparing two project paths. */
+function normalizePathForCompare(p: string): string {
+  const slashes = p.replace(/\\/g, '/');
+  return slashes.length > 1 ? slashes.replace(/\/+$/, '') : slashes;
+}
+
+/** Friendly, code-stripped message for a closed-project rename conflict. */
+function closedRenameConflictMessage(error: string): string {
+  if (isFileExistsError(error)) return i18n.t('globalView.metadata.renameConflict.exists');
+  if (isFileMissingError(error)) return i18n.t('globalView.metadata.renameConflict.missing');
+  return i18n.t('globalView.metadata.renameConflict.changed');
+}
+
+/**
+ * Surface a rejected `executeCommand` result that was not claimed by the
+ * SpeleoDB divergence prompt (docs/notifications.md: one event, one surface).
+ *
+ * - Read-only edit / newer-file rejections get their worded warning notice.
+ * - External-modification guard refusals (`EXTERNALLY_MODIFIED`, plus
+ *   `FILE_MISSING` / `FILE_EXISTS`) open the Save Conflict dialog when the
+ *   target is the currently open project, or show a friendly, code-stripped
+ *   toast when renaming a closed project (where Save Conflict would act on
+ *   no project or the wrong open project).
+ * - Other failures fall back to the catch-all toast when no modal dialog
+ *   owns inline error display.
+ */
+export function surfaceCommandFailure(
+  error: string | null | undefined,
+  context: {
+    command: string;
+    args?: Record<string, unknown> | undefined;
+    openPath: string | null;
+  },
+): void {
+  const ui = useUIStore.getState();
+  if (isEditDisabledError(error)) {
+    ui.showToast(READ_ONLY_EDIT_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
+    return;
+  }
+  if (isReadOnlyFileError(error)) {
+    ui.showToast(READ_ONLY_FILE_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
+    return;
+  }
+  if (classifySaveError(error) === 'externally-modified') {
+    const isRename = context.command === 'set_project_name_for_path';
+    const targetPath = isRename && typeof context.args?.path === 'string'
+      ? context.args.path
+      : context.openPath;
+    const isOpenTarget = context.openPath !== null
+      && targetPath !== null
+      && normalizePathForCompare(context.openPath) === normalizePathForCompare(targetPath);
+    if (isOpenTarget) {
+      ui.openDialog('save-conflict', {
+        error,
+        ...(isRename ? { refreshRecents: true } : {}),
+      });
+    } else {
+      ui.showToast(closedRenameConflictMessage(error ?? ''), TOAST_KEYS.RENAME, 'error');
+    }
+    return;
+  }
+  // Catch-all (docs/notifications.md): a failure no specific handler claims
+  // must not die silently. Dialogs own their inline errors and are open when
+  // they issue commands, so the catch-all yields to them. The context menu is
+  // the exception: it issues commands but renders no errors (its actions await
+  // the command before closing), so it must not suppress.
+  if (ui.activeDialog === null || ui.activeDialog === 'context-menu') {
+    ui.showToast(error ?? i18n.t('editGate.commandFailed'), TOAST_KEYS.COMMAND_FAILED, 'error');
+  }
 }
 
 /**

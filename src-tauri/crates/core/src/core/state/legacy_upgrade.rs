@@ -334,7 +334,11 @@ fn remove_sidecars(original: &Path) -> Result<(), UpgradeError> {
                 removed = true;
                 kill_point(Step::SidecarRemoved);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidFilename
+                ) => {}
             Err(error) => {
                 return Err(UpgradeError::Sidecar {
                     path: sidecar,
@@ -448,15 +452,25 @@ fn discard_backup(kept: &Path, original: &Path, expected: &Fingerprint) {
     }
 }
 
+/// Prefix for a hidden sibling staged beside `path`, capped on a UTF-8
+/// boundary so the full sibling name stays within 255-byte filesystem limits.
+fn hidden_sibling_prefix(path: &Path, what: &str) -> String {
+    let raw = path
+        .file_name()
+        .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+    let base = super::project_io::truncate_utf8_bytes(&raw, 200);
+    format!(".{base}.{what}-")
+}
+
 /// Remove what an upgrade of `original` killed earlier left behind: a staged
 /// settled copy beside it ([`hidden_sibling`]) and a partial backup in the
 /// backups folder ([`keep`]). Neither is ever needed: at every step the
 /// original under its own name is whole. Best effort.
 fn remove_leftovers(original: &Path) {
-    let Some(name) = original.file_name() else {
+    if original.file_name().is_none() {
         return;
-    };
-    let staged_prefix = format!(".{}.settled-", name.to_string_lossy());
+    }
+    let staged_prefix = hidden_sibling_prefix(original, "settled");
     let is_ours = |rest: &str| {
         rest.split_once('-').is_some_and(|(pid, n)| {
             [pid, n]
@@ -510,11 +524,9 @@ fn remove_leftovers(original: &Path) {
 /// Recovery listing never offers (it does not start with the project's name).
 fn hidden_sibling(path: &Path, what: &str) -> PathBuf {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let name = path
-        .file_name()
-        .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+    let prefix = hidden_sibling_prefix(path, what);
     path.with_file_name(format!(
-        ".{name}.{what}-{}-{}",
+        "{prefix}{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ))

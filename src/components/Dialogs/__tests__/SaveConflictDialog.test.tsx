@@ -27,6 +27,7 @@ import SaveConflictDialog from '../SaveConflictDialog';
 
 const saveProjectOverwriting = vi.fn();
 const loadProject = vi.fn();
+const loadRecentProjects = vi.fn();
 const closeProject = vi.fn();
 const closeDialog = vi.fn();
 const openDialog = vi.fn();
@@ -35,6 +36,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   saveProjectOverwriting.mockResolvedValue({ success: true });
   loadProject.mockResolvedValue({ success: true });
+  loadRecentProjects.mockResolvedValue(undefined);
   closeProject.mockResolvedValue({ success: true });
   // The prompt itself sends no IPC: the reload is the store's `loadProject`.
   invokeIpc.mockImplementation(async (command: string) => {
@@ -44,6 +46,7 @@ beforeEach(() => {
     project: { file_path: '/caves/Main Sump.stalx', lines: [] },
     saveProjectOverwriting,
     loadProject,
+    loadRecentProjects,
     closeProject,
   } as never);
   useUIStore.setState({
@@ -70,7 +73,23 @@ describe('SaveConflictDialog', () => {
     fireEvent.click(screen.getByTestId('save-conflict-overwrite'));
     await waitFor(() => expect(closeDialog).toHaveBeenCalled());
     expect(saveProjectOverwriting).toHaveBeenCalledOnce();
+    expect(loadRecentProjects).not.toHaveBeenCalled();
     expect(surfaceSaveFailure).not.toHaveBeenCalled();
+  });
+
+  it('refreshes recent projects after resolving a rename-originated conflict', async () => {
+    useUIStore.setState({
+      activeDialog: 'save-conflict',
+      dialogData: {
+        error: 'EXTERNALLY_MODIFIED: /caves/Main Sump.stalx was changed by another program since it was opened',
+        refreshRecents: true,
+      },
+    } as never);
+    render(<SaveConflictDialog />);
+    fireEvent.click(screen.getByTestId('save-conflict-reload'));
+    await waitFor(() => expect(closeDialog).toHaveBeenCalled());
+    expect(loadProject).toHaveBeenCalledWith('/caves/Main Sump.stalx', { reload: true });
+    expect(loadRecentProjects).toHaveBeenCalledOnce();
   });
 
   it('routes another failure of the overwrite to the usual save failure surface', async () => {

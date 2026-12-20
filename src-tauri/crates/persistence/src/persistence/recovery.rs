@@ -131,8 +131,8 @@ pub struct ResolvedWarning {
 /// VACUUM (0.6.0's repair).
 ///
 /// Refuses a file a newer schema wrote (#649), then always creates a backup
-/// first (`path.stalx.backup`, with numeric suffixes so no backup is
-/// overwritten). Returns `(backup_path, integrity_ok)`.
+/// first (`<path>.backup`, with numeric suffixes so no backup is overwritten).
+/// Returns `(backup_path, integrity_ok)`.
 pub fn attempt_repair(path: &Path) -> Result<(PathBuf, bool)> {
     tracing::info!("Attempting repair of: {:?}", path);
 
@@ -292,19 +292,35 @@ fn file_schema_version(conn: &Connection) -> i32 {
     .unwrap_or(0)
 }
 
-/// Copy `path` to `path.stalx.backup`, else the first free
-/// `path.stalx.backup.N` (never overwrites a backup).
+/// Copy `path` to `<path>.backup`, else the first free `<path>.backup.N`
+/// (never overwrites a backup, and preserves the exact filename and extension
+/// casing so backup discovery always matches).
 fn create_numbered_backup(path: &Path) -> Result<PathBuf> {
-    let base = path.with_extension("stalx.backup");
-    if !base.exists() {
-        std::fs::copy(path, &base)?;
-        return Ok(base);
-    }
-    for i in 1..100 {
-        let numbered = path.with_extension(format!("stalx.backup.{i}"));
-        if !numbered.exists() {
-            std::fs::copy(path, &numbered)?;
-            return Ok(numbered);
+    let mut source = std::fs::File::open(path)?;
+    for i in 0..100 {
+        let mut candidate = path.as_os_str().to_os_string();
+        candidate.push(if i == 0 {
+            ".backup".to_string()
+        } else {
+            format!(".backup.{i}")
+        });
+        let candidate = PathBuf::from(candidate);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut out) => {
+                let copied = std::io::copy(&mut source, &mut out).and_then(|_| out.sync_all());
+                if let Err(err) = copied {
+                    drop(out);
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(err.into());
+                }
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
         }
     }
     anyhow::bail!("Too many existing backups (max 100)")
@@ -365,4 +381,38 @@ fn try_count(conn: &Connection, table: &str) -> Result<usize> {
         row.get(0)
     })?;
     Ok(usize::try_from(count).unwrap_or(0))
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test fixtures and assertions")]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    /// Appending `.backup` / `.backup.N` directly to the actual filename
+    /// preserves uppercase extensions (issue #838 D8) and extensionless names.
+    /// Injection: reverting to `path.with_extension("stalx.backup")` turns
+    /// `Demo.STALX` into `Demo.stalx.backup` and fails the assertion.
+    #[test]
+    fn numbered_backup_preserves_exact_filename_and_extension_case() {
+        let dir = TempDir::new().unwrap();
+        let upper = dir.path().join("Demo.STALX");
+        std::fs::write(&upper, b"first").unwrap();
+
+        let first = create_numbered_backup(&upper).unwrap();
+        assert_eq!(first, dir.path().join("Demo.STALX.backup"));
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+        assert!(!dir.path().join("Demo.stalx.backup").exists());
+
+        std::fs::write(&upper, b"second").unwrap();
+        let second = create_numbered_backup(&upper).unwrap();
+        assert_eq!(second, dir.path().join("Demo.STALX.backup.1"));
+        assert_eq!(std::fs::read(&second).unwrap(), b"second");
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+
+        let bare = dir.path().join("NoExtension");
+        std::fs::write(&bare, b"bare").unwrap();
+        let bare_backup = create_numbered_backup(&bare).unwrap();
+        assert_eq!(bare_backup, dir.path().join("NoExtension.backup"));
+    }
 }
