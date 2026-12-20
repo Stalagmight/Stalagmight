@@ -12,7 +12,7 @@ use crate::gas::{CylRole, Cylinder};
 use super::budget::{cyl_basis, free_in_gas, free_usable_bar, required_stages, stage_in_gas};
 use super::collapse::DisplayedTwins;
 use super::physics::deliverable_gas;
-use super::walk::{path_to, BudgetView, WaypointWalk};
+use super::walk::{BudgetView, WaypointWalk};
 
 /// Running sums of `values`, i.e. `[v0, v0+v1, …]`.
 pub(super) fn cumulative(values: impl Iterator<Item = f64>) -> Vec<f64> {
@@ -202,7 +202,49 @@ pub(super) fn apply_stage_drop_overrides(
     // Reachable without a hand-edited file, since `.plnx` persists overrides and a plan reloaded
     // after the survey, the endpoint or the way points moved can carry a pin the new route no
     // longer passes.
-    let arrival_gas = |si: usize| -> Option<f64> {
+    // Lazily memoize whether each node's predecessor chain passes through `base.target` or one of
+    // its displayed twins: 0 = unseen, 1 = false, 2 = true, 3 = visiting (cycle guard). Every node
+    // transitions at most once across all overrides and twin groups (`O(N)` total), avoiding
+    // quadratic walks and per-member allocations on large off-route twin stars.
+    let mut target_ancestor_memo: Vec<u8> = Vec::new();
+    let mut path_buf: Vec<usize> = Vec::new();
+    let mut reaches_target = |start: usize, target: usize| -> bool {
+        let n = walk.pred.len();
+        if start >= n {
+            return false;
+        }
+        if target_ancestor_memo.is_empty() {
+            target_ancestor_memo.resize(n, 0);
+        }
+        let cached = target_ancestor_memo[start];
+        if cached != 0 {
+            return cached == 2;
+        }
+        path_buf.clear();
+        let mut cur = start;
+        let result = loop {
+            if twins.same(cur, target) {
+                break true;
+            }
+            let state = target_ancestor_memo[cur];
+            if state != 0 {
+                break state == 2;
+            }
+            target_ancestor_memo[cur] = 3;
+            path_buf.push(cur);
+            let next = walk.pred[cur];
+            if next == usize::MAX || next >= n {
+                break false;
+            }
+            cur = next;
+        };
+        let mark = if result { 2 } else { 1 };
+        for &node in &path_buf {
+            target_ancestor_memo[node] = mark;
+        }
+        result
+    };
+    let mut arrival_gas = |si: usize| -> Option<f64> {
         if !walk.gas_in.get(si).is_some_and(|g| g.is_finite()) {
             return None;
         }
@@ -211,10 +253,7 @@ pub(super) fn apply_stage_drop_overrides(
         }
         let target = base.target?;
         let on_continuation = twins.any_member(si, |u| {
-            walk.gas_in.get(u).is_some_and(|g| g.is_finite())
-                && path_to(&walk.pred, u)
-                    .iter()
-                    .any(|&p| twins.same(p, target))
+            walk.gas_in.get(u).is_some_and(|g| g.is_finite()) && reaches_target(u, target)
         });
         if on_continuation {
             return walk.gas_in.get(si).copied().filter(|g| g.is_finite());

@@ -437,8 +437,8 @@ impl Project {
         let base_view = budget_view(&walk, endpoint_idx, base_budget, scooter_limit);
         let default_drop_nodes = default_drop_stations(&base_view, &default_thresholds);
         // A drop pinned on another node of the same displayed station (a loop end showing one
-        // identity across zero-cost closure ties, RS 6) is the same place - both for the default
-        // drop no-op check and for arrival-gas resolution along the route or its continuation.
+        // identity across zero-cost closure ties) is the same place - both for the default drop
+        // no-op check and for arrival-gas resolution along the route or its continuation.
         let twins = DisplayedTwins::of(&stations, &shown_index, &self.closure_edges_by_id());
 
         let (thresholds, stage_drop_bars, stage_drop_over_reserve, budget_delta) =

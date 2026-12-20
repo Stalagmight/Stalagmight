@@ -1,11 +1,12 @@
 /**
- * #837 G4 UX: right-clicking a displayed twin (archived loop end) or foreign
- * junction slot of a station on the Plan route must offer "Set stage drop here"
- * just like right-clicking the route's own slot. Keep-both closures and
- * off-route stations must NOT offer it.
+ * Right-clicking a displayed twin (archived loop end) or foreign junction slot
+ * of a station on the Plan route must offer "Set as stage drop" just like
+ * right-clicking the route's own slot. Keep-both closures and off-route
+ * stations must not offer it, and binary-loaded SoA surveys must resolve
+ * without materializing the lazy `stations` array.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 import '../../../i18n';
 import ContextMenu from '../ContextMenu';
@@ -13,6 +14,7 @@ import { useGasPlanStore } from '../../../store/gasPlanStore';
 import { useProjectStore } from '../../../store/projectStore';
 import { useUIStore } from '../../../store/uiStore';
 import type { GasReachField } from '../../../types/ipc.generated';
+import type { SurveyData } from '../../../types/survey-data';
 
 const MAIN = 1;
 const SPUR = 2;
@@ -53,6 +55,7 @@ const field = (): GasReachField => ({
 
 function seedStations(keepBothClosure: boolean) {
   useProjectStore.setState({
+    surveyData: null,
     project: {
       lines: [
         { id: MAIN, name: 'Main', shots: [] },
@@ -65,7 +68,6 @@ function seedStations(keepBothClosure: boolean) {
       { station_ref: slot(MAIN, 0), id: 10, name: '0', merged_with: [slot(SPUR, 0)] },
       { station_ref: slot(MAIN, 1), id: 11, name: '1', merged_with: [] },
       { station_ref: slot(MAIN, 2), id: 12, name: '2', merged_with: [] },
-      // Merged junction foreign slot sharing Main/0's station id 10
       {
         station_ref: slot(SPUR, 0),
         id: 10,
@@ -73,9 +75,7 @@ function seedStations(keepBothClosure: boolean) {
         merged_with: [slot(MAIN, 0)],
         shown: { id: 10, home_line: MAIN, foreign: true, loop_end: false },
       },
-      // Off-route spur station
       { station_ref: slot(SPUR, 1), id: 21, name: '1', merged_with: [] },
-      // Spur/2: either archived onto Main/2 (shown.id = 12) or keep-both (no shown)
       keepBothClosure
         ? { station_ref: slot(SPUR, 2), id: 22, name: '2', merged_with: [] }
         : {
@@ -98,16 +98,24 @@ beforeEach(() => {
   } as never);
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 function openPlanMenuAt(ref: { line_id: number; station_index: number }) {
   useUIStore.setState({
     appMode: 'plan',
-    activeDialog: 'contextMenu',
-    dialogData: { position: { x: 100, y: 100 }, target: { type: 'station', ref } },
+    activeDialog: 'context-menu',
+    dialogData: {
+      position: { x: 100, y: 100 },
+      target: { type: 'station', ref },
+      survivesScroll: true,
+    },
   } as never);
 }
 
-describe('Plan context menu stage-drop visibility on displayed twins (#837 G4)', () => {
-  it('offers "Set stage drop here" when right-clicking an archived loop-end twin on the route', () => {
+describe('Plan context menu stage-drop visibility on displayed twins', () => {
+  it('offers "Set as stage drop" when right-clicking an archived loop-end twin on the route', () => {
     const spy = vi.spyOn(useGasPlanStore.getState(), 'setStageDropOverride');
     openPlanMenuAt(slot(SPUR, 2));
     render(<ContextMenu />);
@@ -116,7 +124,7 @@ describe('Plan context menu stage-drop visibility on displayed twins (#837 G4)',
     expect(spy).toHaveBeenCalledWith(0, slot(SPUR, 2));
   });
 
-  it('offers "Set stage drop here" when right-clicking a merged junction foreign slot on the route', () => {
+  it('offers "Set as stage drop" when right-clicking a merged junction foreign slot on the route', () => {
     openPlanMenuAt(slot(SPUR, 0));
     render(<ContextMenu />);
     expect(screen.getByRole('button', { name: /stage drop/i })).toBeInTheDocument();
@@ -133,5 +141,39 @@ describe('Plan context menu stage-drop visibility on displayed twins (#837 G4)',
     openPlanMenuAt(slot(SPUR, 1));
     render(<ContextMenu />);
     expect(screen.queryByRole('button', { name: /stage drop/i })).toBeNull();
+  });
+
+  it('resolves displayed twins from SoA surveyData without iterating the lazy stations array', () => {
+    const soa: Partial<SurveyData> = {
+      stationCount: 6,
+      stationLineIds: new Uint32Array([MAIN, MAIN, MAIN, SPUR, SPUR, SPUR]),
+      stationIndices: new Uint32Array([0, 1, 2, 0, 1, 2]),
+      stationIds: new Uint32Array([10, 11, 12, 10, 21, 22]),
+      stationShown: new Map([
+        [5, { id: 12, home_line: MAIN, foreign: true, loop_end: true, loop_closure: 1n }],
+      ]),
+    };
+    const poisonStations = new Proxy([] as never[], {
+      get(_target, prop) {
+        if (prop === Symbol.iterator || prop === 'length') {
+          throw new Error(`stations array should not be read when surveyData is present (accessed ${String(prop)})`);
+        }
+        return undefined;
+      },
+    });
+    useProjectStore.setState({
+      surveyData: soa as SurveyData,
+      stations: poisonStations as never,
+    });
+    openPlanMenuAt(slot(SPUR, 2));
+    render(<ContextMenu />);
+    expect(screen.getByRole('button', { name: /stage drop/i })).toBeInTheDocument();
+  });
+
+  it('still matches an exact route slot when stations and surveyData are empty', () => {
+    useProjectStore.setState({ surveyData: null, stations: [] as never });
+    openPlanMenuAt(slot(MAIN, 2));
+    render(<ContextMenu />);
+    expect(screen.getByRole('button', { name: /stage drop/i })).toBeInTheDocument();
   });
 });
