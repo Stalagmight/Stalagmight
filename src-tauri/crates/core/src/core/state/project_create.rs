@@ -15,6 +15,10 @@ use std::sync::Arc;
 /// a free path for a new project.
 const MAX_COLLISION_RETRIES: usize = 64;
 
+/// Maximum `_N` sibling slots scanned when searching for an available project
+/// path so a directory stuffed with colliding names cannot spin unboundedly.
+const MAX_COLLISION_SCAN: usize = 10_000;
+
 /// Classify an I/O failure encountered while creating a new project's folder
 /// or initial file into the matching [`LoadError`].
 fn classify_create_io_error(context: &str, target: &Path, err: &anyhow::Error) -> LoadError {
@@ -59,12 +63,18 @@ fn classify_create_io_error(context: &str, target: &Path, err: &anyhow::Error) -
     LoadError::with_details("IO", format!("{context}: {err}"), target_str)
 }
 
-/// Ensure `dir` exists, preserving permission classification on failure.
+/// Ensure `dir` exists and is a directory, preserving permission classification
+/// on failure.
 fn ensure_directory(dir: &Path, context: &str) -> Result<(), LoadError> {
     if dir.as_os_str().is_empty() {
         return Ok(());
     }
     match dir.try_exists() {
+        Ok(true) if !dir.is_dir() => Err(LoadError::with_details(
+            "IO",
+            format!("Path is not a directory: {}", dir.display()),
+            dir.display().to_string(),
+        )),
         Ok(true) => Ok(()),
         Ok(false) => std::fs::create_dir_all(dir)
             .map_err(|e| classify_create_io_error(context, dir, &anyhow::Error::from(e))),
@@ -73,6 +83,24 @@ fn ensure_directory(dir: &Path, context: &str) -> Result<(), LoadError> {
             dir,
             &anyhow::Error::from(e),
         )),
+    }
+}
+
+/// Validate an explicit `save_path` supplied by the caller and ensure it ends
+/// with `.stalx`. Rejects empty paths, root paths, and `.`/`..` components that
+/// have no normal file name.
+fn normalize_explicit_save_path(path: PathBuf) -> Result<PathBuf, LoadError> {
+    let valid_leaf = matches!(path.components().next_back(), Some(std::path::Component::Normal(s)) if !s.is_empty());
+    if !valid_leaf {
+        return Err(LoadError::new(
+            "IO",
+            format!("Invalid project file path: {}", path.display()),
+        ));
+    }
+    if path.extension().is_none_or(|ext| ext != "stalx") {
+        Ok(path.with_extension("stalx"))
+    } else {
+        Ok(path)
     }
 }
 
@@ -109,14 +137,85 @@ fn numbered_candidate_path(base_path: &Path, index: usize) -> PathBuf {
 
 /// Return the next free `<stem>_<index>.<ext>` starting at `start_index`,
 /// along with the following index to try if a concurrent writer races it.
-fn next_numbered_candidate(base_path: &Path, start_index: usize) -> (PathBuf, usize) {
+/// Only `ErrorKind::NotFound` counts as free; metadata errors such as
+/// `PermissionDenied` or `NotADirectory` fail immediately, and the scan is
+/// bounded by `max_scan` and checks `is_cancelled`.
+fn next_numbered_candidate_checked(
+    base_path: &Path,
+    start_index: usize,
+    max_scan: usize,
+    is_cancelled: &impl Fn() -> bool,
+) -> Result<(PathBuf, usize), LoadError> {
     let mut index = start_index.max(1);
-    loop {
-        let candidate = numbered_candidate_path(base_path, index);
-        if std::fs::symlink_metadata(&candidate).is_err() {
-            return (candidate, index + 1);
+    while index <= max_scan {
+        if is_cancelled() {
+            return Err(LoadError::cancelled());
         }
-        index += 1;
+        let candidate = numbered_candidate_path(base_path, index);
+        match std::fs::symlink_metadata(&candidate) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let next_index = index.saturating_add(1);
+                return Ok((candidate, next_index));
+            }
+            Err(e) => {
+                return Err(classify_create_io_error(
+                    "Cannot inspect project path",
+                    &candidate,
+                    &anyhow::Error::from(e),
+                ));
+            }
+            Ok(_) => {
+                let Some(next) = index.checked_add(1) else {
+                    break;
+                };
+                index = next;
+            }
+        }
+    }
+    Err(LoadError::with_details(
+        "IO",
+        format!(
+            "Could not find an available filename for {} after scanning {max_scan} candidates",
+            base_path.display()
+        ),
+        base_path.display().to_string(),
+    ))
+}
+
+/// Inspect `base_path` and select an available destination path for a new
+/// project, refusing existing directories and classifying metadata errors.
+/// Returns `(selected_path, next_suffix_index, is_empty_placeholder)`.
+fn select_initial_candidate(
+    base_path: &Path,
+    max_scan: usize,
+    is_cancelled: &impl Fn() -> bool,
+) -> Result<(PathBuf, usize, bool), LoadError> {
+    match std::fs::symlink_metadata(base_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok((base_path.to_path_buf(), 1, false))
+        }
+        Err(e) => Err(classify_create_io_error(
+            "Cannot inspect project path",
+            base_path,
+            &anyhow::Error::from(e),
+        )),
+        Ok(meta) if meta.is_dir() => Err(LoadError::with_details(
+            "IO",
+            format!("Path is a directory: {}", base_path.display()),
+            base_path.display().to_string(),
+        )),
+        Ok(meta) if meta.is_file() && meta.len() == 0 => Ok((base_path.to_path_buf(), 1, true)),
+        Ok(_) => {
+            let (free, next_idx) =
+                next_numbered_candidate_checked(base_path, 1, max_scan, is_cancelled)?;
+            tracing::warn!(
+                requested_path = ?base_path,
+                selected_path = ?free,
+                purpose = "avoid overwriting existing project on create",
+                "Project path already exists; using auto-renamed path"
+            );
+            Ok((free, next_idx, false))
+        }
     }
 }
 
@@ -129,9 +228,15 @@ struct WrittenCandidate {
 }
 
 /// Remove a brand-new file that was written to disk before a cancelled or
-/// aborted commit, ONLY if the file still holds the exact bytes we wrote.
+/// aborted commit, ONLY if the path is still a regular file (not a symlink or
+/// FIFO) holding the exact bytes we wrote.
 fn cleanup_uncommitted_file(created: &WrittenCandidate) {
     if created.replaced_placeholder {
+        return;
+    }
+    let regular_same_len = std::fs::symlink_metadata(&created.path)
+        .is_ok_and(|m| m.is_file() && m.len() == created.fingerprint.len);
+    if !regular_same_len {
         return;
     }
     let unchanged = Fingerprint::read(&created.path, created.fingerprint.len)
@@ -154,26 +259,18 @@ fn cleanup_uncommitted_file(created: &WrittenCandidate) {
 fn write_new_project_candidate(
     base_path: &Path,
     bytes: &[u8],
+    max_scan: usize,
+    is_cancelled: &impl Fn() -> bool,
     mut writer: impl FnMut(&Path, &[u8], Guard<'_>) -> Result<Fingerprint, WriteError>,
 ) -> Result<WrittenCandidate, LoadError> {
     let empty_fp = Fingerprint::of(&[], None);
     let (mut target, mut next_index, mut empty_placeholder) =
-        match std::fs::symlink_metadata(base_path) {
-            Err(_) => (base_path.to_path_buf(), 1, false),
-            Ok(meta) if meta.is_file() && meta.len() == 0 => (base_path.to_path_buf(), 1, true),
-            Ok(_) => {
-                let (free, next_idx) = next_numbered_candidate(base_path, 1);
-                tracing::warn!(
-                    requested_path = ?base_path,
-                    selected_path = ?free,
-                    purpose = "avoid overwriting existing project on create",
-                    "Project path already exists; using auto-renamed path"
-                );
-                (free, next_idx, false)
-            }
-        };
+        select_initial_candidate(base_path, max_scan, is_cancelled)?;
 
     for _attempt in 0..=MAX_COLLISION_RETRIES {
+        if is_cancelled() {
+            return Err(LoadError::cancelled());
+        }
         let guard = if empty_placeholder {
             Guard::Expect(&empty_fp)
         } else {
@@ -188,7 +285,8 @@ fn write_new_project_candidate(
                 });
             }
             Err(WriteError::Exists { .. }) => {
-                let (free, next_idx) = next_numbered_candidate(base_path, next_index);
+                let (free, next_idx) =
+                    next_numbered_candidate_checked(base_path, next_index, max_scan, is_cancelled)?;
                 tracing::warn!(
                     requested_path = ?target,
                     selected_path = ?free,
@@ -209,7 +307,8 @@ fn write_new_project_candidate(
             Err(WriteError::ExternallyModified { .. }) if empty_placeholder => {
                 // Another program wrote content into the 0-byte placeholder
                 // before we could replace it: move to the next free sibling.
-                let (free, next_idx) = next_numbered_candidate(base_path, next_index);
+                let (free, next_idx) =
+                    next_numbered_candidate_checked(base_path, next_index, max_scan, is_cancelled)?;
                 tracing::warn!(
                     requested_path = ?target,
                     selected_path = ?free,
@@ -343,7 +442,8 @@ impl AppState {
             return path.clone();
         }
 
-        next_numbered_candidate(path, 1).0
+        next_numbered_candidate_checked(path, 1, MAX_COLLISION_SCAN, &|| false)
+            .map_or_else(|_| path.clone(), |(candidate, _)| candidate)
     }
 
     /// The display settings a new project starts with (written into the
@@ -484,12 +584,13 @@ impl AppState {
 
     /// Create a project with progress reporting (the `create_project_full`
     /// IPC): a new project at a free path, written as version 2 at once
-    /// unless `defer_initial_save` (#92: the first import writes it).
+    /// unless `defer_initial_save` (in which case the first save or import
+    /// writes it).
     ///
     /// Never mutates the active project, undo stack, file state or session
     /// generation until the candidate's initial write (when required) has
     /// succeeded; the session swap itself is serialized under `command_lock`
-    /// and committed in one `project` guard span (#838 D3).
+    /// and committed in one `project` guard span.
     pub fn do_create_project_full(
         &self,
         name: String,
@@ -504,12 +605,18 @@ impl AppState {
             save_directory,
             save_path,
             defer_initial_save,
+            MAX_COLLISION_SCAN,
             write_atomic,
         )
     }
 
-    /// [`Self::do_create_project_full`] with a pluggable atomic writer so tests
-    /// can inject concurrent path collisions and cancellation windows cleanly.
+    /// [`Self::do_create_project_full`] with a pluggable atomic writer and
+    /// collision-scan cap so tests can inject path collisions, bounds, and
+    /// cancellation windows cleanly.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal test seam mirrors do_create_project_full plus scan cap and writer"
+    )]
     pub(super) fn do_create_project_full_with_writer(
         &self,
         name: String,
@@ -517,6 +624,7 @@ impl AppState {
         save_directory: Option<PathBuf>,
         save_path: Option<PathBuf>,
         defer_initial_save: bool,
+        max_collision_scan: usize,
         writer: impl FnMut(&Path, &[u8], Guard<'_>) -> Result<Fingerprint, WriteError>,
     ) -> Result<CreateProjectFullResult, LoadError> {
         let sink = self
@@ -530,11 +638,13 @@ impl AppState {
         };
 
         progress.start_phase(LoadingPhase::CreatingFile);
+        if name.trim().is_empty() {
+            return fail(LoadError::new("IO", "Project name cannot be empty"));
+        }
         let base_path = if let Some(path) = save_path {
-            if path.extension().is_none_or(|ext| ext != "stalx") {
-                path.with_extension("stalx")
-            } else {
-                path
+            match normalize_explicit_save_path(path) {
+                Ok(path) => path,
+                Err(e) => return fail(e),
             }
         } else {
             match self.resolve_project_path_for_create(&name, save_directory.as_ref()) {
@@ -542,11 +652,6 @@ impl AppState {
                 Err(e) => return fail(e),
             }
         };
-        if let Some(parent) = base_path.parent() {
-            if let Err(e) = ensure_directory(parent, "Failed to create directory") {
-                return fail(e);
-            }
-        }
         if progress.is_cancelled() {
             return fail(LoadError::cancelled());
         }
@@ -570,19 +675,22 @@ impl AppState {
             return fail(LoadError::cancelled());
         }
 
+        // Ensure the parent directory exists only after name validation,
+        // invariant validation, and cancellation checks have passed.
+        if let Some(parent) = base_path.parent() {
+            if let Err(e) = ensure_directory(parent, "Failed to create directory") {
+                return fail(e);
+            }
+        }
+
         // Prepare the final path and write the candidate file (when immediate
         // save is requested) BEFORE touching any active session state.
+        let is_cancelled = || cancel_token.load(std::sync::atomic::Ordering::SeqCst);
         let (final_path, created_file) = if defer_initial_save {
-            let available = Self::next_available_project_path(&base_path);
-            if available != base_path {
-                tracing::warn!(
-                    requested_path = ?base_path,
-                    selected_path = ?available,
-                    purpose = "avoid overwriting existing project on create",
-                    "Project path already exists; using auto-renamed path"
-                );
+            match select_initial_candidate(&base_path, max_collision_scan, &is_cancelled) {
+                Ok((available, _, _)) => (available, None),
+                Err(e) => return fail(e),
             }
-            (available, None)
         } else {
             let mut extras = file_state.extras.clone();
             extras.generator = super::project_io::generator();
@@ -597,7 +705,13 @@ impl AppState {
                     ));
                 }
             };
-            let written = match write_new_project_candidate(&base_path, &bytes, writer) {
+            let written = match write_new_project_candidate(
+                &base_path,
+                &bytes,
+                max_collision_scan,
+                &is_cancelled,
+                writer,
+            ) {
                 Ok(written) => written,
                 Err(e) => return fail(e),
             };

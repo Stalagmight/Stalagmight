@@ -1297,6 +1297,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     await get().cancelLoading();
     if (!current()) return emptyCommandResult(false, 'Superseded');
 
+    const priorAutosaveFailure = get().autosaveFailure;
+    const priorAutosaveFailureKind = get().autosaveFailureKind;
     const clientOpId = get().startLoading(name, '');
     // A deferred initial save reserves file_path but leaves the backend database
     // unopened, so DB-backed actions (e.g. ignoring a warning) can't run yet.
@@ -1367,12 +1369,24 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
       // Create failed - drop the entry-point source (no auto-reset) so it can't
       // mis-attribute a later, unrelated project command. Mirrors loadProject.
       clearProjectActionSource();
+      // Restore the open project's ongoing autosave warning that startLoading
+      // cleared optimistically before the IPC failed.
+      if (get().project !== null && priorAutosaveFailure !== null) {
+        set({
+          autosaveFailure: priorAutosaveFailure,
+          autosaveFailureKind: priorAutosaveFailureKind,
+        });
+      }
       const error = parseLoadError(e);
       // Handle PERMISSION identically to loadProject: open folder-access
-      // guidance instead of leaving a stuck loading error behind (#838 D3).
+      // guidance instead of leaving a stuck loading error behind. Clear any
+      // pending import context because replacing the active dialog unmounts
+      // NewProjectForImportDialog without invoking its cancel handler.
       if (error.code === 'PERMISSION') {
         get().resetLoading();
-        useUIStore.getState().openDialog('save-permission', {
+        const ui = useUIStore.getState();
+        ui.setImportContext(null);
+        ui.openDialog('save-permission', {
           detail: error.message,
           context: 'create',
         });

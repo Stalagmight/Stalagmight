@@ -215,10 +215,18 @@ describe('projectStore.createProject', () => {
     expect(invokeIpcMock).not.toHaveBeenCalled();
   });
 
-  it('opens SavePermissionDialog with create context and preserves project A on PERMISSION error (#838 D3)', async () => {
+  it('opens SavePermissionDialog with create context, preserves project A and autosave warning, and clears importContext on PERMISSION error', async () => {
     const existingProject = { name: 'Colour check', file_path: '/tmp/Colour_check.stalx', lines: [{ id: 1 }] };
-    useProjectStore.setState({ project: existingProject as never });
-    useUIStore.setState({ activeDialog: 'new-project', dialogData: {} });
+    useProjectStore.setState({
+      project: existingProject as never,
+      autosaveFailure: 'Could not write to disk',
+      autosaveFailureKind: 'other',
+    });
+    useUIStore.setState({
+      activeDialog: 'new-project-for-import',
+      dialogData: {},
+      importContext: 'new-project',
+    });
     invokeIpcMock.mockImplementation(async (command: string) => {
       if (command === 'cancel_loading') return undefined;
       if (command === 'create_project_full') {
@@ -238,17 +246,24 @@ describe('projectStore.createProject', () => {
 
     expect(result.success).toBe(false);
     expect(useProjectStore.getState().project).toBe(existingProject);
+    expect(useProjectStore.getState().autosaveFailure).toBe('Could not write to disk');
+    expect(useProjectStore.getState().autosaveFailureKind).toBe('other');
     expect(useProjectStore.getState().loading.isLoading).toBe(false);
     expect(useProjectStore.getState().loading.error).toBeUndefined();
     expect(useUIStore.getState().activeDialog).toBe('save-permission');
+    expect(useUIStore.getState().importContext).toBeNull();
     expect(useUIStore.getState().dialogData).toEqual(
       expect.objectContaining({ context: 'create' }),
     );
   });
 
-  it('resets loading without wedging SingleSystemView on non-permission create failure while project A is open', async () => {
+  it('resets loading without wedging SingleSystemView or clearing autosaveFailure on non-permission create failure while project A is open', async () => {
     const existingProject = { name: 'Colour check', file_path: '/tmp/Colour_check.stalx', lines: [{ id: 1 }] };
-    useProjectStore.setState({ project: existingProject as never });
+    useProjectStore.setState({
+      project: existingProject as never,
+      autosaveFailure: 'Drive disconnected',
+      autosaveFailureKind: 'path-not-found',
+    });
     useUIStore.setState({ activeDialog: null, dialogData: {} });
     invokeIpcMock.mockImplementation(async (command: string) => {
       if (command === 'cancel_loading') return undefined;
@@ -268,6 +283,8 @@ describe('projectStore.createProject', () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain('no space left on device');
     expect(useProjectStore.getState().project).toBe(existingProject);
+    expect(useProjectStore.getState().autosaveFailure).toBe('Drive disconnected');
+    expect(useProjectStore.getState().autosaveFailureKind).toBe('path-not-found');
     expect(useProjectStore.getState().loading.isLoading).toBe(false);
     expect(useProjectStore.getState().loading.error).toBeUndefined();
   });
