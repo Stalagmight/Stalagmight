@@ -191,6 +191,48 @@ test.describe('.stalx v2 file status', () => {
     expect(await isDirty(page)).toBe(true);
   });
 
+  // #838 D4: a failed reload ("Use the file's version") keeps the open dirty
+  // session, so the autosave warning banner must stay visible and autosave must
+  // stay paused (no countdown resuming) until a replacement succeeds.
+  test('a failed reload keeps the autosave warning banner and stays paused until reload succeeds (#838 D4)', async ({ page }) => {
+    await createProject(page, 'Failed Reload Keeps Banner');
+    await makeDirty(page);
+    await page.evaluate(() => (window as unknown as MockWindow).__MOCK_SET_EXTERNALLY_MODIFIED__(true));
+    await page.evaluate(async () => {
+      await (window as unknown as {
+        __E2E_TEST__: { projectStore: { getState: () => { saveProject: (p?: string, a?: boolean) => Promise<unknown> } } };
+      }).__E2E_TEST__.projectStore.getState().saveProject(undefined, true);
+    });
+
+    const banner = page.getByTestId('autosave-banner');
+    await expect(banner).toBeVisible();
+
+    await page.getByTestId('autosave-save-button').click();
+    const dialog = page.getByTestId('save-conflict-dialog');
+    await expect(dialog).toBeVisible();
+
+    // Make the file unreadable/missing so "Use the file's version" fails.
+    await page.evaluate(() => (window as unknown as MockWindow).__MOCK_SET_EXTERNALLY_MODIFIED__('missing'));
+    await page.getByTestId('save-conflict-reload').click();
+    await expect(page.getByTestId('save-conflict-error')).toContainText('your unsaved changes were kept');
+
+    // Choose "Decide later": the banner must still be visible and no countdown resumes.
+    await page.getByTestId('save-conflict-cancel').click();
+    await expect(dialog).toHaveCount(0);
+    await expect(banner).toBeVisible();
+    expect(await isDirty(page)).toBe(true);
+    await expect(page.getByTestId('save-status')).not.toContainText(/Auto-save in \d+s/);
+
+    // Once the file is readable again and reload succeeds, the banner clears.
+    await page.evaluate(() => (window as unknown as MockWindow).__MOCK_SET_EXTERNALLY_MODIFIED__(true));
+    await page.getByTestId('autosave-save-button').click();
+    await expect(dialog).toBeVisible();
+    await page.getByTestId('save-conflict-reload').click();
+    await expect(dialog).toHaveCount(0);
+    await expect(banner).toHaveCount(0);
+    await expect.poll(() => isDirty(page)).toBe(false);
+  });
+
   test('a file made with a newer Stalagmight opens read-only, with the reason', async ({ page }) => {
     await page.evaluate(() =>
       (window as unknown as MockWindow).__MOCK_SET_READ_ONLY_REASON__(

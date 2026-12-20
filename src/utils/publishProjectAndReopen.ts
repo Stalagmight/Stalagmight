@@ -1,4 +1,5 @@
 import { useProjectStore } from '../store/projectStore';
+import { AUTOSAVE_FAILURE_CLEARED } from '../store/projectSaveActions';
 import { useSpeleoStore } from '../store/speleoStore';
 import type { SpeleoLinkStatus, SpeleoOpenResult, SpeleoPublishParams, SpeleoPublishResult } from '../types/ipc.generated';
 import { autoAcquireSpeleoLock } from './autoAcquireSpeleoLock';
@@ -65,7 +66,7 @@ async function publishAndReopen(
     const latest = useProjectStore.getState();
     if (latest.projectTreeGeneration !== tree && latest.isDirty) return pending;
     // The publish command saved this version before attempting its first upload.
-    useProjectStore.setState({ isDirty: false });
+    useProjectStore.setState({ isDirty: false, ...AUTOSAVE_FAILURE_CLEARED });
     if (status.has_unpushed_edits || pending === 'upload_refused') return pending;
     const downloaded = await invokeIpc<SpeleoOpenResult>('speleodb_open_project', {
       projectId: published.project_id, projectName: params.name, latestCommitSha: null,

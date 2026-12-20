@@ -1,6 +1,6 @@
 import { confirmWorkspaceDrafts } from '../utils/workspaceDrafts';
 import { autoAcquireSpeleoLock, useSpeleoReadOnlyNotice } from '../utils/autoAcquireSpeleoLock';
-import { createSaveProjectAction } from './projectSaveActions';
+import { AUTOSAVE_FAILURE_CLEARED, createSaveProjectAction } from './projectSaveActions';
 import { runDeduplicatedProjectLoad } from '../utils/projectLoadRequests';
 import { create } from 'zustand';
 import i18n from '../i18n';
@@ -651,8 +651,7 @@ function clearOpenProjectState(set: (partial: Partial<ProjectStore>) => void): v
     stats: null,
     frozenShots: [],
     isDirty: false,
-    autosaveFailure: null,
-    autosaveFailureKind: null,
+    ...AUTOSAVE_FAILURE_CLEARED,
     ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
   });
   // Losing a project bypasses the setView() cleanup funnel, so drop the gas
@@ -906,8 +905,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
   config: null,
   loading: { ...initialLoadingState },
-  autosaveFailure: null,
-  autosaveFailureKind: null,
+  ...AUTOSAVE_FAILURE_CLEARED,
   canUndo: false,
   canRedo: false,
   isDirty: false,
@@ -939,8 +937,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         phase: 'opening_file',
         lastEventTime: Date.now(),
       },
-      autosaveFailure: null, // A new project's autosave state starts clean
-      autosaveFailureKind: null,
+      // Do not clear autosaveFailure/autosaveFailureKind here: if this load,
+      // reload, or create fails, the previous dirty project stays open and its
+      // warning banner and paused autosave must stay intact (#838 D4).
     });
     return newClientOpId;
   },
@@ -1094,7 +1093,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
           // A loaded project is backed by its on-disk database.
           databaseOpen: true,
           isDirty: false,
-          ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
+          ...AUTOSAVE_FAILURE_CLEARED, ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
         });
         const tSetDone = performance.now();
         recordPerfTiming('store set(project+stations)', tSetDone - tSetStart);
@@ -1341,7 +1340,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         frozenShots: [],
         warnings: [],
         isDirty: false,
-        ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
+        ...AUTOSAVE_FAILURE_CLEARED, ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
       });
 
       // #270: a freshly created project is local by construction - it has no
@@ -1378,7 +1377,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
 
   markDirty: () => set({ isDirty: true }),
 
-  clearAutosaveFailure: () => set({ autosaveFailure: null, autosaveFailureKind: null }),
+  clearAutosaveFailure: () => set({ ...AUTOSAVE_FAILURE_CLEARED }),
 
   saveAfterImport: async (): Promise<boolean> => {
     // Import into an existing project: just mark dirty so we don't silently

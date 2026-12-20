@@ -10,6 +10,7 @@ import { runTreeReplacement } from './projectTransition';
 import { HISTORY_BANNER_CLEARED } from '../store/projectHistoryBannerActions';
 import { TOAST_KEYS } from './toastKeys';
 import { FILE_STATUS_CLEARED } from '../store/projectFileStatusActions';
+import { AUTOSAVE_FAILURE_CLEARED } from '../store/projectSaveActions';
 
 /**
  * Reconcile every frontend store after the backend replaces the open survey tree in place.
@@ -72,7 +73,7 @@ export async function applySpeleoTreeReplacement(
       // describes what is on screen (sdbdemo2 P3: it stayed up after Resume
       // editing had downloaded that revision).
       ui.dismissToastsByKey(TOAST_KEYS.SPELEODB_OFFLINE_OPEN);
-      useProjectStore.setState({ ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED });
+      useProjectStore.setState({ ...AUTOSAVE_FAILURE_CLEARED, ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED });
       void useProjectStore.getState().checkHistoryDiscarded();
       // The new bytes may be a version 2 file a newer Stalagmight wrote, or an
       // old-format revision the backend converted: ask about them as a load does.
