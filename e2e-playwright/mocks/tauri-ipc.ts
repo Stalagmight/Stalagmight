@@ -2317,7 +2317,22 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             'load_project_full_binary mock: window.MessagePack missing - setupTauriMocks must inject the msgpack UMD',
           );
         }
-        return Array.from(MessagePack.encode(envelope));
+        // Mock closures store `id`/`closure_id` as JS BigInts while Rust's
+        // rmp_serde writes u64 as standard msgpack integers; convert BigInts
+        // to Numbers before encoding so @msgpack/msgpack never throws on them.
+        const sanitizeBigInts = (value: unknown): unknown => {
+          if (typeof value === 'bigint') return Number(value);
+          if (value === null || typeof value !== 'object' || value instanceof Uint8Array) {
+            return value;
+          }
+          if (Array.isArray(value)) return value.map(sanitizeBigInts);
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+            out[k] = sanitizeBigInts(v);
+          }
+          return out;
+        };
+        return Array.from(MessagePack.encode(sanitizeBigInts(envelope)));
       };
 
       return function mockCommand(

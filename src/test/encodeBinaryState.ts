@@ -226,7 +226,20 @@ export function encodeBinaryProjectState(input: MockBinaryStateInput): Uint8Arra
     frozen_shots: input.frozen_shots ?? [],
   };
 
-  return msgpackEncode(envelope);
+  const sanitizeBigInts = (value: unknown): unknown => {
+    if (typeof value === 'bigint') return Number(value);
+    if (value === null || typeof value !== 'object' || value instanceof Uint8Array) {
+      return value;
+    }
+    if (Array.isArray(value)) return value.map(sanitizeBigInts);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = sanitizeBigInts(v);
+    }
+    return out;
+  };
+
+  return msgpackEncode(sanitizeBigInts(envelope));
 }
 
 /** Encode `[x, y, z]` station coordinate triples into the `get_adjusted_stations_binary` wire format. */

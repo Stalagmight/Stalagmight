@@ -764,7 +764,8 @@ impl AppState {
         }
         let cancel_token = self.start_new_load();
         let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
-        let result = self.load_full(&path, &mut progress, None);
+        let result = self.load_full(&path, &mut progress, None, LoadFormat::Wire);
+        let result = result.and_then(LoadedOutput::into_wire);
         self.clear_active_load(&cancel_token);
         result
     }
@@ -787,7 +788,9 @@ impl AppState {
         }
         let cancel_token = self.start_new_load();
         let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
-        let envelope = self.load_full_binary(&path, &mut progress, None);
+        let envelope = self
+            .load_full(&path, &mut progress, None, LoadFormat::Binary)
+            .and_then(LoadedOutput::into_binary);
         self.clear_active_load(&cancel_token);
         let envelope = envelope?;
         crate::core::load_binary::encode_envelope(&envelope)
@@ -813,7 +816,9 @@ impl AppState {
         let (sink, path, session) = self.prepare_reload()?;
         let cancel_token = self.start_new_load();
         let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
-        let result = self.load_full(&path, &mut progress, Some(session));
+        let result = self
+            .load_full(&path, &mut progress, Some(session), LoadFormat::Wire)
+            .and_then(LoadedOutput::into_wire);
         self.clear_active_load(&cancel_token);
         if let Err(e) = &result {
             tracing::warn!(
@@ -834,7 +839,9 @@ impl AppState {
         let (sink, path, session) = self.prepare_reload()?;
         let cancel_token = self.start_new_load();
         let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
-        let envelope = self.load_full_binary(&path, &mut progress, Some(session));
+        let envelope = self
+            .load_full(&path, &mut progress, Some(session), LoadFormat::Binary)
+            .and_then(LoadedOutput::into_binary);
         self.clear_active_load(&cancel_token);
         let envelope = match envelope {
             Ok(envelope) => envelope,
@@ -888,67 +895,8 @@ impl AppState {
         path: &Path,
         progress: &mut ProgressEmitter,
         replacing: Option<u64>,
-    ) -> Result<LoadProjectFullResult, LoadError> {
-        self.load_full_with(
-            path,
-            progress,
-            replacing,
-            |project, raw, include_ref, warnings, loading_id, display_settings, is_remote| {
-                let envelope = project.load_envelope_input_with(raw, include_ref);
-                LoadProjectFullResult::from_envelope(
-                    loading_id,
-                    envelope,
-                    warnings,
-                    display_settings,
-                    is_remote,
-                )
-            },
-        )
-    }
-
-    /// Binary load pipeline sharing the exact same foreign-link check, read,
-    /// validation, settings, cancellation, and commit retry loop as
-    /// [`Self::load_full`], but packing directly into
-    /// [`crate::core::load_binary::LoadProjectFullBinaryResult`].
-    fn load_full_binary(
-        &self,
-        path: &Path,
-        progress: &mut ProgressEmitter,
-        replacing: Option<u64>,
-    ) -> Result<crate::core::load_binary::LoadProjectFullBinaryResult, LoadError> {
-        self.load_full_with(
-            path,
-            progress,
-            replacing,
-            |project, raw, include_ref, warnings, loading_id, display_settings, is_remote| {
-                crate::core::load_binary::pack_from_project_with_meta(
-                    project,
-                    raw,
-                    include_ref,
-                    warnings,
-                    loading_id,
-                    display_settings,
-                    is_remote,
-                )
-            },
-        )
-    }
-
-    fn load_full_with<T>(
-        &self,
-        path: &Path,
-        progress: &mut ProgressEmitter,
-        replacing: Option<u64>,
-        mut build_output: impl FnMut(
-            &Project,
-            &crate::models::survey::RawPositions,
-            bool,
-            Vec<crate::models::ProjectWarning>,
-            u64,
-            DisplaySettings,
-            bool,
-        ) -> T,
-    ) -> Result<T, LoadError> {
+        format: LoadFormat,
+    ) -> Result<LoadedOutput, LoadError> {
         progress.start_phase(LoadingPhase::OpeningFile);
         use super::speleodb_foreign::LinkedSpelling;
         let path = match self.foreign_link(path) {
@@ -964,7 +912,7 @@ impl AppState {
         loop {
             let if_changed = IfChanged::of_attempt(attempt);
             if let Some(result) =
-                self.load_full_once_with(&path, progress, if_changed, replacing, &mut build_output)?
+                self.load_full_once(&path, progress, if_changed, replacing, format)?
             {
                 return Ok(result);
             }
@@ -974,22 +922,14 @@ impl AppState {
 
     /// One read, the views computed from it, and the commit; `None` when the
     /// commit refused the read because the file changed meanwhile.
-    fn load_full_once_with<T>(
+    fn load_full_once(
         &self,
         path: &Path,
         progress: &mut ProgressEmitter,
         if_changed: IfChanged,
         replacing: Option<u64>,
-        build_output: &mut impl FnMut(
-            &Project,
-            &crate::models::survey::RawPositions,
-            bool,
-            Vec<crate::models::ProjectWarning>,
-            u64,
-            DisplaySettings,
-            bool,
-        ) -> T,
-    ) -> Result<Option<T>, LoadError> {
+        format: LoadFormat,
+    ) -> Result<Option<LoadedOutput>, LoadError> {
         let cancelled = |progress: &ProgressEmitter| {
             if progress.is_cancelled() {
                 Err(LoadError::cancelled())
@@ -1025,15 +965,31 @@ impl AppState {
         progress.complete_phase(LoadingPhase::LoadingSettings);
         progress.start_phase(LoadingPhase::Finalizing);
         cancelled(progress)?;
-        let output = build_output(
-            &opened.project,
-            &raw,
-            include_reference_legs,
-            warnings,
-            progress.loading_id(),
-            display_settings,
-            is_remote,
-        );
+        let output = match format {
+            LoadFormat::Wire => {
+                let envelope = opened
+                    .project
+                    .load_envelope_input_with(&raw, include_reference_legs);
+                LoadedOutput::Wire(Box::new(LoadProjectFullResult::from_envelope(
+                    progress.loading_id(),
+                    envelope,
+                    warnings,
+                    display_settings,
+                    is_remote,
+                )))
+            }
+            LoadFormat::Binary => LoadedOutput::Binary(Box::new(
+                crate::core::load_binary::pack_from_project_with_meta(
+                    &opened.project,
+                    &raw,
+                    include_reference_legs,
+                    warnings,
+                    progress.loading_id(),
+                    display_settings,
+                    is_remote,
+                ),
+            )),
+        };
         // The raw layout of the committed revision, keyed by the revision the
         // commit made: the load does not take `command_lock`, so an edit may
         // land before the seed, and keyed by the revision read now the opened
@@ -1065,5 +1021,34 @@ impl AppState {
         progress.complete_phase(LoadingPhase::Finalizing);
         tracing::info!(path = ?path, purpose = "load project for workspace", "Project loaded via load_project_full");
         Ok(Some(output))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LoadFormat {
+    Wire,
+    Binary,
+}
+
+enum LoadedOutput {
+    Wire(Box<LoadProjectFullResult>),
+    Binary(Box<crate::core::load_binary::LoadProjectFullBinaryResult>),
+}
+
+impl LoadedOutput {
+    fn into_wire(self) -> Result<LoadProjectFullResult, LoadError> {
+        match self {
+            Self::Wire(result) => Ok(*result),
+            Self::Binary(_) => Err(LoadError::internal("unexpected binary load output")),
+        }
+    }
+
+    fn into_binary(
+        self,
+    ) -> Result<crate::core::load_binary::LoadProjectFullBinaryResult, LoadError> {
+        match self {
+            Self::Binary(result) => Ok(*result),
+            Self::Wire(_) => Err(LoadError::internal("unexpected wire load output")),
+        }
     }
 }
