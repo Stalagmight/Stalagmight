@@ -507,7 +507,13 @@ pub(crate) fn load_display_settings_impl(
     state.load_display_settings().map_err(|e| e.to_string())
 }
 
-/// Save a display setting to the current project database
+/// Save a display setting to the current project.
+///
+/// Updates in-memory display state synchronously in strict IPC arrival order
+/// (guaranteeing last-toggle-wins for fire-and-forget frontend bursts without
+/// thread-pool reordering) and coalesces disk persistence onto a background
+/// writer thread so neither the UI thread nor `AppState::project` ever blocks
+/// on whole-file rewrites or fsync.
 #[tauri::command]
 pub fn save_display_setting(
     state: State<AppState>,
@@ -523,6 +529,6 @@ pub(crate) fn save_display_setting_impl(
     value: String,
 ) -> Result<(), String> {
     state
-        .save_display_setting(&key, &value)
+        .save_display_setting_coalesced(&key, &value)
         .map_err(|e| e.to_string())
 }

@@ -157,7 +157,7 @@ impl AppState {
         if applied > 0 {
             project.touch();
             self.bump_revision();
-            self.with_file(|file| file.dirty = true);
+            self.with_file(super::open_file::FileState::mark_dirty);
         }
         drop(guard);
         if applied > 0 {

@@ -1070,6 +1070,9 @@ pub async fn install_app_update_and_restart(app: AppHandle) -> Result<(), AppUpd
             },
             || {
                 if let Some(state) = app.try_state::<AppState>() {
+                    state.flush_display_settings_best_effort_bounded(
+                        crate::EXIT_LOCK_RELEASE_TIMEOUT,
+                    );
                     state.speleodb_release_held_lock_bounded(crate::EXIT_LOCK_RELEASE_TIMEOUT);
                 }
             },

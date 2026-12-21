@@ -71,7 +71,7 @@ use super::AppState;
 use crate::models::NewerSchema;
 use crate::persistence::migrate::{LegacyError, MigrateError};
 use crate::persistence::stalx_v2::{
-    self, DecodeError, DecodeOptions, Fingerprint, Format, MAX_PROJECT_FILE_BYTES,
+    self, DecodeError, DecodeOptions, Format, MAX_PROJECT_FILE_BYTES,
 };
 use crate::persistence::{same_file_on_disk, BackupInfo, BackupKind};
 
@@ -178,7 +178,7 @@ impl AppState {
     pub(super) fn check_opens(&self, staged: &Path, backup: &Path) -> Result<(), String> {
         // Bounded as an open is: the staging already refused a larger backup,
         // and nothing larger is read into memory here either.
-        let (bytes, _) = Fingerprint::read(staged, MAX_PROJECT_FILE_BYTES).map_err(|e| {
+        let bytes = stalx_v2::read_capped(staged, MAX_PROJECT_FILE_BYTES).map_err(|e| {
             format!(
                 "Not restored: could not read {} ({e}). Nothing was changed.",
                 name(backup)
@@ -1035,8 +1035,8 @@ fn stage_settled(
     dir: &Path,
     project: &Path,
 ) -> Result<StagedCopy, String> {
-    let read = Fingerprint::read(backup, MAX_PROJECT_FILE_BYTES)
-        .and_then(|(bytes, _)| std::fs::metadata(backup).map(|meta| (bytes, meta.permissions())));
+    let read = stalx_v2::read_capped(backup, MAX_PROJECT_FILE_BYTES)
+        .and_then(|bytes| std::fs::metadata(backup).map(|meta| (bytes, meta.permissions())));
     let (bytes, permissions) = read.map_err(|e| {
         format!(
             "Not restored: could not read {} ({e}). Nothing was changed.",
