@@ -129,8 +129,16 @@ export default function DeleteShotChoiceDialog() {
         )}
 
         {isPreviewLoading && (
-          <p className="text-sm text-text-secondary" role="status" data-testid="delete-shot-choice-loading">
-            Checking shot deletion impact...
+          <p
+            className="flex items-center gap-2 text-sm text-text-secondary"
+            role="status"
+            data-testid="delete-shot-choice-loading"
+          >
+            <span
+              className="inline-block w-3.5 h-3.5 border-2 border-text-secondary/30 border-t-text-secondary rounded-full animate-spin shrink-0"
+              aria-hidden="true"
+            />
+            <span>Checking shot deletion impact...</span>
           </p>
         )}
 
@@ -141,7 +149,7 @@ export default function DeleteShotChoiceDialog() {
             data-testid="delete-shot-choice-impact-error"
           >
             <p className="font-medium">Shift Geometry is unavailable until the shot deletion impact loads.</p>
-            <p>{impactError}</p>
+            <p className="text-text-secondary">{impactError}</p>
             <div>
               <Button
                 size="sm"
@@ -157,12 +165,12 @@ export default function DeleteShotChoiceDialog() {
 
         {shiftBlocked && (
           <div
-            className="p-3 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm"
+            className="p-3 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm space-y-1"
             data-testid="delete-shot-choice-shift-blocked"
           >
             <p className="font-medium">Shift Geometry is not available for this shot.</p>
             {shiftBlockedReasons.length > 0 && (
-              <ul className="list-disc list-inside">
+              <ul className="list-disc pl-5 space-y-0.5">
                 {shiftBlockedReasons.map((reason, index) => (
                   <li key={`shift-blocked-${index}`}>{reason}</li>
                 ))}
