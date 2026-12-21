@@ -9,8 +9,10 @@
  * same links through the WHOLE survey and adds what the map could not see. The
  * hidden stations get no preview (they are hidden), only the move.
  */
-import type { StationRef } from '../../types/project';
+import type { GpsOrigin } from '../../types/config';
+import type { LoopClosure, StationRef } from '../../types/project';
 import type { SurveyData } from '../../types/survey-data';
+import { metersToMapCoords } from '../../utils/coordinates';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import { selectActiveSurveyData } from '../../store/geometrySelectors';
@@ -56,6 +58,88 @@ export function expandColocated(
     }
   }
   return out;
+}
+
+/** A visible station participating in a station/shot drag preview. */
+export interface VisibleDragStation {
+  station_ref: StationRef;
+  lngLat: [number, number];
+  globalIdx: number;
+}
+
+/**
+ * Collect the clicked station and its visible co-located stations (via
+ * `stationMergedWith` and aligned `stationClosuresWith`) from the shared
+ * uncompacted `SurveyData`, skipping any line in `hiddenLines`
+ * so hidden Sections never leak into the drag preview ghost. (`withHiddenColocated`
+ * adds hidden co-located partners to the backend move payload separately.)
+ */
+export function collectVisibleColocatedDragStations(
+  data: SurveyData,
+  loopClosures: readonly LoopClosure[] | undefined,
+  hiddenLines: ReadonlySet<number>,
+  gpsOrigin: GpsOrigin | null,
+  lineId: number,
+  stationIndex: number,
+  additionalSeeds?: readonly StationRef[],
+): { movingRefKeys: Set<string>; movingStations: VisibleDragStation[] } {
+  const globalByKey = new Map<string, number>();
+  for (let g = 0; g < data.stationCount; g++) {
+    const sid = data.stationLineIds[g]!;
+    if (hiddenLines.has(sid)) continue;
+    globalByKey.set(`${sid}:${data.stationIndices[g]}`, g);
+  }
+  const clickedKey = `${lineId}:${stationIndex}`;
+  if (!globalByKey.has(clickedKey)) {
+    return { movingRefKeys: new Set(), movingStations: [] };
+  }
+  const alignedClosureIds = new Set<bigint>(
+    (loopClosures ?? []).filter((c) => c.is_aligned).map((c) => c.id),
+  );
+  const queue: string[] = [clickedKey];
+  if (additionalSeeds) {
+    for (const seed of additionalSeeds) {
+      const key = `${seed.line_id}:${seed.station_index}`;
+      if (globalByKey.has(key)) queue.push(key);
+    }
+  }
+  const movingRefKeys = new Set<string>();
+  const movingStations: VisibleDragStation[] = [];
+  while (queue.length > 0) {
+    const key = queue.pop()!;
+    if (movingRefKeys.has(key)) continue;
+    const g = globalByKey.get(key);
+    if (g === undefined) continue;
+    movingRefKeys.add(key);
+    const sid = data.stationLineIds[g]!;
+    const idx = data.stationIndices[g]!;
+    const base = g * 3;
+    movingStations.push({
+      station_ref: { line_id: sid, station_index: idx },
+      lngLat: metersToMapCoords(
+        data.stationCoords[base]!,
+        data.stationCoords[base + 1]!,
+        gpsOrigin,
+      ) as [number, number],
+      globalIdx: g,
+    });
+    const merged = data.stationMergedWith.get(g);
+    for (const ref of merged ?? []) {
+      const mk = `${ref.line_id}:${ref.station_index}`;
+      if (globalByKey.has(mk)) queue.push(mk);
+    }
+    const tied = alignedClosureTargets(
+      { line_id: sid, station_index: idx },
+      merged,
+      data.stationClosuresWith.get(g),
+      alignedClosureIds,
+    );
+    for (const ref of tied) {
+      const tk = `${ref.line_id}:${ref.station_index}`;
+      if (globalByKey.has(tk)) queue.push(tk);
+    }
+  }
+  return { movingRefKeys, movingStations };
 }
 
 /** The drag's co-located stations, completed with any on hidden lines. A

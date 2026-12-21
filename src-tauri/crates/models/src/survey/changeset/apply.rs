@@ -116,83 +116,85 @@ fn prepare(project: &Project, changes: &Changeset, direction: Direction) -> Resu
         "imported line hashes"
     );
 
-    let live: HashMap<LineId, &Line> = project.lines().iter().map(|l| (l.id, l)).collect();
-    if let Some(order) = &changes.order {
-        let ids: Vec<LineId> = project.lines().iter().map(|l| l.id).collect();
-        plan.order = Some(order.step(&ids, direction).ok_or(Refusal::LineOrder)?);
-    }
-    let (source_after, target_after) = match direction {
-        Direction::Undo => (true, false),
-        Direction::Redo => (false, true),
-    };
-    let mut created: HashSet<LineId> = HashSet::new();
-    for change in &changes.lines {
-        let id = change.id;
-        let existing = live.get(&id).copied();
-        if change.exists(source_after) != existing.is_some() {
-            return Err(Refusal::Line(id));
+    if changes.order.is_some() || !changes.lines.is_empty() {
+        let live: HashMap<LineId, &Line> = project.lines().iter().map(|l| (l.id, l)).collect();
+        if let Some(order) = &changes.order {
+            let ids: Vec<LineId> = project.lines().iter().map(|l| l.id).collect();
+            plan.order = Some(order.step(&ids, direction).ok_or(Refusal::LineOrder)?);
         }
-        if let (Some(side), Some(line)) = (change.source(direction), existing) {
-            if side.n as usize != line.shots.len() || side.h != line_hash(line) {
+        let (source_after, target_after) = match direction {
+            Direction::Undo => (true, false),
+            Direction::Redo => (false, true),
+        };
+        let mut created: HashSet<LineId> = HashSet::new();
+        for change in &changes.lines {
+            let id = change.id;
+            let existing = live.get(&id).copied();
+            if change.exists(source_after) != existing.is_some() {
                 return Err(Refusal::Line(id));
             }
-        }
-        if !change.meta.is_empty() {
-            match existing {
-                Some(line) if change.meta.matches(line, direction) => {}
-                _ => return Err(Refusal::Line(id)),
+            if let (Some(side), Some(line)) = (change.source(direction), existing) {
+                if side.n as usize != line.shots.len() || side.h != line_hash(line) {
+                    return Err(Refusal::Line(id));
+                }
+            }
+            if !change.meta.is_empty() {
+                match existing {
+                    Some(line) if change.meta.matches(line, direction) => {}
+                    _ => return Err(Refusal::Line(id)),
+                }
+            }
+            if let Some(side) = change.target(direction) {
+                let built = build_shots(side, id, &live, &changes.credits)?;
+                let mut line = match (&side.line, existing) {
+                    (Some(image), _) => image.to_line(id),
+                    (None, Some(live_line)) => meta_only(live_line),
+                    (None, None) => return Err(Refusal::Line(id)),
+                };
+                line.shots = built.shots;
+                change.meta.apply(&mut line, direction);
+                if line_hash(&line) != side.h {
+                    return Err(Refusal::Line(id));
+                }
+                if existing.is_none() {
+                    created.insert(id);
+                }
+                plan.built.insert(
+                    id,
+                    BuiltLine {
+                        line,
+                        kept: built.kept,
+                        hint: side.hint.as_deref().cloned(),
+                        live_next: existing.map(|l| l.next_shot_id),
+                    },
+                );
+            } else if !change.exists(target_after) {
+                plan.removed.insert(id);
             }
         }
-        if let Some(side) = change.target(direction) {
-            let built = build_shots(side, id, &live, &changes.credits)?;
-            let mut line = match (&side.line, existing) {
-                (Some(image), _) => image.to_line(id),
-                (None, Some(live_line)) => meta_only(live_line),
-                (None, None) => return Err(Refusal::Line(id)),
-            };
-            line.shots = built.shots;
-            change.meta.apply(&mut line, direction);
-            if line_hash(&line) != side.h {
-                return Err(Refusal::Line(id));
-            }
-            if existing.is_none() {
-                created.insert(id);
-            }
-            plan.built.insert(
-                id,
-                BuiltLine {
-                    line,
-                    kept: built.kept,
-                    hint: side.hint.as_deref().cloned(),
-                    live_next: existing.map(|l| l.next_shot_id),
-                },
-            );
-        } else if !change.exists(target_after) {
-            plan.removed.insert(id);
-        }
-    }
-    // The target line set: the live lines, less the removed, plus the
-    // created, in the target order.
-    match &plan.order {
-        Some(order) => {
-            let mut seen = HashSet::with_capacity(order.len());
-            for id in order {
-                let present =
-                    (live.contains_key(id) && !plan.removed.contains(id)) || created.contains(id);
-                if !present || !seen.insert(*id) {
+        // The target line set: the live lines, less the removed, plus the
+        // created, in the target order.
+        match &plan.order {
+            Some(order) => {
+                let mut seen = HashSet::with_capacity(order.len());
+                for id in order {
+                    let present = (live.contains_key(id) && !plan.removed.contains(id))
+                        || created.contains(id);
+                    if !present || !seen.insert(*id) {
+                        return Err(Refusal::LineOrder);
+                    }
+                }
+                if seen.len() != live.len() - plan.removed.len() + created.len() {
                     return Err(Refusal::LineOrder);
                 }
             }
-            if seen.len() != live.len() - plan.removed.len() + created.len() {
-                return Err(Refusal::LineOrder);
+            None if !created.is_empty() || !plan.removed.is_empty() => {
+                return Err(Refusal::Shape(
+                    "lines are created or removed without a line order change".to_string(),
+                ));
             }
+            None => {}
         }
-        None if !created.is_empty() || !plan.removed.is_empty() => {
-            return Err(Refusal::Shape(
-                "lines are created or removed without a line order change".to_string(),
-            ));
-        }
-        None => {}
     }
     if let Some(counters) = &changes.counters {
         plan.counters = Some(counters.stepped(&project.counters, direction));
@@ -263,35 +265,30 @@ fn commit(project: &mut Project, changes: &Changeset, direction: Direction, plan
     if !touched_lines {
         return;
     }
-    // Fast path: when no lines were added, removed, or reordered, update only
-    // the touched lines in place, preserving `Project`'s cached `Topology` and
-    // `ShotUuidIndex` whenever each line's `(id, start, shot len, shot.to,
-    // shot.id, shot.uuid)` is unchanged (e.g. undo/redo of comments, credits,
-    // line metadata, shot kinds, or wall annotations).
-    if plan.removed.is_empty() && plan.order.is_none() {
-        let mut all_present = true;
-        let mut positions: Vec<usize> = Vec::with_capacity(changes.lines.len());
-        for change in &changes.lines {
-            if let Some(pos) = project.line_position(change.id) {
-                positions.push(pos);
-            } else {
-                all_present = false;
-                break;
-            }
-        }
-        if all_present {
-            let mut built = plan.built;
-            for (change, pos) in changes.lines.iter().zip(positions) {
-                if let Some(b) = built.remove(&change.id) {
-                    project.replace_line_at_preserving_caches(pos, with_session_ids(b));
-                } else if !change.meta.is_empty() {
+    if plan.order.is_none() && plan.removed.is_empty() {
+        // With the same line order, prepare guarantees each rebuilt line
+        // already exists. Walk once even when the topology index is cold.
+        // Metadata and shot edits can reuse topology and UUID indexes when
+        // the chain is unchanged.
+        let mut built = plan.built;
+        for pos in 0..project.lines().len() {
+            let id = project.lines()[pos].id;
+            if let Some(rebuilt) = built.remove(&id) {
+                project.replace_line_at_preserving_caches(pos, with_session_ids(rebuilt));
+            } else if let Ok(idx) = changes.lines.binary_search_by_key(&id, |c| c.id) {
+                let change = &changes.lines[idx];
+                if !change.meta.is_empty() {
                     project.edit_line_at_preserving_caches(pos, |line| {
                         change.meta.apply(line, direction);
                     });
                 }
             }
-            return;
         }
+        debug_assert!(
+            built.is_empty(),
+            "prepare guarantees every built line exists when line order is unchanged"
+        );
+        return;
     }
     let lines = std::mem::take(project.lines_mut());
     let live_order: Vec<LineId> = lines.iter().map(|l| l.id).collect();

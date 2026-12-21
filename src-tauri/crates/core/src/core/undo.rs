@@ -78,11 +78,28 @@ impl HistoryDropped {
     }
 }
 
+/// Where an [`UndoEntry`] originated.
+///
+/// Entries created from a validated in-session edit (`Session`) were captured
+/// between two validated states in `AppState`'s execute pipeline and do not
+/// need a whole-project backup clone or post-step `Project::validate()` on
+/// undo/redo. Entries decoded from persisted bytes (`Decoded`) are untrusted
+/// input and always step against a rollback snapshot with post-step
+/// validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryOrigin {
+    /// Captured from a validated edit in the current session.
+    Session,
+    /// Decoded from persisted file data (`.stalx`, SpeleoDB download, restore).
+    Decoded,
+}
+
 /// One step of the history.
 #[derive(Debug, Clone)]
 pub struct UndoEntry {
     entry: HistoryEntry,
     raw: RawJson,
+    origin: EntryOrigin,
     /// Lazily cached bounded preview for changeset-backed entries without
     /// recorded preview rows. Carried with the entry across undo/redo steps.
     preview_cache: OnceLock<Option<PreviewData>>,
@@ -90,23 +107,37 @@ pub struct UndoEntry {
 
 impl UndoEntry {
     /// Encode `entry` (the text a save writes).
+    ///
+    /// Tracks origin explicitly from the entry's changeset: a changeset
+    /// captured in this session (`Changeset::is_from_session`) gets
+    /// [`EntryOrigin::Session`]; one decoded from persisted data (or stripped
+    /// via `forget_session_ids`) stays [`EntryOrigin::Decoded`]. Callers
+    /// constructing a session entry must have already validated both states
+    /// the changeset bridges.
     pub fn new(mut entry: HistoryEntry) -> Result<Self, EntryError> {
         entry.fit_limits(&EntryLimits::default());
         let text = encode_entry(&entry)?;
         let raw = RawJson::parse(&text).map_err(EntryError::Syntax)?;
+        let origin = if entry.changes.is_from_session() {
+            EntryOrigin::Session
+        } else {
+            EntryOrigin::Decoded
+        };
         Ok(Self {
             entry,
             raw,
+            origin,
             preview_cache: OnceLock::new(),
         })
     }
 
-    /// Decode an entry a file holds.
+    /// Decode an entry a file holds. Always marked [`EntryOrigin::Decoded`].
     pub fn decode(raw: &RawJson, limits: &EntryLimits) -> Result<Self, EntryError> {
         let entry = decode_entry(raw.as_str(), limits)?;
         Ok(Self {
             entry,
             raw: raw.clone(),
+            origin: EntryOrigin::Decoded,
             preview_cache: OnceLock::new(),
         })
     }
@@ -117,6 +148,18 @@ impl UndoEntry {
 
     pub fn raw(&self) -> &RawJson {
         &self.raw
+    }
+
+    /// Where this entry came from (captured in this session vs decoded from
+    /// persisted file bytes).
+    pub fn origin(&self) -> EntryOrigin {
+        self.origin
+    }
+
+    /// Whether this entry was decoded from persisted input and therefore
+    /// requires the rollback clone and post-step validation guard.
+    pub fn is_decoded(&self) -> bool {
+        self.origin == EntryOrigin::Decoded
     }
 
     /// The bounded preview of this entry, computed once and cached for

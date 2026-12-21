@@ -2571,3 +2571,646 @@ fn a_recorded_entry_always_reads_back_on_the_next_open() {
     assert!(state.undo().success, "the entry still steps");
     assert!(project(&state).line(line_id).is_none());
 }
+
+#[test]
+fn undo_entry_origin_tracks_session_vs_decoded_explicitly() {
+    use crate::core::undo::EntryOrigin;
+    use crate::models::survey::changeset::{capture, decode_entry, EntryLimits};
+
+    let state = new_state();
+    let line_id = create(&state, "Main", vec![test_shot_data(5.0)]);
+    let before = project(&state);
+    let mut after = before.clone();
+    let st = after.line_stations(line_id).unwrap()[1];
+    after.station_mut(st).unwrap().name = "Named".to_string();
+
+    let changes = capture(&before, &after);
+    assert!(
+        !changes.has_session_ids(),
+        "setup: station rename has no shot sides"
+    );
+    assert!(changes.is_from_session());
+
+    let session_entry = UndoEntry::new(HistoryEntry {
+        timestamp: chrono::Utc::now(),
+        kind: "set_station_name".to_string(),
+        label: "Rename".to_string(),
+        label_parts: Vec::new(),
+        refs: HistoryRefs::default(),
+        preview: RecordedPreview::default(),
+        changes,
+    })
+    .unwrap();
+    assert_eq!(session_entry.origin(), EntryOrigin::Session);
+    assert!(!session_entry.is_decoded());
+    let cloned = session_entry.clone();
+    assert_eq!(cloned.origin(), EntryOrigin::Session);
+    assert!(!cloned.is_decoded());
+
+    let decoded_entry = UndoEntry::decode(session_entry.raw(), &EntryLimits::default()).unwrap();
+    assert_eq!(decoded_entry.origin(), EntryOrigin::Decoded);
+    assert!(decoded_entry.is_decoded());
+
+    // Defense-in-depth: wrapping a `decode_entry` result via `UndoEntry::new`
+    // still fails closed as `Decoded`.
+    let decoded_history =
+        decode_entry(session_entry.raw().as_str(), &EntryLimits::default()).unwrap();
+    let wrapped = UndoEntry::new(decoded_history).unwrap();
+    assert_eq!(wrapped.origin(), EntryOrigin::Decoded);
+    assert!(wrapped.is_decoded());
+}
+
+/// Every in-session edit family without shot sides must skip the decoded-entry
+/// backup clone and full-project validation on both Undo and Redo, while
+/// preserving exact round-trip state.
+#[test]
+fn in_session_edits_without_shot_sides_skip_decoded_safeguards_on_undo_and_redo() {
+    use crate::core::undo::EntryOrigin;
+    use crate::models::{ClosureStrategy, Coordinates, LineUpdates};
+
+    let state = new_state();
+    let main = create(
+        &state,
+        "Main",
+        vec![
+            test_shot_data(5.0),
+            test_shot_data(6.0),
+            test_shot_data(7.0),
+        ],
+    );
+    let island = create(&state, "Island", vec![test_shot_data(4.0)]);
+    let branch = create(&state, "Branch", vec![test_shot_data(3.0)]);
+    assert!(
+        state
+            .execute(Command::MergeStations {
+                station_a: StationRef::new(branch, 0),
+                station_b: StationRef::new(main, 1),
+                keep: None,
+                renames: None,
+            })
+            .success
+    );
+    state.reset_decoded_step_safeguard_count();
+
+    let verify_step = |label: &str, run: &dyn Fn(&AppState) -> CommandResult| {
+        let before = snapshot(&state);
+        let r = run(&state);
+        assert!(r.success, "{label} forward failed: {:?}", r.error);
+        let after = snapshot(&state);
+        {
+            let stack = state.undo_stack.lock().unwrap();
+            let top = stack.peek_undo().expect("entry pushed");
+            assert!(
+                !top.entry().changes.has_session_ids(),
+                "{label}: expected a shot-side-free changeset to prove separation from has_session_ids"
+            );
+            assert_eq!(
+                top.origin(),
+                EntryOrigin::Session,
+                "{label}: live entry must be Session"
+            );
+        }
+        state.reset_decoded_step_safeguard_count();
+        let u = state.undo();
+        assert!(u.success, "{label} undo failed: {:?}", u.error);
+        assert_eq!(
+            state.decoded_step_safeguard_count(),
+            0,
+            "{label}: live undo must not run decoded-entry clone+validate"
+        );
+        assert_same(&snapshot(&state), &before, &format!("{label} undo state"));
+
+        let re = state.redo();
+        assert!(re.success, "{label} redo failed: {:?}", re.error);
+        assert_eq!(
+            state.decoded_step_safeguard_count(),
+            0,
+            "{label}: live redo must not run decoded-entry clone+validate"
+        );
+        assert_same(&snapshot(&state), &after, &format!("{label} redo state"));
+        assert!(
+            state.integrity_violation_messages().is_empty(),
+            "{label}: survey stays valid"
+        );
+    };
+
+    verify_step("SetStationName", &|s| {
+        s.execute(Command::SetStationName {
+            station_ref: StationRef::new(main, 1),
+            name: "Junction1".to_string(),
+        })
+    });
+    verify_step("SetStationComment", &|s| {
+        s.execute(Command::SetStationComment {
+            station_ref: StationRef::new(main, 1),
+            comment: Some("flowstone".to_string()),
+        })
+    });
+    verify_step("MoveComment", &|s| {
+        s.execute(Command::MoveComment {
+            source: crate::core::CommentHolder::Station {
+                station_ref: StationRef::new(main, 1),
+            },
+            target: crate::core::CommentHolder::Station {
+                station_ref: StationRef::new(main, 2),
+            },
+            swap: false,
+        })
+    });
+    verify_step("MoveLine (floating placement)", &|s| {
+        s.execute(Command::MoveLine {
+            line_id: island,
+            offset: Coordinates::new(3.0, -2.0, 0.0),
+        })
+    });
+    verify_step("UpdateLineMetadata", &|s| {
+        s.execute(Command::UpdateLineMetadata {
+            line_id: main,
+            updates: LineUpdates {
+                name: Some(Some("Main Gallery".to_string())),
+                color: Some("#ff5500".to_string()),
+                ..Default::default()
+            },
+        })
+    });
+    verify_step("SetSurfaceElevation", &|s| {
+        s.set_surface_elevation(Some(25.5))
+    });
+    verify_step("UpdateProjectSettings", &|s| {
+        let mut v = s.get_project_state().unwrap().settings.validation;
+        v.warn_shot_length_max = 123.0;
+        s.update_project_settings("Renamed Cave".to_string(), v)
+    });
+    verify_step("SetZeroDatum", &|s| {
+        s.execute(Command::SetZeroDatum {
+            station_ref: StationRef::new(main, 0),
+            coordinates: GpsCoordinates::new(20.5, -87.25, 0.0).unwrap(),
+            accuracy_m: None,
+            entrance: None,
+        })
+    });
+    verify_step("CreateLoopClosure", &|s| {
+        s.execute(Command::CreateLoopClosure {
+            station_a: StationRef::new(main, 3),
+            station_b: StationRef::new(branch, 1),
+            closure_strategy: ClosureStrategy::Batch,
+            keep: None,
+            renames: None,
+        })
+    });
+    let closure_id = project(&state).closures[0].id;
+    verify_step("RemoveLoopClosure", &|s| {
+        s.execute(Command::RemoveLoopClosure {
+            closure_id,
+            renames: None,
+        })
+    });
+    verify_step("RemoveZeroDatum", &|s| {
+        s.execute(Command::RemoveZeroDatum {
+            station_ref: StationRef::new(main, 0),
+        })
+    });
+    verify_step("CreateCaveSection", &|s| {
+        s.execute(Command::CreateCaveSection {
+            name: "North Wing".to_string(),
+            color: "#00aa88".to_string(),
+            line_ids: vec![island],
+        })
+    });
+    let sec_id = project(&state).sections[0].id;
+    verify_step("MoveLinesToCaveSection", &|s| {
+        s.execute(Command::MoveLinesToCaveSection {
+            line_ids: vec![main],
+            section_id: Some(sec_id),
+        })
+    });
+    verify_step("ApplyCaveSectionColor", &|s| {
+        s.execute(Command::ApplyCaveSectionColor { section_id: sec_id })
+    });
+    verify_step("DeleteCaveSection", &|s| {
+        s.execute(Command::DeleteCaveSection { section_id: sec_id })
+    });
+    verify_step("MergeStations at line.start", &|s| {
+        s.execute(Command::MergeStations {
+            station_a: StationRef::new(island, 0),
+            station_b: StationRef::new(main, 2),
+            keep: None,
+            renames: None,
+        })
+    });
+    verify_step("UnmergeStations at line.start", &|s| {
+        s.execute(Command::UnmergeStations {
+            station_ref: StationRef::new(island, 0),
+            renames: None,
+            rest_keep: None,
+        })
+    });
+    verify_step("Batch (rename + line metadata)", &|s| {
+        s.execute(Command::Batch {
+            commands: vec![
+                Command::SetStationName {
+                    station_ref: StationRef::new(main, 3),
+                    name: "EndCap".to_string(),
+                },
+                Command::UpdateLineMetadata {
+                    line_id: branch,
+                    updates: LineUpdates {
+                        color: Some("#8844ff".to_string()),
+                        ..Default::default()
+                    },
+                },
+            ],
+            label: Some("Batch metadata".to_string()),
+        })
+    });
+}
+
+/// Stepping twenty live station renames and comments backward and forward
+/// executes zero backup clones and zero full-project validations.
+#[test]
+fn twenty_in_session_renames_and_comments_run_zero_decoded_safeguards() {
+    let state = new_state();
+    let line = create(
+        &state,
+        "Main",
+        vec![test_shot_data(5.0), test_shot_data(6.0)],
+    );
+    let st = StationRef::new(line, 1);
+
+    for k in 0..20 {
+        assert!(
+            state
+                .execute(Command::SetStationName {
+                    station_ref: st,
+                    name: format!("Name{k}"),
+                })
+                .success
+        );
+    }
+    state.reset_decoded_step_safeguard_count();
+    for _ in 0..20 {
+        assert!(state.undo().success);
+    }
+    for _ in 0..20 {
+        assert!(state.redo().success);
+    }
+    assert!(state.undo_to(19).success);
+    assert!(state.redo_to(19).success);
+    assert_eq!(
+        state.decoded_step_safeguard_count(),
+        0,
+        "20 live renames undo/redo/jump must trigger 0 decoded safeguards"
+    );
+
+    for k in 0..20 {
+        assert!(
+            state
+                .execute(Command::SetStationComment {
+                    station_ref: st,
+                    comment: Some(format!("Comment {k}")),
+                })
+                .success
+        );
+    }
+    state.reset_decoded_step_safeguard_count();
+    for _ in 0..20 {
+        assert!(state.undo().success);
+    }
+    for _ in 0..20 {
+        assert!(state.redo().success);
+    }
+    assert_eq!(
+        state.decoded_step_safeguard_count(),
+        0,
+        "20 live comment edits undo/redo must trigger 0 decoded safeguards"
+    );
+}
+
+/// Saving keeps open in-session entries as `Session`, while reopening the
+/// saved file marks every loaded entry `Decoded` and runs full validation +
+/// rollback on every step with identical state parity for names, comments,
+/// moves, and settings.
+#[test]
+fn live_vs_reopened_history_parity_and_origin_for_names_comments_moves_settings() {
+    use crate::core::undo::EntryOrigin;
+    use crate::models::Coordinates;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("p4-origin.stalx");
+
+    let live = new_state();
+    let line = create(
+        &live,
+        "Main",
+        vec![test_shot_data(5.0), test_shot_data(7.0)],
+    );
+    let st = StationRef::new(line, 1);
+
+    let s0 = snapshot(&live);
+    assert!(
+        live.execute(Command::SetStationName {
+            station_ref: st,
+            name: "Renamed".to_string(),
+        })
+        .success
+    );
+    let s1 = snapshot(&live);
+    assert!(
+        live.execute(Command::SetStationComment {
+            station_ref: st,
+            comment: Some("dry alcove".to_string()),
+        })
+        .success
+    );
+    let s2 = snapshot(&live);
+    assert!(
+        live.execute(Command::MoveLine {
+            line_id: line,
+            offset: Coordinates::new(4.0, -3.0, 0.0),
+        })
+        .success
+    );
+    let s3 = snapshot(&live);
+    assert!(live.set_surface_elevation(Some(18.5)).success);
+    let s4 = snapshot(&live);
+
+    // Save while keeping project open: in-memory entries remain Session.
+    save_as(&live, &path);
+    live.reset_decoded_step_safeguard_count();
+    for (idx, expected) in [&s3, &s2, &s1, &s0].iter().enumerate() {
+        assert!(live.undo().success, "live undo {idx}");
+        assert_same(&snapshot(&live), expected, &format!("live undo {idx}"));
+    }
+    for (idx, expected) in [&s1, &s2, &s3, &s4].iter().enumerate() {
+        assert!(live.redo().success, "live redo {idx}");
+        assert_same(&snapshot(&live), expected, &format!("live redo {idx}"));
+    }
+    assert_eq!(
+        live.decoded_step_safeguard_count(),
+        0,
+        "saving open project must not downgrade in-session entries to Decoded"
+    );
+
+    // Reopen the saved file: every loaded entry is Decoded and retains
+    // validation + rollback, landing on the exact same states.
+    let reopened = open(&path);
+    {
+        let stack = reopened.undo_stack.lock().unwrap();
+        assert!(stack.len() >= 4);
+        for entry in stack.undo_entries() {
+            assert_eq!(entry.origin(), EntryOrigin::Decoded);
+        }
+    }
+    reopened.reset_decoded_step_safeguard_count();
+    for (idx, expected) in [&s3, &s2, &s1, &s0].iter().enumerate() {
+        assert!(reopened.undo().success, "reopened undo {idx}");
+        assert_same(
+            &snapshot(&reopened),
+            expected,
+            &format!("reopened undo {idx}"),
+        );
+    }
+    for (idx, expected) in [&s1, &s2, &s3, &s4].iter().enumerate() {
+        assert!(reopened.redo().success, "reopened redo {idx}");
+        assert_same(
+            &snapshot(&reopened),
+            expected,
+            &format!("reopened redo {idx}"),
+        );
+    }
+    assert_eq!(
+        reopened.decoded_step_safeguard_count(),
+        8,
+        "all 4 reopened undos + 4 reopened redos must run the decoded safeguard"
+    );
+}
+
+/// Mixed history stack (file-decoded entries beneath new in-session entries):
+/// multi-step `undo_to` and `redo_to` run the decoded safeguard ONLY on the
+/// file-decoded entries, and mid-jump invalid decoded entries still refuse
+/// and roll back cleanly without undoing the valid session steps before them.
+#[test]
+fn mixed_stack_validates_only_decoded_entries_and_rolls_back_invalid_decoded_mid_jump() {
+    use crate::models::survey::changeset::{capture, EntryLimits};
+    use crate::models::{Coordinates, LineUpdates};
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("p4-mixed.stalx");
+
+    let initial = new_state();
+    let line = create(&initial, "Main", vec![test_shot_data(5.0)]);
+    let st = StationRef::new(line, 1);
+    assert!(
+        initial
+            .execute(Command::SetStationName {
+                station_ref: st,
+                name: "Disk1".to_string(),
+            })
+            .success
+    );
+    assert!(
+        initial
+            .execute(Command::SetStationComment {
+                station_ref: st,
+                comment: Some("disk comment".to_string()),
+            })
+            .success
+    );
+    assert!(initial.set_surface_elevation(Some(12.0)).success);
+    save_as(&initial, &path);
+
+    // Reopen: top 3 entries on undo stack are file-decoded (plus CreateLine beneath).
+    let state = open(&path);
+    let after_open = snapshot(&state);
+
+    // Add 3 live in-session entries on top of the decoded stack.
+    assert!(
+        state
+            .execute(Command::SetStationName {
+                station_ref: st,
+                name: "Live1".to_string(),
+            })
+            .success
+    );
+    assert!(
+        state
+            .execute(Command::MoveLine {
+                line_id: line,
+                offset: Coordinates::new(1.5, 2.5, 0.0),
+            })
+            .success
+    );
+    assert!(
+        state
+            .execute(Command::UpdateLineMetadata {
+                line_id: line,
+                updates: LineUpdates {
+                    color: Some("#112233".to_string()),
+                    ..Default::default()
+                },
+            })
+            .success
+    );
+    let after_live = snapshot(&state);
+
+    // Jump back across 6 entries: 3 Session + 3 Decoded.
+    state.reset_decoded_step_safeguard_count();
+    let r = state.undo_to(5);
+    assert!(r.success, "mixed undo_to(5): {:?}", r.error);
+    assert_eq!(
+        state.decoded_step_safeguard_count(),
+        3,
+        "only the 3 file-decoded steps should run backup clone + validate"
+    );
+
+    // Jump forward across all 6 entries: 3 Decoded + 3 Session.
+    state.reset_decoded_step_safeguard_count();
+    let r = state.redo_to(5);
+    assert!(r.success, "mixed redo_to(5): {:?}", r.error);
+    assert_eq!(
+        state.decoded_step_safeguard_count(),
+        3,
+        "only the 3 file-decoded steps should run backup clone + validate on redo"
+    );
+    assert_same(
+        &snapshot(&state),
+        &after_live,
+        "mixed redo_to lands bit-exact",
+    );
+
+    // Mid-jump refusal test: place a crafted invalid file-decoded entry
+    // directly below 2 valid in-session entries and jump across all 3.
+    let state = open(&path);
+    state.undo_stack.lock().unwrap().clear();
+    let valid_base = project(&state);
+    let mut invalid_target = valid_base.clone();
+    let orphan_id = invalid_target.counters.next_station_id;
+    invalid_target
+        .insert_station(Station::new(orphan_id, "orphan"))
+        .unwrap();
+    let crafted_cs = capture(&invalid_target, &valid_base);
+    let crafted_raw = UndoEntry::new(HistoryEntry {
+        timestamp: chrono::Utc::now(),
+        kind: "batch".to_string(),
+        label: "CraftedDecoded".to_string(),
+        label_parts: Vec::new(),
+        refs: HistoryRefs::default(),
+        preview: RecordedPreview::default(),
+        changes: crafted_cs,
+    })
+    .unwrap();
+    let crafted_decoded = UndoEntry::decode(crafted_raw.raw(), &EntryLimits::default()).unwrap();
+    assert!(crafted_decoded.is_decoded());
+    state.undo_stack.lock().unwrap().push_undo(crafted_decoded);
+
+    // Push 2 live in-session edits on top of the crafted decoded entry.
+    assert!(
+        state
+            .execute(Command::SetStationName {
+                station_ref: st,
+                name: "Top1".to_string(),
+            })
+            .success
+    );
+    assert!(
+        state
+            .execute(Command::SetStationComment {
+                station_ref: st,
+                comment: Some("top2".to_string()),
+            })
+            .success
+    );
+
+    state.reset_decoded_step_safeguard_count();
+    let jump = state.undo_to(2);
+    assert!(!jump.success, "step 3 (crafted decoded) must be refused");
+    assert!(
+        jump.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Undo failed at step 3 of 3: the step would leave the survey invalid"),
+        "unexpected error: {:?}",
+        jump.error
+    );
+    assert_eq!(
+        state.decoded_step_safeguard_count(),
+        1,
+        "2 live steps ran 0 safeguards, 1 crafted decoded step ran 1 safeguard"
+    );
+    assert_same(
+        &snapshot(&state),
+        &after_open,
+        "valid steps 1-2 stand, crafted step 3 rolled back cleanly",
+    );
+    assert_eq!(
+        state.get_undo_stack().len(),
+        1,
+        "crafted entry kept on undo stack"
+    );
+    assert_eq!(
+        state.get_redo_stack().len(),
+        2,
+        "2 applied live entries moved to redo"
+    );
+    assert!(state.integrity_violation_messages().is_empty());
+
+    // Crafted invalid file-decoded meta-only line edit (dangling section_id)
+    // exercises the in-place commit fast path and must refuse + roll back
+    // `project.lines()` bit-exact.
+    let meta_state = open(&path);
+    meta_state.undo_stack.lock().unwrap().clear();
+    let valid_before = project(&meta_state);
+    let snap_before = snapshot(&meta_state);
+    let mut invalid_line_meta = valid_before.clone();
+    invalid_line_meta.line_mut(line).unwrap().section_id = Some(999_999);
+    assert!(
+        !invalid_line_meta.validate().is_empty(),
+        "setup: dangling section_id violates invariants"
+    );
+    let crafted_meta_cs = capture(&valid_before, &invalid_line_meta);
+    assert!(
+        !crafted_meta_cs.has_session_ids(),
+        "setup: meta-only line edit has no shot sides"
+    );
+    let crafted_meta_raw = UndoEntry::new(HistoryEntry {
+        timestamp: chrono::Utc::now(),
+        kind: "update_line_metadata".to_string(),
+        label: "CraftedMetaLine".to_string(),
+        label_parts: Vec::new(),
+        refs: HistoryRefs::default(),
+        preview: RecordedPreview::default(),
+        changes: crafted_meta_cs,
+    })
+    .unwrap();
+    let crafted_meta_decoded =
+        UndoEntry::decode(crafted_meta_raw.raw(), &EntryLimits::default()).unwrap();
+    assert!(crafted_meta_decoded.is_decoded());
+    meta_state
+        .undo_stack
+        .lock()
+        .unwrap()
+        .push_redo(crafted_meta_decoded);
+    meta_state.reset_decoded_step_safeguard_count();
+    let meta_res = meta_state.redo();
+    assert!(
+        !meta_res.success,
+        "crafted meta-only decoded line edit must refuse"
+    );
+    assert!(
+        meta_res
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("the step would leave the survey invalid"),
+        "unexpected error: {:?}",
+        meta_res.error
+    );
+    assert_eq!(meta_state.decoded_step_safeguard_count(), 1);
+    assert_same(
+        &snapshot(&meta_state),
+        &snap_before,
+        "in-place line metadata mutation rolled back bit-exact",
+    );
+    assert_eq!(meta_state.get_redo_stack().len(), 1);
+    assert!(meta_state.integrity_violation_messages().is_empty());
+}

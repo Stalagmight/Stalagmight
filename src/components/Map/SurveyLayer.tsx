@@ -8,7 +8,7 @@ import type { ToolType } from '../../store/uiStore';
 import type { StationLabelMode } from '../../store/displaySelectors';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
-import { mapHiddenLines, selectMapSurveyData } from '../../store/sectionVisibility';
+import { mapHiddenLines, selectMapSurveyView } from '../../store/sectionVisibility';
 import { gasRouteFeatures } from './surveyLayer/gasRouteFeatures';
 import { surveyDataFromLegacy } from '../../types/survey-data';
 import { hasLiveStyle } from './mapUtils';
@@ -73,7 +73,6 @@ import {
   GAS_FAR,
   type GasReachFeatureState,
 } from '../../utils/gasReach';
-import { metersToMapCoords } from '../../utils/coordinates';
 import { trackNav } from '../../utils/telemetry';
 import { FEATURE_ID_STRIDE, lineIdFromKey } from '../../utils/ids';
 import { MEASURE_TINT } from '../../utils/measurePath';
@@ -81,12 +80,12 @@ import { watchDevicePixelRatio } from '../../utils/dprWatcher';
 import { attachLongPressTouch } from '../../utils/longPressTouch';
 import { clearFeatureCountsForPrefix } from '../../utils/memoryProbe';
 import { shouldSuppressMapError, type MapErrorEventLike } from './surveyLayer/mapErrors';
-import { diffRemovedLineIds } from './surveyLayer/lineDiff';
+import { diffDroppedLineIds } from './surveyLayer/lineDiff';
+import { collectVisibleColocatedDragStations } from './hiddenColocated';
 import { InteractOverlayHideController, overlayPaintDigest, overlayTouchesRemovedLines } from './surveyLayer/interactOverlayHide';
 import { raisedLineOf } from './surveyLayer/raisedLine';
 import type { SemanticMapTarget } from './surveyLayer/semanticTarget';
 import { SemanticTargetPreference } from './surveyLayer/semanticTargetPreference';
-import { alignedClosureTargets } from '../../utils/closureTies';
 
 export interface SurveyLayerCallbacks {
   onStationClick?: (ref: StationRef, event: MapMouseEvent) => void;
@@ -415,6 +414,11 @@ export default class SurveyLayer {
   private cachedSurveyData: SurveyData | null = null;
   private geoIndex: SurveyGeometryIndex | null = null;
   private cachedIssueRender: IssueRender | null = null;
+  private hiddenLines: ReadonlySet<number> = new Set();
+  /** Hidden-line set as of the last completed `flushUpdate`, used to diff
+   *  newly hidden lines even if a synchronous `resyncCustomRenderFromStore`
+   *  updated `hiddenLines` before the coalesced flush microtask ran. */
+  private lastFlushedHiddenLines: ReadonlySet<number> = new Set();
 
   // Flag-gated custom WebGL render prototype (#customRender). No-op unless the
   // `stalagmight_custom_render` gate is on; see surveyLayer/customRender/.
@@ -1145,6 +1149,7 @@ export default class SurveyLayer {
    */
   resetLabelZoomHysteresis(): void {
     if (!hasLiveStyle(this.map)) return;
+    this.customLabels?.resetZoomHysteresis();
     this.resyncCustomRenderFromStore();
   }
 
@@ -1865,8 +1870,7 @@ export default class SurveyLayer {
     if (!source || source.type !== 'geojson') return;
     const geojsonSource = source as maplibregl.GeoJSONSource;
     // A hidden Section's line (#327) is not drawn, so neither are its legs.
-    const hidden = mapHiddenLines(useProjectStore.getState().project?.lines, useUIStore.getState()).ids;
-    const features = gasRouteFeatures(this.gasRouteLegs, this.cachedStations, hidden, this.gpsOrigin);
+    const features = gasRouteFeatures(this.gasRouteLegs, this.cachedStations, this.hiddenLines, this.gpsOrigin);
     geojsonSource.setData({ type: 'FeatureCollection', features });
   }
 
@@ -2825,7 +2829,7 @@ export default class SurveyLayer {
     // `id`/`color` off a line does not trip its lazy `shots` getter.
     for (const lineMeta of this.cachedLines) {
       const lineId = lineMeta.id;
-      if (!connectedLineIds.has(lineId)) continue;
+      if (!connectedLineIds.has(lineId) || this.hiddenLines.has(lineId)) continue;
       const lineColor = lineMeta.color ?? stationDefault;
       const { stations: lineStations, shots: lineShots } =
         this.geoIndex.lineGeometry(lineId);
@@ -2910,64 +2914,16 @@ export default class SurveyLayer {
     // quadratic trap that froze segment drags (#mem).
     const data = this.cachedSurveyData;
     if (!data) return [];
-    const globalByKey = new Map<string, number>();
-    for (let g = 0; g < data.stationCount; g++) {
-      globalByKey.set(`${data.stationLineIds[g]}:${data.stationIndices[g]}`, g);
-    }
-    const alignedClosureIds = new Set<bigint>(
-      (this.cachedLoopClosures ?? [])
-        .filter((closure) => closure.is_aligned)
-        .map((closure) => closure.id)
+    const { movingRefKeys, movingStations } = collectVisibleColocatedDragStations(
+      data,
+      this.cachedLoopClosures,
+      this.hiddenLines,
+      this.gpsOrigin,
+      lineId,
+      stationIndex,
+      additionalSeeds,
     );
-    const clickedKey = `${lineId}:${stationIndex}`;
-    if (!globalByKey.has(clickedKey)) return [];
-
-    // Seed BFS from primary station + any additional seeds (e.g., shot's other endpoint)
-    const seedKeys = [clickedKey];
-    if (additionalSeeds) {
-      for (const seed of additionalSeeds) {
-        const key = `${seed.line_id}:${seed.station_index}`;
-        if (globalByKey.has(key)) seedKeys.push(key);
-      }
-    }
-
-    const movingRefKeys = new Set<string>();
-    const queue: string[] = [...seedKeys];
-    while (queue.length > 0) {
-      const key = queue.pop()!;
-      if (movingRefKeys.has(key)) continue;
-      movingRefKeys.add(key);
-      const g = globalByKey.get(key);
-      if (g === undefined) continue;
-      const merged = data.stationMergedWith.get(g);
-      for (const ref of merged ?? []) {
-        queue.push(`${ref.line_id}:${ref.station_index}`);
-      }
-      const holder = { line_id: data.stationLineIds[g]!, station_index: data.stationIndices[g]! };
-      const tied = alignedClosureTargets(holder, merged, data.stationClosuresWith.get(g), alignedClosureIds);
-      for (const ref of tied) {
-        queue.push(`${ref.line_id}:${ref.station_index}`);
-      }
-    }
-    // The moving set is a merge/closure cluster (small); resolve each member's
-    // coords + global index straight from the SoA.
-    const movingStations = [...movingRefKeys].flatMap((key) => {
-      const g = globalByKey.get(key);
-      if (g === undefined) return [];
-      const base = g * 3;
-      return [{
-        station_ref: {
-          line_id: data.stationLineIds[g]!,
-          station_index: data.stationIndices[g]!,
-        } as StationRef,
-        lngLat: metersToMapCoords(
-          data.stationCoords[base]!,
-          data.stationCoords[base + 1]!,
-          this.gpsOrigin,
-        ) as [number, number],
-        globalIdx: g,
-      }];
-    });
+    if (movingStations.length === 0) return [];
 
     // 2. Capture the moving geometry once (originals + movingEnd). The moving copy
     // renders from the drag ghost; the originals are hidden in the custom layers via
@@ -3435,10 +3391,10 @@ export default class SurveyLayer {
       shotSelectionWidthPx: this.getShotSelectionWidth(),
       stationHoverRadiusPx: this.getStationHoverRadius(),
       stationSelectionRadiusPx: this.getStationSelectionRadius(),
+      hiddenLineIds: this.hiddenLines,
     });
-    // Custom LABEL layer (#customRender labels). Shares surveyData + theme; builds
-    // every kind viewport-scoped with collision; a synchronous rebuild here keeps
-    // the edit path immediate.
+    // Custom LABEL layer (#customRender labels). Shares surveyData + theme +
+    // cached projection/lookup; skips hidden lines and off-screen toggles.
     this.customLabels?.sync({
       surveyData,
       gpsOrigin: this.gpsOrigin,
@@ -3449,6 +3405,8 @@ export default class SurveyLayer {
       precision: this.cachedPrecision,
       commentTint: this.activeTool === 'move_comment',
       errors: this.cachedIssueRender?.labels,
+      hiddenLineIds: this.hiddenLines,
+      precomputed: this.customRender.getCachedGeometry(surveyData, this.gpsOrigin),
     });
   }
 
@@ -3462,9 +3420,12 @@ export default class SurveyLayer {
    */
   private resyncCustomRenderFromStore(): void {
     if (!this.customRender || !hasLiveStyle(this.map)) return;
-    const surveyData =
-      selectMapSurveyData(useProjectStore.getState(), useUIStore.getState()) ??
-      this.cachedSurveyData;
+    const view = selectMapSurveyView(useProjectStore.getState(), useUIStore.getState());
+    if (view) {
+      this.hiddenLines = view.hiddenLines.ids;
+      this.geoIndex?.setHiddenLines(this.hiddenLines);
+    }
+    const surveyData = view?.surveyData ?? this.cachedSurveyData;
     if (surveyData) this.syncCustomRender(surveyData);
   }
 
@@ -3527,11 +3488,11 @@ export default class SurveyLayer {
     this.committedIssueInput = issueInput;
     this.issueInput = withIssueOverride(issueInput, this.issueOverride);
 
-    // Lines this flush removes (delete / undo-of-add), read BEFORE the cache
-    // overwrite: their custom geometry vanishes synchronously in syncCustomRender
-    // below, so a removed feature's stale interact-overlay highlight is dropped in
-    // the same frame rather than lingering (#customRender delete straggler).
-    const removedLineIds = diffRemovedLineIds(this.cachedLines, lines);
+    // Lines this flush removes or newly hides, read BEFORE the cache overwrite:
+    // their custom geometry vanishes synchronously in syncCustomRender below, so
+    // a stale interact-overlay highlight is dropped in the same frame.
+    const prevLines = this.cachedLines;
+    const prevHidden = this.lastFlushedHiddenLines;
 
     // Cache input data for the theme rebuild / drag-preview / hit-test paths.
     this.cachedLines = lines;
@@ -3541,15 +3502,21 @@ export default class SurveyLayer {
 
     // Prefer the live store geometry (never a stale project's) over the legacy
     // cached args; fall back to the args only when the store has no active geometry.
-    // Hidden Sections' lines (#327) are left out of everything below at once.
-    const surveyData = selectMapSurveyData(useProjectStore.getState(), useUIStore.getState()) ??
-      surveyDataFromLegacy(lines, stations);
+    // Hidden Sections' lines are evaluated as a visibility mask over the shared
+    // uncompacted SurveyData - zero copied arrays.
+    const projectState = useProjectStore.getState();
+    const uiState = useUIStore.getState();
+    const view = selectMapSurveyView(projectState, uiState);
+    this.hiddenLines = view?.hiddenLines.ids ?? mapHiddenLines(projectState.project?.lines, uiState).ids;
+    const surveyData = view?.surveyData ?? surveyDataFromLegacy(lines, stations);
+    const droppedLineIds = diffDroppedLineIds(prevLines, lines, prevHidden, this.hiddenLines);
+    this.lastFlushedHiddenLines = this.hiddenLines;
 
     this.cachedSurveyData = surveyData;
     this.cachedIssueRender = resolveIssueRender(surveyData, this.issueInput, loopClosures);
-    // INVARIANT: geoIndex is re-created (never mutated in place) on every flush -
-    // its per-instance lazy caches rest on a fresh instance per geometry change.
-    this.geoIndex = new SurveyGeometryIndex(surveyData, this.gpsOrigin);
+    // Reuse geoIndex in place (O(1) mask swap) when (surveyData, gpsOrigin) are
+    // unchanged; re-create on every geometry or origin change.
+    this.geoIndex = SurveyGeometryIndex.sync(this.geoIndex, surveyData, this.gpsOrigin, this.hiddenLines);
 
     // Custom WebGL layers are the SOLE survey renderer: geometry + labels
     // (syncCustomRender) and the measured-path tint (syncCustomMeasurePath) draw
@@ -3559,21 +3526,22 @@ export default class SurveyLayer {
     this.syncCustomMeasurePath();
     this.publishLoopClosures();
 
-    // Delete straggler: a selected / hovered / snapped feature this flush removed
-    // must drop from the interact overlay now (its custom geometry already vanished
-    // above), instead of lingering. Skipped mid-drag (the drag paths own the overlay
-    // follow). Hide the interact layers across the overlay GeoJSON source's own async
-    // re-tile so the stale highlight drops in the geometry frame.
+    // Delete / hide straggler: a selected / hovered / snapped feature this flush
+    // removed or hid must drop from the interact overlay now (its custom geometry
+    // already vanished above), instead of lingering. Skipped mid-drag (the drag
+    // paths own the overlay follow). Hide the interact layers across the overlay
+    // GeoJSON source's own async re-tile so the stale highlight drops in the
+    // geometry frame.
     if (
       !this.dragPreviewActive &&
-      removedLineIds.length > 0 &&
+      droppedLineIds.length > 0 &&
       (this.selectedShotId || this.hoveredShotId || this.selectedStationId ||
         this.hoveredStationId || this.snappedStationId || this.highlightedStationIds.length > 0)
     ) {
       const stale = overlayTouchesRemovedLines(
         [this.selectedShotId, this.hoveredShotId, this.selectedStationId,
           this.hoveredStationId, this.snappedStationId, ...this.highlightedStationIds],
-        removedLineIds,
+        droppedLineIds,
       );
       this.lastInteractKey = null;
       this.refreshInteractOverlay();

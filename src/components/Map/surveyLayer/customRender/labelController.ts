@@ -84,8 +84,15 @@ import type { ColorScaleInput } from '../../../../utils/palettes';
 import { LABEL_KIND, LABEL_KIND_COUNT, LABEL_FLAG, type LabelKind } from './labelShaders';
 import { LABEL_KIND_STYLE, interpolateStops } from './labelStyle';
 import { packCssColor, type Rgba8 } from './colorPack';
-import type { CustomDimState } from './controller';
+import type { CachedCustomGeometry, CustomDimState } from './controller';
 import type { CustomRenderExclusion } from './tessellate';
+import { sameGpsOrigin } from './incremental';
+import { sameColorScaleInput } from '../../../../utils/palettes';
+import {
+  EMPTY_HIDDEN_LINES,
+  diffHiddenLineIds,
+  changedLinesIntersectViewport,
+} from './visibilityMask';
 import type { ErrorLabelInput } from '../issueScore';
 import {
   GlyphAtlas,
@@ -213,6 +220,33 @@ export interface LabelSyncParams {
   commentTint?: boolean | undefined;
   /** The Errors labels' input; null / absent while the Errors labels are off. */
   errors?: ErrorLabelInput | null | undefined;
+  /** Lines hidden by hidden Sections: omitted from descriptors
+   *  and declutter, and off-screen visibility toggles skip label rebuilds. */
+  hiddenLineIds?: ReadonlySet<number> | undefined;
+  /** Precomputed geometry products from `SurveyCustomController` when built
+   *  for the same `(surveyData, gpsOrigin)`. */
+  precomputed?: CachedCustomGeometry | null | undefined;
+}
+
+function samePrecision(a: DecimalPrecision | undefined, b: DecimalPrecision | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.azimuth === b.azimuth && a.length === b.length && a.depth === b.depth && a.inclination === b.inclination;
+}
+
+function sameNonVisibilityLabelInputs(a: LabelSyncParams, b: LabelSyncParams): boolean {
+  return (
+    a.surveyData === b.surveyData &&
+    sameGpsOrigin(a.gpsOrigin, b.gpsOrigin) &&
+    a.themeColors === b.themeColors &&
+    a.showDepthGradient === b.showDepthGradient &&
+    a.depthRange.min === b.depthRange.min &&
+    a.depthRange.max === b.depthRange.max &&
+    sameColorScaleInput(a.depthScale, b.depthScale) &&
+    samePrecision(a.precision, b.precision) &&
+    (a.commentTint === true) === (b.commentTint === true) &&
+    a.errors === b.errors
+  );
 }
 
 export interface SurveyLabelControllerOptions {
@@ -258,6 +292,10 @@ export class SurveyLabelController {
   private lastThemeColors: MapThemeColors | null = null;
   /** The most recent sync params, replayed on font-resolve / the runtime hook. */
   private pendingParams: LabelSyncParams | null = null;
+  /** Params of the most recent active sync (for visibility-only / off-screen
+   *  rebuild short-circuits). */
+  private lastSyncedParams: LabelSyncParams | null = null;
+  private lastPushedDpr: number | null = null;
   /** Set once `destroy()` runs. The async font-resolve callback (and any other
    *  deferred path) checks this so it never builds a `GlyphAtlas` or re-adds the
    *  layer on a torn-down controller -- previously this was prevented only
@@ -415,8 +453,64 @@ export class SurveyLabelController {
   sync(params: LabelSyncParams): void {
     // A destroyed (unmounted) or fatal (dead GL) controller never rebuilds.
     if (this.destroyed || this.fatal) return;
+    const prev = this.lastSyncedParams;
     this.pendingParams = params;
     if (!this.atlas) return; // font not resolved yet - build on resolve.
+
+    // Visibility-only / no-op fast path: when only `hiddenLineIds` could have
+    // changed on an already-active layer and the built viewport still covers
+    // the camera, skip the rebuild if nothing changed OR if no changed line
+    // (nor affected closure) touches the built padded viewport. `pendingParams`
+    // is updated above so a later camera settle rebuilds against the new
+    // hidden set, and live DPR changes still refresh the style uniform.
+    if (
+      this.active &&
+      prev &&
+      sameNonVisibilityLabelInputs(prev, params) &&
+      !(this.builtViewport !== null && this.needsRebuild())
+    ) {
+      const prevHidden = prev.hiddenLineIds ?? EMPTY_HIDDEN_LINES;
+      const nextHidden = params.hiddenLineIds ?? EMPTY_HIDDEN_LINES;
+      const changed = diffHiddenLineIds(prevHidden, nextHidden);
+      if (changed.length === 0) {
+        this.lastSyncedParams = params;
+        this.refreshStyleIfDprChanged();
+        return;
+      }
+      if (this.builtViewport !== null) {
+        const changedSet = new Set(changed);
+        const touchedEmitted =
+          this.lastDescriptors?.some(
+            (d) =>
+              (d.lineId !== undefined && changedSet.has(d.lineId)) ||
+              (d.pairLineId !== undefined && changedSet.has(d.pairLineId)),
+          ) ?? false;
+        const pre =
+          params.precomputed &&
+          params.precomputed.anchorX === this.lastAnchorX &&
+          params.precomputed.anchorY === this.lastAnchorY
+            ? params.precomputed
+            : null;
+        if (
+          !touchedEmitted &&
+          !changedLinesIntersectViewport(
+            changed,
+            this.builtViewport,
+            pre?.stationRel ?? null,
+            pre?.lookup ?? null,
+            params.errors?.closures,
+            pre?.lineBounds ?? null,
+            pre?.lineIdxById ?? null,
+          )
+        ) {
+          this.lastSyncedParams = params;
+          this.refreshStyleIfDprChanged();
+          return;
+        }
+      }
+    }
+
+    this.lastSyncedParams = params;
     const data = this.build(params);
     if (!this.active) this.enable(data);
     else {
@@ -577,9 +671,23 @@ export class SurveyLabelController {
     };
   }
 
+  /** Clear the zoom-hysteresis latch and force the next `sync()` to rebuild
+   *  from a clean slate at the current camera (e.g. after programmatic fit). */
+  resetZoomHysteresis(): void {
+    this.fullLabelsBuilt = false;
+    this.lastSyncedParams = null;
+  }
+
   private pushStyle(): void {
-    this.layer?.setStyleInputs(this.computeStyle());
+    const style = this.computeStyle();
+    this.lastPushedDpr = style.dpr;
+    this.layer?.setStyleInputs(style);
     if (this.active) this.map.triggerRepaint();
+  }
+
+  private refreshStyleIfDprChanged(): void {
+    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    if (dpr !== this.lastPushedDpr) this.pushStyle();
   }
 
   /**
@@ -595,7 +703,9 @@ export class SurveyLabelController {
     const t0 = performance.now();
     const { surveyData, gpsOrigin } = params;
     this.lastThemeColors = params.themeColors;
-    const [anchorX, anchorY] = computeMercatorAnchor(surveyData, gpsOrigin);
+    const [anchorX, anchorY] = params.precomputed
+      ? [params.precomputed.anchorX, params.precomputed.anchorY]
+      : computeMercatorAnchor(surveyData, gpsOrigin);
     const colorCtx = labelColorContextFrom(
       params.showDepthGradient,
       params.depthRange,
@@ -620,6 +730,8 @@ export class SurveyLabelController {
     const buildCtx: LabelBuildContext = {
       colorCtx, precision: params.precision, commentColor, stationLabelText: this.stationLabelText,
       errors: params.errors, themeColors: params.themeColors,
+      hiddenLines: params.hiddenLineIds,
+      precomputed: params.precomputed,
     };
     let descriptors = buildLabelDescriptors(surveyData, gpsOrigin, anchorX, anchorY, buildCtx, kinds, vpCtx?.viewport);
     const tShape0 = performance.now();
@@ -1134,7 +1246,9 @@ export class SurveyLabelController {
   private enable(data: LabelRenderData): void {
     if (!this.map.getStyle) return;
     const layer = new SurveyCustomLabelLayer(this.layerId, data, (reason) => this.handleSelfDisable(reason));
-    layer.setStyleInputs(this.computeStyle());
+    const style = this.computeStyle();
+    this.lastPushedDpr = style.dpr;
+    layer.setStyleInputs(style);
     // No beforeId: the label layer draws on top (labels above geometry + overlays).
     addCustomLayer(this.map, layer);
     if (layer.isDisabled()) {
@@ -1245,6 +1359,7 @@ export class SurveyLabelController {
   }
 
   private runSyncHook(): void {
+    this.lastSyncedParams = null;
     if (this.resync) this.resync();
     else if (this.pendingParams) this.sync(this.pendingParams);
   }
@@ -1267,6 +1382,7 @@ export class SurveyLabelController {
       this.hookInstalled = false;
     }
     this.pendingParams = null;
+    this.lastSyncedParams = null;
     this.lastData = null;
     this.atlas = null;
   }
