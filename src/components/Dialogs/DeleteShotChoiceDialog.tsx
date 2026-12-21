@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import {
@@ -50,6 +50,7 @@ export default function DeleteShotChoiceDialog() {
   const [previewAttempt, setPreviewAttempt] = useState(0);
   const [deleteError, setDeleteError] = useState<DeleteErrorState | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const isDeletingRef = useRef(false);
 
   const readOnlyMessage =
     editingBlockedReason === 'project'
@@ -65,7 +66,7 @@ export default function DeleteShotChoiceDialog() {
   const currentPreview = targetKey !== null && preview?.key === targetKey ? preview : null;
   const impact = currentPreview?.status === 'loaded' ? currentPreview.impact : null;
   const impactError = currentPreview?.status === 'error' ? currentPreview.message : null;
-  const isPreviewLoading = targetKey !== null && currentPreview === null;
+  const isPreviewLoading = !isLoading && targetKey !== null && currentPreview === null;
   const hasCurrentImpact = impact !== null;
   const error =
     targetKey !== null &&
@@ -87,19 +88,24 @@ export default function DeleteShotChoiceDialog() {
           : undefined);
 
   useEffect(() => {
+    if (isDeletingRef.current) return;
+    setPreview(null);
     if (lineId === undefined || shotId === undefined || targetKey === null) {
-      setPreview(null);
       return;
     }
 
     let cancelled = false;
     invokeIpc<DeleteShotImpact>('preview_delete_shot', { lineId, shotId }, { purpose: 'preview shot deletion' })
       .then((result) => {
-        if (cancelled || projectIdentityKey(useProjectStore.getState().project) !== projectKey) return;
+        if (cancelled || isDeletingRef.current || projectIdentityKey(useProjectStore.getState().project) !== projectKey) {
+          return;
+        }
         setPreview({ key: targetKey, status: 'loaded', impact: result });
       })
       .catch((e) => {
-        if (cancelled || projectIdentityKey(useProjectStore.getState().project) !== projectKey) return;
+        if (cancelled || isDeletingRef.current || projectIdentityKey(useProjectStore.getState().project) !== projectKey) {
+          return;
+        }
         setPreview({
           key: targetKey,
           status: 'error',
@@ -147,24 +153,29 @@ export default function DeleteShotChoiceDialog() {
       });
       return;
     }
+    isDeletingRef.current = true;
     setIsLoading(true);
     setDeleteError(null);
     const dialogKey = dialogData;
     try {
       const result = await deleteShot(lineId, shotId);
       if (result.success) {
-        if (useUIStore.getState().dialogData !== dialogKey) return;
+        if (useUIStore.getState().dialogData !== dialogKey) {
+          isDeletingRef.current = false;
+          setIsLoading(false);
+          return;
+        }
         clearSelection();
         trackDialogComplete('delete-shot-choice');
         closeDialog();
-      } else {
-        setDeleteError({ key: targetKey, kind: 'submit', message: result.error ?? 'Failed to delete shot' });
+        return;
       }
+      setDeleteError({ key: targetKey, kind: 'submit', message: result.error ?? 'Failed to delete shot' });
     } catch (e) {
       setDeleteError({ key: targetKey, kind: 'submit', message: getErrorMessage(e, 'Failed to delete shot') });
-    } finally {
-      setIsLoading(false);
     }
+    isDeletingRef.current = false;
+    setIsLoading(false);
   };
 
   return (

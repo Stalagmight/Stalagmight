@@ -16,9 +16,24 @@ vi.mock('../../../utils/ipc', async (importOriginal) => ({
 
 import '../../../i18n';
 import { useProjectStore } from '../../../store/projectStore';
-import { useSpeleoStore } from '../../../store/speleoStore';
+import { useSpeleoStore, type SpeleoLinkState } from '../../../store/speleoStore';
 import { useUIStore } from '../../../store/uiStore';
 import DeleteShotChoiceDialog from '../DeleteShotChoiceDialog';
+
+function makeSpeleoLink(editState: SpeleoLinkState['editState']): SpeleoLinkState {
+  return {
+    permission: 'READ_AND_WRITE',
+    editState,
+    lockHolder: editState === 'editing' ? 'diver@example.com' : null,
+    lockedByOther: false,
+    hasUnpushedEdits: false,
+    unwound: false,
+    undoMode: 'full',
+    remoteState: 'up_to_date',
+    noAccess: false,
+    serverError: null,
+  };
+}
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -52,6 +67,9 @@ const makeImpact = (overrides: Partial<DeleteShotImpact> = {}): DeleteShotImpact
 });
 
 const deleteShot = vi.fn();
+const openDialog = vi.fn();
+const closeDialog = vi.fn();
+const clearSelection = vi.fn();
 const initialUI = useUIStore.getState();
 const initialSpeleo = useSpeleoStore.getState();
 const initialProject = useProjectStore.getState();
@@ -83,6 +101,9 @@ beforeEach(() => {
   useUIStore.setState({
     appMode: 'survey',
     geometryMode: 'measured',
+    openDialog,
+    closeDialog,
+    clearSelection,
     dialogData: { lineId: MAIN, shotId: 31, lineName: 'Main Line' },
   } as never);
 });
@@ -280,7 +301,7 @@ describe('DeleteShotChoiceDialog preview gating', () => {
     expect(invokeIpc).toHaveBeenCalledTimes(2);
   });
 
-  it('disables Shift Geometry and Split Line reactively when the view becomes read-only while open', async () => {
+  it('disables Shift Geometry and Split Line reactively when the view or project becomes read-only while open', async () => {
     invokeIpc.mockResolvedValueOnce(makeImpact({ shift_blocked: false }));
     render(<DeleteShotChoiceDialog />);
 
@@ -289,6 +310,7 @@ describe('DeleteShotChoiceDialog preview gating', () => {
     await waitFor(() => expect(shiftBtn).toBeEnabled());
     expect(splitBtn).toBeEnabled();
 
+    // Closures Computed View disables both Shift and Split.
     act(() => {
       useUIStore.setState({ geometryMode: 'closureAdjusted' });
     });
@@ -299,14 +321,107 @@ describe('DeleteShotChoiceDialog preview gating', () => {
       'Editing is disabled in the current view.',
     );
     fireEvent.click(shiftBtn);
+    fireEvent.click(splitBtn);
     expect(deleteShot).not.toHaveBeenCalled();
+    expect(openDialog).not.toHaveBeenCalled();
 
+    // Returning to Raw Data View re-enables both.
     act(() => {
       useUIStore.setState({ geometryMode: 'measured' });
     });
-
     expect(shiftBtn).toBeEnabled();
     expect(splitBtn).toBeEnabled();
     expect(screen.queryByTestId('delete-shot-choice-readonly-notice')).toBeNull();
+
+    // Plan mode also disables both with the view message.
+    act(() => {
+      useUIStore.setState({ appMode: 'plan' });
+    });
+    expect(shiftBtn).toBeDisabled();
+    expect(splitBtn).toBeDisabled();
+    expect(screen.getByTestId('delete-shot-choice-readonly-notice')).toHaveTextContent(
+      'Editing is disabled in the current view.',
+    );
+
+    // Project read-only (SpeleoDB read-only or newer file) shows the project message.
+    act(() => {
+      useUIStore.setState({ appMode: 'survey' });
+      useSpeleoStore.setState({ projectLinkKind: 'remote', link: makeSpeleoLink('read-only') });
+    });
+    expect(shiftBtn).toBeDisabled();
+    expect(splitBtn).toBeDisabled();
+    expect(screen.getByTestId('delete-shot-choice-readonly-notice')).toHaveTextContent(
+      'This project is open read-only, so shots cannot be deleted.',
+    );
+
+    act(() => {
+      useSpeleoStore.setState({ projectLinkKind: 'local', link: null });
+      useProjectStore.setState({ fileReadOnlyReason: 'Newer schema feature' });
+    });
+    expect(shiftBtn).toBeDisabled();
+    expect(splitBtn).toBeDisabled();
+    expect(screen.getByTestId('delete-shot-choice-readonly-notice')).toHaveTextContent(
+      'This project is open read-only, so shots cannot be deleted.',
+    );
+  });
+
+  it('does not re-fetch preview_delete_shot or flash loading/error while a Shift Geometry delete updates modified_at', async () => {
+    const deleteDeferred = deferred<{ success: boolean }>();
+    invokeIpc.mockResolvedValueOnce(makeImpact({ shift_blocked: false }));
+    deleteShot.mockImplementationOnce(() => {
+      // Simulate refreshProjectState committing updated modified_at before deleteShot resolves.
+      useProjectStore.setState({ project: makeProject('2026-01-01T00:00:00Z', '2026-01-01T00:10:00Z') } as never);
+      return deleteDeferred.promise;
+    });
+
+    render(<DeleteShotChoiceDialog />);
+    const shiftBtn = screen.getByTestId('delete-shot-choice-shift');
+    await waitFor(() => expect(shiftBtn).toBeEnabled());
+    expect(invokeIpc).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(shiftBtn);
+
+    // While deleteShot is in flight with the bumped modified_at, no extra preview runs and no loading/error flashes.
+    expect(invokeIpc).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('delete-shot-choice-loading')).toBeNull();
+    expect(screen.queryByTestId('delete-shot-choice-impact-error')).toBeNull();
+
+    await act(async () => {
+      deleteDeferred.resolve({ success: true });
+    });
+
+    await waitFor(() => expect(closeDialog).toHaveBeenCalledTimes(1));
+    expect(clearSelection).toHaveBeenCalledTimes(1);
+    expect(invokeIpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears a prior preview error when switching A -> B -> A before B settles', async () => {
+    const secondB = deferred<DeleteShotImpact>();
+    const retryA = deferred<DeleteShotImpact>();
+    invokeIpc
+      .mockRejectedValueOnce(new Error('Initial failure on shot 31'))
+      .mockReturnValueOnce(secondB.promise)
+      .mockReturnValueOnce(retryA.promise);
+
+    render(<DeleteShotChoiceDialog />);
+    await screen.findByTestId('delete-shot-choice-impact-error');
+
+    // Switch to shot 32 (pending), then back to shot 31 before shot 32 settles.
+    act(() => {
+      useUIStore.setState({ dialogData: { lineId: MAIN, shotId: 32, lineName: 'Main Line' } } as never);
+    });
+    act(() => {
+      useUIStore.setState({ dialogData: { lineId: MAIN, shotId: 31, lineName: 'Main Line' } } as never);
+    });
+
+    // Shot 31's old error must be cleared while its fresh preview is in flight.
+    expect(screen.queryByTestId('delete-shot-choice-impact-error')).toBeNull();
+    expect(screen.getByTestId('delete-shot-choice-loading')).toBeInTheDocument();
+    expect(screen.getByTestId('delete-shot-choice-shift')).toBeDisabled();
+
+    await act(async () => {
+      retryA.resolve(makeImpact({ shift_blocked: false }));
+    });
+    await waitFor(() => expect(screen.getByTestId('delete-shot-choice-shift')).toBeEnabled());
   });
 });
