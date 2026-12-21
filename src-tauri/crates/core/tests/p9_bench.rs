@@ -1,8 +1,6 @@
-//! Reproducible before/after benchmark for issue #844 P9 across all four paths:
-//! 1. History recording (`UndoEntry::new`) and save-time history snapshotting (`persisted_window`)
-//! 2. Local count-based undo history memory retention (`DepthLimit::Count`)
-//! 3. Read-only previews at 500, 3,000, and 12,000 shots
-//! 4. Legacy open, Unknown rejection, and disk-guard Fingerprint checks
+//! Reproducible benchmark across history recording/snapshotting, local undo
+//! byte retention, borrowed read-only previews (500 / 3,000 / 12,000 shots),
+//! and streaming sniff/fingerprint disk-guard checks.
 //!
 //! Uses a tracking global allocator to report exact allocation counts, total
 //! allocated bytes, and peak live heap bytes alongside release wall-clock times.
@@ -21,7 +19,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::Write as _;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -43,11 +41,18 @@ struct TrackingAlloc;
 static TRACKING: AtomicBool = AtomicBool::new(false);
 static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
 static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
-static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
+static LIVE_BYTES: AtomicIsize = AtomicIsize::new(0);
 static PEAK_LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 #[global_allocator]
 static GLOBAL: TrackingAlloc = TrackingAlloc;
+
+fn record_live_delta(delta: isize) {
+    let live = LIVE_BYTES.fetch_add(delta, Ordering::Relaxed) + delta;
+    if live > 0 {
+        PEAK_LIVE_BYTES.fetch_max(live as usize, Ordering::Relaxed);
+    }
+}
 
 #[expect(unsafe_code, reason = "GlobalAlloc trait requires unsafe methods")]
 unsafe impl GlobalAlloc for TrackingAlloc {
@@ -56,15 +61,14 @@ unsafe impl GlobalAlloc for TrackingAlloc {
         if !ptr.is_null() && TRACKING.load(Ordering::Relaxed) {
             ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
             ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-            let live = LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
-            PEAK_LIVE_BYTES.fetch_max(live, Ordering::Relaxed);
+            record_live_delta(layout.size() as isize);
         }
         ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         if TRACKING.load(Ordering::Relaxed) {
-            LIVE_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
+            record_live_delta(-(layout.size() as isize));
         }
         unsafe { System.dealloc(ptr, layout) };
     }
@@ -76,10 +80,9 @@ unsafe impl GlobalAlloc for TrackingAlloc {
             if new_size > layout.size() {
                 let delta = new_size - layout.size();
                 ALLOC_BYTES.fetch_add(delta, Ordering::Relaxed);
-                let live = LIVE_BYTES.fetch_add(delta, Ordering::Relaxed) + delta;
-                PEAK_LIVE_BYTES.fetch_max(live, Ordering::Relaxed);
+                record_live_delta(delta as isize);
             } else {
-                LIVE_BYTES.fetch_sub(layout.size() - new_size, Ordering::Relaxed);
+                record_live_delta(-((layout.size() - new_size) as isize));
             }
         }
         out
@@ -93,19 +96,24 @@ struct AllocStats {
     peak_live_bytes: usize,
 }
 
-fn measure_allocs(f: impl FnOnce()) -> AllocStats {
+fn measure_allocs_value<T>(f: impl FnOnce() -> T) -> (T, AllocStats) {
     ALLOC_COUNT.store(0, Ordering::SeqCst);
     ALLOC_BYTES.store(0, Ordering::SeqCst);
     LIVE_BYTES.store(0, Ordering::SeqCst);
     PEAK_LIVE_BYTES.store(0, Ordering::SeqCst);
     TRACKING.store(true, Ordering::SeqCst);
-    f();
+    let value = f();
     TRACKING.store(false, Ordering::SeqCst);
-    AllocStats {
+    let stats = AllocStats {
         allocs: ALLOC_COUNT.load(Ordering::SeqCst),
         total_bytes: ALLOC_BYTES.load(Ordering::SeqCst),
         peak_live_bytes: PEAK_LIVE_BYTES.load(Ordering::SeqCst),
-    }
+    };
+    (value, stats)
+}
+
+fn measure_allocs(f: impl FnOnce()) -> AllocStats {
+    measure_allocs_value(f).1
 }
 
 fn median_us(reps: usize, mut f: impl FnMut()) -> f64 {
@@ -166,6 +174,16 @@ fn large_history_entry(lines: usize) -> HistoryEntry {
 #[test]
 #[ignore = "bench: run on demand in release"]
 fn bench_p9_all_paths() {
+    // Isolate app directories inside a temporary directory so AppState::new()
+    // and Command::OpenProject never read or write the developer's live config.
+    let app_dir = TempDir::new().unwrap();
+    stalagmight_models::app_dirs::init_paths(
+        app_dir.path().join("data"),
+        app_dir.path().join("config"),
+        app_dir.path().join("cache"),
+        Some(app_dir.path().join("docs")),
+    );
+
     println!("=== P9 BENCHMARK (AFTER) ===");
 
     // -------------------------------------------------------------------------
@@ -181,13 +199,13 @@ fn bench_p9_all_paths() {
         }
     });
     let small_batch: Vec<_> = (0..100).map(|_| small.clone()).collect();
-    let small_100_alloc = measure_allocs(|| {
-        let entries: Vec<_> = small_batch
+    let (small_entries, small_100_alloc) = measure_allocs_value(|| {
+        small_batch
             .into_iter()
             .map(|e| UndoEntry::new(e).unwrap())
-            .collect();
-        std::hint::black_box(entries);
+            .collect::<Vec<_>>()
     });
+    drop(std::hint::black_box(small_entries));
 
     // ~0.76 MiB entry (160 lines x 50 shots = 8,000 shots added in one changeset)
     let large = large_history_entry(160);
@@ -205,10 +223,9 @@ fn bench_p9_all_paths() {
         samples[samples.len() / 2].as_secs_f64() * 1e6
     };
     let large_input = large.clone();
-    let large_1_pure_alloc = measure_allocs(|| {
-        let e = UndoEntry::new(large_input).unwrap();
-        std::hint::black_box(e);
-    });
+    let (large_built, large_1_pure_alloc) =
+        measure_allocs_value(|| UndoEntry::new(large_input).unwrap());
+    drop(std::hint::black_box(large_built));
     // Also compare directly against the old encode_entry + RawJson::parse path
     // on the exact same entry for an apples-to-apples side-by-side ratio.
     let large_old_us = {
@@ -520,5 +537,4 @@ fn bench_p9_all_paths() {
         matches_alloc.total_bytes as f64 / (1024.0 * 1024.0),
         matches_alloc.peak_live_bytes as f64 / (1024.0 * 1024.0),
     );
-    let _ = stalx_v2::Format::Legacy;
 }

@@ -40,15 +40,11 @@ impl RawJson {
     /// Encode a [`HistoryEntry`] directly into canonical [`RawJson`] without
     /// re-parsing the freshly encoded JSON text.
     ///
-    /// Invariant: [`encode_entry`] serializes a fixed, non-recursive wire
-    /// schema (`WireOut` -> `Changeset` / `ProsePart` / `HistoryRefs` /
-    /// `RecordedPreview`, maximum JSON nesting depth well below
-    /// [`super::MAX_DEPTH`]) with compact `serde_json::to_string`, whose
-    /// string escaping (`"`, `\`, `\b`, `\f`, `\n`, `\r`, `\t`, `\u00xx`
-    /// lowercase hex for `0x00..=0x1f`, all other UTF-8 verbatim) matches
-    /// [`super::canon::canonical`] byte for byte, after rejecting non-finite
-    /// floats and malformed changesets. Pinned by unit tests in
-    /// `format_v2_canonical_tests`.
+    /// [`encode_entry`] serializes a fixed, non-recursive wire schema (depth
+    /// well below [`super::MAX_DEPTH`]) with compact `serde_json::to_string`,
+    /// whose escaping matches [`super::canon::canonical`] byte for byte after
+    /// rejecting non-finite floats and malformed changesets (pinned in
+    /// `format_v2_p9_tests`).
     pub fn encode_history_entry(entry: &HistoryEntry) -> Result<Self, EntryError> {
         let text = encode_entry(entry)?;
         Ok(Self::from_canonical(text))

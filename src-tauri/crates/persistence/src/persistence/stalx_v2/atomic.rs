@@ -225,16 +225,27 @@ fn sniff_open_file(path: &Path, max_bytes: u64) -> std::io::Result<SniffedOpen> 
             .unwrap_or(SNIFF_CHUNK_BYTES)
             .min(SNIFF_CHUNK_BYTES),
     );
+    // Double the read chunk on `Incomplete` so a hostile whitespace-padded
+    // file is scanned in O(N) total work rather than O(N^2), and stop once
+    // past `MAX_V2_FILE_BYTES` (SQLite magic is always at byte 0, and no
+    // valid version 2 file can exceed `MAX_V2_FILE_BYTES`).
+    let incomplete_cap = max_bytes.min(super::MAX_V2_FILE_BYTES);
+    let mut chunk = SNIFF_CHUNK_BYTES as u64;
     loop {
         let remaining = max_bytes
             .saturating_add(1)
             .saturating_sub(prefix.len() as u64);
-        let want = (SNIFF_CHUNK_BYTES as u64).min(remaining);
+        let want = chunk.min(remaining);
         let read = (&mut file).take(want).read_to_end(&mut prefix)?;
         if prefix.len() as u64 > max_bytes {
             return Err(too_large_error(max_bytes));
         }
         let at_eof = (read as u64) < want;
+        let known_len = if at_eof {
+            prefix.len() as u64
+        } else {
+            metadata_len.max(prefix.len() as u64)
+        };
         match sniff_detail(&prefix) {
             Sniffed::Legacy => {
                 return Ok(SniffedOpen::Legacy {
@@ -252,19 +263,14 @@ fn sniff_open_file(path: &Path, max_bytes: u64) -> std::io::Result<SniffedOpen> 
                 })
             }
             Sniffed::ByteOrderMark | Sniffed::NotStalx => {
-                let len = if at_eof {
-                    prefix.len() as u64
-                } else {
-                    metadata_len
-                };
-                return Ok(SniffedOpen::Unknown { len });
+                return Ok(SniffedOpen::Unknown { len: known_len });
             }
-            Sniffed::Incomplete(_) if at_eof => {
-                return Ok(SniffedOpen::Unknown {
-                    len: prefix.len() as u64,
-                })
+            Sniffed::Incomplete(_) if at_eof || prefix.len() as u64 >= incomplete_cap => {
+                return Ok(SniffedOpen::Unknown { len: known_len });
             }
-            Sniffed::Incomplete(_) => {}
+            Sniffed::Incomplete(_) => {
+                chunk = chunk.saturating_mul(2);
+            }
         }
     }
 }

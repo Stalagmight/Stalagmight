@@ -1,15 +1,12 @@
-//! Tests for issue #844 P9 in `stalx_v2`:
-//! - `RawJson::encode_history_entry` canonical equivalence & zero-copy clone
-//! - Streaming `Fingerprint::of_path` and `Fingerprint::matches_path`
-//! - Header-first `open_sniffed` and `read_v2_or_sniff` across V2, Legacy, and
-//!   Unknown files (including multi-chunk whitespace and boundary sizes)
-//! - Streaming `check_unchanged` disk-guard behavior
+//! Unit tests for direct history-entry encoding, shared `RawJson` buffers,
+//! streaming fingerprint checks, and header-first format sniffing in `stalx_v2`.
 
 use std::io::Write as _;
 
 use chrono::Utc;
 use tempfile::TempDir;
 
+use crate::models::prose::{ProseLine, ProsePart};
 use crate::models::survey::changeset::{
     capture, encode_entry, EntryError, HistoryEntry, HistoryRefs, PreviewRow, RecordedPreview,
 };
@@ -75,7 +72,16 @@ fn encode_history_entry_matches_raw_json_parse_across_all_escaping_edge_cases() 
         timestamp: Utc::now(),
         kind: format!("update_shot:{tricky}"),
         label: format!("Update shot {tricky}"),
-        label_parts: Vec::new(),
+        label_parts: vec![
+            ProsePart::Text {
+                text: "Update shot ".to_string(),
+            },
+            ProsePart::Line(ProseLine {
+                text: tricky.clone(),
+                line_id: Some(line_id),
+                name: tricky.clone(),
+            }),
+        ],
         refs: HistoryRefs {
             lines: vec![line_id],
             stations: Vec::new(),
@@ -99,6 +105,10 @@ fn encode_history_entry_matches_raw_json_parse_across_all_escaping_edge_cases() 
     let parsed = RawJson::parse(&encoded_text).unwrap();
 
     assert_eq!(direct.as_str(), parsed.as_str());
+    assert!(
+        direct.as_str().contains("\"v\":3") && direct.as_str().contains("\"label_parts\":"),
+        "must cover v3 ProsePart wire serialization"
+    );
     assert_eq!(
         canonical_checked(direct.as_str()),
         Ok(direct.as_str().to_string()),
@@ -353,5 +363,30 @@ fn check_unchanged_streaming_accepts_same_and_refuses_modified_or_missing() {
             found_len: None,
             ..
         })
+    ));
+}
+
+#[test]
+fn open_sniffed_handles_hostile_whitespace_in_linear_time() {
+    let dir = TempDir::new().unwrap();
+
+    // 8 MiB of spaces followed by garbage: exponential chunk doubling must
+    // finish in linear time (not O(N^2) 4 KiB re-scans) and classify Unknown.
+    let mut spaces_bad = vec![b' '; 8 * 1024 * 1024];
+    spaces_bad.extend_from_slice(b"not-a-stalx-header");
+    let bad_path = dir.path().join("hostile_spaces_bad.stalx");
+    std::fs::write(&bad_path, &spaces_bad).unwrap();
+    let expected_len = spaces_bad.len() as u64;
+    assert!(matches!(
+        open_sniffed(&bad_path, 16 * 1024 * 1024).unwrap(),
+        OpenedFile::Unknown { len } if len == expected_len
+    ));
+
+    // 8 MiB of pure spaces (EOF while Incomplete) also finishes cleanly.
+    let pure_spaces_path = dir.path().join("hostile_spaces_eof.stalx");
+    std::fs::write(&pure_spaces_path, vec![b' '; 8 * 1024 * 1024]).unwrap();
+    assert!(matches!(
+        read_v2_or_sniff(&pure_spaces_path, 16 * 1024 * 1024).unwrap(),
+        SniffedRead::Unknown { len } if len == 8 * 1024 * 1024
     ));
 }

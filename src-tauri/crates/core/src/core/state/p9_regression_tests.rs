@@ -1,10 +1,5 @@
-//! Regression tests for issue #844 P9 in `stalagmight-core`:
-//! 1. Local count-based undo history 32 MiB byte ceiling & newest-entry promise
-//! 2. `UndoEntry::new` canonical parity & `persisted_window` zero-copy sharing
-//! 3. Borrowed read-only previews (`get_line_relationships`,
-//!    `preview_delete_shot`, `preview_delete_shot_range`, `has_open_project`,
-//!    `suggest_all_import_placements`, `suggest_orphan_placements`)
-//! 4. Streaming legacy open & `Opened::still_on_disk`
+//! Regression tests for undo byte ceilings, direct history encoding,
+//! borrowed read-only previews, placement suggestions, and streaming file opens.
 
 use chrono::Utc;
 use tempfile::TempDir;
@@ -350,19 +345,113 @@ fn app_state_borrowed_previews_and_has_open_project_work_open_and_closed() {
             expected_whole.removed_stations
         );
 
-        // Placement suggestions work without cloning the full project.
-        let _ = state.suggest_all_import_placements(vec![ImportLineForSuggestion {
+        // Placement suggestions against the open project must find the exact
+        // overlapping shots on `first_line` without cloning the full project.
+        let matching_shots: Vec<_> = state
+            .get_project_state()
+            .unwrap()
+            .line(first_line)
+            .unwrap()
+            .shots
+            .iter()
+            .take(5)
+            .map(crate::models::survey::Shot::to_shot_data)
+            .collect();
+        let all_suggestions = state.suggest_all_import_placements(vec![ImportLineForSuggestion {
             index: 0,
             name: "Imported".to_string(),
-            shots: vec![testkit::gate_shot(0, 0), testkit::gate_shot(0, 1)],
+            shots: matching_shots.clone(),
             azimuth_reference: None,
         }]);
-        let _ = state.suggest_orphan_placements(&[first_line]).unwrap();
+        assert!(
+            all_suggestions
+                .iter()
+                .any(|s| s.existing_line_id.is_some() && s.matched_shots >= 5),
+            "suggest_all_import_placements must match an existing line in the open project: {all_suggestions:?}"
+        );
 
         assert_eq!(
             state.current_revision(),
             rev_before,
             "read-only previews must not mutate the open project"
+        );
+    });
+}
+
+#[test]
+fn suggest_orphan_placements_and_closed_import_matching_return_expected_matches() {
+    with_isolated_config(|| {
+        let state = AppState::new().unwrap();
+        let leaf_shots: Vec<_> = (0..5).map(|i| testkit::gate_shot(0, i)).collect();
+
+        // Closed project: import-to-import matching still finds identical lines.
+        let closed_matches = state.suggest_all_import_placements(vec![
+            ImportLineForSuggestion {
+                index: 0,
+                name: "Imp A".to_string(),
+                shots: leaf_shots.clone(),
+                azimuth_reference: None,
+            },
+            ImportLineForSuggestion {
+                index: 1,
+                name: "Imp B".to_string(),
+                shots: leaf_shots.clone(),
+                azimuth_reference: None,
+            },
+        ]);
+        assert!(
+            !closed_matches.is_empty(),
+            "closed-project import-to-import matching must find overlapping import lines"
+        );
+
+        // Open project with one datum-anchored line and one unanchored orphan
+        // piece whose 5-shot leaf matches the anchored line.
+        let mut project = Project::new("Orphan Match", None);
+        let anchored_id = project
+            .create_line(
+                LineMeta {
+                    name: Some("Anchored".to_string()),
+                    color: "#ff0000".to_string(),
+                    ..LineMeta::default()
+                },
+                StartAt::New,
+                leaf_shots.clone(),
+                None,
+            )
+            .unwrap()
+            .value;
+        let start_station = project.line(anchored_id).unwrap().start;
+        project
+            .set_datum(start_station, None, testkit::gps(20.0, -87.0), None)
+            .unwrap();
+        let orphan_shots: Vec<_> = leaf_shots
+            .into_iter()
+            .map(|mut s| {
+                s.uuid = None;
+                s
+            })
+            .collect();
+        let orphan_id = project
+            .create_line(
+                LineMeta {
+                    name: Some("Orphan".to_string()),
+                    color: "#00ff00".to_string(),
+                    ..LineMeta::default()
+                },
+                StartAt::New,
+                orphan_shots,
+                Some([100.0, 100.0]),
+            )
+            .unwrap()
+            .value;
+
+        state.set_project_for_tests(project);
+        let orphan_matches = state.suggest_orphan_placements(&[orphan_id]).unwrap();
+        assert!(
+            orphan_matches
+                .iter()
+                .any(|m| m.orphan_line_id == orphan_id && m.target_line_id == anchored_id),
+            "suggest_orphan_placements must match orphan {orphan_id} against anchored {anchored_id}: {orphan_matches:?}"
         );
     });
 }
