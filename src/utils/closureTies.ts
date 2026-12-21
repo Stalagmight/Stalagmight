@@ -1,6 +1,6 @@
 import type { ClosureRef } from '../types/ipc/ClosureRef';
 import type { StationRef } from '../types/project';
-import { hasClosureId, sameClosureId, type ClosureId } from './closures';
+import { closureIdKey, hasClosureId, sameClosureId, type ClosureId } from './closures';
 
 /**
  * Which `closures_with` entries of a slot tie THAT slot's station, for the
@@ -60,10 +60,41 @@ export function alignedClosureTargets(
   aligned: ReadonlySet<ClosureId | string>,
 ): StationRef[] {
   if (!closuresWith || closuresWith.length === 0) return [];
+  if (closuresWith.length <= 8) {
+    const out: StationRef[] = [];
+    for (const entry of closuresWith) {
+      if (!hasClosureId(aligned, entry.closure_id)) continue;
+      if (isClosureChainEntry(holder, mergedWith, closuresWith, entry)) continue;
+      out.push(entry.station_ref);
+    }
+    return out;
+  }
+  // For high-degree closure hubs, index own slots and direct/junction-end
+  // pairs once so filtering stays O(K + D) instead of O(K^2 * D).
+  const slotKey = (ref: StationRef): string => `${ref.line_id}:${ref.station_index}`;
+  const ownSlots = new Set<string>([slotKey(holder)]);
+  if (mergedWith) {
+    for (const m of mergedWith) ownSlots.add(slotKey(m));
+  }
+  const directEnds = new Set<string>();
+  for (const other of closuresWith) {
+    if (other.via_station === null || ownSlots.has(slotKey(other.via_station))) {
+      const idKey = closureIdKey(other.closure_id);
+      if (idKey !== null) {
+        directEnds.add(`${idKey}:${slotKey(other.station_ref)}`);
+      }
+    }
+  }
   const out: StationRef[] = [];
   for (const entry of closuresWith) {
     if (!hasClosureId(aligned, entry.closure_id)) continue;
-    if (isClosureChainEntry(holder, mergedWith, closuresWith, entry)) continue;
+    const via = entry.via_station;
+    if (via !== null && !ownSlots.has(slotKey(via))) {
+      const idKey = closureIdKey(entry.closure_id);
+      if (idKey === null || !directEnds.has(`${idKey}:${slotKey(via)}`)) {
+        continue;
+      }
+    }
     out.push(entry.station_ref);
   }
   return out;

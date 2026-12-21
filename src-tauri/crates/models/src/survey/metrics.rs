@@ -18,22 +18,32 @@ use crate::{ClosurePreview, LineId, StationId};
 
 use super::{Project, RawPositions, Topology};
 
-/// The shot forest rooted per component, for tree-path queries: parent,
-/// the shot length to the parent, and the depth (edge count) of every dense
-/// station.
+/// The shot forest rooted per component, indexed with heavy-light
+/// decomposition (HLD) and an iterative bottom-up segment tree for O(log N)
+/// to O(log^2 N) tree-path length queries with zero per-query allocations and
+/// pure non-negative additions (no prefix-sum subtraction / cancellation).
 pub(crate) struct ShotForest {
     parent: Vec<usize>,
-    up_length: Vec<f64>,
     depth: Vec<usize>,
     /// Each dense station's tree (its root).
     root: Vec<usize>,
     /// The summed shot length of each tree, indexed by its root.
     tree_length: Vec<f64>,
+    /// Top node of each station's heavy chain.
+    head: Vec<usize>,
+    /// Contiguous position in the HLD Euler order (`0..n`).
+    pos: Vec<usize>,
+    /// Iterative segment tree of length `2 * n` over HLD positions storing
+    /// `up_length` (edge weight to parent; `0.0` for roots).
+    seg: Vec<f64>,
+    n: usize,
 }
 
 impl ShotForest {
     /// BFS from each component's lowest station over shots (lines in id
-    /// order), so the forest is a function of the model alone.
+    /// order), followed by O(N) iterative HLD + segment-tree build, so the
+    /// forest is a deterministic function of the model alone (line-order
+    /// invariant).
     pub(crate) fn build(project: &Project) -> Self {
         let topology = project.topology();
         let n = topology.stations().len();
@@ -49,6 +59,9 @@ impl ShotForest {
         let mut seen = vec![false; n];
         let mut root_of = vec![usize::MAX; n];
         let mut tree_length = vec![0.0; n];
+        let mut first_child = vec![usize::MAX; n];
+        let mut next_sibling = vec![usize::MAX; n];
+        let mut bfs_order = Vec::with_capacity(n);
         for root in 0..n {
             if seen[root] {
                 continue;
@@ -57,6 +70,7 @@ impl ShotForest {
             root_of[root] = root;
             let mut queue = std::collections::VecDeque::from([root]);
             while let Some(u) = queue.pop_front() {
+                bfs_order.push(u);
                 for &(v, w) in &neighbours[u] {
                     if !seen[v] {
                         seen[v] = true;
@@ -65,46 +79,132 @@ impl ShotForest {
                         depth[v] = depth[u] + 1;
                         root_of[v] = root;
                         tree_length[root] += w;
+                        next_sibling[v] = first_child[u];
+                        first_child[u] = v;
                         queue.push_back(v);
                     }
                 }
             }
         }
+
+        // Bottom-up subtree sizes and heavy-child selection (ties to the lower
+        // dense index, independent of line list order).
+        let mut subtree = vec![1usize; n];
+        let mut heavy = vec![usize::MAX; n];
+        for &u in bfs_order.iter().rev() {
+            let p = parent[u];
+            if p != usize::MAX {
+                subtree[p] += subtree[u];
+                let cur = heavy[p];
+                if cur == usize::MAX
+                    || subtree[u] > subtree[cur]
+                    || (subtree[u] == subtree[cur] && u < cur)
+                {
+                    heavy[p] = u;
+                }
+            }
+        }
+
+        // Iterative HLD decomposition: pushing the heavy child last ensures
+        // every heavy chain occupies a contiguous `pos` interval.
+        let mut head = vec![0usize; n];
+        let mut pos = vec![0usize; n];
+        let mut timer = 0usize;
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        for r in 0..n {
+            if parent[r] != usize::MAX {
+                continue;
+            }
+            stack.push((r, r));
+            while let Some((u, h)) = stack.pop() {
+                head[u] = h;
+                pos[u] = timer;
+                timer += 1;
+                let hc = heavy[u];
+                let mut child = first_child[u];
+                while child != usize::MAX {
+                    if child != hc {
+                        stack.push((child, child));
+                    }
+                    child = next_sibling[child];
+                }
+                if hc != usize::MAX {
+                    stack.push((hc, h));
+                }
+            }
+        }
+
+        // Bottom-up iterative segment tree over HLD positions.
+        let mut seg = vec![0.0_f64; 2 * n];
+        for u in 0..n {
+            seg[n + pos[u]] = up_length[u];
+        }
+        for i in (1..n).rev() {
+            seg[i] = seg[2 * i] + seg[2 * i + 1];
+        }
+
         Self {
             parent,
-            up_length,
             depth,
             root: root_of,
             tree_length,
+            head,
+            pos,
+            seg,
+            n,
         }
     }
 
-    /// The tree-path length from `a` to `b` (dense), summed from `a`; `None`
-    /// when they are in different trees.
-    pub(crate) fn path_length(&self, a: usize, b: usize) -> Option<f64> {
-        let (mut x, mut y) = (a, b);
-        let mut from_a: Vec<f64> = Vec::new();
-        let mut from_b: Vec<f64> = Vec::new();
-        while self.depth[x] > self.depth[y] {
-            from_a.push(self.up_length[x]);
-            x = self.parent[x];
-        }
-        while self.depth[y] > self.depth[x] {
-            from_b.push(self.up_length[y]);
-            y = self.parent[y];
-        }
-        while x != y {
-            if self.parent[x] == usize::MAX || self.parent[y] == usize::MAX {
-                return None;
+    /// Inclusive range sum over HLD positions `[l..=r]`.
+    fn range_sum(&self, l: usize, r: usize) -> f64 {
+        let mut left = l + self.n;
+        let mut right = r + self.n;
+        let mut sum_l = 0.0;
+        let mut sum_r = 0.0;
+        while left <= right {
+            if left & 1 == 1 {
+                sum_l += self.seg[left];
+                left += 1;
             }
-            from_a.push(self.up_length[x]);
-            x = self.parent[x];
-            from_b.push(self.up_length[y]);
-            y = self.parent[y];
+            if right & 1 == 0 {
+                sum_r += self.seg[right];
+                if right == 0 {
+                    break;
+                }
+                right -= 1;
+            }
+            left >>= 1;
+            right >>= 1;
         }
+        sum_l + sum_r
+    }
+
+    /// The tree-path length between `a` and `b` (dense); `None` when they are
+    /// in different trees.
+    pub(crate) fn path_length(&self, a: usize, b: usize) -> Option<f64> {
+        if self.root.get(a)? != self.root.get(b)? {
+            return None;
+        }
+        if a == b {
+            return Some(0.0);
+        }
+        let (mut x, mut y) = (a, b);
         let mut total = 0.0;
-        for w in from_a.iter().chain(from_b.iter().rev()) {
-            total += w;
+        while self.head[x] != self.head[y] {
+            if self.depth[self.head[x]] < self.depth[self.head[y]] {
+                std::mem::swap(&mut x, &mut y);
+            }
+            let hx = self.head[x];
+            total += self.range_sum(self.pos[hx], self.pos[x]);
+            x = self.parent[hx];
+        }
+        if x != y {
+            let (lo, hi) = if self.depth[x] < self.depth[y] {
+                (x, y)
+            } else {
+                (y, x)
+            };
+            total += self.range_sum(self.pos[lo] + 1, self.pos[hi]);
         }
         Some(total)
     }
@@ -154,6 +254,9 @@ impl Project {
     /// The metrics of every closure, in list order (one raw layout and one
     /// forest for all); `None` for a closure with an end on no line.
     pub fn closures_metrics(&self, positions: &RawPositions) -> Vec<Option<ClosurePreview>> {
+        if self.closures.is_empty() {
+            return Vec::new();
+        }
         let forest = ShotForest::build(self);
         self.closures
             .iter()

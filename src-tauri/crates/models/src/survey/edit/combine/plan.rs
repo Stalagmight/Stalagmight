@@ -2,7 +2,7 @@
 //! moves, by how much, and which junctions are torn. Read-only: the tears are
 //! tried on scratch copies to see the two sides they leave.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use crate::{KeptMovesReason, LineEnd, LineId, StationId};
 
@@ -583,17 +583,23 @@ impl Project {
 
     /// Is a snap (aligned `Move` closure) across the two sides of `trial`?
     fn snaps_crossing(&self, _join: &CombineJoin, trial: &Trial) -> bool {
+        if self.closures.is_empty() {
+            return false;
+        }
         let side = &trial.side;
         let positions = self.raw_positions();
+        let scratch_ends: HashMap<super::super::super::ClosureId, (StationId, StationId)> = trial
+            .scratch
+            .closures
+            .iter()
+            .map(|t| (t.id, (t.a, t.b)))
+            .collect();
         self.closures.iter().any(|c| {
             (c.strategy == ClosureStrategy::Tie
                 || (c.strategy == ClosureStrategy::Move && self.closure_is_aligned(&positions, c)))
-                && trial
-                    .scratch
-                    .closures
-                    .iter()
-                    .find(|t| t.id == c.id)
-                    .is_some_and(|t| side.contains(&t.a) != side.contains(&t.b))
+                && scratch_ends
+                    .get(&c.id)
+                    .is_some_and(|&(a, b)| side.contains(&a) != side.contains(&b))
         })
     }
 }
