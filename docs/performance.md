@@ -262,10 +262,10 @@ dirty bit flips, not on every edit.
 - **Streaming fingerprints and header-first opens:** `stalx_v2::open_sniffed`
   and `stalx_v2::read_v2_or_sniff` sniff the 4 KiB header prefix before reading
   the rest of the file, rejecting unknown files immediately and streaming
-  legacy SQLite fingerprints in fixed 32 KiB chunks with zero full-file buffer
+  legacy SQLite fingerprints in fixed 16 KiB chunks with zero full-file buffer
   allocation. Save-guard and open-commit checks (`check_unchanged`,
   `Fingerprint::of_path`, `Fingerprint::matches_path`) also stream SHA-256 in
-  32 KiB stack chunks instead of buffering the whole file. Reproducible
+  16 KiB stack chunks instead of buffering the whole file. Reproducible
   allocation and timing benchmarks live in `crates/core/tests/p9_bench.rs`
   (`cargo test --release -p stalagmight-core --test p9_bench -- --ignored --nocapture --test-threads=1`).
 

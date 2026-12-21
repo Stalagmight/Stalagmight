@@ -14,7 +14,7 @@
 
 #![expect(
     clippy::unwrap_used,
-    clippy::expect_used,
+    clippy::panic,
     clippy::print_stdout,
     reason = "ignored benchmark binary reporting measurements to stdout"
 )]
@@ -93,20 +93,19 @@ struct AllocStats {
     peak_live_bytes: usize,
 }
 
-fn measure_allocs<T>(f: impl FnOnce() -> T) -> (T, AllocStats) {
+fn measure_allocs(f: impl FnOnce()) -> AllocStats {
     ALLOC_COUNT.store(0, Ordering::SeqCst);
     ALLOC_BYTES.store(0, Ordering::SeqCst);
     LIVE_BYTES.store(0, Ordering::SeqCst);
     PEAK_LIVE_BYTES.store(0, Ordering::SeqCst);
     TRACKING.store(true, Ordering::SeqCst);
-    let result = f();
+    f();
     TRACKING.store(false, Ordering::SeqCst);
-    let stats = AllocStats {
+    AllocStats {
         allocs: ALLOC_COUNT.load(Ordering::SeqCst),
         total_bytes: ALLOC_BYTES.load(Ordering::SeqCst),
         peak_live_bytes: PEAK_LIVE_BYTES.load(Ordering::SeqCst),
-    };
-    (result, stats)
+    }
 }
 
 fn median_us(reps: usize, mut f: impl FnMut()) -> f64 {
@@ -182,7 +181,7 @@ fn bench_p9_all_paths() {
         }
     });
     let small_batch: Vec<_> = (0..100).map(|_| small.clone()).collect();
-    let (_, small_100_alloc) = measure_allocs(|| {
+    let small_100_alloc = measure_allocs(|| {
         let entries: Vec<_> = small_batch
             .into_iter()
             .map(|e| UndoEntry::new(e).unwrap())
@@ -206,7 +205,7 @@ fn bench_p9_all_paths() {
         samples[samples.len() / 2].as_secs_f64() * 1e6
     };
     let large_input = large.clone();
-    let (_, large_1_pure_alloc) = measure_allocs(|| {
+    let large_1_pure_alloc = measure_allocs(|| {
         let e = UndoEntry::new(large_input).unwrap();
         std::hint::black_box(e);
     });
@@ -224,7 +223,7 @@ fn bench_p9_all_paths() {
         samples.sort();
         samples[samples.len() / 2].as_secs_f64() * 1e6
     };
-    let (_, large_old_alloc) = measure_allocs(|| {
+    let large_old_alloc = measure_allocs(|| {
         let text = stalagmight_models::survey::changeset::encode_entry(&large).unwrap();
         let raw = stalx_v2::RawJson::parse(&text).unwrap();
         std::hint::black_box(raw);
@@ -238,7 +237,7 @@ fn bench_p9_all_paths() {
     let persisted_20_us = median_us(15, || {
         let _ = std::hint::black_box(snap_stack.persisted_window(None));
     });
-    let (_, persisted_20_alloc) = measure_allocs(|| {
+    let persisted_20_alloc = measure_allocs(|| {
         let h = snap_stack.persisted_window(None);
         std::hint::black_box(h);
     });
@@ -284,7 +283,7 @@ fn bench_p9_all_paths() {
         local_small.record(small.clone()).unwrap();
     }
     let mut local_large = UndoStack::new_with_limit(100);
-    let large_entry = UndoEntry::new(large.clone()).unwrap();
+    let large_entry = UndoEntry::new(large).unwrap();
     for _ in 0..100 {
         local_large.push_undo(large_entry.clone());
     }
@@ -336,14 +335,14 @@ fn bench_p9_all_paths() {
             let rel_us = median_us(15, || {
                 let _ = std::hint::black_box(state.get_line_relationships(line_id).unwrap());
             });
-            let (_, rel_alloc) = measure_allocs(|| {
+            let rel_alloc = measure_allocs(|| {
                 let _ = std::hint::black_box(state.get_line_relationships(line_id).unwrap());
             });
 
             let del_shot_us = median_us(15, || {
                 let _ = std::hint::black_box(state.preview_delete_shot(line_id, mid_shot).unwrap());
             });
-            let (_, del_shot_alloc) = measure_allocs(|| {
+            let del_shot_alloc = measure_allocs(|| {
                 let _ = std::hint::black_box(state.preview_delete_shot(line_id, mid_shot).unwrap());
             });
 
@@ -354,7 +353,7 @@ fn bench_p9_all_paths() {
                         .unwrap(),
                 );
             });
-            let (_, del_range_alloc) = measure_allocs(|| {
+            let del_range_alloc = measure_allocs(|| {
                 let _ = std::hint::black_box(
                     state
                         .preview_delete_shot_range(line_id, range_start, range_end)
@@ -365,7 +364,7 @@ fn bench_p9_all_paths() {
             let has_open_us = median_us(15, || {
                 let _ = std::hint::black_box(state.has_open_project());
             });
-            let (_, has_open_alloc) = measure_allocs(|| {
+            let has_open_alloc = measure_allocs(|| {
                 let _ = std::hint::black_box(state.has_open_project());
             });
 
@@ -438,7 +437,7 @@ fn bench_p9_all_paths() {
         assert!(fingerprint.same_content(&expected_fp));
         let _ = std::hint::black_box(fingerprint);
     });
-    let (_, legacy_alloc) = measure_allocs(|| {
+    let legacy_alloc = measure_allocs(|| {
         let opened = open_sniffed(&legacy_path, MAX_PROJECT_FILE_BYTES).unwrap();
         let OpenedFile::Legacy { fingerprint } = opened else {
             panic!("expected Legacy");
@@ -453,7 +452,7 @@ fn bench_p9_all_paths() {
         assert!(matches!(read, SniffedRead::Legacy));
         let _ = std::hint::black_box(read);
     });
-    let (_, legacy_sniff_alloc) = measure_allocs(|| {
+    let legacy_sniff_alloc = measure_allocs(|| {
         let read = read_v2_or_sniff(&legacy_path, MAX_PROJECT_FILE_BYTES).unwrap();
         assert!(matches!(read, SniffedRead::Legacy));
         let _ = std::hint::black_box(read);
@@ -465,7 +464,7 @@ fn bench_p9_all_paths() {
         assert!(matches!(opened, OpenedFile::Unknown { len } if len as usize == size_100m));
         let _ = std::hint::black_box(opened);
     });
-    let (_, unknown_alloc) = measure_allocs(|| {
+    let unknown_alloc = measure_allocs(|| {
         let opened = open_sniffed(&unknown_path, MAX_PROJECT_FILE_BYTES).unwrap();
         assert!(matches!(opened, OpenedFile::Unknown { len } if len as usize == size_100m));
         let _ = std::hint::black_box(opened);
@@ -475,14 +474,14 @@ fn bench_p9_all_paths() {
     let guard_us = median_us(5, || {
         check_unchanged(&legacy_path, &expected_fp).unwrap();
     });
-    let (_, guard_alloc) = measure_allocs(|| {
+    let guard_alloc = measure_allocs(|| {
         check_unchanged(&legacy_path, &expected_fp).unwrap();
     });
 
     let matches_us = median_us(5, || {
         assert!(Fingerprint::matches_path(&legacy_path, &expected_fp).unwrap());
     });
-    let (_, matches_alloc) = measure_allocs(|| {
+    let matches_alloc = measure_allocs(|| {
         assert!(Fingerprint::matches_path(&legacy_path, &expected_fp).unwrap());
     });
 

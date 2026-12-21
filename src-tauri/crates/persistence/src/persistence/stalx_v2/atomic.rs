@@ -28,8 +28,9 @@ use sha2::{Digest as _, Sha256};
 use super::decode::{sniff_detail, Sniffed};
 
 /// Stack buffer size for streaming SHA-256 fingerprint checks (fits in L1
-/// cache, avoids any heap allocation while keeping syscall count low).
-const STREAM_BUF_BYTES: usize = 32 * 1024;
+/// cache and stays within clippy's 16 KiB stack-array limit with zero heap
+/// allocations).
+const STREAM_BUF_BYTES: usize = 16 * 1024;
 
 /// Initial prefix chunk size for header-first format sniffing.
 const SNIFF_CHUNK_BYTES: usize = 4 * 1024;
@@ -313,7 +314,7 @@ fn fingerprint_stream(
                 }
                 hasher.update(&buf[..n]);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
     }
