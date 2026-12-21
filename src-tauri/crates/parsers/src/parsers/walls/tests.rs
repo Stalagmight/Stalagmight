@@ -906,22 +906,37 @@ fn units_tolerates_stray_spaces_around_equals() {
 
 #[test]
 fn zero_length_tie_clamped_not_rejected() {
-    // `A B 0 0 0` is a coincident-station tie; the model forbids 0 length, so
-    // the importer must emit a positive (negligible) length instead of a
-    // zero-length shot that execute_import_lines would reject outright.
+    // `A B 0 0 0` is a coincident-station tie; since #818/#839 I8 the Walls
+    // converter passes the 0.0 length through unchanged so `import_funnel`
+    // converts it to `COINCIDENT_TIE_EPSILON_M` and reports it ONLY if the
+    // line actually lands (never crediting a tie for a refused line).
     let srv = "#UNITS meters order=DAV\nA B 0 0 0\nB C 10 90 0\n";
     let (configs, _closures, warnings) = convert_one(parse_srv(srv));
+    assert_eq!(configs.len(), 1);
+    assert_eq!(configs[0].shots.len(), 2);
+    assert_eq!(configs[0].shots[0].length, 0.0);
+    assert_eq!(configs[0].shots[1].length, 10.0);
     assert!(
-        configs
-            .iter()
-            .all(|c| c.shots.iter().all(|s| s.length > 0.0)),
-        "no zero-length shot may be emitted: {configs:?}"
-    );
-    assert!(
-        warnings
+        !warnings
             .iter()
             .any(|w| w.contains("coincident-station tie")),
-        "expected an aggregated coincident-tie warning, got {warnings:?}"
+        "tie reporting is deferred to import_funnel on accepted lines, got {warnings:?}"
+    );
+}
+
+#[test]
+fn walls_length_below_measurement_bound_passes_through_unclamped() {
+    // #839 I8: a negative length beyond `-MAX_MEASUREMENT_M` must NOT be
+    // silently clamped to `dz` (0.0) or dropped as an equate; it must reach
+    // `import_funnel` so the line is refused cleanly.
+    let srv = "#UNITS meters order=DAV\nA B -1000010 90 0\n";
+    let (configs, _closures, warnings) = convert_one(parse_srv(srv));
+    assert_eq!(configs.len(), 1);
+    assert_eq!(configs[0].shots.len(), 1);
+    assert!((configs[0].shots[0].length - (-1_000_010.0)).abs() < 1e-6);
+    assert!(
+        !warnings.iter().any(|w| w.contains("clamped")),
+        "an out-of-bounds negative length must not be clamped to dz: {warnings:?}"
     );
 }
 

@@ -395,7 +395,9 @@ pub(crate) fn parse_vector_line(
     // Pure station-equate (no distance, no depth, no bearing) - skip. A
     // zero-length leg that still carries a bearing (fore- OR back-sight) is a
     // coincident-station tie worth keeping, matching `is_importable_shot`.
-    if length_m <= 0.0
+    // Out-of-bounds negative lengths (`< -MAX_MEASUREMENT_M`) are NOT swallowed
+    // as equates so the import funnel refuses them consistently (#839 I8).
+    if crate::parsers::geo::is_coincident_tie_length(length_m)
         && from_depth.is_none()
         && to_depth.is_none()
         && az.fs.is_none()

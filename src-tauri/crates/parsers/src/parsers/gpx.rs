@@ -843,6 +843,7 @@ pub fn waypoints_to_import_configs(
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         });
     }
 
@@ -883,6 +884,7 @@ fn track_segment_to_config(
         explorers: None,
         override_date: None,
         surveyors: None,
+        landed_warnings: Vec::new(),
     }
 }
 
@@ -919,6 +921,7 @@ fn route_to_config(
         explorers: None,
         override_date: None,
         surveyors: None,
+        landed_warnings: Vec::new(),
     }
 }
 

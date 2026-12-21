@@ -7,6 +7,8 @@ use crate::models::azimuth_reference::{AzimuthReference, CorrectionSource, North
 use crate::models::line::{ImportClosure, ImportLineConfig, ImportPlacement};
 use crate::models::shot::{ShotData, ShotKind};
 use crate::models::station::GpsCoordinates;
+use crate::models::survey::MAX_MEASUREMENT_M;
+use crate::parsers::geo::is_coincident_tie_length;
 
 use super::{
     ParsedSurvey, ParsedWalls, WallsFile, WallsImportOptions, WallsRef, WallsSurveySummary,
@@ -110,7 +112,9 @@ pub(crate) fn is_importable_shot(v: &WallsVector, include_splays: bool) -> bool 
         _ => 0.0,
     };
     let bearing_tie = !v.is_depth_gauge && v.azimuth_in.is_some();
-    !(v.length_m <= 0.0 && !(v.is_depth_gauge && depth_delta > 0.0) && !bearing_tie)
+    !(is_coincident_tie_length(v.length_m)
+        && !(v.is_depth_gauge && depth_delta > 0.0)
+        && !bearing_tie)
 }
 
 /// Build the import-dialog preview from parsed data.
@@ -368,7 +372,9 @@ pub fn convert_walls_to_import_configs(
                 }
             } else {
                 let inc = v.inc_deg.unwrap_or(0.0);
-                let mut g = v.length_m * inc.to_radians().sin();
+                // No length, no vertical step: a negative length must not flip
+                // the shot vertically in the elevation graph (#839 I8).
+                let mut g = v.length_m.max(0.0) * inc.to_radians().sin();
                 // IncH adjusts the vertical of non-plumb CT shots. Require a real
                 // measured distance: a zero-length coincident-station bearing tie
                 // must not pick up a spurious IncH vertical offset.
@@ -442,11 +448,10 @@ pub fn convert_walls_to_import_configs(
         /// The survey's segment path (#327 auto-grouping); empty for none.
         segment: String,
     }
-    // The model has no zero-length shot (it can't place two stations at one
-    // point as a leg), so a Walls zero-length coincident-station tie is nudged to
-    // a negligible length and counted here for a single aggregated warning.
-    use crate::parsers::geo::COINCIDENT_TIE_EPSILON_M;
-    let mut coincident_ties = 0usize;
+    // Coincident-station ties (length in [-MAX_MEASUREMENT_M, 0]) flow through
+    // unchanged so `import_funnel` converts them to `COINCIDENT_TIE_EPSILON_M`,
+    // refuses out-of-bounds lengths (`< -MAX_MEASUREMENT_M`), and counts only
+    // ties on lines that actually land (#818, #839 I8).
     let mut chains: Vec<PendingChain> = Vec::new();
     for survey in &kept {
         let split = split_into_chains(&survey.vectors, |v| (v.from.as_str(), v.to.as_str()));
@@ -467,9 +472,13 @@ pub fn convert_walls_to_import_configs(
                 let depth_in = depth_of(&v.from);
                 let depth_out = depth_of(&v.to);
                 // Slope length must be >= |Δdepth| or the model can't form the
-                // triangle; clamp up (with a warning if the gap is material).
+                // triangle; clamp up (with a warning if the gap is material)
+                // when there is a real vertical step and the length is within
+                // the measurement bound. Out-of-bounds negative lengths
+                // (`< -MAX_MEASUREMENT_M`) stay untouched so `import_funnel`
+                // refuses the line instead of clamping them into a tie (#839 I8).
                 let dz = (depth_out - depth_in).abs();
-                let length = if v.length_m < dz {
+                let length = if dz > 0.0 && v.length_m >= -MAX_MEASUREMENT_M && v.length_m < dz {
                     if dz - v.length_m > 0.05 {
                         warnings.push(format!(
                             "Shot {}->{}: slope length {:.2} m < depth change {:.2} m; clamped",
@@ -479,17 +488,6 @@ pub fn convert_walls_to_import_configs(
                     dz
                 } else {
                     v.length_m
-                };
-                // A zero-length leg that survived the keep filter is a
-                // coincident-station tie (e.g. `A B 0 0 0` equating two names, or
-                // a bearing with no tape). The model rejects length == 0, so nudge
-                // it to a negligible length: the two stations stay connected and
-                // effectively coincident instead of failing the whole import.
-                let length = if length <= 0.0 {
-                    coincident_ties += 1;
-                    COINCIDENT_TIE_EPSILON_M
-                } else {
-                    length
                 };
                 // Resolve this shot's FROM-station LRUD honoring `#Units LRUD`. A
                 // From-typed leg contributes its own LRUD; a To-typed leg's LRUD
@@ -635,14 +633,6 @@ pub fn convert_walls_to_import_configs(
         }
     }
 
-    if coincident_ties > 0 {
-        warnings.push(format!(
-            "{coincident_ties} zero-length coincident-station tie(s) were given a \
-             negligible {COINCIDENT_TIE_EPSILON_M} m length so they import as valid shots \
-             (the model has no zero-length shot)."
-        ));
-    }
-
     // Pass 2b: spanning-tree placement over chain connectivity. Each component
     // is rooted at a fixed station (ZeroDatum) when it contains one, else at
     // Origin; the rest of the component chains to its root via FromImporting.
@@ -707,6 +697,7 @@ pub fn convert_walls_to_import_configs(
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         });
     }
     topological_sort_configs(&mut configs);

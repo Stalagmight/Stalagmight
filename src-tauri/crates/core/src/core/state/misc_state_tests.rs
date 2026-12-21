@@ -1296,6 +1296,7 @@ fn import_config(name: &str) -> crate::models::ImportLineConfig {
         explorers: None,
         override_date: None,
         surveyors: None,
+        landed_warnings: Vec::new(),
     }
 }
 

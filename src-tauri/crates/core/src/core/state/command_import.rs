@@ -56,6 +56,27 @@ fn capped<T: Ord + Copy>(ids: impl IntoIterator<Item = T>) -> Vec<T> {
     ids
 }
 
+/// `config` with every shot of no length (finite, in `[-MAX_MEASUREMENT_M, 0]`)
+/// given the negligible length the parsers share (#818, #839 I8), and how many
+/// it changed. Non-finite lengths and negative lengths past `-MAX_MEASUREMENT_M`
+/// are left untouched so `import_funnel`'s line check refuses them in words.
+pub(super) fn with_coincident_ties(
+    config: &ImportLineConfig,
+) -> (std::borrow::Cow<'_, ImportLineConfig>, u32) {
+    use crate::parsers::geo::{is_coincident_tie_length as is_tie, COINCIDENT_TIE_EPSILON_M};
+    let ties = config.shots.iter().filter(|s| is_tie(s.length)).count();
+    if ties == 0 {
+        return (std::borrow::Cow::Borrowed(config), 0);
+    }
+    let mut tied = config.clone();
+    for shot in &mut tied.shots {
+        if is_tie(shot.length) {
+            shot.length = COINCIDENT_TIE_EPSILON_M;
+        }
+    }
+    (std::borrow::Cow::Owned(tied), ties as u32)
+}
+
 /// The receipt of a successful import (0.6.0's fields; the importer adds its
 /// source, file name and unit note in `decorate_receipt`).
 fn receipt_of(outcome: &ImportOutcome, closures_requested: u32) -> ImportReceipt {
@@ -101,6 +122,7 @@ fn receipt_of(outcome: &ImportOutcome, closures_requested: u32) -> ImportReceipt
     // lines cannot push the summaries above out of the capped list.
     warnings.extend(outcome.identity_warnings.iter().cloned());
     warnings.extend(outcome.renamed_stations.iter().cloned());
+    warnings.extend(outcome.landed_warnings.iter().cloned());
     // "and N more": naming only the first zero-datum line without saying so
     // would read as a claim that it was the only one.
     let zero_datum_created = outcome.zero_datum_line.clone().map(|name| {
@@ -229,6 +251,7 @@ impl AppState {
             reverse: false,
             azimuth_reference: None,
             cave_section: None,
+            landed_warnings: Vec::new(),
         };
         let recorded = self.run_recorded(
             |_| Record {
@@ -407,27 +430,12 @@ impl AppState {
             return CommandResult::success().with_import_receipt(ImportReceipt::empty());
         }
         // Overlap updates come from parsed file content: they hold the same
-        // finite invariant as UpdateShot (#275), checked before any change.
-        if let Some(update) = existing_shot_updates
-            .iter()
-            .find(|u| !u.updates.all_finite())
+        // finite, measurement-bound, and positive-length invariants as
+        // UpdateShot (#275, #839 I8), checked before any change.
+        if let Err(err) =
+            super::import_overlap::validate_existing_shot_updates(&existing_shot_updates)
         {
-            return CommandResult::failure(format!(
-                "Import shot update for line {} shot {} has a non-finite (NaN/inf) value",
-                update.line_id, update.shot_id
-            ));
-        }
-        // And within the model's distance bound, in words, as UpdateShot
-        // refuses it (left to the final validation, it was "would corrupt the
-        // survey structure").
-        if let Some((update, refusal)) = existing_shot_updates
-            .iter()
-            .find_map(|u| u.updates.measurement_refusal().map(|r| (u, r)))
-        {
-            return CommandResult::failure(format!(
-                "Import shot update for line {} shot {}: {refusal}",
-                update.line_id, update.shot_id
-            ));
+            return CommandResult::failure(err);
         }
         tracing::info!(
             count = lines.len(),

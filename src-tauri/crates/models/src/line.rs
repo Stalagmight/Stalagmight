@@ -269,6 +269,13 @@ pub struct ImportLineConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cave_section: Option<String>,
+    /// Per-line receipt warnings emitted by a parser ONLY if this line actually
+    /// lands in the project (#839 I8). Dropped when the import funnel refuses
+    /// the line, so a refused line never claims one of its shots was imported
+    /// (for example, as a 1 mm tie). Backend-only like `station_external`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(skip)]
+    pub landed_warnings: Vec<String>,
 }
 
 /// Update to apply to an existing line's shot during batch import.

@@ -2074,6 +2074,7 @@ fn test_dmp_section_data_roundtrip() {
         explorers: None,
         override_date: None,
         surveyors: None,
+        landed_warnings: Vec::new(),
     };
 
     let json = serde_json::to_string(&line).unwrap();

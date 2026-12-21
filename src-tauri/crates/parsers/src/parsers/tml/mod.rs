@@ -20,7 +20,7 @@ use crate::models::shot::implied_pitch_deg;
 use crate::models::{
     ImportClosure, ImportLineConfig, ImportPlacement, Person, ShotData, ShotKind, SurveyCredit,
 };
-use crate::parsers::geo::COINCIDENT_TIE_EPSILON_M;
+use crate::parsers::geo::{is_coincident_tie_length, COINCIDENT_TIE_EPSILON_M};
 
 use azimuth::tml_azimuth_reference;
 use import_options::{build_selection_index, determine_placement, PlacementInput};
@@ -1289,7 +1289,6 @@ pub fn convert_tml_with_options(
 
     let mut configs: Vec<ImportLineConfig> = Vec::new();
     let mut zero_shot_lines_dropped: u32 = 0;
-    let mut coincident_ties: u32 = 0;
 
     for (si, line) in tml.lines.iter().enumerate() {
         let line_index = si as u32;
@@ -1313,11 +1312,6 @@ pub fn convert_tml_with_options(
             zero_shot_lines_dropped += 1;
             continue;
         }
-        coincident_ties += line
-            .shots
-            .iter()
-            .filter(|s| is_imported_row(s, include_excluded) && has_no_usable_length(s))
-            .count() as u32;
 
         // When excluded shots are filtered, the effective first shot may differ
         // from line.start_ariane_id (which is the raw first shot's from_id).
@@ -1437,6 +1431,7 @@ pub fn convert_tml_with_options(
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         });
     }
 
@@ -1558,16 +1553,6 @@ pub fn convert_tml_with_options(
             } else {
                 "were"
             }
-        ));
-    }
-    if coincident_ties > 0 {
-        warnings.push(format!(
-            "{coincident_ties} shot{} in the file had no usable length (zero, negative or \
-             unreadable) and {} given a negligible {COINCIDENT_TIE_EPSILON_M} m length, so the \
-             stations on either end share one position on the map; any depth \
-             difference recorded between them is kept",
-            plural_s(coincident_ties),
-            was_were(coincident_ties)
         ));
     }
     if closures_with_excluded_endpoints > 0 {
@@ -1924,9 +1909,14 @@ pub fn normalize_tml_shot(shot: &TmlShot, depth_in: f64) -> ShotData {
     // `current < 14`, so a value written here afterwards is never revisited.
     let az = crate::models::normalize_azimuth(shot.azimuth);
 
-    // The model has no zero-length shot, and one would fail the whole import
-    // (#812), so a row with no usable length becomes a coincident tie.
-    let length = if has_no_usable_length(shot) {
+    // Leave eligible tie lengths ([-MAX_MEASUREMENT_M, 0]) and out-of-bounds
+    // negative lengths (`< -MAX_MEASUREMENT_M`) intact for `import_funnel`,
+    // which converts only eligible ties to `COINCIDENT_TIE_EPSILON_M`, refuses
+    // out-of-bounds lines, and counts ties only for lines that land (#812,
+    // #818, #839 I8). Use `COINCIDENT_TIE_EPSILON_M` when deriving implied
+    // pitch for an eligible tie so a vertical tie with wire `Inclination=0`
+    // still suppresses false `INCLINATION_DEPTH_MISMATCH` warnings (#482).
+    let pitch_length = if is_coincident_tie_length(shot.length) {
         COINCIDENT_TIE_EPSILON_M
     } else {
         shot.length
@@ -1939,10 +1929,10 @@ pub fn normalize_tml_shot(shot: &TmlShot, depth_in: f64) -> ShotData {
         uuid: shot.uuid.clone(),
         azimuth_in: az,
         azimuth_out: az, // No backsight in Ariane
-        length,
+        length: shot.length,
         depth_in,
         depth_out: shot.depth,
-        pitch_in: tml_pitch_in(shot.inclination, length, depth_in, shot.depth),
+        pitch_in: tml_pitch_in(shot.inclination, pitch_length, depth_in, shot.depth),
         pitch_out: None, // No backsight inclination
         left: lrud_opt(shot.left),
         right: lrud_opt(shot.right),
@@ -1998,13 +1988,6 @@ fn ariane_station_ids(shots: &[TmlShot], include_excluded: bool) -> Vec<(u32, St
 
 fn is_imported_row(shot: &TmlShot, include_excluded: bool) -> bool {
     shot.shot_type != TmlShotType::Closure && (include_excluded || !shot.excluded)
-}
-
-/// Whether a row has no usable tape length: zero, negative, or unreadable (the
-/// parser reads a non-finite or missing `<Length>` as 0). Such a row imports as
-/// a coincident-station tie of [`COINCIDENT_TIE_EPSILON_M`] (#812).
-fn has_no_usable_length(shot: &TmlShot) -> bool {
-    !shot.length.is_finite() || shot.length <= 0.0
 }
 
 /// Convert TML shots to `ShotData` for import.

@@ -50,6 +50,7 @@ fn line(index: u32, name: &str, length: f64, placement: ImportPlacement) -> Impo
         explorers: None,
         override_date: None,
         surveyors: None,
+        landed_warnings: Vec::new(),
     }
 }
 
@@ -1062,5 +1063,306 @@ fn a_line_with_a_distance_past_the_bound_costs_only_itself() {
             "Line \"Backwards\" was not imported: A shot's length of -2000000 m is beyond \
              the 1000000 m a survey measurement may be",
         ]
+    );
+}
+
+/// #839 I8: import-time updates to existing shots (overlap interpolation)
+/// must enforce the same strictly-positive length constraint as `UpdateShot`:
+/// zero, `-0.0`, negative within `MAX_MEASUREMENT_M`, and negative past
+/// `-MAX_MEASUREMENT_M` are all rejected cleanly, preserving the original shot
+/// and adding no lines. A positive update still succeeds.
+#[test]
+fn existing_shot_updates_reject_zero_and_negative_lengths_and_preserve_old_shot() {
+    let state = new_state();
+    let seed = import(
+        &state,
+        vec![line(0, "Existing", 12.5, ImportPlacement::Origin)],
+        Vec::new(),
+    );
+    assert!(seed.success, "{:?}", seed.error);
+    let existing_line = line_named(&project(&state), "Existing");
+    let shot_id = project(&state).line(existing_line).unwrap().shots[1].id;
+
+    for (bad_length, expected_fragment) in [
+        (0.0, "has zero length"),
+        (-0.0, "has zero length"),
+        (-5.0, "has negative length"),
+        (-1_000_000.0, "has negative length"),
+        (-1_000_010.0, "beyond the 1000000 m"),
+    ] {
+        let update = crate::models::ExistingShotUpdate {
+            line_id: existing_line,
+            shot_id,
+            updates: crate::models::ShotUpdates {
+                length: Some(bad_length),
+                ..Default::default()
+            },
+        };
+        for all_or_nothing in [false, true] {
+            let res = if all_or_nothing {
+                state.execute_import_lines_all_or_nothing(
+                    vec![line(0, "NewLine", 5.0, ImportPlacement::Origin)],
+                    None,
+                    Vec::new(),
+                    vec![update.clone()],
+                    VirtualShotMode::Auto,
+                )
+            } else {
+                state.execute_import_lines(
+                    vec![line(0, "NewLine", 5.0, ImportPlacement::Origin)],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    vec![update.clone()],
+                    VirtualShotMode::Auto,
+                )
+            };
+            assert!(
+                !res.success,
+                "length {bad_length} (all_or_nothing={all_or_nothing}) must be refused"
+            );
+            let err = res.error.as_deref().unwrap_or("");
+            assert!(
+                err.contains(expected_fragment),
+                "length {bad_length}: expected '{expected_fragment}' in '{err}'"
+            );
+            let p = project(&state);
+            assert_eq!(names(&p), ["Existing"], "no new line may be created");
+            let current = p.line(existing_line).unwrap().shots[1].length;
+            assert!(
+                (current - 12.5).abs() < 1e-12,
+                "old shot length must be preserved, got {current}"
+            );
+        }
+    }
+
+    // Positive update still lands cleanly.
+    let ok = state.execute_import_lines_all_or_nothing(
+        vec![line(0, "Accepted", 5.0, ImportPlacement::Origin)],
+        None,
+        Vec::new(),
+        vec![crate::models::ExistingShotUpdate {
+            line_id: existing_line,
+            shot_id,
+            updates: crate::models::ShotUpdates {
+                length: Some(15.0),
+                ..Default::default()
+            },
+        }],
+        VirtualShotMode::Auto,
+    );
+    assert!(ok.success, "{:?}", ok.error);
+    let p = project(&state);
+    assert_eq!(names(&p), ["Existing", "Accepted"]);
+    assert!((p.line(existing_line).unwrap().shots[1].length - 15.0).abs() < 1e-12);
+}
+
+/// #839 I8 desktop reproduction (Compass): importing a valid one-shot line and
+/// a second Compass line `Refused` containing `B -> C` at `-1,000,010 m` must
+/// exclude `Refused`, report 0 coincident ties, and never claim `B -> C` was
+/// imported as a 1 mm tie. Also verifies mixed accepted + refused lines with
+/// eligible ties and the `-1,000,000 m` exact boundary.
+#[test]
+fn compass_import_receipt_never_credits_ties_for_refused_lines() {
+    use crate::parsers::compass::{
+        convert_compass_to_import_configs, parse_compass, CompassImportOptions,
+    };
+
+    let dat = "I8 Cave\r\n\
+               SURVEY NAME: Valid\r\n\
+               SURVEY DATE: 7 10 2024\r\n\
+               SURVEY TEAM:\r\n\
+               Tester\r\n\
+               DECLINATION: 0.00  FORMAT: DMMMLUDRLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+               \r\n\
+               FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+               \r\n\
+               A1 A2 10.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+               \x0c\r\n\
+               I8 Cave\r\n\
+               SURVEY NAME: Refused\r\n\
+               SURVEY DATE: 7 10 2024\r\n\
+               SURVEY TEAM:\r\n\
+               Tester\r\n\
+               DECLINATION: 0.00  FORMAT: DMMMLUDRLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+               \r\n\
+               FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+               \r\n\
+               B C -1000010.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+               \x0c\r\n\
+               I8 Cave\r\n\
+               SURVEY NAME: RefusedWithTie\r\n\
+               SURVEY DATE: 7 10 2024\r\n\
+               SURVEY TEAM:\r\n\
+               Tester\r\n\
+               DECLINATION: 0.00  FORMAT: DMMMLUDRLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+               \r\n\
+               FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+               \r\n\
+               D1 D2 -4.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+               D2 D3 -1000010.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+               \x0c\r\n\
+               I8 Cave\r\n\
+               SURVEY NAME: AcceptedBoundaryTie\r\n\
+               SURVEY DATE: 7 10 2024\r\n\
+               SURVEY TEAM:\r\n\
+               Tester\r\n\
+               DECLINATION: 0.00  FORMAT: DMMMLUDRLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+               \r\n\
+               FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+               \r\n\
+               E1 E2 -1000000.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+               \x0c\r\n";
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("i8_compass.dat");
+    std::fs::write(&path, dat).unwrap();
+
+    let parsed = parse_compass(&path).unwrap();
+    let (configs, closures, converter_warnings) =
+        convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+
+    let state = new_state();
+    let mut result = state.execute_import_lines(
+        configs,
+        closures,
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(result.success, "{:?}", result.error);
+    crate::core::command::decorate_receipt(
+        &mut result,
+        "Compass",
+        &path,
+        4,
+        None,
+        converter_warnings,
+    );
+
+    let p = project(&state);
+    assert_eq!(names(&p), ["Valid", "AcceptedBoundaryTie"]);
+    let r = receipt(&result);
+    assert_eq!(r.lines_imported, 2);
+    let line_problems = r.line_problems.as_deref().unwrap_or(&[]);
+    assert_eq!(line_problems.len(), 2, "{line_problems:?}");
+    assert!(
+        line_problems
+            .iter()
+            .any(|w| w.contains("Refused\"") && w.contains("-1000010")),
+        "{line_problems:?}"
+    );
+    assert!(
+        line_problems.iter().any(|w| w.contains("RefusedWithTie")),
+        "{line_problems:?}"
+    );
+    // Exactly 1 tie counted (E1 -> E2 at -1,000,000 m), never B -> C or D1 -> D2.
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.starts_with("1 shot with no length was given a negligible")),
+        "{:?}",
+        r.warnings
+    );
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w == "Shot E1 -> E2: no usable length, imported as a 1 mm tie."),
+        "{:?}",
+        r.warnings
+    );
+    assert!(
+        !r.warnings.iter().any(|w| w.contains("B -> C")),
+        "refused out-of-bounds shot must never be reported as a 1 mm tie: {:?}",
+        r.warnings
+    );
+    assert!(
+        !r.warnings.iter().any(|w| w.contains("D1 -> D2")),
+        "tie on a line refused for another shot must never be reported: {:?}",
+        r.warnings
+    );
+}
+
+/// #839 I8 (Walls): Walls defers tie conversion and counting to `import_funnel`,
+/// so out-of-bounds negative lengths refuse their line without tie credit, and
+/// eligible ties on refused lines never inflate the receipt's tie count.
+#[test]
+fn walls_import_receipt_counts_only_ties_on_accepted_lines() {
+    use crate::parsers::walls::{convert_walls_to_import_configs, parse_walls, WallsImportOptions};
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let wpj = dir.path().join("i8.wpj");
+    std::fs::write(
+        &wpj,
+        ".BOOK I8\n\
+         .NAME I8\n\
+         .SURVEY GoodTie\n\
+         .NAME good.srv\n\
+         .STATUS 8\n\
+         .SURVEY RefusedNeg\n\
+         .NAME refused_neg.srv\n\
+         .STATUS 8\n\
+         .SURVEY RefusedMixed\n\
+         .NAME refused_mixed.srv\n\
+         .STATUS 8\n\
+         .ENDBOOK\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("good.srv"),
+        "#UNITS meters order=DAV\nA1 A2 0 90 0\nA2 A3 10 90 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("refused_neg.srv"),
+        "#UNITS meters order=DAV\nB1 B2 -1000010 90 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("refused_mixed.srv"),
+        "#UNITS meters order=DAV\nC1 C2 0 90 0\nC2 C3 1000010 90 0\n",
+    )
+    .unwrap();
+
+    let parsed = parse_walls(&wpj).unwrap();
+    let (configs, closures, converter_warnings) =
+        convert_walls_to_import_configs(&parsed, &WallsImportOptions::default()).unwrap();
+
+    let state = new_state();
+    let mut result = state.execute_import_lines(
+        configs,
+        closures,
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(result.success, "{:?}", result.error);
+    crate::core::command::decorate_receipt(&mut result, "Walls", &wpj, 3, None, converter_warnings);
+
+    let p = project(&state);
+    assert_eq!(names(&p), ["GoodTie"]);
+    assert!(
+        (p.lines()[0].shots[0].length - crate::parsers::geo::COINCIDENT_TIE_EPSILON_M).abs()
+            < 1e-12
+    );
+    let r = receipt(&result);
+    let line_problems = r.line_problems.as_deref().unwrap_or(&[]);
+    assert_eq!(line_problems.len(), 2, "{line_problems:?}");
+    assert!(
+        line_problems.iter().any(|w| w.contains("RefusedNeg")),
+        "{line_problems:?}"
+    );
+    assert!(
+        line_problems.iter().any(|w| w.contains("RefusedMixed")),
+        "{line_problems:?}"
+    );
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.starts_with("1 shot with no length was given a negligible")),
+        "only GoodTie's 1 tie may be counted: {:?}",
+        r.warnings
     );
 }

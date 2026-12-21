@@ -810,6 +810,7 @@ fn import_config(
         explorers: None,
         override_date: None,
         surveyors: None,
+        landed_warnings: Vec::new(),
     }
 }
 

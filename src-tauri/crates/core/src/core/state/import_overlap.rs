@@ -15,6 +15,44 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use crate::models::survey::{EditContext, Project, Topology};
 use crate::models::{ExistingShotUpdate, LineId, ShotId, StationId};
 
+/// Validate every import-time existing-shot update before mutating the
+/// project: finite, within `MAX_MEASUREMENT_M`, and strictly positive when
+/// `length` is updated (matching `Project::update_shot`, #275, #839 I8).
+pub(super) fn validate_existing_shot_updates(updates: &[ExistingShotUpdate]) -> Result<(), String> {
+    if let Some(update) = updates.iter().find(|u| !u.updates.all_finite()) {
+        return Err(format!(
+            "Import shot update for line {} shot {} has a non-finite (NaN/inf) value",
+            update.line_id, update.shot_id
+        ));
+    }
+    if let Some((update, refusal)) = updates
+        .iter()
+        .find_map(|u| u.updates.measurement_refusal().map(|r| (u, r)))
+    {
+        return Err(format!(
+            "Import shot update for line {} shot {}: {refusal}",
+            update.line_id, update.shot_id
+        ));
+    }
+    if let Some((update, refusal)) = updates.iter().find_map(|u| {
+        u.updates.length.and_then(|length| {
+            if length == 0.0 {
+                Some((u, "has zero length".to_string()))
+            } else if length < 0.0 {
+                Some((u, format!("has negative length: {length} m")))
+            } else {
+                None
+            }
+        })
+    }) {
+        return Err(format!(
+            "Import shot update for line {} shot {} {refusal}",
+            update.line_id, update.shot_id
+        ));
+    }
+    Ok(())
+}
+
 /// Apply `updates` to the project's existing shots; returns how many updates
 /// the doubly-anchored guard skipped (the receipt says so).
 pub(super) fn apply_overlap_updates(project: &mut Project, updates: &[ExistingShotUpdate]) -> u32 {

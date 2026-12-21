@@ -1958,6 +1958,7 @@ fn test_import_lines_persists_deferred_new_project() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
         let result =
             import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
@@ -2107,6 +2108,7 @@ fn test_import_lines_provenance_params_decorate_receipt() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
 
         let result = import::import_lines(
@@ -2172,6 +2174,7 @@ fn test_import_lines_sanitizes_hostile_zero_datum_line_name() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
 
         let result = import::import_lines(
@@ -2235,6 +2238,7 @@ fn test_import_lines_without_provenance_params_leaves_receipt_defaults() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
 
         let result =
@@ -2396,6 +2400,7 @@ fn test_import_lines_deferred_save_failure_warns_no_phantom() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
         let result =
             import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
@@ -2519,6 +2524,7 @@ fn test_import_lines_deferred_save_permission_denied_humanizes_no_marker_leak() 
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
         let result =
             import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
@@ -2590,6 +2596,7 @@ fn test_import_lines_deferred_save_generic_open_failure_is_not_a_denial() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
         let result =
             import::import_lines(state(&app), lines, None, None, None, None, None, None, None);

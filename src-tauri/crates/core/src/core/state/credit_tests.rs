@@ -590,6 +590,7 @@ fn import_config(shots: Vec<ShotData>, surveyors: Option<Vec<Person>>) -> Import
         station_external: Vec::new(),
         reverse: false,
         azimuth_reference: None,
+        landed_warnings: Vec::new(),
     }
 }
 
