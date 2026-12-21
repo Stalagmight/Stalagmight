@@ -396,4 +396,19 @@ describe('UndoHistoryDropdown shortcut direction handling (#841 U5)', () => {
     });
     expect(undo).not.toHaveBeenCalled();
   });
+
+  it('closes an open Undo menu when external state drains the undo stack', async () => {
+    const getUndoStack = vi.fn(async () => [UNDO_ITEM]);
+    useProjectStore.setState({ canUndo: true, canRedo: false, getUndoStack });
+    renderDropdown('undo');
+    await openMenu('undo');
+
+    await act(async () => {
+      useProjectStore.setState({ canUndo: false });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('toolbar-undo-button-dropdown')).toBeNull();
+    });
+  });
 });

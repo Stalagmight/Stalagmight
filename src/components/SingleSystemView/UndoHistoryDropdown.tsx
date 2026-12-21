@@ -911,6 +911,8 @@ export default function UndoHistoryDropdown({
 
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        const { activeDialog, screenOccupants } = useUIStore.getState();
+        if (activeDialog || screenOccupants > 0) return;
         event.preventDefault();
         hardClose();
         // Return focus to trigger button for consistent behavior
@@ -1043,14 +1045,26 @@ export default function UndoHistoryDropdown({
   }, [isOpen, items]);
 
   // Refetch stack when undo/redo availability changes (from external edits, etc.)
-  // This ensures the dropdown stays in sync with the actual undo stack state
+  // and close the dropdown if its stack became empty so it never dangles an empty
+  // panel beneath a disabled trigger button.
   const canUndoOrRedo = mode === 'undo' ? canUndo : canRedo;
   useEffect(() => {
-    if (isOpen && !isActionInProgressRef.current) {
-      // Refetch to sync with current backend state
-      fetchStack();
+    if (!isOpen || isActionInProgressRef.current) return;
+    if (!canUndoOrRedo) {
+      hardClose();
+      return;
     }
-  }, [isOpen, canUndoOrRedo, fetchStack]);
+    let cancelled = false;
+    // Refetch to sync with current backend state
+    void fetchStack().then((stack) => {
+      if (!cancelled && !isActionInProgressRef.current && stack.length === 0) {
+        hardClose();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, canUndoOrRedo, fetchStack, hardClose]);
 
   // Get the active item ID for aria-activedescendant
   const activeItemId = activeIndex >= 0 && items[activeIndex]
