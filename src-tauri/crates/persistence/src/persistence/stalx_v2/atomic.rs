@@ -19,11 +19,15 @@
 
 use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
+use std::io::{BufWriter, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use sha2::{Digest as _, Sha256};
+
+/// Fixed streaming buffer size for guard verification and chunked writes.
+/// Keeps guard-hash memory O(1) regardless of project file size.
+const STREAM_BUF_BYTES: usize = 32 * 1024;
 
 /// What the guard knows about a file's content.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,10 +57,53 @@ impl Fingerprint {
         Ok((bytes, fingerprint))
     }
 
+    /// Stream-hash a file of at most `max_bytes` with bounded constant memory
+    /// (never buffers the file in heap memory). A larger file - or one that
+    /// grows past `max_bytes` mid-read - is refused with `InvalidData`.
+    pub fn hash_file(path: &Path, max_bytes: u64) -> std::io::Result<Self> {
+        let mut file = File::open(path)?;
+        let metadata = file.metadata()?;
+        if metadata.len() > max_bytes {
+            return Err(too_large_error(max_bytes));
+        }
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; STREAM_BUF_BYTES];
+        let mut total: u64 = 0;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n as u64);
+            if total > max_bytes {
+                return Err(too_large_error(max_bytes));
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(Self {
+            len: total,
+            modified: metadata.modified().ok(),
+            sha256: hasher.finalize().into(),
+        })
+    }
+
     /// Same content (length and hash), whatever the modification time says.
     pub fn same_content(&self, other: &Self) -> bool {
         self.len == other.len && self.sha256 == other.sha256
     }
+}
+
+fn too_large_error(max_bytes: u64) -> std::io::Error {
+    const MIB: u64 = 1024 * 1024;
+    let limit = if max_bytes >= MIB && max_bytes.is_multiple_of(MIB) {
+        format!("{} MiB", max_bytes / MIB)
+    } else {
+        format!("{max_bytes} bytes")
+    };
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("the file is larger than {limit}, the most Stalagmight reads"),
+    )
 }
 
 /// Read a file of at most `max_bytes` into memory without hashing it. A file
@@ -71,29 +118,16 @@ fn read_capped_with_modified(
     path: &Path,
     max_bytes: u64,
 ) -> std::io::Result<(Vec<u8>, Option<SystemTime>)> {
-    use std::io::Read as _;
-    const MIB: u64 = 1024 * 1024;
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
-    let too_large = || {
-        let limit = if max_bytes >= MIB && max_bytes.is_multiple_of(MIB) {
-            format!("{} MiB", max_bytes / MIB)
-        } else {
-            format!("{max_bytes} bytes")
-        };
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("the file is larger than {limit}, the most Stalagmight reads"),
-        )
-    };
     if metadata.len() > max_bytes {
-        return Err(too_large());
+        return Err(too_large_error(max_bytes));
     }
     let initial_cap = usize::try_from(metadata.len()).unwrap_or(0);
     let mut bytes = Vec::with_capacity(initial_cap);
     std::io::Read::take(&mut file, max_bytes.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max_bytes {
-        return Err(too_large());
+        return Err(too_large_error(max_bytes));
     }
     Ok((bytes, metadata.modified().ok()))
 }
@@ -207,12 +241,50 @@ pub fn check_unchanged(path: &Path, expected: &Fingerprint) -> Result<(), WriteE
     if len != expected.len {
         return Err(changed());
     }
-    match Fingerprint::read(path, expected.len) {
-        Ok((_, found)) if found.same_content(expected) => Ok(()),
+    match Fingerprint::hash_file(path, expected.len) {
+        Ok(found) if found.same_content(expected) => Ok(()),
         Ok(_) => Err(changed()),
         // Grew between the size check and the read.
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(changed()),
         Err(error) => Err(guard_error(error)),
+    }
+}
+
+/// Fast metadata pre-check before staging a potentially large temporary file:
+/// catches a missing destination, an obvious size mismatch, or an already-taken
+/// first-save path without writing and fsyncing the temp file first. The full
+/// [`check_guard`] still runs right before rename to cover same-size edits and
+/// changes landing while the temp was written.
+fn precheck_guard_metadata(dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
+    match guard {
+        Guard::Overwrite => Ok(()),
+        Guard::Absent => {
+            if std::fs::symlink_metadata(dest).is_ok() {
+                Err(WriteError::Exists {
+                    path: dest.to_path_buf(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+        Guard::Expect(expected) => match std::fs::metadata(dest) {
+            Ok(metadata) if metadata.len() == expected.len => Ok(()),
+            Ok(metadata) => Err(WriteError::ExternallyModified {
+                path: dest.to_path_buf(),
+                found_len: Some(metadata.len()),
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(WriteError::ExternallyModified {
+                    path: dest.to_path_buf(),
+                    found_len: None,
+                })
+            }
+            Err(error) => Err(WriteError::Io {
+                stage: Stage::Guard,
+                path: dest.to_path_buf(),
+                error,
+            }),
+        },
     }
 }
 
@@ -226,6 +298,17 @@ pub fn write_atomic(
     bytes: &[u8],
     guard: Guard<'_>,
 ) -> Result<Fingerprint, WriteError> {
+    write_atomic_slices(dest, &[bytes], guard)
+}
+
+/// [`write_atomic`] over a sequence of byte slices, written and hashed in one
+/// pass without concatenating them into a single heap buffer.
+pub fn write_atomic_slices(
+    dest: &Path,
+    parts: &[&[u8]],
+    guard: Guard<'_>,
+) -> Result<Fingerprint, WriteError> {
+    precheck_guard_metadata(dest, guard)?;
     let temp = temp_path(dest);
     let io = |stage: Stage, path: &Path| {
         let path = path.to_path_buf();
@@ -244,11 +327,17 @@ pub fn write_atomic(
         .map_err(io(Stage::CreateTemp, &temp))?;
     #[cfg(unix)]
     inherit_mode(&file, dest);
-    let staged = fill(file, bytes, &temp).and_then(|()| check_guard(dest, guard));
-    if let Err(error) = staged {
-        let _ = std::fs::remove_file(&temp);
-        return Err(error);
-    }
+    let staged = fill_slices(file, parts, &temp).and_then(|(len, sha256)| {
+        check_guard(dest, guard)?;
+        Ok((len, sha256))
+    });
+    let (len, sha256) = match staged {
+        Ok(digest) => digest,
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+    };
     #[cfg(test)]
     after_guard(dest);
     let placed = failpoint(Stage::Rename)
@@ -264,7 +353,11 @@ pub fn write_atomic(
     }
     sync_parent(dest);
     let modified = std::fs::metadata(dest).and_then(|m| m.modified()).ok();
-    Ok(Fingerprint::of(bytes, modified))
+    Ok(Fingerprint {
+        len,
+        modified,
+        sha256,
+    })
 }
 
 /// Move the staged `temp` onto `dest` (module docs): a rename, except for a
@@ -306,22 +399,39 @@ fn place(temp: &Path, dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
     })
 }
 
-fn fill(mut file: File, bytes: &[u8], temp: &Path) -> Result<(), WriteError> {
-    failpoint(Stage::WriteTemp)
-        .and_then(|()| file.write_all(bytes))
-        .map_err(|error| WriteError::Io {
-            stage: Stage::WriteTemp,
-            path: temp.to_path_buf(),
-            error,
-        })?;
+fn fill_slices(
+    file: File,
+    parts: &[&[u8]],
+    temp: &Path,
+) -> Result<(u64, [u8; 32]), WriteError> {
+    let write_err = |error: std::io::Error| WriteError::Io {
+        stage: Stage::WriteTemp,
+        path: temp.to_path_buf(),
+        error,
+    };
+    failpoint(Stage::WriteTemp).map_err(write_err)?;
+    let mut writer = BufWriter::with_capacity(STREAM_BUF_BYTES, file);
+    let mut hasher = Sha256::new();
+    let mut len: u64 = 0;
+    for part in parts {
+        if part.is_empty() {
+            continue;
+        }
+        writer.write_all(part).map_err(write_err)?;
+        hasher.update(part);
+        len = len.saturating_add(part.len() as u64);
+    }
+    writer.flush().map_err(write_err)?;
+    let file = writer.into_inner().map_err(|e| write_err(e.into_error()))?;
     failpoint(Stage::SyncTemp)
         .and_then(|()| file.sync_all())
         .map_err(|error| WriteError::Io {
             stage: Stage::SyncTemp,
             path: temp.to_path_buf(),
             error,
-        })
+        })?;
     // `file` is closed here, before the rename (Windows).
+    Ok((len, hasher.finalize().into()))
 }
 
 fn check_guard(dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {

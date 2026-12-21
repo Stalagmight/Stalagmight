@@ -93,7 +93,7 @@ impl Opened {
         ) else {
             return true;
         };
-        Fingerprint::read(path, expected.len).is_ok_and(|(_, found)| found.same_content(expected))
+        Fingerprint::hash_file(path, expected.len).is_ok_and(|found| found.same_content(expected))
     }
 }
 

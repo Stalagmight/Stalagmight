@@ -79,7 +79,7 @@ impl AppState {
     pub fn salvage_project_file(path: &Path) -> Result<SalvagedData, String> {
         // Bounded like every other read of a project: a larger file is refused
         // before it is read into memory.
-        let (bytes, _) = Fingerprint::read(path, MAX_PROJECT_FILE_BYTES)
+        let bytes = stalx_v2::read_capped(path, MAX_PROJECT_FILE_BYTES)
             .map_err(|e| format!("Salvage failed: {e}"))?;
         match stalx_v2::sniff(&bytes) {
             Format::V2 => Ok(salvage_v2(&bytes)),

@@ -11,7 +11,7 @@ use ts_rs::TS;
 
 use crate::models::survey::Project;
 use crate::models::{GpsCoordinates, LineId, ShotKind, StationId};
-use crate::persistence::stalx_v2::{self, DecodeOptions, Fingerprint, Format};
+use crate::persistence::stalx_v2::{self, DecodeOptions, Format};
 
 /// Minimum cosine value to avoid division by near-zero at extreme latitudes.
 /// This corresponds to latitudes beyond ±89.4° where the approximation breaks down.
@@ -127,7 +127,7 @@ fn read_survey(path: &Path) -> Result<Project, String> {
         ));
     }
     let options = DecodeOptions::default();
-    let (bytes, _) = Fingerprint::read(path, options.max_file_bytes).map_err(|e| {
+    let bytes = stalx_v2::read_capped(path, options.max_file_bytes).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("File does not exist: {}", path.display())
         } else {
