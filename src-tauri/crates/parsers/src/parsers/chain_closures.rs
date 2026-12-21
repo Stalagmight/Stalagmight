@@ -54,8 +54,8 @@ fn uf_union_into(parent: &mut HashMap<Slot, Slot>, from: Slot, into: Slot) -> bo
 /// Each item in `chains` is `(line_index, station_names, placement)`.
 /// Placement merges are unified transitively first; then each non-empty station
 /// name emits one closure per distinct group beyond its first occurrence.
-/// When a line closes back onto a group it already visits at an earlier slot,
-/// that same-line slot is targeted so closure attachment stays on that line.
+/// Same-line revisits target that line's earlier slot so closure ownership
+/// stays on the loop line across detach and partial-import refusal.
 pub(crate) fn build_chain_closures<'a, I>(chains: I) -> Vec<ImportClosure>
 where
     I: IntoIterator<Item = (u32, &'a [String], Option<&'a ImportPlacement>)>,
@@ -93,28 +93,15 @@ where
         }
     }
 
-    // Record the first slot on each line for every merge-group root so an
-    // intra-line loop joined to a sibling line keeps its closure endpoints on
-    // its own line (preserving detach ownership and partial-import survival).
-    let mut line_slot_for_root: HashMap<(u32, Slot), Slot> = HashMap::new();
-    for &(line_index, names, _) in &items {
-        for (k, name) in names.iter().enumerate() {
-            if name.is_empty() {
-                continue;
-            }
-            let Ok(station_index) = u32::try_from(k) else {
-                continue;
-            };
-            let slot = (line_index, station_index);
-            let root = uf_find(&mut merge_uf, slot);
-            line_slot_for_root.entry((line_index, root)).or_insert(slot);
-        }
-    }
-
     // Phase 2: track closure-unified groups starting from the placement merges,
     // and emit one closure per distinct group for each shared station name.
+    // Each station name remembers its earliest actual slot alongside its merge
+    // root (so cross-line closures attach to that line rather than an anchored
+    // sibling tail), and each (line_index, name) remembers its earliest slot on
+    // that line (so same-line loops stay self-contained on their own line).
     let mut closure_uf = merge_uf.clone();
-    let mut canonical: HashMap<&'a str, Slot> = HashMap::new();
+    let mut canonical: HashMap<&'a str, (Slot, Slot)> = HashMap::new();
+    let mut first_on_line: HashMap<(u32, &'a str), Slot> = HashMap::new();
     let mut closures: Vec<ImportClosure> = Vec::new();
 
     for &(line_index, names, _) in &items {
@@ -125,26 +112,37 @@ where
             let Ok(station_index) = u32::try_from(k) else {
                 continue;
             };
-            let merge_root = uf_find(&mut merge_uf, (line_index, station_index));
+            let slot = (line_index, station_index);
+            let merge_root = uf_find(&mut merge_uf, slot);
             match canonical.get(name.as_str()).copied() {
                 None => {
-                    canonical.insert(name.as_str(), merge_root);
+                    canonical.insert(name.as_str(), (slot, merge_root));
                 }
-                Some(canon_root) => {
-                    if uf_union_into(&mut closure_uf, merge_root, canon_root) {
-                        let to_slot = line_slot_for_root
-                            .get(&(merge_root.0, canon_root))
+                Some((canon_slot, canon_root)) => {
+                    let r_slot = uf_find(&mut closure_uf, merge_root);
+                    let r_canon = uf_find(&mut closure_uf, canon_root);
+                    if r_slot != r_canon {
+                        let same_line_target = first_on_line
+                            .get(&(line_index, name.as_str()))
                             .copied()
-                            .unwrap_or(canon_root);
+                            .filter(|&prev| uf_find(&mut closure_uf, prev) == r_canon);
+                        let (from_slot, to_slot) = match same_line_target {
+                            Some(prev) => (slot, prev),
+                            None => (merge_root, canon_slot),
+                        };
                         closures.push(ImportClosure {
-                            from_line_index: merge_root.0,
-                            from_station_index: merge_root.1,
+                            from_line_index: from_slot.0,
+                            from_station_index: from_slot.1,
                             to_line_index: to_slot.0,
                             to_station_index: to_slot.1,
                         });
+                        closure_uf.insert(r_slot, r_canon);
                     }
                 }
             }
+            first_on_line
+                .entry((line_index, name.as_str()))
+                .or_insert(slot);
         }
     }
 
@@ -335,6 +333,139 @@ mod tests {
             ),
             (1, 3, 1, 0)
         );
+
+        // Closing slot itself unified by FromImporting: closure still stays on line 0.
+        let p_closing = ImportPlacement::FromImporting {
+            import_station: 3,
+            target_line_index: 1,
+            target_station_index: 0,
+        };
+        let closures_closing = build_chain_closures([
+            (0, loop_names.as_slice(), Some(&p_closing)),
+            (1, right_names.as_slice(), Some(&p_right)),
+        ]);
+        assert_eq!(closures_closing.len(), 1, "got {closures_closing:?}");
+        assert_eq!(
+            (
+                closures_closing[0].from_line_index,
+                closures_closing[0].from_station_index,
+                closures_closing[0].to_line_index,
+                closures_closing[0].to_station_index,
+            ),
+            (0, 3, 0, 0)
+        );
+    }
+
+    #[test]
+    fn intra_line_loop_on_station_already_closed_to_earlier_line_stays_same_line() {
+        // 2-line: L0 = [A, B], L1 = [A, B, X, Y, B] joined at A.
+        // L1/1 closes cross-line to L0/1, then L1/4 closes intra-line to L1/1.
+        let l0 = names(&["A", "B"]);
+        let l1 = names(&["A", "B", "X", "Y", "B"]);
+        let p0 = ImportPlacement::Origin;
+        let p1 = ImportPlacement::FromImporting {
+            import_station: 0,
+            target_line_index: 0,
+            target_station_index: 0,
+        };
+        let closures_2 =
+            build_chain_closures([(0, l0.as_slice(), Some(&p0)), (1, l1.as_slice(), Some(&p1))]);
+        assert_eq!(closures_2.len(), 2, "got {closures_2:?}");
+        assert_eq!(
+            (
+                closures_2[0].from_line_index,
+                closures_2[0].from_station_index,
+                closures_2[0].to_line_index,
+                closures_2[0].to_station_index,
+            ),
+            (1, 1, 0, 1)
+        );
+        assert_eq!(
+            (
+                closures_2[1].from_line_index,
+                closures_2[1].from_station_index,
+                closures_2[1].to_line_index,
+                closures_2[1].to_station_index,
+            ),
+            (1, 4, 1, 1)
+        );
+
+        // 3-line: L0 = [A, B] joins L1 at A; L1 = [A, C, B] root; L2 = [B, D, E, B] joins L1 at B.
+        // L1/2 closes to L0/1; L2/0 shares L1/2's StationId; L2/3 closes intra-line to L2/0.
+        let m0 = names(&["A", "B"]);
+        let m1 = names(&["A", "C", "B"]);
+        let m2 = names(&["B", "D", "E", "B"]);
+        let pm0 = ImportPlacement::FromImporting {
+            import_station: 0,
+            target_line_index: 1,
+            target_station_index: 0,
+        };
+        let pm1 = ImportPlacement::Origin;
+        let pm2 = ImportPlacement::FromImporting {
+            import_station: 0,
+            target_line_index: 1,
+            target_station_index: 2,
+        };
+        let closures_3 = build_chain_closures([
+            (0, m0.as_slice(), Some(&pm0)),
+            (1, m1.as_slice(), Some(&pm1)),
+            (2, m2.as_slice(), Some(&pm2)),
+        ]);
+        assert_eq!(closures_3.len(), 2, "got {closures_3:?}");
+        assert_eq!(
+            (
+                closures_3[0].from_line_index,
+                closures_3[0].from_station_index,
+                closures_3[0].to_line_index,
+                closures_3[0].to_station_index,
+            ),
+            (1, 2, 0, 1)
+        );
+        assert_eq!(
+            (
+                closures_3[1].from_line_index,
+                closures_3[1].from_station_index,
+                closures_3[1].to_line_index,
+                closures_3[1].to_station_index,
+            ),
+            (2, 3, 2, 0)
+        );
+    }
+
+    #[test]
+    fn cross_line_loop_at_anchored_tail_targets_loop_line_not_tail() {
+        // Left (0): A->B joins Tail (2) at B; Right (1): A->C->B joins Left at A;
+        // Tail (2): B->D is the anchored root.
+        // Right's loop closure must target Left (0, 1), not Tail (2, 0).
+        let left = names(&["A", "B"]);
+        let right = names(&["A", "C", "B"]);
+        let tail = names(&["B", "D"]);
+        let p_left = ImportPlacement::FromImporting {
+            import_station: 1,
+            target_line_index: 2,
+            target_station_index: 0,
+        };
+        let p_right = ImportPlacement::FromImporting {
+            import_station: 0,
+            target_line_index: 0,
+            target_station_index: 0,
+        };
+        let p_tail = ImportPlacement::Origin;
+        let closures = build_chain_closures([
+            (0, left.as_slice(), Some(&p_left)),
+            (1, right.as_slice(), Some(&p_right)),
+            (2, tail.as_slice(), Some(&p_tail)),
+        ]);
+        assert_eq!(closures.len(), 1, "got {closures:?}");
+        assert_eq!(
+            (
+                closures[0].from_line_index,
+                closures[0].from_station_index,
+                closures[0].to_line_index,
+                closures[0].to_station_index,
+            ),
+            (1, 2, 0, 1)
+        );
     }
 
     #[test]
@@ -347,7 +478,6 @@ mod tests {
             target_line_index: 0,
             target_station_index: 0,
         };
-        // Pass line 1 ahead of line 0; canonical target must still be line 0's B.
         let closures =
             build_chain_closures([(1, l1.as_slice(), Some(&p1)), (0, l0.as_slice(), Some(&p0))]);
         assert_eq!(closures.len(), 1, "expected 1 closure, got {closures:?}");
@@ -380,7 +510,6 @@ mod tests {
     fn out_of_bounds_and_cyclic_placements_do_not_panic_or_loop() {
         let l0 = names(&["A", "B"]);
         let l1 = names(&["B", "C"]);
-        // Out-of-bounds target_station_index and non-existent target_line_index are ignored.
         let p_oob_station = ImportPlacement::FromImporting {
             import_station: 1,
             target_line_index: 1,
@@ -395,8 +524,6 @@ mod tests {
             (0, l0.as_slice(), Some(&p_oob_station)),
             (1, l1.as_slice(), Some(&p_oob_line)),
         ]);
-        // Neither invalid edge unified (0, 1) and (1, 0), so they remain distinct
-        // and emit a closure using only in-bounds slots.
         assert_eq!(closures_oob.len(), 1);
         assert_eq!(
             (
@@ -408,7 +535,6 @@ mod tests {
             (1, 0, 0, 1)
         );
 
-        // Cyclic mutual FromImporting edges terminate cleanly and unify the pair.
         let p_cyc_0 = ImportPlacement::FromImporting {
             import_station: 1,
             target_line_index: 1,

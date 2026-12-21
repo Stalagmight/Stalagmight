@@ -1574,11 +1574,12 @@ fn import_closures(
     if new_ids.is_empty() {
         return;
     }
+    let new_id_set: HashSet<ClosureId> = new_ids.iter().copied().collect();
     let across: HashSet<ClosureId> = project
         .closures_across_one_shot()
         .into_iter()
         .map(|c| c.closure_id)
-        .filter(|id| new_ids.contains(id))
+        .filter(|id| new_id_set.contains(id))
         .collect();
     if !across.is_empty() {
         tracing::warn!(

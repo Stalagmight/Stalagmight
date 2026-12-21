@@ -2197,3 +2197,161 @@ fn intra_line_loop_attached_to_anchored_line_survives_detach_and_refused_anchor(
     assert_eq!(project.closures.len(), 1);
     assert!(project.validate().is_empty(), "{:?}", project.validate());
 }
+
+/// Cross-line loops at a 3-way anchored tail (Walls) keep closure ownership on
+/// the loop lines rather than the anchored tail, surviving both detaching the
+/// tail and partial-import refusal of the tail. Also verifies that a non-zero
+/// Compass self-loop shot is safely dropped by the across-one-shot filter.
+#[test]
+fn walls_cross_line_loop_at_anchored_tail_survives_detach_and_refusal() {
+    use crate::parsers::compass::{
+        convert_compass_to_import_configs, parse_compass, CompassImportOptions,
+    };
+    use crate::parsers::walls::{convert_walls_to_import_configs, parse_walls, WallsImportOptions};
+
+    let dir = TempDir::new().unwrap();
+    let sub = dir.path().join("walls_tail");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(
+        sub.join("LEFT.srv"),
+        "#UNITS meters order=DAV\nA B 20 90 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sub.join("RIGHT.srv"),
+        "#UNITS meters order=DAV\nA C 15 180 0\nC B 24 53 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sub.join("TAIL.srv"),
+        "#UNITS meters order=DAV\n#FIX D W87:18:44 N20:25:42 0\nB D 18 0 0\n",
+    )
+    .unwrap();
+    let wpj = sub.join("project.wpj");
+    std::fs::write(
+        &wpj,
+        ".BOOK\tTest\n.NAME\tTEST\n.STATUS\t8\n\
+         .REF\t2258942.000 467427.000 16 0.0 30 6 20 25 42.950 87 18 44.073 27 \"WGS 1984\"\n\
+         .SURVEY\tLEFT\n.NAME\tLEFT\n.STATUS\t8\n\
+         .SURVEY\tRIGHT\n.NAME\tRIGHT\n.STATUS\t8\n\
+         .SURVEY\tTAIL\n.NAME\tTAIL\n.STATUS\t8\n\
+         .ENDBOOK\n",
+    )
+    .unwrap();
+
+    let parsed = parse_walls(&wpj).unwrap();
+    let (lines, closures, warnings) =
+        convert_walls_to_import_configs(&parsed, &WallsImportOptions::default()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(closures.len(), 1);
+
+    // Case 1: Detaching TAIL preserves the LEFT-RIGHT loop closure.
+    let state = new_state();
+    let res = state.execute_import_lines(
+        lines.clone(),
+        closures.clone(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(res.success, "{:?}", res.error);
+    let (left_id, right_id, tail_id) = {
+        let guard = state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        let id_of = |name: &str| {
+            project
+                .lines()
+                .iter()
+                .find(|l| l.name.as_deref() == Some(name))
+                .expect(name)
+                .id
+        };
+        let left_id = id_of("LEFT");
+        let right_id = id_of("RIGHT");
+        let tail_id = id_of("TAIL");
+        assert_eq!(project.closures.len(), 1);
+        assert_ne!(project.closures[0].a_via, Some(tail_id));
+        assert_ne!(project.closures[0].b_via, Some(tail_id));
+        (left_id, right_id, tail_id)
+    };
+    let detach = state.execute(Command::UnmergeStations {
+        station_ref: StationRef::new(tail_id, 0),
+        renames: None,
+        rest_keep: None,
+    });
+    assert!(detach.success, "detach failed: {:?}", detach.error);
+    {
+        let guard = state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        let topology = project.topology();
+        let left_line = project.line(left_id).expect("LEFT");
+        let right_line = project.line(right_id).expect("RIGHT");
+        let tail_line = project.line(tail_id).expect("TAIL");
+        assert!(topology.connected(left_line.start, right_line.start));
+        assert!(
+            !topology.connected(tail_line.start, left_line.start),
+            "detaching TAIL must separate it from LEFT+RIGHT"
+        );
+        assert_eq!(
+            project.closures.len(),
+            1,
+            "LEFT-RIGHT loop closure must survive detaching TAIL"
+        );
+        assert!(project.validate().is_empty(), "{:?}", project.validate());
+    }
+
+    // Case 2: Refusing TAIL during partial import still keeps the LEFT-RIGHT closure.
+    let mut partial_lines = lines;
+    for line in &mut partial_lines {
+        if line.name.as_deref() == Some("TAIL") {
+            line.shots[0].length = crate::models::survey::MAX_MEASUREMENT_M + 10.0;
+        }
+    }
+    let partial_state = new_state();
+    let partial_res = partial_state.execute_import_lines(
+        partial_lines,
+        closures,
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(partial_res.success, "{:?}", partial_res.error);
+    let receipt = partial_res.import_receipt.expect("import receipt");
+    assert_eq!(receipt.lines_imported, 2);
+    assert_eq!(receipt.closures_requested, 1);
+    assert_eq!(receipt.closures_created, 1);
+    assert!(
+        !receipt.warnings.iter().any(|w| w.contains("loop closure")),
+        "unexpected closure warning: {:?}",
+        receipt.warnings
+    );
+
+    // Case 3: Non-zero-length Compass self-shot A -> A is filtered cleanly as across-one-shot.
+    let self_dat = dir.path().join("self_shot.dat");
+    std::fs::write(
+        &self_dat,
+        synthetic_compass_survey("SelfShot", "A A 5.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n"),
+    )
+    .unwrap();
+    let self_parsed = parse_compass(&self_dat).unwrap();
+    let (self_lines, self_closures, _) =
+        convert_compass_to_import_configs(&self_parsed, &CompassImportOptions::default()).unwrap();
+    let self_state = new_state();
+    let self_res = self_state.execute_import_lines(
+        self_lines,
+        self_closures,
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(self_res.success, "{:?}", self_res.error);
+    let self_receipt = self_res.import_receipt.expect("self receipt");
+    assert_eq!(self_receipt.closures_created, 0);
+    let guard = self_state.project.lock().unwrap();
+    let project = guard.as_ref().unwrap();
+    assert!(project.closures.is_empty());
+    assert!(project.validate().is_empty(), "{:?}", project.validate());
+}
