@@ -1354,9 +1354,10 @@ pub fn convert_tml_with_options(
             },
         )
         .map_err(|e| anyhow!("{e}"))?;
-        if let Some(w) = placement_warning {
-            warnings.push(w);
-        }
+        // Attach the line's placement warning to the line config so a refused
+        // line never claims on the receipt that it was "placed at the origin"
+        // (#839 I8).
+        let landed_warnings: Vec<String> = placement_warning.into_iter().collect();
 
         // Every shot's Comment field is decoded through the ZWSP marker
         // convention (see `models::comment_split`), on BOTH paths - the setting
@@ -1431,7 +1432,7 @@ pub fn convert_tml_with_options(
             explorers: None,
             override_date: None,
             surveyors: None,
-            landed_warnings: Vec::new(),
+            landed_warnings,
         });
     }
 

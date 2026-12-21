@@ -502,14 +502,18 @@ mod tests {
             c.placement
         );
         assert!(
-            warnings
+            c.landed_warnings
                 .iter()
                 .any(|w| w.contains("attached to a line you did not select")),
-            "expected the deselection wording, got: {warnings:?}"
+            "expected the deselection wording on C's landed_warnings, got: {:?} (top-level: {warnings:?})",
+            c.landed_warnings
         );
         assert!(
-            !warnings.iter().any(|w| w.contains("was disconnected")),
-            "a deselected parent is not the file being disconnected: {warnings:?}"
+            !c.landed_warnings
+                .iter()
+                .any(|w| w.contains("was disconnected")),
+            "a deselected parent is not the file being disconnected: {:?}",
+            c.landed_warnings
         );
     }
 
@@ -521,10 +525,18 @@ mod tests {
             line("A", 0, vec![shot(1, 0)]),
             line("Orphan", 999, vec![shot(2, 999)]),
         ]);
-        let (_, warnings) = convert(&tml, &TmlImportOptions::default());
+        let (configs, warnings) = convert(&tml, &TmlImportOptions::default());
+        let orphan = configs
+            .iter()
+            .find(|c| c.name.as_deref() == Some("Orphan"))
+            .expect("Orphan is imported");
         assert!(
-            warnings.iter().any(|w| w.contains("was disconnected")),
-            "expected the disconnected wording, got: {warnings:?}"
+            orphan
+                .landed_warnings
+                .iter()
+                .any(|w| w.contains("was disconnected")),
+            "expected the disconnected wording on Orphan's landed_warnings, got: {:?} (top-level: {warnings:?})",
+            orphan.landed_warnings
         );
     }
 
@@ -993,8 +1005,12 @@ mod root_and_coordinate_tests {
             orphan_config.placement
         );
         assert!(
-            warnings.iter().any(|w| w.contains("was disconnected")),
-            "expected the disconnected warning, got: {warnings:?}"
+            orphan_config
+                .landed_warnings
+                .iter()
+                .any(|w| w.contains("was disconnected")),
+            "expected the disconnected warning on Orphan's landed_warnings, got: {:?} (top-level: {warnings:?})",
+            orphan_config.landed_warnings
         );
     }
 }

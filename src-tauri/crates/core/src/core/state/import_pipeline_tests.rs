@@ -1206,4 +1206,9 @@ fn tml_refused_lines_never_credit_ties_and_out_of_bounds_negative_is_refused() {
         note.starts_with("1 shot with no length "),
         "refused lines must not inflate the tie count: {note}"
     );
+    assert!(
+        !receipt.warnings.iter().any(|w| w.contains("Refused")),
+        "refused lines must never claim they were placed at the origin: {:?}",
+        receipt.warnings
+    );
 }

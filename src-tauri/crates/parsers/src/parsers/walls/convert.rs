@@ -697,7 +697,7 @@ pub fn convert_walls_to_import_configs(
             explorers: None,
             override_date: None,
             surveyors: None,
-            landed_warnings: Vec::new(),
+            landed_warnings: placements.landed_warnings[ci].clone(),
         });
     }
     topological_sort_configs(&mut configs);
@@ -1030,6 +1030,8 @@ pub(crate) struct Placements {
     /// For each chain: (parent chain index, merge station index) when joined.
     pub(crate) merge_station: Vec<Option<u32>>,
     pub(crate) parent: Vec<Option<usize>>,
+    /// Per-chain placement warnings emitted only if that chain lands (#839 I8).
+    pub(crate) landed_warnings: Vec<Vec<String>>,
 }
 
 /// Spanning-tree placement over chain connectivity. Each connected component is
@@ -1127,6 +1129,7 @@ pub(crate) fn place_chains(
     let mut placement: Vec<Option<ImportPlacement>> = vec![None; n];
     let mut merge_station: Vec<Option<u32>> = vec![None; n];
     let mut parent: Vec<Option<usize>> = vec![None; n];
+    let mut landed_warnings: Vec<Vec<String>> = vec![Vec::new(); n];
     let mut visited = vec![false; n];
     let mut creation_order: Vec<usize> = Vec::with_capacity(n);
     let have_any_anchor = !anchors.is_empty();
@@ -1182,7 +1185,7 @@ pub(crate) fn place_chains(
         } else {
             placement[root] = Some(ImportPlacement::Origin);
             if have_any_anchor {
-                warnings.push(format!(
+                landed_warnings[root].push(format!(
                     "Line '{}' is a separate component with no fixed station; placed at origin.",
                     label_of(root)
                 ));
@@ -1220,6 +1223,7 @@ pub(crate) fn place_chains(
         creation_order,
         merge_station,
         parent,
+        landed_warnings,
     }
 }
 

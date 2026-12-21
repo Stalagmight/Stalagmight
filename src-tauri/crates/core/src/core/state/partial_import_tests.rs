@@ -1282,6 +1282,11 @@ fn compass_import_receipt_never_credits_ties_for_refused_lines() {
         "tie on a line refused for another shot must never be reported: {:?}",
         r.warnings
     );
+    assert!(
+        !r.warnings.iter().any(|w| w.contains("Refused")),
+        "refused lines must never claim on the receipt that they were placed at origin: {:?}",
+        r.warnings
+    );
 }
 
 /// #839 I8 (Walls): Walls defers tie conversion and counting to `import_funnel`,

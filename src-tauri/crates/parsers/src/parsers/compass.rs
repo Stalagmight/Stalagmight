@@ -1730,10 +1730,13 @@ pub fn convert_compass_to_import_configs(
             Some(seed) => {
                 placement[seed] = Some(ImportPlacement::Origin);
                 if next_root_warns {
-                    warnings.push(format!(
+                    // Attach to the chain so a refused line never claims on
+                    // the receipt that it was "placed at origin" (#839 I8).
+                    let warning = format!(
                         "Line '{}' starts a separate component not connected to the georeferenced survey; placed at origin",
                         chains[seed].label
-                    ));
+                    );
+                    chains[seed].landed_warnings.push(warning);
                 }
                 next_root_warns = true;
                 visited[seed] = true;
@@ -3002,12 +3005,13 @@ mod tests {
             !warnings.iter().any(|w| w.contains("A2 -> A2")),
             "out-of-bounds self-shot must reach import_funnel to be refused: {warnings:?}"
         );
-        let all_landed: Vec<&str> = configs
+        let all_tie_landed: Vec<&str> = configs
             .iter()
             .flat_map(|c| c.landed_warnings.iter().map(String::as_str))
+            .filter(|w| w.contains("1 mm tie"))
             .collect();
         assert_eq!(
-            all_landed,
+            all_tie_landed,
             vec!["Shot A3 -> A4: no usable length, imported as a 1 mm tie."],
             "only the in-bound -1,000,000 m tie should carry a landed tie warning"
         );
