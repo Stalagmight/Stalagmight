@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findStation } from '../../utils/findStation';
 import { getErrorMessage } from '../../utils/ipc';
 import { notifyRemovedClosures } from '../../utils/closureRemovalToast';
 import { trackDialogComplete } from '../../utils/telemetry';
@@ -80,8 +82,20 @@ export function defaultKeepOf(preview: MergePreview | undefined): number | null 
 
 export default function MergeDialog() {
   const { t } = useTranslation();
-  const { closeDialog, dialogData, clearMergeStations } = useUIStore();
-  const { mergeStations, executeBatch, stations } = useProjectStore();
+  const { closeDialog, dialogData, clearMergeStations } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      clearMergeStations: s.clearMergeStations,
+    })),
+  );
+  const { mergeStations, executeBatch, stations } = useProjectStore(
+    useShallow((s) => ({
+      mergeStations: s.mergeStations,
+      executeBatch: s.executeBatch,
+      stations: s.stations,
+    })),
+  );
   // A merge mutates: never from a read-only view (Plan, Export, the Closures
   // Computed View, a read-only project).
   const editingBlocked = useEditingBlocked();
@@ -208,14 +222,10 @@ export default function MergeDialog() {
             kept={candidates.find((c) => c.identity.id === keepPreview.keep) ?? null}
             nameOf={(id, fallback) => answeredName(id, fallback, keepPreview.collisions, answers)}
             inside={recordsDirectlyUnder(
-              stations.find((station) => {
+              (() => {
                 const slot = candidates.find((c) => c.identity.id === keepPreview.hidden.id)?.station;
-                return (
-                  slot !== undefined &&
-                  station.station_ref.line_id === slot.line_id &&
-                  station.station_ref.station_index === slot.station_index
-                );
-              })?.archived,
+                return findStation(stations, slot?.line_id, slot?.station_index)?.archived;
+              })(),
             )}
           />
         )}

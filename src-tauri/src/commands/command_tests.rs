@@ -242,7 +242,7 @@ fn read_v2(path: &Path) -> Project {
 
 fn save_project_to_temp(app: &tauri::App<MockRuntime>, dir: &TempDir) -> PathBuf {
     let path = dir.path().join("project");
-    let result = project::save_project(state(app), Some(path.clone()), None);
+    let result = project::save_project_impl(state(app).inner(), Some(path.clone()));
     assert_success(&result);
     path.with_extension("stalx")
 }
@@ -1273,7 +1273,8 @@ fn test_update_panel_layout_rejects_invalid_mode() {
 #[test]
 fn test_save_display_setting_then_get() {
     let app = app_with_state();
-    config::save_display_setting(state(&app), "k1".to_string(), "v1".to_string()).unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k1".to_string(), "v1".to_string())
+        .unwrap();
     let value = state(&app).get_display_setting("k1").unwrap();
     assert_eq!(value, Some("v1".to_string()));
 }
@@ -1281,8 +1282,10 @@ fn test_save_display_setting_then_get() {
 #[test]
 fn test_save_display_setting_overwrites() {
     let app = app_with_state();
-    config::save_display_setting(state(&app), "k2".to_string(), "v1".to_string()).unwrap();
-    config::save_display_setting(state(&app), "k2".to_string(), "v2".to_string()).unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v1".to_string())
+        .unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v2".to_string())
+        .unwrap();
     let value = state(&app).get_display_setting("k2").unwrap();
     assert_eq!(value, Some("v2".to_string()));
 }
@@ -1304,8 +1307,10 @@ fn test_load_display_settings_empty_default() {
 #[test]
 fn test_load_display_settings_returns_all() {
     let app = app_with_state();
-    config::save_display_setting(state(&app), "k1".to_string(), "v1".to_string()).unwrap();
-    config::save_display_setting(state(&app), "k2".to_string(), "v2".to_string()).unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k1".to_string(), "v1".to_string())
+        .unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v2".to_string())
+        .unwrap();
     let values = config::load_display_settings(state(&app)).unwrap();
     assert_eq!(values.len(), 2);
     assert_eq!(values.get("k1").cloned(), Some("v1".to_string()));
@@ -1571,7 +1576,8 @@ fn test_close_project_clears_state() {
 #[test]
 fn test_save_project_fails_when_no_project() {
     let app = app_with_state();
-    let result = project::save_project(state(&app), Some(PathBuf::from("/tmp/nope.stalx")), None);
+    let result =
+        project::save_project_impl(state(&app).inner(), Some(PathBuf::from("/tmp/nope.stalx")));
     assert_failure_contains(&result, "No project open");
 }
 
@@ -1589,7 +1595,7 @@ fn test_save_project_creates_stalx_extension() {
         create_project(&app);
         let dir = TempDir::new().unwrap();
         let raw_path = dir.path().join("project_data");
-        let result = project::save_project(state(&app), Some(raw_path), None);
+        let result = project::save_project_impl(state(&app).inner(), Some(raw_path));
         assert_success(&result);
         let saved_path = dir.path().join("project_data.stalx");
         assert!(saved_path.exists());
@@ -1898,7 +1904,7 @@ fn test_save_project_fails_when_output_is_directory() {
             let blocked = dir.path().join("blocked.stalx");
             fs::create_dir_all(&blocked).unwrap();
 
-            let result = project::save_project(state(&app), Some(blocked.clone()), None);
+            let result = project::save_project_impl(state(&app).inner(), Some(blocked.clone()));
             assert_failure_contains(&result, "Failed to save");
 
             let temp_path = blocked.with_extension("stalx.tmp");
@@ -2790,7 +2796,7 @@ fn test_first_implicit_save_of_a_deferred_project_avoids_a_taken_path() {
             .set_initial_save_deferred_for_tests(true);
         fs::write(&reserved, b"someone else's file").unwrap();
 
-        let result = project::save_project(state(&app), None, None);
+        let result = project::save_project_impl(state(&app).inner(), None);
         assert_success(&result);
         let renamed = dir.path().join("Cave_1.stalx");
         assert_eq!(result.saved_path.as_deref(), renamed.to_str());
@@ -2804,7 +2810,7 @@ fn test_first_implicit_save_of_a_deferred_project_avoids_a_taken_path() {
 
         // The next implicit save goes to the renamed file, guarded as usual.
         create_line_with_shots(&app, vec![shot_data(2.0)]);
-        assert_success(&project::save_project(state(&app), None, None));
+        assert_success(&project::save_project_impl(state(&app).inner(), None));
         assert_eq!(read_v2(&renamed).lines().len(), 2);
         assert!(!dir.path().join("Cave_2.stalx").exists());
         assert_eq!(fs::read(&reserved).unwrap(), b"someone else's file");
@@ -2828,7 +2834,7 @@ fn test_first_implicit_save_of_a_deferred_project_fills_an_empty_placeholder() {
             .set_initial_save_deferred_for_tests(true);
         fs::write(&reserved, b"").unwrap();
 
-        let result = project::save_project(state(&app), None, None);
+        let result = project::save_project_impl(state(&app).inner(), None);
         assert_success(&result);
         assert_eq!(result.saved_path.as_deref(), reserved.to_str());
         assert_eq!(read_v2(&reserved).lines().len(), 1);
@@ -3733,10 +3739,9 @@ fn test_delete_project_through_a_symlinked_parent_dir_matches_by_identity() {
             let dir = TempDir::new().unwrap();
             let real_dir = dir.path().join("realdir");
             fs::create_dir(&real_dir).unwrap();
-            assert_success(&project::save_project(
-                state(&app),
+            assert_success(&project::save_project_impl(
+                state(&app).inner(),
                 Some(real_dir.join("project")),
-                None,
             ));
             let saved_path = real_dir.join("project.stalx");
             assert!(
@@ -3813,7 +3818,7 @@ fn test_save_project_fails_when_directory_missing() {
         let missing_dir = dir.path().join("missing");
         let path = missing_dir.join("project");
 
-        let result = project::save_project(state(&app), Some(path), None);
+        let result = project::save_project_impl(state(&app).inner(), Some(path));
         // #429: refused up front, naming the destination as the problem, rather
         // than relaying SQLite's "Failed to open database" from an attempt that
         // never had a folder to write into.
@@ -3835,8 +3840,8 @@ fn test_merge_projects_fails_when_source_missing() {
     let output_dir = TempDir::new().unwrap();
     let output_path = output_dir.path().join("merged.stalx");
 
-    let result = project::merge_projects(
-        state(&app),
+    let result = project::merge_projects_impl(
+        state(&app).inner(),
         vec![db_a.path().to_path_buf(), missing_path],
         output_path,
         "Merged".to_string(),
@@ -6294,8 +6299,8 @@ fn test_merge_projects_requires_sources() {
     let output_dir = TempDir::new().unwrap();
     let output_path = output_dir.path().join("merged.stalx");
 
-    let result = project::merge_projects(
-        state(&app),
+    let result = project::merge_projects_impl(
+        state(&app).inner(),
         Vec::new(),
         output_path,
         "Merged".to_string(),
@@ -6313,8 +6318,8 @@ fn test_merge_projects_requires_two_sources() {
     let output_dir = TempDir::new().unwrap();
     let output_path = output_dir.path().join("merged.stalx");
 
-    let result = project::merge_projects(
-        state(&app),
+    let result = project::merge_projects_impl(
+        state(&app).inner(),
         vec![db.path().to_path_buf()],
         output_path,
         "Merged".to_string(),
@@ -6334,8 +6339,8 @@ fn test_merge_projects_fails_when_output_exists() {
     let output_path = output_dir.path().join("merged.stalx");
     fs::write(&output_path, b"exists").unwrap();
 
-    let result = project::merge_projects(
-        state(&app),
+    let result = project::merge_projects_impl(
+        state(&app).inner(),
         vec![db_a.path().to_path_buf(), db_b.path().to_path_buf()],
         output_path,
         "Merged".to_string(),
@@ -6355,8 +6360,8 @@ fn test_merge_projects_success_creates_output() {
     let output_dir = TempDir::new().unwrap();
     let output_path = output_dir.path().join("merged.stalx");
 
-    let result = project::merge_projects(
-        state(&app),
+    let result = project::merge_projects_impl(
+        state(&app).inner(),
         vec![db_a.path().to_path_buf(), db_b.path().to_path_buf()],
         output_path.clone(),
         "Merged".to_string(),
@@ -6409,6 +6414,39 @@ fn test_reload_config_syncs_undo_history_limit() {
             // Verify the in-memory config also reflects the reloaded limit
             let current = config::get_config(state(&app));
             assert_eq!(current.general.undo_history_limit, 42);
+        });
+    });
+}
+
+#[test]
+fn test_update_config_enforces_undo_history_limit_without_reload() {
+    with_config_lock(|| {
+        let app = app_with_state();
+        with_restored_config(&app, || {
+            create_project(&app);
+            let line_id = create_line_with_shots(&app, vec![shot_data(5.0)]);
+            for i in 1..=12 {
+                let res = state(&app).execute(Command::SetStationName {
+                    station_ref: StationRef {
+                        line_id,
+                        station_index: 1,
+                    },
+                    name: format!("S{i}"),
+                });
+                assert!(res.success, "rename failed: {:?}", res.error);
+            }
+            assert!(state(&app).get_undo_stack().len() >= 12);
+
+            let mut cfg = config::get_config(state(&app));
+            cfg.general.undo_history_limit = 10;
+            cfg.general.undo_persist_limit = 10;
+            config::update_config_impl(state(&app).inner(), cfg).expect("update config");
+
+            assert_eq!(
+                state(&app).get_undo_stack().len(),
+                10,
+                "update_config must trim the active undo stack without needing reload_config"
+            );
         });
     });
 }

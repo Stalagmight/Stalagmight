@@ -47,6 +47,7 @@
 //! across-one-shot skip set closures are removed by, which is the solve's
 //! own ([`Project::closures_across_one_shot`], `closures.rs`).
 
+use std::collections::HashSet;
 use std::fmt;
 
 use crate::{LineId, StationId};
@@ -527,7 +528,11 @@ impl Project {
         before: &[ClosureId],
     ) -> Vec<LoopClosure> {
         let now = self.skipped_closure_ids(&self.raw_positions());
-        let newly: Vec<ClosureId> = now.into_iter().filter(|id| !before.contains(id)).collect();
+        let before_set: HashSet<ClosureId> = before.iter().copied().collect();
+        let newly: HashSet<ClosureId> = now
+            .into_iter()
+            .filter(|id| !before_set.contains(id))
+            .collect();
         if newly.is_empty() {
             return Vec::new();
         }

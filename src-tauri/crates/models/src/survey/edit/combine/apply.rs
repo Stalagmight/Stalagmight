@@ -1,7 +1,7 @@
 //! Combine Lines, the join (plan 5.4 steps 2-6 applied) and the facts the
 //! dialog shows, read off the result.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::station_naming::plan_combine_prefixes;
 use crate::{
@@ -502,7 +502,7 @@ impl Project {
         // today; so does a torn snap across the two sides that the move
         // brought back together (it would tie the combined line to itself).
         let positions = self.raw_positions();
-        let mut ordinary: Vec<(ClosureId, TornTieReason)> = Vec::new();
+        let mut ordinary: HashMap<ClosureId, TornTieReason> = HashMap::new();
         for c in &self.closures {
             let pulled = match c.strategy {
                 ClosureStrategy::Move => {
@@ -516,25 +516,27 @@ impl Project {
                 _ => false,
             };
             if pulled {
-                ordinary.push((c.id, TornTieReason::Moved));
+                ordinary.entry(c.id).or_insert(TornTieReason::Moved);
             } else if reclose_check.contains(&c.id)
                 && c.strategy == ClosureStrategy::Move
                 && self.closure_is_aligned(&positions, c)
             {
-                ordinary.push((c.id, TornTieReason::Loop));
+                ordinary.entry(c.id).or_insert(TornTieReason::Loop);
             }
         }
-        for closure in &mut self.closures {
-            if let Some(&(_, reason)) = ordinary.iter().find(|(id, _)| *id == closure.id) {
-                closure.strategy = ClosureStrategy::Batch;
-                torn.push(TornTie {
-                    kind: TornTieKind::SnappedClosure,
-                    reason,
-                    station: closure.a,
-                    slot: slot(pre, closure.a, closure.a_via),
-                    other_slot: slot(pre, closure.b, closure.b_via),
-                    closure: Some(closure.id),
-                });
+        if !ordinary.is_empty() {
+            for closure in &mut self.closures {
+                if let Some(&reason) = ordinary.get(&closure.id) {
+                    closure.strategy = ClosureStrategy::Batch;
+                    torn.push(TornTie {
+                        kind: TornTieKind::SnappedClosure,
+                        reason,
+                        station: closure.a,
+                        slot: slot(pre, closure.a, closure.a_via),
+                        other_slot: slot(pre, closure.b, closure.b_via),
+                        closure: Some(closure.id),
+                    });
+                }
             }
         }
 
@@ -951,7 +953,7 @@ impl Project {
         let no_suffixes = BTreeSet::new();
         let suffixed_set: BTreeSet<String> = plan.other_suffixed.iter().cloned().collect();
         let summarize = |names: &[String],
-                         renames: &std::collections::HashMap<String, String>,
+                         renames: &HashMap<String, String>,
                          suffixed: &BTreeSet<String>|
          -> Option<crate::CombineLineRenames> {
             let lettered: Vec<(&String, &String)> = names

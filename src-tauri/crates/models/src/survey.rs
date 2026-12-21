@@ -190,6 +190,21 @@ mod lsq_tests;
 mod p3_invariants_tests;
 #[cfg(test)]
 #[expect(
+    clippy::expect_used,
+    clippy::print_stdout,
+    reason = "benchmark test module: prints timing table"
+)]
+mod p5_bench_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod p5_tests;
+#[cfg(test)]
+#[expect(
     clippy::unwrap_used,
     clippy::float_cmp,
     reason = "test module: panics on a failed assumption are the point, and bit-exact float equality is what it checks"

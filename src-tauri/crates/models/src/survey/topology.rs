@@ -43,6 +43,8 @@ impl Component {
 pub struct Topology {
     /// Line id -> list position (the first line with that id).
     line_positions: BTreeMap<LineId, usize>,
+    /// True only on invalid models where two lines share a `LineId`.
+    has_duplicate_line_ids: bool,
     /// Per line, in list order: the chain `[start, shots[0].to, ...]`.
     chains: Vec<Vec<StationId>>,
     /// Every station on some chain, ascending (the dense index space).
@@ -65,9 +67,14 @@ impl Topology {
         #[cfg(any(test, feature = "test-support"))]
         super::perf_counters::bump_topology_build();
         let mut line_positions = BTreeMap::new();
+        let mut has_duplicate_line_ids = false;
         let mut chains = Vec::with_capacity(lines.len());
         for (position, line) in lines.iter().enumerate() {
-            line_positions.entry(line.id).or_insert(position);
+            if let std::collections::btree_map::Entry::Vacant(e) = line_positions.entry(line.id) {
+                e.insert(position);
+            } else {
+                has_duplicate_line_ids = true;
+            }
             chains.push(line.stations().collect::<Vec<_>>());
         }
 
@@ -123,6 +130,7 @@ impl Topology {
 
         Self {
             line_positions,
+            has_duplicate_line_ids,
             chains,
             stations,
             slot_offsets,
@@ -219,13 +227,24 @@ impl Topology {
         self.slots_of(station).first().copied()
     }
 
+    /// Whether two lines in the model share a `LineId` (only on invalid models).
+    pub(super) fn has_duplicate_line_ids(&self) -> bool {
+        self.has_duplicate_line_ids
+    }
+
     /// The slot of `station` on line `line` (the first, if an invalid chain
     /// repeats it).
     pub fn slot_on(&self, station: StationId, line: LineId) -> Option<StationRef> {
-        self.slots_of(station)
-            .iter()
-            .find(|slot| slot.line_id == line)
-            .copied()
+        let slots = self.slots_of(station);
+        if slots.len() <= LINES_OF_SCAN || self.has_duplicate_line_ids {
+            return slots.iter().find(|slot| slot.line_id == line).copied();
+        }
+        // `slots` is stably sorted by `(line list position, station_index)`.
+        let target = self.line_position(line)?;
+        let pos = slots.partition_point(|slot| {
+            self.line_position(slot.line_id).unwrap_or(usize::MAX) < target
+        });
+        slots.get(pos).filter(|slot| slot.line_id == line).copied()
     }
 
     /// The component index of `station`.

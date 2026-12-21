@@ -797,7 +797,7 @@ impl World {
                 brief_string(recovery::attempt_repair_impl(state, p).map(|_| ()))
             }
             ("salvage", Some(p), _) => {
-                brief_string(recovery::export_salvageable_data(p).map(|_| ()))
+                brief_string(recovery::export_salvageable_data_impl(p).map(|_| ()))
             }
             ("merge", Some(source), Some(out)) => {
                 let mut sources = vec![source];

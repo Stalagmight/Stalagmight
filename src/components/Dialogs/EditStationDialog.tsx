@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findStation } from '../../utils/findStation';
 import { getErrorMessage } from '../../utils/ipc';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { Button } from '../common/Button';
@@ -38,8 +40,19 @@ function metres(value: number): string {
 export default function EditStationDialog() {
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
-  const { closeDialog, dialogData } = useUIStore();
-  const { stations, project, setZeroDatum, removeZeroDatum, updateStationComment, setStationName } = useProjectStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
+  const { stations, project, setZeroDatum, removeZeroDatum, updateStationComment, setStationName } = useProjectStore(
+    useShallow((s) => ({
+      stations: s.stations,
+      project: s.project,
+      setZeroDatum: s.setZeroDatum,
+      removeZeroDatum: s.removeZeroDatum,
+      updateStationComment: s.updateStationComment,
+      setStationName: s.setStationName,
+    })),
+  );
   const labels = useIdentityLabels();
   const prose = useProse();
   // Every save path here mutates; the Closures Computed View and Plan/Export
@@ -50,11 +63,7 @@ export default function EditStationDialog() {
   const forceEnableZeroDatum = dialogData.forceEnableZeroDatum === true;
   const focusGpsInput = dialogData.focusGpsInput === true;
 
-  const station = stations.find(
-    (s) =>
-      s.station_ref.line_id === stationRef?.line_id &&
-      s.station_ref.station_index === stationRef?.station_index
-  );
+  const station = findStation(stations, stationRef?.line_id, stationRef?.station_index);
 
   const lineName = stationRef ? labels.lineName(stationRef.line_id) : '';
   const storedName = stationRef ? labels.stationName(stationRef) : '';

@@ -29,6 +29,7 @@
 //! [`super::legacy_link`]; nothing writes the SQLite format any more.
 
 mod atomic;
+mod cached;
 mod canon;
 mod decode;
 mod decode_meta;
@@ -187,11 +188,16 @@ mod format_v2_forward_tests;
 mod decode_fuzz_tests;
 
 pub use atomic::{
-    check_unchanged, read_capped, temp_path, write_atomic, Fingerprint, Guard, Stage, WriteError,
+    check_unchanged, read_capped, temp_path, write_atomic, write_atomic_slices, Fingerprint, Guard,
+    Stage, WriteError,
 };
+pub use cached::{CachedV2, CachedWriteError};
 pub use decode::{decode, decode_salvage};
 pub use digest::survey_digest;
-pub use encode::{encode, encode_with_report, EncodeReport, HistoryCut};
+pub use encode::{
+    encode, encode_validated, encode_validated_with_layout, encode_validated_with_report,
+    encode_with_report, EncodeReport, EncodedLayout, HistoryCut, ValidatedProject,
+};
 pub use error::{DecodeError, EncodeError};
 pub use local::{rename_project, rewrite_local, rewrite_local_keeping_history};
 pub use probe::{probe_bytes, probe_path, probe_path_listing, sniff, Format, Header, ProjectInfo};

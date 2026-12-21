@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { getErrorMessage, invokeIpc } from '../../utils/ipc';
@@ -33,8 +34,19 @@ export function defaultClosureChoice(naming: LoopClosureNaming): number | typeof
 export default function ClosureDialog() {
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
-  const { closeDialog, dialogData, clearMergeStations } = useUIStore();
-  const { createLoopClosure, executeBatch } = useProjectStore();
+  const { closeDialog, dialogData, clearMergeStations } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      clearMergeStations: s.clearMergeStations,
+    })),
+  );
+  const { createLoopClosure, executeBatch } = useProjectStore(
+    useShallow((s) => ({
+      createLoopClosure: s.createLoopClosure,
+      executeBatch: s.executeBatch,
+    })),
+  );
   const editingBlocked = useEditingBlocked();
 
   const stationA = dialogData.stationA as StationRef | undefined;

@@ -29,12 +29,30 @@ pub(super) fn reachable<'a, I>(
 where
     I: IntoIterator<Item = &'a IgnoredWarning>,
 {
-    let uuids = project.shot_uuids();
-    let (live, gone): (Vec<&IgnoredWarning>, Vec<&IgnoredWarning>) =
-        ignores.into_iter().partition(|w| uuids.contains(&w.shot));
-    if gone.is_empty() {
-        return live;
+    let all: Vec<&'a IgnoredWarning> = ignores.into_iter().collect();
+    if all.is_empty() {
+        return all;
     }
+    // Check only the UUIDs actually named by `ignores` instead of cloning every
+    // shot UUID in the project into a HashSet<String>.
+    let mut missing: HashSet<&str> = all.iter().map(|w| w.shot.as_str()).collect();
+    let mut live_uuids: HashSet<&str> = HashSet::with_capacity(missing.len());
+    'scan: for line in project.lines() {
+        for shot in &line.shots {
+            if let Some(found) = missing.take(shot.uuid.as_str()) {
+                live_uuids.insert(found);
+                if missing.is_empty() {
+                    break 'scan;
+                }
+            }
+        }
+    }
+    if missing.is_empty() {
+        return all;
+    }
+    let (live, gone): (Vec<&IgnoredWarning>, Vec<&IgnoredWarning>) = all
+        .into_iter()
+        .partition(|w| live_uuids.contains(w.shot.as_str()));
     let named = named_in_history(gone.iter().map(|w| w.shot.as_str()), history);
     let mut kept = live;
     kept.extend(gone.into_iter().filter(|w| named.contains(w.shot.as_str())));

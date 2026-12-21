@@ -471,6 +471,12 @@ impl AppState {
                 });
             }
         }
+        // Serialize against background display-settings writes to `dest` and
+        // `<dest>.tmp` across the whole install + close span.
+        let io_guard = self
+            .file_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // The open copy's toggles in memory are the authority for its own file.
         let display = if replaces_open {
             self.with_file(|file| file.display_settings().clone())
@@ -495,11 +501,12 @@ impl AppState {
                     notice,
                 });
         if replaces_open {
-            self.close_open_project_locked(&mut project);
+            self.close_open_project_under_io_lock(&mut project, &io_guard, false);
         } else {
             // Installing a cache is itself a completed mutation, even from home.
             self.bump_speleodb_session();
         }
+        drop(io_guard);
         Ok(())
     }
 }

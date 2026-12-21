@@ -384,7 +384,7 @@ impl AppState {
             preview: record.preview,
             changes,
         };
-        self.with_file(|file| file.dirty = true);
+        self.with_file(super::open_file::FileState::mark_dirty);
         let pushed = self
             .undo_stack
             .lock()

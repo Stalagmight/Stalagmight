@@ -29,6 +29,7 @@ import type { CreditEdit, CreditTargets, Project, Line, Shot, SurveyCredit } fro
 import type { PersonLike } from '../../utils/people';
 import { formatNumber } from '../../i18n/format';
 import { toPerson } from '../../store/recentPeople';
+import { findLineById } from '../../utils/findStation';
 
 export interface CreditDetailProps {
   targets: CreditTargets;
@@ -121,7 +122,7 @@ export function useSelectedShots(project: Pick<Project, 'lines'> | null): ShotPi
   return useMemo(() => {
     if (multiSelection.length < 2 || multiSelection.some((s) => s.type !== 'shot')) return null;
     const picks = multiSelection.flatMap((s) => {
-      const line = project?.lines.find((x) => x.id === s.lineId);
+      const line = findLineById(project?.lines, s.lineId);
       const shot = line?.shots.find((x) => x.id === s.shotId);
       return line && shot ? [{ line, shot }] : [];
     });

@@ -12,6 +12,7 @@ import type { Project } from '../types/ipc/Project';
 import type { ProjectStore } from '../store/projectStore';
 import { computeMergeOptions, type MergeOption, type OverlapParams } from './overlapHelpers';
 import { repeatedShots, resolvedReading, type OverlapChoice } from './overlapChoices';
+import { findLineById } from './findStation';
 
 /** The overlap geometry of a suggestion, as the overlap helpers take it. */
 export function overlapParamsOf(s: OrphanPlacementSuggestion): OverlapParams {
@@ -160,8 +161,8 @@ export async function placeSuggestion(
 
   // Fresh lines: the merge above refreshed the project.
   const proj = actions.project();
-  const oLine = proj?.lines.find((s) => s.id === suggestion.orphanLineId);
-  const tLine = proj?.lines.find((s) => s.id === suggestion.targetLineId);
+  const oLine = findLineById(proj?.lines, suggestion.orphanLineId);
+  const tLine = findLineById(proj?.lines, suggestion.targetLineId);
   if (!oLine || !tLine) return merged;
 
   const params = overlapParamsOf(suggestion);

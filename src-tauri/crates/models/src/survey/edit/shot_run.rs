@@ -178,11 +178,10 @@ impl RunLayout {
         for c in 0..self.stale.len() {
             self.refresh(project, c);
         }
-        let held: Vec<bool> = self.anchors.iter().map(|a| a.datum().is_some()).collect();
         let aligned: Vec<bool> = project
             .closures
             .iter()
-            .map(|closure| is_aligned(&self.topology, &held, closure, |s| self.xy_of(s)))
+            .map(|closure| is_aligned(&self.topology, &self.anchors, closure, |s| self.xy_of(s)))
             .collect();
         let current = self.frozen.take().filter(|(was, _)| *was == aligned);
         let (aligned, frozen) = current.unwrap_or_else(|| {

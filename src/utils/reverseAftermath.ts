@@ -64,6 +64,7 @@ import type { Line, LineId, StationRef } from '../types/project';
 import type { ReversedLine } from '../types/ipc/ReversedLine';
 import { selectHasPins, useGasPlanStore } from '../store/gasPlanStore';
 import { useUIStore } from '../store/uiStore';
+import { findLineById } from './findStation';
 import { planAnchorsForRefs, planRefsForAnchors, type PlanAnchor } from './divePlanApi';
 import { TOAST_KEYS } from './toastKeys';
 
@@ -370,6 +371,6 @@ export function applyEditAftermath(
   ui.setHoveredLineId(null);
   const origin = ui.distanceGradientOrigin;
   if (origin === null) return;
-  const line = lines.find((s) => s.id === origin.line_id);
+  const line = findLineById(lines, origin.line_id);
   if (line === undefined || origin.station_index > line.shots.length) dropOrigin();
 }

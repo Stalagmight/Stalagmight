@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findStation } from '../../utils/findStation';
 import { getErrorMessage, invokeIpc } from '../../utils/ipc';
 import { projectIdentityKey } from '../../utils/projectIdentity';
 import type { StationRef } from '../../types/project';
@@ -346,8 +348,16 @@ const EMPTY_PREVIEW_ERRORS: ReadonlyMap<number, string> = new Map();
 
 export default function UnmergeStationsDialog() {
   const { t } = useTranslation();
-  const { closeDialog, dialogData } = useUIStore();
-  const { stations, unmergeStations, unmergeStationPair } = useProjectStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
+  const { stations, unmergeStations, unmergeStationPair } = useProjectStore(
+    useShallow((s) => ({
+      stations: s.stations,
+      unmergeStations: s.unmergeStations,
+      unmergeStationPair: s.unmergeStationPair,
+    })),
+  );
   const projectKey = useProjectStore((s) => projectIdentityKey(s.project));
   const labels = useIdentityLabels();
   const prose = useKeptProse();
@@ -366,7 +376,7 @@ export default function UnmergeStationsDialog() {
     const others =
       fromDialog.length > 0
         ? fromDialog
-        : stations.find((station) => sameStationRef(station.station_ref, stationRef))?.merged_with ?? [];
+        : findStation(stations, stationRef.line_id, stationRef.station_index)?.merged_with ?? [];
     const deduped = new Map<string, StationRef>([[stationRefKey(stationRef), stationRef]]);
     for (const ref of others) deduped.set(stationRefKey(ref), ref);
     return Array.from(deduped.values());
@@ -618,7 +628,7 @@ export default function UnmergeStationsDialog() {
   const nameOf: NameOf = (id, fallback) => answeredName(id, fallback, targetPreview?.collisions, answers);
   // The junction's records: the ones under the station that comes back stay
   // inside it (RS-FX6, P3-12).
-  const junctionRecords = stations.find((station) => stationRef && sameStationRef(station.station_ref, stationRef))?.archived;
+  const junctionRecords = findStation(stations, stationRef?.line_id, stationRef?.station_index)?.archived;
   // The note on earlier letters only when one exists (RS-FX6, P3-13).
   const lettersStay =
     targetPreview?.restored === true &&

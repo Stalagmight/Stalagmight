@@ -520,12 +520,14 @@ Recovery under the destination's name.
 
 `AppState::persist_local_state` rewrites the open file's `speleodb`, `local`
 and `history` members and copies every other member of the file on disk
-verbatim (`stalx_v2::rewrite_local`), behind the guard. It rewrites from the
-bytes the open or the last write of the file kept (`FileState.saved_bytes`,
-used only while their fingerprint is the guard's), so under the `project`
-lock the file is read once, by the guard's check before the rename; without
-kept bytes it reads the file first, checked against the guard, as before.
-Used at once, so these changes are durable without saving the survey:
+verbatim behind the external-modification guard (`stalx_v2::CachedV2` +
+`stalx_v2::write_atomic_slices`). It rewrites from the pre-indexed slices the
+open or last write kept (`FileState.saved_bytes`, used only while its
+fingerprint matches the guard), streaming the immutable survey body directly to
+`<file>.tmp` in a single pass with zero body copies and zero JSON re-parsing,
+while the guard stream-hashes the destination with a fixed 16 KiB buffer
+(`Fingerprint::hash_file`). Without kept bytes it reads the file first, checked
+against the guard. Used so these changes are durable without saving the survey:
 
 - every SpeleoDB state change: a push result, the dirty bit of a linked
   project's first edit, a pull install, the Unwind chain and watermark, the
@@ -533,12 +535,25 @@ Used at once, so these changes are durable without saving the survey:
   to dirty is written at once (`mark_remote_dirty`): later edits restamp
   `last_edit_at` in memory, where the push fence and `local_copy_state` read
   it, and the stamp reaches the file with the next save or local-only save;
-- display-setting toggles (`display_settings.rs`).
+- display-setting toggles (`display_settings.rs` + `display_persist.rs`): UI
+  toggles update `FileState.extras.local.display` immediately in memory
+  (last-toggle-wins) and coalesce rapid consecutive toggles (120 ms debounce,
+  400 ms max wait) onto a single background writer thread that holds only
+  `file_io_lock` during disk I/O (never `project` or `file`), skipping disk I/O
+  entirely if rapid toggles return to the already-on-disk state. Pending
+  display toggles are subsumed by a full save (`save_project`) and flushed
+  durably on project close, project switch, new project, and app exit.
+  External modifications are never overwritten (the guard refuses as usual).
 
-A Recents rename of the open project is durable at once in the same way, but
-rewrites only the name (`stalx_v2::rename_project` behind the guard,
-`recent_projects.rs`); it is not an undo step, and unsaved survey edits stay
-unsaved.
+A Recents rename of the open project is durable at once in the same way,
+rewriting only `summary.name` and `project.name` via `CachedV2::rename_atomic`
+behind the guard (`recent_projects.rs`); it is not an undo step, and unsaved
+survey edits stay unsaved. `save_display_setting` records the toggle
+synchronously in strict IPC arrival order (~microseconds, zero disk I/O) and
+coalesces disk persistence onto the background writer; all blocking
+project-file IPC commands (`save_project`, `save_project_overwriting`,
+`set_project_name_for_path`, `merge_projects`, and recovery commands) run off
+the UI thread via `async fn` + `spawn_blocking`.
 
 While the survey has unsaved changes, a local-only save writes the history the
 file last held, never the in-memory stacks (they describe a body the file does
