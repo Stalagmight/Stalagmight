@@ -179,3 +179,39 @@ describe('dotted slots do not collide (RS-FX5)', () => {
     expect(labels.stationNameTakenOn(branch0, '11')).toBe(MAIN);
   });
 });
+
+describe('planStationLabelOf with mixed closure id types', () => {
+  it('resolves the loop end own station when closure.id is number and shown.loop_closure is bigint', () => {
+    const loopEndRef = { line_id: SIDE, station_index: 0 };
+    const labels = identityLabels({
+      stations: [
+        {
+          station_ref: loopEndRef,
+          coordinates: { x: 0, y: 0, z: 0 },
+          is_zero_datum: false,
+          gps_coordinates: null,
+          merged_with: [],
+          id: 3,
+          name: '0',
+          shown: { id: 0, home_line: MAIN, foreign: true, loop_end: true, loop_closure: 1n },
+        },
+      ],
+      lines: [
+        { id: MAIN, name: 'Main Line' },
+        { id: SIDE, name: 'Side Passage' },
+      ],
+      closures: [
+        {
+          id: 1 as unknown as bigint,
+          archived: {
+            end: 'b',
+            station: { id: 3, name: 'StartRoom', home_line: SIDE },
+            shown_as: { id: 0, name: '0', home_line: MAIN },
+          },
+        },
+      ],
+    });
+    expect(labels.planStation(loopEndRef)).toContain('StartRoom');
+    expect(labels.planStation(loopEndRef)).toContain('Main Line');
+  });
+});

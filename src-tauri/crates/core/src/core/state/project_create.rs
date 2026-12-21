@@ -558,7 +558,7 @@ impl AppState {
                 Ok(())
             },
         );
-        result.map_or_else(|f| f, |()| CommandResult::success())
+        result.map_or_else(|f| f, |r| r.into_result(|()| CommandResult::success()))
     }
 
     /// Set the entrance elevation (one undo step).
@@ -579,7 +579,7 @@ impl AppState {
                 Ok(())
             },
         );
-        result.map_or_else(|f| f, |()| CommandResult::success())
+        result.map_or_else(|f| f, |r| r.into_result(|()| CommandResult::success()))
     }
 
     /// Create a project with progress reporting (the `create_project_full`

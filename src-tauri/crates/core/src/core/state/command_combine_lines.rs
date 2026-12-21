@@ -257,14 +257,14 @@ impl AppState {
             },
         );
         match result {
-            Ok((warnings, identities)) => {
+            Ok(recorded) => recorded.into_result(|(warnings, identities)| {
                 tracing::info!(kept, other, "Combine lines completed");
                 CommandResult::success()
                     .with_line_id(kept)
                     .with_line_ids(vec![kept])
                     .with_warnings(warnings)
                     .with_identities(identities)
-            }
+            }),
             Err(failure) => failure,
         }
     }

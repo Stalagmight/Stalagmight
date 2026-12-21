@@ -55,3 +55,18 @@ export function isReadOnlyFileError(error?: string | null): boolean {
 export function READ_ONLY_FILE_NOTICE(): string {
   return i18n.t('editGate.readOnlyFileNotice');
 }
+
+/**
+ * True when a `CommandResult.error` is a read-only / lock-loss refusal that
+ * `projectStore` (`executeCommand` / `executeUndoRedo`) already surfaced to
+ * the user (the worded read-only toast or the SpeleoDB re-verify divergence
+ * prompt). Callers must not layer a second toast or generic error dialog on
+ * top of it.
+ */
+export function isEditRefusalError(error?: string | null): boolean {
+  return (
+    isEditDisabledError(error) ||
+    isReadOnlyFileError(error) ||
+    isReverifyDivergedError(error)
+  );
+}

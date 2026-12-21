@@ -28,7 +28,7 @@ import { useUIStore } from './uiStore';
 import { splitSecondHalfColor } from '../utils/colors';
 import { surfaceCommandFailure, surfaceSaveFailure } from '../utils/saveFeedback';
 import { useGlobalViewStore } from './globalViewStore';
-import { useSpeleoStore } from './speleoStore';
+import { useSpeleoStore, syncEditDisabled } from './speleoStore';
 import { useExportStore } from './exportStore';
 import type {
   Project,
@@ -90,6 +90,13 @@ import { createProjectHistoryBannerActions, HISTORY_BANNER_CLEARED, type Project
 import { createProjectFileStatusActions, FILE_STATUS_CLEARED, type ProjectFileStatusActions, type ProjectFileStatusState } from './projectFileStatusActions';
 import { createProjectWarningActions, type ProjectWarningActions } from './projectWarningActions';
 import { runProjectSwitch, runConfirmedProjectSwitch, reserveProjectRequest, isProjectRequestCurrent, beginProjectMutation, isProjectMutationCurrent } from '../utils/projectTransition';
+import {
+  captureCommandSession,
+  projectSwitched,
+  sessionChanged,
+  type CommandSession,
+} from './projectSession';
+export { projectSwitched };
 import { releaseFailed, resolveReleaseFailure, settleOpenLockBeforeLeaving } from '../utils/speleoReleaseFailure';
 import { ownSpeleoRelease } from '../utils/speleoLockLost';
 import { TOAST_KEYS } from '../utils/toastKeys';
@@ -531,25 +538,6 @@ function isPartialMultiStepFailure(error: string | null): boolean {
   return parseInt(match[1], 10) > 1;
 }
 
-/**
- * Whether the project changed identity between issuing a command and its reply (#24).
- *
- * `created_at` alone: it is immutable for the life of a project, whereas `file_path` changes on
- * a first save or a Save As - keying on that made the guard reject replies that were perfectly
- * valid and silently leave the frontend's positional refs on the wrong physical station.
- *
- * A missing value on either side is NOT a switch. Before the first refresh the store may hold
- * no project at all, and a closed project resolves to no lines, which the transform builder
- * already reduces to a no-op. Only two DIFFERENT identities mean the reply belongs to a project
- * that is no longer open - and because line ids are small per-project integers, those entries
- * would otherwise match lines in whatever is now open.
- */
-export function projectSwitched(before: string | null, after: string | null): boolean {
-  return before !== null && after !== null && before !== after;
-}
-
-let undoStateRequestSeq = 0;
-
 /** What every seam returns for a request whose project changed out from under it. */
 const PROJECT_CHANGED = 'The project changed before this action could run.';
 
@@ -670,120 +658,72 @@ function clearOpenProjectState(set: (partial: Partial<ProjectStore>) => void): v
 }
 
 export const useProjectStore = create<ProjectStore>((set, get) => {
-  /** True when the project a request was ISSUED against is no longer the open one (#24). */
-  const lostProject = (key: string | null) => projectSwitched(key, get().project?.created_at ?? null);
-  /** Shared helper: invoke IPC command, refresh state on success, mark dirty. */
+  let undoStateRequestSeq = 0;
+  /** True when the session a request was ISSUED against is no longer the current one. */
+  const lostSession = (issued: CommandSession) => sessionChanged(issued, get());
+  /** Shared helper: invoke IPC command, refresh state on real change, mark dirty. */
   const executeCommand = async (
     command: string,
     args: Record<string, unknown> | undefined,
     meta: { purpose: string; fields?: Record<string, unknown> }
   ): Promise<CommandResult> => {
-    // Captured when the user ISSUES the command, not when the queue gets round to it. The two
-    // differ once a mutation can wait behind another: project load/create/close do not go
-    // through the queue, so B can open while this entry is still waiting, and reading the
-    // identity inside the callback would capture B and run A's line ids against B's
-    // lines - which, since line ids are small per-project integers, would mostly RESOLVE.
-    const requestProjectKey = get().project?.created_at ?? null;
-    const requestOpenPath = get().project?.file_path ?? null;
-    const requestOpenGeneration = get().projectOpenGeneration;
-    return runSerialized(() =>
-      executeCommandInner(command, args, meta, requestProjectKey, requestOpenPath, requestOpenGeneration),
-    );
+    // Captured when the user ISSUES the command, not when the queue gets round to it.
+    const issued = captureCommandSession(get());
+    return runSerialized(() => executeCommandInner(command, args, meta, issued));
   };
 
   const executeCommandInner = async (
     command: string,
     args: Record<string, unknown> | undefined,
     meta: { purpose: string; fields?: Record<string, unknown> },
-    requestProjectKey: string | null,
-    requestOpenPath: string | null,
-    requestOpenGeneration: number
+    issued: CommandSession,
   ): Promise<CommandResult> => {
-    // Refuse before the IPC leaves: a command issued against a project that is no longer open
-    // must not mutate whatever replaced it.
-    if (lostProject(requestProjectKey)) return emptyCommandResult(false, PROJECT_CHANGED);
+    // Refuse before the IPC leaves: a command issued against a session that is no longer
+    // current must not mutate whatever replaced it.
+    if (lostSession(issued)) return emptyCommandResult(false, PROJECT_CHANGED);
     try {
-      // #310: anchor the gas-plan pins against the survey as it stands BEFORE this edit - a pin
-      // placed a moment ago may still be sitting on the debounce. No-op for a plan with no pins.
+      // Anchor gas-plan pins against the survey as it stands before this edit.
       const edit = await beforeSurveyEdit(get().project?.lines);
-      // Re-checked AFTER the flush: it is a real IPC round trip, and project load/create/close do
-      // not go through the mutation queue, so a project can open while it is in flight. The guard
-      // above ran before that window existed, and `args` were captured against the OUTGOING
-      // project - whose line ids, being small per-project integers, would mostly RESOLVE in
-      // whatever is now open.
-      if (lostProject(requestProjectKey)) return emptyCommandResult(false, PROJECT_CHANGED);
+      // Re-checked AFTER the flush: a project can open/close while the flush is in flight.
+      if (lostSession(issued)) return emptyCommandResult(false, PROJECT_CHANGED);
       const result = await invokeIpc<CommandResult>(command, args, meta);
       if (result.success) {
-        // Re-resolve those pins BEFORE the refetch: the reach-field effect keys on modified_at,
-        // so a stale pin sent here would paint a route through the wrong station for a frame.
-        if (!lostProject(requestProjectKey)) await afterSurveyEdit(edit);
+        if (result.no_change || lostSession(issued)) return result;
+        // Re-resolve those pins BEFORE the refetch.
+        await afterSurveyEdit(edit);
+        if (lostSession(issued)) return result;
         await get().refreshProjectState();
-        // The frontend's own POSITIONAL refs (the distance-gradient origin) are mirrored HERE
-        // rather than by the caller, so a reverse
-        // and an undo can never interleave: both routes now apply their aftermath in the same
-        // place, in completion order, immediately after the refresh they belong to. A dialog
-        // continuation doing it later could land AFTER a concurrent undo had already mirrored
-        // the origin back, re-applying the forward shift onto restored numbering - silently,
-        // since every index stays in range.
-        if (!lostProject(requestProjectKey)) {
-          applyEditAftermath(result.reversed_lines, get().project?.lines ?? [], edit);
-        }
+        if (lostSession(issued)) return result;
+        applyEditAftermath(result.reversed_lines, get().project?.lines ?? [], edit);
         set({ isDirty: true });
-        // Names the action changed on its own (rule L letters, restored
-        // archived stations, RS 7): one notice per action.
         notifyIdentityChanges(result, (lineId) =>
           lineNameOf({ lines: get().project?.lines, surveyData: get().surveyData }, lineId),
         );
         noteImportResolvedDeferredSave(command, result, set);
-        // #204: mirror the backend's mark_remote_dirty so the SpeleoDB action shell
-        // knows there are un-pushed edits (drives the button's push&release-with-
-        // comment flow). No-op for a local project (no link).
-        //
-        // [#303] Both halves, not just the dirty bit: `execute` pairs mark_remote_dirty
-        // with speleodb_forget_unwind_position (commands.rs:757-761), so a forward edit
-        // also stops the copy being "merely unwound". Mirroring through `markDirty`
-        // alone was a no-op here - an unwound copy is already dirty - which left the
-        // discard prompts offering to throw away the edit that just landed.
+        // Mirror both the SpeleoDB dirty bit and forward-edit mark for linked copies.
         useSpeleoStore.getState().markForwardEdit();
       } else {
-        // executeCommand used to be SILENT on a rejected CommandResult (no refresh,
-        // no feedback). That left optimistic UI desynced from backend truth - the
-        // #191 read-only edit gate's "shots vanish on drag" bug: a committed drag
-        // preview stayed rendered because the success-only refresh never fired.
-        // ALWAYS re-sync the view to backend truth, discarding the phantom edit.
+        if (lostSession(issued)) return result;
         await get().refreshProjectState();
-        // Surface a read-only rejection (EDIT_DISABLED) as a single friendly notice
-        // across ALL edit paths (drag, dialogs, shortcuts) - a blocked drag was
-        // otherwise a silent no-op. Other failures keep their existing handling
-        // (dialogs show an inline error), so validation errors aren't double-toasted.
-        // Full edit-state UX (suppress this, offer "Start editing") is owned by #204.
-        // #202: a re-verify divergence (lost lock / moved tip) routes to the
-        // divergence prompt instead of the plain read-only notice - the dialog is
-        // the feedback, and the backend already dropped its edit gate.
+        if (lostSession(issued)) return result;
         if (isReverifyDivergedError(result.error)) {
           useSpeleoStore.getState().notifyReverifyDivergence();
         } else {
           const current = get();
-          const projectChanged = lostProject(requestProjectKey)
-            || current.projectOpenGeneration !== requestOpenGeneration
-            || (requestOpenPath !== null && current.project?.file_path !== requestOpenPath);
+          const projectChanged = issued.openPath !== null && current.project?.file_path !== issued.openPath;
           surfaceCommandFailure(result.error, {
             command,
             args,
-            openPath: requestOpenPath,
+            openPath: issued.openPath,
             projectSwitched: projectChanged,
           });
         }
       }
       return result;
     } catch (e) {
-      // A genuine IPC/transport rejection (rare - distinct from a returned
-      // {success:false}) would otherwise skip the re-sync above and strand an
-      // optimistic edit (a committed drag preview) hidden forever - the same
-      // "vanishing shots" failure. Re-sync the view first (the re-render drains
-      // the scheduled drag-preview restore), THEN re-throw so every caller's
-      // existing error handling (dialog catch blocks, etc.) is unchanged.
-      await get().refreshProjectState();
+      if (!lostSession(issued)) {
+        await get().refreshProjectState();
+      }
       throw e;
     }
   };
@@ -796,10 +736,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     toastId: string,
     checkPartialFailure: boolean,
   ): Promise<CommandResult> => {
-    // Captured at ISSUE time - see `executeCommand`.
-    const requestProjectKey = get().project?.created_at ?? null;
+    const issued = captureCommandSession(get());
     return runSerialized(() =>
-      executeUndoRedoInner(command, args, meta, toastId, checkPartialFailure, requestProjectKey)
+      executeUndoRedoInner(command, args, meta, toastId, checkPartialFailure, issued)
     );
   };
 
@@ -809,55 +748,35 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     meta: { purpose: string; fields?: Record<string, unknown> },
     toastId: string,
     checkPartialFailure: boolean,
-    requestProjectKey: string | null,
+    issued: CommandSession,
   ): Promise<CommandResult> => {
-    if (lostProject(requestProjectKey)) return emptyCommandResult(false, PROJECT_CHANGED);
-    let result: CommandResult;
-    // #24: undoing (or redoing) a reverse renumbers station i back to N - i, so
-    // every positional StationRef the frontend holds - the gas-plan pins, the
-    // distance-gradient origin - keeps its index and starts naming the OPPOSITE
-    // physical station, silently and persistably. The backend reports what it
-    // renumbered on the result (undo/redo of a reverse re-reverses the same
-    // lines), one entry per reversing STEP with the shot count in force at it,
-    // so compose them and re-mirror once the refreshed state lands. Absent on
-    // everything else, which is the common case and costs nothing.
+    if (lostSession(issued)) return emptyCommandResult(false, PROJECT_CHANGED);
+    let result: CommandResult = emptyCommandResult(false, PROJECT_CHANGED);
     let reversedLines: readonly ReversedLine[] | undefined;
     let edit: SurveyEdit | undefined;
+    let shouldRefresh = false;
     try {
       edit = await beforeSurveyEdit(get().project?.lines); // #310, see executeCommandInner
-      // Re-checked after the flush for the same reason executeCommandInner does: the flush is a
-      // real round trip, and a project can open across it while `args` still name the outgoing
-      // one. Returning from inside the `try` still runs the `finally`, which is correct rather
-      // than merely tolerable: its remap and its aftermath carry the same guard and skip
-      // themselves, and the refresh simply re-reads whatever is now open -
-      // exactly what already happens today when the switch is caught one guard later.
-      if (lostProject(requestProjectKey)) return emptyCommandResult(false, PROJECT_CHANGED);
+      if (lostSession(issued)) return result;
       result = await invokeIpc<CommandResult>(command, args, meta);
+      if (lostSession(issued)) return result;
       if (result.success) {
+        if (result.no_change) return result;
+        shouldRefresh = true;
         reversedLines = result.reversed_lines;
         set({ isDirty: true });
-        // #204: an undo/redo mutates the remote project too - mirror the backend
-        // dirty bit into the SpeleoDB store (no-op for a local project).
         useSpeleoStore.getState().markDirty();
       } else {
+        shouldRefresh = true;
         if (checkPartialFailure && isPartialMultiStepFailure(result.error)) {
           set({ isDirty: true });
           useSpeleoStore.getState().markDirty();
-          // A partial multi-step failure still renumbered: the steps BEFORE the
-          // failing one already flipped their lines and cannot be rolled back,
-          // which is why the backend attaches the entries it applied to the
-          // failure return too. Dropping them here would leave the plan pins and
-          // the distance origin mirrored onto the opposite physical stations with
-          // no error the user could connect to it.
           reversedLines = result.reversed_lines;
         }
-        // A read-only rejection (EDIT_DISABLED) gets the same friendly notice +
-        // dedup key as executeCommand, not the raw coded string - mashing Ctrl+Z
-        // on a read-only remote project shows one tidy toast, not "EDIT_DISABLED:…".
-        // A #202 re-verify divergence routes to the divergence prompt instead.
         if (isReverifyDivergedError(result.error)) {
           useSpeleoStore.getState().notifyReverifyDivergence();
         } else if (isEditDisabledError(result.error)) {
+          if (issued.openPath === null || get().project?.file_path === issued.openPath) syncEditDisabled();
           useUIStore.getState().showToast(READ_ONLY_EDIT_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
         } else if (isReadOnlyFileError(result.error)) {
           useUIStore.getState().showToast(READ_ONLY_FILE_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
@@ -867,23 +786,19 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
       }
     } catch (e) {
       result = emptyCommandResult(false, String(e));
-      useUIStore.getState().showToast(result.error ?? i18n.t('editGate.commandFailed'), toastId, 'error');
+      if (!lostSession(issued)) {
+        shouldRefresh = true;
+        useUIStore.getState().showToast(result.error ?? i18n.t('editGate.commandFailed'), toastId, 'error');
+      }
     } finally {
-      // #310: re-resolve the plan pins before the refetch (see executeCommandInner). In the
-      // `finally` because a PARTIAL multi-step undo renumbered too, and its pins need it just
-      // as much as a clean one's do.
-      if (!lostProject(requestProjectKey)) await afterSurveyEdit(edit);
-      await get().refreshProjectState();
-      // #24: same project-switch guard as executeCommand. Line ids are small per-project
-      // integers, so entries from the OUTGOING project would otherwise match lines in
-      // whatever is now open and mirror that project's origin instead.
-      // The per-step counts come off the wire; the REFRESHED project supplies only
-      // the range to clamp into, which is the numbering the origin now has to fit.
-      // A multi-step undo_to can walk past a CreateShot, so the post-range count
-      // is NOT the divisor the earlier steps mirrored against - composing the
-      // entries is what keeps those steps landing on the right station.
-      if (!lostProject(requestProjectKey)) {
-        applyEditAftermath(reversedLines, get().project?.lines ?? [], edit);
+      if (shouldRefresh && !lostSession(issued)) {
+        await afterSurveyEdit(edit);
+        if (!lostSession(issued)) {
+          await get().refreshProjectState();
+        }
+        if (!lostSession(issued)) {
+          applyEditAftermath(reversedLines, get().project?.lines ?? [], edit);
+        }
       }
     }
     return result;
@@ -1519,52 +1434,34 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   },
 
   refreshProjectState: async () => {
-    // The project this refresh is for (#24's identity, `created_at`). A load or a close does
-    // not wait for an in-flight refresh, so its reply may land after the store moved on.
-    const requestProjectKey = get().project?.created_at ?? null;
+    const issued = captureCommandSession(get());
     try {
       debugLog('[projectStore] refreshProjectState: invoking get_project_state...');
       const state = await invokeIpc<ProjectState | null>('get_project_state', undefined, {
         purpose: 'refresh project state in UI',
       });
       debugLog('[projectStore] refreshProjectState: got state, lines:', state?.project?.lines?.length);
-      // Dropped whole when the store holds another project by now, or none after holding one
-      // (a close): the reply would paint the old project over what replaced it. A store that
-      // held nothing yet (a refresh that installs the project) has not moved.
-      const currentProjectKey = get().project?.created_at ?? null;
-      const storeMoved =
-        projectSwitched(requestProjectKey, currentProjectKey) ||
-        (requestProjectKey !== null && currentProjectKey === null);
-      if (state && !storeMoved) {
-        // Build the SoA layout alongside the legacy shapes for the
-        // duration of the Phase-A migration. After Phase A.6 this is
-        // the only shape stored; project loses .lines[i].shots.
+      if (lostSession(issued)) return;
+      if (state) {
         const surveyData = withGpsFixFlags(surveyDataFromLegacy(state.project.lines, state.stations), state.project.zero_datums);
         set({
           project: state.project,
           projectTreeGeneration: nextProjectTreeGeneration(),
           stations: state.stations,
           surveyData,
-          // Any edit changes measured geometry → the cached adjusted view is stale.
-          // Drop it; the map re-fetches lazily if the adjusted mode is active.
           stationsAdjusted: null,
           surveyDataAdjusted: null,
           stats: state.stats,
           frozenShots: state.frozen_shots,
         });
-        // A deleted (or undone) Section leaves the hidden list (#327). Only against the
-        // project the refresh was issued for: when the backend had already switched (a load
-        // whose reply is not in the store yet), the reply's Sections are another project's,
-        // and the prune would drop valid hidden ids and save that into the newly open file.
-        // (A tree replacement that changes `created_at` skips one prune; the next refresh,
-        // issued against the new tree, prunes.)
-        if (!projectSwitched(requestProjectKey, state.project.created_at ?? null)) {
+        if (!projectSwitched(issued.projectKey, state.project.created_at ?? null)) {
           useUIStore.getState().pruneHiddenSections(state.project.cave_sections);
         }
       }
+      const afterInstall = captureCommandSession(get());
       debugLog('[projectStore] refreshProjectState: calling refreshUndoState...');
       await get().refreshUndoState();
-      // Also refresh warnings
+      if (lostSession(afterInstall)) return;
       await get().refreshWarnings();
       debugLog('[projectStore] refreshProjectState: done');
     } catch (e) {
@@ -1986,16 +1883,16 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
 
   refreshUndoState: async () => {
     const seq = ++undoStateRequestSeq;
-    const projectBefore = get().project;
-    const requestProjectKey = projectBefore?.created_at ?? null;
+    const hadProject = get().project !== null;
+    const issued = captureCommandSession(get());
     try {
       const [canUndo, canRedo] = await Promise.all([
         invokeIpc<boolean>('can_undo', undefined, { purpose: 'check undo availability' }),
         invokeIpc<boolean>('can_redo', undefined, { purpose: 'check redo availability' }),
       ]);
-      const projectAfter = get().project;
-      if (seq !== undoStateRequestSeq || (projectBefore === null) !== (projectAfter === null) || projectSwitched(requestProjectKey, projectAfter?.created_at ?? null)) return;
-      set({ canUndo, canRedo });
+      if (seq === undoStateRequestSeq && hadProject === (get().project !== null) && !lostSession(issued)) {
+        set({ canUndo, canRedo });
+      }
     } catch (e) {
       console.error('Failed to refresh undo state:', e);
     }
@@ -2133,11 +2030,47 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   },
 
   setProjectNameForPath: async (path: string, name: string) => {
-    return executeCommand(
-      'set_project_name_for_path',
-      { path, name },
-      { purpose: 'rename a recent project', fields: { path } }
-    );
+    const issued = captureCommandSession(get());
+    const hadOpenProject = issued.projectKey !== null || issued.openPath !== null;
+    return runSerialized(async () => {
+      if (lostSession(issued) || (!hadOpenProject && get().project !== null)) {
+        return emptyCommandResult(false, PROJECT_CHANGED);
+      }
+      const result = await invokeIpc<CommandResult>(
+        'set_project_name_for_path',
+        { path, name },
+        { purpose: 'rename a recent project', fields: { path } },
+      );
+      if (result.success) {
+        if (!result.no_change && hadOpenProject && !lostSession(issued) && get().project !== null) {
+          await get().refreshProjectState();
+          if (!lostSession(issued) && get().project !== null) {
+            useSpeleoStore.getState().markForwardEdit();
+            try {
+              const dirty = await invokeIpc<boolean>('has_unsaved_changes', undefined, {
+                purpose: 'sync unsaved-changes state after renaming open project',
+              });
+              if ((typeof dirty === 'boolean' ? dirty : true) && !lostSession(issued)) {
+                set({ isDirty: true });
+              }
+            } catch {
+              if (!lostSession(issued)) set({ isDirty: true });
+            }
+          }
+        }
+      } else {
+        const current = get();
+        const currentOpenPath = current.project?.file_path ?? null;
+        const projectChanged = lostSession(issued) || issued.openPath !== currentOpenPath;
+        surfaceCommandFailure(result.error, {
+          command: 'set_project_name_for_path',
+          args: { path, name },
+          openPath: issued.openPath,
+          projectSwitched: projectChanged,
+        });
+      }
+      return result;
+    });
   },
 
   parseGpx: async (path: string) => {

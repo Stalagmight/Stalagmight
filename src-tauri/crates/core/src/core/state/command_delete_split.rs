@@ -302,7 +302,7 @@ impl AppState {
             },
         );
         match result {
-            Ok((new_line_id, (warnings, identities))) => {
+            Ok(recorded) => recorded.into_result(|(new_line_id, (warnings, identities))| {
                 tracing::info!(
                     line_id,
                     shot_id,
@@ -314,7 +314,7 @@ impl AppState {
                     .with_line_id(new_line_id)
                     .with_warnings(warnings)
                     .with_identities(identities)
-            }
+            }),
             Err(failure) => failure,
         }
     }
@@ -406,7 +406,7 @@ impl AppState {
             },
         );
         match result {
-            Ok((new_line_id, (warnings, identities))) => {
+            Ok(recorded) => recorded.into_result(|(new_line_id, (warnings, identities))| {
                 tracing::info!(
                     line_id,
                     new_line_id,
@@ -417,7 +417,7 @@ impl AppState {
                     .with_line_id(new_line_id)
                     .with_warnings(warnings)
                     .with_identities(identities)
-            }
+            }),
             Err(failure) => failure,
         }
     }
@@ -498,7 +498,7 @@ impl AppState {
             },
         );
         match result {
-            Ok((warnings, identities)) => {
+            Ok(recorded) => recorded.into_result(|(warnings, identities)| {
                 tracing::info!(
                     line_id,
                     purpose = "gap-close a deleted shot range",
@@ -508,7 +508,7 @@ impl AppState {
                     .with_line_id(line_id)
                     .with_warnings(warnings)
                     .with_identities(identities)
-            }
+            }),
             Err(failure) => failure,
         }
     }
@@ -582,7 +582,7 @@ impl AppState {
             },
         );
         match result {
-            Ok((warnings, identities)) => {
+            Ok(recorded) => recorded.into_result(|(warnings, identities)| {
                 tracing::info!(
                     line_id,
                     shot_id,
@@ -592,7 +592,7 @@ impl AppState {
                 CommandResult::success()
                     .with_warnings(warnings)
                     .with_identities(identities)
-            }
+            }),
             Err(failure) => failure,
         }
     }

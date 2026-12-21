@@ -154,7 +154,10 @@ fn walls_unit_conversion_note(any_feet_units: bool) -> Option<String> {
 /// failed save. Returning a hard failure here would make the UI treat the import as
 /// failed, never mark dirty, and silently lose the imported data on exit.
 fn finalize_deferred_import(state: &AppState, import_result: CommandResult) -> CommandResult {
-    if !import_result.success || !state.initial_save_deferred() {
+    if !import_result.success
+        || import_result.no_change == Some(true)
+        || !state.initial_save_deferred()
+    {
         return import_result;
     }
     let saved = crate::commands::project::save_project_impl(state, None);
@@ -1136,6 +1139,41 @@ mod receipt_tests {
         let reopened = AppState::new().expect("state");
         assert!(reopened.execute(Command::OpenProject { path }).success);
         assert_eq!(reopened.get_undo_stack().len(), 1, "the import's entry");
+    }
+
+    #[test]
+    fn an_empty_no_change_import_does_not_persist_a_deferred_project() {
+        use crate::models::ImportLineConfig;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("deferred-empty.stalx");
+        let state = AppState::new().expect("state");
+        let mut project = crate::models::survey::Project::new("Deferred Empty", None);
+        project.file_path = Some(path.clone());
+        state.set_project_for_tests(project);
+        state.set_initial_save_deferred_for_tests(true);
+
+        let imported = state.execute_import_lines(
+            Vec::<ImportLineConfig>::new(),
+            Vec::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            VirtualShotMode::Auto,
+        );
+        assert_eq!(imported.no_change, Some(true));
+
+        let result = finalize_deferred_import(&state, imported);
+        assert!(result.success);
+        assert_eq!(result.no_change, Some(true));
+        assert!(
+            !path.exists(),
+            "a no-change import must not create the deferred .stalx file on disk"
+        );
+        assert!(
+            state.initial_save_deferred(),
+            "initial_save_deferred must remain true when nothing was imported"
+        );
     }
 
     #[test]

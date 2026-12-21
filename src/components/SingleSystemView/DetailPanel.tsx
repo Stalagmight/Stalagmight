@@ -4,7 +4,11 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { selectDistanceOverlayActive } from '../../store/displaySelectors';
 import { useUIStore, type Selection } from '../../store/uiStore';
-import { useEditingBlocked } from '../../hooks/useEditingBlocked';
+import {
+  useEditingBlocked,
+  useEditingBlockedNotice,
+  notifyIfEditingBlocked,
+} from '../../hooks/useEditingBlocked';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { Panel } from '../common/Panel';
@@ -40,6 +44,7 @@ import { StationOtherLines } from './StationOtherLines';
 import { StationNameRows } from './StationNames';
 import { useProse } from '../../hooks/useProse';
 import { Prose } from '../common/Prose';
+import { closureIdKey, sameClosureId } from '../../utils/closures';
 import { removeClosureAsking } from '../../utils/keptStationActions';
 import { StationOtherLineShots } from './StationOtherLineShots';
 import { warningKey, warningMessageTestId, warningOpenShotTestId, warningResolveTestId, warningUndoResolveTestId } from '../../utils/testId';
@@ -218,6 +223,8 @@ type WarningFlow =
 // the resolve flow would act on the wrong datum (issue #57 / Codex).
 function WarningsContent({ warnings, project, onWarningClick }: WarningsContentProps) {
   const { t } = useTranslation();
+  const editingBlocked = useEditingBlocked();
+  const editingBlockedNotice = useEditingBlockedNotice();
   const { unresolveWarning } = useProjectStore(
     useShallow((s) => ({ unresolveWarning: s.unresolveWarning })),
   );
@@ -302,7 +309,8 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
 
   const handleUndoResolve = (e: React.MouseEvent, warning: ProjectWarning) => {
     e.stopPropagation();
-    unresolveWarning(warning.lineId, warning.shotId, warning.code);
+    if (notifyIfEditingBlocked()) return;
+    void unresolveWarning(warning.lineId, warning.shotId, warning.code);
   };
 
   const startResolve = (e: React.MouseEvent, warning: ProjectWarning) => {
@@ -473,6 +481,15 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
           </div>
         );
       })()}
+      {editingBlockedNotice && (
+        <div
+          className="mb-2 mx-2 px-2 py-1.5 rounded bg-background-50 text-xs text-text-secondary shrink-0"
+          role="status"
+          data-testid="warnings-readonly-notice"
+        >
+          {editingBlockedNotice}
+        </div>
+      )}
       <div ref={listParentRef} className="flex-1 min-h-0 overflow-auto" role="list" aria-label={t('detailPanel.tabs.warnings')}>
         <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative' }}>
           {rowVirtualizer.getVirtualItems().map((vItem) => {
@@ -497,10 +514,13 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
             {/* Action button floats right so the warning text wraps around it
                 (issue #57) instead of the button reserving its own column. */}
             {warning.isResolved ? (
-              <button onClick={(e) => handleUndoResolve(e, warning)}
+              <button
+                type="button"
+                onClick={(e) => handleUndoResolve(e, warning)}
+                disabled={editingBlocked}
                 data-testid={warningUndoResolveTestId(warning)}
-                className="float-right ml-2 text-xs px-2 py-0.5 rounded bg-background-50 hover:bg-background text-text-secondary"
-                title={t('detailPanel.warnings.markUnresolved')}
+                className="float-right ml-2 text-xs px-2 py-0.5 rounded bg-background-50 hover:bg-background text-text-secondary disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-background-50"
+                title={editingBlockedNotice ?? t('detailPanel.warnings.markUnresolved')}
               >
                 {t('common.actions.undo')}
               </button>
@@ -1521,35 +1541,37 @@ function ClosuresSection({
     return stationKeySet.has(`${ref.line_id}:${ref.station_index}`);
   };
 
-  // Precompute loop closures map for O(1) lookups
+  // Precompute loop closures map for O(1) lookups (keyed canonically so
+  // number and bigint closure ids match by value).
   const closureMap = useMemo(() => {
-    const map = new Map<bigint, LoopClosure>();
+    const map = new Map<string, LoopClosure>();
     for (const lc of loopClosures) {
-      map.set(lc.id, lc);
+      map.set(closureIdKey(lc.id), lc);
     }
     return map;
   }, [loopClosures]);
 
-  // Group closures by closure_id and sort deterministically
+  // Group closures by canonical closure_id and sort deterministically
   const sortedGroups = useMemo(() => {
-    const grouped = new Map<bigint, ClosureRef[]>();
+    const grouped = new Map<string, { closureId: bigint; refs: ClosureRef[] }>();
     for (const c of closures) {
-      const existing = grouped.get(c.closure_id);
+      const key = closureIdKey(c.closure_id);
+      const existing = grouped.get(key);
       if (existing) {
-        existing.push(c);
+        existing.refs.push(c);
       } else {
-        grouped.set(c.closure_id, [c]);
+        grouped.set(key, { closureId: c.closure_id, refs: [c] });
       }
     }
 
     // Sort: direct closures first, then transitive; tiebreak by closure_id ascending
-    return Array.from(grouped.entries()).sort(([idA, refsA], [idB, refsB]) => {
-      const aHasDirect = refsA.some((r) => !r.is_transitive);
-      const bHasDirect = refsB.some((r) => !r.is_transitive);
+    return Array.from(grouped.entries()).sort(([, groupA], [, groupB]) => {
+      const aHasDirect = groupA.refs.some((r) => !r.is_transitive);
+      const bHasDirect = groupB.refs.some((r) => !r.is_transitive);
       if (aHasDirect && !bHasDirect) return -1;
       if (!aHasDirect && bHasDirect) return 1;
-      if (idA < idB) return -1;
-      if (idA > idB) return 1;
+      if (groupA.closureId < groupB.closureId) return -1;
+      if (groupA.closureId > groupB.closureId) return 1;
       return 0;
     });
   }, [closures]);
@@ -1583,9 +1605,8 @@ function ClosuresSection({
       </button>
       {expanded && (
         <div className="mt-1 space-y-2" id={contentId} data-testid="closures-section-content">
-          {sortedGroups.map(([closureId, refs]) => {
-            const closureIdLabel = closureId.toString();
-            const closure = closureMap.get(closureId);
+          {sortedGroups.map(([closureIdLabel, { closureId, refs }]) => {
+            const closure = closureMap.get(closureIdLabel);
             const directRefs = refs.filter((r) => !r.is_transitive);
             const transitiveRefs = refs.filter((r) => r.is_transitive);
 
@@ -1667,7 +1688,7 @@ function ClosuresSection({
                     title="Remove Closure"
                     aria-label={refs[0] ? `Remove closure with ${labels.station(refs[0].station_ref, true)}` : 'Remove closure'}
                     data-testid={`detail-remove-closure-${closureIdLabel}`}
-                    disabled={editingBlocked || !closure || removingClosureId === closureId}
+                    disabled={editingBlocked || !closure || sameClosureId(removingClosureId, closureId)}
                   >
                     <LinkOffIcon size={14} />
                   </button>
@@ -1681,7 +1702,7 @@ function ClosuresSection({
                     })}
                   </div>
                 ) : (
-                  <div className="text-xs text-text-secondary" data-testid={`closure-metrics-${closureId}`}>
+                  <div className="text-xs text-text-secondary" data-testid={`closure-metrics-${closureIdLabel}`}>
                     {t('detailPanel.closures.unavailable')}
                   </div>
                 )}

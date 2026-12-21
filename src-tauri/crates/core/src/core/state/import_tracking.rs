@@ -89,9 +89,11 @@ impl AppState {
             },
         );
         match recorded {
-            Ok(()) => {
-                tracing::info!(what = label, "Tracked import hashes");
-                CommandResult::success()
+            Ok(recorded) => {
+                if recorded.changed {
+                    tracing::info!(what = label, "Tracked import hashes");
+                }
+                recorded.into_result(|()| CommandResult::success())
             }
             Err(failure) => failure,
         }
