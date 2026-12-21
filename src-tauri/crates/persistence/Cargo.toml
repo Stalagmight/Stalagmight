@@ -41,7 +41,6 @@ uuid = { workspace = true, features = ["v4", "v5"] }
 ryu = { workspace = true }
 itoa = { workspace = true }
 memchr = { workspace = true }
-simdutf8 = { workspace = true }
 sha2 = { workspace = true }
 # The frozen 0.6.0 model and SQLite reader: old `.stalx` files are opened
 # exactly as 0.6.0 opened them and migrated into `models::survey`

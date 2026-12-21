@@ -93,7 +93,9 @@ impl Opened {
         ) else {
             return true;
         };
-        Fingerprint::read(path, expected.len).is_ok_and(|(_, found)| found.same_content(expected))
+        // Stream SHA-256 directly without allocating a full-file buffer under
+        // the `project` mutex (H13 / OPT-02).
+        Fingerprint::hash_file(path, expected.len).is_ok_and(|found| found.same_content(expected))
     }
 }
 
@@ -503,7 +505,13 @@ impl AppState {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.bump_speleodb_session();
-            self.speleodb_commit_open_gate(&mut session, link.as_ref(), carry_from);
+            // FC-1 / H5: never carry an active edit gate across a reload/swap
+            // into a file open read-only (e.g. a newer-version tip).
+            self.speleodb_commit_open_gate(
+                &mut session,
+                link.as_ref(),
+                if read_only { None } else { carry_from },
+            );
         }
         self.bump_revision();
         *self

@@ -2702,3 +2702,17 @@ fn walls_feet_and_trig_output_floats_round_to_tenth_mm_and_millidegree() {
         "expected <= 4 decimal places for depth_out, got {depth_str}"
     );
 }
+
+/// H2: rounding output floats must NOT clamp out-of-range inclinations to
+/// [-90, 90], so `Validator` still reports non-ignorable `INVALID_PITCH`.
+#[test]
+fn walls_out_of_range_pitch_is_preserved_not_clamped() {
+    let srv = "#UNITS meters ORDER=DAV\n\
+               A1 A2 10 90 95\n";
+    let (configs, _, _) = convert_one(parse_srv(srv));
+    let pitch = configs[0].shots[0].pitch_in.unwrap();
+    assert!(
+        pitch.abs() > 90.0,
+        "out-of-range pitch must not be clamped to [-90, 90], got {pitch}"
+    );
+}

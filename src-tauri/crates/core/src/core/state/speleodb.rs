@@ -946,15 +946,6 @@ impl AppState {
         // commit far below re-checks the generation before opening the gate, so a
         // teardown landing inside the network window refuses instead of committing
         // onto a torn-down world (F7). See `speleodb_session`.
-        // FC-1: never acquire or hold the exclusive SpeleoDB server write lock
-        // on a file open read-only (e.g. a 0.7.0 file with unknown `requires`
-        // or tier-1 fields): this build refuses every edit and save anyway.
-        if self.with_file(|file| file.extras.read_only.is_some()) {
-            return Err(local_dto(SpeleoDbError::Io(
-                "This project was made with a newer Stalagmight; it is open read-only and cannot be edited"
-                    .to_owned(),
-            )));
-        }
         let (entry_gen, link) = self.speleodb_session_snapshot()?;
         let (endpoint, token) = self.speleodb_active_token().map_err(local_dto)?;
         if normalize_endpoint(&endpoint) != normalize_endpoint(&link.endpoint) {
@@ -1310,14 +1301,21 @@ impl AppState {
                         return Err(local_dto(e));
                     }
                 };
-                // FC-1: if fast-forward pulled a newer-version read-only tip,
-                // release the lock instead of committing an uneditable session.
+                // FC-1 / H5: if fast-forward pulled a newer-version read-only
+                // tip, always unwind the lock using the post-FF generation
+                // (`entry_gen + 1`) so it is released (or recorded unbound on
+                // transient network failure) instead of permanently stranded.
                 if self.with_file(|file| file.extras.read_only.is_some()) {
                     let err = SpeleoDbError::Io(
                         "The latest revision was made with a newer Stalagmight; it is open read-only and cannot be edited"
                             .to_owned(),
                     );
-                    release_unless_kept(Some(&err));
+                    self.speleodb_unwind_unless_kept(
+                        false,
+                        Some(&err),
+                        &unwind_params,
+                        entry_gen.wrapping_add(1),
+                    );
                     return Err(local_dto(err));
                 }
                 // The prepared replacement commits exactly one session boundary.

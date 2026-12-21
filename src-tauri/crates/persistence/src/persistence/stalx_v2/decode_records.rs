@@ -66,6 +66,8 @@ const MAX_EXPANDED_ALIAS_BYTES: usize = 64 * 1024 * 1024;
 /// State shared by every reader of one decode.
 pub(super) struct Ctx<'l> {
     limits: &'l CountLimits,
+    /// File byte cap from `DecodeOptions`, used to scale expansion budgets (C1).
+    max_file_bytes: u64,
     counts: [usize; Limit::ALL.len()],
     expanded_alias_bytes: usize,
     pub(super) loc: Loc,
@@ -80,9 +82,10 @@ pub(super) struct Ctx<'l> {
 }
 
 impl<'l> Ctx<'l> {
-    pub(super) fn new(limits: &'l CountLimits) -> Self {
+    pub(super) fn new(limits: &'l CountLimits, max_file_bytes: u64) -> Self {
         Self {
             limits,
+            max_file_bytes,
             counts: [0; Limit::ALL.len()],
             expanded_alias_bytes: 0,
             loc: Loc::Member("file"),
@@ -434,12 +437,15 @@ fn u1_aliases_to_records<E: de::Error>(
             Some(line) if named.insert(line) => vec![line],
             _ => Vec::new(),
         };
+        let max_alias_bytes = usize::try_from(ctx.max_file_bytes)
+            .unwrap_or(MAX_EXPANDED_ALIAS_BYTES)
+            .min(MAX_EXPANDED_ALIAS_BYTES);
         let name = match alias.name {
             Some(name) => name,
             None => {
                 ctx.expanded_alias_bytes =
                     ctx.expanded_alias_bytes.saturating_add(station.name.len());
-                if ctx.expanded_alias_bytes > MAX_EXPANDED_ALIAS_BYTES {
+                if ctx.expanded_alias_bytes > max_alias_bytes {
                     return Err(ctx.fail(DecodeError::TooComplex {
                         limit: Limit::Archived,
                         max: ctx.limits.archived,

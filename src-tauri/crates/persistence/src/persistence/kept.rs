@@ -23,10 +23,17 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
+use std::sync::Arc;
 
 use crate::models::prose::{self, ProsePart, ProseStation};
-use crate::models::survey::{ClosureEnd, ClosureId, LetteredStation, Project, RecordIndex};
+use crate::models::survey::{
+    rule_k_pair, ClosureEnd, ClosureId, LetteredStation, Project, RecordIndex, SlotTexts,
+};
 use crate::models::{LineId, StationId};
+
+/// Maximum cumulative string bytes emitted into `IdentityChanges` notices in
+/// one upgrade pass, stopping hub-name OOM amplification (C1).
+const MAX_NOTICE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Asked inside the upgrade's long steps (once per line or junction) and
 /// between them: `Err` stops the upgrade, for a reader with a deadline
@@ -155,8 +162,8 @@ pub(crate) struct ShownBefore {
     /// identities through the upgrade, so this names the same identity
     /// after it.
     pub(crate) identity: StationId,
-    pub(crate) name: String,
-    pub(crate) comment: Option<String>,
+    pub(crate) name: Arc<str>,
+    pub(crate) comment: Option<Arc<str>>,
 }
 
 /// What a project with per-line junction identities showed, taken before
@@ -175,9 +182,9 @@ impl Before {
     /// (its name; its comment, or under [`Comments::Shared`] the station's);
     /// else the node's own identity, or at a node a closure archives its
     /// kept end's (only a file written with kept stations has one). Each
-    /// slot's record is one lookup ([`RecordIndex`]), so a hub of many lines
-    /// and records costs its slots plus its record lines. `in_time` is asked
-    /// per line.
+    /// slot's record is one lookup ([`RecordIndex`]), and station strings are
+    /// shared via `Arc<str>` so hubs with huge names never amplify memory
+    /// across lines (C1). `in_time` is asked per line.
     pub(crate) fn of<E>(
         project: &Project,
         comments: Comments,
@@ -186,6 +193,11 @@ impl Before {
         let topology = project.topology();
         let index = project.shown_index();
         let records = RecordIndex::of(project);
+        let empty: Arc<str> = Arc::from("");
+        let mut station_names: HashMap<StationId, Arc<str>> = HashMap::new();
+        let mut station_comments: HashMap<StationId, Option<Arc<str>>> = HashMap::new();
+        let mut record_strings: HashMap<(StationId, LineId), (Arc<str>, Option<Arc<str>>)> =
+            HashMap::new();
         let mut pairs = BTreeSet::new();
         let mut slots = Vec::with_capacity(project.lines().len());
         for (position, line) in project.lines().iter().enumerate() {
@@ -194,24 +206,55 @@ impl Before {
             let mut shown_on_line = Vec::with_capacity(chain.len());
             for &node in chain {
                 let shown = if let Some(record) = records.record(project, node, line.id) {
-                    let comment = match comments {
-                        Comments::Own => record.comment.clone(),
-                        Comments::Shared => record.comment.clone().or_else(|| {
-                            project.stations.get(&node).and_then(|s| s.comment.clone())
-                        }),
-                    };
+                    let (name, comment) =
+                        record_strings.entry((node, line.id)).or_insert_with(|| {
+                            let name: Arc<str> = Arc::from(record.name.as_str());
+                            let comment = match comments {
+                                Comments::Own => record.comment.as_deref().map(Arc::from),
+                                Comments::Shared => {
+                                    record.comment.as_deref().map(Arc::from).or_else(|| {
+                                        station_comments
+                                            .entry(node)
+                                            .or_insert_with(|| {
+                                                project
+                                                    .stations
+                                                    .get(&node)
+                                                    .and_then(|s| s.comment.as_deref())
+                                                    .map(Arc::from)
+                                            })
+                                            .clone()
+                                    })
+                                }
+                            };
+                            (name, comment)
+                        });
                     ShownBefore {
                         identity: record.id,
-                        name: record.name.clone(),
-                        comment,
+                        name: Arc::clone(name),
+                        comment: comment.clone(),
                     }
                 } else {
                     let identity = index.shown(node);
-                    let station = project.stations.get(&identity);
+                    let name = Arc::clone(station_names.entry(identity).or_insert_with(|| {
+                        project
+                            .stations
+                            .get(&identity)
+                            .map_or_else(|| Arc::clone(&empty), |s| Arc::from(s.name.as_str()))
+                    }));
+                    let comment = station_comments
+                        .entry(identity)
+                        .or_insert_with(|| {
+                            project
+                                .stations
+                                .get(&identity)
+                                .and_then(|s| s.comment.as_deref())
+                                .map(Arc::from)
+                        })
+                        .clone();
                     ShownBefore {
                         identity,
-                        name: station.map(|s| s.name.clone()).unwrap_or_default(),
-                        comment: station.and_then(|s| s.comment.clone()),
+                        name,
+                        comment,
                     }
                 };
                 pairs.insert((shown.identity, line.id));
@@ -323,7 +366,7 @@ pub(crate) fn settle<E>(
     before: &Before,
     in_time: InTime<'_, E>,
 ) -> Result<Settled, E> {
-    let (closures_archived, refused) = archive_closures(project);
+    let (closures_archived, refused) = archive_closures(project, in_time)?;
     in_time()?;
     let pairs = before.pairs.clone();
     let lettered = project.letter_collisions_with(move || pairs);
@@ -371,27 +414,38 @@ impl HomeLines {
 /// The normalisation is the model's shared helper
 /// (`Project::normalise_closure_archives`); only the rule K pick (per-line
 /// candidates, RS 2) is local.
-pub(crate) fn archive_closures(project: &mut Project) -> (usize, Vec<ClosureId>) {
+pub(crate) fn archive_closures<E>(
+    project: &mut Project,
+    in_time: InTime<'_, E>,
+) -> Result<(usize, Vec<ClosureId>), E> {
     let topology = project.topology_arc();
     let lengths = project.measured_lengths();
-    let picks: Vec<Option<ClosureEnd>> = project
-        .closures
-        .iter()
-        .map(|c| {
-            if c.archived.is_some() || c.a == c.b {
-                return c.archived;
-            }
-            let kept = Project::rule_k_measured(
-                &lengths,
-                [(c.a, topology.lines_of(c.a)), (c.b, topology.lines_of(c.b))],
-            )?;
-            Some(if kept == c.a {
-                ClosureEnd::B
-            } else {
-                ClosureEnd::A
-            })
+    // H8 / DOS-05: memoize each station's longest incident line once so
+    // closures sharing a hub never re-scan `topology.lines_of` per closure.
+    let mut best_len: HashMap<StationId, Option<f64>> = HashMap::new();
+    let mut max_line_len = |station: StationId| -> Option<f64> {
+        *best_len.entry(station).or_insert_with(|| {
+            topology
+                .slots_of(station)
+                .iter()
+                .filter_map(|slot| lengths.get(slot.line_id))
+                .max_by(f64::total_cmp)
         })
-        .collect();
+    };
+    let mut picks: Vec<Option<ClosureEnd>> = Vec::with_capacity(project.closures.len());
+    for c in &project.closures {
+        in_time()?;
+        if c.archived.is_some() || c.a == c.b {
+            picks.push(c.archived);
+            continue;
+        }
+        let kept = rule_k_pair((c.a, max_line_len(c.a)), (c.b, max_line_len(c.b)));
+        picks.push(Some(if kept == c.a {
+            ClosureEnd::B
+        } else {
+            ClosureEnd::A
+        }));
+    }
     let mut given = BTreeSet::new();
     for (closure, pick) in project.closures.iter_mut().zip(picks) {
         if closure.archived.is_none() && pick.is_some() {
@@ -402,11 +456,11 @@ pub(crate) fn archive_closures(project: &mut Project) -> (usize, Vec<ClosureId>)
     let refused = project.normalise_closure_archives();
     let refused_set: BTreeSet<ClosureId> = refused.iter().copied().collect();
     let archived = given.iter().filter(|id| !refused_set.contains(id)).count();
-    (archived, refused)
+    Ok((archived, refused))
 }
 
 /// Whether a comment holds text.
-fn has_text(comment: Option<&String>) -> bool {
+fn has_text(comment: Option<&Arc<str>>) -> bool {
     comment.is_some_and(|c| !c.is_empty())
 }
 
@@ -437,6 +491,7 @@ fn slot_changes<E>(
     let mut comments = Vec::new();
     let mut order: Vec<String> = Vec::new();
     let mut ordered: BTreeSet<String> = BTreeSet::new();
+    let mut notice_bytes = 0usize;
     for (position, line) in project.lines().iter().enumerate() {
         in_time()?;
         let chain = topology.chain_at(position).unwrap_or(&[]);
@@ -448,30 +503,39 @@ fn slot_changes<E>(
             let Some(now) = project.stations.get(&identity) else {
                 continue;
             };
-            let name_changed = now.name != was.name;
-            let comment_hidden = has_text(was.comment.as_ref()) && now.comment != was.comment;
+            let name_changed = now.name.as_str() != was.name.as_ref();
+            let comment_hidden =
+                has_text(was.comment.as_ref()) && now.comment.as_deref() != was.comment.as_deref();
             if name_changed {
-                let lettered = identity == was.identity;
-                let kept_line_id = (!lettered).then(|| homes.of(project, identity)).flatten();
-                names.push(NameChange {
-                    line: label(line.id),
-                    from: was.name.clone(),
-                    to: now.name.clone(),
-                    lettered,
-                    kept_line: kept_line_id.map(&mut label),
-                    line_id: line.id,
-                    kept_line_id,
-                    from_identity: was.identity,
-                    to_identity: identity,
-                });
+                let entry_bytes = was.name.len().saturating_add(now.name.len());
+                if notice_bytes.saturating_add(entry_bytes) <= MAX_NOTICE_BYTES {
+                    notice_bytes = notice_bytes.saturating_add(entry_bytes);
+                    let lettered = identity == was.identity;
+                    let kept_line_id = (!lettered).then(|| homes.of(project, identity)).flatten();
+                    names.push(NameChange {
+                        line: label(line.id),
+                        from: was.name.to_string(),
+                        to: now.name.clone(),
+                        lettered,
+                        kept_line: kept_line_id.map(&mut label),
+                        line_id: line.id,
+                        kept_line_id,
+                        from_identity: was.identity,
+                        to_identity: identity,
+                    });
+                }
             }
             if comment_hidden {
-                comments.push(CommentHidden {
-                    line: label(line.id),
-                    line_id: line.id,
-                    station: was.name.clone(),
-                    identity: was.identity,
-                });
+                let entry_bytes = was.name.len();
+                if notice_bytes.saturating_add(entry_bytes) <= MAX_NOTICE_BYTES {
+                    notice_bytes = notice_bytes.saturating_add(entry_bytes);
+                    comments.push(CommentHidden {
+                        line: label(line.id),
+                        line_id: line.id,
+                        station: was.name.to_string(),
+                        identity: was.identity,
+                    });
+                }
             }
             if name_changed || comment_hidden {
                 let here = label(line.id);
@@ -499,12 +563,15 @@ fn closures_keep_both<E>(
         return Ok(Vec::new());
     }
     let ids: BTreeSet<ClosureId> = ids.iter().copied().collect();
-    let shown = project.shown_index();
+    // H8 / DOS-02: build `SlotTexts` (with its prebuilt `ShownIndex` and
+    // `RecordIndex`) once for the pass so unarchived closure ends never rebuild
+    // `ShownIndex` per closure.
+    let mut texts = SlotTexts::new(project);
     let mut out = Vec::with_capacity(ids.len());
     for c in project.closures.iter().filter(|c| ids.contains(&c.id)) {
         in_time()?;
-        let (a, a_parts) = closure_end_text(project, c.a, c.a_via, homes, &shown);
-        let (b, b_parts) = closure_end_text(project, c.b, c.b_via, homes, &shown);
+        let (a, a_parts) = closure_end_text(project, c.a, c.a_via, homes, &mut texts);
+        let (b, b_parts) = closure_end_text(project, c.b, c.b_via, homes, &mut texts);
         out.push(ClosureKeepsBoth {
             a,
             b,
@@ -523,11 +590,11 @@ fn closure_end_text(
     node: StationId,
     via: Option<LineId>,
     homes: &mut HomeLines,
-    shown_index: &crate::models::survey::ShownIndex,
+    texts: &mut SlotTexts<'_>,
 ) -> (String, Vec<ProsePart>) {
-    let shown = shown_index.shown(node);
+    let shown = texts.shown_index().shown(node);
     if shown == node {
-        let (text, parts) = prose::split(&project.station_marked(node, via));
+        let (text, parts) = prose::split(&texts.station_marked(node, via));
         return (text, prose::without_slots(parts));
     }
     let mut identity = |id: StationId, fallback: Option<LineId>| {

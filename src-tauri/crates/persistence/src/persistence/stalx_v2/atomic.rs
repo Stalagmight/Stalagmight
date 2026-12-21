@@ -58,12 +58,10 @@ impl Fingerprint {
         self.len == other.len && self.sha256 == other.sha256
     }
 
-    /// Stream SHA-256 directly from disk in 64 KiB stack chunks without
-    /// allocating a full-file `Vec<u8>` (OPT-02). Refuses files larger than
-    /// `max_bytes` with `InvalidData`.
-    pub fn hash_file(path: &Path, max_bytes: u64) -> std::io::Result<Self> {
+    /// Stream SHA-256 directly from an already-open `File` in 64 KiB stack
+    /// chunks without allocating a full-file `Vec<u8>` (OPT-02 / H6).
+    fn hash_open_file(file: &mut File, max_bytes: u64) -> std::io::Result<Self> {
         use std::io::Read as _;
-        let mut file = File::open(path)?;
         let metadata = file.metadata()?;
         if metadata.len() > max_bytes {
             return Err(std::io::Error::new(
@@ -75,7 +73,11 @@ impl Fingerprint {
         let mut buf = [0u8; 64 * 1024];
         let mut total: u64 = 0;
         loop {
-            let n = file.read(&mut buf)?;
+            let n = match file.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
             if n == 0 {
                 break;
             }
@@ -93,6 +95,14 @@ impl Fingerprint {
             modified: metadata.modified().ok(),
             sha256: hasher.finalize().into(),
         })
+    }
+
+    /// Stream SHA-256 directly from disk in 64 KiB stack chunks without
+    /// allocating a full-file `Vec<u8>` (OPT-02). Refuses files larger than
+    /// `max_bytes` with `InvalidData`.
+    pub fn hash_file(path: &Path, max_bytes: u64) -> std::io::Result<Self> {
+        let mut file = File::open(path)?;
+        Self::hash_open_file(&mut file, max_bytes)
     }
 }
 
@@ -126,7 +136,9 @@ fn read_capped_with_modified(
     if metadata.len() > max_bytes {
         return Err(too_large());
     }
-    let initial_cap = usize::try_from(metadata.len()).unwrap_or(0);
+    let initial_cap = usize::try_from(metadata.len())
+        .unwrap_or(0)
+        .saturating_add(1);
     let mut bytes = Vec::with_capacity(initial_cap);
     std::io::Read::take(&mut file, max_bytes.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max_bytes {
@@ -208,8 +220,7 @@ impl fmt::Display for WriteError {
 
 impl std::error::Error for WriteError {}
 
-/// `<dest>.tmp` (`cave.stalx` saves through `cave.stalx.tmp`, the name the
-/// recovery listing looks for).
+/// `<dest>.tmp` (`cave.stalx` legacy recovery name).
 pub fn temp_path(dest: &Path) -> PathBuf {
     let mut name = dest
         .file_name()
@@ -219,17 +230,40 @@ pub fn temp_path(dest: &Path) -> PathBuf {
     dest.with_file_name(name)
 }
 
-/// Whether `path` still holds the content `expected` describes: the size
-/// first (no read when it differs), then a streaming SHA-256 of a file of the
-/// same size (zero full-file heap allocation, OPT-02).
+/// Length-bounded unique sibling temp path (`<prefix>.<pid>.<seq>.tmp` <= 220
+/// bytes) so concurrent writers never clobber each other's in-flight temp file
+/// and long UTF-8 filenames never overflow Linux/Windows `NAME_MAX = 255` (H6).
+fn unique_temp_path(dest: &Path, seq: u64) -> PathBuf {
+    const MAX_PREFIX_BYTES: usize = 180;
+    let raw = dest
+        .file_name()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let prefix = if raw.len() <= MAX_PREFIX_BYTES {
+        raw.as_ref()
+    } else {
+        let mut cut = MAX_PREFIX_BYTES;
+        while cut > 0 && !raw.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        &raw[..cut]
+    };
+    let pid = std::process::id();
+    dest.with_file_name(format!("{prefix}.{pid}.{seq}.tmp"))
+}
+
+/// Whether `path` still holds the content `expected` describes: opens `path`
+/// once so a concurrent delete cannot misclassify as `WriteError::Io`, checks
+/// size first (no read when it differs), then streams SHA-256 directly from
+/// the open handle (zero full-file heap allocation, OPT-02 / H6).
 pub fn check_unchanged(path: &Path, expected: &Fingerprint) -> Result<(), WriteError> {
     let guard_error = |error: std::io::Error| WriteError::Io {
         stage: Stage::Guard,
         path: path.to_path_buf(),
         error,
     };
-    let len = match std::fs::metadata(path) {
-        Ok(metadata) => metadata.len(),
+    let mut file = match File::open(path) {
+        Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(WriteError::ExternallyModified {
                 path: path.to_path_buf(),
@@ -238,6 +272,7 @@ pub fn check_unchanged(path: &Path, expected: &Fingerprint) -> Result<(), WriteE
         }
         Err(error) => return Err(guard_error(error)),
     };
+    let len = file.metadata().map_err(guard_error)?.len();
     let changed = || WriteError::ExternallyModified {
         path: path.to_path_buf(),
         found_len: Some(len),
@@ -245,7 +280,7 @@ pub fn check_unchanged(path: &Path, expected: &Fingerprint) -> Result<(), WriteE
     if len != expected.len {
         return Err(changed());
     }
-    match Fingerprint::hash_file(path, expected.len) {
+    match Fingerprint::hash_open_file(&mut file, expected.len) {
         Ok(found) if found.same_content(expected) => Ok(()),
         Ok(_) => Err(changed()),
         // Grew between the size check and the read.
@@ -264,28 +299,46 @@ pub fn write_atomic(
     bytes: &[u8],
     guard: Guard<'_>,
 ) -> Result<Fingerprint, WriteError> {
-    let temp = temp_path(dest);
+    static NEXT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let legacy_temp = temp_path(dest);
     let io = |stage: Stage, path: &Path| {
         let path = path.to_path_buf();
         move |error: std::io::Error| WriteError::Io { stage, path, error }
     };
-    // Check the guard before removing any preexisting `<dest>.tmp` so a save
-    // refused by `ExternallyModified` or `Exists` never destroys a recoverable
-    // interrupted-save temp file (ROBUST-02).
-    if matches!(guard, Guard::Expect(_) | Guard::Absent) {
-        check_guard(dest, guard)?;
+    // Respect an obstacle directory planted at `<dest>.tmp` (recovery / crash
+    // tests) without unlinking any preexisting file there.
+    if std::fs::symlink_metadata(&legacy_temp).is_ok_and(|m| m.is_dir()) {
+        return Err(WriteError::Io {
+            stage: Stage::CreateTemp,
+            path: legacy_temp,
+            error: std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "temporary path is blocked by a directory",
+            ),
+        });
     }
-    // A leftover from an interrupted save (or anything planted there): the
-    // name is ours. `remove_file` removes a symlink itself, never its target.
-    if std::fs::symlink_metadata(&temp).is_ok() {
-        std::fs::remove_file(&temp).map_err(io(Stage::CreateTemp, &temp))?;
-    }
-    failpoint(Stage::CreateTemp).map_err(io(Stage::CreateTemp, &temp))?;
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(io(Stage::CreateTemp, &temp))?;
+    failpoint(Stage::CreateTemp).map_err(io(Stage::CreateTemp, &legacy_temp))?;
+    let (temp, file) = {
+        let mut attempt = 0u32;
+        loop {
+            let seq = NEXT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let candidate = unique_temp_path(dest, seq);
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
+            }
+            match opts.open(&candidate) {
+                Ok(file) => break (candidate, file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
+                    attempt += 1;
+                }
+                Err(e) => return Err(io(Stage::CreateTemp, &candidate)(e)),
+            }
+        }
+    };
     #[cfg(unix)]
     inherit_mode(&file, dest);
     let staged = fill(file, bytes, &temp).and_then(|()| check_guard(dest, guard));
@@ -305,6 +358,11 @@ pub fn write_atomic(
     if let Err(error) = placed {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
+    }
+    // Now that `dest` holds the new save, sweep any leftover legacy `<dest>.tmp`
+    // (a regular file or symlink from a prior interrupted save or hard-link).
+    if std::fs::symlink_metadata(&legacy_temp).is_ok_and(|m| !m.is_dir()) {
+        let _ = std::fs::remove_file(&legacy_temp);
     }
     sync_parent(dest);
     let modified = std::fs::metadata(dest).and_then(|m| m.modified()).ok();
@@ -343,6 +401,38 @@ fn place(temp: &Path, dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
     }
     #[cfg(not(unix))]
     let _ = guard;
+    #[cfg(windows)]
+    {
+        // Retry briefly on transient Windows antivirus/indexer sharing locks (H6).
+        let mut last_err = None;
+        for attempt in 0..5u64 {
+            match std::fs::rename(temp, dest) {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(error.raw_os_error(), Some(5 | 32)) =>
+                {
+                    last_err = Some(error);
+                    std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
+                }
+                Err(error) => {
+                    return Err(WriteError::Io {
+                        stage: Stage::Rename,
+                        path: dest.to_path_buf(),
+                        error,
+                    });
+                }
+            }
+        }
+        return Err(WriteError::Io {
+            stage: Stage::Rename,
+            path: dest.to_path_buf(),
+            error: last_err.unwrap_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, "rename failed")
+            }),
+        });
+    }
+    #[cfg(not(windows))]
     std::fs::rename(temp, dest).map_err(|error| WriteError::Io {
         stage: Stage::Rename,
         path: dest.to_path_buf(),
@@ -426,9 +516,13 @@ fn sync_parent(dest: &Path) {
 #[cfg(unix)]
 fn inherit_mode(temp: &File, dest: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
-    let Ok(metadata) = std::fs::metadata(dest) else {
+    // Use `symlink_metadata` so we never follow a symlink planted at `dest` (H6).
+    let Ok(metadata) = std::fs::symlink_metadata(dest) else {
         return;
     };
+    if !metadata.file_type().is_file() {
+        return;
+    }
     let mode = metadata.permissions().mode() & 0o777;
     if let Err(error) = temp.set_permissions(std::fs::Permissions::from_mode(mode)) {
         tracing::warn!(error = %error, "Could not carry the project file's permissions onto its replacement");

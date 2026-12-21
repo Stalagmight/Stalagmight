@@ -354,7 +354,23 @@ fn mutate(text: &str, which: usize, rng: &mut Rng) -> Option<Mutant> {
             )
         }
         3 => {
-            // Two members swapped: the order carries no meaning.
+            // Two members swapped: order within the header or within the body
+            // carries no meaning; moving a known header member after a body
+            // member is refused (header-before-body contract, H7).
+            const HEADER: [&str; 12] = [
+                "format",
+                "version",
+                "solver",
+                "requires",
+                "conventions",
+                "generator",
+                "summary",
+                "project",
+                "settings",
+                "counters",
+                "speleodb",
+                "local",
+            ];
             if middle.len() < 2 {
                 return None;
             }
@@ -373,7 +389,14 @@ fn mutate(text: &str, which: usize, rng: &mut Rng) -> Option<Mutant> {
                 &text[a.start..a.end],
                 &text[b.end..]
             );
-            m("reorder-members", out, Expect::Same)
+            let a_is_header = HEADER.contains(&a.key.as_str());
+            let b_is_header = HEADER.contains(&b.key.as_str());
+            let expect = if a_is_header != b_is_header {
+                Expect::Refused(&["bad-value"])
+            } else {
+                Expect::Same
+            };
+            m("reorder-members", out, expect)
         }
         4 => {
             // A record's (or a header member's) keys in another order.

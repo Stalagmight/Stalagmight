@@ -33,30 +33,26 @@ where
     if items.is_empty() {
         return Vec::new();
     }
-    // For small ignore lists (the common case), avoid building and caching
-    // `Project::shot_uuids()` (which allocates a full BTreeMap over every shot
-    // in the project). Scan lines once with early exit instead (OPT-01).
-    let live: Vec<bool> = if items.len() <= 256 {
-        let mut wanted: HashSet<&str> = items.iter().map(|w| w.shot.as_str()).collect();
-        let mut live_set: HashSet<&str> = HashSet::with_capacity(wanted.len());
-        'scan: for line in project.lines() {
-            for shot in &line.shots {
-                if let Some(found) = wanted.take(shot.uuid.as_str()) {
-                    live_set.insert(found);
-                    if wanted.is_empty() {
-                        break 'scan;
-                    }
+    // Scan lines once against a transient `HashSet<&str>` with early exit
+    // instead of building and permanently pinning `Project::shot_uuids()`
+    // (~20 MB BTreeMap at 100k shots; outperforms ShotUuidIndex::build up to
+    // 100k ignores with zero steady-state RAM, OPT-01 / H9).
+    let mut wanted: HashSet<&str> = items.iter().map(|w| w.shot.as_str()).collect();
+    let mut live_set: HashSet<&str> = HashSet::with_capacity(wanted.len());
+    'scan: for line in project.lines() {
+        for shot in &line.shots {
+            if let Some(found) = wanted.take(shot.uuid.as_str()) {
+                live_set.insert(found);
+                if wanted.is_empty() {
+                    break 'scan;
                 }
             }
         }
-        items
-            .iter()
-            .map(|w| live_set.contains(w.shot.as_str()))
-            .collect()
-    } else {
-        let uuids = project.shot_uuids();
-        items.iter().map(|w| uuids.contains(&w.shot)).collect()
-    };
+    }
+    let live: Vec<bool> = items
+        .iter()
+        .map(|w| live_set.contains(w.shot.as_str()))
+        .collect();
     let mut missing_shots: Vec<&'a str> = Vec::new();
     for (w, &is_live) in items.iter().zip(&live) {
         if !is_live {

@@ -777,3 +777,39 @@ impl Shot {
         }
     }
 }
+
+/// Cap cumulative bytes that `Survey::from_model` will clone into
+/// `Survey::station_names` before allocating any strings (C1): a valid ~13 MiB
+/// v2 file with one hub station holding a 10 MiB name on 100k zero-shot lines
+/// would otherwise amplify to ~1 TiB and abort the process.
+pub(crate) fn check_station_name_bytes(
+    project: &Project,
+    max_file_bytes: u64,
+) -> Result<(), crate::ReadError> {
+    const HARD_CAP: u64 = 64 * 1024 * 1024;
+    let cap = max_file_bytes
+        .saturating_mul(4)
+        .min(HARD_CAP)
+        .max(1024 * 1024);
+    let shown = project.shown_index();
+    let mut total: u64 = 0;
+    for line in project.lines() {
+        for id in line.stations() {
+            let Some(station) = project.station(shown.shown(id)) else {
+                continue;
+            };
+            if station.name.is_empty() {
+                continue;
+            }
+            total = total.saturating_add(station.name.len() as u64);
+            if total > cap {
+                return Err(crate::ReadError::TooComplex {
+                    what: crate::Limit::StationNames,
+                    count: usize::try_from(total).unwrap_or(usize::MAX),
+                    max: usize::try_from(cap).unwrap_or(usize::MAX),
+                });
+            }
+        }
+    }
+    Ok(())
+}

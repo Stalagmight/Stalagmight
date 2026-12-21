@@ -6,7 +6,7 @@
 //! Total on invalid models: a dangling `to`, a station twice on one chain or a
 //! cycle are indexed as they are, and [`super::Project::validate`] reports them.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::{LineId, StationId, StationRef};
 
@@ -43,9 +43,11 @@ impl Component {
 pub struct Topology {
     /// Line id -> list position (the first line with that id).
     line_positions: BTreeMap<LineId, usize>,
-    /// True when two lines share one `LineId` (an invalid model): disables the
-    /// monotonic line-position binary search in [`Self::slot_on`].
-    has_duplicate_line_ids: bool,
+    /// Non-empty only when two lines share one `LineId` (an invalid model):
+    /// maps `(dense_station, line_id)` to the first slot in list order in O(1)
+    /// so a single duplicate line id never forces `slot_on` back to linear
+    /// scan (SEC-02 / H8).
+    dup_slots: Option<HashMap<(usize, LineId), StationRef>>,
     /// Per line, in list order: the chain `[start, shots[0].to, ...]`.
     chains: Vec<Vec<StationId>>,
     /// Every station on some chain, ascending (the dense index space).
@@ -136,9 +138,19 @@ impl Topology {
             components[index].lines.push(line.id);
         }
 
+        let dup_slots = has_duplicate_line_ids.then(|| {
+            let mut map = HashMap::with_capacity(slots.len());
+            for d in 0..stations.len() {
+                for &slot in &slots[slot_offsets[d]..slot_offsets[d + 1]] {
+                    map.entry((d, slot.line_id)).or_insert(slot);
+                }
+            }
+            map
+        });
+
         Self {
             line_positions,
-            has_duplicate_line_ids,
+            dup_slots,
             chains,
             stations,
             slot_offsets,
@@ -241,10 +253,13 @@ impl Topology {
     /// hubs, preventing quadratic validation/lookup blowups.
     pub fn slot_on(&self, station: StationId, line: LineId) -> Option<StationRef> {
         let dense = self.dense(station)?;
+        if let Some(dup_slots) = &self.dup_slots {
+            return dup_slots.get(&(dense, line)).copied();
+        }
         let start = self.slot_offsets[dense];
         let end = self.slot_offsets[dense + 1];
         let slots = &self.slots[start..end];
-        if slots.len() <= LINES_OF_SCAN || self.has_duplicate_line_ids {
+        if slots.len() <= LINES_OF_SCAN {
             return slots.iter().find(|slot| slot.line_id == line).copied();
         }
         let target = u32::try_from(self.line_position(line)?).ok()?;
@@ -348,5 +363,47 @@ impl ShotUuidIndex {
             .iter()
             .filter(|(_, locations)| locations.len() > 1)
             .map(|(uuid, locations)| (uuid.as_str(), locations.as_slice()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SurveyDirection;
+
+    /// SEC-02 / H8 (DOS-04): `slot_on` stays exact and O(1)/O(log deg) even on
+    /// hubs and even when a project contains a duplicate `LineId`.
+    #[test]
+    fn slot_on_handles_high_degree_hubs_and_duplicate_line_ids() {
+        let make_line = |id: LineId, start: StationId| Line {
+            id,
+            name: None,
+            color: String::new(),
+            direction: SurveyDirection::In,
+            quality: 1.0,
+            azimuth_reference: None,
+            section_id: None,
+            legacy_surveyor: None,
+            legacy_date: None,
+            start,
+            shots: Vec::new(),
+            hand_moves: BTreeMap::new(),
+            next_shot_id: 0,
+        };
+        let mut lines = Vec::new();
+        for i in 1..=200u32 {
+            lines.push(make_line(i, 1));
+        }
+        let topo = Topology::build(&lines);
+        assert!(topo.dup_slots.is_none());
+        assert_eq!(topo.slot_on(1, 150), Some(StationRef::new(150, 0)));
+        assert_eq!(topo.slot_on(1, 999), None);
+
+        lines.push(make_line(150, 1));
+        let dup_topo = Topology::build(&lines);
+        assert!(dup_topo.dup_slots.is_some());
+        assert_eq!(dup_topo.slot_on(1, 150), Some(StationRef::new(150, 0)));
+        assert_eq!(dup_topo.slot_on(1, 1), Some(StationRef::new(1, 0)));
+        assert_eq!(dup_topo.slot_on(1, 999), None);
     }
 }

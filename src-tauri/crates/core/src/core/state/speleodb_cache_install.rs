@@ -29,8 +29,8 @@ use crate::models::survey::Project;
 use crate::models::SpeleoLink;
 use crate::persistence::migrate::{LegacyError, LegacyParity, MigrateError};
 use crate::persistence::stalx_v2::{
-    decode, encode, rewrite_local, sniff, DecodeError, DecodeNote, DecodeOptions, EncodeError,
-    Extras, Fingerprint, Format, History, LocalState, Mode,
+    decode, encode, rewrite_local, rewrite_local_keeping_history, sniff, DecodeError, DecodeNote,
+    DecodeOptions, EncodeError, Extras, Fingerprint, Format, History, LocalState, Mode,
 };
 use crate::speleodb::SpeleoDbError;
 
@@ -45,6 +45,14 @@ fn decode_refusal(error: &DecodeError) -> SpeleoDbError {
                 file: DOWNLOADED_FILE.into(),
                 found: i32::try_from(*found).unwrap_or(i32::MAX),
                 supported: i32::try_from(*supported).unwrap_or(i32::MAX),
+            })
+        }
+        DecodeError::NewerFeatures { .. } => {
+            let supported = i32::try_from(crate::persistence::stalx_v2::VERSION).unwrap_or(2);
+            SpeleoDbError::NewerSchema(crate::models::NewerSchema {
+                file: DOWNLOADED_FILE.into(),
+                found: supported.saturating_add(1),
+                supported,
             })
         }
         other => SpeleoDbError::Parse(format!("the downloaded project file was refused: {other}")),
@@ -173,8 +181,15 @@ impl PreparedDownload {
         self.extras.local.display = display;
         self.extras.local.speleodb.base_survey = None;
         self.extras.local.speleodb.base_survey_edit = None;
+        let rewrite = |src: &[u8], extras: &Extras| {
+            if self.history_dropped.is_some() {
+                rewrite_local_keeping_history(src, extras)
+            } else {
+                rewrite_local(src, extras)
+            }
+        };
         let bytes = match &self.original {
-            Some(original) => rewrite_local(original, &self.extras),
+            Some(original) => rewrite(original, &self.extras),
             None => encode(&self.project, &self.extras, Mode::Normal),
         }
         .map_err(failed)?;
@@ -192,7 +207,7 @@ impl PreparedDownload {
             return Ok(bytes);
         };
         self.extras.local.speleodb.base_survey = Some(digest);
-        rewrite_local(&bytes, &self.extras).map_err(failed)
+        rewrite(&bytes, &self.extras).map_err(failed)
     }
 
     /// The opened project the prepared reload commits, now that its bytes are

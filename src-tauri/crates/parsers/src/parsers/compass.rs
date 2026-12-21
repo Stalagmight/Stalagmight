@@ -959,7 +959,14 @@ fn shot_to_shot_data(
     let depth_out = round_survey_meters(depth_out);
     let rounded_dz = round_survey_meters((depth_out - depth_in).abs());
     let mut length = round_survey_meters(length_m);
-    if length > 0.0 && raw_dz <= length_m + 1e-9 && length < rounded_dz {
+    if length_m > 0.0 && length == 0.0 {
+        // Preserve tiny positive sub-0.05 mm lengths rather than collapsing to 0.0.
+        length = 0.0001;
+    }
+    // Match `Validator`'s `1e-6` triangle-inequality tolerance so rounding
+    // `depth_in`/`depth_out` independently cannot turn a previously valid steep
+    // shot into `LENGTH_BELOW_DEPTH_CHANGE`.
+    if length > 0.0 && raw_dz <= length_m + 1e-6 && length < rounded_dz {
         length = rounded_dz;
     }
     ShotData {
@@ -971,8 +978,10 @@ fn shot_to_shot_data(
         depth_in,
         depth_out,
         // Stalagmight pitch is positive downward; Compass inclination is positive up.
-        pitch_in: Some(round_survey_degrees(-inclination).clamp(-90.0, 90.0)),
-        pitch_out: pitch_out.map(|p| round_survey_degrees(p).clamp(-90.0, 90.0)),
+        // Do NOT clamp to [-90, 90]: out-of-range inclinations must reach Validator
+        // so non-ignorable INVALID_PITCH errors are preserved (H2).
+        pitch_in: Some(round_survey_degrees(-inclination)),
+        pitch_out: pitch_out.map(round_survey_degrees),
         left: lrud_meters(shot.left, ctx.length_to_m),
         right: lrud_meters(shot.right, ctx.length_to_m),
         up: lrud_meters(shot.up, ctx.length_to_m),
@@ -3554,6 +3563,33 @@ mod tests {
         assert!(
             frac_len <= 4,
             "expected <= 4 decimal places for depth_out, got {depth_str}"
+        );
+    }
+
+    /// H2: rounding output floats must NOT clamp out-of-range inclinations to
+    /// [-90, 90], so `Validator` still surfaces non-ignorable `INVALID_PITCH`.
+    #[test]
+    fn out_of_range_pitch_is_preserved_not_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let dat = "Synthetic Cave\r\n\
+                   SURVEY NAME: PITCH\r\n\
+                   SURVEY DATE: 01 01 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Nobody\r\n\
+                   DECLINATION: 0.00  FORMAT: DMMDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 10.00 90.00 95.00 1.00 1.00 1.00 1.00\r\n";
+        let path = dir.path().join("bad_pitch.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        let pitch = configs[0].shots[0].pitch_in.unwrap();
+        assert!(
+            pitch.abs() > 90.0,
+            "out-of-range pitch must not be clamped to [-90, 90], got {pitch}"
         );
     }
 }

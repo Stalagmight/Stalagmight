@@ -108,7 +108,7 @@ fn encode_inner(
     // `write_history`/`END` (OPT-04).
     let (undo, redo) = history_for(mode, extras, &mut report.history)?;
     const END: &[u8] = b"\"end\":true}\n";
-    let mut out = Vec::with_capacity(estimate_total(project, extras, undo, &redo, mode));
+    let mut out = Vec::with_capacity(estimate_total(project, extras, undo, redo, mode));
 
     write_head(&mut out, project, extras, link)?;
     if let Some(link) = link {
@@ -120,7 +120,7 @@ fn encode_inner(
         Mode::DetachedCopy => write_local_display_only(&mut out, &extras.local.display),
     }
     let tail_start = write_body_records(&mut out, project)?;
-    report.ignores_dropped = write_body_tail(&mut out, project, extras, &[undo, &redo])?;
+    report.ignores_dropped = write_body_tail(&mut out, project, extras, &[undo, redo])?;
 
     let undo = match mode {
         Mode::ForPush(PushOptions { byte_cap, .. }) => {
@@ -146,7 +146,7 @@ fn encode_inner(
     };
     report.history.undo_kept = undo.len();
 
-    write_history(&mut out, undo, &redo);
+    write_history(&mut out, undo, redo);
     out.extend_from_slice(END);
     report.size = out.len();
     Ok((out, report))
@@ -964,11 +964,11 @@ fn history_for<'a>(
     mode: Mode,
     extras: &'a Extras,
     cut: &mut HistoryCut,
-) -> Result<(&'a [RawJson], Cow<'a, [RawJson]>), EncodeError> {
+) -> Result<(&'a [RawJson], &'a [RawJson]), EncodeError> {
     let History { undo, redo } = &extras.history;
     let sync = &extras.local.speleodb;
     match mode {
-        Mode::Normal => Ok((undo, Cow::Borrowed(redo))),
+        Mode::Normal => Ok((undo, redo)),
         Mode::ForPush(options) => {
             cut.redo_dropped = redo.len();
             // The stored link state backs the options up: the watermark the
@@ -987,7 +987,7 @@ fn history_for<'a>(
                 // inherited extent unknown: ship no history rather than
                 // duplicate a loaded revision's operations (#303).
                 cut.undo_dropped = !undo.is_empty();
-                return Ok((&[], Cow::Borrowed(&[])));
+                return Ok((&[], &[]));
             }
             let inherited = match watermark {
                 Some(watermark) => inherited_prefix(undo, watermark)
@@ -995,7 +995,7 @@ fn history_for<'a>(
                 None => 0,
             };
             cut.inherited_cut = inherited;
-            Ok((&undo[inherited..], Cow::Borrowed(&[])))
+            Ok((&undo[inherited..], &[]))
         }
         Mode::DetachedCopy => {
             let inherited = match (sync.inherited_through, &sync.unwound_from) {
@@ -1005,27 +1005,29 @@ fn history_for<'a>(
             };
             if let Some(n) = inherited {
                 cut.inherited_cut = n;
-                // PRIV-01: filter redo entries against `inherited_through` too
-                // so inherited collaborator edits stepped onto the redo stack
-                // never leak into a detached copy.
+                // PRIV-01 / H1: `redo` is a LIFO stack where `redo.last()` is
+                // the next redo step applied to the current state. Keep only a
+                // contiguous suffix anchored at `redo.last()` so an inherited
+                // prerequisite step is never dropped while keeping steps built
+                // on top of it.
                 let kept_redo = match sync.inherited_through {
                     Some(watermark) => {
-                        let filtered: Vec<RawJson> = redo
+                        let keep = redo
                             .iter()
-                            .filter(|entry| entry_after_watermark(entry, watermark))
-                            .cloned()
-                            .collect();
-                        cut.redo_dropped = redo.len() - filtered.len();
-                        Cow::Owned(filtered)
+                            .rev()
+                            .take_while(|entry| entry_after_watermark(entry, watermark))
+                            .count();
+                        cut.redo_dropped = redo.len() - keep;
+                        &redo[redo.len() - keep..]
                     }
-                    None => Cow::Borrowed(redo.as_slice()),
+                    None => redo.as_slice(),
                 };
                 Ok((&undo[n..], kept_redo))
             } else {
                 // An ambiguous extent: the copy keeps no undo or redo (fail closed, PRIV-01).
                 cut.undo_dropped = !undo.is_empty();
                 cut.redo_dropped = redo.len();
-                Ok((&[], Cow::Borrowed(&[])))
+                Ok((&[], &[]))
             }
         }
     }

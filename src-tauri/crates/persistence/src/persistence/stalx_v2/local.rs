@@ -150,7 +150,7 @@ pub(super) fn complete_v2(original: &[u8]) -> Result<&str, EncodeError> {
             return Err(EncodeError::Original(DecodeError::NotStalx))
         }
     }
-    simdutf8::basic::from_utf8(original).map_err(|_| {
+    std::str::from_utf8(original).map_err(|_| {
         EncodeError::Original(DecodeError::BadValue {
             at: "the file".to_string(),
             message: "not UTF-8 text".to_string(),

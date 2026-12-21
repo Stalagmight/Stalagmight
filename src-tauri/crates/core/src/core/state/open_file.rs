@@ -516,12 +516,16 @@ impl AppState {
         let mut extras = file.extras.clone();
         // FC-3: always preserve unread future-format history verbatim on disk
         // until a real save replaces it, even if `file.dirty` is set.
+        // IO-04: when keeping file history verbatim, `rewrite_local_keeping_history`
+        // ignores `extras.history`, so skip cloning up to 8-16 MiB of `saved_history`.
         let keep_file_history = keep_history || file.history_unread;
-        extras.history = if file.dirty || keep_file_history {
-            file.saved_history.clone()
-        } else {
-            self.history_to_persist(&file)
-        };
+        if !keep_file_history {
+            extras.history = if file.dirty {
+                file.saved_history.clone()
+            } else {
+                self.history_to_persist(&file)
+            };
+        }
         let bytes = if keep_file_history {
             crate::persistence::stalx_v2::rewrite_local_keeping_history(&original, &extras)
         } else {
@@ -532,7 +536,9 @@ impl AppState {
             write_atomic(&path, &bytes, Guard::Expect(&expected)).map_err(|e| write_error(&e))?;
         file.saved_bytes = Some((fingerprint.clone(), Arc::from(bytes)));
         file.fingerprint = Some(fingerprint);
-        file.saved_history = extras.history;
+        if !keep_file_history {
+            file.saved_history = extras.history;
+        }
         file.local_pending = false;
         file.local_pending_asks = false;
         Ok(())

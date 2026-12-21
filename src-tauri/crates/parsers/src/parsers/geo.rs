@@ -19,7 +19,7 @@ pub const FEET_TO_METERS: f64 = 0.3048;
 /// dust into canonical `.stalx` JSON. Non-finite values and huge values pass
 /// through unchanged; `-0.0` normalizes to `0.0`.
 pub fn round_survey_meters(v: f64) -> f64 {
-    if !v.is_finite() || v.abs() >= 1e12 {
+    if !v.is_finite() || v.abs() >= 1e11 {
         return if v == 0.0 { 0.0 } else { v };
     }
     let r = (v * 10_000.0).round() / 10_000.0;
@@ -34,7 +34,7 @@ pub fn round_survey_meters(v: f64) -> f64 {
 /// importer output boundary. Non-finite values and huge values pass through
 /// unchanged; `-0.0` normalizes to `0.0`.
 pub fn round_survey_degrees(v: f64) -> f64 {
-    if !v.is_finite() || v.abs() >= 1e12 {
+    if !v.is_finite() || v.abs() >= 1e11 {
         return if v == 0.0 { 0.0 } else { v };
     }
     let r = (v * 1_000.0).round() / 1_000.0;

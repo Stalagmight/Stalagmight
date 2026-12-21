@@ -145,26 +145,32 @@ fn review_suite() {
         };
         let bytes = encode(&base_p, &extras, Mode::Normal).unwrap();
 
-        // Cold encode: fresh project whose ShotUuidIndex cache has NOT been built.
-        // (`Project::clone()` resets caches; also verify `validate` + `encode` cold.)
+        // Cold encode: fresh project whose Topology & ShotUuidIndex caches are
+        // explicitly invalidated via `lines_mut()` outside the timed closure (H12).
         let cold_enc_ms = median(
             (0..reps)
                 .map(|_| {
-                    let fresh = base_p.clone();
+                    let mut fresh = base_p.clone();
+                    let _ = fresh.lines_mut();
                     let t = Instant::now();
-                    let _ = encode(&fresh, &extras, Mode::Normal).unwrap();
+                    let out = std::hint::black_box(
+                        encode(std::hint::black_box(&fresh), &extras, Mode::Normal).unwrap(),
+                    );
+                    drop(out);
                     t.elapsed()
                 })
                 .collect(),
         );
         let warm_enc_ms = time(reps, || {
-            let _ = encode(&base_p, &extras, Mode::Normal).unwrap();
+            let _ = std::hint::black_box(encode(&base_p, &extras, Mode::Normal).unwrap());
         });
         let prevalidated_enc_ms = time(reps, || {
-            let _ = super::encode_prevalidated(&base_p, &extras, Mode::Normal).unwrap();
+            let _ = std::hint::black_box(
+                super::encode_prevalidated(&base_p, &extras, Mode::Normal).unwrap(),
+            );
         });
         let decode_ms = time(reps, || {
-            let _ = decode(&bytes, &DecodeOptions::default()).unwrap();
+            let _ = std::hint::black_box(decode(&bytes, &DecodeOptions::default()).unwrap());
         });
 
         let path = dir.join(format!("review-{lines}.stalx"));
@@ -255,10 +261,20 @@ fn review_suite() {
                 correction: None,
             });
         }
-        let val_ms = time(3, || {
-            let v = p.validate();
-            assert!(v.is_empty());
-        });
+        let val_ms = median(
+            (0..3)
+                .map(|_| {
+                    // Invalidate Topology cache outside timing so cold hub
+                    // validation is measured accurately (H12).
+                    let mut fresh = p.clone();
+                    let _ = fresh.lines_mut();
+                    let t = Instant::now();
+                    let v = std::hint::black_box(fresh.validate());
+                    assert!(v.is_empty());
+                    t.elapsed()
+                })
+                .collect(),
+        );
         println!("| {hub_lines} | {val_ms:.2} |");
     }
 

@@ -736,8 +736,7 @@ impl DmpShot {
             comment: self.comment.clone(),
             // DMP has no virtual-shot concept: every leg is a real survey shot.
             kind: crate::models::ShotKind::Normal,
-            // SIZE-06: mNemo encodes "no marker" as 0; omitting 0 saves 11 B/shot.
-            marker_index: (self.marker_index != 0).then(|| u32::from(self.marker_index)),
+            marker_index: Some(u32::from(self.marker_index)),
             temperature: Some(self.temperature),
             credit: None,
         }

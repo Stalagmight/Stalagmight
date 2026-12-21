@@ -166,15 +166,19 @@ export default function CorruptionRecoveryDialog() {
   const handleSalvage = useCallback(async () => {
     setStep('salvaging');
     setBusy(true);
+    let cancelled = false;
     try {
       const data = await invokeIpc<SalvagedData>('export_salvageable_data', { path: filePath }, {
         purpose: 'salvage data from a damaged project file',
       });
 
-      // U-01: if nothing could be rebuilt/exported, fail cleanly instead of
-      // writing `{}` and showing a green "Data Exported" screen with summary counts.
-      const content = data.fullProjectJson ?? data.linesJson;
-      if (!content) {
+      // U-01: if nothing could be rebuilt/exported (including empty `[]` / `{}`),
+      // fail cleanly instead of writing empty JSON and showing green "Data Exported".
+      const rawContent = data.fullProjectJson ?? data.linesJson;
+      const trimmed = rawContent?.trim();
+      const hasRecoverableContent =
+        Boolean(trimmed) && trimmed !== '{}' && trimmed !== '[]';
+      if (!hasRecoverableContent || !rawContent) {
         const detail =
           data.errors.length > 0
             ? data.errors.join('\n')
@@ -185,7 +189,6 @@ export default function CorruptionRecoveryDialog() {
           message: detail,
           canReopen: false,
         });
-        setStep('result');
         return;
       }
 
@@ -197,15 +200,16 @@ export default function CorruptionRecoveryDialog() {
       }, 'recovery-export-salvage');
 
       if (!destPath) {
-        // User cancelled save dialog
+        // User cancelled save dialog: stay on 'choose' rather than letting
+        // `finally` overwrite with an empty 'result' view.
+        cancelled = true;
         setStep('choose');
-        setBusy(false);
         return;
       }
 
       // Write the full project JSON or lines JSON to disk
       const { writeTextFile } = await import('@tauri-apps/plugin-fs');
-      await writeTextFile(destPath, content);
+      await writeTextFile(destPath, rawContent);
 
       const parts: string[] = [];
       if (data.lineCount > 0) parts.push(`${data.lineCount} line(s)`);
@@ -233,7 +237,9 @@ export default function CorruptionRecoveryDialog() {
       });
     } finally {
       setBusy(false);
-      setStep('result');
+      if (!cancelled) {
+        setStep('result');
+      }
     }
   }, [filePath]);
 

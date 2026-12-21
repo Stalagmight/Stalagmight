@@ -220,7 +220,7 @@ fn read_whole(path: &Path) -> std::io::Result<Vec<u8>> {
             "larger than a version 2 file this build reads",
         ));
     }
-    let cap = usize::try_from(len).unwrap_or(0);
+    let cap = usize::try_from(len).unwrap_or(0).saturating_add(1);
     let mut bytes = Vec::with_capacity(cap);
     file.take(MAX_V2_FILE_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)?;

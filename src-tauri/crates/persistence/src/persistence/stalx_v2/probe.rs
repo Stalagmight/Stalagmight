@@ -3,24 +3,14 @@
 //! body. For Recents, the foreign-copy probe, logout's forget-recents, the
 //! cached-copies listing and every other link reader (plan 6.1).
 //!
-//! The format does not fix the member order (`docs/file-format.md` section
-//! 4), so [`probe_bytes`] and [`probe_path`] stop at the first body member
-//! only when nothing they read can still follow it:
-//!
-//! - every header member they read came before it, or
-//! - the header before it is in the canonical form Stalagmight writes
-//!   (section 8: the known header members in table order, the first four on
-//!   the first line and every later one on a line of its own, `requires`,
-//!   `generator`, `summary` and `project` among them) and the `summary`
-//!   names the same SpeleoDB project as the `speleodb` member (or, like it,
-//!   none). A writer that keeps that layout keeps the order with it; the
-//!   summary check catches a link moved below the body by hand (review
-//!   finding O1 of package U5: an unlinked file, or one without local
-//!   state, used to be read to its end).
-//!
-//! Otherwise they skip the body to the end of the file (review finding
-//! C-file-format-11). [`probe_path_listing`] trusts the canonical order and
-//! always stops there: for display-only listings.
+//! By contract (`docs/file-format.md` section 4, enforced by `decode.rs`),
+//! every known header member (`format` through `local`) must appear before
+//! the first survey body member (`sections` onwards). [`probe_bytes`] and
+//! [`probe_path`] therefore stop at the first body member unconditionally,
+//! keeping prefix probing O(header) while closing post-body header smuggling
+//! (H7). Duplicate or malformed top-level header members fail closed
+//! immediately without leaking partial fields or amplifying reads (SEC-01 /
+//! DOS-06).
 
 use std::fmt;
 use std::io::Read as _;
@@ -37,6 +27,9 @@ use super::summary::Summary;
 use super::tokens;
 use super::types::{CountLimits, LocalState, SpeleoDbLink};
 use super::write::parse_time;
+
+/// Maximum length in bytes of a single feature slug in `requires` (H4).
+const MAX_FEATURE_NAME_BYTES: usize = 256;
 
 /// What a file is, from its first bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,9 +73,8 @@ pub struct Header {
     pub speleodb: Option<SpeleoDbLink>,
     pub local: Option<LocalState>,
     /// Every header member the file has was seen: the read reached the first
-    /// survey member with nothing it reads still to come (see the module
-    /// docs), or the end of the file. ([`probe_path_listing`] sets it at the
-    /// first survey member: it trusts the canonical order.)
+    /// survey body member (`sections` onwards) or the end of the file without
+    /// hitting a malformed or duplicate header member.
     pub complete: bool,
 }
 
@@ -102,79 +94,91 @@ impl Header {
     }
 }
 
-/// How far a header read goes past the first survey member.
+/// Tri-state result of probing a byte buffer: lets [`probe_path_with`] tell
+/// truncation (`NeedMore`) apart from a fatal header defect (`Fatal`, e.g.
+/// duplicate top-level key or malformed `speleodb`/`requires`) so it never
+/// loops up to 256 MiB or leaks partial fields (H7 / DOS-06 / SEC-01).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scan {
-    /// Until every header member the file has was seen, wherever it is.
-    Whole,
-    /// Up to the first survey member: the canonical order.
-    UntilBody,
+enum ProbeStatus {
+    Complete,
+    NeedMore,
+    Fatal,
 }
 
 /// The header of the bytes given, which may be only a prefix of the file.
-/// Never fails: what cannot be read is left unset. Member order does not
-/// matter (see the module docs).
+/// Never fails: what cannot be read is left unset. Stops at the first body
+/// member (`docs/file-format.md` section 4).
 pub fn probe_bytes(bytes: &[u8]) -> Header {
-    probe_bytes_with(bytes, Scan::Whole)
+    probe_bytes_status(bytes).0
 }
 
-fn probe_bytes_with(bytes: &[u8], scan: Scan) -> Header {
+fn probe_bytes_status(bytes: &[u8]) -> (Header, ProbeStatus) {
     let format = sniff(bytes);
     let mut header = Header::empty(format);
     if format != Format::V2 {
-        return header;
+        return (header, ProbeStatus::Complete);
     }
     let mut de = serde_json::Deserializer::from_slice(bytes);
     let mut complete = false;
-    let mut duplicate = false;
+    let mut fatal = false;
     let result = de.deserialize_map(HeaderVisitor {
         header: &mut header,
         complete: &mut complete,
-        duplicate: &mut duplicate,
-        scan,
-        seen: 0,
+        fatal: &mut fatal,
         seen_keys: std::collections::HashSet::new(),
-        bytes,
-        canonical: true,
-        last: None,
     });
-    header.complete = !duplicate && (complete || result.is_ok());
-    header
+    if fatal {
+        return (Header::empty(format), ProbeStatus::Fatal);
+    }
+    if complete || result.is_ok() {
+        header.complete = true;
+        return (header, ProbeStatus::Complete);
+    }
+    // Distinguish genuine EOF truncation from an unrecoverable syntax error
+    // inside the prefix so `probe_path_with` never loops up to 256 MiB on a
+    // corrupted header.
+    let status = match result {
+        Err(e) if e.is_eof() => ProbeStatus::NeedMore,
+        Err(_) => {
+            return (Header::empty(format), ProbeStatus::Fatal);
+        }
+        Ok(()) => ProbeStatus::Complete,
+    };
+    (header, status)
 }
 
 /// The header of the file at `path`, reading as few bytes as it can (64 KiB
 /// first, doubling while the header is not complete, up to the decoder's
-/// size cap). Member order does not matter (see the module docs): a file
-/// Stalagmight wrote is read from its first 64 KiB whatever its header
-/// holds, and a file whose header is neither canonical nor whole before its
-/// body is read to its end.
+/// size cap). Because every header member precedes the survey body
+/// (`docs/file-format.md` section 4), any valid file is read from its header
+/// prefix alone.
 pub fn probe_path(path: &Path) -> std::io::Result<Header> {
-    probe_path_with(path, Scan::Whole).map(|(header, _)| header)
+    probe_path_with(path).map(|(header, _)| header)
 }
 
 /// [`probe_path`], with how many bytes of the file it read.
 #[cfg(test)]
 pub(super) fn probe_path_counting(path: &Path) -> std::io::Result<(Header, usize)> {
-    probe_path_with(path, Scan::Whole)
+    probe_path_with(path)
 }
 
-/// [`probe_path`] for a display-only listing (Recents): it stops at the first
-/// survey member, trusting the canonical member order, so it reads only the
-/// first bytes of any file. A file whose header members follow its body is
-/// listed without them. Never for a decision about a link or sync state:
-/// those read [`probe_path`].
+/// Display-only listing probe (Recents). Identical to [`probe_path`] now that
+/// header-before-body is enforced by both spec and decoder.
 pub fn probe_path_listing(path: &Path) -> std::io::Result<Header> {
-    probe_path_with(path, Scan::UntilBody).map(|(header, _)| header)
+    probe_path(path)
 }
 
 /// The header, and how many bytes of the file the read took.
-fn probe_path_with(path: &Path, scan: Scan) -> std::io::Result<(Header, usize)> {
+fn probe_path_with(path: &Path) -> std::io::Result<(Header, usize)> {
     const FIRST: usize = 64 * 1024;
     // The decoder's own cap: a larger file opens nowhere.
     const MOST: usize = super::MAX_V2_FILE_BYTES as usize;
     let mut file = std::fs::File::open(path)?;
     let file_len = file.metadata()?.len();
-    let initial_cap = usize::try_from(file_len).unwrap_or(FIRST).min(FIRST);
+    let initial_cap = usize::try_from(file_len)
+        .unwrap_or(FIRST)
+        .min(FIRST)
+        .saturating_add(1);
     let mut bytes = Vec::with_capacity(initial_cap);
     let mut want = FIRST;
     loop {
@@ -182,13 +186,17 @@ fn probe_path_with(path: &Path, scan: Scan) -> std::io::Result<(Header, usize)> 
         let read = (&mut file)
             .take((want - have) as u64)
             .read_to_end(&mut bytes)?;
-        let header = probe_bytes_with(&bytes, scan);
+        let (header, status) = probe_bytes_status(&bytes);
         let at_end = read < want - have;
         // A version 2 file over the decoder's cap opens nowhere: stop after
         // the first chunk instead of doubling up to 256 MiB only for the
         // capped reader to refuse it immediately.
         let oversized_v2 = header.format == Format::V2 && file_len > super::MAX_V2_FILE_BYTES;
-        if header.complete || at_end || want >= MOST || header.format != Format::V2 || oversized_v2
+        if status != ProbeStatus::NeedMore
+            || at_end
+            || want >= MOST
+            || header.format != Format::V2
+            || oversized_v2
         {
             return Ok((header, bytes.len()));
         }
@@ -196,7 +204,7 @@ fn probe_path_with(path: &Path, scan: Scan) -> std::io::Result<(Header, usize)> 
     }
 }
 
-/// Members after which the header is over (the canonical order).
+/// Members after which the header is over (`docs/file-format.md` section 4).
 const BODY: [&str; 10] = [
     "sections",
     "stations",
@@ -210,111 +218,12 @@ const BODY: [&str; 10] = [
     "end",
 ];
 
-/// The header members the probe reads, as bits of [`HeaderVisitor::seen`].
-const READ: [&str; 6] = [
-    "requires",
-    "generator",
-    "summary",
-    "project",
-    "speleodb",
-    "local",
-];
-
-/// The members of [`READ`] Stalagmight always writes (`requires`,
-/// `generator`, `summary`, `project`): a canonical header without one of them
-/// is not one the canonical stop trusts.
-const ALWAYS: u8 = 0b1111;
-
-/// The header members in the order of the canonical form
-/// (`docs/file-format.md` sections 4 and 8).
-const HEAD: [&str; 12] = [
-    "format",
-    "version",
-    "solver",
-    "requires",
-    "conventions",
-    "generator",
-    "summary",
-    "project",
-    "settings",
-    "counters",
-    "speleodb",
-    "local",
-];
-
-/// How many of [`HEAD`] the canonical form puts on the first line.
-const FIRST_LINE: usize = 4;
-
 struct HeaderVisitor<'h, 'b> {
     header: &'h mut Header,
     complete: &'h mut bool,
-    duplicate: &'h mut bool,
-    scan: Scan,
-    /// Which of [`READ`] the read has met.
-    seen: u8,
+    fatal: &'h mut bool,
     /// Every top-level key met so far, to fail closed on duplicate keys (SEC-01).
     seen_keys: std::collections::HashSet<std::borrow::Cow<'b, str>>,
-    /// The bytes read, for where each key sits.
-    bytes: &'b [u8],
-    /// Whether the members met so far are a canonical header: none out of
-    /// order, unknown or not where the layout puts it.
-    canonical: bool,
-    /// The index in [`HEAD`] of the last member met.
-    last: Option<usize>,
-}
-
-impl HeaderVisitor<'_, '_> {
-    /// Note the header member `key`: it keeps the header canonical when it
-    /// is a known header member after the previous one, at its place in the
-    /// layout.
-    fn note_header_key(&mut self, key: &str) {
-        if !self.canonical {
-            return;
-        }
-        let at = HEAD.iter().position(|k| *k == key);
-        self.canonical = match at {
-            Some(at) if self.last.is_none_or(|last| at > last) => {
-                self.last = Some(at);
-                if at < FIRST_LINE {
-                    key_follows(self.bytes, key, b"{") || key_follows(self.bytes, key, b",")
-                } else {
-                    key_follows(self.bytes, key, b",\n")
-                }
-            }
-            _ => false,
-        };
-    }
-
-    /// Whether the first body member, `key`, ends a canonical header that
-    /// nothing the probe reads can still follow (see the module docs).
-    fn canonical_header_ends_at(&self, key: &str) -> bool {
-        let link_agrees = self.header.summary.as_ref().is_some_and(|summary| {
-            summary.speleodb.as_deref()
-                == self.header.speleodb.as_ref().map(|l| l.project_id.as_str())
-        });
-        self.canonical
-            && self.seen & ALWAYS == ALWAYS
-            && link_agrees
-            && key_follows(self.bytes, key, b",\n")
-    }
-}
-
-/// Whether the key `key`, a slice of `bytes`, directly follows `before` and
-/// its opening quote. A key that is not a slice of `bytes` (an escaped one,
-/// which the parser unescapes into a string of its own) never does: no
-/// canonical key has an escape. A key in `bytes` starts before its end (its
-/// closing quote follows it).
-fn key_follows(bytes: &[u8], key: &str, before: &[u8]) -> bool {
-    let Some(start) = (key.as_ptr() as usize)
-        .checked_sub(bytes.as_ptr() as usize)
-        .filter(|&start| start < bytes.len())
-    else {
-        return false;
-    };
-    start
-        .checked_sub(before.len() + 1)
-        .and_then(|from| bytes.get(from..start))
-        .is_some_and(|prefix| prefix.ends_with(b"\"") && prefix.starts_with(before))
 }
 
 impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
@@ -325,32 +234,18 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
     }
 
     fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<(), A::Error> {
-        const ALL: u8 = (1 << READ.len()) - 1;
         while let Some(key) = map.next_key::<Key<'de>>()? {
             let key = key.0;
             if self.seen_keys.len() >= MAX_SMALL_MEMBERS || !self.seen_keys.insert(key.clone()) {
-                self.canonical = false;
-                *self.duplicate = true;
+                *self.fatal = true;
                 return Err(de::Error::custom("duplicate or excessive top-level keys"));
             }
             if BODY.contains(&key.as_ref()) {
-                if self.scan == Scan::UntilBody
-                    || self.seen == ALL
-                    || self.canonical_header_ends_at(&key)
-                {
-                    // Every member read is in (a later repeat is a duplicate
-                    // key, which no reader accepts), or the canonical form
-                    // puts none of the missing ones later.
-                    *self.complete = true;
-                    return Err(de::Error::custom("header complete"));
-                }
-                self.canonical = false;
-                map.next_value::<IgnoredAny>()?;
-                continue;
-            }
-            self.note_header_key(&key);
-            if let Some(bit) = READ.iter().position(|k| *k == key.as_ref()) {
-                self.seen |= 1 << bit;
+                // Header-before-body contract (H7): any known header member
+                // appearing after this point is rejected by `decode.rs`, so
+                // the header is complete right here.
+                *self.complete = true;
+                return Err(de::Error::custom("header complete"));
             }
             match key.as_ref() {
                 "version" => {
@@ -359,9 +254,15 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 }
                 "requires" => {
                     let raw: &RawValue = map.next_value()?;
-                    self.header.requires =
-                        capped_strings(raw.get(), CountLimits::default().preserved)
-                            .unwrap_or_default();
+                    match capped_strings(raw.get(), CountLimits::default().preserved) {
+                        Ok(list) if list.iter().all(|s| s.len() <= MAX_FEATURE_NAME_BYTES) => {
+                            self.header.requires = list;
+                        }
+                        _ => {
+                            *self.fatal = true;
+                            return Err(de::Error::custom("invalid or oversized requires"));
+                        }
+                    }
                 }
                 "generator" => {
                     let raw: &RawValue = map.next_value()?;
@@ -377,7 +278,14 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 }
                 "speleodb" => {
                     let raw: &RawValue = map.next_value()?;
-                    self.header.speleodb = speleodb(raw.get());
+                    match speleodb(raw.get()) {
+                        Some(link) => self.header.speleodb = Some(link),
+                        None => {
+                            // Fail closed on malformed/duplicate-key `speleodb` (H7).
+                            *self.fatal = true;
+                            return Err(de::Error::custom("invalid speleodb member"));
+                        }
+                    }
                 }
                 "local" => {
                     let raw: &RawValue = map.next_value()?;

@@ -616,8 +616,11 @@ impl AppState {
                 if config.general.recent_projects == *recent {
                     return;
                 }
-                config.general.recent_projects.clone_from(&recent);
+                let prev = std::mem::replace(&mut config.general.recent_projects, recent.clone());
                 if let Err(e) = config.save() {
+                    // M8: restore previous config list on transient save error
+                    // so the next save retries persisting `recent_projects`.
+                    config.general.recent_projects = prev;
                     tracing::warn!(
                         error = %e,
                         purpose = "persist recent projects list",

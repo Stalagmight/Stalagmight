@@ -84,7 +84,7 @@ impl Project {
     /// for a slot that does not exist.
     pub fn slot_part(&self, slot: StationRef, with_line: bool) -> Option<ProsePart> {
         let shows = self.shows(slot)?;
-        slot_part_of(self, slot, shows, with_line)
+        slot_part_of(self, slot, shows, with_line, None)
     }
 
     /// [`Self::slot_part`] marked for a `format!` (`prose::mark`); the
@@ -135,24 +135,28 @@ impl Project {
     }
 }
 
-/// The part of `slot`, which `shows` says how it shows.
+/// The part of `slot`, which `shows` says how it shows. When `shown` is
+/// supplied (e.g. from [`SlotTexts`]), reuses that prebuilt [`ShownIndex`]
+/// instead of rebuilding it per call (H8 / DOS-02).
 fn slot_part_of(
     project: &Project,
     slot: StationRef,
     shows: Shows,
     with_line: bool,
+    shown: Option<&ShownIndex>,
 ) -> Option<ProsePart> {
     let node = project.station_at(slot)?;
-    let name = project.slot_name(slot)?.to_string();
+    let shown_id = shown.map_or_else(|| project.shown(node), |idx| idx.shown(node));
+    let name = project.stations.get(&shown_id)?.name.clone();
     let (home_line, loop_end) = match shows {
         Shows::Native => (None, false),
         Shows::Foreign(home) => (Some(home), false),
         Shows::LoopEnd(home) => (home.filter(|&h| h != slot.line_id), true),
     };
     let text = if with_line {
-        full_text(project, slot, shows)?
+        full_text_with(project, slot, shows, &name)
     } else {
-        name_text(project, slot, Some(shows))
+        name_text_with(project, slot, Some(shows), &name)
     };
     Some(ProsePart::Station(ProseStation {
         text,
@@ -162,7 +166,7 @@ fn slot_part_of(
         name,
         home_line,
         loop_end: loop_flag(loop_end),
-        station_id: Some(project.shown(node)),
+        station_id: Some(shown_id),
         slot: Some(slot),
     }))
 }
@@ -211,9 +215,13 @@ fn shot_part_by(
 
 /// [`Project::slot_name_text`] of `slot`, which `shows` says how it shows.
 fn name_text(project: &Project, slot: StationRef, shows: Option<Shows>) -> String {
-    let Some(name) = project.slot_name(slot).map(str::to_string) else {
+    let Some(name) = project.slot_name(slot) else {
         return slot.station_index.to_string();
     };
+    name_text_with(project, slot, shows, name)
+}
+
+fn name_text_with(project: &Project, slot: StationRef, shows: Option<Shows>, name: &str) -> String {
     match shows {
         Some(Shows::Foreign(home)) => format!("{name} ({})", project.line_label_of(home)),
         Some(Shows::LoopEnd(_)) => {
@@ -222,22 +230,26 @@ fn name_text(project: &Project, slot: StationRef, shows: Option<Shows>) -> Strin
                 project.line_label_of(slot.line_id)
             )
         }
-        Some(Shows::Native) | None => name,
+        Some(Shows::Native) | None => name.to_string(),
     }
 }
 
 /// [`Project::slot_text`] of `slot`, which `shows` says how it shows.
 fn full_text(project: &Project, slot: StationRef, shows: Shows) -> Option<String> {
-    let name = project.slot_name(slot)?.to_string();
+    let name = project.slot_name(slot)?;
+    Some(full_text_with(project, slot, shows, name))
+}
+
+fn full_text_with(project: &Project, slot: StationRef, shows: Shows, name: &str) -> String {
     let line = project.line_label_of(slot.line_id);
-    Some(match shows {
+    match shows {
         Shows::Native => format!("{line} / {name}"),
         Shows::Foreign(home) => format!("{line} / {name} ({})", project.line_label_of(home)),
         Shows::LoopEnd(home) => format!(
             "{} / {name} (loop end on {line})",
             project.line_label_of(home.unwrap_or(slot.line_id))
         ),
-    })
+    }
 }
 
 /// [`Project::shot_text`], each end named by `end`.
@@ -304,13 +316,21 @@ impl<'p> SlotTexts<'p> {
     /// [`Project::slot_name_text`].
     pub fn slot_name_text(&mut self, slot: StationRef) -> String {
         let shows = self.shows(slot);
-        name_text(self.project, slot, shows)
+        let Some(node) = self.project.station_at(slot) else {
+            return slot.station_index.to_string();
+        };
+        let Some(station) = self.project.stations.get(&self.shown.shown(node)) else {
+            return slot.station_index.to_string();
+        };
+        name_text_with(self.project, slot, shows, &station.name)
     }
 
     /// [`Project::slot_text`].
     pub fn slot_text(&mut self, slot: StationRef) -> Option<String> {
         let shows = self.shows(slot)?;
-        full_text(self.project, slot, shows)
+        let node = self.project.station_at(slot)?;
+        let station = self.project.stations.get(&self.shown.shown(node))?;
+        Some(full_text_with(self.project, slot, shows, &station.name))
     }
 
     /// [`Project::shot_text`].
@@ -322,7 +342,12 @@ impl<'p> SlotTexts<'p> {
     /// [`Project::slot_part`].
     pub fn slot_part(&mut self, slot: StationRef, with_line: bool) -> Option<ProsePart> {
         let shows = self.shows(slot)?;
-        slot_part_of(self.project, slot, shows, with_line)
+        slot_part_of(self.project, slot, shows, with_line, Some(&self.shown))
+    }
+
+    /// The prebuilt [`ShownIndex`] held by this pass.
+    pub fn shown_index(&self) -> &ShownIndex {
+        &self.shown
     }
 
     /// [`Project::shot_marked`].

@@ -637,6 +637,33 @@ impl Project {
 #[derive(Debug, Clone, Default)]
 pub struct MeasuredLengths(HashMap<LineId, f64>);
 
+impl MeasuredLengths {
+    /// Measured length of `line`, if present.
+    pub fn get(&self, line: LineId) -> Option<f64> {
+        self.0.get(&line).copied()
+    }
+}
+
+/// Compare two Rule K `(station_id, max_line_length)` candidates, returning the
+/// kept `StationId` (longest measured line wins; ties go to lower `StationId`).
+pub fn rule_k_pair(a: (StationId, Option<f64>), b: (StationId, Option<f64>)) -> StationId {
+    let b_better = match (b.1, a.1) {
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (None, None) => b.0 < a.0,
+        (Some(x), Some(y)) => match x.total_cmp(&y) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => b.0 < a.0,
+        },
+    };
+    if b_better {
+        b.0
+    } else {
+        a.0
+    }
+}
+
 /// Rule K with `length` measuring each line (`None`: no such line).
 fn rule_k_by(
     candidates: impl IntoIterator<Item = (StationId, Vec<LineId>)>,

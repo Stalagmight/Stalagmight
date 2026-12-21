@@ -39,6 +39,12 @@ pub use history_item::{command_kind, FieldChange, PreviewData, UndoHistoryItem};
 /// 8.3 lowered it from 32 MiB (sized for gzip in SQLite) to 4 MiB of JSON.
 pub const UNDO_BYTE_BUDGET_BYTES: usize = 4 * 1024 * 1024;
 
+/// The Count-mode persistence byte cap (local projects and SpeleoDB Disabled
+/// mode): bounds total persisted history bytes across both stacks (`undo +
+/// redo`) to 8 MiB of raw entry JSON, while always keeping at least the newest
+/// 1 entry of each eligible non-empty stack (soft-cap exception, SIZE-03/H11).
+pub const COUNT_MODE_PERSIST_BYTE_CAP: usize = 8 * 1024 * 1024;
+
 /// The active depth bound of the stacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DepthLimit {
@@ -379,33 +385,69 @@ impl UndoStack {
 
     /// [`Self::persisted`] keeping at most the newest `count` entries of
     /// each stack (`None`: all of them) - the persisted window
-    /// (`general.undo_persist_limit`). When `count` is `Some(_)`, also bounds
-    /// total persisted history bytes to 8 MiB while always keeping at least
-    /// the newest 1 entry of each non-empty stack (SIZE-03).
+    /// (`general.undo_persist_limit`). When `count` is `Some(_)`, also enforces
+    /// a single combined [`COUNT_MODE_PERSIST_BYTE_CAP`] (8 MiB) budget across
+    /// `undo + redo`, always keeping at least the newest 1 entry of each
+    /// eligible non-empty stack (soft-cap exception, prioritizing `undo` over
+    /// deep `redo`, SIZE-03 / H11).
     pub fn persisted_window(&self, count: Option<usize>) -> History {
-        const COUNT_MODE_PERSIST_BYTE_CAP: usize = 8 * 1024 * 1024;
-        let newest = |list: &VecDeque<UndoEntry>, byte_cap: Option<usize>| -> Vec<RawJson> {
-            let skip = count.map_or(0, |n| list.len().saturating_sub(n));
-            let slice: Vec<&UndoEntry> = list.iter().skip(skip).collect();
-            let Some(cap) = byte_cap else {
-                return slice.into_iter().map(|e| e.raw.clone()).collect();
+        let Some(limit) = count else {
+            return History {
+                undo: self.undo.iter().map(|e| e.raw.clone()).collect(),
+                redo: self.redo.iter().map(|e| e.raw.clone()).collect(),
             };
-            let mut used = 0usize;
-            let mut start = slice.len();
-            for (i, entry) in slice.iter().enumerate().rev() {
-                let cost = entry.bytes();
-                if start < slice.len() && used.saturating_add(cost) > cap {
-                    break;
-                }
-                used = used.saturating_add(cost);
-                start = i;
-            }
-            slice[start..].iter().map(|e| e.raw.clone()).collect()
         };
-        let cap = count.map(|_| COUNT_MODE_PERSIST_BYTE_CAP);
+        if limit == 0 {
+            return History::default();
+        }
+        let undo_skip = self.undo.len().saturating_sub(limit);
+        let redo_skip = self.redo.len().saturating_sub(limit);
+
+        // Always reserve the newest 1 entry of each eligible non-empty stack.
+        let mut undo_start = if undo_skip < self.undo.len() {
+            self.undo.len() - 1
+        } else {
+            self.undo.len()
+        };
+        let mut redo_start = if redo_skip < self.redo.len() {
+            self.redo.len() - 1
+        } else {
+            self.redo.len()
+        };
+        let mut used = self
+            .undo
+            .get(undo_start)
+            .map_or(0, UndoEntry::bytes)
+            .saturating_add(self.redo.get(redo_start).map_or(0, UndoEntry::bytes));
+
+        // Fill older contiguous `undo` entries first, then `redo` with remaining budget.
+        for i in (undo_skip..undo_start).rev() {
+            let cost = self.undo[i].bytes();
+            if used.saturating_add(cost) > COUNT_MODE_PERSIST_BYTE_CAP {
+                break;
+            }
+            used = used.saturating_add(cost);
+            undo_start = i;
+        }
+        for i in (redo_skip..redo_start).rev() {
+            let cost = self.redo[i].bytes();
+            if used.saturating_add(cost) > COUNT_MODE_PERSIST_BYTE_CAP {
+                break;
+            }
+            used = used.saturating_add(cost);
+            redo_start = i;
+        }
         History {
-            undo: newest(&self.undo, cap),
-            redo: newest(&self.redo, cap),
+            undo: self
+                .undo
+                .range(undo_start..)
+                .map(|e| e.raw.clone())
+                .collect(),
+            redo: self
+                .redo
+                .range(redo_start..)
+                .map(|e| e.raw.clone())
+                .collect(),
         }
     }
 
@@ -436,5 +478,78 @@ impl UndoStack {
         self.redo = redo;
         self.enforce_depth_limit();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "test module: a failed unwrap is the failure report"
+)]
+mod persisted_window_tests {
+    use super::*;
+    use crate::models::survey::changeset::{Changeset, HistoryRefs, RecordedPreview};
+
+    fn make_entry(label_bytes: usize) -> UndoEntry {
+        let pad = "x".repeat(label_bytes);
+        let raw = RawJson::parse(&format!(
+            r#"{{"t":"2026-01-01T00:00:00.000000000Z","k":"edit","label":"{pad}"}}"#
+        ))
+        .unwrap();
+        let entry = HistoryEntry {
+            timestamp: Utc::now(),
+            kind: "edit".to_string(),
+            label: "edit".to_string(),
+            label_parts: Vec::new(),
+            refs: HistoryRefs::default(),
+            preview: RecordedPreview::default(),
+            changes: Changeset::default(),
+        };
+        UndoEntry { entry, raw }
+    }
+
+    /// H11 / SIZE-03: `persisted_window(Some(limit))` enforces a single
+    /// combined 8 MiB budget across `undo + redo`, keeping at least the newest
+    /// 1 entry of each eligible non-empty stack (soft-cap exception).
+    #[test]
+    fn count_mode_persisted_window_enforces_combined_8_mib_budget() {
+        let mut stack = UndoStack::new();
+        // Push three 3 MiB undo entries (9 MiB) and three 3 MiB redo entries (9 MiB).
+        for _ in 0..3 {
+            stack.push_undo(make_entry(3 * 1024 * 1024));
+        }
+        for _ in 0..3 {
+            stack.push_redo(make_entry(3 * 1024 * 1024));
+        }
+
+        // Combined cap = 8 MiB: newest 1 redo (3 MiB) + newest 1 undo (3 MiB) = 6 MiB,
+        // adding a second undo would reach 9 MiB > 8 MiB, so total kept is 1 undo + 1 redo (~6 MiB),
+        // NOT 12 MiB (2 + 2) as a per-stack 8 MiB cap would allow.
+        let h = stack.persisted_window(Some(20));
+        assert_eq!(h.undo.len(), 1);
+        assert_eq!(h.redo.len(), 1);
+        let total_bytes: usize = h.undo.iter().chain(&h.redo).map(|r| r.as_str().len()).sum();
+        assert!(total_bytes <= COUNT_MODE_PERSIST_BYTE_CAP);
+
+        // Explicit limit 0 returns empty stacks.
+        let empty = stack.persisted_window(Some(0));
+        assert!(empty.undo.is_empty() && empty.redo.is_empty());
+
+        // Unlimited (`None`) keeps both stacks whole.
+        let all = stack.persisted_window(None);
+        assert_eq!(all.undo.len(), 3);
+        assert_eq!(all.redo.len(), 3);
+    }
+
+    /// Soft-cap exception: two oversized newest entries (> 8 MiB combined)
+    /// are still kept (1 newest per non-empty stack).
+    #[test]
+    fn count_mode_persisted_window_keeps_newest_entry_of_each_stack_even_when_oversized() {
+        let mut stack = UndoStack::new();
+        stack.push_undo(make_entry(5 * 1024 * 1024));
+        stack.push_redo(make_entry(5 * 1024 * 1024));
+        let h = stack.persisted_window(Some(20));
+        assert_eq!(h.undo.len(), 1);
+        assert_eq!(h.redo.len(), 1);
     }
 }

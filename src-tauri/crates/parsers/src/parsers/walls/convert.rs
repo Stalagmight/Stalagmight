@@ -481,7 +481,13 @@ pub fn convert_walls_to_import_configs(
                 let depth_in = round_survey_meters(raw_depth_in);
                 let depth_out = round_survey_meters(raw_depth_out);
                 let dz = round_survey_meters((depth_out - depth_in).abs());
-                let length = round_survey_meters(v.length_m).max(dz);
+                let rounded_len = round_survey_meters(v.length_m);
+                let mut length = rounded_len.max(dz);
+                // Preserve tiny positive sub-0.05 mm lengths instead of turning
+                // them into `COINCIDENT_TIE_EPSILON_M` coincident ties.
+                if v.length_m > 0.0 && length == 0.0 {
+                    length = 0.0001;
+                }
                 // A zero-length leg that survived the keep filter is a
                 // coincident-station tie (e.g. `A B 0 0 0` equating two names, or
                 // a bearing with no tape). The model rejects length == 0, so nudge
@@ -520,12 +526,10 @@ pub fn convert_walls_to_import_configs(
                     length,
                     depth_in,
                     depth_out,
-                    pitch_in: v
-                        .pitch_in
-                        .map(|p| round_survey_degrees(p).clamp(-90.0, 90.0)),
-                    pitch_out: v
-                        .pitch_out
-                        .map(|p| round_survey_degrees(p).clamp(-90.0, 90.0)),
+                    // Do NOT clamp to [-90, 90]: preserve out-of-range pitches
+                    // for Validator's non-ignorable INVALID_PITCH error (H2).
+                    pitch_in: v.pitch_in.map(round_survey_degrees),
+                    pitch_out: v.pitch_out.map(round_survey_degrees),
                     left: left.map(round_survey_meters),
                     right: right.map(round_survey_meters),
                     up: up.map(round_survey_meters),

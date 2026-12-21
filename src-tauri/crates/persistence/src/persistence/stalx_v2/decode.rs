@@ -7,7 +7,7 @@
 //! never mutates the model: no heals, no re-minting, no re-sorting of
 //! semantic lists.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
 use serde::de::{Deserializer as _, MapAccess, Visitor};
@@ -53,7 +53,22 @@ use super::{ARCHIVED_STATIONS, KNOWN_FEATURES, SOLVER, SQLITE_MAGIC, VERSION};
 pub fn decode(bytes: &[u8], options: &DecodeOptions) -> Result<Decoded, DecodeError> {
     let doc = parse(bytes, options)?;
     let is_earlier = doc.earlier;
-    let (project, extras, notes) = doc.assemble(None)?;
+    let unknown_features = doc
+        .extras
+        .read_only
+        .as_ref()
+        .map(|r| r.unknown_features.clone())
+        .unwrap_or_default();
+    let (project, extras, notes) = doc.assemble(None).map_err(|err| {
+        if !unknown_features.is_empty() && matches!(err, DecodeError::DuplicateStation { .. }) {
+            DecodeError::NewerFeatures {
+                features: unknown_features,
+                violations: Vec::new(),
+            }
+        } else {
+            err
+        }
+    })?;
     options.in_time()?;
     let earlier = if is_earlier {
         let damaged: Vec<_> = project
@@ -172,9 +187,11 @@ pub(super) fn sniff_detail(bytes: &[u8]) -> Sniffed {
     }
     ws(&mut i);
     let start = i;
-    while bytes
-        .get(i)
-        .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E'))
+    // Cap numeric version token scan to 32 bytes (DOS-09).
+    while i - start < 32
+        && bytes
+            .get(i)
+            .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E'))
     {
         i += 1;
     }
@@ -256,14 +273,9 @@ pub(super) struct RawDoc {
 /// arrays. Nothing is assembled or validated yet.
 pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, DecodeError> {
     preflight(bytes, options)?;
-    // OPT-15: SIMD-accelerated UTF-8 validation on the happy path; fall back
-    // to `std::str::from_utf8` only on error to compute exact line/column.
-    let whole = match simdutf8::basic::from_utf8(bytes) {
+    let whole = match std::str::from_utf8(bytes) {
         Ok(s) => s,
-        Err(_) => {
-            let Err(e) = std::str::from_utf8(bytes) else {
-                unreachable!()
-            };
+        Err(e) => {
             let before = &bytes[..e.valid_up_to()];
             let line = before.split(|&b| b == b'\n').count();
             let column = before.len()
@@ -309,6 +321,12 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         "history",
         "end",
     ];
+    /// First body member index in `KNOWN_TOP` (`sections` onwards). Known
+    /// header members (`0..HEADER_KEY_COUNT`) must appear before any body
+    /// member (`H7`), allowing prefix-only probes without smuggling risk.
+    const HEADER_KEY_COUNT: usize = 12;
+    /// Maximum length in bytes of a single feature slug in `requires` (H4).
+    const MAX_FEATURE_NAME_BYTES: usize = 256;
 
     struct TopState<'o, 'w> {
         whole: &'w str,
@@ -330,27 +348,50 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         solver: bool,
         conventions: bool,
         end: bool,
+        seen_body: bool,
+        seen_requires: bool,
         known_mask: u32,
         unknown_keys: BTreeSet<String>,
         member_count: usize,
         early_unknown_features: Vec<String>,
+        early_unknown_set: HashSet<String>,
     }
 
     impl TopState<'_, '_> {
         fn map_newer(&self, err: DecodeError) -> DecodeError {
-            if !self.early_unknown_features.is_empty()
-                && matches!(
-                    err,
-                    DecodeError::Conventions { .. }
-                        | DecodeError::BadValue { .. }
-                        | DecodeError::Missing { .. }
-                        | DecodeError::DuplicateStation { .. }
-                )
-            {
+            if !matches!(
+                err,
+                DecodeError::Conventions { .. }
+                    | DecodeError::BadValue { .. }
+                    | DecodeError::Missing { .. }
+                    | DecodeError::DuplicateStation { .. }
+            ) {
+                return err;
+            }
+            if !self.early_unknown_features.is_empty() {
                 return DecodeError::NewerFeatures {
                     features: self.early_unknown_features.clone(),
                     violations: Vec::new(),
                 };
+            }
+            // FC-4 / H3: if an error occurred before `"requires"` was visited
+            // (e.g. a non-canonical header placing `conventions` before
+            // `requires`), probe the header once on the cold error path.
+            if !self.seen_requires {
+                let probed = super::probe::probe_bytes(self.whole.as_bytes());
+                let mut unknown = Vec::new();
+                let mut seen = HashSet::new();
+                for name in probed.requires {
+                    if !KNOWN_FEATURES.contains(&name.as_str()) && seen.insert(name.clone()) {
+                        unknown.push(name);
+                    }
+                }
+                if !unknown.is_empty() {
+                    return DecodeError::NewerFeatures {
+                        features: unknown,
+                        violations: Vec::new(),
+                    };
+                }
             }
             err
         }
@@ -369,6 +410,10 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
             let st = self.0;
             let whole = st.whole;
             while let Some(key) = map.next_key::<Key<'de>>()? {
+                // M9: reset location context before each top-level member so
+                // syntax errors never blame a previously visited member.
+                st.ctx.loc = Loc::Member("file");
+                st.ctx.field = "";
                 let key = key.0;
                 if st.member_count >= MAX_SMALL_MEMBERS {
                     return Err(st.ctx.fail(DecodeError::TooComplex {
@@ -388,6 +433,20 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         }));
                     }
                     st.known_mask |= bit;
+                    if ki >= HEADER_KEY_COUNT {
+                        st.seen_body = true;
+                    } else if st.seen_body {
+                        // H7: reject known header members placed after survey
+                        // body members so prefix-only probes cannot disagree
+                        // with full decode.
+                        return Err(st.ctx.fail(DecodeError::BadValue {
+                            at: "the file".to_string(),
+                            message: format!(
+                                "header member {:?} must appear before survey body members",
+                                key.as_ref()
+                            ),
+                        }));
+                    }
                 } else if !st.unknown_keys.insert(key.clone().into_owned()) {
                     return Err(st.ctx.fail(DecodeError::DuplicateKey {
                         at: "the file".to_string(),
@@ -424,11 +483,20 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                     }
                     "requires" => {
                         let raw: &'de RawValue = map.next_value()?;
+                        st.seen_requires = true;
                         match read_strings(raw, "requires", Limit::Preserved, &mut st.ctx, whole) {
                             Ok(list) => {
                                 for name in &list {
+                                    if name.len() > MAX_FEATURE_NAME_BYTES {
+                                        return Err(st.ctx.fail(DecodeError::BadValue {
+                                            at: "the requires member".to_string(),
+                                            message: format!(
+                                                "feature name exceeds {MAX_FEATURE_NAME_BYTES} bytes"
+                                            ),
+                                        }));
+                                    }
                                     if !KNOWN_FEATURES.contains(&name.as_str())
-                                        && !st.early_unknown_features.contains(name)
+                                        && st.early_unknown_set.insert(name.clone())
                                     {
                                         st.early_unknown_features.push(name.clone());
                                     }
@@ -714,7 +782,7 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
     let mut state = TopState {
         whole,
         options,
-        ctx: Ctx::new(&options.limits),
+        ctx: Ctx::new(&options.limits, options.max_file_bytes),
         notes: Vec::new(),
         extras: Extras {
             generator: String::new(),
@@ -734,10 +802,13 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         solver: false,
         conventions: false,
         end: false,
+        seen_body: false,
+        seen_requires: false,
         known_mask: 0,
         unknown_keys: BTreeSet::new(),
         member_count: 0,
         early_unknown_features: Vec::new(),
+        early_unknown_set: HashSet::new(),
     };
 
     let mut de = serde_json::Deserializer::from_str(whole);
@@ -754,25 +825,22 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
     }
     for (present, field) in [(state.solver, "solver"), (state.conventions, "conventions")] {
         if !present {
-            return Err(DecodeError::Missing {
+            return Err(state.map_newer(DecodeError::Missing {
                 at: "the file".to_string(),
                 field: field.to_string(),
-            });
+            }));
         }
     }
-    let meta = state.meta.ok_or_else(|| DecodeError::Missing {
-        at: "the file".to_string(),
-        field: "project".to_string(),
+    let meta = state.meta.take().ok_or_else(|| {
+        state.map_newer(DecodeError::Missing {
+            at: "the file".to_string(),
+            field: "project".to_string(),
+        })
     })?;
 
     let earlier = !state.extras.requires.iter().any(|f| f == ARCHIVED_STATIONS);
     state.extras.requires.retain(|f| f != ARCHIVED_STATIONS);
-    let mut unknown_features: Vec<String> = Vec::new();
-    for name in &state.extras.requires {
-        if !KNOWN_FEATURES.contains(&name.as_str()) && !unknown_features.contains(name) {
-            unknown_features.push(name.clone());
-        }
-    }
+    let unknown_features = std::mem::take(&mut state.early_unknown_features);
     if !unknown_features.is_empty() || state.ctx.unknown_total > 0 {
         state.extras.read_only = Some(ReadOnly {
             unknown_features,
@@ -912,7 +980,7 @@ fn kept_ignores(
     if ignores.is_empty() {
         return ignores;
     }
-    let keep_ptrs: std::collections::HashSet<*const IgnoredWarning> =
+    let keep_ptrs: HashSet<*const IgnoredWarning> =
         super::ignores::reachable(project, &ignores, history)
             .into_iter()
             .map(std::ptr::from_ref)

@@ -650,3 +650,83 @@ fn a_sections_own_12_reads_apart_from_its_dotted_junction() {
             || [m.a, m.b] == [at(branch, 0), at(main, 12)]));
     super::tests::assert_names_unique_per_section(&survey);
 }
+
+/// MECI-01: `georeference()` places the frame datum at its own GPS (not
+/// shifted by `-frame.correction`) when the frame datum carries a non-zero
+/// ENU correction.
+#[test]
+fn georeference_does_not_shift_frame_datum_by_its_own_correction() {
+    use stalagmight_models::GpsCoordinates;
+    let mut p = Project::new("Geo", None);
+    let l = p
+        .add_line(meta("Main"), StartAt::New, vec![leg(90.0)])
+        .unwrap();
+    let s0 = p.line(l).unwrap().start;
+    let gps = GpsCoordinates::new(20.5, -87.25, 0.0).unwrap();
+    p.set_datum(s0, None, gps, None).unwrap();
+    p.datums[0].correction = Some([10.0, -5.0]);
+    let bytes = encoded(&p);
+    let survey = read_bytes(&bytes, &ReadOptions::default()).unwrap();
+    let pos0 = survey
+        .stations
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|st| st.station == at(l, 0))
+        .unwrap();
+    let lat = pos0.latitude.unwrap();
+    let lon = pos0.longitude.unwrap();
+    assert!((lat - 20.5).abs() < 1e-6, "lat shifted: {lat}");
+    assert!((lon - (-87.25)).abs() < 1e-6, "lon shifted: {lon}");
+}
+
+/// C1: a hub station with a large name referenced across many lines is refused
+/// with `ReadError::TooComplex { what: Limit::StationNames, .. }` before
+/// cloning strings.
+#[test]
+fn hub_station_name_amplification_is_refused_before_allocating() {
+    let mut p = Project::new("Amp", None);
+    let first = p
+        .add_line(meta("L0"), StartAt::New, vec![leg(0.0)])
+        .unwrap();
+    let hub = p.line(first).unwrap().start;
+    p.station_mut(hub).unwrap().name = "N".repeat(20 * 1024);
+    for i in 1..100 {
+        p.add_line(meta(&format!("L{i}")), StartAt::Station(hub), Vec::new())
+            .unwrap();
+    }
+    p.set_placement(hub, 0.0, 0.0).unwrap();
+    let bytes = encoded(&p);
+    // 100 lines * 20 KiB = 2 MiB > 1 MiB cap when max_file_bytes = 256 KiB.
+    let opts = ReadOptions::default().max_file_bytes(256 * 1024);
+    let err = read_bytes(&bytes, &opts).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ReadError::TooComplex {
+                what: Limit::StationNames,
+                ..
+            }
+        ),
+        "expected TooComplex(StationNames), got {err:?}"
+    );
+}
+
+/// M7: non-stalx binaries and UTF-8-BOM CSVs return `InvalidKind::NotSqlite`,
+/// while BOM-prefixed v2 `.stalx` files still return `InvalidKind::Corrupt`.
+#[test]
+fn bom_csv_and_non_stalx_return_not_sqlite_while_bom_stalx_is_corrupt() {
+    let bom_csv = b"\xef\xbb\xbfa,b,c\n1,2,3\n";
+    let err_csv = read_bytes(bom_csv, &ReadOptions::default()).unwrap_err();
+    assert_eq!(invalid_kind(&err_csv), Some(InvalidKind::NotSqlite));
+
+    let random_bin = b"\x89PNG\r\n\x1a\nnot a stalx";
+    let err_bin = read_bytes(random_bin, &ReadOptions::default()).unwrap_err();
+    assert_eq!(invalid_kind(&err_bin), Some(InvalidKind::NotSqlite));
+
+    let (p, _) = hub_project();
+    let mut bom_stalx = vec![0xef, 0xbb, 0xbf];
+    bom_stalx.extend_from_slice(&encoded(&p));
+    let err_bom = read_bytes(&bom_stalx, &ReadOptions::default()).unwrap_err();
+    assert_eq!(invalid_kind(&err_bom), Some(InvalidKind::Corrupt));
+}

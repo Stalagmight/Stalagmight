@@ -104,6 +104,13 @@ mod format_v2_probe_tests;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod format_v2_review_tests;
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
     clippy::panic,
     reason = "test module: panics on a failed assumption are the point"
 )]
