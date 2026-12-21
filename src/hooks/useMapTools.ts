@@ -22,6 +22,7 @@ import { projectParamOnSegment } from '../components/Map/surveyLayer/hitTest';
 import { TOAST_KEYS } from '../utils/toastKeys';
 import { projectIdentityKey } from '../utils/projectIdentity';
 import { findLineById, findStation } from '../utils/findStation';
+import { surveyDataOfStationArray } from '../types/survey-index';
 import { editNeedsOwnerPrompt } from '../components/Dialogs/ShownIdentityPrompt';
 
 /**
@@ -107,6 +108,35 @@ export function nearestReachableStationRef(
 ): StationRef | null {
   let best: StationRef | null = null;
   let bestDist = Infinity;
+  const data = surveyDataOfStationArray(stations);
+  if (data) {
+    const lineIds = data.stationLineIds;
+    const indices = data.stationIndices;
+    const coords = data.stationCoords;
+    const count = Math.min(
+      data.stationCount,
+      lineIds.length,
+      indices.length,
+      Math.floor(coords.length / 3),
+    );
+    for (let g = 0; g < count; g++) {
+      const lineId = lineIds[g]!;
+      if (hiddenLines.has(lineId)) continue;
+      const stationIndex = indices[g]!;
+      if (reachable && !reachable.has(`${lineId}:${stationIndex}`)) {
+        continue;
+      }
+      const base = g * 3;
+      const dx = coords[base]! - point.x;
+      const dy = coords[base + 1]! - point.y;
+      const d = dx * dx + dy * dy;
+      if (d < bestDist) {
+        bestDist = d;
+        best = { line_id: lineId, station_index: stationIndex };
+      }
+    }
+    return best;
+  }
   for (const st of stations) {
     if (hiddenLines.has(st.station_ref.line_id)) continue;
     if (

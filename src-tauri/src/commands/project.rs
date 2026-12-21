@@ -550,47 +550,50 @@ pub async fn load_project_full_binary(
     app_handle: tauri::AppHandle,
     path: PathBuf,
 ) -> Result<tauri::ipc::Response, LoadError> {
-    binary_load(move || app_handle.state::<AppState>().do_load_project_full(path)).await
+    binary_load(move || {
+        app_handle
+            .state::<AppState>()
+            .do_load_project_full_binary(path)
+    })
+    .await
 }
 
 /// The save prompt's "Use the file's version" (plan 6.5): open the open
 /// project's own file again as it is on disk now, in place of the session and
 /// its unsaved changes, in ONE backend operation
-/// (`AppState::do_reload_project_full`): only a read that opened replaces the
-/// session, so the frontend never closes the project first. The payload is
-/// `load_project_full_binary`'s, so the frontend applies it as any load.
+/// (`AppState::do_reload_project_full_binary`): only a read that opened
+/// replaces the session, so the frontend never closes the project first. The
+/// payload is `load_project_full_binary`'s, so the frontend applies it as any
+/// load.
 #[tauri::command]
 pub async fn reload_project_full_binary<R: tauri::Runtime>(
     app_handle: tauri::AppHandle<R>,
 ) -> Result<tauri::ipc::Response, LoadError> {
-    binary_load(move || app_handle.state::<AppState>().do_reload_project_full()).await
+    binary_load(move || {
+        app_handle
+            .state::<AppState>()
+            .do_reload_project_full_binary()
+    })
+    .await
 }
 
-/// Run a full load and its binary encoding off the main thread
-/// ([`crate::core::load_binary`]).
+/// Run a full binary load (direct pack + msgpack encode, with no intermediate
+/// `ProjectWire` / `Vec<Station>`) off the main thread.
 async fn binary_load(
-    load: impl FnOnce() -> Result<LoadProjectFullResult, LoadError> + Send + 'static,
+    load: impl FnOnce() -> Result<Vec<u8>, LoadError> + Send + 'static,
 ) -> Result<tauri::ipc::Response, LoadError> {
     let t_start = std::time::Instant::now();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let load_result = load()?;
-        let encode_start = std::time::Instant::now();
-        let bytes = crate::core::load_binary::encode(load_result)
-            .map_err(|e| LoadError::internal(format!("encode binary: {e}")))?;
-        Ok::<_, LoadError>((bytes, encode_start.elapsed()))
-    })
-    .await;
+    let result = tauri::async_runtime::spawn_blocking(load).await;
     let total_elapsed = t_start.elapsed();
 
-    let (bytes, encode_elapsed) = match result {
-        Ok(Ok(r)) => r,
+    let bytes = match result {
+        Ok(Ok(bytes)) => bytes,
         Ok(Err(e)) => return Err(e),
         Err(join_err) => return Err(LoadError::internal(join_err.to_string())),
     };
 
     tracing::debug!(
         total_ms = total_elapsed.as_millis() as u64,
-        encode_ms = encode_elapsed.as_millis() as u64,
         bytes = bytes.len(),
         "binary load payload returning"
     );

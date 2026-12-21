@@ -1057,7 +1057,8 @@ fn perf_bench_p1_refresh() {
             extrema_depth_ms.push(ms);
         }
 
-        println!("=== P1 ({label}, shots={}) ===", p.shot_count());
+        let shot_count: usize = p.lines().iter().map(|l| l.shots.len()).sum();
+        println!("=== P1 ({label}, shots={shot_count}) ===");
         println!(
             "  state wire bytes: JSON(+warnings)={json_state_bytes} vs binary={bin_state_bytes} ({:.2}x smaller)",
             json_state_bytes as f64 / bin_state_bytes as f64

@@ -266,10 +266,21 @@ describe('P1 binary refresh and lazy object preservation (#844)', () => {
     expect((st.surveyDataAdjusted!.stationFlags[0]! & STATION_FLAG_IS_GPS_FIX) !== 0).toBe(false);
   });
 
-  it('loadAdjustedGeometry falls back safely when adjusted coordinate length mismatches', async () => {
+  it('loadAdjustedGeometry accepts an ArrayBuffer payload directly and reports mismatch without caching measured coords', async () => {
+    const adjustedCoords = encodeAdjustedCoords([
+      [0, 0, 5],
+      [10.5, 0.25, 6.25],
+      [22.5, 1.0, 8.2],
+      [10.5, 0.25, 6.25],
+      [10.5, -7.5, 7.1],
+    ]);
+    const rawBuffer = adjustedCoords.buffer.slice(
+      adjustedCoords.byteOffset,
+      adjustedCoords.byteOffset + adjustedCoords.byteLength,
+    );
     invokeIpcMock.mockImplementation(async (cmd: string) => {
       if (cmd === 'get_project_state_binary') return makeStateBytes({ withGpsFix: true });
-      if (cmd === 'get_adjusted_stations_binary') return encodeAdjustedCoords([[0, 0, 0]]);
+      if (cmd === 'get_adjusted_stations_binary') return rawBuffer;
       if (cmd === 'get_adjustment_report') {
         return { skipped_closures: [], failures: [], far_gps_fixes: [] };
       }
@@ -277,10 +288,27 @@ describe('P1 binary refresh and lazy object preservation (#844)', () => {
     });
 
     await useProjectStore.getState().refreshProjectState();
-    const measured = useProjectStore.getState().surveyData;
-    const ok = await useProjectStore.getState().loadAdjustedGeometry();
-    expect(ok).toBe(true);
-    expect(useProjectStore.getState().surveyDataAdjusted).toBe(measured);
+    const okBuf = await useProjectStore.getState().loadAdjustedGeometry();
+    expect(okBuf).toBe(true);
+    expect(useProjectStore.getState().stationsAdjusted?.[1]?.coordinates).toEqual({
+      x: 10.5,
+      y: 0.25,
+      z: 6.25,
+    });
+    expect(shotMaterialization.count).toBe(0);
+
+    // Now simulate a slot-count mismatch: must return false and leave
+    // surveyDataAdjusted null rather than caching measured coordinates.
+    useProjectStore.setState({ stationsAdjusted: null, surveyDataAdjusted: null });
+    invokeIpcMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_adjusted_stations_binary') return encodeAdjustedCoords([[0, 0, 0]]);
+      return null;
+    });
+    const okMismatch = await useProjectStore.getState().loadAdjustedGeometry();
+    expect(okMismatch).toBe(false);
+    expect(useProjectStore.getState().surveyDataAdjusted).toBeNull();
+    expect(useProjectStore.getState().stationsAdjusted).toBeNull();
+    expect(useProjectStore.getState().adjustedLoading).toBe(false);
     expect(shotMaterialization.count).toBe(0);
   });
 });

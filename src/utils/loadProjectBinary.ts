@@ -320,6 +320,13 @@ export async function getAdjustedStationsBinary(): Promise<Float64Array> {
   recordPerfTiming('binary adjusted IPC roundtrip', performance.now() - tInvoke);
 
   if (raw === null || raw === undefined) return new Float64Array(0);
+  if (raw instanceof ArrayBuffer) {
+    if (raw.byteLength === 0) return new Float64Array(0);
+    if ((raw.byteLength % 24) !== 0) {
+      throw new Error(`get_adjusted_stations_binary byte length ${raw.byteLength} is not a multiple of 24`);
+    }
+    return new Float64Array(raw);
+  }
   const bytes = rawToUint8Array(raw, 'get_adjusted_stations_binary');
   if (bytes.byteLength === 0) return new Float64Array(0);
   if ((bytes.byteLength % 24) !== 0) {

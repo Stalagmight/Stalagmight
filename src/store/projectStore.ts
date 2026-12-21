@@ -1759,11 +1759,16 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
           );
           stationsAdjusted = lazyStationArray(surveyDataAdjusted);
         } else {
-          // Slot-count mismatch (e.g. an out-of-band edit landed before the
-          // store refreshed): fall back to measured coordinates safely and let
-          // the pending refresh supersede this view.
-          surveyDataAdjusted = surveyData;
-          stationsAdjusted = stations;
+          // Slot-count mismatch (e.g. backend closed or out-of-band edit landed
+          // before the store refreshed): never cache measured coords as
+          // adjusted, which would strand the UI in a read-only view showing
+          // measured geometry. Clear loading and report failure so the caller
+          // reverts safely.
+          console.warn(
+            `Adjusted station coord count mismatch: got ${coords.length}, expected ${surveyData.stationCount * 3}`,
+          );
+          set({ adjustedLoading: false });
+          return false;
         }
       } else {
         const adjusted = await invokeIpc<Station[]>('get_adjusted_stations', undefined, {

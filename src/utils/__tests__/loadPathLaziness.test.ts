@@ -26,6 +26,9 @@ import {
   getStation,
 } from '../../types/survey-data';
 import { beforeSurveyEdit, applyEditAftermath } from '../reverseAftermath';
+import { nearestReachableStationRef } from '../../hooks/useMapTools';
+import { registerLazyStationArray } from '../../types/survey-index';
+import type { Station } from '../../types/project';
 import type { DistanceField } from '../../types/project';
 import type { GasReachField } from '../../types/ipc.generated';
 
@@ -305,5 +308,38 @@ describe('load-path laziness', () => {
     expect(shots[0]!.credit).toBeUndefined();
     // Second line remains unmaterialized.
     expect(typeof Object.getOwnPropertyDescriptor(project.lines[1]!, 'shots')!.get).toBe('function');
+  });
+
+  it('nearestReachableStationRef reads SoA columns directly without materializing lazy Station proxies', () => {
+    const { surveyData, stations } = buildResult(makeEnvelope(4, 3), 0);
+    // Wrap a proxy registered with `surveyData` that throws on any indexed element read
+    // or iterator access, proving `nearestReachableStationRef` stays purely on typed arrays.
+    let stationReads = 0;
+    const guarded = new Proxy([] as Station[], {
+      get(_t, prop) {
+        if (prop === 'length') return surveyData.stationCount;
+        if (prop === Symbol.iterator) {
+          stationReads++;
+          throw new Error('must not iterate lazy Station[]');
+        }
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          stationReads++;
+          throw new Error(`must not read lazy Station[${prop}]`);
+        }
+        return undefined;
+      },
+    });
+    registerLazyStationArray(guarded, surveyData);
+
+    const reachable = new Set(['2:1', '3:2']);
+    const hidden = new Set([2]);
+    // Station 3:2 is global index 2*4 + 2 = 10 -> coords (10, 10, -10).
+    const picked = nearestReachableStationRef({ x: 9.8, y: 10.1 }, guarded, reachable, hidden);
+    expect(picked).toEqual({ line_id: 3, station_index: 2 });
+    expect(stationReads).toBe(0);
+
+    // Matches the plain array result verbatim.
+    const plain = Array.from({ length: stations.length }, (_, i) => getStation(surveyData, i));
+    expect(nearestReachableStationRef({ x: 9.8, y: 10.1 }, plain, reachable, hidden)).toEqual(picked);
   });
 });

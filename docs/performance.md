@@ -636,6 +636,71 @@ so a production build stays diagnosable.
 consumer; the live FPS readout is `useMapDevStats`' own loop. Do not wire
 adaptive work to it without wiring the hook up first.
 
+## Binary Refresh, Direct Binary Load & Lazy Object Preservation (#844 P1)
+
+**Files:** `src-tauri/crates/core/src/core/load_binary.rs`,
+`src-tauri/crates/core/src/core/state/{recent_projects.rs,app_state.rs,project_load.rs,warnings.rs}`,
+`src-tauri/crates/models/src/survey/{positions.rs,adjust.rs,stats.rs,wire/stations.rs}`,
+`src-tauri/src/commands/{project.rs,validation.rs}`,
+`src/utils/loadProjectBinary.ts`, `src/store/projectStore.ts`, `src/types/survey-data.ts`
+
+Opening a large survey already used `load_project_full_binary` to ship compact
+typed arrays and keep `line.shots` and `stations` lazy, but the first edit
+called synchronous JSON `get_project_state` + `get_project_warnings` and
+materialized a second object-by-object copy beside the SoA buffers. The P1
+architecture unifies open, reload, post-edit refresh, and closure-adjusted
+geometry on the same binary, zero-intermediate-wire, lazy-frontend path:
+
+1. **Direct binary packing without intermediate `ProjectWire` / `Vec<Station>` (`load_binary.rs`, `wire/stations.rs`, `project_load.rs`):**
+   - `pack_from_project_with_meta` (and `pack_from_project` for refreshes) packs
+     shots directly from `&Project` (`ShotPacker`, with lazy credit-buffer
+     allocation so uncredited surveys allocate zero credit bytes) and streams
+     stations via `Project::visit_stations_wire` into `StationPacker` without
+     allocating `ProjectWire` shot clones or a `Vec<Station>`.
+   - `AppState::project_state_binary` computes stats, frozen shots, and
+     validation warnings (`slot_warnings_with_raw`) from one consistent lock
+     acquisition and runs msgpack encoding after dropping the project lock.
+   - `do_load_project_full_binary` and `do_reload_project_full_binary` reuse
+     the same direct packer so initial open and file reload skip intermediate
+     `ProjectWire` / `Vec<Station>` allocations too.
+2. **Binary closure-adjusted coordinates (`app_state.rs`, `wire/stations.rs`, `survey-data.ts`):**
+   - `get_adjusted_stations_binary` returns packed little-endian `[x, y, z]`
+     `f64` coordinates (24 bytes/slot) directly from `AdjustedPositions` via
+     `Project::adjusted_station_coords_bytes`, skipping `SlotRelations`,
+     `ShownOf`, and JSON `Vec<Station>`.
+   - Frontend `loadAdjustedGeometry` builds `surveyDataWithAdjustedCoords`
+     (sharing every measured shot/station metadata buffer verbatim, swapping
+     only `stationCoords`) and wraps it in `lazyStationArray` so adjusted view
+     also preserves zero eager `Station` or `Shot` allocations. On a slot-count
+     mismatch it fails cleanly instead of caching measured coordinates.
+3. **Off-UI-thread IPC & zero-alloc depth extrema (`commands/{project,validation}.rs`, `positions.rs`, `stats.rs`):**
+   - `get_project_state_binary`, `get_adjusted_stations_binary`,
+     `get_project_state`, `get_project_warnings`, `load_project_full_binary`,
+     and `reload_project_full_binary` all run off the Tauri UI thread via
+     `async fn` + `spawn_blocking`.
+   - `Project::survey_stats` calls `RawPositions::depth_extrema` (zero-alloc
+     scan over `self.z` when no line has hand-moves and station sets match, or
+     a zero-alloc slot walk otherwise) instead of allocating `RawPositions::slots`.
+   - `RawPositions::xyz` and `AdjustedPositions::xyz` halve station coordinate
+     binary searches.
+4. **Raw wire buffer release & lazy access preservation (`loadProjectBinary.ts`, `projectStore.ts`, `reverseAftermath.ts`, `DetailPanel.tsx`, `MapCanvas.tsx`, `useMapTools.ts`):**
+   - `buildResult` builds owned SoA typed arrays first and binds lazy
+     `line.shots` getters to `surveyData` + a standalone `shotsCredit` copy,
+     never capturing msgpack buffer subviews so the raw wire `ArrayBuffer` is
+     eligible for GC immediately.
+   - Edit aftermath (`beforeSurveyEdit`, `applyEditAftermath`), station detail
+     navigation (`StationDetail`, `StationOtherLineShots`), map filters and
+     `fitToLine` (`MapCanvas.tsx`), and Plan-mode picking
+     (`nearestReachableStationRef`) read SoA columns directly so edits,
+     undo/redo, selections, and mode switches preserve `shotMaterialization.count === 0`
+     and avoid eager `Station` proxy iteration.
+
+Run the P1 Rust benchmark in release with:
+
+```text
+cargo test --manifest-path src-tauri/Cargo.toml --release -p stalagmight-core --lib perf_bench_p1_refresh -- --ignored --nocapture
+```
+
 ## Project Persistence & Display-Toggle I/O
 
 **Files:** `src-tauri/crates/persistence/src/persistence/stalx_v2/{atomic.rs,encode.rs,cached.rs,ignores.rs}`,

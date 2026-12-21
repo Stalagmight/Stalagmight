@@ -288,6 +288,7 @@ impl CreditTable {
 
 /// Accumulates packed per-shot binary columns in wire order.
 struct ShotPacker {
+    shot_count: usize,
     floats: Vec<u8>,
     uints: Vec<u8>,
     flags: Vec<u8>,
@@ -301,12 +302,15 @@ struct ShotPacker {
 impl ShotPacker {
     fn with_capacity(shot_count: usize) -> Self {
         Self {
+            shot_count,
             floats: Vec::with_capacity(shot_count * SHOT_FLOAT_STRIDE),
             uints: Vec::with_capacity(shot_count * SHOT_UINT_STRIDE),
             flags: Vec::with_capacity(shot_count),
             comments: Vec::new(),
             credit_table: CreditTable::default(),
-            credits: Vec::with_capacity(shot_count * 4),
+            // Allocated lazily on the first credited shot so uncredited surveys
+            // skip allocating and zeroing 4 bytes per shot.
+            credits: Vec::new(),
             any_credit: false,
             cursor: 0,
         }
@@ -339,17 +343,26 @@ impl ShotPacker {
         line_credits: &mut Vec<CreditBinary>,
         credit_index: &mut HashMap<&'a SurveyCredit, u32>,
     ) {
-        let index = match credit.filter(|c| !c.is_empty()) {
+        match credit.filter(|c| !c.is_empty()) {
             Some(credit) => {
-                self.any_credit = true;
-                *credit_index.entry(credit).or_insert_with(|| {
+                if !self.any_credit {
+                    self.any_credit = true;
+                    self.credits.reserve_exact(self.shot_count * 4);
+                    let prior = self.cursor as usize;
+                    self.credits.resize(prior * 4, 0xFF);
+                }
+                let index = *credit_index.entry(credit).or_insert_with(|| {
                     line_credits.push(self.credit_table.credit(credit));
                     u32::try_from(line_credits.len() - 1).unwrap_or(u32::MAX)
-                })
+                });
+                self.credits.extend_from_slice(&index.to_le_bytes());
             }
-            None => u32::MAX,
-        };
-        self.credits.extend_from_slice(&index.to_le_bytes());
+            None => {
+                if self.any_credit {
+                    self.credits.extend_from_slice(&u32::MAX.to_le_bytes());
+                }
+            }
+        }
 
         // PRECISION: shot fields are stored as f64 in memory and emitted as
         // f32 on the wire to halve the shot-floats buffer (48 vs 96 bytes/shot).
@@ -492,6 +505,30 @@ pub fn pack_from_project(
     include_reference_legs: bool,
     warnings: Vec<ProjectWarning>,
 ) -> LoadProjectFullBinaryResult {
+    pack_from_project_with_meta(
+        project,
+        raw,
+        include_reference_legs,
+        warnings,
+        0,
+        DisplaySettings::default(),
+        false,
+    )
+}
+
+/// Pack a [`crate::models::survey::Project`] and its raw layout directly into
+/// a binary load/refresh envelope with explicit load metadata (`loading_id`,
+/// `display_settings`, `is_remote`), avoiding any intermediate `ProjectWire` or
+/// `Vec<crate::Station>` allocation on both initial open/reload and refresh.
+pub fn pack_from_project_with_meta(
+    project: &crate::models::survey::Project,
+    raw: &crate::models::survey::RawPositions,
+    include_reference_legs: bool,
+    warnings: Vec<ProjectWarning>,
+    loading_id: u64,
+    display_settings: DisplaySettings,
+    is_remote: bool,
+) -> LoadProjectFullBinaryResult {
     let shot_count: usize = project.lines().iter().map(|line| line.shots.len()).sum();
     let mut shot_packer = ShotPacker::with_capacity(shot_count);
     let mut lines_meta: Vec<LineHeaderBinary> = Vec::with_capacity(project.lines().len());
@@ -581,8 +618,8 @@ pub fn pack_from_project(
 
     LoadProjectFullBinaryResult {
         version: BINARY_FORMAT_VERSION,
-        loading_id: 0,
-        is_remote: false,
+        loading_id,
+        is_remote,
         project_header,
         shot_count: shot_count as u32,
         shots_floats: ByteBuf::from(shot_packer.floats),
@@ -604,7 +641,7 @@ pub fn pack_from_project(
         station_shown: station_packer.shown,
         stats,
         warnings,
-        display_settings: DisplaySettings::default(),
+        display_settings,
         frozen_shots,
     }
 }
@@ -1387,7 +1424,7 @@ mod tests {
         });
         assert!(c.success, "{:?}", c.error);
 
-        let bin = state.project_state_binary().unwrap().expect("open project");
+        let bin = state.project_state_binary().unwrap().unwrap();
         #[derive(Deserialize)]
         struct DecodedWithMeta {
             version: u32,
@@ -1412,8 +1449,8 @@ mod tests {
         );
         assert!(!decoded.warnings.is_empty(), "expected short-shot warning");
 
-        let adj_bytes = state.get_adjusted_stations_binary().expect("adjusted");
-        let adj_wire = state.get_adjusted_stations().expect("adjusted wire");
+        let adj_bytes = state.get_adjusted_stations_binary().unwrap();
+        let adj_wire = state.get_adjusted_stations().unwrap();
         assert_eq!(adj_bytes.len(), adj_wire.len() * 24);
         for (i, st) in adj_wire.iter().enumerate() {
             let base = i * 24;
@@ -1424,5 +1461,133 @@ mod tests {
             assert_eq!(y.to_bits(), st.coordinates.y.to_bits());
             assert_eq!(z.to_bits(), st.coordinates.z.to_bits());
         }
+    }
+
+    #[test]
+    fn do_load_and_reload_project_full_binary_match_json_encode_and_lazy_credits() {
+        use crate::core::events::NoopEventSink;
+        use crate::core::{AppState, Command};
+        use crate::models::{Person, ShotUpdates, SurveyCredit};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("binary_open_reload.stalx");
+
+        // Build a project with uncredited leading shots + a later credited shot
+        // so ShotPacker's lazy-credit backfill is exercised on the real load path.
+        let writer = AppState::new().unwrap();
+        writer.set_event_sink(Arc::new(NoopEventSink));
+        assert!(
+            writer
+                .execute(Command::CreateProject {
+                    name: "OpenReloadBin".to_string(),
+                    location: None,
+                })
+                .success
+        );
+        assert!(
+            writer
+                .execute(Command::CreateLine {
+                    name: Some("L1".to_string()),
+                    surveyor: None,
+                    date: None,
+                    color: "#ff0000".to_string(),
+                    direction: Some(SurveyDirection::In),
+                    shots: vec![
+                        shot(0.0, 10.0, 1.0, 2.0),
+                        shot(90.0, 12.0, 2.0, 3.0),
+                        shot(180.0, 8.0, 3.0, 4.0),
+                    ],
+                    cave_section_id: None,
+                })
+                .success
+        );
+        let p0 = writer.get_project_state().unwrap();
+        let l1 = p0.lines()[0].id;
+        let last_shot_id = p0.lines()[0].shots[2].id;
+        assert!(
+            writer
+                .execute(Command::UpdateShot {
+                    line_id: l1,
+                    shot_id: last_shot_id,
+                    updates: ShotUpdates {
+                        credit: Some(Some(SurveyCredit {
+                            surveyors: vec![Person::new("Alice")],
+                            explorers: vec![],
+                            date: None,
+                        })),
+                        ..Default::default()
+                    },
+                })
+                .success
+        );
+        writer.save_project(&path).unwrap();
+
+        // Compare `do_load_project_full_binary` against `do_load_project_full` + `encode`.
+        let bin_reader = AppState::new().unwrap();
+        bin_reader.set_event_sink(Arc::new(NoopEventSink));
+        let bin_bytes = bin_reader
+            .do_load_project_full_binary(path.clone())
+            .unwrap();
+
+        let json_reader = AppState::new().unwrap();
+        json_reader.set_event_sink(Arc::new(NoopEventSink));
+        let json_res = json_reader.do_load_project_full(path.clone()).unwrap();
+        let ref_bytes = encode(json_res).unwrap();
+
+        let decoded_bin: DecodedEnvelope = rmp_serde::from_slice(&bin_bytes).unwrap();
+        let decoded_ref: DecodedEnvelope = rmp_serde::from_slice(&ref_bytes).unwrap();
+        assert_eq!(decoded_bin.version, BINARY_FORMAT_VERSION);
+        assert_eq!(decoded_bin.shot_count, decoded_ref.shot_count);
+        assert_eq!(decoded_bin.station_count, decoded_ref.station_count);
+        assert_eq!(decoded_bin.shots_floats, decoded_ref.shots_floats);
+        assert_eq!(decoded_bin.shots_uints, decoded_ref.shots_uints);
+        assert_eq!(decoded_bin.shots_flags, decoded_ref.shots_flags);
+        assert_eq!(decoded_bin.shots_credit, decoded_ref.shots_credit);
+        assert_eq!(decoded_bin.stations_floats, decoded_ref.stations_floats);
+        assert_eq!(decoded_bin.stations_uints, decoded_ref.stations_uints);
+        assert_eq!(decoded_bin.stations_flags, decoded_ref.stations_flags);
+        assert_eq!(decoded_bin.stations_ids, decoded_ref.stations_ids);
+        assert_eq!(decoded_bin.station_names, decoded_ref.station_names);
+        assert_eq!(
+            decoded_bin.project_header.credit_people,
+            decoded_ref.project_header.credit_people
+        );
+
+        // Verify `shots_credit` backfilled the two leading uncredited shots with u32::MAX
+        // and assigned credit index 0 to the third shot.
+        assert_eq!(decoded_bin.shots_credit.len(), 3 * 4);
+        assert_eq!(
+            u32::from_le_bytes(decoded_bin.shots_credit[0..4].try_into().unwrap()),
+            u32::MAX
+        );
+        assert_eq!(
+            u32::from_le_bytes(decoded_bin.shots_credit[4..8].try_into().unwrap()),
+            u32::MAX
+        );
+        assert_eq!(
+            u32::from_le_bytes(decoded_bin.shots_credit[8..12].try_into().unwrap()),
+            0
+        );
+
+        // Exercise `do_reload_project_full_binary` after an in-memory edit and confirm
+        // it restores the on-disk payload.
+        assert!(
+            bin_reader
+                .execute(Command::UpdateShot {
+                    line_id: l1,
+                    shot_id: last_shot_id,
+                    updates: ShotUpdates {
+                        comment: Some(Some("unsaved".to_string())),
+                        ..Default::default()
+                    },
+                })
+                .success
+        );
+        let reloaded_bytes = bin_reader.do_reload_project_full_binary().unwrap();
+        let decoded_reloaded: DecodedEnvelope = rmp_serde::from_slice(&reloaded_bytes).unwrap();
+        assert_eq!(decoded_reloaded.shots_floats, decoded_ref.shots_floats);
+        assert_eq!(decoded_reloaded.shots_credit, decoded_ref.shots_credit);
+        assert_eq!(decoded_reloaded.shot_comments, decoded_ref.shot_comments);
     }
 }

@@ -769,6 +769,31 @@ impl AppState {
         result
     }
 
+    /// Binary counterpart to [`Self::do_load_project_full`] (the
+    /// `load_project_full_binary` IPC): packs directly from the opened
+    /// `Project` and its raw layout into the msgpack binary envelope without
+    /// building an intermediate `ProjectWire` (`Vec<Shot>`) or `Vec<Station>`.
+    pub fn do_load_project_full_binary(&self, path: PathBuf) -> Result<Vec<u8>, LoadError> {
+        let sink = self
+            .get_event_sink()
+            .ok_or_else(|| LoadError::internal("EventSink not initialized"))?;
+        tracing::info!(path = ?path, purpose = "load project for workspace", "Starting full binary project load");
+        if self
+            .open_file_path()
+            .as_deref()
+            .is_some_and(|open| super::project_io::same_file(open, &path))
+        {
+            return Err(LoadError::already_open());
+        }
+        let cancel_token = self.start_new_load();
+        let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
+        let envelope = self.load_full_binary(&path, &mut progress, None);
+        self.clear_active_load(&cancel_token);
+        let envelope = envelope?;
+        crate::core::load_binary::encode_envelope(&envelope)
+            .map_err(|e| LoadError::internal(format!("encode binary: {e}")))
+    }
+
     /// Open the open project's own file again as it is on disk now, in place
     /// of the session (the `reload_project_full_binary` IPC: the save
     /// prompt's "Use the file's version", plan 6.5), discarding the session's
@@ -785,6 +810,51 @@ impl AppState {
     /// dropped the edits (pre-PR delta review finding 2). A SpeleoDB copy is
     /// refused: its reload belongs to the sync.
     pub fn do_reload_project_full(&self) -> Result<LoadProjectFullResult, LoadError> {
+        let (sink, path, session) = self.prepare_reload()?;
+        let cancel_token = self.start_new_load();
+        let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
+        let result = self.load_full(&path, &mut progress, Some(session));
+        self.clear_active_load(&cancel_token);
+        if let Err(e) = &result {
+            tracing::warn!(
+                code = %e.code,
+                purpose = "never drop unsaved changes for a reload that would fail",
+                "The open project's file was not opened again: {}",
+                e.message
+            );
+        }
+        result
+    }
+
+    /// Binary counterpart to [`Self::do_reload_project_full`] (the
+    /// `reload_project_full_binary` IPC): packs directly from the reloaded
+    /// `Project` and its raw layout without building intermediate
+    /// `ProjectWire` / `Vec<Station>` copies.
+    pub fn do_reload_project_full_binary(&self) -> Result<Vec<u8>, LoadError> {
+        let (sink, path, session) = self.prepare_reload()?;
+        let cancel_token = self.start_new_load();
+        let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
+        let envelope = self.load_full_binary(&path, &mut progress, Some(session));
+        self.clear_active_load(&cancel_token);
+        let envelope = match envelope {
+            Ok(envelope) => envelope,
+            Err(e) => {
+                tracing::warn!(
+                    code = %e.code,
+                    purpose = "never drop unsaved changes for a reload that would fail",
+                    "The open project's file was not opened again: {}",
+                    e.message
+                );
+                return Err(e);
+            }
+        };
+        crate::core::load_binary::encode_envelope(&envelope)
+            .map_err(|e| LoadError::internal(format!("encode binary: {e}")))
+    }
+
+    fn prepare_reload(
+        &self,
+    ) -> Result<(Arc<dyn crate::core::events::EventSink>, PathBuf, u64), LoadError> {
         let sink = self
             .get_event_sink()
             .ok_or_else(|| LoadError::internal("EventSink not initialized"))?;
@@ -809,19 +879,7 @@ impl AppState {
             ));
         }
         tracing::info!(path = ?path, purpose = "use the file's version", "Reloading the open project's file");
-        let cancel_token = self.start_new_load();
-        let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
-        let result = self.load_full(&path, &mut progress, Some(session));
-        self.clear_active_load(&cancel_token);
-        if let Err(e) = &result {
-            tracing::warn!(
-                code = %e.code,
-                purpose = "never drop unsaved changes for a reload that would fail",
-                "The open project's file was not opened again: {}",
-                e.message
-            );
-        }
-        result
+        Ok((sink, path, session))
     }
 
     /// `replacing`: a reload's session ([`Opened::replacing`]).
@@ -831,6 +889,66 @@ impl AppState {
         progress: &mut ProgressEmitter,
         replacing: Option<u64>,
     ) -> Result<LoadProjectFullResult, LoadError> {
+        self.load_full_with(
+            path,
+            progress,
+            replacing,
+            |project, raw, include_ref, warnings, loading_id, display_settings, is_remote| {
+                let envelope = project.load_envelope_input_with(raw, include_ref);
+                LoadProjectFullResult::from_envelope(
+                    loading_id,
+                    envelope,
+                    warnings,
+                    display_settings,
+                    is_remote,
+                )
+            },
+        )
+    }
+
+    /// Binary load pipeline sharing the exact same foreign-link check, read,
+    /// validation, settings, cancellation, and commit retry loop as
+    /// [`Self::load_full`], but packing directly into
+    /// [`crate::core::load_binary::LoadProjectFullBinaryResult`].
+    fn load_full_binary(
+        &self,
+        path: &Path,
+        progress: &mut ProgressEmitter,
+        replacing: Option<u64>,
+    ) -> Result<crate::core::load_binary::LoadProjectFullBinaryResult, LoadError> {
+        self.load_full_with(
+            path,
+            progress,
+            replacing,
+            |project, raw, include_ref, warnings, loading_id, display_settings, is_remote| {
+                crate::core::load_binary::pack_from_project_with_meta(
+                    project,
+                    raw,
+                    include_ref,
+                    warnings,
+                    loading_id,
+                    display_settings,
+                    is_remote,
+                )
+            },
+        )
+    }
+
+    fn load_full_with<T>(
+        &self,
+        path: &Path,
+        progress: &mut ProgressEmitter,
+        replacing: Option<u64>,
+        mut build_output: impl FnMut(
+            &Project,
+            &crate::models::survey::RawPositions,
+            bool,
+            Vec<crate::models::ProjectWarning>,
+            u64,
+            DisplaySettings,
+            bool,
+        ) -> T,
+    ) -> Result<T, LoadError> {
         progress.start_phase(LoadingPhase::OpeningFile);
         use super::speleodb_foreign::LinkedSpelling;
         let path = match self.foreign_link(path) {
@@ -845,7 +963,9 @@ impl AppState {
         let mut attempt = 1;
         loop {
             let if_changed = IfChanged::of_attempt(attempt);
-            if let Some(result) = self.load_full_once(&path, progress, if_changed, replacing)? {
+            if let Some(result) =
+                self.load_full_once_with(&path, progress, if_changed, replacing, &mut build_output)?
+            {
                 return Ok(result);
             }
             attempt += 1;
@@ -854,13 +974,22 @@ impl AppState {
 
     /// One read, the views computed from it, and the commit; `None` when the
     /// commit refused the read because the file changed meanwhile.
-    fn load_full_once(
+    fn load_full_once_with<T>(
         &self,
         path: &Path,
         progress: &mut ProgressEmitter,
         if_changed: IfChanged,
         replacing: Option<u64>,
-    ) -> Result<Option<LoadProjectFullResult>, LoadError> {
+        build_output: &mut impl FnMut(
+            &Project,
+            &crate::models::survey::RawPositions,
+            bool,
+            Vec<crate::models::ProjectWarning>,
+            u64,
+            DisplaySettings,
+            bool,
+        ) -> T,
+    ) -> Result<Option<T>, LoadError> {
         let cancelled = |progress: &ProgressEmitter| {
             if progress.is_cancelled() {
                 Err(LoadError::cancelled())
@@ -876,9 +1005,6 @@ impl AppState {
         progress.start_phase(LoadingPhase::ComputingStations);
         let include_reference_legs = self.get_config().gas.include_reference_legs;
         let raw = Arc::new(opened.project.raw_positions());
-        let envelope = opened
-            .project
-            .load_envelope_input_with(&raw, include_reference_legs);
         cancelled(progress)?;
         progress.complete_phase(LoadingPhase::ComputingStations);
         progress.start_phase(LoadingPhase::ValidatingData);
@@ -899,6 +1025,15 @@ impl AppState {
         progress.complete_phase(LoadingPhase::LoadingSettings);
         progress.start_phase(LoadingPhase::Finalizing);
         cancelled(progress)?;
+        let output = build_output(
+            &opened.project,
+            &raw,
+            include_reference_legs,
+            warnings,
+            progress.loading_id(),
+            display_settings,
+            is_remote,
+        );
         // The raw layout of the committed revision, keyed by the revision the
         // commit made: the load does not take `command_lock`, so an edit may
         // land before the seed, and keyed by the revision read now the opened
@@ -929,12 +1064,6 @@ impl AppState {
         self.note_recent_project(path);
         progress.complete_phase(LoadingPhase::Finalizing);
         tracing::info!(path = ?path, purpose = "load project for workspace", "Project loaded via load_project_full");
-        Ok(Some(LoadProjectFullResult::from_envelope(
-            progress.loading_id(),
-            envelope,
-            warnings,
-            display_settings,
-            is_remote,
-        )))
+        Ok(Some(output))
     }
 }
