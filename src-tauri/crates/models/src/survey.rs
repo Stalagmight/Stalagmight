@@ -338,7 +338,8 @@ mod rs_property_tests;
 pub use adjust::{AdjustError, AdjustedPositions, AdjustmentFailure, ShotSigmas, SolveHold};
 pub use anchors::{AnchorReport, AnchorSnapshot, EditContext, GpsEdit, MergeSides};
 pub use archive::{
-    HiddenComment, IdentityReport, RecordIndex, RestoredIdentity, ShownIndex, SlotOwner,
+    rule_k_pair, HiddenComment, IdentityReport, RecordIndex, RestoredIdentity, ShownIndex,
+    SlotOwner,
 };
 pub use build::{BuildError, StaleAttachments, StartAt};
 pub use closures::{ClosureAcrossOneShot, ShotKey, TieGroups};

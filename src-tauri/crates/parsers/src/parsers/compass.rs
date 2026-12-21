@@ -35,7 +35,10 @@ use crate::models::line::{ImportClosure, ImportLineConfig, ImportPlacement};
 use crate::models::shot::{ShotData, ShotKind};
 use crate::models::station::GpsCoordinates;
 use crate::parsers::encoding::{read_latin1, reject_bom};
-use crate::parsers::geo::{is_coincident_tie_length, non_empty, FEET_TO_METERS};
+use crate::parsers::geo::{
+    is_coincident_tie_length, non_empty, round_survey_azimuth, round_survey_degrees,
+    round_survey_length, round_survey_meters, FEET_TO_METERS,
+};
 
 /// Distances/LRUD at or above this are Compass "missing data" sentinels.
 const MISSING_VALUE_THRESHOLD: f64 = 990.0;
@@ -753,8 +756,8 @@ fn lrud_meters(raw: f64, length_to_m: f64) -> Option<f64> {
     if !raw.is_finite() || raw <= -1.0 || raw >= MISSING_VALUE_THRESHOLD {
         return None;
     }
-    let value = raw * length_to_m;
-    if value.abs() < f64::EPSILON {
+    let value = round_survey_meters(raw * length_to_m);
+    if value == 0.0 {
         None
     } else {
         Some(value)
@@ -958,17 +961,29 @@ fn shot_to_shot_data(
         Some((back_az, back_pitch)) => (back_az, back_pitch),
         None => (azimuth, None),
     };
+    // Round at the importer output boundary (0.1 mm / 0.001 deg) AFTER graph
+    // depth integration has completed in full f64 precision, so feet->meter
+    // multiplication and trig elevation steps do not serialize 17-digit IEEE 754
+    // dust into `.stalx` JSON without accumulating rounding drift along chains.
+    let raw_dz = (depth_out - depth_in).abs();
+    let depth_in = round_survey_meters(depth_in);
+    let depth_out = round_survey_meters(depth_out);
+    // Rounded so the horizontal leg stays put: a plumb leg stays plumb, and a
+    // valid steep shot cannot become `LENGTH_BELOW_DEPTH_CHANGE`.
+    let length = round_survey_length(length_m, raw_dz, depth_in, depth_out);
     ShotData {
         // Compass files carry no shot identity; every shot gets a fresh mint.
         uuid: None,
-        azimuth_in: azimuth,
-        azimuth_out,
-        length: length_m,
+        azimuth_in: round_survey_azimuth(azimuth),
+        azimuth_out: round_survey_azimuth(azimuth_out),
+        length,
         depth_in,
         depth_out,
         // Stalagmight pitch is positive downward; Compass inclination is positive up.
-        pitch_in: Some(-inclination),
-        pitch_out,
+        // Do NOT clamp to [-90, 90]: out-of-range inclinations must reach Validator
+        // so non-ignorable INVALID_PITCH errors are preserved (H2).
+        pitch_in: Some(round_survey_degrees(-inclination)),
+        pitch_out: pitch_out.map(round_survey_degrees),
         left: lrud_meters(shot.left, ctx.length_to_m),
         right: lrud_meters(shot.right, ctx.length_to_m),
         up: lrud_meters(shot.up, ctx.length_to_m),
@@ -3661,6 +3676,110 @@ mod tests {
                 ("Upper (branch 1)".to_string(), Some("Upper".to_string())),
                 ("Upper (branch 2)".to_string(), Some("Upper".to_string())),
             ]
+        );
+    }
+
+    #[test]
+    fn feet_and_trig_output_floats_round_to_tenth_mm_and_millidegree() {
+        let dir = tempfile::tempdir().unwrap();
+        // Feet survey (`DDDD...`) with non-zero inclination so both `* 0.3048`
+        // and `length * sin(inc)` produce 17-digit binary floats before rounding.
+        let dat = "Synthetic Cave\r\n\
+                   SURVEY NAME: FT\r\n\
+                   SURVEY DATE: 01 01 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Nobody\r\n\
+                   DECLINATION: 0.00  FORMAT: DDDDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 17.30 123.4567 -14.25 3.10 4.20 5.30 6.40\r\n";
+        let path = dir.path().join("feet_round.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        let s = &configs[0].shots[0];
+        // 17.3 * 0.3048 = 5.27304 -> 5.273
+        assert_eq!(s.length.to_bits(), 5.273_f64.to_bits());
+        // 3.1 * 0.3048 = 0.94488 -> 0.9449
+        assert_eq!(s.left.map(f64::to_bits), Some(0.9449_f64.to_bits()));
+        // 6.4 * 0.3048 = 1.95072 -> 1.9507
+        assert_eq!(s.right.map(f64::to_bits), Some(1.9507_f64.to_bits()));
+        // 4.2 * 0.3048 = 1.28016 -> 1.2802
+        assert_eq!(s.up.map(f64::to_bits), Some(1.2802_f64.to_bits()));
+        // 5.3 * 0.3048 = 1.61544 -> 1.6154
+        assert_eq!(s.down.map(f64::to_bits), Some(1.6154_f64.to_bits()));
+        // Azimuth rounded to 0.001 deg
+        assert_eq!(s.azimuth_in.to_bits(), 123.457_f64.to_bits());
+        // Depth rounded to 0.1 mm (<= 4 fractional digits in canonical JSON)
+        let depth_str = format!("{}", s.depth_out);
+        let frac_len = depth_str.split('.').nth(1).map_or(0, str::len);
+        assert!(
+            frac_len <= 4,
+            "expected <= 4 decimal places for depth_out, got {depth_str}"
+        );
+    }
+
+    /// A plumb leg in a feet survey imports plumb, and a near-vertical one
+    /// keeps its horizontal leg: rounding the length and both depths
+    /// independently drew the 98.70 ft pit 7.8 cm off vertical.
+    #[test]
+    fn rounding_keeps_plumb_and_near_vertical_legs_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let dat = "Synthetic Cave\r\n\
+                   SURVEY NAME: PIT\r\n\
+                   SURVEY DATE: 01 01 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Nobody\r\n\
+                   DECLINATION: 0.00  FORMAT: DDDDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 10.00 0.00 -35.00 1.00 1.00 1.00 1.00\r\n\
+                   A2 A3 98.70 0.00 -90.00 1.00 1.00 1.00 1.00\r\n\
+                   A3 A4 98.70 0.00 -89.90 1.00 1.00 1.00 1.00\r\n";
+        let path = dir.path().join("pit.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        let shots = &configs[0].shots;
+        let plumb = shots[1].horizontal_length();
+        assert!(plumb < 1e-4, "plumb leg drawn {plumb} m off vertical");
+        assert_eq!(shots[1].length.to_bits(), 30.0837_f64.to_bits());
+        let want = 98.70 * FEET_TO_METERS * 89.9_f64.to_radians().cos();
+        let steep = shots[2].horizontal_length();
+        assert!(
+            (steep - want).abs() < 1e-4,
+            "steep leg {steep} m, want {want}"
+        );
+    }
+
+    /// H2: rounding output floats must NOT clamp out-of-range inclinations to
+    /// [-90, 90], so `Validator` still surfaces non-ignorable `INVALID_PITCH`.
+    #[test]
+    fn out_of_range_pitch_is_preserved_not_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let dat = "Synthetic Cave\r\n\
+                   SURVEY NAME: PITCH\r\n\
+                   SURVEY DATE: 01 01 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Nobody\r\n\
+                   DECLINATION: 0.00  FORMAT: DMMDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 10.00 90.00 95.00 1.00 1.00 1.00 1.00\r\n";
+        let path = dir.path().join("bad_pitch.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        let pitch = configs[0].shots[0].pitch_in.unwrap();
+        assert!(
+            pitch.abs() > 90.0,
+            "out-of-range pitch must not be clamped to [-90, 90], got {pitch}"
         );
     }
 

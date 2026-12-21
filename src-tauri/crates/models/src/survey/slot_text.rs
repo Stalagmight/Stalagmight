@@ -233,7 +233,7 @@ fn name_text(
     slot: StationRef,
     shows: Option<Shows>,
 ) -> String {
-    let Some(name) = slot_name_with(project, shown, slot).map(str::to_string) else {
+    let Some(name) = slot_name_with(project, shown, slot) else {
         return slot.station_index.to_string();
     };
     match shows {
@@ -244,7 +244,7 @@ fn name_text(
                 project.line_label_of(slot.line_id)
             )
         }
-        Some(Shows::Native) | None => name,
+        Some(Shows::Native) | None => name.to_string(),
     }
 }
 
@@ -255,7 +255,7 @@ fn full_text(
     slot: StationRef,
     shows: Shows,
 ) -> Option<String> {
-    let name = slot_name_with(project, shown, slot)?.to_string();
+    let name = slot_name_with(project, shown, slot)?;
     let line = project.line_label_of(slot.line_id);
     Some(match shows {
         Shows::Native => format!("{line} / {name}"),

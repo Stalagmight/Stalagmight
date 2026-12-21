@@ -247,6 +247,15 @@ impl AppState {
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // FC-1 / H5: check read-only atomically under the `project` mutex so
+        // Start Editing never acquires an exclusive server lock on a file open
+        // read-only (e.g. a newer Stalagmight file with unknown `requires`).
+        if self.with_file(|file| file.extras.read_only.is_some()) {
+            return Err(local_dto(SpeleoDbError::Io(format!(
+                "{}: This project was made with a newer Stalagmight; it is open read-only and cannot be edited",
+                super::open_file::READ_ONLY_FILE_CODE
+            ))));
+        }
         let generation = self.speleodb_session_generation();
         let link = self.speleodb_open_link().map_err(local_dto)?;
         super::speleodb::validate_project_id(&link.project_id).map_err(local_dto)?;
@@ -286,6 +295,13 @@ impl AppState {
             .map_err(|_| SpeleoDbError::SessionMoved)?;
         if open.project_id != project_id {
             return Err(SpeleoDbError::SessionMoved);
+        }
+        // FC-1 / H5: refuse to bind an edit claim onto a file open read-only.
+        if self.with_file(|file| file.extras.read_only.is_some()) {
+            return Err(SpeleoDbError::Io(format!(
+                "{}: This project was made with a newer Stalagmight; it is open read-only and cannot be edited",
+                super::open_file::READ_ONLY_FILE_CODE
+            )));
         }
         // The claim and the gate are ONE write: there is no moment in which the
         // gate is open without the claim that holds it, or the claim exists for
@@ -2112,5 +2128,43 @@ mod tests {
              before the teardown - a later clear cannot tell our record from a \
              successor's (F8)"
         );
+    }
+
+    /// FC-1 / H5: a SpeleoDB-linked file opened read-only (e.g. unknown
+    /// `requires` from a newer Stalagmight) is refused by both
+    /// `speleodb_session_snapshot` and `speleodb_commit_editing`.
+    #[test]
+    fn read_only_file_refuses_speleodb_snapshot_and_commit_editing() {
+        use crate::persistence::stalx_v2::{ReadOnly, SpeleoDbLink};
+        let state = AppState::new().expect("state");
+        let link = SpeleoDbLink {
+            endpoint: "https://speleodb.example/".to_string(),
+            project_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            project_name: "Future".to_string(),
+            undo_mode: None,
+        };
+        state.with_file(|file| {
+            file.extras.speleodb = Some(link.clone());
+            file.extras.read_only = Some(ReadOnly {
+                unknown_features: vec!["future-0.7".to_string()],
+                unknown_content: Vec::new(),
+                unknown_content_total: 0,
+            });
+        });
+        let speleo_link = state.with_file(|file| file.speleo_link());
+        state.speleodb_set_open_gate(speleo_link.as_ref());
+        assert!(!state.edit_enabled());
+        assert!(
+            state.speleodb_session_snapshot().is_err(),
+            "snapshot must refuse read-only files atomically"
+        );
+        let gen = state.speleodb_session_generation();
+        assert!(
+            state
+                .speleodb_commit_editing(Some(gen), &link.project_id, true)
+                .is_err(),
+            "commit_editing must refuse read-only files"
+        );
+        assert!(!state.edit_enabled());
     }
 }

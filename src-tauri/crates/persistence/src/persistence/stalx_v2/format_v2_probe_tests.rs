@@ -103,16 +103,12 @@ fn the_sniff() {
     assert_eq!(sniff(b"PK\x03\x04"), Format::Unknown);
 }
 
-/// The header read does not depend on member order (`docs/file-format.md`
-/// section 4): a file that puts its link and per-machine state after the
-/// survey body probes with them, from bytes and from disk, exactly as the
-/// full decode reads them; only the display-only listing read, which trusts
-/// the canonical order, stops at the body (review finding C-file-format-11).
-/// Injection: stopping `probe_bytes` at the first body member again reads the
-/// moved file as unlinked, which the replace guard and the foreign-copy
-/// probe would act on.
+/// By contract (`docs/file-format.md` section 4, H7), every known header
+/// member must appear before the first survey body member. A file that moves
+/// `speleodb` or `local` after the body is refused by `decode`, and `probe`
+/// stops at the first body member so neither can disagree or smuggle a link.
 #[test]
-fn the_probe_finds_header_members_after_the_body() {
+fn header_members_after_the_body_are_refused_and_never_smuggled() {
     let (p, extras) = super::format_v2_doc_tests::example();
     let text = String::from_utf8(encode(&p, &extras, Mode::Normal).unwrap()).unwrap();
     let mut moved = text.clone();
@@ -125,23 +121,21 @@ fn the_probe_finds_header_members_after_the_body() {
         moved.insert_str(at, &member);
     }
     assert_ne!(moved, text);
-    let decoded = super::decode(moved.as_bytes(), &super::DecodeOptions::default()).unwrap();
-    assert!(decoded.extras.speleodb.is_some());
+    let err = super::decode(moved.as_bytes(), &super::DecodeOptions::default()).unwrap_err();
+    assert!(
+        matches!(err, super::DecodeError::BadValue { .. }),
+        "expected BadValue for post-body header member, got {err:?}"
+    );
 
     let header = probe_bytes(moved.as_bytes());
     assert!(header.complete);
-    assert_eq!(header.speleodb, decoded.extras.speleodb);
-    assert_eq!(header.local.as_ref(), Some(&decoded.extras.local));
-    assert_eq!(header.project.unwrap().name, p.name);
+    assert!(header.speleodb.is_none());
+    assert!(header.local.is_none());
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("moved.stalx");
     std::fs::write(&path, &moved).unwrap();
-    let from_disk = probe_path(&path).unwrap();
-    assert_eq!(from_disk, probe_bytes(moved.as_bytes()));
-    // The listing read stops at the body, by design.
-    let listed = super::probe_path_listing(&path).unwrap();
-    assert!(listed.complete && listed.speleodb.is_none() && listed.summary.is_some());
+    assert_eq!(probe_path(&path).unwrap(), header);
 
     // A canonical file with a link and local state is complete at the key
     // of its first body member.
@@ -274,20 +268,33 @@ fn probing_a_large_unlinked_file_many_times_stays_fast() {
     );
 }
 
-/// The slow path stays correct (`docs/file-format.md` section 4): a header
-/// that is not in the canonical form is read to its end, so a member a
-/// writer put after the body is still found. Three shapes: the link and
-/// local state moved below the body of a canonically laid out file (the
-/// summary names the link the header lacks); the link alone moved; and the
-/// local state of an unlinked file moved below the body of a file written on
-/// one line (a JSON library's compact output).
-/// Injection: drop the summary check from `canonical_header_ends_at` and the
-/// moved link reads as unlinked; drop the layout check and the one-line
-/// file's local state is lost.
+/// Reordering keys *within* the header (e.g., `local` before `speleodb`,
+/// `project` after `speleodb`, or compact single-line JSON) still probes and
+/// decodes identically, while moving any known header member after a body
+/// member is refused by `decode` (H7).
 #[test]
-fn a_header_out_of_canonical_form_is_still_read_to_its_end() {
+fn reordered_header_stays_readable_and_post_body_header_is_refused() {
     use super::{Extras, LocalState};
     let (p, extras) = super::format_v2_doc_tests::example();
+    let linked = String::from_utf8(encode(&p, &extras, Mode::Normal).unwrap()).unwrap();
+
+    // Compact single-line file with `local` before `speleodb` inside the header:
+    let mut swapped = linked.clone();
+    let local_start = swapped.find("\n\"local\":{").unwrap() + 1;
+    let local_end = local_start + swapped[local_start..].find('\n').unwrap() + 1;
+    let local_line = swapped[local_start..local_end].to_string();
+    swapped.replace_range(local_start..local_end, "");
+    let sdb_at = swapped.find("\n\"speleodb\":{").unwrap() + 1;
+    swapped.insert_str(sdb_at, &local_line);
+    let compact = swapped.replace('\n', "");
+
+    let decoded = super::decode(compact.as_bytes(), &super::DecodeOptions::default()).unwrap();
+    let header = probe_bytes(compact.as_bytes());
+    assert!(header.complete);
+    assert_eq!(header.speleodb, decoded.extras.speleodb);
+    assert_eq!(header.local.as_ref(), Some(&decoded.extras.local));
+
+    // Moving `speleodb` or `local` after the body is refused by `decode`.
     let move_below_body = |text: &str, keys: &[&str]| {
         let mut moved = text.to_string();
         for key in keys {
@@ -300,7 +307,6 @@ fn a_header_out_of_canonical_form_is_still_read_to_its_end() {
         }
         moved
     };
-    let linked = String::from_utf8(encode(&p, &extras, Mode::Normal).unwrap()).unwrap();
     let unlinked_extras = Extras {
         speleodb: None,
         local: LocalState {
@@ -310,8 +316,6 @@ fn a_header_out_of_canonical_form_is_still_read_to_its_end() {
         ..extras
     };
     let unlinked = String::from_utf8(encode(&p, &unlinked_extras, Mode::Normal).unwrap()).unwrap();
-    let one_line = move_below_body(&unlinked, &["local"]).replace('\n', "");
-    let dir = tempfile::tempdir().unwrap();
     for (shape, text) in [
         (
             "link and local state below the body",
@@ -321,23 +325,57 @@ fn a_header_out_of_canonical_form_is_still_read_to_its_end() {
             "link below the body",
             move_below_body(&linked, &["speleodb"]),
         ),
-        ("one line, local state below the body", one_line),
+        (
+            "one line, local state below the body",
+            move_below_body(&unlinked, &["local"]).replace('\n', ""),
+        ),
     ] {
-        let decoded = super::decode(text.as_bytes(), &super::DecodeOptions::default());
-        assert!(decoded.is_ok(), "{shape}: {:?}", decoded.err());
-        let decoded = decoded.unwrap();
-        let header = probe_bytes(text.as_bytes());
-        assert!(header.complete, "{shape}");
-        assert_eq!(header.speleodb, decoded.extras.speleodb, "{shape}");
-        assert_eq!(
-            header.local.as_ref(),
-            Some(&decoded.extras.local),
-            "{shape}"
+        let err = super::decode(text.as_bytes(), &super::DecodeOptions::default()).unwrap_err();
+        assert!(
+            matches!(err, super::DecodeError::BadValue { .. }),
+            "{shape}: expected BadValue, got {err:?}"
         );
-        let path = dir.path().join("moved.stalx");
-        std::fs::write(&path, &text).unwrap();
-        assert_eq!(probe_path(&path).unwrap(), header, "{shape}");
     }
+}
+
+/// SEC-01 / DOS-06 / H7: duplicate top-level key or malformed `speleodb` /
+/// `requires` in the header fails closed immediately without leaking partial
+/// fields and without reading past the first 64 KiB chunk.
+#[test]
+fn probe_fails_closed_on_duplicate_or_malformed_header_without_read_amplification() {
+    const FIRST: usize = 64 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Duplicate top-level key at byte 30 in a 512 KiB file:
+    let mut dup = String::from(
+        "{\"format\":\"stalx\",\"version\":2,\"project\":{\"name\":\"LeakMe\"},\"project\":{\"name\":\"Two\"},\"pad\":\"",
+    );
+    dup.extend(std::iter::repeat_n('x', 512 * 1024));
+    dup.push_str("\",\"end\":true}\n");
+    let dup_path = dir.path().join("dup.stalx");
+    std::fs::write(&dup_path, dup.as_bytes()).unwrap();
+    let (h, read) = super::probe::probe_path_counting(&dup_path).unwrap();
+    assert!(!h.complete, "duplicate key must not report complete");
+    assert!(h.project.is_none(), "must not leak partial project field");
+    assert_eq!(
+        read, FIRST,
+        "must stop at first chunk without amplifying reads"
+    );
+
+    // 2. Malformed `speleodb` member fails closed:
+    let bad_sdb = b"{\"format\":\"stalx\",\"version\":2,\"speleodb\":{\"endpoint\":\"https://x\"},\"stations\":[],\"end\":true}\n";
+    let h_sdb = probe_bytes(bad_sdb);
+    assert!(!h_sdb.complete);
+    assert!(h_sdb.speleodb.is_none());
+
+    // 3. Oversized feature slug in `requires` fails closed:
+    let long_feat = "f".repeat(300);
+    let bad_req = format!(
+        "{{\"format\":\"stalx\",\"version\":2,\"requires\":[\"{long_feat}\"],\"stations\":[],\"end\":true}}\n"
+    );
+    let h_req = probe_bytes(bad_req.as_bytes());
+    assert!(!h_req.complete);
+    assert!(h_req.requires.is_empty());
 }
 
 /// An oversized (> 256 MiB) v2 file without a body member in its first 64 KiB

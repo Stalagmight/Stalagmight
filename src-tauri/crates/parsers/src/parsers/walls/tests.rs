@@ -2761,6 +2761,78 @@ fn surveys_in_a_segment_are_grouped_into_a_section() {
     assert_eq!(section_of("Loose"), None);
 }
 
+#[test]
+fn walls_feet_and_trig_output_floats_round_to_tenth_mm_and_millidegree() {
+    let srv = "#UNITS feet ORDER=DAV\n\
+               A1 A2 17.3 123.4567 -14.25 <3.1,6.4,4.2,5.3>\n";
+    let (configs, _, _) = convert_one(parse_srv(srv));
+    let s = &configs[0].shots[0];
+    // 17.3 * 0.3048 = 5.27304 -> 5.273
+    assert_eq!(s.length.to_bits(), 5.273_f64.to_bits());
+    assert_eq!(s.left.map(f64::to_bits), Some(0.9449_f64.to_bits()));
+    assert_eq!(s.right.map(f64::to_bits), Some(1.9507_f64.to_bits()));
+    assert_eq!(s.up.map(f64::to_bits), Some(1.2802_f64.to_bits()));
+    assert_eq!(s.down.map(f64::to_bits), Some(1.6154_f64.to_bits()));
+    assert_eq!(s.azimuth_in.to_bits(), 123.457_f64.to_bits());
+    let depth_str = format!("{}", s.depth_out);
+    let frac_len = depth_str.split('.').nth(1).map_or(0, str::len);
+    assert!(
+        frac_len <= 4,
+        "expected <= 4 decimal places for depth_out, got {depth_str}"
+    );
+}
+
+/// A plumb leg in a feet survey imports plumb, and a near-vertical one keeps
+/// its horizontal leg (the Compass twin is in `compass.rs`).
+#[test]
+fn walls_rounding_keeps_plumb_and_near_vertical_legs_in_place() {
+    let srv = "#UNITS feet ORDER=DAV\n\
+               A1 A2 10 0 -35\n\
+               A2 A3 98.7 0 -90\n\
+               A3 A4 98.7 0 -89.9\n";
+    let (configs, _, _) = convert_one(parse_srv(srv));
+    let shots = &configs[0].shots;
+    let plumb = shots[1].horizontal_length();
+    assert!(plumb < 1e-4, "plumb leg drawn {plumb} m off vertical");
+    let want = 98.7 * 0.3048 * 89.9_f64.to_radians().cos();
+    let steep = shots[2].horizontal_length();
+    assert!(
+        (steep - want).abs() < 1e-4,
+        "steep leg {steep} m, want {want}"
+    );
+}
+
+#[test]
+fn walls_steep_legs_survive_depth_rounding_in_both_directions() {
+    // Each stored depth difference rounds up to 30.0838 m, just above the
+    // 30.08376 m tape reading. The raw shot still travels 5.25 cm horizontally.
+    for (approach, pitch) in [(10.08, -89.9), (10.0, 89.9)] {
+        let srv = format!("#UNITS feet ORDER=DAV\nA1 A2 {approach} 0 -35\nA2 A3 98.7 0 {pitch}\n");
+        let (configs, _, _) = convert_one(parse_srv(&srv));
+        let shot = &configs[0].shots[1];
+        let want = 98.7 * 0.3048 * 89.9_f64.to_radians().cos();
+        let got = shot.horizontal_length();
+        assert!(
+            (got - want).abs() < 1e-4,
+            "{pitch} degrees: {got} m, want {want}"
+        );
+    }
+}
+
+/// H2: rounding output floats must NOT clamp out-of-range inclinations to
+/// [-90, 90], so `Validator` still reports non-ignorable `INVALID_PITCH`.
+#[test]
+fn walls_out_of_range_pitch_is_preserved_not_clamped() {
+    let srv = "#UNITS meters ORDER=DAV\n\
+               A1 A2 10 90 95\n";
+    let (configs, _, _) = convert_one(parse_srv(srv));
+    let pitch = configs[0].shots[0].pitch_in.unwrap();
+    assert!(
+        pitch.abs() > 90.0,
+        "out-of-range pitch must not be clamped to [-90, 90], got {pitch}"
+    );
+}
+
 /// When Walls placement roots at an anchored later line (or joins a 3-way
 /// junction), station slots unified by placement must emit 0 closures.
 #[test]

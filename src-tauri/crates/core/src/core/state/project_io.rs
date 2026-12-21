@@ -1,6 +1,7 @@
 use super::AppState;
 use crate::core::CommandResult;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use super::conversion_notice::ConversionFile;
 use super::legacy_upgrade::{self, UpgradeError};
@@ -99,7 +100,7 @@ fn probe_destination_dir(dir: &Path) -> DirProbe {
     let probe = dir.join(format!(
         ".stalagmight-write-probe-{}-{}",
         std::process::id(),
-        PROBE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        PROBE_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     match create_write_probe(&probe) {
         Ok(file) => {
@@ -307,8 +308,7 @@ pub(super) fn upgrade_backup_prefix(original: &Path) -> String {
 impl AppState {
     /// [#92] Whether the open project's initial save is still deferred.
     pub fn initial_save_deferred(&self) -> bool {
-        self.initial_save_deferred
-            .load(std::sync::atomic::Ordering::Relaxed)
+        self.initial_save_deferred.load(Ordering::Relaxed)
     }
 
     pub(super) fn save_project(&self, path: Option<PathBuf>) -> CommandResult {
@@ -613,8 +613,7 @@ impl AppState {
         if follow_up_display {
             let _ = self.display_persist.schedule();
         }
-        self.initial_save_deferred
-            .store(false, std::sync::atomic::Ordering::Relaxed);
+        self.initial_save_deferred.store(false, Ordering::Relaxed);
         self.note_recent_project(&target);
         tracing::info!(
             path = ?target,
@@ -650,12 +649,25 @@ impl AppState {
     /// callers must NOT hold `project` (the save paths drop it first).
     pub(super) fn note_recent_project(&self, path: &Path) {
         if let Ok(mut recent) = self.recent_projects.lock() {
-            recent.retain(|p| p != path);
-            recent.insert(0, path.to_path_buf());
+            let already_head = recent.first().map(PathBuf::as_path) == Some(path);
+            if !already_head {
+                recent.retain(|p| p != path);
+                recent.insert(0, path.to_path_buf());
+            }
             if let Ok(mut config) = self.config.lock() {
                 recent.truncate(config.general.recent_projects_max);
+                // OPT-03: skip redundant `config.save()` (2 `sync_all()` fsyncs)
+                // when `path` is already head of `recent_projects` in config.
+                if config.general.recent_projects == *recent
+                    && !self.recents_save_pending.load(Ordering::Relaxed)
+                {
+                    return;
+                }
                 config.general.recent_projects.clone_from(&recent);
-                if let Err(e) = config.save() {
+                let result = config.save();
+                self.recents_save_pending
+                    .store(result.is_err(), Ordering::Relaxed);
+                if let Err(e) = result {
                     tracing::warn!(
                         error = %e,
                         purpose = "persist recent projects list",

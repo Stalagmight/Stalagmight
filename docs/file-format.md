@@ -205,21 +205,16 @@ reader treats keys it does not know inside the member (section 7).
 | `history` | no | 3 | Undo and redo history (5.15). |
 | `end` | yes | - | Always `true`. Last member. |
 
-A reader should not depend on the member order (except `format` and `version`
-first). A reader that wants only the header (a project list, a link check)
-may stop at the first survey member (`sections` onwards) once it has met
-every header member it needs; otherwise a member it needs may still follow
-the body. Stalagmight's header read stops there when it has met every
-header member it reads, or when the header before the body is in the
-canonical form (section 8: header members in the order of the table, the
-first four on the first line and each later one on a line of its own) and
-`summary.speleodb` names the same project as the `speleodb` member, or both
-are absent. So a file it wrote is read from its first few kilobytes, linked
-or not, and any other file is read to its end (its project list alone stops
-at the body, so it may list such a file without a link). A program that
-writes the canonical layout must keep the canonical order with it. A file
-without `"end":true` is incomplete and refused, which, with the closing
-brace, makes a truncated file impossible to mistake for a project.
+All known header members (`format` through `local`) **must appear before**
+the first survey body member (`sections` onwards); `format` and `version`
+must be first and second. Within the header (after `format` and `version`),
+and within the survey body, a reader does not depend on member order. Because
+no known header member may follow the body, any reader (Stalagmight, SpeleoDB,
+project listings, link checks) can read the header from the file prefix and
+stop at the first survey member without scanning the survey body; a file that
+places a known header member after the body is refused. A file without
+`"end":true` is incomplete and refused, which, with the closing brace, makes
+a truncated file impossible to mistake for a project.
 
 ## 5. Member reference
 

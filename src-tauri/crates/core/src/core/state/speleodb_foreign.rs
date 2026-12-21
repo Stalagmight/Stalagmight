@@ -192,6 +192,7 @@ enum Strip {
     V2 {
         original: Vec<u8>,
         extras: stalx_v2::Extras,
+        keep_history: bool,
     },
     /// A legacy file: its first write upgrades it (plan 6.5's rule for any
     /// write to a closed legacy file, as the Recents rename), so the original
@@ -220,6 +221,11 @@ fn read_for_strip(
     match opened {
         OpenedFile::V2 { bytes, fingerprint } => {
             let decoded = stalx_v2::decode(&bytes, &options).map_err(|e| e.to_string())?;
+            let keep_history = decoded.extras.read_only.is_some()
+                || decoded
+                    .notes
+                    .iter()
+                    .any(|n| matches!(n, stalx_v2::DecodeNote::HistoryDropped { .. }));
             let mut file = FileState {
                 extras: decoded.extras,
                 ..FileState::default()
@@ -231,6 +237,7 @@ fn read_for_strip(
                 Strip::V2 {
                     original: bytes,
                     extras: file.extras,
+                    keep_history,
                 },
                 fingerprint,
             ))
@@ -271,8 +278,17 @@ fn write_strip(
     fingerprint: &Fingerprint,
 ) -> Result<(), String> {
     match strip {
-        Strip::V2 { original, extras } => {
-            let bytes = stalx_v2::rewrite_local(&original, &extras).map_err(|e| e.to_string())?;
+        Strip::V2 {
+            original,
+            extras,
+            keep_history,
+        } => {
+            let bytes = if keep_history {
+                stalx_v2::rewrite_local_keeping_history(&original, &extras)
+            } else {
+                stalx_v2::rewrite_local(&original, &extras)
+            }
+            .map_err(|e| e.to_string())?;
             write_atomic(path, &bytes, Guard::Expect(fingerprint)).map_err(|e| e.to_string())?;
         }
         Strip::Legacy {

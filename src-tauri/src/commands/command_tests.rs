@@ -1784,6 +1784,12 @@ fn test_open_project_updates_recent_projects_when_config_save_fails() {
         let mut perms = fs::metadata(readonly_dir.path()).unwrap().permissions();
         perms.set_mode(0o755);
         fs::set_permissions(readonly_dir.path(), perms).unwrap();
+
+        // The same path is already first in memory. Persist it now that the
+        // directory is writable again, even though the list did not change.
+        assert_success(&open_project(state(&app), project_path.clone()));
+        let saved = crate::config::Config::load_from_path(&config_path).unwrap();
+        assert_eq!(saved.general.recent_projects.first(), Some(&project_path));
     }
 }
 

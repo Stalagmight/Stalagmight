@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager};
 
@@ -97,6 +97,59 @@ pub fn export_salvageable_data_impl(path: PathBuf) -> Result<SalvagedData, Strin
     AppState::salvage_project_file(&path)
 }
 
+/// Replace an earlier salvage only after the new JSON is fully written.
+/// The save dialog grants the target to the same filesystem scope that
+/// previously governed the frontend write.
+#[tauri::command]
+pub async fn save_salvaged_data(
+    app: AppHandle,
+    source: PathBuf,
+    path: PathBuf,
+    content: String,
+) -> Result<(), String> {
+    use tauri_plugin_fs::FsExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !app.fs_scope().is_allowed(&path) {
+            return Err("Choose an allowed destination for the recovered data.".to_owned());
+        }
+        save_salvaged_data_impl(app.state::<AppState>().inner(), &source, &path, &content)
+    })
+    .await
+    .map_err(|e| format!("Saving recovered data failed: {e}"))?
+}
+
+fn save_salvaged_data_impl(
+    state: &AppState,
+    source: &Path,
+    path: &Path,
+    content: &str,
+) -> Result<(), String> {
+    use super::export::{is_open_project_file, is_project_owned_file, OWNED_FILE_REFUSAL};
+    if is_open_project_file(path, source) {
+        return Err("Choose a different file to keep the damaged original.".to_owned());
+    }
+    if state
+        .get_project_state()
+        .is_some_and(|project| is_project_owned_file(path, &project))
+    {
+        return Err(OWNED_FILE_REFUSAL.to_owned());
+    }
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    {
+        return Err("Choose a file with the .json extension.".to_owned());
+    }
+    if matches!(content.trim(), "" | "{}" | "[]") {
+        return Err("No recoverable data to save.".to_owned());
+    }
+    crate::export::write_atomic(path, |w| {
+        std::io::Write::write_all(w, content.as_bytes())?;
+        Ok(())
+    })
+    .map_err(|e| format!("{e:#}"))
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -110,6 +163,40 @@ mod tests {
     use crate::persistence::stalx_v2::{self, Extras, Mode};
     use crate::persistence::SCHEMA_VERSION;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn salvage_replaces_only_the_chosen_export_and_preserves_owned_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = AppState::new().unwrap();
+        let source = invalid_v2_file(dir.path(), "broken.stalx");
+        let open = v2_file(dir.path(), "open.stalx", "Open", 2);
+        assert!(
+            state
+                .execute(crate::core::Command::OpenProject { path: open.clone() })
+                .success
+        );
+        let plans = open.with_extension("plnx");
+        std::fs::write(&plans, b"plans").unwrap();
+        let json = r#"[{"name":"Main"}]"#;
+        let save = |path: &Path, content: &str| {
+            super::save_salvaged_data_impl(&state, &source, path, content)
+        };
+        for path in [&source, &open, &plans] {
+            let before = std::fs::read(path).unwrap();
+            let refusal = save(path, json).unwrap_err();
+            assert!(refusal.contains("original") || refusal.contains("open project"));
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        }
+        let target = dir.path().join("salvaged.json");
+        std::fs::write(&target, b"earlier").unwrap();
+        let earlier = std::fs::File::open(&target).unwrap();
+        assert!(save(&target, "[]").is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"earlier");
+        save(&target, json).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), json);
+        // An in-place write would change the bytes visible on the old handle.
+        assert_eq!(std::io::read_to_string(earlier).unwrap(), "earlier");
+    }
 
     /// A version 2 file at `dir/name`: an empty project named `label`, its
     /// `"version"` token set to `version` (written as text, so a newer major

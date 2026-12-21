@@ -455,9 +455,12 @@ fn check_requires(top: &[Member<'_>]) -> RequiresStatus {
     let Some(raw) = find(top, "requires") else {
         return RequiresStatus::Known;
     };
-    let requires: Vec<String> = match serde_json::from_str(raw.get()) {
+    let requires = match super::probe::capped_feature_names(
+        raw.get(),
+        super::CountLimits::default().preserved,
+    ) {
         Ok(list) => list,
-        Err(e) => return RequiresStatus::Malformed(e.to_string()),
+        Err(message) => return RequiresStatus::Malformed(message),
     };
     if let Some(unknown) = requires
         .into_iter()

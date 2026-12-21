@@ -117,8 +117,12 @@ impl AppState {
                     .to_owned(),
             )));
         }
+        let is_read_only = prepared.extras.read_only.is_some();
         self.open_project_download(prepared, dest.to_path_buf(), binding.token, editing)
             .map_err(local_dto)?;
+        if editing && is_read_only {
+            self.speleodb_release_held_lock_best_effort();
+        }
         self.while_swapped_in_project_is_open(dest, &project_id, |path| {
             self.speleodb_after_swap(path, unwound_to);
         });

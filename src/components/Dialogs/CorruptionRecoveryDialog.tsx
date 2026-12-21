@@ -171,10 +171,37 @@ export default function CorruptionRecoveryDialog() {
   const handleSalvage = useCallback(async () => {
     setStep('salvaging');
     setBusy(true);
+    let cancelled = false;
     try {
       const data = await invokeIpc<SalvagedData>('export_salvageable_data', { path: filePath }, {
         purpose: 'salvage data from a damaged project file',
       });
+
+      // U-01: if nothing could be rebuilt/exported (including empty `[]` / `{}`),
+      // fail cleanly instead of writing empty JSON and showing green "Data Exported".
+      // Fall back from empty/`{}` `fullProjectJson` to a non-empty `linesJson`.
+      const isNonEmptyPayload = (candidate: string | null | undefined): candidate is string => {
+        const t = candidate?.trim();
+        return Boolean(t) && t !== '{}' && t !== '[]';
+      };
+      const rawContent = isNonEmptyPayload(data.fullProjectJson)
+        ? data.fullProjectJson
+        : isNonEmptyPayload(data.linesJson)
+          ? data.linesJson
+          : null;
+      if (!rawContent) {
+        const detail =
+          data.errors.length > 0
+            ? data.errors.join('\n')
+            : 'No recoverable survey data was found in this file.';
+        setResult({
+          success: false,
+          title: 'Salvage Failed',
+          message: detail,
+          canReopen: false,
+        });
+        return;
+      }
 
       // Prompt user for save location
       const destPath = await saveDialog({
@@ -184,16 +211,18 @@ export default function CorruptionRecoveryDialog() {
       }, 'recovery-export-salvage');
 
       if (!destPath) {
-        // User cancelled save dialog
+        // User cancelled save dialog: stay on 'choose' rather than letting
+        // `finally` overwrite with an empty 'result' view.
+        cancelled = true;
         setStep('choose');
-        setBusy(false);
         return;
       }
 
-      // Write the full project JSON or lines JSON to disk
-      const content = data.fullProjectJson ?? data.linesJson ?? '{}';
-      const { writeTextFile } = await import('@tauri-apps/plugin-fs');
-      await writeTextFile(destPath, content);
+      await invokeIpc<void>('save_salvaged_data', {
+        source: filePath,
+        path: destPath,
+        content: rawContent,
+      }, { purpose: 'save recovered survey data as JSON' });
 
       const parts: string[] = [];
       if (data.lineCount > 0) parts.push(`${data.lineCount} line(s)`);
@@ -221,7 +250,9 @@ export default function CorruptionRecoveryDialog() {
       });
     } finally {
       setBusy(false);
-      setStep('result');
+      if (!cancelled) {
+        setStep('result');
+      }
     }
   }, [filePath]);
 

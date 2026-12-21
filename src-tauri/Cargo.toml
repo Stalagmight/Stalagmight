@@ -56,6 +56,8 @@ usvg = "0.43"
 resvg = "0.43"
 sha2 = "0.10"
 ryu = "1"
+itoa = "1"
+memchr = "2"
 uuid = "1"
 # Pinned exact - rationale on the speleodb member's entry (crates/speleodb).
 ureq = "=3.1.4"

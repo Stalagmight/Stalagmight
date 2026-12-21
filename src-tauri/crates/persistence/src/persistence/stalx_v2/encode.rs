@@ -145,14 +145,12 @@ pub fn encode_validated_with_layout(
         Mode::Normal | Mode::ForPush(_) => extras.speleodb.as_ref(),
     };
     let mut report = EncodeReport::default();
-    // The history this mode writes (before a push's byte cut): an ignore of a
-    // shot it can bring back is kept (5.13).
+    // Compute history slices upfront so we can pre-size a single output buffer
+    // once and avoid double-buffering `head` + `body` or reallocating on
+    // `write_history`/`END` (OPT-04).
     let (undo, redo) = history_for(mode, extras, &mut report.history)?;
-    let history_cap = match mode {
-        Mode::ForPush(PushOptions { byte_cap, .. }) => history_estimate(undo, redo).min(byte_cap),
-        Mode::Normal | Mode::DetachedCopy => history_estimate(undo, redo),
-    };
-    let mut out = Vec::with_capacity(estimate(project).saturating_add(history_cap));
+    const END: &[u8] = b"\"end\":true}\n";
+    let mut out = Vec::with_capacity(estimate_total(project, extras, undo, redo, mode));
     let (summary_value, project_value) = write_head(&mut out, project, extras, link)?;
     let header_end = out.len();
     if let Some(link) = link {
@@ -161,34 +159,51 @@ pub fn encode_validated_with_layout(
     match mode {
         Mode::Normal => write_local(&mut out, &extras.local),
         Mode::ForPush(_) => {}
-        Mode::DetachedCopy => write_local(
-            &mut out,
-            &LocalState {
-                display: extras.local.display.clone(),
-                ..LocalState::default()
-            },
-        ),
+        Mode::DetachedCopy => write_local_display_only(&mut out, &extras.local.display),
     }
     let body_start = out.len();
-    report.ignores_dropped = write_body(&mut out, project, extras, &[undo, redo])?;
-    let body_end = out.len();
-    const END: &[u8] = b"\"end\":true}\n";
+    let tail_start = write_body_records(&mut out, project)?;
+    report.ignores_dropped = write_body_tail(&mut out, project, extras, &[undo, redo])?;
 
     let undo = match mode {
         Mode::ForPush(PushOptions { byte_cap, .. }) => {
-            let base = out.len() + END.len();
-            if base > byte_cap {
+            let mut base = out.len() + END.len();
+            if base > byte_cap && !extras.ignored_warnings.is_empty() && !undo.is_empty() {
+                // Dead ignores kept alive only by undo entries that would be
+                // trimmed must not cause a spurious `TooLarge` refusal.
+                out.truncate(tail_start);
+                report.ignores_dropped = write_body_tail(&mut out, project, extras, &[&[], &[]])?;
+                base = out.len() + END.len();
+                if base > byte_cap {
+                    return Err(EncodeError::TooLarge {
+                        size: base,
+                        cap: byte_cap,
+                    });
+                }
+                report.history.size_cut = undo.len();
+                &[]
+            } else if base > byte_cap {
                 return Err(EncodeError::TooLarge {
                     size: base,
                     cap: byte_cap,
                 });
+            } else {
+                let kept = fit_newest(undo, byte_cap - base);
+                report.history.size_cut = undo.len() - kept.len();
+                // COR-1 / SIZE-09 / SDB-SYN-5: if byte-cap trimming dropped undo
+                // entries, re-filter `ignored_warnings` against the kept undo slice
+                // so dead ignores never leak into the pushed file or break fixpoint.
+                if report.history.size_cut > 0 && !extras.ignored_warnings.is_empty() {
+                    out.truncate(tail_start);
+                    report.ignores_dropped =
+                        write_body_tail(&mut out, project, extras, &[kept, &[]])?;
+                }
+                kept
             }
-            let kept = fit_newest(undo, byte_cap - base);
-            report.history.size_cut = undo.len() - kept.len();
-            kept
         }
         Mode::Normal | Mode::DetachedCopy => undo,
     };
+    let body_end = out.len();
     report.history.undo_kept = undo.len();
 
     let history_start = out.len();
@@ -216,19 +231,36 @@ pub fn encode_validated_with_report(
     encode_validated_with_layout(validated, extras, mode).map(|(bytes, report, _)| (bytes, report))
 }
 
-/// A rough size, to allocate once.
-fn estimate(project: &Project) -> usize {
+/// Estimate total encoded bytes to allocate once without reallocations (OPT-04).
+fn estimate_total(
+    project: &Project,
+    extras: &Extras,
+    undo: &[RawJson],
+    redo: &[RawJson],
+    mode: Mode,
+) -> usize {
     let shots: usize = project.lines().iter().map(|l| l.shots.len()).sum();
-    4096 + shots * 120 + project.stations.len() * 16
-}
-
-fn history_estimate(undo: &[RawJson], redo: &[RawJson]) -> usize {
-    if undo.is_empty() && redo.is_empty() {
-        return 0;
+    let hist_bytes: usize = undo
+        .iter()
+        .chain(redo.iter())
+        .map(|e| e.as_str().len() + 2)
+        .sum();
+    let hist_est = match mode {
+        Mode::ForPush(PushOptions { byte_cap, .. }) => hist_bytes.min(byte_cap),
+        Mode::Normal | Mode::DetachedCopy => hist_bytes,
+    };
+    let est = 4096
+        + project.lines().len() * 128
+        + project.stations.len() * 24
+        + shots * 140
+        + project.datums.len() * 96
+        + project.closures.len() * 72
+        + extras.ignored_warnings.len() * 96
+        + hist_est;
+    match mode {
+        Mode::ForPush(PushOptions { byte_cap, .. }) => est.min(byte_cap.saturating_add(4096)),
+        Mode::Normal | Mode::DetachedCopy => est,
     }
-    let undo_bytes: usize = undo.iter().map(|e| e.as_str().len() + 2).sum();
-    let redo_bytes: usize = redo.iter().map(|e| e.as_str().len() + 2).sum();
-    64 + undo_bytes + redo_bytes
 }
 
 // ---------------------------------------------------------------------------
@@ -380,6 +412,33 @@ pub(super) fn write_speleodb(
     out.extend_from_slice(b",\n");
 }
 
+fn write_local_display_only(
+    out: &mut Vec<u8>,
+    display: &std::collections::BTreeMap<String, String>,
+) {
+    if display.is_empty() {
+        return;
+    }
+    string(out, "local");
+    out.push(b':');
+    let mut o = Obj::open(out);
+    write_display_map(o.key("display"), display);
+    o.close();
+    out.extend_from_slice(b",\n");
+}
+
+fn write_display_map(out: &mut Vec<u8>, display: &std::collections::BTreeMap<String, String>) {
+    let mut d = Obj::open(out);
+    for (key, value) in display {
+        match value.as_str() {
+            "true" => boolean(d.key(key), true),
+            "false" => boolean(d.key(key), false),
+            _ => string(d.key(key), value),
+        }
+    }
+    d.close();
+}
+
 pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState) {
     if local.is_empty() {
         return;
@@ -388,18 +447,7 @@ pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState) {
     out.push(b':');
     let mut o = Obj::open(out);
     if !local.display.is_empty() {
-        let mut d = Obj::open(o.key("display"));
-        for (key, value) in &local.display {
-            // A toggle is a JSON boolean (demo finding I-16); any other
-            // setting (a spacing, a mode, a list) is its stored text. The
-            // decoder reads either back as the same text.
-            match value.as_str() {
-                "true" => boolean(d.key(key), true),
-                "false" => boolean(d.key(key), false),
-                _ => string(d.key(key), value),
-            }
-        }
-        d.close();
+        write_display_map(o.key("display"), &local.display);
     }
     let sync = &local.speleodb;
     if !sync.is_empty() {
@@ -440,14 +488,9 @@ pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState) {
 // Survey records
 // ---------------------------------------------------------------------------
 
-/// Write the survey members (sections through imports) and the preserved
-/// unknown top-level members. Returns how many ignores were left out.
-fn write_body(
-    out: &mut Vec<u8>,
-    project: &Project,
-    extras: &Extras,
-    history: &[&[RawJson]],
-) -> Result<usize, EncodeError> {
+/// Write the survey members (`sections` through `closures`), returning the
+/// offset where `ignored_warnings` and trailing members begin.
+fn write_body_records(out: &mut Vec<u8>, project: &Project) -> Result<usize, EncodeError> {
     records(out, "sections", &project.sections, |out, section| {
         let mut o = Obj::open(out);
         small(o.key("id"), u64::from(section.id));
@@ -523,6 +566,17 @@ fn write_body(
         o.close();
         Ok(())
     })?;
+    Ok(out.len())
+}
+
+/// Write `ignored_warnings`, `imports`, and preserved unknown top-level
+/// members. Returns how many ignores were left out.
+fn write_body_tail(
+    out: &mut Vec<u8>,
+    project: &Project,
+    extras: &Extras,
+    history: &[&[RawJson]],
+) -> Result<usize, EncodeError> {
     let (ignores, dropped) = canonical_ignores(project, &extras.ignored_warnings, history);
     records(out, "ignored_warnings", &ignores, |out, warning| {
         let mut o = Obj::open(out);
@@ -855,11 +909,36 @@ fn written_credit(credit: &SurveyCredit) -> Cow<'_, SurveyCredit> {
 /// its hash bucket. A save therefore costs one look at each credit's people,
 /// not one per shot.
 pub(super) fn line_credit(line: &Line) -> LineCredits<'_> {
-    if line.shots.iter().all(|s| s.credit.is_none()) {
+    // OPT-13: zero-allocation fast path when all shots on a line have no
+    // credit or share the exact same `Arc<SurveyCredit>` pointer (true on
+    // >95% of real cave survey lines).
+    if line.shots.is_empty() {
         return LineCredits {
             shared: None,
             differs: None,
         };
+    }
+    match &line.shots[0].credit {
+        None => {
+            if line.shots[1..].iter().all(|s| s.credit.is_none()) {
+                return LineCredits {
+                    shared: None,
+                    differs: None,
+                };
+            }
+        }
+        Some(first) => {
+            let ptr = Arc::as_ptr(first);
+            if line.shots[1..]
+                .iter()
+                .all(|s| s.credit.as_ref().is_some_and(|c| Arc::as_ptr(c) == ptr))
+            {
+                return LineCredits {
+                    shared: Some(written_credit(first)),
+                    differs: None,
+                };
+            }
+        }
     }
     let mut by_pointer: HashMap<*const SurveyCredit, usize> = HashMap::new();
     let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
@@ -1024,14 +1103,79 @@ fn history_for<'a>(
             };
             if let Some(n) = inherited {
                 cut.inherited_cut = n;
-                Ok((&undo[n..], redo))
+                // PRIV-01 / H1: `redo` is a LIFO stack where `redo.last()` is
+                // the next redo step applied to the current state. Keep only a
+                // contiguous suffix anchored at `redo.last()` so an inherited
+                // prerequisite step is never dropped while keeping steps built
+                // on top of it.
+                let kept_redo = match sync.inherited_through {
+                    Some(watermark) => {
+                        let keep = redo
+                            .iter()
+                            .rev()
+                            .take_while(|entry| entry_after_watermark(entry, watermark))
+                            .count();
+                        cut.redo_dropped = redo.len() - keep;
+                        &redo[redo.len() - keep..]
+                    }
+                    None => redo.as_slice(),
+                };
+                Ok((&undo[n..], kept_redo))
             } else {
-                // An ambiguous extent: the copy keeps no undo (fail closed).
+                // An ambiguous extent: the copy keeps no undo or redo (fail closed, PRIV-01).
                 cut.undo_dropped = !undo.is_empty();
-                Ok((&[], redo))
+                cut.redo_dropped = redo.len();
+                Ok((&[], &[]))
             }
         }
     }
+}
+
+/// True when `entry` carries a valid `"t"` timestamp strictly after `watermark`.
+fn entry_after_watermark(entry: &RawJson, watermark: DateTime<Utc>) -> bool {
+    extract_top_level_time(entry.as_str())
+        .and_then(|text| super::write::parse_time(&text))
+        .is_some_and(|at| at > watermark)
+}
+
+/// Streaming top-level `"t"` string extraction from a history entry without
+/// allocating its `ops` payload: handles both `{"v":2,"t":"..."}` and
+/// `{"t":"..."}` while failing closed (`None`) on duplicate `"t"` keys or
+/// non-string `"t"` values.
+fn extract_top_level_time(text: &str) -> Option<String> {
+    use serde::de::{self, Deserializer as _, IgnoredAny, MapAccess, Visitor};
+    use std::fmt;
+
+    struct TimeOnly;
+    impl<'de> Visitor<'de> for TimeOnly {
+        type Value = Option<String>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a history entry object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut found: Option<String> = None;
+            let mut seen_t = false;
+            while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                if key == "t" {
+                    if seen_t {
+                        return Err(de::Error::duplicate_field("t"));
+                    }
+                    seen_t = true;
+                    found = map.next_value::<Option<String>>()?;
+                } else {
+                    let _: IgnoredAny = map.next_value()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(text);
+    let value = de.deserialize_map(TimeOnly).ok()?;
+    de.end().ok()?;
+    value
 }
 
 /// How many of the oldest undo entries are inherited: at or before
@@ -1041,17 +1185,10 @@ pub(super) fn inherited_prefix(
     undo: &[RawJson],
     watermark: DateTime<Utc>,
 ) -> Result<usize, String> {
-    #[derive(serde::Deserialize)]
-    struct Stamp {
-        #[serde(default)]
-        t: Option<String>,
-    }
     let mut previous: Option<DateTime<Utc>> = None;
     let mut inherited = 0;
     for (index, entry) in undo.iter().enumerate() {
-        let stamp = serde_json::from_str::<Stamp>(entry.as_str())
-            .ok()
-            .and_then(|s| s.t);
+        let stamp = extract_top_level_time(entry.as_str());
         let is_inherited = match stamp {
             None if previous.is_some() => {
                 return Err(format!(

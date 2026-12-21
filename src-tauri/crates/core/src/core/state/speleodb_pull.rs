@@ -472,7 +472,14 @@ impl AppState {
                 &download_decode_options(),
             )?
             .holding_revision(revision.as_deref());
+        let is_read_only = prepared.extras.read_only.is_some();
         self.open_project_download(prepared, dest.clone(), consent, was_editing)?;
+        // FC-1 / H5: if a reload/take-remote/discard pulled a newer-version
+        // read-only tip while we held the edit lock, release the exclusive
+        // server lock instead of stranding it on an uneditable copy.
+        if was_editing && is_read_only {
+            self.speleodb_release_held_lock_best_effort();
+        }
         Ok(dest.to_string_lossy().into_owned())
     }
 

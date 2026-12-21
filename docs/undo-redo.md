@@ -286,7 +286,7 @@ no longer offers a policy editor:
 | | `Full` (default) | `Disabled` | Local project |
 |---|---|---|---|
 | In-memory depth | 4 MiB byte budget | `undo_history_limit` + 32 MiB byte ceiling | `undo_history_limit` + 32 MiB byte ceiling |
-| Persisted (save) | both stacks whole | newest `undo_persist_limit` per stack | newest `undo_persist_limit` per stack |
+| Persisted (save) | both stacks whole | newest `undo_persist_limit` per stack (8 MiB combined cap) | newest `undo_persist_limit` per stack (8 MiB combined cap) |
 | Rides the push | undo only, cut (below) | no | n/a |
 
 **The byte budgets.** Full mode uses `UNDO_BYTE_BUDGET_BYTES` (`core/undo.rs`,

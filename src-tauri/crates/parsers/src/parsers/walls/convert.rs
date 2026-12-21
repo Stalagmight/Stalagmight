@@ -9,7 +9,10 @@ use crate::models::line::{ImportClosure, ImportLineConfig, ImportPlacement};
 use crate::models::shot::{ShotData, ShotKind};
 use crate::models::station::GpsCoordinates;
 use crate::models::survey::MAX_MEASUREMENT_M;
-use crate::parsers::geo::is_coincident_tie_length;
+use crate::parsers::geo::{
+    is_coincident_tie_length, round_survey_azimuth, round_survey_degrees, round_survey_length,
+    round_survey_meters,
+};
 
 use super::{
     ParsedSurvey, ParsedWalls, WallsFile, WallsImportOptions, WallsRef, WallsSurveySummary,
@@ -480,16 +483,28 @@ pub fn convert_walls_to_import_configs(
                     ImportReceipt::push_capped_warning(&mut chain_landed_warnings, warning);
                 }
                 let v = &survey.vectors[idx];
-                let depth_in = depth_of(&v.from);
-                let depth_out = depth_of(&v.to);
+                let raw_depth_in = depth_of(&v.from);
+                let raw_depth_out = depth_of(&v.to);
+                let raw_dz = (raw_depth_out - raw_depth_in).abs();
+                // Round at the importer output boundary (0.1 mm / 0.001 deg)
+                // AFTER graph depth integration finishes in full f64 precision.
+                let depth_in = round_survey_meters(raw_depth_in);
+                let depth_out = round_survey_meters(raw_depth_out);
+                let dz = round_survey_meters((depth_out - depth_in).abs());
                 // Slope length must be >= |Δdepth| or the model can't form the
                 // triangle; clamp up (with a warning if the gap is material)
                 // when there is a real vertical step and the length is within
                 // the measurement bound. Out-of-bounds negative lengths
-                // (`< -MAX_MEASUREMENT_M`) stay untouched so `import_funnel`
-                // refuses the line instead of clamping them into a tie.
-                let dz = (depth_out - depth_in).abs();
-                let length = if dz > 0.0 && v.length_m >= -MAX_MEASUREMENT_M && v.length_m < dz {
+                // (`< -MAX_MEASUREMENT_M`) and coincident-station ties (`<= 0.0`)
+                // stay untouched so `import_funnel` handles them consistently.
+                // Do not clamp a valid steep shot just because rounding the
+                // endpoints pushed dz above the tape reading. In that case
+                // round_survey_length must preserve the horizontal component.
+                let length = if dz > 0.0
+                    && v.length_m >= -MAX_MEASUREMENT_M
+                    && v.length_m < dz
+                    && v.length_m < raw_dz
+                {
                     if dz - v.length_m > 0.05 {
                         ImportReceipt::push_capped_warning(
                             &mut chain_landed_warnings,
@@ -500,6 +515,11 @@ pub fn convert_walls_to_import_configs(
                         );
                     }
                     dz
+                } else if v.length_m > 0.0 {
+                    // Rounded so the horizontal leg stays put (a plumb leg
+                    // stays plumb), never below the rounded depth change and
+                    // never collapsing to a 0.0 coincident tie.
+                    round_survey_length(v.length_m, raw_dz, depth_in, depth_out).max(dz)
                 } else {
                     v.length_m
                 };
@@ -525,17 +545,19 @@ pub fn convert_walls_to_import_configs(
                     // Walls files carry no shot identity; every shot gets a
                     // fresh mint.
                     uuid: None,
-                    azimuth_in: v.azimuth_in,
-                    azimuth_out: v.azimuth_out,
+                    azimuth_in: round_survey_azimuth(v.azimuth_in),
+                    azimuth_out: round_survey_azimuth(v.azimuth_out),
                     length,
                     depth_in,
                     depth_out,
-                    pitch_in: v.pitch_in,
-                    pitch_out: v.pitch_out,
-                    left,
-                    right,
-                    up,
-                    down,
+                    // Do NOT clamp to [-90, 90]: preserve out-of-range pitches
+                    // for Validator's non-ignorable INVALID_PITCH error (H2).
+                    pitch_in: v.pitch_in.map(round_survey_degrees),
+                    pitch_out: v.pitch_out.map(round_survey_degrees),
+                    left: left.map(round_survey_meters),
+                    right: right.map(round_survey_meters),
+                    up: up.map(round_survey_meters),
+                    down: down.map(round_survey_meters),
                     comment: v.comment.clone(),
                     // A Walls splay (anonymous `-`/`--` endpoint) is a passage
                     // cross-line, not a swum leg, so it seeds as Reference and
@@ -617,9 +639,11 @@ pub fn convert_walls_to_import_configs(
                     }
                     Some(_) => {
                         for (shot, &idx) in shots.iter_mut().zip(chain.iter()) {
-                            let correction = survey.vectors[idx].azimuth_correction;
-                            shot.azimuth_in = (shot.azimuth_in + correction).rem_euclid(360.0);
-                            shot.azimuth_out = (shot.azimuth_out + correction).rem_euclid(360.0);
+                            let v = &survey.vectors[idx];
+                            shot.azimuth_in =
+                                round_survey_azimuth(v.azimuth_in + v.azimuth_correction);
+                            shot.azimuth_out =
+                                round_survey_azimuth(v.azimuth_out + v.azimuth_correction);
                         }
                         ImportReceipt::push_capped_warning(
                             &mut chain_landed_warnings,
