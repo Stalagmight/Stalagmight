@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { sameClosureId } from '../../utils/closures';
 import { displayStationName } from '../../utils/formatters';
 import type { Station } from '../../types/project';
 import type { LoopClosure } from '../../types/ipc/LoopClosure';
@@ -40,7 +41,7 @@ export function StationNameRows({
   const shownId = labels.shownStationId(ref);
   const archive =
     shown?.loop_end && shown.loop_closure !== undefined
-      ? closures?.find((c) => c.id === shown.loop_closure)?.archived
+      ? closures?.find((c) => sameClosureId(c.id, shown.loop_closure))?.archived
       : undefined;
   return (
     <>

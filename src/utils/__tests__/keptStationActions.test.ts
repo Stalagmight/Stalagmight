@@ -139,4 +139,188 @@ describe('removeClosureAsking', () => {
     removeLoopClosure.mockResolvedValue({ success: false, error: 'no' });
     await expect(removeClosureAsking(5n)).resolves.toBe('failed');
   });
+
+  // loop_closures from JSON IPC carry JS `number` ids while callers such as
+  // ShownIdentityPrompt and WarningResolution pass `bigint`. Both directions
+  // and mixed id types must resolve the opposite endpoint and never describe
+  // the anchor as its own partner.
+  it.each([
+    { label: 'store number 5, action bigint 5n, from archived SIDE', storeId: 5 as unknown as bigint, actionId: 5n, anchor: SIDE, expectedPartner: MAIN },
+    { label: 'store number 5, action bigint 5n, from kept MAIN', storeId: 5 as unknown as bigint, actionId: 5n, anchor: MAIN, expectedPartner: SIDE },
+    { label: 'store bigint 5n, action number 5, from archived SIDE', storeId: 5n, actionId: 5 as unknown as bigint, anchor: SIDE, expectedPartner: MAIN },
+    { label: 'store bigint 5n, action number 5, from kept MAIN', storeId: 5n, actionId: 5 as unknown as bigint, anchor: MAIN, expectedPartner: SIDE },
+    { label: 'store number 5, action number 5, from archived SIDE', storeId: 5 as unknown as bigint, actionId: 5 as unknown as bigint, anchor: SIDE, expectedPartner: MAIN },
+  ])('resolves opposite partner with mixed ID types ($label)', async ({ storeId, actionId, anchor, expectedPartner }) => {
+    useProjectStore.setState({
+      unmergeStationPair,
+      removeLoopClosure,
+      stations: [],
+      project: { lines: [], loop_closures: [{ id: storeId, station_a: MAIN, station_b: SIDE }] },
+    } as never);
+    invokeIpc.mockResolvedValue({
+      closure_id: 5,
+      archived_slot: SIDE,
+      comes_back: { id: 17, name: 'StartRoom', home_line: 2 },
+      shown_as: { id: 0, name: '0', home_line: 1 },
+      renamed_lines: [2],
+      collisions: [],
+    });
+
+    await expect(removeClosureAsking(actionId, anchor)).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('remove-closure', {
+      anchorStation: anchor,
+      closures: [{ closureId: actionId, stationRef: expectedPartner }],
+    });
+    expect(removeLoopClosure).not.toHaveBeenCalled();
+  });
+
+  it('anchors on station_a with partner station_b when anchor is omitted and IDs are mixed', async () => {
+    useProjectStore.setState({
+      unmergeStationPair,
+      removeLoopClosure,
+      stations: [],
+      project: { lines: [], loop_closures: [{ id: 5, station_a: MAIN, station_b: SIDE }] },
+    } as never);
+    invokeIpc.mockResolvedValue({
+      closure_id: 5,
+      archived_slot: SIDE,
+      comes_back: { id: 17, name: 'StartRoom', home_line: 2 },
+      renamed_lines: [2],
+      collisions: [],
+    });
+
+    await expect(removeClosureAsking(5n)).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('remove-closure', {
+      anchorStation: MAIN,
+      closures: [{ closureId: 5n, stationRef: SIDE }],
+    });
+  });
+
+  it('resolves the opposite end when anchor is merged with either closure endpoint', async () => {
+    const MERGED_AT_MAIN = { line_id: 3, station_index: 0 };
+    const MERGED_AT_SIDE = { line_id: 4, station_index: 0 };
+    useProjectStore.setState({
+      unmergeStationPair,
+      removeLoopClosure,
+      stations: [
+        { station_ref: MERGED_AT_MAIN, merged_with: [MAIN], closures_with: [] },
+        { station_ref: MERGED_AT_SIDE, merged_with: [SIDE], closures_with: [] },
+      ],
+      project: { lines: [], loop_closures: [{ id: 5, station_a: MAIN, station_b: SIDE }] },
+    } as never);
+    invokeIpc.mockResolvedValue({
+      closure_id: 5,
+      archived_slot: SIDE,
+      comes_back: { id: 17, name: 'StartRoom', home_line: 2 },
+      renamed_lines: [2],
+      collisions: [],
+    });
+
+    await expect(removeClosureAsking(5n, MERGED_AT_MAIN)).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('remove-closure', {
+      anchorStation: MERGED_AT_MAIN,
+      closures: [{ closureId: 5n, stationRef: SIDE }],
+    });
+
+    openDialog.mockClear();
+    await expect(removeClosureAsking(5n, MERGED_AT_SIDE)).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('remove-closure', {
+      anchorStation: MERGED_AT_SIDE,
+      closures: [{ closureId: 5n, stationRef: MAIN }],
+    });
+  });
+
+  it('falls back to stations closures_with if project.loop_closures misses the closure, and never uses anchor as partner', async () => {
+    useProjectStore.setState({
+      unmergeStationPair,
+      removeLoopClosure,
+      stations: [
+        {
+          station_ref: SIDE,
+          merged_with: [],
+          closures_with: [{ closure_id: 5, station_ref: MAIN, via_station: null, is_transitive: false }],
+        },
+      ],
+      project: { lines: [], loop_closures: [] },
+    } as never);
+    invokeIpc.mockResolvedValue({
+      closure_id: 5,
+      archived_slot: SIDE,
+      comes_back: { id: 17, name: 'StartRoom', home_line: 2 },
+      renamed_lines: [2],
+      collisions: [],
+    });
+
+    await expect(removeClosureAsking(5n, SIDE)).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('remove-closure', {
+      anchorStation: SIDE,
+      closures: [{ closureId: 5n, stationRef: MAIN }],
+    });
+
+    // If neither loop_closures nor stations has a distinct partner, never pass
+    // anchor as its own partner and never bypass confirmation to delete silently.
+    openDialog.mockClear();
+    useProjectStore.setState({
+      unmergeStationPair,
+      removeLoopClosure,
+      stations: [],
+      project: { lines: [], loop_closures: [] },
+    } as never);
+    await expect(removeClosureAsking(5n, SIDE)).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('remove-closure', {
+      anchorStation: SIDE,
+      closures: [],
+    });
+    expect(removeLoopClosure).not.toHaveBeenCalled();
+  });
+
+  it('fails safe without deleting when confirmation is required but no anchor can be resolved', async () => {
+    useProjectStore.setState({
+      unmergeStationPair,
+      removeLoopClosure,
+      stations: [],
+      project: { lines: [], loop_closures: [] },
+    } as never);
+    invokeIpc.mockResolvedValue({
+      closure_id: 5,
+      comes_back: { id: 17, name: 'StartRoom', home_line: 2 },
+      renamed_lines: [2],
+      collisions: [],
+    });
+
+    await expect(removeClosureAsking(5n)).resolves.toBe('failed');
+    expect(openDialog).not.toHaveBeenCalled();
+    expect(removeLoopClosure).not.toHaveBeenCalled();
+  });
+
+  it('drops a stale preview reply if the open project changed while the preview was in flight', async () => {
+    useProjectStore.setState({
+      unmergeStationPair,
+      removeLoopClosure,
+      stations: [],
+      project: {
+        created_at: '2026-01-01T00:00:00Z',
+        modified_at: '2026-01-01T00:00:00Z',
+        file_path: '/synthetic/a.stalx',
+        lines: [],
+        loop_closures: [{ id: 5, station_a: MAIN, station_b: SIDE }],
+      },
+    } as never);
+    invokeIpc.mockImplementation(async () => {
+      useProjectStore.setState({
+        project: {
+          created_at: '2026-01-02T00:00:00Z',
+          modified_at: '2026-01-02T00:00:00Z',
+          file_path: '/synthetic/b.stalx',
+          lines: [],
+          loop_closures: [{ id: 5, station_a: MAIN, station_b: SIDE }],
+        },
+      } as never);
+      return { closure_id: 5, renamed_lines: [], collisions: [] };
+    });
+
+    await expect(removeClosureAsking(5n, MAIN)).resolves.toBe('failed');
+    expect(openDialog).not.toHaveBeenCalled();
+    expect(removeLoopClosure).not.toHaveBeenCalled();
+  });
 });
