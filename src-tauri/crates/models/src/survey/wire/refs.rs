@@ -14,6 +14,7 @@ use crate::{
 };
 
 use super::super::{ClosureStrategy, LoopClosure, OpError, Project, RawPositions};
+use super::identity::IdentityIndex;
 
 /// A slot resolved at the command boundary: the station it addresses and
 /// the line it is on (the `via` hint a command records).
@@ -85,9 +86,9 @@ impl Project {
                 let role = role?;
                 let gap = match role {
                     DatumRole::GpsFix => gaps
-                        .iter()
-                        .find(|(fix, _)| *fix == index)
-                        .map(|(_, gap)| *gap),
+                        .binary_search_by_key(&index, |(fix, _)| *fix)
+                        .ok()
+                        .map(|at| gaps[at].1),
                     DatumRole::Placement => None,
                 };
                 Some(ZeroDatumWire {
@@ -107,6 +108,10 @@ impl Project {
     /// `aligned` (parallel to `closures`). A closure with an end on no line
     /// is left out.
     pub fn loop_closures_wire(&self, raw: &RawPositions, aligned: &[bool]) -> Vec<LoopClosureWire> {
+        if self.closures.is_empty() {
+            return Vec::new();
+        }
+        let mut identities: Option<IdentityIndex<'_>> = None;
         self.closures
             .iter()
             .zip(self.closures_metrics(raw))
@@ -114,6 +119,13 @@ impl Project {
             .filter_map(|(index, (closure, metrics))| {
                 let metrics = metrics?;
                 let pair = self.closure_pair(closure)?;
+                let archived = if closure.archived.is_some() {
+                    identities
+                        .get_or_insert_with(|| IdentityIndex::new(self))
+                        .closure_archive_wire(closure)
+                } else {
+                    None
+                };
                 Some(LoopClosureWire {
                     id: closure.id,
                     station_a: pair.station_a,
@@ -125,7 +137,7 @@ impl Project {
                     vertical_misclosure: metrics.vertical_misclosure,
                     strategy: wire_strategy(closure.strategy),
                     is_aligned: aligned.get(index).copied().unwrap_or(false),
-                    archived: self.closure_archive_wire(closure),
+                    archived,
                 })
             })
             .collect()

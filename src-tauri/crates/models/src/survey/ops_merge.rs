@@ -624,16 +624,33 @@ impl Project {
     /// slots match by line and index).
     fn renamed_lines(&self, after: &Project, merged: &[StationId], node: StationId) -> Vec<LineId> {
         let topology = self.topology();
+        let (before_index, after_index) = (self.shown_index(), after.shown_index());
         let mut lines: Vec<(usize, LineId)> = Vec::new();
         for &station in merged {
-            for showing in self.nodes_showing(self.shown(station)) {
+            let identity = before_index.shown(station);
+            let mut showing_nodes = vec![identity];
+            showing_nodes.extend(
+                before_index
+                    .archived_nodes()
+                    .filter(|&n| n != identity && before_index.shown(n) == identity),
+            );
+            showing_nodes.sort_unstable();
+            for showing in showing_nodes {
                 let now = if merged.contains(&showing) {
                     node
                 } else {
                     showing
                 };
-                for &slot in topology.slots_of(showing) {
-                    if self.shown_name(showing) != after.shown_name(now) {
+                let before_name = self
+                    .stations
+                    .get(&before_index.shown(showing))
+                    .map(|s| s.name.as_str());
+                let after_name = after
+                    .stations
+                    .get(&after_index.shown(now))
+                    .map(|s| s.name.as_str());
+                if before_name != after_name {
+                    for &slot in topology.slots_of(showing) {
                         if let Some(position) = topology.line_position(slot.line_id) {
                             lines.push((position, slot.line_id));
                         }
@@ -641,7 +658,6 @@ impl Project {
                 }
             }
         }
-        let (before_index, after_index) = (self.shown_index(), after.shown_index());
         for (position, line) in self.lines.iter().enumerate() {
             let Some(now) = after.line(line.id) else {
                 continue;
