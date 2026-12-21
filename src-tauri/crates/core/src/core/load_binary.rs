@@ -1241,4 +1241,188 @@ mod tests {
         assert!(decoded.stations_flags.is_empty());
         assert!(decoded.project_header.lines.is_empty());
     }
+
+    #[test]
+    fn pack_from_project_matches_load_envelope_on_rich_branching_survey() {
+        use crate::models::survey::ClosureStrategy as SurveyClosureStrategy;
+        use crate::models::{GpsCoordinates, Person, SurveyCredit};
+        use std::sync::Arc;
+
+        let mut project = Project::new("branching", Some("Mexico".to_string()));
+        let credit = Arc::new(SurveyCredit {
+            surveyors: vec![Person {
+                name: "Diver A".to_string(),
+                email: Some("a@example.com".to_string()),
+            }],
+            explorers: vec![Person {
+                name: "Diver B".to_string(),
+                email: None,
+            }],
+            date: Some(NaiveDate::from_ymd_opt(2026, 3, 15).unwrap()),
+        });
+        let mut s0 = shot(45.0, 10.0, 2.0, 5.0);
+        s0.comment = Some("entrance".to_string());
+        s0.credit = Some(Arc::clone(&credit));
+        let mut s1 = shot(90.0, 8.0, 5.0, 7.5);
+        s1.kind = ShotKind::Jump;
+        let main = add_free_line(&mut project, meta("Main", "#ff0000"), vec![s0, s1]);
+        let junc = project.line(main).unwrap().station(1).unwrap();
+        let side = project
+            .add_line(
+                meta("Side", "#00ff00"),
+                StartAt::Station(junc),
+                vec![shot(180.0, 6.0, 5.0, 6.0)],
+            )
+            .unwrap();
+        let main_start = project.line(main).unwrap().start;
+        let main_end = project.line(main).unwrap().station(2).unwrap();
+        let side_end = project.line(side).unwrap().station(1).unwrap();
+        project.set_shown_comment(junc, Some("junction note".to_string()));
+        project
+            .set_datum(
+                main_start,
+                None,
+                GpsCoordinates::new(20.1, -87.4, 0.0).unwrap(),
+                None,
+            )
+            .unwrap();
+        project.push_closure(main_end, None, side_end, None, SurveyClosureStrategy::Tie);
+        assert!(project.validate().is_empty(), "{:?}", project.validate());
+
+        let raw = project.raw_positions();
+        let via_load: DecodedResult = rmp_serde::from_slice(
+            &encode(LoadProjectFullResult::from_envelope(
+                0,
+                project.load_envelope_input_with(&raw, false),
+                Vec::new(),
+                DisplaySettings::default(),
+                false,
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let via_direct: DecodedResult = rmp_serde::from_slice(
+            &encode_envelope(&pack_from_project(&project, &raw, false, Vec::new())).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(via_direct.version, via_load.version);
+        assert_eq!(via_direct.shot_count, via_load.shot_count);
+        assert_eq!(via_direct.shots_floats, via_load.shots_floats);
+        assert_eq!(via_direct.shots_uints, via_load.shots_uints);
+        assert_eq!(via_direct.shots_flags, via_load.shots_flags);
+        assert_eq!(via_direct.shot_comments, via_load.shot_comments);
+        assert_eq!(via_direct.shots_credit, via_load.shots_credit);
+        assert_eq!(via_direct.station_count, via_load.station_count);
+        assert_eq!(via_direct.stations_floats, via_load.stations_floats);
+        assert_eq!(via_direct.stations_uints, via_load.stations_uints);
+        assert_eq!(via_direct.stations_flags, via_load.stations_flags);
+        assert_eq!(via_direct.station_merged_with, via_load.station_merged_with);
+        assert_eq!(via_direct.station_names, via_load.station_names);
+        assert_eq!(via_direct.stations_ids, via_load.stations_ids);
+        assert_eq!(via_direct.station_archived, via_load.station_archived);
+        assert_eq!(via_direct.station_shown, via_load.station_shown);
+        assert_eq!(
+            via_direct.project_header.credit_people,
+            via_load.project_header.credit_people
+        );
+    }
+
+    #[test]
+    fn app_state_binary_refresh_and_adjusted_coords_match_json_and_warnings() {
+        use crate::core::{AppState, Command};
+        use crate::models::{ClosureStrategy, StationRef};
+
+        let state = AppState::new().unwrap();
+        assert!(state.project_state_binary().unwrap().is_none());
+        assert!(state.get_adjusted_stations_binary().is_none());
+
+        assert!(
+            state
+                .execute(Command::CreateProject {
+                    name: "BinRefresh".to_string(),
+                    location: None,
+                })
+                .success
+        );
+
+        // Add two lines with a short-shot warning (0.1 m) and a loop closure.
+        let r1 = state.execute(Command::CreateLine {
+            name: Some("L1".to_string()),
+            surveyor: None,
+            date: None,
+            color: "#ff0000".to_string(),
+            direction: Some(SurveyDirection::In),
+            shots: vec![shot(0.0, 0.1, 1.0, 1.0), shot(90.0, 10.0, 1.0, 2.0)],
+            cave_section_id: None,
+        });
+        assert!(r1.success, "{:?}", r1.error);
+        let r2 = state.execute(Command::CreateLine {
+            name: Some("L2".to_string()),
+            surveyor: None,
+            date: None,
+            color: "#00ff00".to_string(),
+            direction: Some(SurveyDirection::In),
+            shots: vec![shot(180.0, 10.0, 2.0, 1.0)],
+            cave_section_id: None,
+        });
+        assert!(r2.success, "{:?}", r2.error);
+        let open_proj = state.get_project_state().unwrap();
+        let l1 = open_proj.lines()[0].id;
+        let l2 = open_proj.lines()[1].id;
+        // Join L1:0 and L2:0 so they share a component, then close L1:2 to L2:1.
+        let m = state.execute(Command::MergeStations {
+            station_a: StationRef::new(l1, 0),
+            station_b: StationRef::new(l2, 0),
+            keep: None,
+            renames: None,
+        });
+        assert!(m.success, "{:?}", m.error);
+        let c = state.execute(Command::CreateLoopClosure {
+            station_a: StationRef::new(l1, 2),
+            station_b: StationRef::new(l2, 1),
+            closure_strategy: ClosureStrategy::LeastSquaresWeighted,
+            keep: None,
+            renames: None,
+        });
+        assert!(c.success, "{:?}", c.error);
+
+        let bin = state.project_state_binary().unwrap().expect("open project");
+        #[derive(Deserialize)]
+        struct DecodedWithMeta {
+            version: u32,
+            shot_count: u32,
+            station_count: u32,
+            warnings: Vec<ProjectWarning>,
+            stats: ProjectStats,
+        }
+        let decoded: DecodedWithMeta = rmp_serde::from_slice(&bin).unwrap();
+        let json_state = state.project_state_wire().unwrap();
+        let json_warnings = state.open_project_warnings();
+        assert_eq!(decoded.version, BINARY_FORMAT_VERSION);
+        assert_eq!(decoded.shot_count, 3);
+        assert_eq!(decoded.station_count as usize, json_state.stations.len());
+        assert_eq!(
+            serde_json::to_value(&decoded.stats).unwrap(),
+            serde_json::to_value(&json_state.stats).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&decoded.warnings).unwrap(),
+            serde_json::to_value(&json_warnings).unwrap()
+        );
+        assert!(!decoded.warnings.is_empty(), "expected short-shot warning");
+
+        let adj_bytes = state.get_adjusted_stations_binary().expect("adjusted");
+        let adj_wire = state.get_adjusted_stations().expect("adjusted wire");
+        assert_eq!(adj_bytes.len(), adj_wire.len() * 24);
+        for (i, st) in adj_wire.iter().enumerate() {
+            let base = i * 24;
+            let x = f64::from_le_bytes(adj_bytes[base..base + 8].try_into().unwrap());
+            let y = f64::from_le_bytes(adj_bytes[base + 8..base + 16].try_into().unwrap());
+            let z = f64::from_le_bytes(adj_bytes[base + 16..base + 24].try_into().unwrap());
+            assert_eq!(x.to_bits(), st.coordinates.x.to_bits());
+            assert_eq!(y.to_bits(), st.coordinates.y.to_bits());
+            assert_eq!(z.to_bits(), st.coordinates.z.to_bits());
+        }
+    }
 }

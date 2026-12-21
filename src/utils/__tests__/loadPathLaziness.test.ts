@@ -19,10 +19,13 @@ import { buildResult, type BinaryEnvelope } from '../loadProjectBinary';
 import { buildDistanceFeatureState } from '../distanceGradient';
 import { buildGasReachFeatureState } from '../gasReach';
 import {
+  lineShotCount,
   shotMaterialization,
+  surveyDataWithAdjustedCoords,
   surveyDataWithAdjustedStations,
   getStation,
 } from '../../types/survey-data';
+import { beforeSurveyEdit, applyEditAftermath } from '../reverseAftermath';
 import type { DistanceField } from '../../types/project';
 import type { GasReachField } from '../../types/ipc.generated';
 
@@ -240,5 +243,67 @@ describe('load-path laziness', () => {
         'function',
       );
     }
+  });
+
+  it('lineShotCount and edit-aftermath helpers never materialize lazy line.shots', async () => {
+    const { project, surveyData } = buildResult(makeEnvelope(25, 8), 0);
+    shotMaterialization.count = 0;
+
+    for (const line of project.lines) {
+      expect(lineShotCount(line)).toBe(8);
+    }
+    for (const meta of surveyData.lines) {
+      expect(lineShotCount(meta)).toBe(8);
+    }
+
+    const edit = await beforeSurveyEdit(project.lines);
+    applyEditAftermath(undefined, project.lines, edit);
+    expect(shotMaterialization.count).toBe(0);
+    for (const s of project.lines) {
+      expect(typeof Object.getOwnPropertyDescriptor(s, 'shots')!.get).toBe('function');
+    }
+  });
+
+  it('surveyDataWithAdjustedCoords shares all buffers except stationCoords and validates length', () => {
+    const { surveyData } = buildResult(makeEnvelope(4, 3), 0);
+    const coords = new Float64Array(surveyData.stationCount * 3);
+    coords.fill(42.5);
+    const adjusted = surveyDataWithAdjustedCoords(surveyData, coords);
+
+    expect(adjusted.shotIds).toBe(surveyData.shotIds);
+    expect(adjusted.stationNames).toBe(surveyData.stationNames);
+    expect(adjusted.stationFlags).toBe(surveyData.stationFlags);
+    expect(adjusted.stationCoords).toBe(coords);
+    expect(shotMaterialization.count).toBe(0);
+
+    expect(() => surveyDataWithAdjustedCoords(surveyData, new Float64Array(3))).toThrow(RangeError);
+  });
+
+  it('materializing a lazy line preserves shot fields, comments, and credits from surveyData', () => {
+    const env = makeEnvelope(2, 3);
+    env.shot_comments = [[1, 'tight squeeze']];
+    env.project_header.credit_people = [{ name: 'Alice', email: null }];
+    env.project_header.lines[0]!.credits = [{ surveyors: [0], explorers: [], date: '2026-04-01' }];
+    const creditIdx = new Uint32Array(env.shot_count).fill(0xffffffff);
+    creditIdx[1] = 0;
+    env.shots_credit = new Uint8Array(creditIdx.buffer);
+
+    const { project } = buildResult(env, 0);
+    shotMaterialization.count = 0;
+
+    const shots = project.lines[0]!.shots;
+    expect(shotMaterialization.count).toBe(1);
+    expect(shots).toHaveLength(3);
+    expect(shots[1]!.id).toBe(2);
+    expect(shots[1]!.length).toBe(2);
+    expect(shots[1]!.comment).toBe('tight squeeze');
+    expect(shots[1]!.credit).toEqual({
+      surveyors: [{ name: 'Alice', email: null }],
+      explorers: [],
+      date: '2026-04-01',
+    });
+    expect(shots[0]!.credit).toBeUndefined();
+    // Second line remains unmaterialized.
+    expect(typeof Object.getOwnPropertyDescriptor(project.lines[1]!, 'shots')!.get).toBe('function');
   });
 });
