@@ -461,6 +461,7 @@ impl AppState {
         }
         let detached = file.extras.speleodb.is_some() && path.is_some() && !to_open_file;
         let encoded_display_seq = file.display_seq;
+        let encoded_dirty_seq = file.dirty_seq;
         let mut extras = file.extras.clone();
         extras.generator = generator();
         extras.history = self.history_to_persist(&file);
@@ -575,7 +576,8 @@ impl AppState {
             return CommandResult::success().with_unlinked_copy_path(target.display().to_string());
         }
         project.file_path = Some(target.clone());
-        if mark_cleared {
+        let mutated_mid_save = file.dirty_seq != encoded_dirty_seq;
+        if mark_cleared && !mutated_mid_save {
             file.extras.local.speleodb.unpushed_edits = false;
         }
         let written = bytes.len();
@@ -593,7 +595,7 @@ impl AppState {
         file.fingerprint = Some(fingerprint);
         file.origin = FileOrigin::V2;
         file.upgrade_pending = false;
-        file.dirty = false;
+        file.dirty = mutated_mid_save;
         file.persisted_display = extras.local.display;
         file.display_persisted_seq = file.display_persisted_seq.max(encoded_display_seq);
         file.display_attempted_seq = file.display_attempted_seq.max(encoded_display_seq);
@@ -602,6 +604,9 @@ impl AppState {
         file.local_pending_asks = false;
         file.saved_history = extras.history;
         file.history_unread = false;
+        if !follow_up_display {
+            self.display_persist.clear_scheduled_work();
+        }
         drop(file);
         drop(_io_guard);
         drop(proj_guard);

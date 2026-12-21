@@ -221,7 +221,7 @@ fn cached_local_rewrite_does_not_copy_survey_body() {
     let (fp2, write_stats) =
         measure_alloc(|| next.write_atomic(&path, Guard::Expect(&fp)).unwrap());
     assert!(!fp2.same_content(&fp));
-    // BufWriter allocates at most 32 KiB + small path/slice Vec overhead.
+    // BufWriter allocates 16 KiB + small path/slice Vec overhead.
     assert!(
         write_stats.peak_live_bytes < 64 * 1024,
         "CachedV2::write_atomic must stream with bounded memory (file={file_len}, stats={write_stats:?})"

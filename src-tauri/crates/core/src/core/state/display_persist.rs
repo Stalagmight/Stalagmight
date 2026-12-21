@@ -113,12 +113,85 @@ impl DisplayPersistHandle {
 
     /// Flush any pending coalesced display settings to disk immediately,
     /// acquiring `file_io_lock` to serialize against any in-flight write.
+    /// Returns immediately without taking `file_io_lock` when no display
+    /// setting is unpersisted.
     pub(super) fn flush_now(&self) -> Result<(), LocalSaveError> {
+        if !self.has_unpersisted_display() {
+            return Ok(());
+        }
         let io_guard = self
             .file_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.flush_under_io_lock(&io_guard)
+    }
+
+    /// Best-effort flush bounded by `timeout`, for app-exit and update-restart
+    /// hooks. Returns immediately when nothing is pending; otherwise runs the
+    /// flush on a short-lived thread so stalled storage cannot hang shutdown.
+    pub(super) fn flush_best_effort_bounded(&self, timeout: Duration) {
+        if !self.has_unpersisted_display() {
+            return;
+        }
+        let coord = Arc::clone(&self.coord);
+        let file_io_lock = Arc::clone(&self.file_io_lock);
+        let file = Arc::clone(&self.file);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("display-settings-exit-flush".to_string())
+            .spawn(move || {
+                let io_guard = file_io_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                {
+                    let mut state = coord
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state.has_work = false;
+                    state.deadline = None;
+                    state.first_pending_at = None;
+                }
+                let result = flush_pending_display_locked(&file, &coord, true);
+                drop(io_guard);
+                let _ = tx.send(result);
+            });
+        match spawned {
+            Ok(_) => match rx.recv_timeout(timeout) {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(
+                        error = %error,
+                        purpose = "flush pending display settings before exiting",
+                        "Could not flush pending display settings before exit"
+                    );
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        timeout_ms = timeout.as_millis(),
+                        purpose = "flush pending display settings before exiting",
+                        "Timed out waiting for display settings flush before exit"
+                    );
+                }
+            },
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    purpose = "spawn bounded exit display flush thread",
+                    "Could not spawn bounded exit display flush thread"
+                );
+            }
+        }
+    }
+
+    fn has_unpersisted_display(&self) -> bool {
+        let file = self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        file.can_save_locally()
+            && file.path.is_some()
+            && file.display_seq > file.display_persisted_seq
     }
 
     /// Flush any pending coalesced display settings while the caller already
@@ -213,8 +286,22 @@ impl DisplayPersistHandle {
             .worker
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot.is_some() {
-            return true;
+        if let Some(handle) = slot.as_ref() {
+            if !handle.is_finished() {
+                return true;
+            }
+        }
+        if let Some(finished) = slot.take() {
+            let _ = finished.join();
+        }
+        let shutting_down = self
+            .coord
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .shutdown;
+        if shutting_down {
+            return false;
         }
         let coord = Arc::clone(&self.coord);
         let file_io_lock = Arc::clone(&self.file_io_lock);

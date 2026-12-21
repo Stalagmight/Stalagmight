@@ -17,10 +17,12 @@
 //! whose content differs refuses the write so the app can ask (reload,
 //! overwrite, save as).
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use sha2::{Digest as _, Sha256};
@@ -305,6 +307,63 @@ pub fn write_atomic(
     write_atomic_slices(dest, &[bytes], guard)
 }
 
+/// Leaf per-path lock serializing concurrent in-process `write_atomic` calls
+/// targeting the same `<dest>.tmp` sibling file without restricting concurrent
+/// writes to different destinations.
+struct PathWriteLock {
+    key: PathBuf,
+    lock: Arc<Mutex<()>>,
+}
+
+static PATH_WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn lock_key_for(dest: &Path) -> PathBuf {
+    match (dest.parent(), dest.file_name()) {
+        (Some(parent), Some(name)) => {
+            let dir = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            dir.canonicalize()
+                .unwrap_or_else(|_| dir.to_path_buf())
+                .join(name)
+        }
+        _ => dest.to_path_buf(),
+    }
+}
+
+fn acquire_path_write_lock(dest: &Path) -> PathWriteLock {
+    let key = lock_key_for(dest);
+    let table = PATH_WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let lock = {
+        let mut map = table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            map.entry(key.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    };
+    PathWriteLock { key, lock }
+}
+
+impl Drop for PathWriteLock {
+    fn drop(&mut self) {
+        if let Some(table) = PATH_WRITE_LOCKS.get() {
+            let mut map = table
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if map
+                .get(&self.key)
+                .is_some_and(|a| Arc::strong_count(a) <= 2)
+            {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
+
 /// [`write_atomic`] over a sequence of byte slices, written and hashed in one
 /// pass without concatenating them into a single heap buffer.
 pub fn write_atomic_slices(
@@ -312,6 +371,11 @@ pub fn write_atomic_slices(
     parts: &[&[u8]],
     guard: Guard<'_>,
 ) -> Result<Fingerprint, WriteError> {
+    let path_lock = acquire_path_write_lock(dest);
+    let _path_guard = path_lock
+        .lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     precheck_guard_metadata(dest, guard)?;
     let temp = temp_path(dest);
     let io = |stage: Stage, path: &Path| {

@@ -815,6 +815,69 @@ fn speleodb_in_place_download_reload_serializes_with_background_display_writer()
 }
 
 #[test]
+fn warning_ignore_mutating_file_concurrently_with_save_preserves_dirty_flag() {
+    use crate::persistence::ResolvedWarning;
+    use chrono::Utc;
+
+    let dir = TempDir::new().unwrap();
+    let project = simple_survey("WarnRace");
+    let shot_uuid = project.lines()[0].shots[0].uuid.clone();
+    let path = write_v2(dir.path(), "warn-race.stalx", &project, &Extras::default());
+    let state = Arc::new(open(&path));
+
+    // Race repeated warning ignore/unignore mutations (which lock only `file`)
+    // against repeated full saves (`SaveProject`). After both finish, any ignore
+    // still present in memory must either be on disk or have `has_unsaved_changes() == true`.
+    let s_warn = Arc::clone(&state);
+    let uuid_clone = shot_uuid.clone();
+    let warn_thread = std::thread::spawn(move || {
+        for i in 0..30 {
+            let code = format!("warn_code_{i}");
+            let w = ResolvedWarning {
+                line_id: 0,
+                shot_id: 1,
+                shot_uuid: Some(uuid_clone.clone()),
+                warning_code: code,
+                resolved_at: Utc::now(),
+                resolved_comment: Some("ok".to_string()),
+            };
+            s_warn.save_resolved_warning(&w).unwrap();
+            std::thread::yield_now();
+        }
+    });
+
+    for _ in 0..15 {
+        let res = state.execute(Command::SaveProject { path: None });
+        assert!(res.success, "save failed: {:?}", res.error);
+    }
+    warn_thread.join().unwrap();
+
+    let in_mem = state.with_file(|f| f.extras.ignored_warnings.len());
+    assert_eq!(in_mem, 30);
+    let on_disk = stalx_v2::decode(&std::fs::read(&path).unwrap(), &DecodeOptions::default())
+        .unwrap()
+        .extras
+        .ignored_warnings
+        .len();
+    if on_disk < in_mem {
+        assert!(
+            state.has_unsaved_changes(),
+            "in-memory ignores ({in_mem}) exceed on-disk ({on_disk}) yet has_unsaved_changes() is false!"
+        );
+    }
+    // One final save makes all 30 ignores durable and clears dirty.
+    let final_save = state.execute(Command::SaveProject { path: None });
+    assert!(final_save.success);
+    assert!(!state.has_unsaved_changes());
+    let on_disk_after = stalx_v2::decode(&std::fs::read(&path).unwrap(), &DecodeOptions::default())
+        .unwrap()
+        .extras
+        .ignored_warnings
+        .len();
+    assert_eq!(on_disk_after, 30);
+}
+
+#[test]
 #[ignore = "P2 AppState benchmark: run on demand in release"]
 fn p2_appstate_bench() {
     let dir = TempDir::new().unwrap();

@@ -673,7 +673,7 @@ impl AppState {
                     // A legacy file is upgraded by its first save, and a project
                     // never saved has nothing on disk: the name rides that save.
                     _ => {
-                        file.dirty = true;
+                        file.mark_dirty();
                         None
                     }
                 }
@@ -747,6 +747,24 @@ impl AppState {
                         return CommandResult::failure(format!("Failed to rename project: {e}"))
                     }
                 };
+                let proj_guard = self
+                    .project
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let busy = proj_guard
+                    .as_ref()
+                    .and_then(|p| p.file_path.as_deref())
+                    .is_some_and(|open| same_file(open, path))
+                    || self
+                        .active_loading
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .is_some();
+                if busy {
+                    return CommandResult::failure(
+                        "Cannot rename this project while it is opening or open".to_string(),
+                    );
+                }
                 match write_atomic(path, &renamed, Guard::Expect(&fingerprint)) {
                     Ok(_) => CommandResult::success().with_no_change(),
                     Err(e) => rename_write_failure(&e),

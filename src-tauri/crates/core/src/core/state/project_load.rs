@@ -138,6 +138,35 @@ pub(crate) enum NotCommitted {
     SessionMoved,
 }
 
+/// How [`AppState::commit_opened_locked`] coordinates `file_io_lock` and
+/// outgoing coalesced display toggles with its caller.
+pub(super) struct CommitOpenIo<'a> {
+    held_io: Option<&'a std::sync::MutexGuard<'a, ()>>,
+    flush_outgoing_display: bool,
+    carry_newer_display_since: Option<u64>,
+}
+
+impl<'a> CommitOpenIo<'a> {
+    fn flush_outgoing() -> Self {
+        Self {
+            held_io: None,
+            flush_outgoing_display: true,
+            carry_newer_display_since: None,
+        }
+    }
+
+    fn in_place_replacement(
+        io_guard: &'a std::sync::MutexGuard<'a, ()>,
+        snapshotted_display_seq: u64,
+    ) -> Self {
+        Self {
+            held_io: Some(io_guard),
+            flush_outgoing_display: false,
+            carry_newer_display_since: Some(snapshotted_display_seq),
+        }
+    }
+}
+
 fn path_text(path: &Path) -> String {
     path.display().to_string()
 }
@@ -410,7 +439,8 @@ impl AppState {
                 "The project file kept changing while it was opened; opened as last read"
             );
         }
-        self.commit_opened_locked(&mut proj_guard, opened, None, None, true);
+        let io = CommitOpenIo::flush_outgoing();
+        self.commit_opened_locked(&mut proj_guard, opened, None, io);
         let revision = self.current_revision();
         drop(proj_guard);
         self.persist_pending_local_state();
@@ -429,8 +459,7 @@ impl AppState {
         proj_guard: &mut Option<Project>,
         opened: Opened,
         carry_from: Option<u64>,
-        held_io: Option<&std::sync::MutexGuard<'_, ()>>,
-        flush_outgoing_display: bool,
+        io: CommitOpenIo<'_>,
     ) {
         let Opened {
             project,
@@ -501,9 +530,10 @@ impl AppState {
         file.path = project.file_path.clone();
         file.session_id = super::open_file::next_file_session_id();
         file.persisted_display = file.extras.local.display.clone();
+        let mut follow_up_display = false;
         {
             let owned_io;
-            let io_ref = match held_io {
+            let io_ref = match io.held_io {
                 Some(guard) => guard,
                 None => {
                     owned_io = self
@@ -524,7 +554,7 @@ impl AppState {
                     .zip(project.file_path.as_deref())
                     .is_some_and(|(a, b)| super::project_io::same_file(a, b))
             };
-            if flush_outgoing_display && replacing.is_none() && !same_as_outgoing {
+            if io.flush_outgoing_display && replacing.is_none() && !same_as_outgoing {
                 if let Err(error) = self.display_persist.flush_under_io_lock(io_ref) {
                     tracing::warn!(
                         error = %error,
@@ -535,11 +565,26 @@ impl AppState {
             } else {
                 self.display_persist.clear_scheduled_work();
             }
+            if let Some(since_seq) = io.carry_newer_display_since {
+                let current = self
+                    .file
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if current.display_seq > since_seq {
+                    file.extras.local.display = current.extras.local.display.clone();
+                    file.display_seq = 1;
+                    file.local_pending = true;
+                    follow_up_display = true;
+                }
+            }
             *proj_guard = Some(project);
             *self
                 .file
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = file;
+        }
+        if follow_up_display {
+            let _ = self.display_persist.schedule();
         }
         {
             let mut session = self
@@ -683,11 +728,13 @@ impl AppState {
             .file_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let snapshotted_display_seq = self.with_file(|file| file.display_seq);
         let display = self.outgoing_display(proj_guard.as_ref(), &dest);
         let fingerprint = self.install_prepared(&mut prepared, &dest, display)?;
         let opened = prepared.into_opened(dest.clone(), fingerprint);
         let carry_from = editing.then_some(consent.generation);
-        self.commit_opened_locked(&mut proj_guard, opened, carry_from, Some(&io_guard), false);
+        let io = CommitOpenIo::in_place_replacement(&io_guard, snapshotted_display_seq);
+        self.commit_opened_locked(&mut proj_guard, opened, carry_from, io);
         drop(io_guard);
         drop(proj_guard);
         self.persist_pending_local_state();

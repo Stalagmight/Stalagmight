@@ -63,7 +63,28 @@ impl AppState {
         let (bytes, fingerprint) = Fingerprint::read(path, MAX_PROJECT_FILE_BYTES)
             .map_err(|e| format!("Repair failed: {e}"))?;
         match stalx_v2::sniff(&bytes) {
-            Format::V2 => repair_v2(path, &bytes, &fingerprint),
+            Format::V2 => {
+                let _proj = self
+                    .project
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let is_open = _proj
+                    .as_ref()
+                    .and_then(|p| p.file_path.as_deref())
+                    .is_some_and(|open| same_file(open, path));
+                let is_loading = self
+                    .active_loading
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some();
+                if is_open || is_loading {
+                    return Err(format!(
+                        "Not repaired: {} is open in Stalagmight. Close it, then repair.",
+                        name(path)
+                    ));
+                }
+                repair_v2(path, &bytes, &fingerprint)
+            }
             Format::Legacy => {
                 drop(bytes);
                 repair_legacy(path, &self.get_config().closure_adjustment)

@@ -24,7 +24,8 @@
 //!
 //! Lock order: `project` -> `file_io_lock` -> `file` -> `undo_stack` (`file`
 //! takes the place `database` had). Nothing is taken while `file` is held
-//! except `undo_stack` (and the leaf `display_persist` coordinator lock).
+//! except `undo_stack`, `config` (inside `history_to_persist`), and the leaf
+//! `display_persist` coordinator lock.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -208,6 +209,10 @@ pub(crate) struct FileState {
     pub(crate) upgrade_pending: bool,
     /// The survey (or its ignores) changed since the last save.
     pub(crate) dirty: bool,
+    /// Monotonic sequence bumped on every dirty-marking mutation (`mark_dirty`)
+    /// so an async save that drops `file` across encode/write never clears a
+    /// dirty bit set concurrently by a warning-ignore mutation.
+    pub(crate) dirty_seq: u64,
     /// Durable state changed in memory that only the next real save can
     /// write (legacy origin or never saved).
     pub(crate) local_pending: bool,
@@ -269,6 +274,13 @@ impl FileState {
             origin: FileOrigin::V2,
             ..Self::default()
         }
+    }
+
+    /// Mark the open project dirty and advance `dirty_seq` so an in-flight
+    /// save whose snapshot predates this mutation will not clear `dirty`.
+    pub(crate) fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.dirty_seq = self.dirty_seq.saturating_add(1);
     }
 
     /// The cached file view if this state still holds the bytes the guard
@@ -511,7 +523,7 @@ impl AppState {
 
     /// Best-effort flush of pending coalesced display-setting writes (for app
     /// exit, project close, and project switch). Logs on failure without
-    /// blocking shutdown.
+    /// returning an error to the caller.
     pub fn flush_display_settings_best_effort(&self) {
         if let Err(error) = self.display_persist.flush_now() {
             tracing::warn!(
@@ -520,6 +532,13 @@ impl AppState {
                 "Could not flush pending display settings"
             );
         }
+    }
+
+    /// Bounded best-effort flush for app exit and update-restart hooks: returns
+    /// immediately when no display toggles are pending, and caps wait time on
+    /// `timeout` so stalled storage cannot hang shutdown.
+    pub fn flush_display_settings_best_effort_bounded(&self, timeout: std::time::Duration) {
+        self.display_persist.flush_best_effort_bounded(timeout);
     }
 
     /// [`Self::persist_local_state`] for the write an OPEN makes (a

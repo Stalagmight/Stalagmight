@@ -729,4 +729,38 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn concurrent_write_atomic_on_same_path_never_corrupts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Arc::new(dir.path().join("race.stalx"));
+        let (project_a, extras_a) = generate(1, SMALL);
+        let bytes_a = Arc::new(encode(&project_a, &extras_a, Mode::Normal).unwrap());
+        let (mut p_b, extras_b) = generate(2, SMALL);
+        p_b.name = "Concurrent B".to_string();
+        let bytes_b = Arc::new(encode(&p_b, &extras_b, Mode::Normal).unwrap());
+
+        let handles: Vec<_> = (0..4)
+            .map(|t| {
+                let path = Arc::clone(&path);
+                let payload = if t % 2 == 0 {
+                    Arc::clone(&bytes_a)
+                } else {
+                    Arc::clone(&bytes_b)
+                };
+                std::thread::spawn(move || {
+                    for _ in 0..15 {
+                        super::super::atomic::write_atomic(&path, &payload, Guard::Overwrite)
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(!super::super::atomic::temp_path(&path).exists());
+        let final_bytes = std::fs::read(&*path).unwrap();
+        assert!(final_bytes == *bytes_a || final_bytes == *bytes_b);
+    }
 }
