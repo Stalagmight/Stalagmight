@@ -89,8 +89,8 @@ describe('exportTml surfaces the backend azimuth notes', () => {
   });
 
   /**
-   * Issue #839 I6: XML 1.0 illegal characters stripped during Ariane export
-   * surface as a non-blocking warning toast keyed per note code.
+   * XML 1.0 illegal characters removed during Ariane export surface as a
+   * non-blocking warning toast keyed per note code.
    */
   it('translates the invalid XML characters removed note', async () => {
     invokeIpcMock.mockResolvedValue(['invalid-xml-chars-removed']);

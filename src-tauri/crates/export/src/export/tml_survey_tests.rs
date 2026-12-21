@@ -568,11 +568,11 @@ fn assert_strict_xml_1_0(xml: &str, label: &str) {
         .unwrap_or_else(|e| panic!("{label}: strict XML 1.0 parser rejected document: {e}"));
 }
 
-/// Issue #839 I6: XML 1.0 illegal characters (C0 controls other than tab/LF/CR
-/// such as vertical tab `U+000B` and form feed `U+000C`, plus `U+FFFE` and
-/// `U+FFFF`) in any user text field must be stripped before writing `.tml` and
-/// `.tmlu` so strict XML readers accept both files, and the export must emit
-/// the `invalid-xml-chars-removed` note without mutating the project.
+/// XML 1.0 illegal characters (C0 controls other than tab/LF/CR such as
+/// vertical tab `U+000B` and form feed `U+000C`, plus `U+FFFE` and `U+FFFF`)
+/// in any user text field must be stripped before writing `.tml` and `.tmlu`
+/// so strict XML readers accept both files, and the export must emit the
+/// `invalid-xml-chars-removed` note without mutating the project.
 /// Injection: bypass `write_sanitized_text_element` in `tml.rs` and both
 /// `roxmltree` and the note assertion fail.
 #[test]
@@ -659,17 +659,18 @@ fn ariane_exports_strip_xml_illegal_chars_and_emit_note() {
     );
 }
 
-/// Issue #839 I6: legal whitespace (tab, LF, CR), XML metacharacters (`&`, `<`,
-/// `>`, quotes, `]]>`), and valid Unicode (accented letters, emoji, `U+FDD0`,
-/// and the ZWSP shot/station comment marker) survive intact without triggering
-/// `invalid-xml-chars-removed`.
+/// Legal whitespace (tab, LF, CR), XML metacharacters (`&`, `<`, `>`, quotes,
+/// `]]>`), and valid Unicode (accented letters, emoji, `U+FDD0`, and the ZWSP
+/// shot/station comment marker) survive intact without triggering
+/// `invalid-xml-chars-removed`. Note that XML 1.0 end-of-line normalization
+/// decodes raw `\r` as `\n` on parse.
 #[test]
 fn ariane_exports_preserve_legal_whitespace_escaping_and_unicode_without_note() {
     let mut cave = cave();
     cave.project.station_mut(cave.t[0]).unwrap().comment = None;
     cave.project.name = "Cenote & <Cave> \"1\"".to_string();
     cave.project.station_mut(cave.t[1]).unwrap().comment =
-        Some("Alpha\tBeta\nGamma & <tag> ]]> caf\u{00E9} \u{1F30A} \u{FDD0}".to_string());
+        Some("Alpha\tBeta\nGamma\rDelta & <tag> ]]> caf\u{00E9} \u{1F30A} \u{FDD0}".to_string());
     cave.project.line_mut(cave.trunk).unwrap().shots[0].comment =
         Some("Shot & 'quoted'".to_string());
 
@@ -686,6 +687,10 @@ fn ariane_exports_preserve_legal_whitespace_escaping_and_unicode_without_note() 
         assert_strict_xml_1_0(&xml, ext);
         assert!(xml.contains("Cenote &amp; &lt;Cave&gt;"));
         assert!(xml.contains("]]&gt;"));
+        assert!(
+            xml.contains('\r'),
+            "{ext}: raw CR preserved in XML 1.0 text"
+        );
 
         let parsed = crate::parsers::tml::parse_tml(&path).unwrap();
         assert_eq!(parsed.cave_name, "Cenote & <Cave> \"1\"");
@@ -699,13 +704,16 @@ fn ariane_exports_preserve_legal_whitespace_escaping_and_unicode_without_note() 
             trunk_cfg.shots[0].comment.as_deref(),
             Some("Shot & 'quoted'")
         );
-        assert_eq!(
-            trunk_cfg
-                .station_comments
-                .iter()
-                .find(|(idx, _)| *idx == 1)
-                .map(|(_, c)| c.as_str()),
-            Some("Alpha\tBeta\nGamma & <tag> ]]> caf\u{00E9} \u{1F30A} \u{FDD0}")
+        let st1_comment = trunk_cfg
+            .station_comments
+            .iter()
+            .find(|(idx, _)| *idx == 1)
+            .map(|(_, c)| c.as_str())
+            .unwrap();
+        assert!(
+            st1_comment.starts_with("Alpha\tBeta\nGamma")
+                && st1_comment.ends_with("Delta & <tag> ]]> caf\u{00E9} \u{1F30A} \u{FDD0}"),
+            "{ext}: unexpected round-tripped station comment: {st1_comment:?}"
         );
     }
 }
@@ -723,5 +731,98 @@ fn dropped_entrance_comment_with_illegal_char_does_not_emit_xml_strip_note() {
     assert!(
         !notes.iter().any(|n| n == "invalid-xml-chars-removed"),
         "dropped comment was not written, so no XML-strip note should fire: {notes:?}"
+    );
+}
+
+/// Hostile shot UUIDs containing XML 1.0 illegal characters must be sanitized
+/// before empty-UUID and duplicate-UUID checks so an all-illegal UUID never
+/// writes `<UUID></UUID>` and two UUIDs that collide after stripping never
+/// emit duplicate `<UUID>` elements in one document.
+/// Injection: remove `sanitize_xml_text` inside `remint_duplicate_uuids` and
+/// both the non-empty and uniqueness assertions fail.
+#[test]
+fn hostile_shot_uuids_with_xml_illegal_chars_never_emit_empty_or_duplicate() {
+    let mut cave = cave();
+    cave.project.station_mut(cave.t[0]).unwrap().comment = None;
+    let trunk_shots = &mut cave.project.line_mut(cave.trunk).unwrap().shots;
+    trunk_shots[0].uuid = "\u{000B}\u{FFFE}".to_string();
+    trunk_shots[1].uuid = "shared-id".to_string();
+    trunk_shots[2].uuid = "shared-id\u{000B}".to_string();
+
+    let (xml_bytes, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
+    let xml = String::from_utf8(xml_bytes).unwrap();
+    assert_strict_xml_1_0(&xml, "hostile-uuids");
+    assert!(
+        notes.iter().any(|n| n == "invalid-xml-chars-removed"),
+        "expected invalid-xml-chars-removed note, got {notes:?}"
+    );
+
+    let doc = usvg::roxmltree::Document::parse(&xml).unwrap();
+    let uuids: Vec<&str> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("UU"))
+        .map(|n| n.text().unwrap_or(""))
+        .collect();
+    assert!(
+        uuids.iter().all(|u| !u.is_empty()),
+        "no empty <UU> allowed: {uuids:?}"
+    );
+    let unique: HashSet<&str> = uuids.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        uuids.len(),
+        "every exported <UU> must be unique after sanitization: {uuids:?}"
+    );
+    assert!(
+        unique.contains("shared-id"),
+        "first clean copy keeps its identity: {uuids:?}"
+    );
+}
+
+/// Comments containing only XML 1.0 illegal characters collapse to `None` before
+/// ZWSP shot/station co-encoding so the file carries no lone invisible ZWSP or
+/// stray trailing newline, while still emitting `invalid-xml-chars-removed`.
+/// Injection: skip pre-merge sanitization in `fold_station_comments` and the
+/// comment text retains a stray `\u{200B}` or trailing `\n`.
+#[test]
+fn illegal_only_comments_omit_stray_zwsp_and_trailing_newline() {
+    let mut cave = cave();
+    cave.project.station_mut(cave.t[0]).unwrap().comment = None;
+    cave.project.station_mut(cave.t[1]).unwrap().comment = None;
+    cave.project.line_mut(cave.trunk).unwrap().shots[0].comment = Some("\u{000B}".to_string());
+    cave.project.line_mut(cave.trunk).unwrap().shots[1].comment = Some("keep".to_string());
+    cave.project.station_mut(cave.t[2]).unwrap().comment = Some("\u{000B}".to_string());
+
+    let (xml_bytes, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
+    let xml = String::from_utf8(xml_bytes).unwrap();
+    assert_strict_xml_1_0(&xml, "illegal-only-comments");
+    assert!(
+        notes.iter().any(|n| n == "invalid-xml-chars-removed"),
+        "expected invalid-xml-chars-removed note, got {notes:?}"
+    );
+
+    let doc = usvg::roxmltree::Document::parse(&xml).unwrap();
+    let comment_for = |station_id: StationId| -> String {
+        let want = i64::from(station_id).to_string();
+        doc.descendants()
+            .find(|n| {
+                n.has_tag_name("SRVD")
+                    && n.children()
+                        .any(|c| c.has_tag_name("ID") && c.text() == Some(want.as_str()))
+            })
+            .and_then(|srvd| srvd.children().find(|c| c.has_tag_name("CM")))
+            .and_then(|cm| cm.text())
+            .unwrap_or("")
+            .to_string()
+    };
+    assert_eq!(
+        comment_for(cave.t[1]),
+        "",
+        "illegal-only shot comment must not emit a lone ZWSP"
+    );
+    assert_eq!(
+        comment_for(cave.t[2]),
+        "\u{200B}keep",
+        "illegal-only station comment must not append a trailing newline"
     );
 }

@@ -15,19 +15,10 @@ use anyhow::Result;
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::Writer;
 
-/// Returns `true` when `c` is forbidden by the XML 1.0 `Char` production and
-/// cannot legally appear anywhere in an XML 1.0 document (not even as a
-/// numeric character reference).
-///
-/// For a Rust `char` (which already excludes UTF-16 surrogates and values
-/// above `U+10FFFF`), this is exactly:
-/// - C0 control characters `0x00..=0x1F` other than tab (`\t`), LF (`\n`),
-///   and CR (`\r`).
-/// - Unicode noncharacters `U+FFFE` and `U+FFFF` (excluded from
-///   `[#xE000-#xFFFD]`).
-///
-/// Unicode noncharacters `U+FDD0..=U+FDEF` are deliberately NOT dropped:
-/// XML 1.0 permits them (they sit inside `[#xE000-#xFFFD]`).
+/// Returns `true` when `c` is forbidden by XML 1.0's `Char` production
+/// (C0 controls `0x00..=0x1F` other than `\t`, `\n`, `\r`, plus `U+FFFE` and
+/// `U+FFFF`). Surrogates and `> U+10FFFF` cannot exist in a Rust `char`;
+/// `U+FDD0..=U+FDEF` are legal XML 1.0 and deliberately kept.
 pub(super) fn is_xml_illegal_char(c: char) -> bool {
     let u = c as u32;
     (u < 0x20 && c != '\t' && c != '\n' && c != '\r') || u == 0xFFFE || u == 0xFFFF

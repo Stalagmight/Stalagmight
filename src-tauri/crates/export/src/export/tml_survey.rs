@@ -49,6 +49,7 @@ use crate::models::survey::{Line, Project, Shot, Topology};
 use crate::models::{comment_split, LineId, StationId, EMPTY_CREDIT};
 
 use super::super::survey::shot_credit;
+use super::super::xml::sanitize_xml_text;
 use super::datums::{closure_shot, stamp_starts_at, start_shot, DatumNodes};
 use super::{
     color_to_ariane, enforce_ariane_geometry_invariants, export_uuid, harden_for_speleodb,
@@ -115,6 +116,11 @@ pub(super) struct LeftOut {
     /// Station comments on a station whose only row is a START, which takes
     /// no station comment (the `station-comments-not-written` note).
     pub(super) station_comments: usize,
+    /// XML 1.0 illegal characters removed while preparing rows before XML
+    /// serialization (comment halves before ZWSP co-encoding, and shot UUIDs
+    /// before empty/duplicate checks). Added to the XML writer's stripped
+    /// count for `invalid-xml-chars-removed`.
+    pub(super) xml_illegal_chars: usize,
 }
 
 /// The finished rows, plus what they could not carry.
@@ -155,7 +161,7 @@ pub(super) fn build_rows(
         line_rows(line, entry, emit, &mut rows);
     }
 
-    let station_comments = fold_station_comments(project, &mut rows);
+    let (station_comments, mut xml_illegal_chars) = fold_station_comments(project, &mut rows);
 
     // CLOSURE rows (then the GPS-fix pairs) are numbered above every station.
     let mut next_id = project
@@ -191,13 +197,14 @@ pub(super) fn build_rows(
 
     match profile {
         TmlProfile::SpeleoDbSidecar => harden_for_speleodb(&mut rows),
-        TmlProfile::User => remint_duplicate_uuids(&mut rows),
+        TmlProfile::User => xml_illegal_chars += remint_duplicate_uuids(&mut rows),
     }
     (
         rows,
         LeftOut {
             datums,
             station_comments,
+            xml_illegal_chars,
         },
     )
 }
@@ -462,7 +469,7 @@ fn shot_row(shot: &Shot, line: &str, color: &str, from: StationId, to: StationId
 /// in 0.6.0; how many were left out is returned, for the export note 0.6.0
 /// never gave (demo issue N-14). A loop end a closure archives is skipped:
 /// its comment is hidden (RS 9), and its kept end's is written there.
-fn fold_station_comments(project: &Project, rows: &mut [ExportShot]) -> usize {
+fn fold_station_comments(project: &Project, rows: &mut [ExportShot]) -> (usize, usize) {
     let shown = project.shown_index();
     let mut by_row: HashMap<i64, &str> = HashMap::new();
     for station in project.stations.values() {
@@ -474,12 +481,22 @@ fn fold_station_comments(project: &Project, rows: &mut [ExportShot]) -> usize {
         };
         by_row.insert(i64::from(station.id), text);
     }
+    let mut stripped_xml_chars = 0usize;
     for row in rows.iter_mut() {
         if row.shot_type != "REAL" && row.shot_type != "VIRTUAL" {
             continue;
         }
-        let station = by_row.remove(&row.id);
-        row.comment = comment_split::merge(row.comment.as_deref(), station);
+        let shot_clean = row.comment.as_deref().and_then(|text| {
+            let (clean, stripped) = sanitize_xml_text(text);
+            stripped_xml_chars += stripped;
+            (!clean.is_empty()).then(|| clean.into_owned())
+        });
+        let station_clean = by_row.remove(&row.id).and_then(|text| {
+            let (clean, stripped) = sanitize_xml_text(text);
+            stripped_xml_chars += stripped;
+            (!clean.is_empty()).then(|| clean.into_owned())
+        });
+        row.comment = comment_split::merge(shot_clean.as_deref(), station_clean.as_deref());
     }
     let mut dropped: Vec<i64> = by_row.into_keys().collect();
     dropped.sort_unstable();
@@ -490,7 +507,7 @@ fn fold_station_comments(project: &Project, rows: &mut [ExportShot]) -> usize {
              START, which takes no station comment"
         );
     }
-    dropped.len()
+    (dropped.len(), stripped_xml_chars)
 }
 
 /// One CLOSURE row per closure whose two stations have rows, numbered from

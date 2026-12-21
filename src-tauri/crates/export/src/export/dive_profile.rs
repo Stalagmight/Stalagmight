@@ -597,7 +597,8 @@ mod tests {
         }
 
         // XML: markup is escaped by quick-xml, and XML 1.0 illegal characters (both C0 controls
-        // and U+FFFE/U+FFFF noncharacters) are stripped so strict XML readers accept the file.
+        // and U+FFFE/U+FFFF noncharacters) are replaced with spaces by `sanitize_name` so strict
+        // XML readers accept the file.
         let xml = render_dive_profile(
             &field(),
             ProfileFormat::SubsurfaceXml,
@@ -614,8 +615,8 @@ mod tests {
         usvg::roxmltree::Document::parse(&xml)
             .expect("Subsurface XML must be accepted by a strict XML 1.0 parser");
 
-        // Defense-in-depth: `write_text_element` itself strips XML 1.0 illegal characters even if
-        // a caller bypasses `sanitize_name`.
+        // Defense-in-depth: `write_text_element` strips XML 1.0 illegal characters even if a
+        // caller bypasses `sanitize_name`.
         let mut buf = Vec::new();
         let mut writer = Writer::new(Cursor::new(&mut buf));
         write_text_element(&mut writer, "location", "Alpha\u{000B}\u{FFFE}Beta").unwrap();
@@ -623,13 +624,14 @@ mod tests {
         assert_eq!(elem, "<location>AlphaBeta</location>");
         usvg::roxmltree::Document::parse(&elem).unwrap();
 
-        // Plain text also strips U+FFFE/U+FFFF noncharacters from the project name.
+        // Plain text also replaces U+FFFE/U+FFFF noncharacters with spaces in the project name.
         let nonchar_text = render_dive_profile(
             &field(),
             ProfileFormat::PlainText,
             &ctx("Cave\u{FFFE}\u{FFFF}Name"),
         )
         .unwrap();
+        assert!(nonchar_text.contains("Cave  Name"), "{nonchar_text}");
         assert!(!nonchar_text.contains('\u{FFFE}'));
         assert!(!nonchar_text.contains('\u{FFFF}'));
 

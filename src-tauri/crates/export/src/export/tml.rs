@@ -34,7 +34,7 @@ use crate::models::normalize_azimuth;
 
 use super::atomic_write::write_atomic;
 use super::tml_azimuth::AzimuthExport;
-use super::xml::write_sanitized_text_element;
+use super::xml::{sanitize_xml_text, write_sanitized_text_element};
 
 #[path = "tml_datums.rs"]
 mod datums;
@@ -346,7 +346,7 @@ fn write_document(
     // <CaveFile>
     writer.write_event(Event::Start(BytesStart::new(n.cave_file)))?;
 
-    let mut stripped_chars = 0usize;
+    let mut stripped_chars = left_out.xml_illegal_chars;
 
     // Metadata elements
     stripped_chars += write_text_element(&mut writer, n.cave_name, head.cave_name)?;
@@ -751,16 +751,30 @@ fn export_uuid(stored: Option<&str>) -> String {
 /// Accepted: the sidecar profile has no such repeats (it drops them), and the
 /// user-facing byte-stability claim (`export_uuid`) was always conditional
 /// on the project having been saved, i.e. on identities being settled.
-fn remint_duplicate_uuids(shots: &mut [ExportShot]) {
+/// Strips XML 1.0 illegal characters from each row's UUID before enforcing
+/// non-emptiness and document-level uniqueness, returning the count of removed
+/// characters so the caller can surface `invalid-xml-chars-removed`.
+fn remint_duplicate_uuids(shots: &mut [ExportShot]) -> usize {
     let mut seen: HashSet<String> = HashSet::new();
+    let mut stripped_total = 0usize;
     for shot in shots.iter_mut() {
         if let Some(uuid) = shot.uuid.as_mut() {
+            let (clean, stripped) = sanitize_xml_text(uuid);
+            if stripped > 0 {
+                stripped_total += stripped;
+                if clean.is_empty() {
+                    *uuid = uuid::Uuid::new_v4().to_string();
+                } else {
+                    *uuid = clean.into_owned();
+                }
+            }
             if !seen.insert(uuid.clone()) {
                 *uuid = uuid::Uuid::new_v4().to_string();
                 seen.insert(uuid.clone());
             }
         }
     }
+    stripped_total
 }
 
 /// Decimal places `format_f64` writes. Every check that has to agree with what a
