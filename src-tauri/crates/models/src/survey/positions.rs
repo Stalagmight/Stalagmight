@@ -142,6 +142,57 @@ impl RawPositions {
         self.index(station).map(|d| self.z[d])
     }
 
+    /// A station's `[x, y, z]` (without any line's hand-move z) in one lookup.
+    pub fn xyz(&self, station: StationId) -> Option<[f64; 3]> {
+        self.index(station).map(|d| {
+            let [x, y] = self.xy[d];
+            [x, y, self.z[d]]
+        })
+    }
+
+    /// Shallowest and deepest absolute slot depth across `project` without
+    /// allocating a slot vector (`(0.0, 0.0)` when no slot is positioned).
+    pub fn depth_extrema(&self, project: &Project) -> (f64, f64) {
+        if project.lines().is_empty() || self.z.is_empty() {
+            return (0.0, 0.0);
+        }
+        // Fast path: when no line carries a hand-move z and the positioned
+        // stations match the project's topology, every station in `self.z`
+        // appears verbatim on at least one slot, so a single linear scan over
+        // `self.z` needs zero allocations and zero binary searches.
+        if project
+            .lines()
+            .iter()
+            .all(|line| line.hand_moves.is_empty())
+            && self.stations == project.topology().stations()
+        {
+            return self
+                .z
+                .iter()
+                .copied()
+                .fold((f64::MAX, f64::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
+        }
+        let mut lo = f64::MAX;
+        let mut hi = f64::MIN;
+        let mut seen = false;
+        for line in project.lines() {
+            for station in line.stations() {
+                let Some(z) = self.z(station) else {
+                    continue;
+                };
+                let z = line.hand_moves.get(&station).map_or(z, |hand| z + hand[2]);
+                lo = lo.min(z);
+                hi = hi.max(z);
+                seen = true;
+            }
+        }
+        if seen {
+            (lo, hi)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
     /// Every positioned station with its `[x, y, z]`, ascending by id.
     pub fn iter(&self) -> impl Iterator<Item = (StationId, [f64; 3])> + '_ {
         self.stations
@@ -154,8 +205,7 @@ impl RawPositions {
     /// line's hand-move z.
     pub fn slot(&self, project: &Project, slot: StationRef) -> Option<[f64; 3]> {
         let station = project.station_at(slot)?;
-        let [x, y] = self.xy(station)?;
-        let z = self.z(station)?;
+        let [x, y, z] = self.xyz(station)?;
         let hand_z = project
             .line(slot.line_id)
             .and_then(|line| line.hand_moves.get(&station))
@@ -166,10 +216,15 @@ impl RawPositions {
     /// Every slot's position, in slot order (lines in list order, then chain
     /// index): the wire's per-slot list (plan 3.5).
     pub fn slots(&self, project: &Project) -> Vec<SlotPosition> {
-        let mut out = Vec::new();
+        let capacity: usize = project
+            .lines()
+            .iter()
+            .map(|line| line.shots.len() + 1)
+            .sum();
+        let mut out = Vec::with_capacity(capacity);
         for line in project.lines() {
             for (index, station) in line.stations().enumerate() {
-                let (Some([x, y]), Some(z)) = (self.xy(station), self.z(station)) else {
+                let Some([x, y, z]) = self.xyz(station) else {
                     continue;
                 };
                 let z = line.hand_moves.get(&station).map_or(z, |hand| z + hand[2]);

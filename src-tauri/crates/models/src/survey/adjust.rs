@@ -198,12 +198,25 @@ impl AdjustedPositions {
         Some([x, y, z + hand_z])
     }
 
+    /// A station's adjusted `[x, y, z]` (without hand-move z) in one lookup.
+    pub fn xyz(&self, station: StationId) -> Option<[f64; 3]> {
+        self.index(station).map(|d| {
+            let [x, y] = self.xy[d];
+            [x, y, self.z[d]]
+        })
+    }
+
     /// Every slot's adjusted position in slot order (the wire's list).
     pub fn slots(&self, project: &Project) -> Vec<SlotPosition> {
-        let mut out = Vec::new();
+        let capacity: usize = project
+            .lines()
+            .iter()
+            .map(|line| line.shots.len() + 1)
+            .sum();
+        let mut out = Vec::with_capacity(capacity);
         for line in project.lines() {
             for (index, station) in line.stations().enumerate() {
-                let (Some([x, y]), Some(z)) = (self.xy(station), self.z(station)) else {
+                let Some([x, y, z]) = self.xyz(station) else {
                     continue;
                 };
                 let z = line.hand_moves.get(&station).map_or(z, |hand| z + hand[2]);
@@ -241,6 +254,10 @@ impl StationPositions for AdjustedPositions {
 
     fn station_z(&self, station: StationId) -> Option<f64> {
         self.z(station)
+    }
+
+    fn station_xyz(&self, station: StationId) -> Option<[f64; 3]> {
+        self.xyz(station)
     }
 }
 

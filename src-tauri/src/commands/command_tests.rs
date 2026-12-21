@@ -35,6 +35,14 @@ fn state(app: &tauri::App<MockRuntime>) -> State<'_, AppState> {
     app.state::<AppState>()
 }
 
+fn get_project_state(app: &tauri::App<MockRuntime>) -> Option<project::ProjectState> {
+    tauri::async_runtime::block_on(project::get_project_state(app.handle().clone()))
+}
+
+fn get_project_warnings(app: &tauri::App<MockRuntime>) -> Vec<validation::ProjectWarning> {
+    tauri::async_runtime::block_on(validation::get_project_warnings(app.handle().clone()))
+}
+
 fn with_config_lock<T>(f: impl FnOnce() -> T) -> T {
     // Redirect the config path to a fresh temp dir for the duration, so a test
     // neither reads nor pollutes the real ~/.config/stalagmight/config.toml.
@@ -1385,7 +1393,7 @@ fn test_redo_restores_line() {
     let _ = history::undo(state(&app));
     let redo_result = history::redo(state(&app));
     assert_success(&redo_result);
-    let project_state = project::get_project_state(state(&app)).expect("project state");
+    let project_state = get_project_state(&app).expect("project state");
     assert_eq!(project_state.project.lines.len(), 1);
 }
 
@@ -1428,7 +1436,7 @@ fn test_undo_to_index_2_undoes_three_operations() {
     let _line_3 = create_line_with_shots(&app, vec![shot_data(3.0)]);
 
     // Verify we have 3 lines
-    let project_state = project::get_project_state(state(&app)).expect("project state");
+    let project_state = get_project_state(&app).expect("project state");
     assert_eq!(project_state.project.lines.len(), 3);
 
     // Undo to index 2 should undo all 3 lines (indices 0, 1, 2)
@@ -1436,7 +1444,7 @@ fn test_undo_to_index_2_undoes_three_operations() {
     assert_success(&result);
 
     // All lines should be removed
-    let project_state = project::get_project_state(state(&app)).expect("project state");
+    let project_state = get_project_state(&app).expect("project state");
     assert_eq!(project_state.project.lines.len(), 0);
 }
 
@@ -1462,7 +1470,7 @@ fn test_redo_to_index_0_redoes_one_operation() {
     let _ = history::undo(state(&app));
 
     // Verify line is gone
-    let project_state = project::get_project_state(state(&app)).expect("project state");
+    let project_state = get_project_state(&app).expect("project state");
     assert_eq!(project_state.project.lines.len(), 0);
 
     // Redo to index 0 should redo just the most recent undone action
@@ -1470,7 +1478,7 @@ fn test_redo_to_index_0_redoes_one_operation() {
     assert_success(&result);
 
     // Line should be restored
-    let project_state = project::get_project_state(state(&app)).expect("project state");
+    let project_state = get_project_state(&app).expect("project state");
     assert_eq!(project_state.project.lines.len(), 1);
 }
 
@@ -1488,7 +1496,7 @@ fn test_redo_to_index_2_redoes_three_operations() {
     let _ = history::undo_to(2, state(&app));
 
     // Verify all lines are gone
-    let project_state = project::get_project_state(state(&app)).expect("project state");
+    let project_state = get_project_state(&app).expect("project state");
     assert_eq!(project_state.project.lines.len(), 0);
 
     // Redo to index 2 should redo all 3 lines (indices 0, 1, 2)
@@ -1496,7 +1504,7 @@ fn test_redo_to_index_2_redoes_three_operations() {
     assert_success(&result);
 
     // All lines should be restored
-    let project_state = project::get_project_state(state(&app)).expect("project state");
+    let project_state = get_project_state(&app).expect("project state");
     assert_eq!(project_state.project.lines.len(), 3);
 }
 
@@ -1528,7 +1536,7 @@ fn test_redo_to_fails_when_stack_empty() {
 #[test]
 fn test_get_project_state_none_when_no_project() {
     let app = app_with_state();
-    assert!(project::get_project_state(state(&app)).is_none());
+    assert!(get_project_state(&app).is_none());
 }
 
 /// The depth stats the frontend gets are the ABSOLUTE station range, matching
@@ -1546,7 +1554,7 @@ fn test_get_project_state_depth_stats_match_station_z() {
         ],
     );
 
-    let project_state = project::get_project_state(state(&app)).expect("project state");
+    let project_state = get_project_state(&app).expect("project state");
     let depths: Vec<f64> = project_state
         .stations
         .iter()
@@ -1565,7 +1573,7 @@ fn test_close_project_clears_state() {
         state(&app).inner(),
         project::CloseLock::Release,
     ));
-    assert!(project::get_project_state(state(&app)).is_none());
+    assert!(get_project_state(&app).is_none());
 }
 
 #[test]
@@ -1607,7 +1615,7 @@ fn test_open_project_loads_saved_project() {
         let app2 = app_with_state();
         let result = open_project(state(&app2), saved_path);
         assert_success(&result);
-        let project_state = project::get_project_state(state(&app2)).expect("project state");
+        let project_state = get_project_state(&app2).expect("project state");
         assert_eq!(project_state.project.name, "Test Cave");
     });
 }
@@ -1659,7 +1667,7 @@ fn test_project_lifecycle_persists_undo_and_state() {
         let open_result = open_project(state(&app), saved_path);
         assert_success(&open_result);
 
-        let project_state = project::get_project_state(state(&app)).expect("project state");
+        let project_state = get_project_state(&app).expect("project state");
         assert_eq!(project_state.project.lines.len(), 2);
         assert_eq!(project_state.project.station_merges.len(), 1);
         assert_eq!(project_state.project.zero_datums.len(), 1);
@@ -1696,7 +1704,7 @@ fn test_get_project_state_emits_positional_wire_refs() {
             None,
         ));
 
-        let project_state = project::get_project_state(state(&app)).expect("project state");
+        let project_state = get_project_state(&app).expect("project state");
 
         // The IPC payload (ProjectState) must carry the positional StationRef
         // wire shape: `station_index` present, no StationKey `anchor`.
@@ -1883,7 +1891,7 @@ fn test_save_project_persists_lines() {
 
         let app2 = app_with_state();
         let _ = open_project(state(&app2), saved_path);
-        let project_state = project::get_project_state(state(&app2)).expect("project state");
+        let project_state = get_project_state(&app2).expect("project state");
         assert_eq!(project_state.project.lines.len(), 1);
     });
 }
@@ -2399,7 +2407,7 @@ fn test_execute_gpx_import_name_precedence_for_tracks_and_routes() {
         );
         assert_success(&result);
 
-        let project = project::get_project_state(state(&app)).unwrap();
+        let project = get_project_state(&app).unwrap();
         let names: Vec<_> = project
             .project
             .lines
@@ -3085,7 +3093,7 @@ fn test_delete_project_of_open_project_tears_down_the_session() {
             assert_success(&history::undo(state(&app)));
 
             assert_eq!(
-                project::get_project_state(state(&app))
+                get_project_state(&app)
                     .expect("precondition: a project is open")
                     .project
                     .file_path
@@ -3112,7 +3120,7 @@ fn test_delete_project_of_open_project_tears_down_the_session() {
             assert!(!saved_path.exists(), "project .stalx should be trashed");
 
             assert!(
-                project::get_project_state(state(&app)).is_none(),
+                get_project_state(&app).is_none(),
                 "the open project must be dropped when its file is deleted"
             );
             let db_err = raw_data::get_raw_table_names_impl(state(&app).inner()).expect_err(
@@ -3209,7 +3217,7 @@ fn test_delete_project_tears_down_before_removing_the_file() {
             // The removal never happened, yet the session is gone - so the teardown
             // must have run before it.
             assert!(
-                project::get_project_state(state(&app)).is_none(),
+                get_project_state(&app).is_none(),
                 "the teardown must precede the file removal: the project is still open, \
                  so the close can only have been sequenced AFTER the (failed) delete"
             );
@@ -3288,7 +3296,7 @@ fn test_delete_project_reports_whether_it_closed_the_session() {
                 "deleting an unrelated project must not report - or perform - a close"
             );
             assert!(
-                project::get_project_state(state(&app)).is_some(),
+                get_project_state(&app).is_some(),
                 "the OPEN project must survive an unrelated delete"
             );
             assert!(
@@ -3308,7 +3316,7 @@ fn test_delete_project_reports_whether_it_closed_the_session() {
                 "deleting the OPEN project's own .stalx must report the close"
             );
             assert!(
-                project::get_project_state(state(&app)).is_none(),
+                get_project_state(&app).is_none(),
                 "precondition for the flag: the session really was torn down"
             );
         });
@@ -3362,7 +3370,7 @@ fn test_delete_project_matches_an_alias_of_the_open_path() {
             );
             assert!(!saved_path.exists(), "the aliased .stalx should be trashed");
             assert!(
-                project::get_project_state(state(&app)).is_none(),
+                get_project_state(&app).is_none(),
                 "the open project must be dropped when an alias of its path is deleted"
             );
             assert!(
@@ -3471,7 +3479,7 @@ fn test_delete_project_by_an_alias_prunes_the_recents_entry() {
                  different file, so no session was torn down"
             );
             assert!(
-                project::get_project_state(state(&app)).is_some(),
+                get_project_state(&app).is_some(),
                 "the unrelated open project must survive"
             );
             assert!(other_path.exists(), "and so must its .stalx");
@@ -3585,7 +3593,7 @@ fn test_delete_project_of_a_symlink_to_the_open_project_spares_the_referent() {
                  be torn down - and the frontend must not be told it was"
             );
             assert_eq!(
-                project::get_project_state(state(&app))
+                get_project_state(&app)
                     .expect("the open project must survive the deletion of a link to it")
                     .project
                     .file_path
@@ -3648,7 +3656,7 @@ fn test_delete_project_of_the_symlink_it_was_opened_through_closes_the_session()
             create_line_with_shots(&app, vec![shot_data(1.0)]);
 
             assert_eq!(
-                project::get_project_state(state(&app))
+                get_project_state(&app)
                     .expect("precondition: a project is open")
                     .project
                     .file_path
@@ -3685,7 +3693,7 @@ fn test_delete_project_of_the_symlink_it_was_opened_through_closes_the_session()
                  no longer exists"
             );
             assert!(
-                project::get_project_state(state(&app)).is_none(),
+                get_project_state(&app).is_none(),
                 "precondition for the flag: the session really was torn down"
             );
             assert!(
@@ -3779,7 +3787,7 @@ fn test_delete_project_through_a_symlinked_parent_dir_matches_by_identity() {
                  is alive"
             );
             assert!(
-                project::get_project_state(state(&app)).is_none(),
+                get_project_state(&app).is_none(),
                 "the open project must be dropped when its file is deleted through a \
                  symlinked parent directory"
             );
@@ -3998,7 +4006,7 @@ fn test_move_segment_moves_connected_lines() {
     // Every slot of both lines (one piece through the junction) moves by
     // the delta; positions are derived, so the wire stations are the oracle.
     let slot_xy = |app: &tauri::App<MockRuntime>| -> BTreeMap<(LineId, u32), (f64, f64)> {
-        project::get_project_state(state(app))
+        get_project_state(app)
             .expect("project state")
             .stations
             .iter()
@@ -4450,7 +4458,7 @@ fn test_merge_stations_success_between_lines() {
         project.station_at(StationRef::new(0, 1)),
         project.station_at(StationRef::new(1, 0))
     );
-    let wire = project::get_project_state(state(&app)).unwrap();
+    let wire = get_project_state(&app).unwrap();
     assert_eq!(wire.project.station_merges.len(), 1);
 }
 
@@ -4484,7 +4492,7 @@ fn test_unmerge_stations_removes_merge() {
         project.station_at(StationRef::new(0, 1)),
         project.station_at(StationRef::new(1, 0))
     );
-    let wire = project::get_project_state(state(&app)).unwrap();
+    let wire = get_project_state(&app).unwrap();
     assert!(wire.project.station_merges.is_empty());
 }
 
@@ -4716,7 +4724,7 @@ fn test_track_imported_file_idempotent() {
     create_project(&app);
     let _ = import::track_imported_file(state(&app), "hash1".to_string());
     let _ = import::track_imported_file(state(&app), "hash1".to_string());
-    let project_state = project::get_project_state(state(&app)).unwrap();
+    let project_state = get_project_state(&app).unwrap();
     assert_eq!(project_state.project.imported_file_hashes.len(), 1);
 }
 
@@ -5180,7 +5188,7 @@ fn test_fetch_tile_unknown_provider_errors() {
 #[test]
 fn test_get_project_warnings_empty_when_no_project() {
     let app = app_with_state();
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.is_empty());
 }
 
@@ -5189,7 +5197,7 @@ fn test_get_project_warnings_detects_zero_length() {
     let app = app_with_state();
     let project = project_with_line(vec![shot_data(0.0)]);
     set_project_for_tests(&app, project);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "ZERO_LENGTH"));
 }
 
@@ -5198,7 +5206,7 @@ fn test_get_project_warnings_detects_negative_length() {
     let app = app_with_state();
     let project = project_with_line(vec![shot_data(-1.0)]);
     set_project_for_tests(&app, project);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "NEGATIVE_LENGTH"));
 }
 
@@ -5207,7 +5215,7 @@ fn test_get_project_warnings_detects_short_shot() {
     let app = app_with_state();
     create_project(&app);
     create_line_with_shots(&app, vec![shot_data(0.05)]);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "SHORT_SHOT"));
 }
 
@@ -5216,7 +5224,7 @@ fn test_get_project_warnings_detects_long_shot() {
     let app = app_with_state();
     create_project(&app);
     create_line_with_shots(&app, vec![shot_data(100.0)]);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "LONG_SHOT"));
 }
 
@@ -5225,7 +5233,7 @@ fn test_get_project_warnings_orders_error_before_warning() {
     let app = app_with_state();
     let project = project_with_line(vec![shot_data(0.0), shot_data(0.05)]);
     set_project_for_tests(&app, project);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(!warnings.is_empty());
     assert_eq!(warnings[0].severity, crate::core::WarningSeverity::Error);
 }
@@ -5235,7 +5243,7 @@ fn test_get_project_warnings_includes_shot_index() {
     let app = app_with_state();
     let project = project_with_line(vec![shot_data(0.0), shot_data(0.0)]);
     set_project_for_tests(&app, project);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.shot_index == 0));
     assert!(warnings.iter().any(|w| w.shot_index == 1));
 }
@@ -5252,7 +5260,7 @@ fn test_get_project_warnings_multiple_lines_sorted_by_line_id() {
         10.0,
     );
     set_project_for_tests(&app, project);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.len() >= 2);
     assert!(warnings[0].line_id <= warnings[1].line_id);
 }
@@ -5262,7 +5270,7 @@ fn test_get_project_warnings_detects_large_depth_change() {
     let app = app_with_state();
     create_project(&app);
     create_line_with_shots(&app, vec![shot_data_with_depth(5.0, 0.0, 20.0)]);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "LARGE_DEPTH_CHANGE"));
 }
 
@@ -5286,7 +5294,7 @@ fn test_resolve_warning_marks_resolved_in_list() {
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     let warning = warnings
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -5302,7 +5310,7 @@ fn test_resolve_warning_marks_resolved_in_list() {
     )
     .unwrap();
 
-    let warnings_after = validation::get_project_warnings(state(&app));
+    let warnings_after = get_project_warnings(&app);
     let warning_after = warnings_after
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -5331,7 +5339,7 @@ fn test_resolve_warning_refuses_when_shot_missing() {
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == "SHORT_SHOT")
         .expect("short shot warning");
@@ -5361,7 +5369,7 @@ fn test_unresolve_warning_clears_resolved_flag() {
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == "SHORT_SHOT")
         .expect("short shot warning");
@@ -5378,7 +5386,7 @@ fn test_unresolve_warning_clears_resolved_flag() {
     validation::unresolve_warning(state(&app), warning.line_id, warning.shot_id, warning.code)
         .unwrap();
 
-    let warnings_after = validation::get_project_warnings(state(&app));
+    let warnings_after = get_project_warnings(&app);
     let warning_after = warnings_after
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -5395,7 +5403,7 @@ fn test_resolved_warning_follows_shot_uuid_after_id_change() {
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == "SHORT_SHOT")
         .expect("short shot warning");
@@ -5410,7 +5418,7 @@ fn test_resolved_warning_follows_shot_uuid_after_id_change() {
         None,
     )
     .unwrap();
-    assert!(validation::get_project_warnings(state(&app))
+    assert!(get_project_warnings(&app)
         .iter()
         .any(|w| w.code == "SHORT_SHOT" && w.is_resolved));
 
@@ -5419,7 +5427,7 @@ fn test_resolved_warning_follows_shot_uuid_after_id_change() {
     renumbered.lines_mut()[0].shots[0].id = original_shot_id + 1000;
     state(&app).inner().set_project_for_tests(renumbered);
 
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let w = after
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -5442,7 +5450,7 @@ fn test_resolved_warning_legacy_position_fallback_matches_uuid_shot() {
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == "SHORT_SHOT")
         .expect("short shot warning");
@@ -5465,7 +5473,7 @@ fn test_resolved_warning_legacy_position_fallback_matches_uuid_shot() {
         })
         .unwrap();
 
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let w = after
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -5486,7 +5494,7 @@ fn test_is_resolved_for_matches_uuid_and_legacy_position_branches() {
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     let mut zero: Vec<_> = warnings
         .into_iter()
         .filter(|w| w.code == "SHORT_SHOT")
@@ -5525,7 +5533,7 @@ fn test_is_resolved_for_matches_uuid_and_legacy_position_branches() {
         })
         .unwrap();
 
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let a = after
         .iter()
         .find(|w| w.code == "SHORT_SHOT" && w.shot_id == shot_uuid_hit.shot_id)
@@ -5553,7 +5561,7 @@ fn test_resolved_warning_survives_save() {
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == "SHORT_SHOT")
         .expect("short shot warning");
@@ -5570,7 +5578,7 @@ fn test_resolved_warning_survives_save() {
     let dir = tempfile::tempdir().unwrap();
     let _saved = save_project_to_temp(&app, &dir);
 
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let w = after
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -5605,7 +5613,7 @@ fn test_save_keeps_other_ignores_when_a_line_was_deleted() {
     let app = app_with_custom_state(app_state);
 
     // Ignore the SHORT_SHOT warning in each line.
-    let zero: Vec<_> = validation::get_project_warnings(state(&app))
+    let zero: Vec<_> = get_project_warnings(&app)
         .into_iter()
         .filter(|w| w.code == "SHORT_SHOT")
         .collect();
@@ -5623,7 +5631,7 @@ fn test_save_keeps_other_ignores_when_a_line_was_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let _ = save_project_to_temp(&app, &dir);
 
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let surviving = after
         .iter()
         .find(|w| w.line_id == surviving_line && w.code == "SHORT_SHOT")
@@ -5718,7 +5726,7 @@ fn test_save_drops_deleted_shots_ignore_without_clobbering_the_survivor() {
     let app = app_with_custom_state(app_state);
 
     // Ignore BOTH shots' SHORT_SHOT warnings (stored by UUID at positions 0 & 1).
-    let zero: Vec<_> = validation::get_project_warnings(state(&app))
+    let zero: Vec<_> = get_project_warnings(&app)
         .into_iter()
         .filter(|w| w.code == "SHORT_SHOT")
         .collect();
@@ -5755,7 +5763,7 @@ fn test_save_drops_deleted_shots_ignore_without_clobbering_the_survivor() {
     let saved = save_project_to_temp(&app, &dir);
 
     // The survivor's ignore must persist...
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let survivor = after
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -5785,7 +5793,7 @@ fn test_save_drops_deleted_shots_ignore_without_clobbering_the_survivor() {
     // delete brings the deleted shot back still ignored.
     let reopened = app_with_state();
     assert_success(&open_project(state(&reopened), saved));
-    let after = validation::get_project_warnings(state(&reopened));
+    let after = get_project_warnings(&reopened);
     assert!(after
         .iter()
         .any(|w| w.code == "SHORT_SHOT" && w.is_resolved));
@@ -5798,7 +5806,7 @@ fn test_save_drops_deleted_shots_ignore_without_clobbering_the_survivor() {
         2
     );
     assert_success(&history::undo(state(&reopened)));
-    let after = validation::get_project_warnings(state(&reopened));
+    let after = get_project_warnings(&reopened);
     let short: Vec<_> = after.iter().filter(|w| w.code == "SHORT_SHOT").collect();
     assert_eq!(short.len(), 2);
     assert!(short.iter().all(|w| w.is_resolved));
@@ -5813,7 +5821,7 @@ fn test_project_validation_drives_warnings_and_persists() {
     let app = app_with_custom_state(app_state);
 
     // A 1.0 m shot is not short under the default 0.3 m minimum.
-    assert!(validation::get_project_warnings(state(&app))
+    assert!(get_project_warnings(&app)
         .iter()
         .all(|w| w.code != "SHORT_SHOT"));
 
@@ -5829,7 +5837,7 @@ fn test_project_validation_drives_warnings_and_persists() {
     ));
 
     // Now it's flagged - warnings use the PROJECT's thresholds, not the global.
-    assert!(validation::get_project_warnings(state(&app))
+    assert!(get_project_warnings(&app)
         .iter()
         .any(|w| w.code == "SHORT_SHOT"));
 
@@ -5893,7 +5901,7 @@ fn test_resolve_warning_refuses_error_severity_codes() {
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == "ZERO_LENGTH")
         .expect("zero length warning");
@@ -5913,7 +5921,7 @@ fn test_resolve_warning_refuses_error_severity_codes() {
             .is_empty(),
         "an error-severity warning must never be persisted as ignored"
     );
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     assert!(
         !after
             .iter()
@@ -5954,7 +5962,7 @@ fn test_datum_gps_gap_warning_is_ignorable() {
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let gap = validation::get_project_warnings(state(&app))
+    let gap = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == DATUM_GPS_GAP)
         .expect("a 40 m gap over 500 m of survey (threshold 25 m) must warn");
@@ -5962,7 +5970,7 @@ fn test_datum_gps_gap_warning_is_ignorable() {
     assert!(!gap.is_resolved);
 
     validation::resolve_warning(state(&app), gap.line_id, gap.shot_id, gap.code, None).unwrap();
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     assert!(
         after
             .iter()
@@ -6046,7 +6054,7 @@ fn test_closure_across_one_shot_warning_is_never_suppressible() {
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == crate::models::CLOSURE_ACROSS_ONE_SHOT)
         .expect("a closure across one shot must raise a warning");
@@ -6075,7 +6083,7 @@ fn test_closure_across_one_shot_warning_is_never_suppressible() {
             shot_uuid: warning.shot_uuid,
         })
         .unwrap();
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let still = after
         .iter()
         .find(|w| w.code == crate::models::CLOSURE_ACROSS_ONE_SHOT)
@@ -6092,7 +6100,7 @@ fn test_closure_across_one_shot_warning_is_never_suppressible() {
         renames: None,
     });
     assert!(removed.success, "{:?}", removed.error);
-    assert!(validation::get_project_warnings(state(&app))
+    assert!(get_project_warnings(&app)
         .iter()
         .all(|w| w.code != crate::models::CLOSURE_ACROSS_ONE_SHOT));
 }
@@ -6107,7 +6115,7 @@ fn test_closure_adjustment_failure_warning_is_advisory_and_ignorable() {
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
     let failed = |app: &tauri::App<MockRuntime>| {
-        validation::get_project_warnings(state(app))
+        get_project_warnings(app)
             .into_iter()
             .find(|w| w.code == crate::models::CLOSURE_ADJUSTMENT_FAILED)
     };
@@ -6187,7 +6195,7 @@ fn test_get_project_warnings_detects_invalid_azimuth() {
     let mut shot = shot_data(1.0);
     shot.azimuth_in = -1.0;
     create_line_with_shots(&app, vec![shot]);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "INVALID_AZIMUTH"));
 }
 
@@ -6198,7 +6206,7 @@ fn test_get_project_warnings_detects_negative_lrud() {
     let mut shot = shot_data(1.0);
     shot.left = Some(-1.0);
     create_line_with_shots(&app, vec![shot]);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "NEGATIVE_LRUD"));
 }
 
@@ -6210,7 +6218,7 @@ fn test_get_project_warnings_detects_azimuth_deviation() {
     shot.azimuth_in = 0.0;
     shot.azimuth_out = 45.0; // 45° difference exceeds 10° threshold
     create_line_with_shots(&app, vec![shot]);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "AZIMUTH_DEVIATION"));
 }
 
@@ -6278,7 +6286,7 @@ fn test_create_line_and_merge_success() {
 
     assert_success(&result);
     let new_line_id = result.line_id.expect("new line id");
-    let project_state = project::get_project_state(state(&app)).expect("project state");
+    let project_state = get_project_state(&app).expect("project state");
     assert_eq!(project_state.project.lines.len(), 2);
     assert_eq!(project_state.project.station_merges.len(), 1);
 
