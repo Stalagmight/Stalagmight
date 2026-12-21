@@ -20,7 +20,7 @@ use crate::models::{Cylinder, Diver, LineId, PlanSegment, StationId, StationRef}
 /// directly, compare its canonicalized parent directory + file name against
 /// the canonicalized project path. Errs toward catching the exact open-file
 /// path rather than rejecting unrelated destinations.
-fn is_open_project_file(target: &Path, existing: &Path) -> bool {
+pub(super) fn is_open_project_file(target: &Path, existing: &Path) -> bool {
     let Ok(existing_canon) = std::fs::canonicalize(existing) else {
         return false;
     };
@@ -53,7 +53,7 @@ fn is_open_project_file(target: &Path, existing: &Path) -> bool {
 /// The sibling is derived exactly as `AppState::plnx_context` derives it - same directory, same
 /// stem, `.plnx` extension - which `with_extension` expresses in one call. A `.plnx` that does not
 /// exist yet canonicalizes to nothing and is correctly not refused.
-fn is_project_owned_file(target: &Path, project: &Project) -> bool {
+pub(super) fn is_project_owned_file(target: &Path, project: &Project) -> bool {
     let Some(open_path) = project.file_path.as_deref() else {
         return false;
     };
@@ -62,7 +62,7 @@ fn is_project_owned_file(target: &Path, project: &Project) -> bool {
 }
 
 /// The refusal every export answers for a target the open project owns.
-const OWNED_FILE_REFUSAL: &str = "Cannot export over the open project file";
+pub(super) const OWNED_FILE_REFUSAL: &str = "Cannot export over the open project file";
 
 /// Generic helper that handles the shared export logic for all text-based formats.
 fn export_format_impl(

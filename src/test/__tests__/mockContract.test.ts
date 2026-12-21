@@ -240,6 +240,7 @@ const UNMOCKED_COMMAND_REASONS: Record<string, string> = {
   // Recovery/corruption-repair workflow: covered via the file's own
   // `__MOCK_IPC_OVERRIDES__` escape hatch, set per-spec, not the shared switch.
   attempt_repair: 'covered via __MOCK_IPC_OVERRIDES__ in corruption-recovery.spec.ts',
+  save_salvaged_data: 'covered via __MOCK_IPC_OVERRIDES__ in corruption-recovery.spec.ts',
   export_salvageable_data: 'covered via __MOCK_IPC_OVERRIDES__ in corruption-recovery.spec.ts',
 
   // Undo/redo history dropdown: covered via a spec-local invoke override

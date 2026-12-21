@@ -218,9 +218,11 @@ export default function CorruptionRecoveryDialog() {
         return;
       }
 
-      // Write the full project JSON or lines JSON to disk
-      const { writeTextFile } = await import('@tauri-apps/plugin-fs');
-      await writeTextFile(destPath, rawContent);
+      await invokeIpc<void>('save_salvaged_data', {
+        source: filePath,
+        path: destPath,
+        content: rawContent,
+      }, { purpose: 'save recovered survey data as JSON' });
 
       const parts: string[] = [];
       if (data.lineCount > 0) parts.push(`${data.lineCount} line(s)`);

@@ -159,6 +159,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.save_display_setting",
     "command.save_dive_plan",
     "command.save_project",
+    "command.save_salvaged_data",
     // Recent-projects rename-by-path command (recent-projects metadata panel;
     // project need not be open).
     "command.set_project_name_for_path",
@@ -1255,7 +1256,8 @@ mod tests {
         //       command.preview_station_identity = 756.
         //   + 4 the data table's "whose station is this?" prompt (RS 5.4): the
         //       full per-dialog set for shown-identity-edit = 760.
-        assert_eq!(EVENT_NAMES.len(), 760);
+        //   + 1 atomic recovery export: command.save_salvaged_data = 761.
+        assert_eq!(EVENT_NAMES.len(), 761);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

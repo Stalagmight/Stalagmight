@@ -16,11 +16,6 @@ const saveDialog = vi.fn();
 vi.mock('../../../utils/fileDialogs', () => ({
   saveDialog: (...args: unknown[]) => saveDialog(...args),
 }));
-const writeTextFile = vi.fn();
-vi.mock('@tauri-apps/plugin-fs', () => ({
-  writeTextFile: (...args: unknown[]) => writeTextFile(...args),
-}));
-
 import CorruptionRecoveryDialog from '../CorruptionRecoveryDialog';
 import { useUIStore } from '../../../store/uiStore';
 
@@ -51,7 +46,7 @@ describe('CorruptionRecoveryDialog handleSalvage (U-01)', () => {
     });
     expect(screen.queryByText('Data Exported')).toBeNull();
     expect(saveDialog).not.toHaveBeenCalled();
-    expect(writeTextFile).not.toHaveBeenCalled();
+    expect(invokeIpc).toHaveBeenCalledTimes(1);
   });
 
   it('returns to the choose step when the user cancels the save dialog', async () => {
@@ -88,7 +83,7 @@ describe('CorruptionRecoveryDialog handleSalvage (U-01)', () => {
       errors: [],
     });
     saveDialog.mockResolvedValueOnce('/tmp/salvaged.json');
-    writeTextFile.mockResolvedValueOnce(undefined);
+    invokeIpc.mockResolvedValueOnce(undefined);
 
     render(<CorruptionRecoveryDialog />);
     fireEvent.click(screen.getByTestId('recovery-export-salvage'));
@@ -96,9 +91,10 @@ describe('CorruptionRecoveryDialog handleSalvage (U-01)', () => {
     await waitFor(() => {
       expect(screen.getByText('Data Exported')).toBeTruthy();
     });
-    expect(writeTextFile).toHaveBeenCalledWith(
-      '/tmp/salvaged.json',
-      '{"format":"stalx","version":2}',
+    expect(invokeIpc).toHaveBeenLastCalledWith(
+      'save_salvaged_data',
+      { source: PATH, path: '/tmp/salvaged.json', content: '{"format":"stalx","version":2}' },
+      expect.any(Object),
     );
   });
 
@@ -112,7 +108,7 @@ describe('CorruptionRecoveryDialog handleSalvage (U-01)', () => {
       errors: [],
     });
     saveDialog.mockResolvedValueOnce('/tmp/lines.json');
-    writeTextFile.mockResolvedValueOnce(undefined);
+    invokeIpc.mockResolvedValueOnce(undefined);
 
     render(<CorruptionRecoveryDialog />);
     fireEvent.click(screen.getByTestId('recovery-export-salvage'));
@@ -120,6 +116,24 @@ describe('CorruptionRecoveryDialog handleSalvage (U-01)', () => {
     await waitFor(() => {
       expect(screen.getByText('Data Exported')).toBeTruthy();
     });
-    expect(writeTextFile).toHaveBeenCalledWith('/tmp/lines.json', '[{"name":"L1"}]');
+    expect(invokeIpc).toHaveBeenLastCalledWith(
+      'save_salvaged_data',
+      { source: PATH, path: '/tmp/lines.json', content: '[{"name":"L1"}]' },
+      expect.any(Object),
+    );
+  });
+
+  it('offers retry when the atomic write fails', async () => {
+    invokeIpc.mockResolvedValueOnce({ linesJson: '[{"name":"L1"}]', errors: [] });
+    saveDialog.mockResolvedValueOnce('/tmp/lines.json');
+    invokeIpc.mockRejectedValueOnce('Could not replace the export.');
+
+    render(<CorruptionRecoveryDialog />);
+    fireEvent.click(screen.getByTestId('recovery-export-salvage'));
+
+    expect(await screen.findByText('Could not replace the export.')).toBeTruthy();
+    expect(screen.queryByText('Data Exported')).toBeNull();
+    fireEvent.click(screen.getByTestId('recovery-result-retry'));
+    expect(screen.getByTestId('recovery-export-salvage')).toBeTruthy();
   });
 });
