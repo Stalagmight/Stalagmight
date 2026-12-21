@@ -288,8 +288,10 @@ count window. Under both budgets, oldest undo entries go first, then the
 furthest redo entries, and whenever the count limit is non-zero the newest
 entry of each non-empty stack is always kept even if a single operation alone
 exceeds the ceiling (so the most recent operation always remains undoable).
-`AppState::sync_undo_depth_limit` re-arms the bound wherever the policy can
-change (an open, a close, a mode change, a config reload).
+`AppState::sync_undo_depth_limit_for` (on open), `UndoStack::use_count_limit`
+(on close and create), and `AppState::sync_undo_limits_from_config` (on config
+writes and reloads) re-arm the bound wherever the policy or configured count
+limit can change.
 
 **What a push carries** (`push_snapshot`, `Mode::ForPush` in the encoder): no
 `local` and no redo, ever; in Full mode the undo entries newer than the
