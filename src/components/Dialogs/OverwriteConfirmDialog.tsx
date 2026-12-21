@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useProject } from '../../hooks/useProject';
@@ -9,8 +10,10 @@ import { surfaceSaveFailure } from '../../utils/saveFeedback';
 import { isPermissionError } from '../../utils/saveErrors';
 
 export default function OverwriteConfirmDialog() {
-  const { closeDialog, dialogData, openDialog: showDialog } = useUIStore();
-  const { saveProject } = useProjectStore();
+  const { closeDialog, dialogData, openDialog: showDialog } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData, openDialog: s.openDialog })),
+  );
+  const { saveProject } = useProjectStore(useShallow((s) => ({ saveProject: s.saveProject })));
   const { handleCloseProject } = useProject();
   const [isLoading, setIsLoading] = useState(false);
 

@@ -242,7 +242,12 @@ revision's cached layout and a per-revision copy of the project, outside the
 project lock, and the last field per revision is kept; Combine Lines judges its
 refusal without the dialog's two dry-run plans and reads the pipeline's snapshot
 instead of cloning again; a SpeleoDB-linked project rewrites its file when the
-dirty bit flips, not on every edit.
+dirty bit flips, not on every edit; history stepping reads reversed lines
+directly via `Changeset::reversed_lines()` without building a full `Digest`,
+and history previews derive bounded rows through targeted span-aware queries
+(`changeset/preview.rs`, avoiding per-shot repeat-span expansion) cached in a
+`OnceLock<Option<PreviewData>>` on each immutable `UndoEntry` (benchmarked by
+`core/state/history_preview_bench_tests.rs`, ignored).
 
 **Running the comparison.** `perf_bench_5k` / `perf_bench_20k`
 (`core/state/perf_bench_tests.rs`, ignored) time the `AppState` entry points the
@@ -509,6 +514,46 @@ and evaluates `hiddenLineIds` as a visibility mask:
   and per-line mercator AABBs (`CachedCustomGeometry`), skips hidden lines (and
   re-elects merged junction representatives onto visible slots), and skips
   label rebuilds altogether when no changed line intersects `builtViewport`.
+
+### Survey Lookup Indexes and Narrow Store Subscriptions
+
+**Files:** `src/types/survey-index.ts`, `src/utils/findStation.ts`, `src/types/survey-data.ts`, `src/utils/stationIdentity.ts`
+
+Binary-loaded projects keep bulk geometry in flat typed arrays (`SurveyData`)
+and expose `stations` through a read-only `lazyStationArray` `Proxy` that
+materializes a fresh `Station` object on every indexed read. A linear
+`stations.find(...)` or `stations.filter(...)` therefore materializes up to
+every station in the survey on a single lookup; similarly, linear
+`project.lines.find(...)` scans every line on projects with 10,000+ lines.
+
+To keep point lookups O(1) without introducing stale-cache hazards:
+
+- **WeakMap-scoped indexes (`src/types/survey-index.ts`):** station
+  `(line_id, station_index) -> globalIndex`, line `line_id -> Line/LineMetadata`,
+  per-line `(line_id, shot_id) -> globalIndex` (lazy for lines over 32 shots),
+  and `frozenShots` lookups are attached to their immutable backing typed array
+  or array via `WeakMap`. Switching projects, refreshing state, or toggling
+  between measured and closure-adjusted geometry replaces the backing arrays so
+  old indexes are garbage-collected automatically.
+- **Contiguous-range fast path:** each line's stations are stored as a compact
+  `{ kind: 'range', start, count }` entry whenever they appear contiguously in
+  `0..count-1` order (the standard layout), avoiding per-station `Map` entries.
+  Any non-contiguous, gapped, out-of-order, or duplicate-index line promotes
+  transparently to a `Map` while preserving first-match and array-order parity.
+- **Zero-materialization helpers (`src/utils/findStation.ts`):**
+  `lazyStationArray` registers its backing `SurveyData` in a `WeakMap`, so
+  `findStation` materializes only the single matched station, `hasStation`,
+  `getStationDepthRange`, and `getLineDepthRange` materialize zero `Station`
+  objects, `getStationsForLine` / `getStationsForLines` materialize only the
+  requested line(s), and `getZeroDatumStations` scans `stationFlags` and
+  materializes only zero datums. Plain `Station[]` arrays (such as
+  `stationsAdjusted`) share the same O(1) index pattern.
+- **Narrow Zustand selectors:** components and hooks subscribe with explicit
+  field selectors or `useShallow` rather than no-argument `useProjectStore()` /
+  `useUIStore()` calls, preventing unrelated store updates (`isDirty`,
+  `isSaving`, `canUndo`, etc.) from re-rendering inspection panels and
+  re-running lookups. `DetailPanel.perf.test.tsx` pins both zero extra renders
+  and bounded materialization counts.
 
 ### How to profile the frontend
 

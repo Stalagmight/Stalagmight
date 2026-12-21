@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
+import { findLineById } from '../../utils/findStation';
 import { classifyDeleteRun, isEndRun } from './editLineDeletes';
 import { useProjectStore } from '../../store/projectStore';
 import { useEditingBlocked } from '../../hooks/useEditingBlocked';
@@ -25,11 +27,30 @@ import { isLineNameRefusal, lineNameProblem, lineNameProblemMessage } from '../.
 
 export default function EditLineDialog() {
   const { t } = useTranslation();
-  const { closeDialog, dialogData, openDialog, showToast } = useUIStore();
-  const { updateLine, createShot, updateShot, deleteShot, editShotCredit, executeBatch, project, isShotFrozen } = useProjectStore();
+  const { closeDialog, dialogData, openDialog, showToast } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      openDialog: s.openDialog,
+      showToast: s.showToast,
+    })),
+  );
+  const { updateLine, createShot, updateShot, deleteShot, editShotCredit, executeBatch, project, frozenShots, isShotFrozen } = useProjectStore(
+    useShallow((s) => ({
+      updateLine: s.updateLine,
+      createShot: s.createShot,
+      updateShot: s.updateShot,
+      deleteShot: s.deleteShot,
+      editShotCredit: s.editShotCredit,
+      executeBatch: s.executeBatch,
+      project: s.project,
+      frozenShots: s.frozenShots,
+      isShotFrozen: s.isShotFrozen,
+    })),
+  );
 
   const lineId = dialogData.lineId as number | undefined;
-  const line = project?.lines.find((s) => s.id === lineId);
+  const line = findLineById(project?.lines, lineId);
 
 
   // Reverse (#24) mutates the survey, and the closure-adjusted / Plan / Export
@@ -76,6 +97,7 @@ export default function EditLineDialog() {
   // array, so the lock follows the shot (the identity-key rule, #157-era
   // landmine).
   const frozenShotIndices = useMemo(() => {
+    void frozenShots;
     if (lineId === undefined || !line) return undefined;
     const frozenIds = new Set<number>();
     line.shots.forEach((shot, i) => {
@@ -89,7 +111,7 @@ export default function EditLineDialog() {
       if (shot.isNew !== true && frozenIds.has(shot.id)) indices.add(i);
     });
     return indices.size > 0 ? indices : undefined;
-  }, [lineId, line, isShotFrozen, shots]);
+  }, [lineId, line, frozenShots, isShotFrozen, shots]);
   const [nextTempId, setNextTempId] = useState(-1);
   const [selectedShotKey, setSelectedShotKey] = useState<string | null>(null);
   // `newKeys` are unsaved rows caught in the same delete range. They need no

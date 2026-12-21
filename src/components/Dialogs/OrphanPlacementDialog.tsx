@@ -1,5 +1,7 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
+import { findLineById } from '../../utils/findStation';
 import { Button } from '../common/Button';
 import { Select } from '../common/Select';
 import { DialogWrapper } from './DialogWrapper';
@@ -98,7 +100,15 @@ export default function OrphanPlacementDialog({ suggestions, receipt }: OrphanPl
     },
     [t],
   );
-  const { mergeStations, updateShot, setShotKind, refreshProjectState, project } = useProjectStore();
+  const { mergeStations, updateShot, setShotKind, refreshProjectState, project } = useProjectStore(
+    useShallow((s) => ({
+      mergeStations: s.mergeStations,
+      updateShot: s.updateShot,
+      setShotKind: s.setShotKind,
+      refreshProjectState: s.refreshProjectState,
+      project: s.project,
+    })),
+  );
   const labels = useIdentityLabels();
   // The connection description names both slots as prose pills (RS-PROSE);
   // the merge-station options and the alternatives' buttons keep `stationOn`.
@@ -109,7 +119,15 @@ export default function OrphanPlacementDialog({ suggestions, receipt }: OrphanPl
     (lineId: number, stationIndex: number) => labels.station({ line_id: lineId, station_index: stationIndex }, true),
     [labels],
   );
-  const { closeDialog, setView, triggerFitToBounds, openDialog, showToast } = useUIStore();
+  const { closeDialog, setView, triggerFitToBounds, openDialog, showToast } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      setView: s.setView,
+      triggerFitToBounds: s.triggerFitToBounds,
+      openDialog: s.openDialog,
+      showToast: s.showToast,
+    })),
+  );
 
   const [processing, setProcessing] = useState(false);
   const [currentEndIndex, setCurrentEndIndex] = useState(0);
@@ -172,11 +190,11 @@ export default function OrphanPlacementDialog({ suggestions, receipt }: OrphanPl
 
   // Look up lines from project
   const orphanLine = useMemo(
-    () => project?.lines.find((s) => s.id === currentSuggestion?.orphanLineId) ?? null,
+    () => findLineById(project?.lines, currentSuggestion?.orphanLineId) ?? null,
     [project, currentSuggestion],
   );
   const targetLine = useMemo(
-    () => project?.lines.find((s) => s.id === currentSuggestion?.targetLineId) ?? null,
+    () => findLineById(project?.lines, currentSuggestion?.targetLineId) ?? null,
     [project, currentSuggestion],
   );
 
@@ -405,7 +423,7 @@ export default function OrphanPlacementDialog({ suggestions, receipt }: OrphanPl
           // (end of the repeat) and Keep existing on every repeated shot.
           const best = end.suggestions[0];
           if (!best) continue;
-          const shotCount = project?.lines.find((s) => s.id === best.orphanLineId)?.shots.length ?? 0;
+          const shotCount = findLineById(project?.lines, best.orphanLineId)?.shots.length ?? 0;
           const opts = mergeOptionsOf(best, shotCount);
           error = await place(best, opts[opts.length - 1] ?? null, new Map());
         }

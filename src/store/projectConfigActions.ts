@@ -46,7 +46,10 @@ export function createProjectConfigActions(
 
     updateConfig: async (config: Config) => {
       try {
-        const routingBefore = get().config?.gas.include_reference_legs;
+        const prevConfig = get().config;
+        const routingBefore = prevConfig?.gas.include_reference_legs;
+        const undoLimitBefore = prevConfig?.general.undo_history_limit;
+        const undoModeBefore = prevConfig?.speleodb.undo_mode;
         await invokeIpc<void>(
           'update_config',
           { config },
@@ -67,8 +70,19 @@ export function createProjectConfigActions(
         // have already switched, until some unrelated command refreshes state.
         // Gated on an actual change: this is a full project refetch, too heavy to
         // fire on every unrelated settings tweak.
-        if (get().config?.gas.include_reference_legs !== routingBefore) {
+        const nextConfig = get().config;
+        const effectiveConfig = nextConfig && nextConfig !== prevConfig ? nextConfig : config;
+        if (effectiveConfig.gas.include_reference_legs !== routingBefore) {
           await get().refreshProjectState();
+        } else if (
+          get().project &&
+          (effectiveConfig.general.undo_history_limit !== undoLimitBefore ||
+            effectiveConfig.speleodb.undo_mode !== undoModeBefore)
+        ) {
+          // Lowering `undo_history_limit` (or changing `speleodb.undo_mode`) trims
+          // the live stack immediately in the backend; refresh toolbar undo/redo
+          // availability when a project is open so `canUndo`/`canRedo` stay honest.
+          await get().refreshUndoState();
         }
         return emptyCommandResult(true, null);
       } catch (e) {
