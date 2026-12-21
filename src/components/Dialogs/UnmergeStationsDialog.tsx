@@ -1023,14 +1023,30 @@ function SameResultBody({
       after: shownAfterName(preview, off.line_id, nameOf, nameOf(preview.station_id, preview.name)),
     });
   }
+  const keeperLineResult =
+    preview.lines.find((r) => r.line_id === keeper.line_id) ??
+    keeperPreview?.lines.find((r) => r.line_id === keeper.line_id);
   if (keeperPreview?.shown_before) {
-    const keeperFallback = shownAfterName(keeperPreview, keeper.line_id, nameOf, labels.stationName(keeper));
+    const keeperAfter = keeperLineResult
+      ? nameOf(keeperLineResult.station_id, keeperLineResult.name)
+      : labels.stationName(keeper);
     shownBeforeNotices.push({
       line: keeper.line_id,
       before: keeperPreview.shown_before,
-      after: shownAfterName(preview, keeper.line_id, nameOf, keeperFallback),
+      after: keeperAfter,
     });
   }
+  const keeperStation =
+    keeperPreview?.shown_before && keeperLineResult
+      ? prose.identity(
+          {
+            id: keeperLineResult.station_id,
+            name: nameOf(keeperLineResult.station_id, keeperLineResult.name),
+            home_line: keeper.line_id,
+          },
+          false,
+        )
+      : prose.station(keeper);
   return (
     <>
       <p className="text-sm text-text-primary" data-testid="unmerge-stations-naming">
@@ -1040,7 +1056,7 @@ function SameResultBody({
             name: displayStationName(nameOf(preview.station_id, preview.name)),
             id: preview.station_id,
             keeper: prose.line(keeper.line_id),
-            station: prose.station(keeper),
+            station: keeperStation,
           })}
         />
       </p>

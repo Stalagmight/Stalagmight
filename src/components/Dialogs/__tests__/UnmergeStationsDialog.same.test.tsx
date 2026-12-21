@@ -335,20 +335,24 @@ describe('the simplified Detach layout shows name and comment notices (#842 U2)'
     expect(follows(screen.getByTestId('unmerge-stations-comments-hidden'), screen.getByTestId('unmerge-stations-explain'))).toBe(true);
   });
 
-  it("shows the keeper line's shown_before notice when the loop closure moves with the detached line", async () => {
+  it("shows the keeper line's shown_before notice and post-detach station when the loop closure moves with the detached line", async () => {
     const lines = [
-      { line_id: MAIN, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+      { line_id: MAIN, name: '1', station_id: 1, comes_off: false, joined_with: [] },
       { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [] },
     ];
     invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) =>
       args.lineId === MAIN
-        ? { ...KEEPS, lines, shown_before: { id: 13, name: '3', home_line: MAIN } }
+        ? { ...KEEPS, lines, shown_before: { id: 13, name: 'E1', home_line: NORTH } }
         : { ...RESTORES, lines },
     );
     openOn(slot(MAIN, 3), slot(NORTH, 0));
     const shownBefore = await screen.findByTestId('unmerge-stations-shown-before');
+    expect(accessibleText(screen.getByTestId('unmerge-stations-naming'))).toBe(
+      'North Passage comes off: it gets back 0 (Station ID 9); Main Line keeps station 1.',
+    );
+    expect(pillDrawings(screen.getByTestId('unmerge-stations-naming'))[2]).toBe('1#1');
     expect(accessibleText(shownBefore)).toBe(
-      'Main Line showed Main Line / 3 here through a loop closure; it will show 3.',
+      'Main Line showed North Passage / E1 here through a loop closure; it will show 1.',
     );
   });
 
