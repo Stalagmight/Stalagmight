@@ -340,6 +340,22 @@ and history previews derive bounded rows through targeted span-aware queries
   allocation and timing benchmarks live in `crates/core/tests/p9_bench.rs`
   (`cargo test --release -p stalagmight-core --test p9_bench -- --ignored --nocapture --test-threads=1`).
 
+**Explicit undo entry origin and faster changeset apply (#844 P4).**
+`UndoEntry` (`core/undo.rs`) tracks `EntryOrigin` (`Session` vs `Decoded`)
+explicitly at creation and decode (backed by `Changeset::is_from_session()`,
+which is `#[serde(skip)]` so deserialized entries always fail closed as
+`Decoded`), instead of inferring file origin from `!changes.has_session_ids()`.
+In-session edits that touch no line's shot list (station renames, comments,
+floating moves/placements, line metadata, settings, datums, closures, Sections,
+and `line.start`-only merges/detaches) were previously misclassified as
+file-decoded and paid a full `Project::clone()` + `Project::validate()` on
+every undo and redo step. In addition, `changeset::apply` skips building the
+all-lines `HashMap` in `prepare` when `order.is_none() && lines.is_empty()` and
+updates touched lines in place in `commit` when `order.is_none() &&
+removed.is_empty()`. File-decoded entries still take a rollback snapshot and
+run post-step validation on every step. Reproducible benchmark:
+`cargo test --release --manifest-path src-tauri/Cargo.toml -p stalagmight-core --lib perf_p4_undo_origin -- --ignored --nocapture`.
+
 **Running the comparison.** `perf_bench_5k` / `perf_bench_20k`
 (`core/state/perf_bench_tests.rs`, ignored) time the `AppState` entry points the
 IPC commands call, on the size gate's surveys, median of
@@ -568,6 +584,43 @@ Two stock-layer patterns also still hold. Paint transitions must be zeroed on
 interactive layers (`'circle-opacity-transition': { duration: 0, delay: 0 }`) -
 MapLibre's 300 ms default transition reads as lag on hover feedback. And pointer
 moves are rAF-batched, so only the latest event is processed per frame.
+
+### Section visibility mask over shared geometry
+
+**Files:** `src/store/sectionVisibility.ts`,
+`src/components/Map/surveyLayer/customRender/visibilityMask.ts`,
+`controller.ts`, `surveyCustomLayer.ts`, `labelController.ts`,
+`labelTessellate.ts`, `labelMergeGroups.ts`, `geometryIndex.ts`
+
+Hiding a Section (or clicking a line inside a hidden Section to reveal it
+temporarily) previously compacted all 16 shot typed arrays, 4 station arrays,
+coordinates, and 8 sparse Maps into a new `SurveyData` copy and cached up to 4
+variants per source (measured and closure-adjusted separately). At 100,000 shots
+(9.38 MiB source), 4 cached visibility variants retained 37.49 MiB of extra
+arrays, and every toggle broke `sameSurveyLayout` so `SurveyCustomController`
+ran a full GPU rebuild (~40 MiB `gl.bufferData`), `SurveyGeometryIndex` rebuilt
+its line AABBs, and `SurveyLabelController` rebuilt labels even for off-screen
+Sections.
+
+The map now keeps one shared, uncompacted `SurveyData` (`selectMapSurveyView`)
+and evaluates `hiddenLineIds` as a visibility mask:
+
+- **Geometry (`SurveyCustomController`):** composes `sectionHiddenLines` with
+  `dragHide` on the existing per-vertex `a_hide` attribute. A visibility-only
+  sync skips O(N) layout/anchor scans, patches only the changed lines' `hide`
+  slices in place, coalesces contiguous ranges, and uploads them via
+  `gl.bufferSubData` (`uploadLineHideRange` / `uploadCircleHideRange`) - ~3.1 KiB
+  for a 100-shot line instead of ~40 MiB full rebuild.
+- **Hit index (`SurveyGeometryIndex`):** `SurveyGeometryIndex.sync` reuses the
+  index in place with an O(1) `setHiddenLines` swap when `(surveyData,
+  gpsOrigin)` are unchanged, preserving station lookups and projected AABBs
+  while keeping hidden lines out of picking, overlays, loop closures, measured
+  path tinting, drag previews, and geometry enumeration.
+- **Labels (`SurveyLabelController` / `labelTessellate.ts`):** reuses the
+  geometry controller's cached projection, station lookup, `allReference` mask,
+  and per-line mercator AABBs (`CachedCustomGeometry`), skips hidden lines (and
+  re-elects merged junction representatives onto visible slots), and skips
+  label rebuilds altogether when no changed line intersects `builtViewport`.
 
 ### Survey Lookup Indexes and Narrow Store Subscriptions
 

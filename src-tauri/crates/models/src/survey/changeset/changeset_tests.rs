@@ -528,3 +528,138 @@ fn the_digest_reads_project_station_and_credit_changes() {
         .as_ref()
         .is_some_and(|v| matches!(v, Val::Null)));
 }
+
+#[test]
+fn changeset_origin_tracks_capture_vs_decode_even_without_shot_sides() {
+    assert!(
+        !Changeset::default().is_from_session(),
+        "Default changeset fails closed as not from session"
+    );
+
+    let (before, line) = survey(6);
+    let station = before.line_stations(line).unwrap()[2];
+
+    // 1. Station rename: no shot sides, yet captured in session.
+    let mut renamed = before.clone();
+    renamed.station_mut(station).unwrap().name = "Alpha".to_string();
+    let rename_cs = capture(&before, &renamed);
+    assert!(!rename_cs.has_session_ids());
+    assert!(rename_cs.is_from_session());
+    assert!(!persisted(&rename_cs).is_from_session());
+
+    // 2. Station comment: no shot sides, yet captured in session.
+    let mut commented = before.clone();
+    commented.station_mut(station).unwrap().comment = Some("note".to_string());
+    let comment_cs = capture(&before, &commented);
+    assert!(!comment_cs.has_session_ids());
+    assert!(comment_cs.is_from_session());
+    assert!(!persisted(&comment_cs).is_from_session());
+
+    // 3. Line metadata: no shot sides, yet captured in session.
+    let mut recolored = before.clone();
+    recolored.line_mut(line).unwrap().color = "#ff0000".to_string();
+    let meta_cs = capture(&before, &recolored);
+    assert!(!meta_cs.has_session_ids());
+    assert!(meta_cs.is_from_session());
+    assert!(!persisted(&meta_cs).is_from_session());
+
+    // 4. Project settings: no shot sides, yet captured in session.
+    let mut settings = before.clone();
+    settings.settings.surface_elevation = Some(42.0);
+    let settings_cs = capture(&before, &settings);
+    assert!(!settings_cs.has_session_ids());
+    assert!(settings_cs.is_from_session());
+    assert!(!persisted(&settings_cs).is_from_session());
+
+    // 5. Shot edit: has shot sides AND is from session; forget_session_ids drops both.
+    let mut edited = before.clone();
+    let shot_id = edited.line(line).unwrap().shots[0].id;
+    edited
+        .update_shot(
+            line,
+            shot_id,
+            &ShotUpdates {
+                length: Some(8.5),
+                ..ShotUpdates::default()
+            },
+        )
+        .unwrap();
+    let mut shot_cs = capture(&before, &edited);
+    assert!(shot_cs.has_session_ids());
+    assert!(shot_cs.is_from_session());
+    assert!(!persisted(&shot_cs).is_from_session());
+    assert!(!persisted(&shot_cs).has_session_ids());
+    shot_cs.forget_session_ids();
+    assert!(!shot_cs.is_from_session());
+    assert!(!shot_cs.has_session_ids());
+
+    // Hostile wire JSON smuggling `"from_session": true` into `ops` must be
+    // rejected (`#[serde(skip)]` + `#[serde(deny_unknown_fields)]`).
+    let smuggled = r#"{"v":2,"t":"2026-01-01T00:00:00Z","k":"set_station_name","label":"Smuggled","ops":{"from_session":true}}"#;
+    let err = super::decode_entry(smuggled, &super::EntryLimits::default()).unwrap_err();
+    assert!(
+        matches!(err, super::EntryError::Syntax(_)),
+        "expected syntax error rejecting smuggled from_session field, got {err:?}"
+    );
+}
+
+#[test]
+fn apply_non_line_and_in_place_line_steps_preserve_multi_line_order_and_state() {
+    let mut base = project();
+    let mut line_ids = Vec::new();
+    for k in 0..8 {
+        let id = base
+            .create_line(
+                meta(&format!("Line {k}")),
+                StartAt::New,
+                with_uuids(&format!("l{k}"), vec![flat(15.0 * f64::from(k), 4.0); 4]),
+                Some([f64::from(k) * 10.0, 0.0]),
+            )
+            .unwrap()
+            .value;
+        line_ids.push(id);
+    }
+
+    // A. Pure non-line edit (station rename + comment + settings): skips line map in prepare.
+    let mut non_line = base.clone();
+    let st = non_line.line_stations(line_ids[5]).unwrap()[2];
+    non_line.station_mut(st).unwrap().name = "Junction5".to_string();
+    non_line.station_mut(st).unwrap().comment = Some("deep".to_string());
+    non_line.settings.surface_elevation = Some(15.0);
+    let cs = capture(&base, &non_line);
+    assert!(cs.lines.is_empty() && cs.order.is_none());
+    round_trip(&base, &non_line, &cs);
+
+    // B. Metadata-only line edit on 2 lines with non-ascending live line order:
+    // verifies the in-place commit fast path preserves arbitrary live order.
+    base.lines_mut().reverse();
+    let reversed_order: Vec<LineId> = base.lines().iter().map(|l| l.id).collect();
+    assert!(reversed_order.windows(2).all(|w| w[0] > w[1]));
+
+    let mut meta_only = base.clone();
+    meta_only.line_mut(line_ids[1]).unwrap().color = "#123456".to_string();
+    meta_only.line_mut(line_ids[6]).unwrap().name = Some("Renamed 6".to_string());
+    let cs = capture(&base, &meta_only);
+    assert!(cs.order.is_none());
+    assert_eq!(cs.lines.len(), 2);
+    round_trip(&base, &meta_only, &cs);
+
+    // C. Combined in-place shot edit on one line + metadata edit on another + both on a third.
+    let mut mixed = base.clone();
+    let shot_id = mixed.line(line_ids[2]).unwrap().shots[1].id;
+    mixed
+        .update_shot(
+            line_ids[2],
+            shot_id,
+            &ShotUpdates {
+                length: Some(9.25),
+                ..ShotUpdates::default()
+            },
+        )
+        .unwrap();
+    mixed.line_mut(line_ids[2]).unwrap().color = "#abcdef".to_string();
+    mixed.line_mut(line_ids[7]).unwrap().name = Some("Tail".to_string());
+    let cs = capture(&base, &mixed);
+    assert!(cs.order.is_none());
+    round_trip(&base, &mixed, &cs);
+}

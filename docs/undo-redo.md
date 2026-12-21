@@ -55,12 +55,14 @@ epilogue (sweep, anchor settle, validate).
   counters may stand higher. Pinned by the property tests, the size gates
   and the undo fuzzer.
 
-**How an entry is held** (C0 decision): an `UndoEntry` (`core/undo.rs`) keeps
-the decoded `HistoryEntry` (time, kind, record-time label, refs, recorded
-preview rows, changeset; session shot ids exact for an in-session capture) AND
-its canonical text (`encode_entry`, once at push or as read from the file).
-The byte budget counts the text, which is what a save writes and a push
-carries; a save copies it rather than re-encoding the history.
+- **How an entry is held** (C0 decision): an `UndoEntry` (`core/undo.rs`) keeps
+  the decoded `HistoryEntry` (time, kind, record-time label, refs, recorded
+  preview rows, changeset; session shot ids exact for an in-session capture),
+  its canonical text (`encode_entry`, once at push or as read from the file),
+  and its explicit `EntryOrigin` (`Session` vs `Decoded`, tracked at creation
+  and decode rather than inferred from shot-id hints).
+  The byte budget counts the text, which is what a save writes and a push
+  carries; a save copies it rather than re-encoding the history.
 
 ### The execute pipeline
 
@@ -122,11 +124,16 @@ gates (a read-only SpeleoDB session or a read-only file refuses), pop the
 entry and step it (`changeset::step`):
 
 - on a refusal the entry goes back where it was and the refusal is the error;
-- an entry decoded from a file (no session ids) is stepped on a project kept
-  aside first and validated after its step; on a violation the project is put
-  back from that copy and the step is refused. Not the inverse step: a step
-  checks only the side it reads, so a crafted entry's other side (its runs,
-  edits or hash) can be refused, and the survey must never be left invalid;
+- an entry decoded from a file (`UndoEntry::is_decoded()`, `EntryOrigin::Decoded`)
+  is stepped on a project kept aside first and validated after its step; on a
+  violation the project is put back from that copy and the step is refused. Not
+  the inverse step: a step checks only the side it reads, so a crafted entry's
+  other side (its runs, edits or hash) can be refused, and the survey must
+  never be left invalid. An entry captured in the current session
+  (`EntryOrigin::Session`) was already validated when recorded, so it skips
+  the backup clone and full validation even when it touches no line's shot
+  list (station renames, comments, moves, line metadata, settings, datums,
+  closures, Sections);
 - on success it moves to the other stack, `modified_at` is stamped, the
   revision is bumped, the file is marked dirty and, on a linked project, the
   SpeleoDB dirty bit is set (an undo is not a forward edit: the Unwind
