@@ -11,7 +11,7 @@
 //!   clamp into years 0001-9999;
 //! - dates: `YYYY-MM-DD`.
 
-use chrono::{Datelike as _, DateTime, NaiveDate, SecondsFormat, Timelike as _, Utc};
+use chrono::{DateTime, Datelike as _, NaiveDate, Timelike as _, Utc};
 
 use super::error::EncodeError;
 use super::MAX_INTEGER;
@@ -55,11 +55,6 @@ pub(super) fn normalized_time(at: DateTime<Utc>) -> DateTime<Utc> {
         return at.with_nanosecond(999_999_999).unwrap_or(at);
     }
     at
-}
-
-/// The stored text of a time: [`normalized_time`], nine fractional digits, `Z`.
-pub(super) fn time_text(at: DateTime<Utc>) -> String {
-    normalized_time(at).to_rfc3339_opts(SecondsFormat::Nanos, true)
 }
 
 /// Parse a stored time (any RFC 3339 offset), [`normalized_time`].

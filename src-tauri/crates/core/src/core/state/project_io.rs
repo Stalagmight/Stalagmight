@@ -462,12 +462,12 @@ impl AppState {
         // inside `encode` (OPT-03).
         let mut bytes =
             match crate::persistence::stalx_v2::encode_prevalidated(project, &extras, mode) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                tracing::error!(error = %e, "Encoding the project failed");
-                return CommandResult::failure(format!("Can't save: {e}"));
-            }
-        };
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    tracing::error!(error = %e, "Encoding the project failed");
+                    return CommandResult::failure(format!("Can't save: {e}"));
+                }
+            };
         // A SpeleoDB copy whose survey is BASE's again (an edit taken back) holds
         // no un-uploaded work: its mark goes with this write (S2).
         let mark_cleared = !detached

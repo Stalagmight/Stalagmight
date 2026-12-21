@@ -358,8 +358,7 @@ fn salvage_v2(bytes: &[u8]) -> SalvagedData {
     let (project, report) = decode_salvage(bytes);
     let mut salvaged = SalvagedData::default();
     let Some(project) = project else {
-        // Nothing rebuilt: report why and keep line/shot counts at 0 so the UI
-        // never displays unrecovered `header.summary` counts as "Recovered" (U-01).
+        // Nothing rebuilt: say why, and what the header still tells.
         salvaged.errors.push(format!(
             "The project could not be rebuilt: {}",
             unrepairable(&report)
@@ -368,6 +367,10 @@ fn salvage_v2(bytes: &[u8]) -> SalvagedData {
         if let Some(info) = header.project {
             salvaged.project_name = Some(info.name);
             salvaged.project_location = info.location;
+        }
+        if let Some(summary) = header.summary {
+            salvaged.line_count = usize::try_from(summary.lines).unwrap_or(usize::MAX);
+            salvaged.shot_count = usize::try_from(summary.shots).unwrap_or(usize::MAX);
         }
         return salvaged;
     };

@@ -138,8 +138,7 @@ fn encode_inner(
             // so dead ignores never leak into the pushed file or break fixpoint.
             if report.history.size_cut > 0 && !extras.ignored_warnings.is_empty() {
                 out.truncate(tail_start);
-                report.ignores_dropped =
-                    write_body_tail(&mut out, project, extras, &[kept, &[]])?;
+                report.ignores_dropped = write_body_tail(&mut out, project, extras, &[kept, &[]])?;
             }
             kept
         }

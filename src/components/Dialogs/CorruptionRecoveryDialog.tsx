@@ -171,6 +171,24 @@ export default function CorruptionRecoveryDialog() {
         purpose: 'salvage data from a damaged project file',
       });
 
+      // U-01: if nothing could be rebuilt/exported, fail cleanly instead of
+      // writing `{}` and showing a green "Data Exported" screen with summary counts.
+      const content = data.fullProjectJson ?? data.linesJson;
+      if (!content) {
+        const detail =
+          data.errors.length > 0
+            ? data.errors.join('\n')
+            : 'No recoverable survey data was found in this file.';
+        setResult({
+          success: false,
+          title: 'Salvage Failed',
+          message: detail,
+          canReopen: false,
+        });
+        setStep('result');
+        return;
+      }
+
       // Prompt user for save location
       const destPath = await saveDialog({
         title: 'Save Salvaged Data',
@@ -186,7 +204,6 @@ export default function CorruptionRecoveryDialog() {
       }
 
       // Write the full project JSON or lines JSON to disk
-      const content = data.fullProjectJson ?? data.linesJson ?? '{}';
       const { writeTextFile } = await import('@tauri-apps/plugin-fs');
       await writeTextFile(destPath, content);
 

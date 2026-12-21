@@ -219,22 +219,6 @@ pub fn temp_path(dest: &Path) -> PathBuf {
     dest.with_file_name(name)
 }
 
-/// `<dest>.<pid>.<seq>.tmp`: a per-write sibling temp name so concurrent
-/// writers never unlink or overwrite each other's in-flight temp file (ROBUST-02).
-/// Recovery recognizes any `<own_name>.*.tmp` sibling.
-fn unique_temp_path(dest: &Path) -> PathBuf {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let pid = std::process::id();
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut name = dest
-        .file_name()
-        .map(std::ffi::OsStr::to_os_string)
-        .unwrap_or_default();
-    name.push(format!(".{pid}.{seq}.tmp"));
-    dest.with_file_name(name)
-}
-
 /// Whether `path` still holds the content `expected` describes: the size
 /// first (no read when it differs), then a streaming SHA-256 of a file of the
 /// same size (zero full-file heap allocation, OPT-02).
@@ -280,11 +264,22 @@ pub fn write_atomic(
     bytes: &[u8],
     guard: Guard<'_>,
 ) -> Result<Fingerprint, WriteError> {
-    let temp = unique_temp_path(dest);
+    let temp = temp_path(dest);
     let io = |stage: Stage, path: &Path| {
         let path = path.to_path_buf();
         move |error: std::io::Error| WriteError::Io { stage, path, error }
     };
+    // Check the guard before removing any preexisting `<dest>.tmp` so a save
+    // refused by `ExternallyModified` or `Exists` never destroys a recoverable
+    // interrupted-save temp file (ROBUST-02).
+    if matches!(guard, Guard::Expect(_) | Guard::Absent) {
+        check_guard(dest, guard)?;
+    }
+    // A leftover from an interrupted save (or anything planted there): the
+    // name is ours. `remove_file` removes a symlink itself, never its target.
+    if std::fs::symlink_metadata(&temp).is_ok() {
+        std::fs::remove_file(&temp).map_err(io(Stage::CreateTemp, &temp))?;
+    }
     failpoint(Stage::CreateTemp).map_err(io(Stage::CreateTemp, &temp))?;
     let file = OpenOptions::new()
         .write(true)
@@ -310,13 +305,6 @@ pub fn write_atomic(
     if let Err(error) = placed {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
-    }
-    // Sweep any legacy deterministic `<dest>.tmp` leftover (or symlink planted
-    // there) only AFTER our replacement is durably placed, so a failed or
-    // refused save never destroys a preexisting recoverable temp (ROBUST-02).
-    let legacy_temp = temp_path(dest);
-    if std::fs::symlink_metadata(&legacy_temp).is_ok() {
-        let _ = std::fs::remove_file(&legacy_temp);
     }
     sync_parent(dest);
     let modified = std::fs::metadata(dest).and_then(|m| m.modified()).ok();

@@ -437,9 +437,8 @@ fn u1_aliases_to_records<E: de::Error>(
         let name = match alias.name {
             Some(name) => name,
             None => {
-                ctx.expanded_alias_bytes = ctx
-                    .expanded_alias_bytes
-                    .saturating_add(station.name.len());
+                ctx.expanded_alias_bytes =
+                    ctx.expanded_alias_bytes.saturating_add(station.name.len());
                 if ctx.expanded_alias_bytes > MAX_EXPANDED_ALIAS_BYTES {
                     return Err(ctx.fail(DecodeError::TooComplex {
                         limit: Limit::Archived,

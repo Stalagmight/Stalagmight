@@ -529,24 +529,15 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                     }
                     "sections" => {
                         let raw: &'de RawValue = map.next_value()?;
-                        let list = match records(
-                            raw,
-                            "sections",
-                            Limit::Sections,
-                            &mut st.ctx,
-                            whole,
-                        ) {
-                            Ok(l) => l,
-                            Err(e) => return Err(st.ctx.fail(e)),
-                        };
+                        let list =
+                            match records(raw, "sections", Limit::Sections, &mut st.ctx, whole) {
+                                Ok(l) => l,
+                                Err(e) => return Err(st.ctx.fail(e)),
+                            };
                         st.sections.reserve(list.len());
                         for (i, record) in list.into_iter().enumerate() {
-                            match read_section(
-                                record,
-                                format!("sections[{i}]"),
-                                whole,
-                                &mut st.ctx,
-                            ) {
+                            match read_section(record, format!("sections[{i}]"), whole, &mut st.ctx)
+                            {
                                 Ok(v) => st.sections.push(v),
                                 Err(e) => return Err(st.ctx.fail(e)),
                             }
@@ -582,11 +573,10 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                     }
                     "datums" => {
                         let raw: &'de RawValue = map.next_value()?;
-                        let list =
-                            match records(raw, "datums", Limit::Datums, &mut st.ctx, whole) {
-                                Ok(l) => l,
-                                Err(e) => return Err(st.ctx.fail(e)),
-                            };
+                        let list = match records(raw, "datums", Limit::Datums, &mut st.ctx, whole) {
+                            Ok(l) => l,
+                            Err(e) => return Err(st.ctx.fail(e)),
+                        };
                         st.datums.reserve(list.len());
                         for (i, record) in list.into_iter().enumerate() {
                             match read_datum(record, format!("datums[{i}]"), whole, &mut st.ctx) {
@@ -597,16 +587,12 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                     }
                     "placements" => {
                         let raw: &'de RawValue = map.next_value()?;
-                        let list = match records(
-                            raw,
-                            "placements",
-                            Limit::Placements,
-                            &mut st.ctx,
-                            whole,
-                        ) {
-                            Ok(l) => l,
-                            Err(e) => return Err(st.ctx.fail(e)),
-                        };
+                        let list =
+                            match records(raw, "placements", Limit::Placements, &mut st.ctx, whole)
+                            {
+                                Ok(l) => l,
+                                Err(e) => return Err(st.ctx.fail(e)),
+                            };
                         st.placements.reserve(list.len());
                         for (i, record) in list.into_iter().enumerate() {
                             match read_placement(
@@ -629,12 +615,8 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                             };
                         st.closures.reserve(list.len());
                         for (i, record) in list.into_iter().enumerate() {
-                            match read_closure(
-                                record,
-                                format!("closures[{i}]"),
-                                whole,
-                                &mut st.ctx,
-                            ) {
+                            match read_closure(record, format!("closures[{i}]"), whole, &mut st.ctx)
+                            {
                                 Ok(v) => st.closures.push(v),
                                 Err(e) => return Err(st.ctx.fail(e)),
                             }
@@ -764,7 +746,8 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         let err = typed(e, &mut state.ctx, whole, whole);
         return Err(state.map_newer(err));
     }
-    de.end().map_err(|e| json_error(e, "the file", whole, whole))?;
+    de.end()
+        .map_err(|e| json_error(e, "the file", whole, whole))?;
 
     if !state.end {
         return Err(DecodeError::MissingEnd);

@@ -97,9 +97,7 @@ fn sizes_and_speeds() {
 #[ignore = "bench: run on demand in release"]
 fn review_suite() {
     use super::test_helpers::Rng;
-    use super::{
-        rewrite_local, rewrite_local_keeping_history, History, RawJson, PUSH_BYTE_CAP,
-    };
+    use super::{rewrite_local, rewrite_local_keeping_history, History, RawJson, PUSH_BYTE_CAP};
     use crate::models::survey::{LineMeta, Project, StartAt};
     use crate::models::{Person, ShotData, SurveyCredit};
     use std::sync::Arc;
@@ -304,7 +302,8 @@ fn review_suite() {
                         "bench-rand-uuid" => {
                             let lrud = rng.chance(0.7);
                             let lm = (rng.range(0.5, 12.0) * 100.0).round() / 100.0;
-                            let do_ = ((d_in + rng.range(-1.5, 1.5)).max(0.5) * 10.0).round() / 10.0;
+                            let do_ =
+                                ((d_in + rng.range(-1.5, 1.5)).max(0.5) * 10.0).round() / 10.0;
                             (
                                 lm,
                                 do_,
@@ -314,14 +313,16 @@ fn review_suite() {
                                 lrud.then(|| (rng.range(0.2, 4.0) * 10.0).round() / 10.0),
                                 None,
                                 None,
-                                rng.chance(0.5).then(|| (rng.range(22.0, 26.0) * 10.0).round() / 10.0),
+                                rng.chance(0.5)
+                                    .then(|| (rng.range(22.0, 26.0) * 10.0).round() / 10.0),
                                 rng.chance(0.05).then(|| rng.below(4) as u32),
                                 None,
                             )
                         }
                         "dmp-raw" => {
                             let lm = (rng.range(1.0, 15.0) * 100.0).round() / 100.0;
-                            let do_ = ((d_in + rng.range(-1.0, 1.0)).max(0.5) * 10.0).round() / 10.0;
+                            let do_ =
+                                ((d_in + rng.range(-1.0, 1.0)).max(0.5) * 10.0).round() / 10.0;
                             (
                                 lm,
                                 do_,
@@ -356,7 +357,8 @@ fn review_suite() {
                         "mixed-credit-60-40" => {
                             let lrud = rng.chance(0.7);
                             let lm = (rng.range(0.5, 12.0) * 100.0).round() / 100.0;
-                            let do_ = ((d_in + rng.range(-1.5, 1.5)).max(0.5) * 10.0).round() / 10.0;
+                            let do_ =
+                                ((d_in + rng.range(-1.5, 1.5)).max(0.5) * 10.0).round() / 10.0;
                             let cr = if j < 15 {
                                 Some(Arc::clone(&team_a))
                             } else {
