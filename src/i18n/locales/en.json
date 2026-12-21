@@ -1297,6 +1297,8 @@
       "unanchoredInfoShort_other": "{{count}} lines unanchored",
       "zeroDatumCreated": "Zero datum created on \"{{section}}\"",
       "toast": "{{source}} import: {{summary}}",
+      "notesToggle_one": "Notes ({{count}})",
+      "notesToggle_other": "Notes ({{count}})",
       "viewDetails": "View details",
       "hideDetails": "Hide details",
       "continue": "Continue to map"

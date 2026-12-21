@@ -44,29 +44,23 @@ export function aggregateImportReceipts(receipts: ImportReceipt[]): ImportReceip
 }
 
 /**
- * The three "what landed" facts shared by the receipt dialog and the receipt
- * toast (docs/notifications.md): lines imported, shots imported, and loops
- * reconstructed (only when the receipt actually requested a closure), plus
- * any `info` notice lines (#446 - e.g. "N lines are not connected to a
- * zero datum") when `includeInfo` is true. `info` rides the same summary as
- * these facts rather than a `warnings`-style tier, so it never promotes a
- * warning-free receipt from toast to dialog (`presentImportReceipt`).
+ * The three "what landed" count facts shared by the receipt dialog and the
+ * receipt toast (docs/notifications.md): lines imported, shots imported, and
+ * loops reconstructed (only when the receipt actually requested a closure).
  *
- * `includeInfo` defaults to true (the modal path, `ImportReceiptDialog`,
- * which has room for the full sentence); `presentImportReceipt`'s TOAST path
- * passes false and appends its own short-form line instead - the toast's
- * one-line budget (docs/notifications.md) has no room for the full sentence,
- * the same reasoning that already routes `unit_conversion` to the modal.
+ * Informational `receipt.info` notes (e.g. loop/identity notes or unanchored
+ * line notices, #446 / #839 I7) are deliberately excluded here: the modal
+ * renders them as a separate, individually readable collapsible list below
+ * line problems and warnings so routine notes never bury skipped-line
+ * warnings, and the toast path appends its own short-form unanchored count
+ * to stay within its one-line budget.
  *
- * `receipt.info` is nullish-safe (`#[serde(default)]` on the Rust side means
- * an older cached/replayed receipt can arrive without the field). `t` is
- * either the component `useTranslation()` hook's `t`, or `i18n.t` directly
- * when called outside React (the toast path in `saveFeedback.ts`).
+ * `t` is either the component `useTranslation()` hook's `t`, or `i18n.t`
+ * directly when called outside React (the toast path in `saveFeedback.ts`).
  */
 export function importReceiptSummaryParts(
   receipt: ImportReceipt,
   t: TFunction,
-  includeInfo = true,
 ): string[] {
   return [
     t('dialogs.importReceipt.sections', { count: receipt.lines_imported }),
@@ -74,7 +68,6 @@ export function importReceiptSummaryParts(
     ...(receipt.closures_requested > 0
       ? [t('dialogs.importReceipt.loops', { count: receipt.closures_created })]
       : []),
-    ...(includeInfo ? (receipt.info ?? []) : []),
   ];
 }
 

@@ -102,6 +102,128 @@ test.describe('Import receipt dialog', () => {
     await expect(dialog).toBeHidden();
   });
 
+  test('renders counts separately from collapsible notes below line problems and warnings, with keyboard access (#839 I7)', async ({
+    page,
+  }) => {
+    await createProject(page, 'Receipt Notes Order Project');
+
+    const openReceipt = async (receipt: Record<string, unknown>) => {
+      await page.evaluate((payload) => {
+        const e2e = (window as unknown as {
+          __E2E_TEST__?: { uiStore: { getState: () => { openDialog: (k: string, d: unknown) => void } } };
+        }).__E2E_TEST__;
+        e2e?.uiStore.getState().openDialog('import-receipt', { receipt: payload });
+      }, receipt);
+    };
+
+    // Zero notes: no notes section shown.
+    await openReceipt({
+      source_format: 'Compass',
+      file_name: 'zero-notes.dat',
+      lines_found: 2,
+      lines_imported: 2,
+      shot_count: 10,
+      closures_requested: 0,
+      closures_created: 0,
+      unit_conversion: null,
+      warnings: ['Survey date is missing'],
+      info: [],
+      zero_datum_created: null,
+    });
+    await expect(page.getByTestId('import-receipt-dialog')).toBeVisible();
+    await expect(page.getByTestId('import-receipt-notes-section')).toBeHidden();
+
+    // One note: stays out of summary, collapsed by default, individually readable on expand.
+    await openReceipt({
+      source_format: 'Compass',
+      file_name: 'one-note.dat',
+      lines_found: 2,
+      lines_imported: 2,
+      shot_count: 10,
+      closures_requested: 0,
+      closures_created: 0,
+      unit_conversion: 'Lengths converted from feet to meters',
+      warnings: [],
+      info: ['2 lines are not connected to a zero datum'],
+      zero_datum_created: null,
+    });
+    await expect(page.getByTestId('import-receipt-summary')).toHaveText('2 lines - 10 shots');
+    const oneToggle = page.getByTestId('import-receipt-notes-toggle');
+    await expect(oneToggle).toHaveText('Notes (1)');
+    await expect(oneToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('import-receipt-notes')).toBeHidden();
+    await oneToggle.click();
+    await expect(oneToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByTestId('import-receipt-notes').locator('li')).toHaveText([
+      '2 lines are not connected to a zero datum',
+    ]);
+
+    // 50 notes with a skipped line + warning: counts stay clean, line problems
+    // and warnings sit visually above the collapsed Notes (50) header, and
+    // keyboard Enter/Space toggles the scrollable list cleanly.
+    const fiftyNotes = Array.from({ length: 50 }, (_, i) => `Loop note ${i + 1}: kept station A${i + 1}`);
+    await openReceipt({
+      source_format: 'Compass',
+      file_name: 'many-loops.dat',
+      lines_found: 52,
+      lines_imported: 51,
+      shot_count: 102,
+      closures_requested: 50,
+      closures_created: 50,
+      unit_conversion: null,
+      line_problems: ['Line "ZeroShot" was not imported: Shot ZeroShot: Z1 -> Z2 has zero length'],
+      warnings: ['1 line could not be imported'],
+      info: fiftyNotes,
+      zero_datum_created: null,
+    });
+
+    const summary = page.getByTestId('import-receipt-summary');
+    const problems = page.getByTestId('import-receipt-line-problems');
+    const warnings = page.getByTestId('import-receipt-warnings');
+    const toggle = page.getByTestId('import-receipt-notes-toggle');
+
+    await expect(summary).toHaveText('51 lines - 102 shots - 50 loops reconstructed');
+    await expect(problems).toBeVisible();
+    await expect(warnings).toBeVisible();
+    await expect(toggle).toHaveText('Notes (50)');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('import-receipt-notes')).toBeHidden();
+
+    // Verify top-to-bottom visual geometry: summary < problems < warnings < notes toggle.
+    const [summaryBox, problemsBox, warningsBox, toggleBox] = await Promise.all([
+      summary.boundingBox(),
+      problems.boundingBox(),
+      warnings.boundingBox(),
+      toggle.boundingBox(),
+    ]);
+    expect(summaryBox).not.toBeNull();
+    expect(problemsBox).not.toBeNull();
+    expect(warningsBox).not.toBeNull();
+    expect(toggleBox).not.toBeNull();
+    expect(summaryBox!.y + summaryBox!.height).toBeLessThanOrEqual(problemsBox!.y + 1);
+    expect(problemsBox!.y + problemsBox!.height).toBeLessThanOrEqual(warningsBox!.y + 1);
+    expect(warningsBox!.y + warningsBox!.height).toBeLessThanOrEqual(toggleBox!.y + 1);
+
+    // Keyboard activation via Enter and Space.
+    await toggle.focus();
+    await page.keyboard.press('Enter');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const notesList = page.getByTestId('import-receipt-notes');
+    await expect(notesList).toBeVisible();
+    await expect(notesList.locator('li')).toHaveCount(50);
+
+    // Footer Continue button remains visible inside the viewport even with 50 notes expanded.
+    const continueBtn = page.getByTestId('import-receipt-continue');
+    await expect(continueBtn).toBeInViewport();
+
+    await page.keyboard.press('Space');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(notesList).toBeHidden();
+
+    await continueBtn.click();
+    await expect(page.getByTestId('import-receipt-dialog')).toBeHidden();
+  });
+
   test('offers to close the current project before a new-project-only import; Confirm re-routes, Cancel keeps it open', async ({
     page,
   }) => {

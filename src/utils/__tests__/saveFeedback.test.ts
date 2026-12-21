@@ -421,15 +421,22 @@ describe('presentImportReceipt (#411/#420)', () => {
     expect(message).not.toContain('3 lines are not connected to a zero datum');
   });
 
-  it('the modal path (ImportReceiptDialog via importReceiptSummaryParts) still gets the full sentence', () => {
+  it('importReceiptSummaryParts returns counts only and never mixes info notes into the summary (#839 I7)', () => {
     const withInfo: ImportReceipt = {
       ...receiptFixture(['triggers the modal']),
-      info: ['3 lines are not connected to a zero datum'],
+      closures_requested: 2,
+      closures_created: 2,
+      info: [
+        '3 lines are not connected to a zero datum',
+        'Station A1 kept name A1',
+      ],
     };
 
     const parts = importReceiptSummaryParts(withInfo, i18n.t);
 
-    expect(parts).toContain('3 lines are not connected to a zero datum');
+    expect(parts).toEqual(['2 lines', '40 shots', '2 loops reconstructed']);
+    expect(parts).not.toContain('3 lines are not connected to a zero datum');
+    expect(parts).not.toContain('Station A1 kept name A1');
   });
 });
 

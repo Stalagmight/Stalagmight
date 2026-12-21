@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
 import { Button } from '../common/Button';
+import { ChevronRightIcon } from '../common/icons';
 import { DialogWrapper } from './DialogWrapper';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { importReceiptSummaryParts } from '../../utils/importReceipt';
@@ -36,9 +37,18 @@ export default function ImportReceiptDialog() {
   const { t } = useTranslation();
   const closeDialog = useUIStore((s) => s.closeDialog);
   const dialogData = useUIStore((s) => s.dialogData);
-  const [expanded, setExpanded] = useState(false);
-
   const receipt = dialogData.receipt as ImportReceipt | undefined;
+  const notesListId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const [notesExpanded, setNotesExpanded] = useState(false);
+  const [prevReceipt, setPrevReceipt] = useState(receipt);
+
+  if (receipt !== prevReceipt) {
+    setPrevReceipt(receipt);
+    setExpanded(false);
+    setNotesExpanded(false);
+  }
+
   if (!receipt) return null;
 
   const lineProblems = receipt.line_problems ?? [];
@@ -46,6 +56,9 @@ export default function ImportReceiptDialog() {
   const visibleWarnings = allWarnings.slice(0, MAX_VISIBLE_WARNINGS);
   const hiddenWarnings = allWarnings.slice(MAX_VISIBLE_WARNINGS);
   const hasHiddenWarnings = hiddenWarnings.length > 0;
+  // `info` is `#[serde(default)]` on the Rust side so an older cached or
+  // replayed receipt can arrive without the field at all.
+  const infoNotes = receipt.info ?? [];
 
   const summaryParts = importReceiptSummaryParts(receipt, t);
 
@@ -82,7 +95,7 @@ export default function ImportReceiptDialog() {
             closes the dialog without reading the rest must still see these. */}
         {lineProblems.length > 0 && (
           <ul
-            className="space-y-1 text-sm font-medium text-warning"
+            className="space-y-1 text-sm font-medium text-warning-text"
             data-testid="import-receipt-line-problems"
           >
             {lineProblems.map((problem, i) => (
@@ -92,7 +105,7 @@ export default function ImportReceiptDialog() {
         )}
 
         {visibleWarnings.length > 0 && (
-          <ul className="space-y-1 text-sm text-warning" data-testid="import-receipt-warnings">
+          <ul className="space-y-1 text-sm text-warning-text" data-testid="import-receipt-warnings">
             {visibleWarnings.map((w, i) => (
               <li key={i}>&#9888; {w}</li>
             ))}
@@ -100,23 +113,58 @@ export default function ImportReceiptDialog() {
         )}
 
         {expanded && hasHiddenWarnings && (
-          <ul className="space-y-1 text-sm text-warning" data-testid="import-receipt-warnings-more">
+          <ul className="space-y-1 text-sm text-warning-text" data-testid="import-receipt-warnings-more">
             {hiddenWarnings.map((w, i) => (
               <li key={i}>&#9888; {w}</li>
             ))}
           </ul>
         )}
 
+        {/* #839 I7: routine informational notes (loop/identity notes,
+            unanchored notices) live below line problems and warnings,
+            collapsed by default, so they never bury warnings or crowd out
+            the counts. */}
+        {infoNotes.length > 0 && (
+          <div className="pt-2 border-t border-border" data-testid="import-receipt-notes-section">
+            <button
+              type="button"
+              onClick={() => setNotesExpanded((v) => !v)}
+              className="flex items-center gap-1.5 text-sm text-text-secondary hover:text-text-primary w-full text-left rounded focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              data-testid="import-receipt-notes-toggle"
+              aria-expanded={notesExpanded}
+              aria-controls={notesListId}
+            >
+              <ChevronRightIcon
+                size={12}
+                className={`flex-shrink-0 transition-transform ${notesExpanded ? 'rotate-90' : ''}`}
+              />
+              <span>{t('dialogs.importReceipt.notesToggle', { count: infoNotes.length })}</span>
+            </button>
+            {notesExpanded && (
+              <ul
+                id={notesListId}
+                className="mt-2 max-h-56 overflow-y-auto pr-1 space-y-1.5 pl-4 text-sm text-text-secondary list-disc list-outside"
+                data-testid="import-receipt-notes"
+              >
+                {infoNotes.map((note, i) => (
+                  <li key={i} className="break-words">{note}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
         <div className="flex justify-end gap-2 pt-2 border-t border-border">
           {hasHiddenWarnings && (
             <Button
+              type="button"
               onClick={() => setExpanded((v) => !v)}
               data-testid="import-receipt-details"
             >
               {expanded ? t('dialogs.importReceipt.hideDetails') : t('dialogs.importReceipt.viewDetails')}
             </Button>
           )}
-          <Button variant="primary" onClick={handleContinue} data-testid="import-receipt-continue">
+          <Button type="button" variant="primary" onClick={handleContinue} data-testid="import-receipt-continue">
             {t('dialogs.importReceipt.continue')}
           </Button>
         </div>
