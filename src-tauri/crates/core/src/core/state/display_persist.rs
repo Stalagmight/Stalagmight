@@ -346,12 +346,9 @@ fn flush_pending_display_locked(
                 file.local_pending = true;
                 return Ok(());
             };
-            if file.extras.local.display == file.persisted_display {
+            if file.extras.local.display == file.persisted_display && !file.local_pending {
                 file.display_persisted_seq = file.display_seq;
                 file.display_attempted_seq = file.display_seq;
-                if !file.local_pending_asks {
-                    file.local_pending = false;
-                }
                 coord.skipped_unchanged.fetch_add(1, Ordering::Release);
                 return Ok(());
             }

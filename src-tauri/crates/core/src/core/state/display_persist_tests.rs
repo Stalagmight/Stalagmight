@@ -532,6 +532,54 @@ fn concurrent_edits_saves_and_coalesced_toggles_never_deadlock_or_lose_final_sta
 }
 
 #[test]
+fn reverting_display_toggle_does_not_drop_other_pending_local_state() {
+    let dir = TempDir::new().unwrap();
+    let mut extras = Extras::default();
+    extras
+        .local
+        .display
+        .insert("showGrid".to_string(), "false".to_string());
+    let path = write_v2(
+        dir.path(),
+        "pending.stalx",
+        &simple_survey("Pending"),
+        &extras,
+    );
+    let state = open(&path);
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_millis(60), Duration::from_millis(250));
+
+    // Simulate non-display local state marked pending (for example a materialized
+    // local sync flag or a failed prior local write).
+    state.with_file(|file| {
+        file.extras.local.speleodb.unpushed_edits = true;
+        file.local_pending = true;
+    });
+
+    // Toggle a display setting away and back to its persisted value before flush.
+    state
+        .save_display_setting_coalesced("showGrid", "true")
+        .unwrap();
+    state
+        .save_display_setting_coalesced("showGrid", "false")
+        .unwrap();
+    assert!(state
+        .display_persist
+        .wait_idle_for_test(Duration::from_secs(3)));
+
+    // Because `local_pending` was set, the flush must write the pending local
+    // state instead of skipping and clearing `local_pending`.
+    let (writes, skipped) = state.display_persist.stats();
+    assert_eq!(writes, 1);
+    assert_eq!(skipped, 0);
+    assert!(!state.with_file(|f| f.local_pending));
+    let decoded =
+        stalx_v2::decode(&std::fs::read(&path).unwrap(), &DecodeOptions::default()).unwrap();
+    assert!(decoded.extras.local.speleodb.unpushed_edits);
+}
+
+#[test]
 #[ignore = "P2 AppState benchmark: run on demand in release"]
 fn p2_appstate_bench() {
     let dir = TempDir::new().unwrap();
