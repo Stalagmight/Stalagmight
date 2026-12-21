@@ -192,7 +192,7 @@ describe('GpxPlacementDialog zero-datum station picker', () => {
   });
 });
 
-describe('GpxPlacementDialog inline line naming (#839 I3)', () => {
+describe('GpxPlacementDialog inline line naming', () => {
   const ptA = { latitude: 20.1, longitude: -87.2, elevation: null, time: null };
   const ptB = { latitude: 20.2, longitude: -87.3, elevation: null, time: null };
 
@@ -282,5 +282,46 @@ describe('GpxPlacementDialog inline line naming (#839 I3)', () => {
       { line_index: 2, name: 'Entry Spur' },
       { line_index: 3, name: 'North' },
     ]);
+  });
+
+  it('sanitizes hostile GPX source names and blocks forbidden characters typed inline', async () => {
+    const gpx: GpxFile = {
+      name: 'hostile.gpx',
+      waypoints: [],
+      tracks: [
+        { name: '\uFEFF   ', comment: null, segments: [{ points: [ptA, ptB] }] },
+        { name: 'Main\u202E\nPath', comment: null, segments: [{ points: [ptA, ptB] }] },
+      ],
+      routes: [],
+    };
+
+    useUIStore.setState({
+      dialogData: {
+        gpxFile: gpx,
+        filePath: '/tmp/hostile.gpx',
+        fileHash: 'hash',
+        importWaypoints: false,
+        importTracks: true,
+        importRoutes: false,
+      },
+    });
+
+    render(<GpxPlacementDialog />);
+
+    // BOM-only source name normalizes to empty with Auto-generated placeholder.
+    expect(screen.getByTestId('gpx-placement-name-0')).toHaveValue('');
+    expect(screen.getByTestId('gpx-placement-name-0')).toHaveAttribute('placeholder', 'Auto-generated');
+    // Bidi override stripped and newline converted to space (matches Rust clamp_section_name).
+    expect(screen.getByTestId('gpx-placement-name-1')).toHaveValue('Main Path');
+
+    // Typing a forbidden zero-width char flags the field and disables Import.
+    fireEvent.change(screen.getByTestId('gpx-placement-name-0'), { target: { value: 'Bad\u200BName' } });
+    expect(screen.getByTestId('gpx-placement-name-error-0')).toBeInTheDocument();
+    expect(screen.getByTestId('gpx-import-confirm')).toBeDisabled();
+
+    // Clearing the forbidden char restores Import.
+    fireEvent.change(screen.getByTestId('gpx-placement-name-0'), { target: { value: 'Clean Name' } });
+    expect(screen.queryByTestId('gpx-placement-name-error-0')).not.toBeInTheDocument();
+    expect(screen.getByTestId('gpx-import-confirm')).toBeEnabled();
   });
 });

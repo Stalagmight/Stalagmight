@@ -34,7 +34,7 @@ test.describe('GPX Import Workflow', () => {
     await page.getByTestId('gpx-continue-button').click();
     await expect(page.getByTestId('gpx-placement-dialog')).toBeVisible({ timeout: 10000 });
 
-    // Pre-filled GPX track and route names are editable in Step 2 (#839 I3):
+    // Pre-filled GPX track and route names are editable in Step 2:
     // keep the track name untouched and override the route name inline.
     await expect(page.getByTestId('gpx-placement-name-0')).toHaveValue('Main Line');
     await expect(page.getByTestId('gpx-placement-name-1')).toHaveValue('Exit Route');

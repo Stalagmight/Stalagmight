@@ -273,7 +273,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                   <tbody>
                     {gpxFile.tracks.map((trk, i) => (
                       <tr key={i} className="border-t border-border">
-                        <td className="px-3 py-1">{trk.name ?? t('dialogs.gpxSelection.trackFallbackName', { index: i + 1 })}</td>
+                        <td className="px-3 py-1">{trk.name?.trim() || t('dialogs.gpxSelection.trackFallbackName', { index: i + 1 })}</td>
                         <td className="px-3 py-1">{trk.segments.length}</td>
                         <td className="px-3 py-1">
                           {trk.segments.reduce((s, seg) => s + seg.points.length, 0)}
@@ -310,7 +310,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                   <tbody>
                     {gpxFile.routes.map((rte, i) => (
                       <tr key={i} className="border-t border-border">
-                        <td className="px-3 py-1">{rte.name ?? t('dialogs.gpxSelection.routeFallbackName', { index: i + 1 })}</td>
+                        <td className="px-3 py-1">{rte.name?.trim() || t('dialogs.gpxSelection.routeFallbackName', { index: i + 1 })}</td>
                         <td className="px-3 py-1">{rte.points.length}</td>
                       </tr>
                     ))}

@@ -12,7 +12,26 @@ import { Select } from '../common/Select';
 import { DialogWrapper } from './DialogWrapper';
 import type { GpxFile, GpxLinePlacement } from '../../types/commands';
 import { lineColorPalette } from '../../utils/colors';
+import { hasForbiddenNameChars, lineNameProblemMessage } from '../../utils/nameValidation';
 import { setSource } from '../../utils/telemetry';
+
+/** Matches Rust `MAX_SECTION_NAME_CHARS`. */
+const MAX_LINE_NAME_CHARS = 200;
+
+/**
+ * Matches Rust `clamp_section_name`: control chars become spaces, invisible
+ * formatting/bidi/BOM chars are stripped, then trimmed and capped to
+ * `MAX_LINE_NAME_CHARS`.
+ */
+function sanitizeGpxSourceName(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, ' ')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .trim();
+  if (!cleaned) return null;
+  return Array.from(cleaned).slice(0, MAX_LINE_NAME_CHARS).join('').trimEnd() || null;
+}
 
 /**
  * Step 2 dialog for GPX import.
@@ -59,12 +78,12 @@ export default function GpxPlacementDialog() {
 
     if (importTracks) {
       gpxFile.tracks.forEach((trk, ti) => {
-        const trimmedTrackName = trk.name?.trim() || null;
+        const sanitizedTrackName = sanitizeGpxSourceName(trk.name);
         trk.segments.forEach((seg, si) => {
           const defaultName =
             trk.segments.length === 1
-              ? trimmedTrackName
-              : `${trimmedTrackName ?? 'Track'} seg ${si + 1}`;
+              ? sanitizedTrackName
+              : sanitizeGpxSourceName(`${sanitizedTrackName ?? 'Track'} seg ${si + 1}`);
           const ariaLabel = defaultName ?? t('dialogs.gpxSelection.trackFallbackName', { index: ti + 1 });
           result.push({
             type: 'track',
@@ -81,7 +100,7 @@ export default function GpxPlacementDialog() {
 
     if (importRoutes) {
       gpxFile.routes.forEach((rte, ri) => {
-        const defaultName = rte.name?.trim() || null;
+        const defaultName = sanitizeGpxSourceName(rte.name);
         const ariaLabel = defaultName ?? t('dialogs.gpxSelection.routeFallbackName', { index: ri + 1 });
         result.push({
           type: 'route',
@@ -117,6 +136,16 @@ export default function GpxPlacementDialog() {
   const handleNameChange = useCallback((lineIdx: number, value: string) => {
     setNameInputs((prev) => ({ ...prev, [lineIdx]: value }));
   }, []);
+
+  const nameErrors = useMemo(
+    () =>
+      lines.map((sec, i) => {
+        const val = nameInputs[i] ?? sec.defaultName ?? '';
+        return hasForbiddenNameChars(val) ? lineNameProblemMessage('invalidChars', val) : null;
+      }),
+    [lines, nameInputs],
+  );
+  const hasInvalidName = nameErrors.some((err) => err !== null);
 
   const handleBack = () => {
     setSource('dialog');
@@ -211,6 +240,7 @@ export default function GpxPlacementDialog() {
             <tbody>
               {lines.map((sec, i) => {
                 const inputValue = nameInputs[i] ?? sec.defaultName ?? '';
+                const nameError = nameErrors[i] ?? null;
                 const labelName = inputValue.trim() || sec.ariaLabel;
                 return (
                   <tr key={sec.backendIndex} className="border-t border-border">
@@ -218,16 +248,27 @@ export default function GpxPlacementDialog() {
                       <input
                         type="text"
                         value={inputValue}
+                        maxLength={MAX_LINE_NAME_CHARS}
                         onChange={(e) => handleNameChange(i, e.target.value)}
                         placeholder={sec.defaultName ?? t('dialogs.gpxPlacement.autoNamePlaceholder')}
                         disabled={isImporting}
+                        aria-invalid={nameError !== null}
                         data-testid={`gpx-placement-name-${i}`}
                         aria-label={t('dialogs.gpxPlacement.lineNameAria', { name: sec.ariaLabel })}
-                        className="w-full min-w-[10rem] px-2 py-1 text-sm bg-background border border-border rounded text-text-primary placeholder:text-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent disabled:opacity-50"
+                        className={`w-full min-w-[10rem] px-2 py-1 text-sm bg-background border rounded text-text-primary placeholder:text-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent disabled:opacity-50 ${
+                          nameError ? 'border-error' : 'border-border'
+                        }`}
                       />
+                      {nameError && (
+                        <p className="mt-1 text-xs text-error" data-testid={`gpx-placement-name-error-${i}`}>
+                          {nameError}
+                        </p>
+                      )}
                     </td>
                     <td className="px-3 py-1.5 text-text-secondary whitespace-nowrap">
-                      {t(`dialogs.gpxPlacement.types.${sec.type}`)}
+                      {sec.type === 'track'
+                        ? t('dialogs.gpxPlacement.types.track')
+                        : t('dialogs.gpxPlacement.types.route')}
                     </td>
                     <td className="px-3 py-1.5 whitespace-nowrap">{sec.pointCount}</td>
                     <td className="px-3 py-1.5">
@@ -279,7 +320,7 @@ export default function GpxPlacementDialog() {
               variant="primary"
               data-testid="gpx-import-confirm"
               onClick={handleImport}
-              disabled={isImporting}
+              disabled={isImporting || hasInvalidName}
             >
               {isImporting ? t('dialogs.gpxPlacement.importing') : t('dialogs.gpxPlacement.import')}
             </Button>
