@@ -6739,6 +6739,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               if (line) {
                 const shot = line.shots.find(sh => sh.id === shotId);
                 if (shot && updates) {
+                  structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
                   Object.assign(shot, updates);
                   console.log('[Mock IPC] update_shot: applied updates to shot', shotId, updates);
                 }

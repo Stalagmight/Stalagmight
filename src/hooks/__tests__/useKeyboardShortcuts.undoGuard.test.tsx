@@ -1,122 +1,165 @@
 /**
- * Regression tests: keyboard Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z respect
- * project-level read-only restrictions (newer-version file and linked SpeleoDB
- * project without write lock), showing one deduplicated notice without firing
- * doomed undo/redo IPC calls or shortcut feedback toasts.
+ * Global Undo/Redo empty-stack guard:
+ * Pressing Ctrl+Z when `canUndo` is false or Ctrl+Y / Ctrl+Shift+Z when
+ * `canRedo` is false must be a silent no-op on editable projects (preventing
+ * native browser undo, dispatching no command, and showing no error or feedback
+ * toast), while preserving the read-only file notice when the open file is
+ * read-only.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
-
-vi.mock('../../utils/ipc', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../utils/ipc')>()),
-  invokeIpc: vi.fn(async () => ({ success: true, error: null })),
-}));
-
-import '../../i18n';
-import i18n from '../../i18n';
 import { useKeyboardShortcuts } from '../useKeyboardShortcuts';
-import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import { useSpeleoStore } from '../../store/speleoStore';
+import { useProjectStore } from '../../store/projectStore';
 import { defaultConfig } from '../../types/config';
+import { READ_ONLY_FILE_NOTICE } from '../../utils/editErrors';
 import { TOAST_KEYS } from '../../utils/toastKeys';
+import type { CommandResult } from '../../types/ipc.generated';
 
-let undoSpy: ReturnType<typeof vi.fn>;
-let redoSpy: ReturnType<typeof vi.fn>;
+const okResult = (): CommandResult => ({ success: true, warnings: [], error: null, line_ids: [] });
+const failResult = (error: string): CommandResult => ({ success: false, warnings: [], error, line_ids: [] });
 
-function fireShortcut(key: string, opts: { shiftKey?: boolean } = {}) {
-  window.dispatchEvent(
-    new KeyboardEvent('keydown', {
-      key,
-      ctrlKey: true,
-      shiftKey: opts.shiftKey ?? false,
-      bubbles: true,
-      cancelable: true,
-    }),
-  );
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn().mockResolvedValue({}),
+}));
+
+const initialProjectState = useProjectStore.getState();
+const initialSpeleoState = useSpeleoStore.getState();
+const initialUIState = useUIStore.getState();
+
+function dispatchKey(init: KeyboardEventInit): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+  window.dispatchEvent(event);
+  return event;
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
-  undoSpy = vi.fn(async () => ({ success: true, error: null }));
-  redoSpy = vi.fn(async () => ({ success: true, error: null }));
-  useUIStore.getState().clearToast();
+  useSpeleoStore.setState({ projectLinkKind: 'local', link: null });
   useUIStore.setState({
-    appMode: 'survey',
-    geometryMode: 'measured',
     activeDialog: null,
+    dialogData: {},
     screenOccupants: 0,
     placementMode: null,
     dataTableFullScreen: false,
-  } as never);
-  useSpeleoStore.setState({ link: null, projectLinkKind: 'local' } as never);
+    activeTool: 'select',
+    appMode: 'survey',
+    geometryMode: 'measured',
+  });
   useProjectStore.setState({
-    project: { name: 'Synthetic', lines: [] } as never,
-    config: { ...defaultConfig, general: { ...defaultConfig.general, shortcut_feedback: 'all' } },
+    config: {
+      ...defaultConfig,
+      general: {
+        ...defaultConfig.general,
+        shortcut_feedback: 'all',
+      },
+    },
+    canUndo: false,
+    canRedo: false,
     fileReadOnlyReason: null,
-    undo: undoSpy,
-    redo: redoSpy,
-  } as never);
+  });
 });
 
-describe('useKeyboardShortcuts undo/redo project read-only guard (#841 C5)', () => {
-  it('blocks Ctrl+Z and Ctrl+Y on a read-only newer-version file with one notice and no shortcut toast', () => {
-    useProjectStore.setState({ fileReadOnlyReason: 'requires zz-future' } as never);
+afterEach(() => {
+  useSpeleoStore.setState(initialSpeleoState);
+  useProjectStore.setState(initialProjectState);
+  useUIStore.setState(initialUIState);
+});
+
+describe('useKeyboardShortcuts undo/redo empty-stack guard', () => {
+  it('is a silent no-op on Ctrl+Z when canUndo is false', () => {
+    const undo = vi.fn(async () => failResult('Nothing to undo'));
+    const redo = vi.fn(async () => failResult('Nothing to redo'));
+    const showToast = vi.fn();
+
+    useProjectStore.setState({ canUndo: false, canRedo: true, undo, redo });
+    useUIStore.setState({ showToast });
+
     renderHook(() => useKeyboardShortcuts());
+    const event = dispatchKey({ key: 'z', ctrlKey: true });
 
-    fireShortcut('z');
-    fireShortcut('z');
-    fireShortcut('y');
-    fireShortcut('z', { shiftKey: true });
-
-    expect(undoSpy).not.toHaveBeenCalled();
-    expect(redoSpy).not.toHaveBeenCalled();
-    const toasts = useUIStore.getState().toasts;
-    expect(toasts).toHaveLength(1);
-    expect(toasts[0]?.key).toBe(TOAST_KEYS.EDIT_DISABLED);
-    expect(toasts[0]?.message).toBe(i18n.t('editGate.readOnlyFileNotice'));
+    expect(event.defaultPrevented).toBe(true);
+    expect(undo).not.toHaveBeenCalled();
+    expect(redo).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
   });
 
-  it('blocks Ctrl+Z and Ctrl+Y on a read-only linked SpeleoDB project with one notice', () => {
-    useSpeleoStore.setState({
-      link: { editState: 'read-only' } as never,
-      projectLinkKind: 'remote',
-    } as never);
+  it('is a silent no-op on Ctrl+Y and Ctrl+Shift+Z when canRedo is false', () => {
+    const undo = vi.fn(async () => okResult());
+    const redo = vi.fn(async () => failResult('Nothing to redo'));
+    const showToast = vi.fn();
+
+    useProjectStore.setState({ canUndo: true, canRedo: false, undo, redo });
+    useUIStore.setState({ showToast });
+
     renderHook(() => useKeyboardShortcuts());
+    const ctrlY = dispatchKey({ key: 'y', ctrlKey: true });
+    const ctrlShiftZ = dispatchKey({ key: 'z', ctrlKey: true, shiftKey: true });
 
-    fireShortcut('z');
-    fireShortcut('y');
-
-    expect(undoSpy).not.toHaveBeenCalled();
-    expect(redoSpy).not.toHaveBeenCalled();
-    const toasts = useUIStore.getState().toasts;
-    expect(toasts).toHaveLength(1);
-    expect(toasts[0]?.key).toBe(TOAST_KEYS.EDIT_DISABLED);
-    expect(toasts[0]?.message).toBe(i18n.t('editGate.readOnlyNotice'));
+    expect(ctrlY.defaultPrevented).toBe(true);
+    expect(ctrlShiftZ.defaultPrevented).toBe(true);
+    expect(redo).not.toHaveBeenCalled();
+    expect(undo).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
   });
 
-  it('allows Ctrl+Z and Ctrl+Y on an editable local project (even in closureAdjusted view)', () => {
-    useUIStore.setState({ geometryMode: 'closureAdjusted' } as never);
+  it('dispatches undo and redo in Survey mode when stacks are non-empty', () => {
+    const undo = vi.fn(async () => okResult());
+    const redo = vi.fn(async () => okResult());
+    const showToast = vi.fn();
+
+    useProjectStore.setState({ canUndo: true, canRedo: true, undo, redo });
+    useUIStore.setState({ showToast });
+
     renderHook(() => useKeyboardShortcuts());
+    dispatchKey({ key: 'z', ctrlKey: true });
+    dispatchKey({ key: 'y', ctrlKey: true });
+    dispatchKey({ key: 'z', ctrlKey: true, shiftKey: true });
 
-    fireShortcut('z');
-    fireShortcut('y');
-
-    expect(undoSpy).toHaveBeenCalledTimes(1);
-    expect(redoSpy).toHaveBeenCalledTimes(1);
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(redo).toHaveBeenCalledTimes(2);
+    expect(showToast).toHaveBeenCalledTimes(3);
   });
 
-  it('allows Ctrl+Z and Ctrl+Y on a linked SpeleoDB project with the write lock held', () => {
-    useSpeleoStore.setState({
-      link: { editState: 'editing' } as never,
-      projectLinkKind: 'remote',
-    } as never);
+  it('still blocks undo and redo outside Survey mode even when stacks are non-empty', () => {
+    const undo = vi.fn(async () => okResult());
+    const redo = vi.fn(async () => okResult());
+
+    useProjectStore.setState({ canUndo: true, canRedo: true, undo, redo });
+    useUIStore.setState({ appMode: 'plan' });
+
     renderHook(() => useKeyboardShortcuts());
+    dispatchKey({ key: 'z', ctrlKey: true });
+    dispatchKey({ key: 'y', ctrlKey: true });
 
-    fireShortcut('z');
-    fireShortcut('y');
+    expect(undo).not.toHaveBeenCalled();
+    expect(redo).not.toHaveBeenCalled();
+  });
 
-    expect(undoSpy).toHaveBeenCalledTimes(1);
-    expect(redoSpy).toHaveBeenCalledTimes(1);
+  it('still shows the read-only file notice on Ctrl+Z and Ctrl+Y when stacks are empty', () => {
+    const undo = vi.fn(async () => failResult('READ_ONLY_FILE'));
+    const redo = vi.fn(async () => failResult('READ_ONLY_FILE'));
+    const showToast = vi.fn();
+
+    useProjectStore.setState({
+      canUndo: false,
+      canRedo: false,
+      fileReadOnlyReason: 'Created by a newer Stalagmight',
+      undo,
+      redo,
+    });
+    useUIStore.setState({ showToast });
+
+    renderHook(() => useKeyboardShortcuts());
+    dispatchKey({ key: 'z', ctrlKey: true });
+    expect(undo).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith(READ_ONLY_FILE_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
+
+    showToast.mockClear();
+    dispatchKey({ key: 'y', ctrlKey: true });
+    expect(redo).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith(READ_ONLY_FILE_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
   });
 });

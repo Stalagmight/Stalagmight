@@ -1,8 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
-import { isEditingBlockedNow } from '../../hooks/useEditingBlocked';
+import {
+  useEditingBlocked,
+  useEditingBlockedReason,
+  isEditingBlockedNow,
+  editingBlockedReasonNow,
+} from '../../hooks/useEditingBlocked';
 import { getErrorMessage } from '../../utils/ipc';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { identityLabels, lineDisplayName } from '../../utils/stationIdentity';
@@ -129,6 +134,14 @@ export default function CombineLinesDialog() {
   const { t } = useTranslation();
   const { closeDialog, dialogData, setSelection } = useUIStore();
   const { combineLines, project, stations, surveyData, config } = useProjectStore();
+  const editingBlocked = useEditingBlocked();
+  const editingBlockedReason = useEditingBlockedReason();
+  const readOnlyMessage =
+    editingBlockedReason === 'project'
+      ? t('dialogs.combineSections.readOnlyProject')
+      : editingBlocked
+        ? t('dialogs.combineSections.readOnlyView')
+        : null;
   const lengthUnit = config?.units?.length ?? defaultConfig.units.length;
   const candidate = dialogData.candidate as CombineCandidate | undefined;
 
@@ -181,7 +194,13 @@ export default function CombineLinesDialog() {
   const [swapLr, setSwapLr] = useState(true);
   const [commentPick, setCommentPick] = useState<CombinePick>('kept');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ kind: 'readonly' | 'submit'; message: string } | null>(null);
+
+  useEffect(() => {
+    setErrorState((prev) => (prev?.kind === 'readonly' ? null : prev));
+  }, [editingBlocked, editingBlockedReason]);
+
+  const error = errorState && (errorState.kind !== 'readonly' || !readOnlyMessage) ? errorState.message : null;
 
   // Untouched fields follow the kept line when the user swaps.
   const shownName = name ?? defaultName;
@@ -233,13 +252,19 @@ export default function CombineLinesDialog() {
   /** Line names as pills, for a sentence: `Side, Annex`. */
   const listNames = (ids: LineId[]) => ids.map((id) => prose.line(id)).join(', ');
   const handleConfirm = async () => {
-    if (isSubmitting || isStale || blocked || nameError) return;
+    if (isSubmitting || isStale || blocked || editingBlocked || nameError) return;
     if (isEditingBlockedNow()) {
-      setError('Editing is disabled in the current view.');
+      setErrorState({
+        kind: 'readonly',
+        message:
+          editingBlockedReasonNow() === 'project'
+            ? t('dialogs.combineSections.readOnlyProject')
+            : t('dialogs.combineSections.readOnlyView'),
+      });
       return;
     }
     setIsSubmitting(true);
-    setError(null);
+    setErrorState(null);
     const dialogKey = dialogData;
     try {
       const result = await combineLines(keptId, otherId, {
@@ -255,7 +280,7 @@ export default function CombineLinesDialog() {
         ...(keptEnd && otherEnd ? { join: { kept: keptEnd, other: otherEnd } } : {}),
       });
       if (!result.success) {
-        setError(result.error ?? 'Failed to combine lines');
+        setErrorState({ kind: 'submit', message: result.error ?? 'Failed to combine lines' });
         setIsSubmitting(false);
         return;
       }
@@ -264,7 +289,7 @@ export default function CombineLinesDialog() {
       trackDialogComplete('combine-lines');
       closeDialog();
     } catch (e) {
-      setError(getErrorMessage(e, 'Failed to combine lines'));
+      setErrorState({ kind: 'submit', message: getErrorMessage(e, 'Failed to combine lines') });
       setIsSubmitting(false);
     }
   };
@@ -513,6 +538,15 @@ export default function CombineLinesDialog() {
             One of these lines no longer exists. Close this and pick the join again.
           </div>
         )}
+        {readOnlyMessage && (
+          <div
+            className="p-3 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm"
+            role="status"
+            data-testid="combine-readonly-notice"
+          >
+            {readOnlyMessage}
+          </div>
+        )}
         {error && (
           <div className="p-3 bg-error-10 border border-error-20 rounded text-error text-sm" data-testid="combine-error">
             {error}
@@ -526,8 +560,8 @@ export default function CombineLinesDialog() {
           <Button
             variant="primary"
             onClick={handleConfirm}
-            disabled={isSubmitting || isStale || Boolean(blocked) || nameError !== null}
-            title={nameError ?? undefined}
+            disabled={isSubmitting || isStale || Boolean(blocked) || editingBlocked || nameError !== null}
+            title={readOnlyMessage ?? nameError ?? undefined}
             data-primary-action=""
             data-testid="combine-confirm"
           >

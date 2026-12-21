@@ -638,6 +638,8 @@ export function useKeyboardShortcuts() {
             if (reason !== undefined) showBlockedNotice(reason);
             break;
           }
+          const { canUndo, canRedo } = useProjectStore.getState();
+          if (action === 'undo' ? !canUndo : !canRedo) break;
           if (action === 'undo') undo();
           else redo();
           maybeShowToast(action);
