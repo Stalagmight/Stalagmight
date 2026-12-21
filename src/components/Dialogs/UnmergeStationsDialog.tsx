@@ -882,6 +882,14 @@ function insideText(t: TFunction, prose: KeptProse, record: ArchivedStation, inn
   });
 }
 
+/** Whether the station `preview` restores does not survive on any detached
+ *  line (a promoted closure immediately re-archived it) or its comment is
+ *  explicitly listed as hidden. */
+function restoredCommentHidden(preview: DetachLinePreview): boolean {
+  if ((preview.comments_hidden ?? []).some((h) => h.id === preview.station_id)) return true;
+  return preview.lines.length > 0 && !preview.lines.some((r) => r.comes_off && r.station_id === preview.station_id);
+}
+
 /**
  * What comes back on the detached line (RS 4.2, 7): the station's name (as
  * the chosen answers leave it, RS-FX6 P2-2), its comment when it has one, and
@@ -909,7 +917,7 @@ function ComesBack({
   const { t } = useTranslation();
   const prose = useKeptProse();
   const comment = (preview.comment ?? '').trim();
-  const commentHidden = (preview.comments_hidden ?? []).some((h) => h.id === preview.station_id);
+  const commentHidden = restoredCommentHidden(preview);
   const shownBeforeNotices: ShownBeforeNotice[] = preview.shown_before
     ? [
         {
@@ -1014,11 +1022,10 @@ function SameResultBody({
   const labels = useIdentityLabels();
   const prose = useKeptProse();
   const currentKeeperNodeId = labels.stationId(keeper);
-  const currentKeeperShownId = labels.shownStationId(keeper);
   const currentKeeperName = labels.stationName(keeper);
   const line = prose.line(off.line_id);
   const comment = (preview.comment ?? '').trim();
-  const commentHidden = (preview.comments_hidden ?? []).some((h) => h.id === preview.station_id);
+  const commentHidden = restoredCommentHidden(preview);
   const shownBeforeNotices: ShownBeforeNotice[] = [];
   if (preview.shown_before) {
     shownBeforeNotices.push({
@@ -1044,8 +1051,8 @@ function SameResultBody({
   const keeperChanged =
     keeperLineResult !== undefined &&
     (keeperPreview?.shown_before !== undefined ||
-      (currentKeeperShownId !== null &&
-        (keeperLineResult.station_id !== currentKeeperShownId || keeperAfterName !== currentKeeperName)));
+      (currentKeeperNodeId !== null &&
+        (keeperLineResult.station_id !== currentKeeperNodeId || keeperAfterName !== currentKeeperName)));
   const keeperStation =
     keeperChanged && keeperLineResult
       ? prose.identity(
@@ -1057,7 +1064,9 @@ function SameResultBody({
           false,
         )
       : prose.station(keeper);
-  const offRedirected = offLineResult !== undefined && offLineResult.station_id !== preview.station_id;
+  const offRedirected =
+    offLineResult !== undefined &&
+    (offLineResult.station_id !== preview.station_id || offLineResult.joined_with.length > 0);
   const keeperRedirected =
     keeperLineResult !== undefined &&
     (keeperLineResult.joined_with.length > 0 ||

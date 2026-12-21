@@ -286,15 +286,19 @@ describe('Detach Line from Station names what changes elsewhere (RS-FX1)', () =>
     expect(screen.queryByTestId('unmerge-stations-comments-hidden')).toBeNull();
   });
 
-  it('omits the comes-back comment when a promoted closure immediately hides it', async () => {
+  it('omits the comes-back comment when a promoted closure re-archives the restored station', async () => {
     invokeIpc.mockImplementation(async () =>
       base({
         comment: 'Silt bank',
-        comments_hidden: [{ id: 40, name: '0', home_line: SIDE, comment: 'Silt bank' }],
+        lines: [
+          { line_id: MAIN, name: '3', station_id: 3, comes_off: false, joined_with: [NORTH] },
+          { line_id: NORTH, name: '3', station_id: 3, comes_off: false, joined_with: [MAIN] },
+          { line_id: SIDE, name: '99', station_id: 99, comes_off: true, joined_with: [MAIN] },
+        ],
       }),
     );
     open({ chosenLine: SIDE });
-    expect(await screen.findByTestId('unmerge-stations-comments-hidden-40')).toBeInTheDocument();
+    expect(await screen.findByTestId('unmerge-stations-results')).toBeInTheDocument();
     expect(screen.queryByTestId('unmerge-stations-comes-back-comment')).toBeNull();
   });
 });

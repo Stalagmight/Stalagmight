@@ -42,11 +42,13 @@ export function detachNeedsDialog(
   preview: DetachLinePreview,
   currentShown?: { id: number; name: string },
 ): boolean {
-  const stayingChanges =
-    currentShown !== undefined &&
-    (preview.lines ?? []).some(
-      (r) => !r.comes_off && (r.station_id !== currentShown.id || r.name !== currentShown.name),
-    );
+  const stayingLines = (preview.lines ?? []).filter((r) => !r.comes_off);
+  const stayingLineIds = new Set(stayingLines.map((r) => r.line_id));
+  const stayingChanges = stayingLines.some(
+    (r) =>
+      r.joined_with.some((id) => !stayingLineIds.has(id)) ||
+      (currentShown !== undefined && (r.station_id !== currentShown.id || r.name !== currentShown.name)),
+  );
   const detachingRedirected = (preview.lines ?? []).some(
     (r) =>
       r.comes_off &&

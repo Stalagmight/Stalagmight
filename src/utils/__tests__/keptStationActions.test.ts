@@ -109,7 +109,40 @@ describe('detachNeedsDialog', () => {
         preview({
           lines: [
             { line_id: 1, name: '3', station_id: 3, comes_off: false, joined_with: [] },
-            { line_id: 2, name: '99', station_id: 99, comes_off: true, joined_with: [3] },
+            { line_id: 2, name: '3', station_id: 99, comes_off: true, joined_with: [] },
+          ],
+        }),
+        { id: 3, name: '3' },
+      ),
+    ).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
+          lines: [
+            { line_id: 1, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+            { line_id: 2, name: '3', station_id: 60, comes_off: true, joined_with: [3] },
+          ],
+        }),
+        { id: 3, name: '3' },
+      ),
+    ).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
+          lines: [
+            { line_id: 1, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+            { line_id: 2, name: '99', station_id: 60, comes_off: true, joined_with: [] },
+          ],
+        }),
+        { id: 3, name: '3' },
+      ),
+    ).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
+          lines: [
+            { line_id: 1, name: '3', station_id: 3, comes_off: false, joined_with: [3] },
+            { line_id: 2, name: '3', station_id: 60, comes_off: true, joined_with: [] },
           ],
         }),
         { id: 3, name: '3' },
