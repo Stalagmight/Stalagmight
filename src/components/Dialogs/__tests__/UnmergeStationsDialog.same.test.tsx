@@ -174,11 +174,13 @@ describe('a detach whose result does not depend on the choice (N-2)', () => {
     expect(screen.getByTestId(`unmerge-station-option-${MAIN}-3`)).toBeInTheDocument();
   });
 
-  it('keeps the choice when both previews fail', async () => {
+  it('keeps the choice, explains the preview failure, and disables Detach when both previews fail', async () => {
     invokeIpc.mockRejectedValue(new Error('No project open'));
     openOn(slot(MAIN, 3), slot(NORTH, 0));
     expect(await screen.findByTestId(`unmerge-station-option-${MAIN}-3`)).toBeChecked();
-    expect(screen.getByTestId('unmerge-stations-confirm')).toBeEnabled();
+    expect(said(screen.getByTestId('unmerge-stations-preview-error'))).toContain('No project open');
+    expect(screen.getByTestId('unmerge-stations-preview-retry')).toBeEnabled();
+    expect(screen.getByTestId('unmerge-stations-confirm')).toBeDisabled();
   });
 });
 

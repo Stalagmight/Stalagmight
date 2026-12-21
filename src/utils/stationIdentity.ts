@@ -19,6 +19,7 @@ import type { Station, StationRef } from '../types/project';
 import type { ShownSlot } from '../types/ipc/ShownSlot';
 import type { ClosureArchive } from '../types/ipc/ClosureArchive';
 import type { SurveyData } from '../types/survey-data';
+import { sameClosureId } from './closures';
 import { displayStationName, formatShotLabel, formatStationLabel } from './formatters';
 
 /** The SurveyData columns identity needs (the shown slots only for a rename
@@ -390,7 +391,7 @@ export function planStationLabelOf(src: IdentitySource, ref: StationRef): string
   const own =
     shown.loop_closure === undefined
       ? undefined
-      : src.closures?.find((c) => c.id === shown.loop_closure)?.archived?.station;
+      : src.closures?.find((c) => sameClosureId(c.id, shown.loop_closure))?.archived?.station;
   if (!own) return i18n.t('identity.loopEndPinLabelLine', { line: lineNameOf(src, ref.line_id), station });
   return i18n.t('identity.loopEndPinLabel', {
     own: formatStationLabel(own.name, lineNameOf(src, own.home_line ?? ref.line_id)),
