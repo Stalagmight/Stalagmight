@@ -85,6 +85,19 @@ test.describe('Station identity', () => {
     await expect(detail).not.toContainText(`${line}:1`);
   });
 
+  test('Edit Station keeps a typed comment through a lazy refresh and reopening', async ({ page }) => {
+    await selectStation(page, await lineId(page), 1);
+    const edit = page.getByTestId('station-edit-button');
+    const comment = page.getByTestId('station-comment-input');
+    await edit.click();
+    await comment.fill('Narrow passage');
+    await expect(comment).toHaveValue('Narrow passage');
+    await page.getByTestId('edit-station-save').click();
+    await waitForNoDialogs(page);
+    await edit.click();
+    await expect(comment).toHaveValue('Narrow passage');
+  });
+
   test('Edit Station renames through set_station_name; empty and taken names are refused inline', async ({ page }) => {
     const line = await lineId(page);
     await selectStation(page, line, 1);
