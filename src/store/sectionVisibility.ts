@@ -12,7 +12,6 @@
 import type { Line } from '../types/project';
 import type { SurveyData } from '../types/survey-data';
 import { selectActiveSurveyData, type GeometrySlice } from './geometrySelectors';
-import { filterSurveyDataLinesCached } from '../utils/surveyDataLineFilter';
 import type { GeometryMode, Selection } from './uiStore';
 
 export interface MapHiddenLines {
@@ -100,13 +99,19 @@ export function mapHiddenLines(
 }
 
 /**
- * The survey data the MAP draws: the active geometry (measured or adjusted,
- * `selectActiveSurveyData`) without the hidden lines. Everything else that
- * reads survey data - statistics, tables, data exports - keeps the whole
- * project; the image export leaves the hidden Sections out by itself
- * (`withHiddenLines`).
+ * Shared survey geometry + visibility mask pair for the map (#327, #844 P7).
+ *
+ * Returns the active geometry (`selectActiveSurveyData`, uncompacted and
+ * shared - zero copied typed arrays or cached survey variants) alongside the
+ * memoized hidden-line set. The renderer, label pass, hit index, and overlays
+ * evaluate `hiddenLines` as a mask over that shared geometry.
  */
-export function selectMapSurveyData(
+export interface MapSurveyView {
+  surveyData: SurveyData;
+  hiddenLines: MapHiddenLines;
+}
+
+export function selectMapSurveyView(
   project: GeometrySlice & { project: { lines: Line[] } | null },
   ui: {
     geometryMode: GeometryMode;
@@ -114,9 +119,9 @@ export function selectMapSurveyData(
     selection: Selection | null;
     multiSelection: readonly Selection[];
   },
-): SurveyData | null {
-  const data = selectActiveSurveyData(project, ui.geometryMode);
-  if (!data) return data;
-  const hidden = mapHiddenLines(project.project?.lines, ui);
-  return filterSurveyDataLinesCached(data, hidden.ids, hidden.key);
+): MapSurveyView | null {
+  const surveyData = selectActiveSurveyData(project, ui.geometryMode);
+  if (!surveyData) return null;
+  const hiddenLines = mapHiddenLines(project.project?.lines, ui);
+  return { surveyData, hiddenLines };
 }

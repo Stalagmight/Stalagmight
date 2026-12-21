@@ -36,6 +36,8 @@ import {
 } from '../../../types/survey-data';
 import { metersToMapCoords } from '../../../utils/coordinates';
 import { encodeFeatureId } from '../../../utils/ids';
+import { sameGpsOrigin } from './customRender/incremental';
+import { EMPTY_HIDDEN_LINES } from './customRender/visibilityMask';
 import { distanceToLineSegment, projectParamOnSegment } from './hitTest';
 
 /** Screen projection: [lng, lat] -> pixel coords. Wraps `map.project`. */
@@ -137,6 +139,10 @@ export interface CameraSnapshot {
 export class SurveyGeometryIndex {
   private readonly data: SurveyData;
   private readonly gpsOrigin: GpsOrigin | null;
+  /** Lines hidden by hidden Sections (#327, #844 P7). Evaluated as a mask over
+   *  the shared uncompacted `SurveyData` so toggling visibility updates in O(1)
+   *  without rebuilding lookups, bounds, or projected screen-space AABBs. */
+  private hiddenLines: ReadonlySet<number>;
 
   // Lazily built (first query) so update() flushes stay cheap.
   private built = false;
@@ -168,9 +174,41 @@ export class SurveyGeometryIndex {
   private projMaxY: Float32Array = new Float32Array(0);
   private cachedCameraKey: string | null = null;
 
-  constructor(data: SurveyData, gpsOrigin: GpsOrigin | null) {
+  constructor(
+    data: SurveyData,
+    gpsOrigin: GpsOrigin | null,
+    hiddenLines: ReadonlySet<number> = EMPTY_HIDDEN_LINES,
+  ) {
     this.data = data;
     this.gpsOrigin = gpsOrigin;
+    this.hiddenLines = hiddenLines;
+  }
+
+  /** True when this index was built for the exact same immutable `SurveyData`
+   *  and GPS origin, so a visibility-only flush can reuse it in place. */
+  matches(data: SurveyData, gpsOrigin: GpsOrigin | null): boolean {
+    return this.data === data && sameGpsOrigin(this.gpsOrigin, gpsOrigin);
+  }
+
+  /** Swap the hidden-line visibility mask in O(1) without invalidating the
+   *  station lookup, world AABBs, or projected screen AABBs. */
+  setHiddenLines(hiddenLines: ReadonlySet<number>): void {
+    this.hiddenLines = hiddenLines;
+  }
+
+  /** Reuse `prev` when `(data, gpsOrigin)` match (updating its mask in O(1)),
+   *  otherwise construct a fresh index for the new geometry. */
+  static sync(
+    prev: SurveyGeometryIndex | null,
+    data: SurveyData,
+    gpsOrigin: GpsOrigin | null,
+    hiddenLines: ReadonlySet<number> = EMPTY_HIDDEN_LINES,
+  ): SurveyGeometryIndex {
+    if (prev && prev.matches(data, gpsOrigin)) {
+      prev.setHiddenLines(hiddenLines);
+      return prev;
+    }
+    return new SurveyGeometryIndex(data, gpsOrigin, hiddenLines);
   }
 
   private ensureBuilt(): void {
@@ -373,6 +411,7 @@ export class SurveyGeometryIndex {
     let covering: NearestStationHit | null = null;
     let coveringRank = 0;
     for (const sid of lineIds) {
+      if (this.hiddenLines.has(sid)) continue;
       const idxs = this.lineStationIdxs.get(sid);
       if (!idxs) continue;
       const kinds = opts.visibleKinds;
@@ -433,6 +472,7 @@ export class SurveyGeometryIndex {
     let covering: NearestShotHit | null = null;
     let coveringRank = 0;
     for (const sid of lineIds) {
+      if (this.hiddenLines.has(sid)) continue;
       const line = this.lineById.get(sid);
       const lookup = this.stationLookup.get(sid);
       if (!line || !lookup) continue;
@@ -513,37 +553,42 @@ export class SurveyGeometryIndex {
       this.cachedCameraKey = camera ? camera.key : null;
     }
     const out = new Set<number>();
+    const hidden = this.hiddenLines;
     for (let i = 0; i < this.boundsCount; i++) {
+      const sid = this.boundsSid[i]!;
+      if (hidden.has(sid)) continue;
       if (
         this.projMaxX[i]! >= minX &&
         this.projMinX[i]! <= maxX &&
         this.projMaxY[i]! >= minY &&
         this.projMinY[i]! <= maxY
       ) {
-        out.add(this.boundsSid[i]!);
+        out.add(sid);
       }
     }
     return out;
   }
 
-  /** Map coords of one station by ref, or null if unknown. Used by the
-   *  interact overlay to place individual highlight features. */
+  /** Map coords of one station by ref, or null if unknown or hidden. Used by
+   *  the interact overlay and loop-closure features. */
   stationCoords(ref: StationRef): [number, number] | null {
+    if (this.hiddenLines.has(ref.line_id)) return null;
     this.ensureBuilt();
     const g = this.stationLookup.get(ref.line_id)?.get(ref.station_index);
     return g === undefined ? null : this.stationLngLat(g);
   }
 
-  /** Global station index by ref, or null. */
+  /** Global station index by ref, or null if unknown or hidden. */
   stationGlobalIndex(ref: StationRef): number | null {
+    if (this.hiddenLines.has(ref.line_id)) return null;
     this.ensureBuilt();
     const g = this.stationLookup.get(ref.line_id)?.get(ref.station_index);
     return g === undefined ? null : g;
   }
 
   /**
-   * Endpoints + global index of one shot by (lineId, shotId), or null.
-   * Used by the interact overlay to draw individual shot highlights.
+   * Endpoints + global index of one shot by (lineId, shotId), or null if
+   * unknown or hidden. Used by the interact overlay to draw shot highlights.
    */
   shotGeometry(
     lineId: number,
@@ -556,6 +601,7 @@ export class SurveyGeometryIndex {
     /** Raw flags byte, so callers can resolve the exact kind (#27). */
     kindFlags: number;
   } | null {
+    if (this.hiddenLines.has(lineId)) return null;
     this.ensureBuilt();
     const line = this.lineById.get(lineId);
     const lookup = this.stationLookup.get(lineId);
@@ -601,6 +647,7 @@ export class SurveyGeometryIndex {
     const out: Array<{ from: [number, number]; to: [number, number] }> = [];
     if (fids.size === 0) return out;
     for (const line of this.data.lines) {
+      if (this.hiddenLines.has(line.id)) continue;
       const lookup = this.stationLookup.get(line.id);
       if (!lookup) continue;
       for (let i = 0; i < line.shotCount; i++) {
@@ -643,6 +690,7 @@ export class SurveyGeometryIndex {
     const stations: Array<{ lineId: number; stationIndex: number; lngLat: [number, number] }> = [];
     for (let g = 0; g < this.data.stationCount; g++) {
       const lineId = this.data.stationLineIds[g]!;
+      if (this.hiddenLines.has(lineId)) continue;
       const stationIndex = this.data.stationIndices[g]!;
       if (!this.isStationVisible(lineId, stationIndex, visibleKinds)) continue;
       stations.push({ lineId, stationIndex, lngLat: this.stationLngLat(g) });
@@ -654,6 +702,7 @@ export class SurveyGeometryIndex {
       to: [number, number];
     }> = [];
     for (const line of this.data.lines) {
+      if (this.hiddenLines.has(line.id)) continue;
       const lookup = this.stationLookup.get(line.id);
       if (!lookup) continue;
       for (let i = 0; i < line.shotCount; i++) {
@@ -698,6 +747,7 @@ export class SurveyGeometryIndex {
       to: [number, number];
     }>;
   } {
+    if (this.hiddenLines.has(lineId)) return { stations: [], shots: [] };
     this.ensureBuilt();
     const line = this.lineById.get(lineId);
     const lookup = this.stationLookup.get(lineId);
@@ -749,6 +799,7 @@ export class SurveyGeometryIndex {
    *  The public form of the per-kind rule the resolvers use internally, so
    *  callers outside the index cannot drift from the circle shader (#27). */
   isStationDrawn(ref: StationRef, visible: VisibleKinds): boolean {
+    if (this.hiddenLines.has(ref.line_id)) return false;
     this.ensureBuilt();
     return this.isStationVisible(ref.line_id, ref.station_index, visible);
   }
@@ -758,8 +809,9 @@ export class SurveyGeometryIndex {
     return (this.stationKindMask(ref.line_id).get(ref.station_index) ?? 3) !== 0;
   }
 
-  /** Line metadata by id (color lookup for overlay styling). */
+  /** Line metadata by id (color lookup for overlay styling), or undefined if hidden. */
   line(lineId: number): LineMetadata | undefined {
+    if (this.hiddenLines.has(lineId)) return undefined;
     this.ensureBuilt();
     return this.lineById.get(lineId);
   }

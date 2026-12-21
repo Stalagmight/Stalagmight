@@ -30,7 +30,7 @@ import { type SurveyData, shotKindFromFlags } from '../../../../types/survey-dat
 import { metersToMapCoords } from '../../../../utils/coordinates';
 import { lngLatToMercator } from '../mercatorCoords';
 import { packCssColor, type Rgba8 } from './colorPack';
-import { buildStationLookup, computeStationAllReference, projectStationsRel } from './tessellate';
+import { buildStationLookup, computeStationAllReference, projectStationsRel, type StationRel } from './tessellate';
 import { junctionSlots, mergedStationLabels } from './labelMergeGroups';
 import { LABEL_KIND, LABEL_FLAG, type LabelKind } from './labelShaders';
 import { shapeLabel, type ShapedLabel, type ShapeCache } from './labelLayout';
@@ -147,6 +147,23 @@ export interface LabelBuildContext {
    * so names declutter, decimate, dim and hide exactly like the IDs do.
    */
   stationLabelText?: StationLabelText | undefined;
+  /** Lines hidden by hidden Sections (#327, #844 P7): skipped from all label
+   *  kinds (including closure error labels touching a hidden line and merge-
+   *  group representative election) so hidden sections never emit labels or
+   *  occupy declutter space. */
+  hiddenLines?: ReadonlySet<number> | undefined;
+  /** Precomputed geometry products from `SurveyCustomController` when built
+   *  against the same `(data, gpsOrigin, anchor)`, avoiding a full-survey
+   *  lookup / all-reference / projection pass on label rebuilds. */
+  precomputed?: {
+    anchorX: number;
+    anchorY: number;
+    stationRel: StationRel;
+    lookup: Map<number, Map<number, number>>;
+    allReference: Float32Array;
+    lineBounds?: Float32Array | undefined;
+    lineRanges?: Uint32Array | undefined;
+  } | null | undefined;
 }
 
 /**
@@ -257,12 +274,21 @@ export function buildLabelDescriptors(
   // A list of rects keeps anchors inside ANY of them (the reservations around
   // each jump / reference line name, see labelReveal's `reserved`).
   const inView = viewport === undefined ? () => true : anchorFilter(viewport);
-  const lookup = buildStationLookup(data);
+  const singleViewport =
+    viewport !== undefined && !Array.isArray(viewport) ? (viewport as ViewportRel) : null;
+  const hidden = ctx.hiddenLines && ctx.hiddenLines.size > 0 ? ctx.hiddenLines : null;
+  const pre =
+    ctx.precomputed &&
+    ctx.precomputed.anchorX === anchorX &&
+    ctx.precomputed.anchorY === anchorY
+      ? ctx.precomputed
+      : null;
+  const lookup = pre ? pre.lookup : buildStationLookup(data);
   // allRef[g] is the per-station kind mask (#27): 0 = a Normal shot touches it,
   // 1 = only Jumps, 2 = only References, 3 = both / no legs. Carried into the
   // label flags per-kind rather than collapsed, so a station label cannot
   // outlive the station marker it sits on.
-  const allRef = computeStationAllReference(data, lookup);
+  const allRef = pre ? pre.allReference : computeStationAllReference(data, lookup);
   const kindFlagsOfMask = (mask: number): number => {
     if (mask === 0) return 0;
     return (
@@ -271,7 +297,22 @@ export function buildLabelDescriptors(
     );
   };
   const stationKindFlags = (g: number): number => kindFlagsOfMask(allRef[g]!);
-  const stationRel = projectStationsRel(data, gpsOrigin, anchorX, anchorY);
+  const stationRel = pre ? pre.stationRel : projectStationsRel(data, gpsOrigin, anchorX, anchorY);
+  const lineBounds = pre?.lineBounds ?? null;
+  const lineRanges = pre?.lineRanges ?? null;
+  // Conservative mercator margin (~4 km at equator) so line-AABB rejection can
+  // never drop a shot midpoint or station inside `singleViewport`.
+  const VP_MARGIN = 1e-4;
+  const lineOverlapsViewport = (si: number): boolean => {
+    if (singleViewport === null || lineBounds === null) return true;
+    const o = si * 4;
+    return (
+      lineBounds[o + 2]! >= singleViewport.minX - VP_MARGIN &&
+      lineBounds[o]! <= singleViewport.maxX + VP_MARGIN &&
+      lineBounds[o + 3]! >= singleViewport.minY - VP_MARGIN &&
+      lineBounds[o + 1]! <= singleViewport.maxY + VP_MARGIN
+    );
+  };
   const { colorCtx } = ctx;
 
   // ─── Shot labels (+ shot comments, shot error labels) ─────────
@@ -280,7 +321,16 @@ export function buildLabelDescriptors(
   const errors = ctx.errors && ctx.themeColors ? ctx.errors : null;
   const wantShotError = errors !== null && wants(LABEL_KIND.SHOT_ERROR);
   let globalShotOrdinal = 0;
-  if (wantShotLabel || wantShotComment || wantShotError) for (const line of data.lines) {
+  if (wantShotLabel || wantShotComment || wantShotError) for (let si = 0; si < data.lines.length; si++) {
+    const line = data.lines[si]!;
+    if (hidden?.has(line.id)) {
+      globalShotOrdinal += lineRanges ? lineRanges[si * 2 + 1]! : line.shotCount;
+      continue;
+    }
+    if (lineRanges !== null && !lineOverlapsViewport(si)) {
+      globalShotOrdinal += lineRanges[si * 2 + 1]!;
+      continue;
+    }
     const inner = lookup.get(line.id);
     if (!inner) continue;
     for (let i = 0; i < line.shotCount; i++) {
@@ -288,6 +338,21 @@ export function buildLabelDescriptors(
       const fromG = inner.get(i);
       const toG = inner.get(i + 1);
       if (fromG === undefined || toG === undefined) continue;
+      if (singleViewport !== null) {
+        const fxRel = stationRel[fromG * 2]!;
+        const fyRel = stationRel[fromG * 2 + 1]!;
+        const txRel = stationRel[toG * 2]!;
+        const tyRel = stationRel[toG * 2 + 1]!;
+        if (
+          (fxRel < singleViewport.minX - VP_MARGIN && txRel < singleViewport.minX - VP_MARGIN) ||
+          (fxRel > singleViewport.maxX + VP_MARGIN && txRel > singleViewport.maxX + VP_MARGIN) ||
+          (fyRel < singleViewport.minY - VP_MARGIN && tyRel < singleViewport.minY - VP_MARGIN) ||
+          (fyRel > singleViewport.maxY + VP_MARGIN && tyRel > singleViewport.maxY + VP_MARGIN)
+        ) {
+          globalShotOrdinal++;
+          continue;
+        }
+      }
       const shotKind = shotKindFromFlags(data.shotFlags[shotGlobalIdx]!);
       // Carry WHICH virtual kind, not just "virtual": the two hide independently
       // (#27), so a single shared bit orphans one kind's labels over collapsed
@@ -365,23 +430,38 @@ export function buildLabelDescriptors(
   const wantStationComment = wants(LABEL_KIND.STATION_COMMENT);
   const namesMode = ctx.stationLabelText === 'name';
   if (wantStationLabel || wantStationComment) {
-    // Per-line min station index == the "first in line" predicate; the max is
-    // its counterpart, which a merge group's representative avoids next.
+    // Per-line min/max station index computed lazily via `lookup` when scoping
+    // by `lineBounds`, so an on-screen label rebuild on a 100k-station survey
+    // never scans all 100k stations just to populate endpoints for off-screen
+    // lines.
     const lineMinIndex = new Map<number, number>();
     const lineMaxIndex = new Map<number, number>();
-    for (let g = 0; g < data.stationCount; g++) {
-      const sid = data.stationLineIds[g]!;
-      const idx = data.stationIndices[g]!;
-      const cur = lineMinIndex.get(sid);
-      if (cur === undefined || idx < cur) lineMinIndex.set(sid, idx);
-      const top = lineMaxIndex.get(sid);
-      if (top === undefined || idx > top) lineMaxIndex.set(sid, idx);
+    const ensureLineExtrema = (sid: number): void => {
+      if (lineMinIndex.has(sid)) return;
+      const inner = lookup.get(sid);
+      if (!inner) return;
+      let min = Infinity;
+      let max = -Infinity;
+      for (const idx of inner.keys()) {
+        if (idx < min) min = idx;
+        if (idx > max) max = idx;
+      }
+      if (min <= max) {
+        lineMinIndex.set(sid, min);
+        lineMaxIndex.set(sid, max);
+      }
+    };
+    const scopedByLine = singleViewport !== null && lineBounds !== null;
+    if (!scopedByLine) {
+      for (let g = 0; g < data.stationCount; g++) {
+        const sid = data.stationLineIds[g]!;
+        const idx = data.stationIndices[g]!;
+        const cur = lineMinIndex.get(sid);
+        if (cur === undefined || idx < cur) lineMinIndex.set(sid, idx);
+        const top = lineMaxIndex.get(sid);
+        if (top === undefined || idx > top) lineMaxIndex.set(sid, idx);
+      }
     }
-    // IDs mode draws the Station ID the slot shows (RS 6: a foreign slot
-    // shows its kept station's), never the station's position in its line. A
-    // loop end (a station a loop closure shows as its other end) is never
-    // labelled, by name, Station ID or comment: its kept end's label says it
-    // (RS 6, M-P2-10), and its point is still drawn and selectable.
     const shownSlots = data.stationShown;
     const loopEnd = (g: number): boolean => shownSlots?.get(g)?.loop_end === true;
     const labelText = (g: number): string | null => {
@@ -392,11 +472,24 @@ export function buildLabelDescriptors(
     };
     // A junction is one station: ONE label per Station ID, drawn for its
     // representative slot (`labelMergeGroups.ts`); the other slots draw none.
+    // When scoped by line, lazily populate min/max for any line touched by a
+    // junction before electing representatives.
+    if (scopedByLine && wantStationLabel) {
+      for (const g of junctionSlots(data, hidden ?? undefined)) {
+        ensureLineExtrema(data.stationLineIds[g]!);
+      }
+    }
     const merged = wantStationLabel
-      ? mergedStationLabels(data, lineMinIndex, lineMaxIndex, (m) => labelText(m) !== null)
+      ? mergedStationLabels(data, lineMinIndex, lineMaxIndex, (m) => labelText(m) !== null, hidden ?? undefined)
       : null;
-    for (let g = 0; g < data.stationCount; g++) {
+
+    const visitStation = (g: number): void => {
       const sid = data.stationLineIds[g]!;
+      if (hidden?.has(sid)) return;
+      const ax = stationRel[g * 2]!;
+      const ay = stationRel[g * 2 + 1]!;
+      if (!inView(ax, ay)) return;
+      ensureLineExtrema(sid);
       const stationIndex = data.stationIndices[g]!;
       const z = data.stationCoords[g * 3 + 2]!;
       const group = merged?.members.get(g);
@@ -405,14 +498,12 @@ export function buildLabelDescriptors(
         if (stationIndex === lineMinIndex.get(sid)) flags |= LABEL_FLAG.FIRST_IN_LINE;
         flags |= stationKindFlags(g);
       } else {
-        // The group's label stands for every member: always shown when any
-        // member starts its line (the first-in-line rule), and hidden with
-        // the shots only when every member would be (a Normal shot at any
-        // member keeps it; otherwise the kinds touching them all).
         let mask = 0;
         let normal = false;
         for (const m of group) {
-          if (data.stationIndices[m] === lineMinIndex.get(data.stationLineIds[m]!)) {
+          const mSid = data.stationLineIds[m]!;
+          ensureLineExtrema(mSid);
+          if (data.stationIndices[m] === lineMinIndex.get(mSid)) {
             flags |= LABEL_FLAG.FIRST_IN_LINE;
           }
           if (allRef[m] === 0) normal = true;
@@ -420,11 +511,8 @@ export function buildLabelDescriptors(
         }
         flags |= kindFlagsOfMask(normal ? 0 : mask);
       }
-      const ax = stationRel[g * 2]!;
-      const ay = stationRel[g * 2 + 1]!;
-      const stationInView = inView(ax, ay);
       const represents = merged === null || merged.representative[g] === g;
-      const stationText = wantStationLabel && stationInView && represents ? labelText(g) : null;
+      const stationText = wantStationLabel && represents ? labelText(g) : null;
       if (stationText !== null) descriptors.push({
         kind: LABEL_KIND.STATION_LABEL,
         text: stationText,
@@ -439,7 +527,7 @@ export function buildLabelDescriptors(
         ...(group !== undefined ? { stationGroup: group } : {}),
       });
       const stationComment =
-        wantStationComment && stationInView && !loopEnd(g) ? data.stationComments.get(g) : undefined;
+        wantStationComment && !loopEnd(g) ? data.stationComments.get(g) : undefined;
       if (stationComment !== undefined) {
         descriptors.push({
           kind: LABEL_KIND.STATION_COMMENT,
@@ -450,16 +538,24 @@ export function buildLabelDescriptors(
             ? ctx.commentColor(`${sid}:st${stationIndex}`)
             : packCssColor(colorCtx.labelColor),
           ordinal: 0,
-          // Mirror the station label: an all-reference station's comment carries
-          // ALL_REFERENCE so the hide-reference uniform collapses it with its
-          // geometry (the station comment shows below the station label). Without
-          // it the comment orphans when reference shots are hidden.
           flags: stationKindFlags(g),
           lineId: sid,
           stationGlobal: g,
           stationIndex,
         });
       }
+    };
+
+    if (scopedByLine) {
+      for (let si = 0; si < data.lines.length; si++) {
+        const line = data.lines[si]!;
+        if (hidden?.has(line.id) || !lineOverlapsViewport(si)) continue;
+        const inner = lookup.get(line.id);
+        if (!inner) continue;
+        for (const g of inner.values()) visitStation(g);
+      }
+    } else {
+      for (let g = 0; g < data.stationCount; g++) visitStation(g);
     }
   }
 
@@ -467,6 +563,7 @@ export function buildLabelDescriptors(
   // One per closure, at the midpoint of its two stations (a single point in
   // the Closures Computed View, where a closed loop's ends coincide).
   if (errors !== null && closureErrorLabelsOn(errors) && wants(LABEL_KIND.CLOSURE_ERROR)) for (const closure of errors.closures) {
+    if (hidden && (hidden.has(closure.station_a.line_id) || hidden.has(closure.station_b.line_id))) continue;
     const gA = lookup.get(closure.station_a.line_id)?.get(closure.station_a.station_index);
     const gB = lookup.get(closure.station_b.line_id)?.get(closure.station_b.station_index);
     if (gA === undefined || gB === undefined) continue;
@@ -500,10 +597,12 @@ export function buildLabelDescriptors(
   // station would otherwise take that label's spot at every zoom, since both
   // labels are offset in em from one point, RS-FX8 N1) and not a loop end
   // (which sits on, or beside, its kept end's label).
-  const shared = wants(LABEL_KIND.LINE_NAME) ? junctionSlots(data) : null;
+  const shared = wants(LABEL_KIND.LINE_NAME) ? junctionSlots(data, hidden ?? undefined) : null;
   const sharedPoint = (g: number): boolean =>
     shared?.has(g) === true || data.stationShown?.get(g)?.loop_end === true;
-  if (wants(LABEL_KIND.LINE_NAME)) for (const line of data.lines) {
+  if (wants(LABEL_KIND.LINE_NAME)) for (let si = 0; si < data.lines.length; si++) {
+    const line = data.lines[si]!;
+    if (hidden?.has(line.id) || !lineOverlapsViewport(si)) continue;
     const inner = lookup.get(line.id);
     if (!inner || inner.size === 0) continue;
     // Prefer a NON-reference station (so the name doesn't float when

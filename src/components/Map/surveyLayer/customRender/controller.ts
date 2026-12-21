@@ -53,7 +53,18 @@ import {
 } from './tessellate';
 import { makeColorResolvers } from './colorResolvers';
 import { makePreviewResolvers, segmentShotOrder, writePreviewColors } from './previewResolvers';
-import { planIncrementalUpdate, planColorOnlyUpdate, coalesceVertexRuns } from './incremental';
+import {
+  planIncrementalUpdate,
+  planColorOnlyUpdate,
+  coalesceVertexRuns,
+  sameGpsOrigin,
+  sameColorGlobals,
+} from './incremental';
+import {
+  EMPTY_HIDDEN_LINES,
+  diffHiddenLineIds,
+  applyHiddenLinesToBuffers,
+} from './visibilityMask';
 import { SurveyCustomLayer, type CustomRenderData } from './surveyCustomLayer';
 import {
   highlightSizeMul,
@@ -134,6 +145,57 @@ export interface CustomSyncParams {
   /** Features to omit from the buffers, mirroring the stock bulk layers'
    *  move-drag setFilter exclusions. Absent / undefined = draw everything. */
   exclude?: CustomRenderExclusion | undefined;
+  /** Lines hidden by hidden Sections (#327, #844 P7). Evaluated as a visibility
+   *  mask via `a_hide` over shared uncompacted geometry buffers so toggling a
+   *  section updates only the changed lines' hide vertex ranges via
+   *  `gl.bufferSubData` instead of compacting `SurveyData` or rebuilding GPU
+   *  buffers. Absent / empty = all lines visible. */
+  hiddenLineIds?: ReadonlySet<number> | undefined;
+}
+
+/** Precomputed projection + lookup products cached on the geometry controller,
+ *  shared with `SurveyLabelController` so label rebuilds skip re-scanning and
+ *  re-projecting the whole survey when the geometry did not change. */
+export interface CachedCustomGeometry {
+  anchorX: number;
+  anchorY: number;
+  stationRel: StationRel;
+  lookup: Map<number, Map<number, number>>;
+  allReference: Float32Array;
+  /** Per-line anchor-relative mercator AABB `[minX, minY, maxX, maxY]` in
+   *  `surveyData.lines` declaration order (4 floats per line). */
+  lineBounds: Float32Array;
+  /** Per-line `[segStart, segCount]` from `LineBuffers.lineRanges` so label
+   *  ordinal accounting can skip off-viewport lines in O(1). */
+  lineRanges: Uint32Array;
+}
+
+/** Write line `si`'s anchor-relative mercator station AABB into `bounds[si*4..]`. */
+function writeLineBounds(
+  bounds: Float32Array,
+  si: number,
+  inner: ReadonlyMap<number, number> | undefined,
+  stationRel: StationRel,
+): void {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  if (inner) {
+    for (const g of inner.values()) {
+      const x = stationRel[g * 2]!;
+      const y = stationRel[g * 2 + 1]!;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  const o = si * 4;
+  bounds[o] = minX;
+  bounds[o + 1] = minY;
+  bounds[o + 2] = maxX;
+  bounds[o + 3] = maxY;
 }
 
 export type { CustomRenderExclusion } from './tessellate';
@@ -254,6 +316,13 @@ export class SurveyCustomController {
    *  per-vertex hide flag over the FULL buffers instead of omitting features (a
    *  rebuild), and re-applied on every build so a mid-drag flush stays hidden. */
   private hideState: CustomRenderExclusion = EMPTY_EXCLUSION;
+  /** Lines hidden by hidden Sections (#327, #844 P7), applied via the same
+   *  per-vertex `a_hide` attribute as drag-hide so both compose cleanly without
+   *  compacting `SurveyData` or rebuilding buffers. */
+  private sectionHiddenLines: ReadonlySet<number> = EMPTY_HIDDEN_LINES;
+  /** Line id -> declaration index in `lastSurveyData.lines`, for O(1) lookup of
+   *  changed lines' vertex ranges in `lineBufs.lineRanges`. */
+  private lineIdxById: Map<number, number> | null = null;
   /** The three line-emphasis sources, merged per line into a highlight
    *  LEVEL (hover 2 > selection 1 > none 0) applied as the per-vertex highlight
    *  flag and re-applied on every build so a mid-interaction flush stays
@@ -284,6 +353,7 @@ export class SurveyCustomController {
   private previewOrder: { data: CustomRenderData; order: Uint32Array } | null = null;
   private lastStationRel: StationRel | null = null;
   private lastAllReference: Float32Array | null = null;
+  private lastLineBounds: Float32Array | null = null;
 
   constructor(
     map: MaplibreMap,
@@ -309,26 +379,70 @@ export class SurveyCustomController {
     // A disposed (unmounted) or fatal (dead GL) controller never rebuilds.
     if (this.disposed || this.fatal) return;
     const prevParams = this.lastParams;
+    const prevHidden = this.sectionHiddenLines;
+    const nextHidden = params.hiddenLineIds ?? EMPTY_HIDDEN_LINES;
     this.lastParams = params;
-    // Fast paths (active layer + a prior snapshot to diff against): a geometry
-    // edit that left the SoA layout unchanged re-emits just the changed lines;
-    // a pure global recolor (overlay / theme / depth-mode toggle) with unchanged
-    // geometry re-uploads just the two color buffers. Either beats a full rebuild.
+    this.sectionHiddenLines = nextHidden;
+    // Fast paths (active layer + a prior snapshot to diff against):
+    //  0. Pure visibility / size-only / no-op sync on identical SurveyData:
+    //     skip O(N) layout/anchor/coord scans and sub-upload only the changed
+    //     lines' `a_hide` ranges (#844 P7).
+    //  1. Incremental edit: re-emit only the changed lines' vertex ranges.
+    //  2. Color-only global recolor: re-upload only the color buffers.
+    // Either beats a full rebuild.
     if (this.active && this.layer && prevParams) {
       if (this.previewed) {
         // A preview left approximate colours behind: recolour exactly (or, if the
         // geometry moved under the preview, fall through to a full build).
         this.previewed = false;
-        if (this.tryColorOnly(prevParams, params, true)) return;
+        if (this.tryColorOnly(prevParams, params, true)) {
+          this.applySectionHideDelta(prevHidden, nextHidden);
+          return;
+        }
       } else {
-        if (this.tryIncremental(prevParams, params)) return;
-        if (this.tryColorOnly(prevParams, params)) return;
+        if (this.tryVisibilityOnly(prevParams, params, prevHidden, nextHidden)) return;
+        if (this.tryIncremental(prevParams, params)) {
+          this.applySectionHideDelta(prevHidden, nextHidden);
+          return;
+        }
+        if (this.tryColorOnly(prevParams, params)) {
+          this.applySectionHideDelta(prevHidden, nextHidden);
+          return;
+        }
       }
     }
     this.previewed = false;
     const data = this.build(params);
     if (!this.active) this.enable(data);
     else this.layer?.update(data);
+  }
+
+  /**
+   * Read-only view of the controller's cached projection + lookup products when
+   * they match `(surveyData, gpsOrigin)`, so `SurveyLabelController` can reuse
+   * them without re-scanning and re-projecting the whole survey.
+   */
+  getCachedGeometry(surveyData: SurveyData, gpsOrigin: GpsOrigin | null): CachedCustomGeometry | null {
+    if (
+      !this.lastData ||
+      !this.lastStationRel ||
+      !this.lastLookup ||
+      !this.lastAllReference ||
+      !this.lastLineBounds ||
+      this.lastSurveyData !== surveyData ||
+      !sameGpsOrigin(this.lastParams?.gpsOrigin ?? null, gpsOrigin)
+    ) {
+      return null;
+    }
+    return {
+      anchorX: this.lastData.anchorX,
+      anchorY: this.lastData.anchorY,
+      stationRel: this.lastStationRel,
+      lookup: this.lastLookup,
+      allReference: this.lastAllReference,
+      lineBounds: this.lastLineBounds,
+      lineRanges: this.lastData.line.lineRanges,
+    };
   }
 
   /** Mirror setShowShots: show/hide the custom-rendered shots. Cheap - flips a
@@ -572,13 +686,22 @@ export class SurveyCustomController {
       circleMB: +(circle.byteLength / 1048576).toFixed(2),
       totalMB: +(totalBytes / 1048576).toFixed(2),
     });
-    // Cache products so setDimming / setDragHide / the incremental edit path can
-    // recompute just the affected arrays in place.
+    // Cache products so setDimming / setDragHide / visibility-mask / incremental
+    // paths can recompute just the affected arrays in place.
+    const lineIdxById = new Map<number, number>();
+    const lineBounds = new Float32Array(surveyData.lines.length * 4);
+    for (let i = 0; i < surveyData.lines.length; i++) {
+      const id = surveyData.lines[i]!.id;
+      lineIdxById.set(id, i);
+      writeLineBounds(lineBounds, i, lookup.get(id), stationRel);
+    }
     this.lastData = data;
     this.lastLookup = lookup;
     this.lastSurveyData = surveyData;
     this.lastStationRel = stationRel;
     this.lastAllReference = allReference;
+    this.lineIdxById = lineIdxById;
+    this.lastLineBounds = lineBounds;
     return data;
   }
 
@@ -636,7 +759,7 @@ export class SurveyCustomController {
   }
 
   /** True when a drag is hiding some feature (drag active). */
-  private hasHide(): boolean {
+  private hasDragHide(): boolean {
     return (
       (this.hideState.lineIds?.size ?? 0) > 0 ||
       (this.hideState.stationGlobalIndices?.size ?? 0) > 0 ||
@@ -644,21 +767,33 @@ export class SurveyCustomController {
     );
   }
 
-  /** Per-station / per-shot hide predicates for the current {@link hideState}:
-   *  a feature hides when its line, its global station index, or its global
-   *  shot index is in the drag-exclusion set. Mirrors the build-time exclusion
-   *  skip so a marked vertex collapses exactly where an omitted one would vanish. */
+  /** True when either a hidden Section or an active drag is hiding features. */
+  private hasHide(): boolean {
+    return this.sectionHiddenLines.size > 0 || this.hasDragHide();
+  }
+
+  /** Per-station / per-shot hide predicates combining hidden Sections and the
+   *  active drag-exclusion set: a feature hides when its line is section-hidden
+   *  OR its line / global station index / global shot index is drag-excluded. */
   private hidePredicates(surveyData: SurveyData): {
     hideForStation: (g: number) => boolean;
     hideForShot: (globalShotIdx: number, lineId: number) => boolean;
   } {
     const { lineIds, stationGlobalIndices, shotGlobalIndices } = this.hideState;
+    const sectionHidden = this.sectionHiddenLines;
     return {
-      hideForStation: (g: number): boolean =>
-        stationGlobalIndices?.has(g) === true ||
-        lineIds?.has(surveyData.stationLineIds[g]!) === true,
+      hideForStation: (g: number): boolean => {
+        const sid = surveyData.stationLineIds[g]!;
+        return (
+          sectionHidden.has(sid) ||
+          stationGlobalIndices?.has(g) === true ||
+          lineIds?.has(sid) === true
+        );
+      },
       hideForShot: (globalShotIdx: number, lineId: number): boolean =>
-        shotGlobalIndices?.has(globalShotIdx) === true || lineIds?.has(lineId) === true,
+        sectionHidden.has(lineId) ||
+        shotGlobalIndices?.has(globalShotIdx) === true ||
+        lineIds?.has(lineId) === true,
     };
   }
 
@@ -765,19 +900,107 @@ export class SurveyCustomController {
       return;
     }
     const survey = this.lastSurveyData;
-    // The live drag path never uses a build-time exclusion, so the hide arrays
-    // span the full (uncompacted) buffers; computeLine/CircleDim double as the
-    // per-vertex flag builders for any predicate.
-    const lineHide = this.hasHide()
-      ? computeLineDim(survey, this.lastLookup, this.hidePredicates(survey).hideForShot)
+    const exclude = this.lastParams?.exclude;
+    // Combine section-hidden lines with drag-hide so ending a drag never
+    // unhides hidden Sections.
+    const hides = this.hasHide() ? this.hidePredicates(survey) : null;
+    const lineHide = hides
+      ? computeLineDim(survey, this.lastLookup, hides.hideForShot, exclude)
       : new Float32Array(this.lastData.line.vertexCount);
-    const circleHide = this.hasHide()
-      ? computeCircleDim(survey, this.hidePredicates(survey).hideForStation)
+    const circleHide = hides
+      ? computeCircleDim(survey, hides.hideForStation, exclude)
       : new Float32Array(this.lastData.circle.vertexCount);
     this.lastData.line.hide = lineHide;
     this.lastData.circle.hide = circleHide;
     this.layer.updateHide(lineHide, circleHide);
     this.map.triggerRepaint();
+  }
+
+  /**
+   * Fast path when `SurveyData` identity, GPS origin, and color globals are
+   * all unchanged (e.g. hiding/showing a Section, temporary reveal on click,
+   * or a style-size update). Avoids the O(N) layout/anchor/coord scans of
+   * `planIncrementalUpdate` and sub-uploads only the changed lines' `a_hide`
+   * ranges via `gl.bufferSubData` (#844 P7).
+   */
+  private tryVisibilityOnly(
+    prevParams: CustomSyncParams,
+    params: CustomSyncParams,
+    prevHidden: ReadonlySet<number>,
+    nextHidden: ReadonlySet<number>,
+  ): boolean {
+    if (!this.lastData || !this.layer || !this.lastSurveyData) return false;
+    if (prevParams.exclude || params.exclude) return false;
+    if (params.surveyData !== this.lastSurveyData) return false;
+    if (!sameGpsOrigin(prevParams.gpsOrigin, params.gpsOrigin)) return false;
+    if (!sameColorGlobals(prevParams.colorCtx, params.colorCtx)) return false;
+
+    const sizes = this.sizeFields(params);
+    const sizeChanged =
+      this.lastData.lineHalfWidthPx !== sizes.lineHalfWidthPx ||
+      this.lastData.circleRadiusPx !== sizes.circleRadiusPx ||
+      this.lastData.circleStrokePx !== sizes.circleStrokePx ||
+      this.lastData.aaPx !== sizes.aaPx ||
+      this.lastData.lineHoverWidthMul !== sizes.lineHoverWidthMul ||
+      this.lastData.lineSelectWidthMul !== sizes.lineSelectWidthMul ||
+      this.lastData.circleHoverSizeMul !== sizes.circleHoverSizeMul ||
+      this.lastData.circleSelectSizeMul !== sizes.circleSelectSizeMul;
+    if (sizeChanged) Object.assign(this.lastData, sizes);
+
+    const hideChanged = this.applySectionHideDelta(prevHidden, nextHidden);
+    if (sizeChanged && !hideChanged) this.map.triggerRepaint();
+    return true;
+  }
+
+  /**
+   * Patch and sub-upload ONLY the `a_hide` vertex ranges for lines whose
+   * hidden state flipped between `prevHidden` and `nextHidden`. Returns true
+   * when any GPU hide upload was performed.
+   */
+  private applySectionHideDelta(
+    prevHidden: ReadonlySet<number>,
+    nextHidden: ReadonlySet<number>,
+  ): boolean {
+    const changed = diffHiddenLineIds(prevHidden, nextHidden);
+    if (changed.length === 0) return false;
+    const layer = this.layer;
+    const data = this.lastData;
+    const lookup = this.lastLookup;
+    const survey = this.lastSurveyData;
+    const lineIdxById = this.lineIdxById;
+    if (!this.active || !layer || !data || !lookup || !survey || !lineIdxById) return false;
+    if (this.lastParams?.exclude) return false;
+
+    const hasDrag = this.hasDragHide();
+    const { hideForShot, hideForStation } = this.hidePredicates(survey);
+    const delta = applyHiddenLinesToBuffers(
+      changed,
+      nextHidden,
+      survey,
+      lineIdxById,
+      lookup,
+      data.line,
+      data.circle,
+      hasDrag,
+      hideForShot,
+      hideForStation,
+    );
+    if (!delta.anyChanged) return false;
+
+    if (delta.lineRuns === null || delta.circleRuns === null) {
+      // Many fragmented lines changed: one full hide upload beats dozens of
+      // tiny sub-uploads.
+      layer.updateHide(data.line.hide, data.circle.hide);
+    } else {
+      for (const [vStart, vCount] of delta.lineRuns) {
+        layer.uploadLineHideRange(vStart, vCount);
+      }
+      for (const [vStart, vCount] of delta.circleRuns) {
+        layer.uploadCircleHideRange(vStart, vCount);
+      }
+    }
+    this.map.triggerRepaint();
+    return true;
   }
 
   /**
@@ -972,6 +1195,7 @@ export class SurveyCustomController {
         }
       }
       recomputeLineShots(lineBufs, si, next, rel, lookup, lineInputs);
+      if (this.lastLineBounds) writeLineBounds(this.lastLineBounds, si, inner, rel);
     }
     const raised = anyKindEdited || rankMoved ? this.raisedFlags(next, lookup) : null;
     if (anyKindEdited && writeLineDrawOrder(lineBufs, raised?.line)) layer.uploadLineIndices();
@@ -1108,6 +1332,9 @@ export class SurveyCustomController {
     this.lastSurveyData = null;
     this.lastStationRel = null;
     this.lastAllReference = null;
+    this.lastLineBounds = null;
+    this.lineIdxById = null;
+    this.sectionHiddenLines = EMPTY_HIDDEN_LINES;
   }
 
   destroy(): void {
