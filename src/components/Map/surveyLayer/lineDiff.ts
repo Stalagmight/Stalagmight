@@ -23,3 +23,24 @@ export function diffRemovedLineIds(
   for (const s of prev) if (!kept.has(s.id)) removed.push(s.id);
   return removed;
 }
+
+/**
+ * Line ids that disappeared from the map on this flush: either removed from
+ * the project (`diffRemovedLineIds`) or newly added to `nextHidden`.
+ * Used to drop stale interact-overlay highlights immediately when a line is
+ * deleted or its Section is hidden.
+ */
+export function diffDroppedLineIds(
+  prevLines: readonly { id: number }[],
+  nextLines: readonly { id: number }[],
+  prevHidden: ReadonlySet<number>,
+  nextHidden: ReadonlySet<number>,
+): number[] {
+  const dropped = diffRemovedLineIds(prevLines, nextLines);
+  if (prevHidden !== nextHidden) {
+    for (const id of nextHidden) {
+      if (!prevHidden.has(id)) dropped.push(id);
+    }
+  }
+  return dropped;
+}

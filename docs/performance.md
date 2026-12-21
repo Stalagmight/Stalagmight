@@ -544,6 +544,43 @@ interactive layers (`'circle-opacity-transition': { duration: 0, delay: 0 }`) -
 MapLibre's 300 ms default transition reads as lag on hover feedback. And pointer
 moves are rAF-batched, so only the latest event is processed per frame.
 
+### Section visibility mask over shared geometry
+
+**Files:** `src/store/sectionVisibility.ts`,
+`src/components/Map/surveyLayer/customRender/visibilityMask.ts`,
+`controller.ts`, `surveyCustomLayer.ts`, `labelController.ts`,
+`labelTessellate.ts`, `labelMergeGroups.ts`, `geometryIndex.ts`
+
+Hiding a Section (or clicking a line inside a hidden Section to reveal it
+temporarily) previously compacted all 16 shot typed arrays, 4 station arrays,
+coordinates, and 8 sparse Maps into a new `SurveyData` copy and cached up to 4
+variants per source (measured and closure-adjusted separately). At 100,000 shots
+(9.38 MiB source), 4 cached visibility variants retained 37.49 MiB of extra
+arrays, and every toggle broke `sameSurveyLayout` so `SurveyCustomController`
+ran a full GPU rebuild (~40 MiB `gl.bufferData`), `SurveyGeometryIndex` rebuilt
+its line AABBs, and `SurveyLabelController` rebuilt labels even for off-screen
+Sections.
+
+The map now keeps one shared, uncompacted `SurveyData` (`selectMapSurveyView`)
+and evaluates `hiddenLineIds` as a visibility mask:
+
+- **Geometry (`SurveyCustomController`):** composes `sectionHiddenLines` with
+  `dragHide` on the existing per-vertex `a_hide` attribute. A visibility-only
+  sync skips O(N) layout/anchor scans, patches only the changed lines' `hide`
+  slices in place, coalesces contiguous ranges, and uploads them via
+  `gl.bufferSubData` (`uploadLineHideRange` / `uploadCircleHideRange`) - ~3.1 KiB
+  for a 100-shot line instead of ~40 MiB full rebuild.
+- **Hit index (`SurveyGeometryIndex`):** `SurveyGeometryIndex.sync` reuses the
+  index in place with an O(1) `setHiddenLines` swap when `(surveyData,
+  gpsOrigin)` are unchanged, preserving station lookups and projected AABBs
+  while keeping hidden lines out of picking, overlays, loop closures, measured
+  path tinting, drag previews, and geometry enumeration.
+- **Labels (`SurveyLabelController` / `labelTessellate.ts`):** reuses the
+  geometry controller's cached projection, station lookup, `allReference` mask,
+  and per-line mercator AABBs (`CachedCustomGeometry`), skips hidden lines (and
+  re-elects merged junction representatives onto visible slots), and skips
+  label rebuilds altogether when no changed line intersects `builtViewport`.
+
 ### Survey Lookup Indexes and Narrow Store Subscriptions
 
 **Files:** `src/types/survey-index.ts`, `src/utils/findStation.ts`, `src/types/survey-data.ts`, `src/utils/stationIdentity.ts`

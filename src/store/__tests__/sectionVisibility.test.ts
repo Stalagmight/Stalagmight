@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Line } from '../../types/ipc/Line';
 import { emptySurveyData, type SurveyData } from '../../types/survey-data';
-import { computeMapHiddenLines, mapHiddenLines, revealedLineIds, selectMapSurveyData } from '../sectionVisibility';
+import { computeMapHiddenLines, mapHiddenLines, revealedLineIds, selectMapSurveyView } from '../sectionVisibility';
 import type { Selection } from '../uiStore';
 
 const lines = [
@@ -48,7 +48,7 @@ describe('mapHiddenLines', () => {
   });
 });
 
-describe('selectMapSurveyData', () => {
+describe('selectMapSurveyView', () => {
   function data(): SurveyData {
     const d = emptySurveyData();
     d.lines = [1, 2, 3].map((id, i) => ({
@@ -72,7 +72,7 @@ describe('selectMapSurveyData', () => {
     return d;
   }
 
-  it('picks the active geometry and leaves hidden lines out of it', () => {
+  it('shares the exact active SurveyData reference and pairs it with the hidden-line mask', () => {
     const measured = data();
     const adjusted = data();
     const project = {
@@ -83,13 +83,30 @@ describe('selectMapSurveyData', () => {
       surveyDataAdjusted: adjusted,
     };
     const ui = { geometryMode: 'measured' as const, hiddenSections: [] as number[], selection: null, multiSelection: [] };
-    expect(selectMapSurveyData(project, ui)).toBe(measured);
-    const hidden = selectMapSurveyData(project, { ...ui, hiddenSections: [7] })!;
-    expect(hidden.lines.map((l) => l.id)).toEqual([3]);
-    const adjustedHidden = selectMapSurveyData(project, { ...ui, geometryMode: 'closureAdjusted', hiddenSections: [7] })!;
-    expect(adjustedHidden.lines.map((l) => l.id)).toEqual([3]);
-    expect(adjustedHidden).not.toBe(hidden);
-    // The same inputs give the same object (the map keeps its cheap paths).
-    expect(selectMapSurveyData(project, { ...ui, hiddenSections: [7] })).toBe(hidden);
+
+    const shown = selectMapSurveyView(project, ui)!;
+    expect(shown.surveyData).toBe(measured);
+    expect(shown.hiddenLines.ids.size).toBe(0);
+    expect(shown.hiddenLines.key).toBe('');
+
+    // Hiding a Section NEVER copies SurveyData: both measured and adjusted keep
+    // their exact shared source references with zero retained variants.
+    const hidden = selectMapSurveyView(project, { ...ui, hiddenSections: [7] })!;
+    expect(hidden.surveyData).toBe(measured);
+    expect([...hidden.hiddenLines.ids]).toEqual([1, 2]);
+    expect(hidden.hiddenLines.key).toBe('1,2');
+
+    const adjustedHidden = selectMapSurveyView(project, { ...ui, geometryMode: 'closureAdjusted', hiddenSections: [7] })!;
+    expect(adjustedHidden.surveyData).toBe(adjusted);
+    expect(adjustedHidden.hiddenLines).toBe(hidden.hiddenLines);
+
+    // Selecting a hidden line temporarily reveals it while still sharing measured.
+    const revealed = selectMapSurveyView(project, {
+      ...ui,
+      hiddenSections: [7],
+      selection: { type: 'line', lineId: 1 },
+    })!;
+    expect(revealed.surveyData).toBe(measured);
+    expect([...revealed.hiddenLines.ids]).toEqual([2]);
   });
 });

@@ -897,25 +897,26 @@ function MapCanvas() {
     }
   }, [hasMeasureSnap]);
 
-  // Hiding Shots disables shot interaction; hiding Jumps or Reference Shots
-  // disables it for those legs. Drop a live measure shot-snap when its leg is no
-  // longer drawn, so the cyan marker doesn't linger on hidden geometry - the
-  // null-ness effect above then removes the marker + ref (#26, Codex).
+  // Hiding Shots disables shot interaction; hiding Jumps, Reference Shots, or
+  // the shot's Section disables it for those legs. Drop a live measure
+  // shot-snap when its leg is no longer drawn, so the cyan marker doesn't
+  // linger on hidden geometry.
+  const mapHiddenKey = useUIStore((s) => mapHiddenLines(project?.lines, s).key);
   useEffect(() => {
-    // Nothing is hidden -> nothing to drop. Bail before the lookup: reading
-    // `line.shots` force-materializes the lazy per-line shot array
-    // (`noteShotMaterialization` in loadProjectBinary.ts), and the default
-    // all-visible state must not pay that on every project refresh.
-    if (showShots && showJumps && showReferenceShots) return;
     const snap = useUIStore.getState().measureSnapShot;
     if (!snap) return;
+    if (mapHiddenLines(project?.lines, useUIStore.getState()).ids.has(snap.line_id)) {
+      setMeasureSnapShot(null);
+      return;
+    }
+    if (showShots && showJumps && showReferenceShots) return;
     const kind = project?.lines
       .find((s) => s.id === snap.line_id)
       ?.shots.find((sh) => sh.id === snap.shot_id)?.kind;
     if (!isShotKindVisible(kind, showShots, showJumps, showReferenceShots)) {
       setMeasureSnapShot(null);
     }
-  }, [showShots, showJumps, showReferenceShots, project?.lines, setMeasureSnapShot]);
+  }, [showShots, showJumps, showReferenceShots, mapHiddenKey, project?.lines, setMeasureSnapShot]);
 
   // Handle move drag start from SurveyLayer
   const handleMoveDragStart = useCallback(
@@ -1877,10 +1878,6 @@ function MapCanvas() {
       }),
     [surveyLayerRef, mapLoaded, gpsOrigin],
   );
-
-  // Lines of hidden Sections (#327) the map leaves out; SurveyLayer reads the
-  // set itself, this key only re-runs the update below when it changes.
-  const mapHiddenKey = useUIStore((s) => mapHiddenLines(project?.lines, s).key);
 
   // Update survey layer when data changes or map loads.
   // useLayoutEffect ensures setData() runs before the browser paints - critical

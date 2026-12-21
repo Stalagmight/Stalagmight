@@ -12,9 +12,9 @@
  *
  * A merge group is the slots that share one Station ID: on the station graph a
  * junction is ONE station, so every slot of it carries the same `stationIds`
- * entry (plan 9.3), as well as one name. A slot on a line the SoA leaves out
- * (a hidden Section) is simply not in the SoA, so the visible part of a group
- * still gets its label.
+ * entry, as well as one name. Hidden Sections remain in the shared SoA and are
+ * skipped via `hiddenLines`, so the visible part of a group still elects its
+ * representative and gets its label.
  *
  * PURE: no DOM, no GL.
  */
@@ -71,12 +71,29 @@ const junctionSlotCache = new WeakMap<Uint32Array, ReadonlySet<number>>();
  * junction's station label sits, and the name would take its spot (RS-FX8,
  * N1).
  */
-export function junctionSlots(data: SurveyData): ReadonlySet<number> {
-  const cached = junctionSlotCache.get(data.stationIds);
-  if (cached) return cached;
+export function junctionSlots(
+  data: SurveyData,
+  hiddenLines?: ReadonlySet<number>,
+): ReadonlySet<number> {
+  if (!hiddenLines || hiddenLines.size === 0) {
+    const cached = junctionSlotCache.get(data.stationIds);
+    if (cached) return cached;
+    const slots = new Set<number>();
+    for (const group of junctionsOf(data)) for (const g of group) slots.add(g);
+    junctionSlotCache.set(data.stationIds, slots);
+    return slots;
+  }
   const slots = new Set<number>();
-  for (const group of junctionsOf(data)) for (const g of group) slots.add(g);
-  junctionSlotCache.set(data.stationIds, slots);
+  for (const group of junctionsOf(data)) {
+    let visibleCount = 0;
+    for (const g of group) {
+      if (!hiddenLines.has(data.stationLineIds[g]!)) visibleCount++;
+    }
+    if (visibleCount < 2) continue;
+    for (const g of group) {
+      if (!hiddenLines.has(data.stationLineIds[g]!)) slots.add(g);
+    }
+  }
   return slots;
 }
 
@@ -92,10 +109,12 @@ export function mergedStationLabels(
   lineFirst: ReadonlyMap<number, number>,
   lineLast: ReadonlyMap<number, number>,
   hasLabel: (g: number) => boolean,
+  hiddenLines?: ReadonlySet<number>,
 ): MergedStationLabels | null {
   const junctions = junctionsOf(data);
   if (junctions.length === 0) return null;
   const n = data.stationCount;
+  const hasHidden = hiddenLines !== undefined && hiddenLines.size > 0;
   const lineOrder = new Map<number, number>();
   data.lines.forEach((line, order) => lineOrder.set(line.id, order));
   const representative = new Int32Array(n);
@@ -121,13 +140,17 @@ export function mergedStationLabels(
     return false;
   };
   for (const group of junctions) {
+    const visibleGroup = hasHidden
+      ? group.filter((m) => !hiddenLines.has(data.stationLineIds[m]!))
+      : group;
+    if (visibleGroup.length < 2) continue;
     let best = -1;
-    for (const m of group) {
+    for (const m of visibleGroup) {
       if (hasLabel(m) && (best < 0 || better(m, best))) best = m;
     }
     if (best < 0) continue;
-    for (const m of group) representative[m] = best;
-    members.set(best, group);
+    for (const m of visibleGroup) representative[m] = best;
+    members.set(best, visibleGroup);
   }
   return { representative, members };
 }
