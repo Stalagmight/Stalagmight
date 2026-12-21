@@ -26,7 +26,7 @@ use std::convert::Infallible;
 
 use crate::models::prose::{self, ProsePart, ProseStation};
 use crate::models::survey::{
-    ClosureEnd, ClosureId, LetteredStation, Project, RecordIndex, ShownIndex, SlotTexts,
+    ClosureEnd, ClosureId, LetteredStation, Project, RecordIndex, SlotTexts,
 };
 use crate::models::{LineId, StationId};
 
@@ -500,15 +500,14 @@ fn closures_keep_both(
         return Vec::new();
     }
     let ids: BTreeSet<ClosureId> = ids.iter().copied().collect();
-    let index = project.shown_index();
     let mut texts = SlotTexts::new(project);
     project
         .closures
         .iter()
         .filter(|c| ids.contains(&c.id))
         .map(|c| {
-            let (a, a_parts) = closure_end_text(project, c.a, c.a_via, homes, &index, &mut texts);
-            let (b, b_parts) = closure_end_text(project, c.b, c.b_via, homes, &index, &mut texts);
+            let (a, a_parts) = closure_end_text(project, c.a, c.a_via, homes, &mut texts);
+            let (b, b_parts) = closure_end_text(project, c.b, c.b_via, homes, &mut texts);
             ClosureKeepsBoth {
                 a,
                 b,
@@ -527,10 +526,9 @@ fn closure_end_text(
     node: StationId,
     via: Option<LineId>,
     homes: &mut HomeLines,
-    index: &ShownIndex,
     texts: &mut SlotTexts<'_>,
 ) -> (String, Vec<ProsePart>) {
-    if !index.is_archived(node) {
+    if !texts.shown_index().is_archived(node) {
         let (text, parts) = prose::split(&texts.station_marked(node, via));
         return (text, prose::without_slots(parts));
     }
@@ -556,7 +554,7 @@ fn closure_end_text(
             slot: None,
         }))
     };
-    let shown = index.shown(node);
+    let shown = texts.shown_index().shown(node);
     let marked = format!(
         "{} (now shown as {})",
         identity(node, via),

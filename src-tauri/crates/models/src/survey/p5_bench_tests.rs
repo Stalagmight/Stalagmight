@@ -1,5 +1,5 @@
-//! Release-build benchmarks for issue #844 P5 ("Repeated searches can multiply
-//! the work of processing closures").
+//! Release-build benchmarks for closure processing, archived-identity indexes,
+//! and tree-path metrics.
 //!
 //! Independent sweeps across closures, components/anchors, changed comments,
 //! restored identities, path depth, junction degree, and closure-chain hubs.
@@ -344,9 +344,12 @@ fn sweep_closure_chain_hub(k: usize) -> Project {
 }
 
 #[test]
-#[ignore = "manual performance benchmark for #844 P5"]
+#[ignore = "manual performance benchmark for closure processing"]
 fn p5_bench() {
-    println!("=== #844 P5 Benchmark Suite (runs={}) ===", runs());
+    println!(
+        "=== Closure Processing Benchmark Suite (runs={}) ===",
+        runs()
+    );
 
     println!("\n-- Sweep 1: closure_alignment (C closures x A anchors) --");
     for &(c, a) in &[(100, 100), (1000, 1000), (3000, 3000), (5000, 5000)] {

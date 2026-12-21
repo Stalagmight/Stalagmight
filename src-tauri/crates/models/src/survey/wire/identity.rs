@@ -21,7 +21,7 @@ use crate::{
 
 use super::super::{
     ArchivedStation, ClosureEnd, ClosureId, ClosureStrategy, HiddenComment, IdentityReport,
-    LetteredStation, LoopClosure, MergeMove, OpError, Project, RecordIndex, ShownIndex,
+    LetteredStation, LoopClosure, MergeMove, OpError, Project, ShownIndex,
 };
 
 /// Pass-scoped cache for wire identity resolution (closure archives, shown
@@ -31,8 +31,7 @@ use super::super::{
 /// records per item.
 pub(super) struct IdentityIndex<'p> {
     project: &'p Project,
-    shown: ShownIndex,
-    records: Option<RecordIndex>,
+    shown: Option<ShownIndex>,
     home_lines: HashMap<StationId, Option<LineId>>,
     archived_by_id: Option<HashMap<StationId, &'p ArchivedStation>>,
 }
@@ -41,33 +40,17 @@ impl<'p> IdentityIndex<'p> {
     pub(super) fn new(project: &'p Project) -> Self {
         Self {
             project,
-            shown: project.shown_index(),
-            records: None,
+            shown: None,
             home_lines: HashMap::new(),
             archived_by_id: None,
         }
     }
 
     fn home_line(&mut self, id: StationId) -> Option<LineId> {
-        if let Some(&cached) = self.home_lines.get(&id) {
-            return cached;
-        }
-        let line = match self.project.stations.get(&id) {
-            Some(s) if s.archived.is_empty() => self
-                .project
-                .topology()
-                .first_slot(id)
-                .map(|slot| slot.line_id),
-            Some(_) => {
-                let records = self
-                    .records
-                    .get_or_insert_with(|| RecordIndex::of(self.project));
-                records.home_line(self.project, id)
-            }
-            None => None,
-        };
-        self.home_lines.insert(id, line);
-        line
+        *self
+            .home_lines
+            .entry(id)
+            .or_insert_with(|| self.project.home_line(id))
     }
 
     pub(super) fn station_identity(&mut self, id: StationId) -> Option<StationIdentity> {
@@ -102,7 +85,10 @@ impl<'p> IdentityIndex<'p> {
     }
 
     pub(super) fn shown_identity(&mut self, node: StationId) -> Option<StationIdentity> {
-        let shown = self.shown.shown(node);
+        let shown = self
+            .shown
+            .get_or_insert_with(|| self.project.shown_index())
+            .shown(node);
         self.station_identity(shown)
     }
 

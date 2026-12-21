@@ -466,7 +466,22 @@ impl Project {
     /// The home line of the identity `identity` holds (RS 2): its first
     /// native line in the model's line order. Only picks a dot's colour.
     pub fn home_line(&self, identity: StationId) -> Option<LineId> {
-        self.native_lines(identity).into_iter().next()
+        let topology = self.topology();
+        match self
+            .stations
+            .get(&identity)
+            .filter(|s| !s.archived.is_empty())
+        {
+            Some(station) => {
+                let named = named_lines(station);
+                topology
+                    .slots_of(identity)
+                    .iter()
+                    .map(|slot| slot.line_id)
+                    .find(|line| !named.contains(line))
+            }
+            None => topology.first_slot(identity).map(|slot| slot.line_id),
+        }
     }
 
     /// Whether a slot is foreign (RS 2): its line is not a native line of
@@ -543,37 +558,87 @@ impl Project {
             return Vec::new();
         }
 
-        // Build pass indexes once so many changed comments stay linear in
-        // stations + archived records instead of scanning per changed note.
-        let changed_texts: HashSet<&str> = changed.iter().map(|&(_, text)| text).collect();
-        let changed_lens: HashSet<usize> = changed_texts.iter().map(|t| t.len()).collect();
+        // Build pass indexes once so many changed comments stay strictly
+        // linear in total comment bytes + stations + archived records, even
+        // when surviving comments contain many newlines.
+        let mut changed_index: HashMap<&str, usize> = HashMap::new();
+        let mut unique_texts: Vec<&str> = Vec::new();
+        for &(_, text) in &changed {
+            if let std::collections::hash_map::Entry::Vacant(slot) = changed_index.entry(text) {
+                slot.insert(unique_texts.len());
+                unique_texts.push(text);
+            }
+        }
         let before_archived = archived_comment_index(before);
         let after_archived = archived_comment_index(self);
         let before_stored = |id: StationId| stored_comment_in(before, &before_archived, id);
         let after_stored = |id: StationId| stored_comment_in(self, &after_archived, id);
 
         // Index identities in `shown_after` that newly hold any changed text
-        // (either verbatim or as a Combine "Both" newline prefix/suffix).
-        let mut shown_elsewhere_holders: HashMap<&str, (StationId, Option<StationId>)> =
-            HashMap::new();
-        let mut record_elsewhere = |part: &str, other: StationId| {
-            if !changed_lens.contains(&part.len()) {
-                return;
+        // (verbatim, or as a Combine "Both" newline prefix/suffix via linear
+        // byte tries so newline-dense comments never trigger quadratic hashing).
+        let mut shown_elsewhere_holders: Vec<Option<(StationId, Option<StationId>)>> =
+            vec![None; unique_texts.len()];
+        let has_newline_surviving = shown_after.values().any(|s| s.as_bytes().contains(&b'\n'));
+        let tries = has_newline_surviving.then(|| {
+            let mut prefix = ByteTrie::new();
+            let mut suffix = ByteTrie::new();
+            for (idx, &text) in unique_texts.iter().enumerate() {
+                prefix.insert(text.as_bytes().iter().copied(), idx);
+                suffix.insert(text.as_bytes().iter().rev().copied(), idx);
             }
-            let Some(&text) = changed_texts.get(part) else {
-                return;
-            };
+            (prefix, suffix)
+        });
+        let mut record_elsewhere = |text_idx: usize, other: StationId| {
+            let text = unique_texts[text_idx];
             if before_stored(other).is_some_and(|was| holds_text(was, text)) {
                 return;
             }
-            record_two(&mut shown_elsewhere_holders, text, other);
+            record_two_slot(&mut shown_elsewhere_holders[text_idx], other);
         };
         for (&other, &now) in &shown_after {
-            record_elsewhere(now, other);
-            if now.as_bytes().contains(&b'\n') {
-                for (pos, _) in now.match_indices('\n') {
-                    record_elsewhere(&now[..pos], other);
-                    record_elsewhere(&now[pos + 1..], other);
+            if let Some(&text_idx) = changed_index.get(now) {
+                record_elsewhere(text_idx, other);
+            }
+            if let Some((prefix, suffix)) = &tries {
+                let bytes = now.as_bytes();
+                if bytes.contains(&b'\n') {
+                    // Prefix matches where the byte immediately after is '\n'.
+                    let mut node = 0usize;
+                    if let Some(text_idx) = prefix.terminal(node) {
+                        if bytes.first() == Some(&b'\n') {
+                            record_elsewhere(text_idx, other);
+                        }
+                    }
+                    for (i, &b) in bytes.iter().enumerate() {
+                        let Some(next) = prefix.step(node, b) else {
+                            break;
+                        };
+                        node = next;
+                        if let Some(text_idx) = prefix.terminal(node) {
+                            if bytes.get(i + 1) == Some(&b'\n') {
+                                record_elsewhere(text_idx, other);
+                            }
+                        }
+                    }
+                    // Suffix matches where the byte immediately before is '\n'.
+                    let mut node = 0usize;
+                    if let Some(text_idx) = suffix.terminal(node) {
+                        if bytes.last() == Some(&b'\n') {
+                            record_elsewhere(text_idx, other);
+                        }
+                    }
+                    for (i, &b) in bytes.iter().enumerate().rev() {
+                        let Some(next) = suffix.step(node, b) else {
+                            break;
+                        };
+                        node = next;
+                        if let Some(text_idx) = suffix.terminal(node) {
+                            if i > 0 && bytes[i - 1] == b'\n' {
+                                record_elsewhere(text_idx, other);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -581,7 +646,8 @@ impl Project {
         // One pass over every live and archived identity in `self` (in
         // `stations.values()` then `archived` order) to find comments moved to
         // another identity by a restore.
-        let mut moved_holders: HashMap<&str, (StationId, Option<StationId>)> = HashMap::new();
+        let mut moved_holders: Vec<Option<(StationId, Option<StationId>)>> =
+            vec![None; unique_texts.len()];
         for station in self.stations.values() {
             let entries = std::iter::once((station.id, station.comment.as_deref())).chain(
                 station
@@ -593,30 +659,30 @@ impl Project {
                 let Some(comment) = comment else {
                     continue;
                 };
-                let Some(&text) = changed_texts.get(comment) else {
+                let Some(&text_idx) = changed_index.get(comment) else {
                     continue;
                 };
+                let text = unique_texts[text_idx];
                 if before_stored(other) != Some(text) {
-                    record_two(&mut moved_holders, text, other);
+                    record_two_slot(&mut moved_holders[text_idx], other);
                 }
             }
         }
 
-        let mut before_records: Option<RecordIndex> = None;
+        let mut before_homes: HashMap<StationId, Option<LineId>> = HashMap::new();
         let mut out = Vec::new();
         for (id, text) in changed {
-            let shown_elsewhere = shown_elsewhere_holders
-                .get(text)
-                .is_some_and(|&(first, second)| first != id || second.is_some());
+            let text_idx = changed_index[text];
+            let shown_elsewhere = shown_elsewhere_holders[text_idx]
+                .is_some_and(|(first, second)| first != id || second.is_some());
             if shown_elsewhere {
                 continue;
             }
             let held_by = if after_stored(id) == Some(text) {
                 Some(id)
             } else {
-                moved_holders
-                    .get(text)
-                    .and_then(|&(first, second)| if first == id { second } else { Some(first) })
+                moved_holders[text_idx]
+                    .and_then(|(first, second)| if first == id { second } else { Some(first) })
             };
             let Some(held_by) = held_by else { continue };
             if shown_after.get(&held_by) == Some(&text) {
@@ -625,11 +691,13 @@ impl Project {
             let Some(station) = before.stations.get(&id) else {
                 continue;
             };
-            let records = before_records.get_or_insert_with(|| RecordIndex::of(before));
+            let home_line = *before_homes
+                .entry(id)
+                .or_insert_with(|| before.home_line(id));
             out.push(HiddenComment {
                 station: id,
                 name: station.name.clone(),
-                home_line: records.home_line(before, id),
+                home_line,
                 comment: text.to_string(),
                 held_by,
             });
@@ -1034,21 +1102,71 @@ fn stored_comment_in<'a>(
     }
 }
 
-/// Record up to two distinct station ids per key in encounter order. Two
-/// distinct ids suffice to answer "does any `other != id` hold `key`?" and
-/// "what is the first `other != id` holding `key`?" in O(1).
-fn record_two<'a>(
-    map: &mut HashMap<&'a str, (StationId, Option<StationId>)>,
-    key: &'a str,
-    id: StationId,
-) {
-    map.entry(key)
-        .and_modify(|(first, second)| {
+/// Compact byte trie for linear-time prefix/suffix matching of comment parts
+/// bounded by `'\n'`. Each node keeps sorted `(byte, child)` edges so step is
+/// `O(log 256) = O(1)` and total build/scan cost is strictly linear in bytes.
+struct ByteTrie {
+    nodes: Vec<ByteTrieNode>,
+}
+
+#[derive(Default)]
+struct ByteTrieNode {
+    children: Vec<(u8, usize)>,
+    terminal: Option<usize>,
+}
+
+impl ByteTrie {
+    fn new() -> Self {
+        Self {
+            nodes: vec![ByteTrieNode::default()],
+        }
+    }
+
+    fn insert(&mut self, bytes: impl IntoIterator<Item = u8>, value: usize) {
+        let mut node = 0usize;
+        for b in bytes {
+            let next = match self.nodes[node]
+                .children
+                .binary_search_by_key(&b, |&(edge, _)| edge)
+            {
+                Ok(idx) => self.nodes[node].children[idx].1,
+                Err(idx) => {
+                    let child = self.nodes.len();
+                    self.nodes.push(ByteTrieNode::default());
+                    self.nodes[node].children.insert(idx, (b, child));
+                    child
+                }
+            };
+            node = next;
+        }
+        self.nodes[node].terminal = Some(value);
+    }
+
+    fn step(&self, node: usize, byte: u8) -> Option<usize> {
+        let children = &self.nodes[node].children;
+        children
+            .binary_search_by_key(&byte, |&(edge, _)| edge)
+            .ok()
+            .map(|idx| children[idx].1)
+    }
+
+    fn terminal(&self, node: usize) -> Option<usize> {
+        self.nodes[node].terminal
+    }
+}
+
+/// Record up to two distinct station ids per text index in encounter order.
+/// Two distinct ids suffice to answer "does any `other != id` hold this text?"
+/// and "what is the first `other != id` holding this text?" in O(1).
+fn record_two_slot(slot: &mut Option<(StationId, Option<StationId>)>, id: StationId) {
+    match slot {
+        Some((first, second)) => {
             if *first != id && second.is_none() {
                 *second = Some(id);
             }
-        })
-        .or_insert((id, None));
+        }
+        None => *slot = Some((id, None)),
+    }
 }
 
 /// Whether the comment `shown` is `text` or holds it as one of the two

@@ -136,4 +136,44 @@ describe('alignedClosureTargets', () => {
     expect(got).toEqual(expected);
     expect(got.length).toBe(12); // 6 aligned closures x (farEnd + farMember), 0 chain entries
   });
+
+  it('matches oracle across the exact 8 vs 9 switchover boundary, high mergedWith, and empty aligned', () => {
+    const holder = ref(50, 0);
+    const makeEntries = (count: number, mergedWith: StationRef[]): ClosureRef[] => {
+      const list: ClosureRef[] = [];
+      for (let i = 0; i < count; i++) {
+        const cid = BigInt(i + 1);
+        const target = ref(500 + i, 0);
+        if (i % 4 === 0 && mergedWith.length > 0) {
+          list.push(entry(cid, target, mergedWith[0]!));
+        } else if (i % 4 === 3 && i >= 1) {
+          // Chain entry via unrelated slot (must be excluded)
+          list.push(entry(BigInt(9000 + i), target, ref(999, i)));
+        } else {
+          list.push(entry(cid, target, null));
+        }
+      }
+      return list;
+    };
+
+    for (const len of [8, 9]) {
+      const merged = [ref(51, 0), ref(52, 0)];
+      const list = makeEntries(len, merged);
+      const aligned = new Set<bigint>(list.map((e) => e.closure_id));
+      const expected = list
+        .filter((e) => !isClosureChainEntry(holder, merged, list, e))
+        .map((e) => e.station_ref);
+      expect(alignedClosureTargets(holder, merged, list, aligned)).toEqual(expected);
+      expect(alignedClosureTargets(holder, merged, list, new Set())).toEqual([]);
+    }
+
+    // High mergedWith (> 8) with small closuresWith (<= 8) triggers indexed path too.
+    const bigMerged = Array.from({ length: 12 }, (_, i) => ref(60 + i, 0));
+    const smallList = makeEntries(4, bigMerged);
+    const aligned = new Set<bigint>(smallList.map((e) => e.closure_id));
+    const expected = smallList
+      .filter((e) => !isClosureChainEntry(holder, bigMerged, smallList, e))
+      .map((e) => e.station_ref);
+    expect(alignedClosureTargets(holder, bigMerged, smallList, aligned)).toEqual(expected);
+  });
 });

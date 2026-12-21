@@ -59,8 +59,8 @@ export function alignedClosureTargets(
   closuresWith: readonly ClosureRef[] | undefined,
   aligned: ReadonlySet<ClosureId | string>,
 ): StationRef[] {
-  if (!closuresWith || closuresWith.length === 0) return [];
-  if (closuresWith.length <= 8) {
+  if (!closuresWith || closuresWith.length === 0 || aligned.size === 0) return [];
+  if (closuresWith.length <= 8 && (mergedWith?.length ?? 0) <= 8) {
     const out: StationRef[] = [];
     for (const entry of closuresWith) {
       if (!hasClosureId(aligned, entry.closure_id)) continue;
@@ -69,20 +69,23 @@ export function alignedClosureTargets(
     }
     return out;
   }
-  // For high-degree closure hubs, index own slots and direct/junction-end
-  // pairs once so filtering stays O(K + D) instead of O(K^2 * D).
+  // For high-degree closure or junction hubs, index own slots and
+  // direct/junction-end pairs once so filtering stays O(K + D) instead of
+  // O(K^2 * D).
   const slotKey = (ref: StationRef): string => `${ref.line_id}:${ref.station_index}`;
+  const isValidClosureId = (id: ClosureId): boolean =>
+    id != null && (typeof id === 'bigint' || Number.isFinite(id));
   const ownSlots = new Set<string>([slotKey(holder)]);
   if (mergedWith) {
     for (const m of mergedWith) ownSlots.add(slotKey(m));
   }
   const directEnds = new Set<string>();
   for (const other of closuresWith) {
-    if (other.via_station === null || ownSlots.has(slotKey(other.via_station))) {
-      const idKey = closureIdKey(other.closure_id);
-      if (idKey !== null) {
-        directEnds.add(`${idKey}:${slotKey(other.station_ref)}`);
-      }
+    if (
+      isValidClosureId(other.closure_id) &&
+      (other.via_station === null || ownSlots.has(slotKey(other.via_station)))
+    ) {
+      directEnds.add(`${closureIdKey(other.closure_id)}:${slotKey(other.station_ref)}`);
     }
   }
   const out: StationRef[] = [];
@@ -90,8 +93,7 @@ export function alignedClosureTargets(
     if (!hasClosureId(aligned, entry.closure_id)) continue;
     const via = entry.via_station;
     if (via !== null && !ownSlots.has(slotKey(via))) {
-      const idKey = closureIdKey(entry.closure_id);
-      if (idKey === null || !directEnds.has(`${idKey}:${slotKey(via)}`)) {
+      if (!directEnds.has(`${closureIdKey(entry.closure_id)}:${slotKey(via)}`)) {
         continue;
       }
     }

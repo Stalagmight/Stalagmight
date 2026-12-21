@@ -1,16 +1,18 @@
-//! Correctness, oracle-equivalence, edge-case, and scaling regression tests for
-//! issue #844 P5 ("Repeated searches can multiply the work of processing
-//! closures").
+//! Correctness, oracle-equivalence, edge-case, and linear-scaling regression
+//! tests for closure processing, archived-identity indexes, tree-path metrics,
+//! and slot text formatting.
 //!
 //! All data is 100% synthetic in-memory; no fixture files are used.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
+use crate::linear_time::assert_linear;
 use crate::{DatumRole, GpsCoordinates, LineId, ShotData, StationId, StationRef};
 
 use super::metrics::ShotForest;
 use super::ops_test_helpers::{assert_valid, branch, free_line, ok, run};
+use super::slot_text::SlotTexts;
 use super::test_helpers::{at, project};
 use super::{
     ArchivedStation, ClosureEnd, ClosureStrategy, HiddenComment, LineMeta, Placement, Project,
@@ -278,7 +280,7 @@ fn depth_readings_of_follows_transitive_rigid_chains_only() {
 /// `hidden_comments` matches the naive specification oracle across archived
 /// records, loop-archived nodes, restore carry-over moves, Combine "Both"
 /// multi-line joins (including comments containing newlines), pre-existing
-/// duplicate comments (RS-FX7), and multiple distinct holders.
+/// duplicate comments, and multiple distinct holders.
 #[test]
 fn hidden_comments_matches_naive_oracle_across_all_edge_cases() {
     let mut before = project();
@@ -297,7 +299,7 @@ fn hidden_comments_matches_naive_oracle_across_all_edge_cases() {
     // s[4]: joined with s[5] into Combine "Both" on s[0] ("part-a\nline2\npart-b") -> NOT hidden
     before.station_mut(s[4]).unwrap().comment = Some("part-a\nline2".into());
     before.station_mut(s[5]).unwrap().comment = Some("part-b".into());
-    // s[6]: same text as s[7] which ALREADY held "shared-note" before (RS-FX7):
+    // s[6]: same text as s[7] which already held "shared-note" before:
     // s[6] becomes hidden in a record, s[7] still shows "shared-note" -> s[6] STILL hidden!
     before.station_mut(s[6]).unwrap().comment = Some("shared-note".into());
     before.station_mut(s[7]).unwrap().comment = Some("shared-note".into());
@@ -497,38 +499,107 @@ fn restore_archived_identities_batched_matches_sequential_semantics() {
     assert_valid(&p);
 }
 
-/// `restore_archived_identities` handles a crafted A1-colliding file cleanly
-/// (flushing pending rekeys and falling back without panicking or losing data).
+/// `restore_archived_identities` matches sequential per-node `rekey_node`
+/// salvage bit-for-bit on crafted files with colliding archived ids:
+/// duplicate target ids across two nodes, target colliding with an earlier
+/// pending old id, and target colliding with an existing live station id.
 #[test]
 fn restore_archived_identities_handles_a1_collision_broken_file() {
     let mut p = project();
-    let line = free_line(&mut p, [0.0, 0.0], run(90.0, 3, 10.0));
+    let line = free_line(&mut p, [0.0, 0.0], run(90.0, 4, 10.0));
     let s0 = at(&p, line, 0);
     let s1 = at(&p, line, 1);
-    let r_valid = p.counters.next_station_id;
+    let s2 = at(&p, line, 2);
+    let s3 = at(&p, line, 3);
+    let s4 = at(&p, line, 4);
+    let r_dup = p.counters.next_station_id;
     p.counters.next_station_id += 1;
-    // s0 restores to a valid fresh id; s1 has a crafted A1 collision whose
-    // archived record reuses r_valid.
+
+    // 1. s0 restores to fresh r_dup; s1 also has r_dup (pending_new collision).
     p.station_mut(s0).unwrap().archived.push(ArchivedStation {
-        id: r_valid,
+        id: r_dup,
         name: "R0".into(),
-        comment: None,
+        comment: Some("from-r0".into()),
         external: None,
         into: None,
         lines: vec![line],
     });
     p.station_mut(s1).unwrap().archived.push(ArchivedStation {
-        id: r_valid,
+        id: r_dup,
         name: "R1-Collide".into(),
+        comment: Some("from-r1".into()),
+        external: None,
+        into: None,
+        lines: vec![line],
+    });
+    // 2. s2 restores to s0 (pending_old collision with s0's old id).
+    p.station_mut(s2).unwrap().archived.push(ArchivedStation {
+        id: s0,
+        name: "R2-Takes-Old-S0".into(),
         comment: None,
         external: None,
         into: None,
         lines: vec![line],
     });
+    // 3. s3 restores to s4 (existing live station id collision).
+    p.station_mut(s3).unwrap().archived.push(ArchivedStation {
+        id: s4,
+        name: "R3-Live-Collide".into(),
+        comment: None,
+        external: None,
+        into: None,
+        lines: vec![line],
+    });
+
+    // Sequential reference oracle using one-by-one `rekey_node`.
+    let mut seq = p.clone();
+    let lengths = seq.measured_lengths();
+    let mut seq_restored = Vec::new();
+    let nodes: Vec<StationId> = seq.stations.keys().copied().collect();
+    for node in nodes {
+        let Some(station) = seq.stations.get(&node) else {
+            continue;
+        };
+        if station.archived.is_empty() || !seq.native_lines(node).is_empty() {
+            continue;
+        }
+        let Some(chosen) = Project::rule_k_measured(
+            &lengths,
+            station
+                .archived
+                .iter()
+                .filter(|r| !r.is_history())
+                .map(|r| (r.id, r.lines.clone())),
+        ) else {
+            continue;
+        };
+        let Some(station) = seq.stations.get_mut(&node) else {
+            continue;
+        };
+        let old_name = station.name.clone();
+        let Some(record) = station.swap_identity(chosen, Vec::new()) else {
+            continue;
+        };
+        seq.rekey_node(node, record.id);
+        seq_restored.push((node, old_name, record.id, record.name));
+    }
+
     let restored = p.restore_archived_identities();
-    assert_eq!(restored.len(), 2);
-    assert_eq!(restored[0].new, r_valid);
-    assert_eq!(restored[1].new, r_valid);
+    assert_eq!(restored.len(), seq_restored.len());
+    for (got, (old, old_name, new, _)) in restored.iter().zip(&seq_restored) {
+        assert_eq!(got.old, *old);
+        assert_eq!(got.old_name, *old_name);
+        assert_eq!(got.new, *new);
+    }
+    // Exact post-restore state parity (detects any clobbering or skipped flush).
+    assert_eq!(p.stations, seq.stations);
+    assert_eq!(p.line(line).unwrap().start, seq.line(line).unwrap().start);
+    let p_tos: Vec<_> = p.line(line).unwrap().shots.iter().map(|s| s.to).collect();
+    let seq_tos: Vec<_> = seq.line(line).unwrap().shots.iter().map(|s| s.to).collect();
+    assert_eq!(p_tos, seq_tos);
+    assert_eq!(p.stations[&r_dup].name, "R1-Collide");
+    assert_eq!(p.stations[&s0].name, "R2-Takes-Old-S0");
+    assert_eq!(p.stations[&s4].name, "R3-Live-Collide");
 }
 
 /// `ShotForest::path_length` (HLD + iterative segment tree) matches a naive
@@ -790,7 +861,10 @@ fn high_degree_junction_and_closure_chain_hub_are_exact() {
         assert_eq!(recs[0].lines, vec![lines[3], lines[18], lines[25]]);
     }
 
-    // 2. Closure-chain hub with 140 direct closures (> CHAIN_DEDUPE_SCAN = 128)
+    // 2. Closure-chain hub with 140 distinct spokes (> CHAIN_DEDUPE_SCAN = 128)
+    //    PLUS parallel duplicate closures both below and above index 128 so
+    //    both the linear-scan and HashSet deduplication branches must drop
+    //    duplicate `(target, via)` entries.
     let mut ch = project();
     let k = 140usize;
     let main = p_line(&mut ch, k * 2 + 4);
@@ -799,21 +873,49 @@ fn high_degree_junction_and_closure_chain_hub_are_exact() {
         let far = at(&ch, main, (i + 1) * 2);
         ch.push_closure(hub_st, Some(main), far, Some(main), ClosureStrategy::Batch);
     }
+    // Parallel duplicate closures on spoke 0 (before 128) and spoke 135 (after 128).
+    let far0 = at(&ch, main, 2);
+    let far135 = at(&ch, main, 136 * 2);
+    ch.push_closure(hub_st, Some(main), far0, Some(main), ClosureStrategy::Batch);
+    ch.push_closure(
+        hub_st,
+        Some(main),
+        far135,
+        Some(main),
+        ClosureStrategy::Batch,
+    );
+
     let st_wire = ch.stations_wire(&ch.raw_positions());
-    // Every spoke endpoint has 1 direct closure (to hub) + (k - 1) transitive
-    // closure-chain entries (to the other k - 1 spokes via hub), with zero duplicates.
+    // Every spoke without a parallel closure has 1 direct closure (to hub) +
+    // (k - 1) unique transitive closure-chain entries (to the other k - 1
+    // spokes via hub), with zero duplicates even though hub has parallel
+    // closures to far0 and far135.
     for i in 0..k {
         let idx = (i + 1) * 2;
         let list = st_wire[idx].closures_with.as_ref().unwrap();
-        assert_eq!(list.len(), k, "spoke {i} should have {k} closure entries");
-        let unique: HashSet<_> = list
+        let expected_direct = if i == 0 || i == 135 { 2 } else { 1 };
+        let expected_total = expected_direct + (k - 1);
+        assert_eq!(
+            list.len(),
+            expected_total,
+            "spoke {i} should have {expected_total} closure entries"
+        );
+        // Every transitive chain entry (`via_station.is_some()`) is unique.
+        let chain_entries: Vec<_> = list
             .iter()
+            .filter(|r| r.via_station.is_some())
             .map(|r| (r.station_ref, r.via_station))
             .collect();
+        let unique_chain: HashSet<_> = chain_entries.iter().copied().collect();
         assert_eq!(
-            unique.len(),
-            k,
-            "spoke {i} has duplicate closure_with entries"
+            chain_entries.len(),
+            k - 1,
+            "spoke {i} must deduplicate parallel closure-chain entries"
+        );
+        assert_eq!(
+            unique_chain.len(),
+            k - 1,
+            "spoke {i} has duplicate closure-chain entries"
         );
     }
 }
@@ -878,127 +980,271 @@ fn zero_datums_wire_with_matches_every_fix_gap() {
     }
 }
 
-/// Non-regression scaling guard (fast even in debug builds): verifies that
-/// eliminating the quadratic inner-loop scans keeps P5 operations bounded on
-/// large synthetic inputs so regressions cannot silently creep back.
+/// `SlotTexts` formatting with archived closures matches per-slot `Project`
+/// formatting bit-for-bit across native, foreign, and loop-end slots.
 #[test]
-fn p5_scaling_guards_stay_bounded_on_large_synthetic_inputs() {
-    // 1. closure_alignment: 1,500 closures x 1,500 datum-held components
-    let mut p_align = project();
-    let mut ends = Vec::with_capacity(1500);
-    for i in 0..1500 {
-        let lid = p_align
-            .add_line(
-                meta(&format!("C{i}")),
-                StartAt::New,
-                vec![shot_len(90.0, 5.0, 10.0, &format!("sg-a-{i}"))],
-            )
-            .unwrap();
-        let line = p_align.line(lid).unwrap();
-        let (s0, s1) = (line.start, line.shots[0].to);
-        p_align.push_datum(ZeroDatum {
-            via: Some(lid),
-            ..ZeroDatum::new(s0, gps(20.5 + f64::from(i) * 1e-4, -87.25))
-        });
-        ends.push((s0, s1, lid));
-    }
-    for i in 0..1500 {
-        let j = (i + 1) % 1500;
-        p_align.push_closure(
-            ends[i].1,
-            Some(ends[i].2),
-            ends[j].0,
-            Some(ends[j].2),
-            ClosureStrategy::Move,
-        );
-    }
-    let raw = p_align.raw_positions();
-    let t0 = Instant::now();
-    let aligned = p_align.closure_alignment(&raw);
-    assert_eq!(aligned.len(), 1500);
-    assert!(
-        t0.elapsed().as_secs_f64() < 2.0,
-        "closure_alignment regressed to quadratic: {:?}",
-        t0.elapsed()
-    );
+fn slot_texts_matches_project_per_slot_with_archived_closures() {
+    let mut p = project();
+    let main = p_line(&mut p, 12);
+    let m2 = at(&p, main, 2);
+    let m10 = at(&p, main, 10);
+    let side = branch(&mut p, m2, run(0.0, 4, 10.0));
+    let s4 = at(&p, side, 4);
+    p.push_closure(s4, Some(side), m10, Some(main), ClosureStrategy::Batch);
+    p.closures.last_mut().unwrap().archived = Some(ClosureEnd::A);
 
-    // 2. loop_closures_wire + closure_removal on 600 shots + 300 archived closures
-    let mut p_arch = project();
-    let main = p_line(&mut p_arch, 600);
-    let chain = p_arch.line_stations(main).unwrap().to_vec();
-    for k in 0..300 {
-        let anchor = chain[k * 2];
-        let target = chain[(k * 2 + 250) % 600];
-        let b = p_arch
-            .add_line(
-                meta(&format!("B{k}")),
-                StartAt::Station(anchor),
-                vec![
-                    shot_len(0.0, 4.0, 10.0, &format!("sg-b-{k}-0")),
-                    shot_len(0.0, 4.0, 10.0, &format!("sg-b-{k}-1")),
-                ],
-            )
-            .unwrap();
-        let b_end = p_arch.line(b).unwrap().shots.last().unwrap().to;
-        let cid = p_arch.push_closure(b_end, Some(b), target, Some(main), ClosureStrategy::Batch);
-        p_arch.closures.last_mut().unwrap().archived = Some(ClosureEnd::A);
-        let _ = cid;
+    let mut texts = SlotTexts::new(&p);
+    for line in p.lines() {
+        let count = line.shots.len() + 1;
+        for idx in 0..count {
+            let slot = StationRef::new(line.id, idx as u32);
+            assert_eq!(texts.slot_name_text(slot), p.slot_name_text(slot));
+            assert_eq!(texts.slot_text(slot), p.slot_text(slot));
+            assert_eq!(texts.slot_part(slot, true), p.slot_part(slot, true));
+            assert_eq!(texts.slot_part(slot, false), p.slot_part(slot, false));
+            let sid = p.station_at(slot).unwrap();
+            assert_eq!(
+                texts.station_marked(sid, Some(line.id)),
+                p.station_marked(sid, Some(line.id))
+            );
+        }
+        for idx in 0..line.shots.len() {
+            assert_eq!(texts.shot_text(line.id, idx), p.shot_text(line.id, idx));
+            assert_eq!(texts.shot_marked(line.id, idx), p.shot_marked(line.id, idx));
+        }
     }
-    let raw_arch = p_arch.raw_positions();
-    let aligned_arch = p_arch.closure_alignment(&raw_arch);
-    let t1 = Instant::now();
-    let wire = p_arch.loop_closures_wire(&raw_arch, &aligned_arch);
-    assert_eq!(wire.len(), 300);
-    assert!(
-        t1.elapsed().as_secs_f64() < 2.0,
-        "loop_closures_wire regressed to quadratic: {:?}",
-        t1.elapsed()
-    );
-    let cid0 = p_arch.closures[0].id;
-    let t2 = Instant::now();
-    let rem = p_arch.closure_removal(cid0).unwrap();
-    assert!(rem.archived.is_some());
-    assert!(
-        t2.elapsed().as_secs_f64() < 2.0,
-        "closure_removal (lines_shown_differently) regressed to quadratic: {:?}",
-        t2.elapsed()
-    );
+}
 
-    // 3. restore_archived_identities on 150 lacking nodes across 1,000 shots + 200 closures
-    let mut p_res = project();
-    let rmain = p_line(&mut p_res, 1000);
-    let rchain = p_res.line_stations(rmain).unwrap().to_vec();
-    for k in 0..200 {
-        p_res.push_closure(
-            rchain[k * 3],
-            Some(rmain),
-            rchain[k * 3 + 20],
-            Some(rmain),
-            ClosureStrategy::Batch,
-        );
+/// Hostile newline-dense comments: `hidden_comments` matches the naive oracle
+/// and stays linear even when surviving comments consist of many newlines and
+/// changed comments span distinct prefix/suffix lengths.
+#[test]
+fn hidden_comments_handles_newline_dense_hostile_input() {
+    let mut before = project();
+    let line = p_line(&mut before, 40);
+    let chain = before.line_stations(line).unwrap().to_vec();
+    // 10 changed comments with lengths 1..=10 (some hidden, some matched as
+    // prefix/suffix of a newline-dense surviving comment).
+    for (idx, &sid) in chain.iter().enumerate().skip(1).take(10) {
+        let text = if idx <= 3 {
+            "\n".repeat(idx - 1) + "x"
+        } else {
+            "a".repeat(idx)
+        };
+        before.station_mut(sid).unwrap().comment = Some(text);
     }
-    for (i, &sid) in rchain.iter().enumerate().take(150) {
-        let rid = p_res.counters.next_station_id;
-        p_res.counters.next_station_id += 1;
-        p_res
-            .station_mut(sid)
+    let mut after = before.clone();
+    let keep = chain[0];
+    // Surviving station with a newline-dense comment holding "aa" as prefix and "aaa" as suffix.
+    after.station_mut(chain[20]).unwrap().comment = Some(format!(
+        "{}\n{}\n{}",
+        "a".repeat(4),
+        "\n".repeat(32),
+        "a".repeat(5)
+    ));
+    for (idx, &sid) in chain.iter().enumerate().skip(1).take(10) {
+        let text = before.stations[&sid].comment.clone();
+        after.stations.remove(&sid);
+        after
+            .station_mut(keep)
             .unwrap()
             .archived
             .push(ArchivedStation {
-                id: rid,
-                name: format!("R{i}"),
-                comment: None,
+                id: sid,
+                name: format!("H{idx}"),
+                comment: text,
                 external: None,
                 into: None,
-                lines: vec![rmain],
+                lines: vec![line],
             });
     }
-    let t3 = Instant::now();
-    let restored = p_res.restore_archived_identities();
-    assert_eq!(restored.len(), 150);
-    assert!(
-        t3.elapsed().as_secs_f64() < 2.0,
-        "restore_archived_identities regressed to quadratic: {:?}",
-        t3.elapsed()
+    assert_eq!(
+        after.hidden_comments(&before),
+        naive_hidden_comments(&after, &before)
+    );
+}
+
+/// Machine-independent linear scaling guards using `assert_linear`: compares
+/// `n` vs `4 * n` on the same machine so CI speed cancels out while quadratic
+/// regressions fail reliably.
+#[test]
+fn closure_processing_passes_scale_linearly() {
+    // 1. closure_alignment: C closures x C datum-held components.
+    assert_linear(
+        "closure_alignment",
+        250,
+        |n| {
+            let mut p = project();
+            let mut ends = Vec::with_capacity(n);
+            for i in 0..n {
+                let lid = p
+                    .add_line(
+                        meta(&format!("C{i}")),
+                        StartAt::New,
+                        vec![shot_len(90.0, 5.0, 10.0, &format!("la-{n}-{i}"))],
+                    )
+                    .unwrap();
+                let line = p.line(lid).unwrap();
+                let (s0, s1) = (line.start, line.shots[0].to);
+                p.push_datum(ZeroDatum {
+                    via: Some(lid),
+                    ..ZeroDatum::new(s0, gps(20.5 + (i as f64) * 1e-4, -87.25))
+                });
+                ends.push((s0, s1, lid));
+            }
+            for i in 0..n {
+                let j = (i + 1) % n;
+                p.push_closure(
+                    ends[i].1,
+                    Some(ends[i].2),
+                    ends[j].0,
+                    Some(ends[j].2),
+                    ClosureStrategy::Move,
+                );
+            }
+            let raw = p.raw_positions();
+            (p, raw, n)
+        },
+        |(p, raw, n)| {
+            let t = Instant::now();
+            let aligned = p.closure_alignment(raw);
+            let elapsed = t.elapsed();
+            assert_eq!(aligned.len(), *n);
+            elapsed
+        },
+    );
+
+    // 2. loop_closures_wire + closure_removal + SlotTexts with archived closures.
+    assert_linear(
+        "loop_closures_wire_and_slot_texts",
+        120,
+        |n| {
+            let mut p = project();
+            let main = p_line(&mut p, n * 2);
+            let chain = p.line_stations(main).unwrap().to_vec();
+            for k in 0..n {
+                let anchor = chain[k * 2];
+                let target = chain[(k * 2 + n) % (n * 2)];
+                let b = p
+                    .add_line(
+                        meta(&format!("B{k}")),
+                        StartAt::Station(anchor),
+                        vec![
+                            shot_len(0.0, 4.0, 10.0, &format!("lb-{n}-{k}-0")),
+                            shot_len(0.0, 4.0, 10.0, &format!("lb-{n}-{k}-1")),
+                        ],
+                    )
+                    .unwrap();
+                let b_end = p.line(b).unwrap().shots.last().unwrap().to;
+                p.push_closure(b_end, Some(b), target, Some(main), ClosureStrategy::Batch);
+                p.closures.last_mut().unwrap().archived = Some(ClosureEnd::A);
+            }
+            let raw = p.raw_positions();
+            let aligned = p.closure_alignment(&raw);
+            let cid0 = p.closures[0].id;
+            (p, raw, aligned, cid0, n)
+        },
+        |(p, raw, aligned, cid0, n)| {
+            let t = Instant::now();
+            let wire = p.loop_closures_wire(raw, aligned);
+            let rem = p.closure_removal(*cid0).unwrap();
+            let mut texts = SlotTexts::new(p);
+            let mut formatted = 0usize;
+            for c in &p.closures {
+                if !texts.station_marked(c.b, c.b_via).is_empty() {
+                    formatted += 1;
+                }
+            }
+            let elapsed = t.elapsed();
+            assert_eq!(wire.len(), *n);
+            assert!(rem.archived.is_some());
+            assert_eq!(formatted, *n);
+            elapsed
+        },
+    );
+
+    // 3. restore_archived_identities on n lacking nodes across 3n shots.
+    assert_linear(
+        "restore_archived_identities",
+        80,
+        |n| {
+            let mut p = project();
+            let rmain = p_line(&mut p, n * 3);
+            let rchain = p.line_stations(rmain).unwrap().to_vec();
+            for k in 0..n {
+                p.push_closure(
+                    rchain[k * 2],
+                    Some(rmain),
+                    rchain[k * 2 + 10],
+                    Some(rmain),
+                    ClosureStrategy::Batch,
+                );
+            }
+            for (i, &sid) in rchain.iter().enumerate().take(n) {
+                let rid = p.counters.next_station_id;
+                p.counters.next_station_id += 1;
+                p.station_mut(sid).unwrap().archived.push(ArchivedStation {
+                    id: rid,
+                    name: format!("R{i}"),
+                    comment: None,
+                    external: None,
+                    into: None,
+                    lines: vec![rmain],
+                });
+            }
+            (p, n)
+        },
+        |(base, n)| {
+            let mut p = base.clone();
+            let t = Instant::now();
+            let restored = p.restore_archived_identities();
+            let elapsed = t.elapsed();
+            assert_eq!(restored.len(), *n);
+            elapsed
+        },
+    );
+
+    // 4. hidden_comments with hostile newline-dense surviving comments.
+    assert_linear(
+        "hidden_comments_newline_dense",
+        80,
+        |n| {
+            let mut before = project();
+            let line = p_line(&mut before, n * 2 + 2);
+            let chain = before.line_stations(line).unwrap().to_vec();
+            for (idx, &sid) in chain.iter().enumerate().skip(1).take(n) {
+                before.station_mut(sid).unwrap().comment =
+                    Some(format!("{:04}-{}", idx, "x".repeat(idx % 32 + 1)));
+            }
+            let mut after = before.clone();
+            let keep = chain[0];
+            let dense = "\n".repeat(64);
+            for k in 1..=n {
+                let sid = chain[k];
+                let text = before.stations[&sid].comment.clone();
+                after.stations.remove(&sid);
+                after
+                    .station_mut(keep)
+                    .unwrap()
+                    .archived
+                    .push(ArchivedStation {
+                        id: sid,
+                        name: format!("H{k}"),
+                        comment: text,
+                        external: None,
+                        into: None,
+                        lines: vec![line],
+                    });
+                after.station_mut(chain[n + k]).unwrap().comment = Some(dense.clone());
+            }
+            (before, after, n)
+        },
+        |(before, after, n)| {
+            let t = Instant::now();
+            let hidden = after.hidden_comments(before);
+            let elapsed = t.elapsed();
+            assert_eq!(hidden.len(), *n);
+            elapsed
+        },
     );
 }

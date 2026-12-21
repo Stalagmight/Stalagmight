@@ -588,12 +588,11 @@ impl Project {
         }
         let side = &trial.side;
         let positions = self.raw_positions();
-        let scratch_ends: HashMap<super::super::super::ClosureId, (StationId, StationId)> = trial
-            .scratch
-            .closures
-            .iter()
-            .map(|t| (t.id, (t.a, t.b)))
-            .collect();
+        let mut scratch_ends: HashMap<super::super::super::ClosureId, (StationId, StationId)> =
+            HashMap::with_capacity(trial.scratch.closures.len());
+        for t in &trial.scratch.closures {
+            scratch_ends.entry(t.id).or_insert((t.a, t.b));
+        }
         self.closures.iter().any(|c| {
             (c.strategy == ClosureStrategy::Tie
                 || (c.strategy == ClosureStrategy::Move && self.closure_is_aligned(&positions, c)))

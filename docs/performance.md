@@ -223,24 +223,28 @@ near-linear) in their input and output sizes:
   `Project::depth_readings_of` builds a local adjacency map over aligned closures
   once with a `HashSet` visited set instead of scanning rigid closures per
   visited station.
-- **Pass-scoped wire identity resolution (`survey/wire/identity.rs`, `survey/wire/refs.rs`)**:
-  `IdentityIndex` builds `ShownIndex` once per pass and memoizes home lines,
-  `RecordIndex`, and archived-record lookups lazily. `Project::loop_closures_wire`,
-  `collisions_wire`, `identity_notice`, `merge_keep_wire`, and
-  `detach_preview_wire` share one `IdentityIndex` per call (and
-  `loop_closures_wire` constructs it only when a closure actually archives an
-  end), eliminating `O(C^2 log C)` `ShownIndex` rebuilds. `zero_datums_wire_with`
-  matches GPS fix gaps by binary search on sorted datum indices (`O(F log F)`).
-  Similarly, `lines_shown_differently` (`ops_closures.rs`), `renamed_lines`
-  (`ops_merge.rs`), `name_repeats_on` (`sweep.rs`), and `closures_keep_both`
-  (`persistence/kept.rs`) build `ShownIndex` once per pass instead of per
-  station or per closure.
+- **Pass-scoped wire identity & prose formatting (`survey/wire/identity.rs`, `survey/wire/refs.rs`, `survey/slot_text.rs`, `persistence/kept.rs`)**:
+  `IdentityIndex` builds `ShownIndex` and archived-record lookups lazily (only
+  when queried) and memoizes `Project::home_line` per station.
+  `Project::loop_closures_wire`, `collisions_wire`, `identity_notice`,
+  `merge_keep_wire`, and `detach_preview_wire` share one `IdentityIndex` per
+  call (and `loop_closures_wire` constructs it only when a closure actually
+  archives an end), eliminating `O(C^2 log C)` `ShownIndex` rebuilds.
+  `SlotTexts` threads its single pass-scoped `ShownIndex` into slot/shot name
+  and prose-part formatting so warning passes and `closures_keep_both` never
+  rebuild `ShownIndex` per slot. `zero_datums_wire_with` matches GPS fix gaps
+  by binary search on sorted datum indices (`O(F log F)`). Similarly,
+  `lines_shown_differently` (`ops_closures.rs`), `renamed_lines`
+  (`ops_merge.rs`), and `name_repeats_on` (`sweep.rs`) build `ShownIndex` once
+  per pass instead of per station.
 - **Linear hidden-comment diff (`survey/archive.rs`)**:
   `Project::hidden_comments` short-circuits when no shown comment changed and
-  otherwise builds archived-comment maps, Combine `"Both"` newline part indexes,
-  and moved-comment holder maps (recording up to two distinct station IDs per
-  text in encounter order) in a single pass, replacing `O(K * (S + R)^2)` scans
-  with `O(S + R + M)`.
+  otherwise builds archived-comment maps, lazy byte-level prefix/suffix tries
+  for Combine `"Both"` newline parts, and moved-comment holder vectors
+  (recording up to two distinct station IDs per text in encounter order) in a
+  single pass, replacing `O(K * (S + R)^2)` scans with strictly linear time in
+  `stations + archived records + total comment bytes` even on newline-dense
+  comments.
 - **Batched identity restoration (`survey/archive.rs`)**:
   `Project::restore_archived_identities` computes `Project::measured_lengths()`
   once (`rule_k_measured`) and batches all disjoint `(old, new)` station rekeys
