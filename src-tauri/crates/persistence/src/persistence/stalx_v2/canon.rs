@@ -33,6 +33,14 @@ pub(super) fn canonical(text: &str) -> Result<String, String> {
 
 pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
     let bytes = text.as_bytes();
+    // OPT-11: fast path for already-canonical values (no insignificant
+    // whitespace, no string escapes, depth <= MAX_DEPTH) avoids byte-by-byte
+    // rebuild and UTF-8 re-validation.
+    if let Some(already_canonical) = check_already_canonical(bytes)? {
+        if already_canonical {
+            return Ok(text.to_owned());
+        }
+    }
     let mut out = Vec::with_capacity(bytes.len());
     let mut depth = 0usize;
     let mut i = 0;
@@ -62,7 +70,7 @@ pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
                 let token = text
                     .get(i..end)
                     .ok_or_else(|| CanonError::Invalid("a string is not UTF-8".to_string()))?;
-                if token.as_bytes().contains(&b'\\') {
+                if memchr::memchr(b'\\', token.as_bytes()).is_some() {
                     let decoded: String = serde_json::from_str(token)
                         .map_err(|e| CanonError::Invalid(e.to_string()))?;
                     string(&mut out, &decoded);
@@ -98,14 +106,55 @@ pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
     String::from_utf8(out).map_err(|e| CanonError::Invalid(e.to_string()))
 }
 
+/// Returns `Ok(Some(true))` when `bytes` is already in canonical form (no
+/// insignificant whitespace, no string escapes, and nesting `<= MAX_DEPTH`),
+/// `Ok(Some(false))` when slow-path rewriting is needed, or `Err` on `TooDeep`
+/// / unterminated string.
+fn check_already_canonical(bytes: &[u8]) -> Result<Option<bool>, CanonError> {
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' | b'\t' | b'\n' | b'\r' => return Ok(Some(false)),
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return Err(CanonError::TooDeep);
+                }
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'"' => {
+                let rest = &bytes[i + 1..];
+                match memchr::memchr2(b'"', b'\\', rest) {
+                    Some(off) if rest[off] == b'"' => {
+                        i = i + 1 + off + 1;
+                    }
+                    Some(_) => return Ok(Some(false)),
+                    None => {
+                        return Err(CanonError::Invalid("an unterminated string".to_string()));
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(Some(true))
+}
+
 /// The index just past the closing quote of the string that opens at `start`.
 fn string_end(bytes: &[u8], start: usize) -> Option<usize> {
     let mut i = start + 1;
-    while let Some(&b) = bytes.get(i) {
-        match b {
-            b'\\' => i += 2,
-            b'"' => return Some(i + 1),
-            _ => i += 1,
+    while i < bytes.len() {
+        let off = memchr::memchr2(b'"', b'\\', &bytes[i..])?;
+        i += off;
+        if bytes[i] == b'\\' {
+            i += 2;
+        } else {
+            return Some(i + 1);
         }
     }
     None

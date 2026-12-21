@@ -114,23 +114,24 @@ fn named_in_history<'a>(
 }
 
 /// The raw (still escaped) contents of every string in the JSON text `bytes`,
-/// keys included. `bytes` is well formed, so a quote outside a string opens
-/// one and the first unescaped quote after it closes it.
+/// keys included (OPT-01: SIMD-accelerated quote/escape scanning via `memchr`).
 fn string_tokens(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut at = 0;
     std::iter::from_fn(move || {
-        let open = at + bytes.get(at..)?.iter().position(|&b| b == b'"')?;
+        let open = at + memchr::memchr(b'"', bytes.get(at..)?)?;
         let mut i = open + 1;
-        while let Some(&b) = bytes.get(i) {
-            match b {
-                b'\\' => i += 2,
-                b'"' => break,
-                _ => i += 1,
+        while i < bytes.len() {
+            let off = memchr::memchr2(b'"', b'\\', &bytes[i..])?;
+            i += off;
+            if bytes[i] == b'\\' {
+                i += 2;
+            } else {
+                let token = &bytes[open + 1..i];
+                at = i + 1;
+                return Some(token);
             }
         }
-        let token = bytes.get(open + 1..i)?;
-        at = i + 1;
-        Some(token)
+        None
     })
 }
 

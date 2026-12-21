@@ -425,11 +425,11 @@ impl AppState {
     }
 
     /// [`Self::persist_local_state`] for a display toggle (per-machine view
-    /// state): on a legacy or never-saved project the change waits for the
-    /// next save as any local state does, but it alone does not make the
-    /// project unsaved ([`Self::has_unsaved_changes`], demo issue I-6).
+    /// state): copies `history` verbatim without locking or cloning the undo
+    /// stack (OPT-07). On a legacy or never-saved project the change waits for
+    /// the next save as any local state does, without making the project unsaved.
     pub(crate) fn persist_display_state(&self) -> Result<(), LocalSaveError> {
-        self.persist_local_state_guarded(false, false)
+        self.persist_local_state_guarded(true, false)
     }
 
     /// [`Self::persist_local_state`] for the write an OPEN makes (a
@@ -450,7 +450,7 @@ impl AppState {
         &self,
         path: Option<PathBuf>,
     ) -> Result<(), LocalSaveError> {
-        self.persist_local_state_with(path, false, false)
+        self.persist_local_state_with(path, true, false)
     }
 
     /// `asks`: a change deferred on a legacy file makes the project unsaved

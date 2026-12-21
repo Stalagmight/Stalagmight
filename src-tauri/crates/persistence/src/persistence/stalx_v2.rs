@@ -191,7 +191,7 @@ pub use atomic::{
 };
 pub use decode::{decode, decode_salvage};
 pub use digest::survey_digest;
-pub use encode::{encode, encode_with_report, EncodeReport, HistoryCut};
+pub use encode::{encode, encode_prevalidated, encode_with_report, EncodeReport, HistoryCut};
 pub use error::{DecodeError, EncodeError};
 pub use local::{rename_project, rewrite_local, rewrite_local_keeping_history};
 pub use probe::{probe_bytes, probe_path, probe_path_listing, sniff, Format, Header, ProjectInfo};

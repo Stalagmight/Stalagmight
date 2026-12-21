@@ -213,7 +213,15 @@ fn read_whole(path: &Path) -> std::io::Result<Vec<u8>> {
     #[cfg(test)]
     WHOLE_READS.with(|reads| reads.set(reads.get() + 1));
     let file = std::fs::File::open(path)?;
-    let mut bytes = Vec::new();
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if len > MAX_V2_FILE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "larger than a version 2 file this build reads",
+        ));
+    }
+    let cap = usize::try_from(len).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(cap);
     file.take(MAX_V2_FILE_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_V2_FILE_BYTES {

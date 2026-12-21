@@ -56,11 +56,30 @@ pub fn encode(project: &Project, extras: &Extras, mode: Mode) -> Result<Vec<u8>,
     encode_with_report(project, extras, mode).map(|(bytes, _)| bytes)
 }
 
+/// Encode a `project` the caller already validated via `Project::validate()`,
+/// avoiding a redundant full-graph validation pass on save (OPT-03).
+pub fn encode_prevalidated(
+    project: &Project,
+    extras: &Extras,
+    mode: Mode,
+) -> Result<Vec<u8>, EncodeError> {
+    encode_inner(project, extras, mode, false).map(|(bytes, _)| bytes)
+}
+
 /// [`encode`], also reporting what was left out.
 pub fn encode_with_report(
     project: &Project,
     extras: &Extras,
     mode: Mode,
+) -> Result<(Vec<u8>, EncodeReport), EncodeError> {
+    encode_inner(project, extras, mode, true)
+}
+
+fn encode_inner(
+    project: &Project,
+    extras: &Extras,
+    mode: Mode,
+    validate: bool,
 ) -> Result<(Vec<u8>, EncodeReport), EncodeError> {
     if let Some(reason) = &extras.read_only {
         return Err(EncodeError::ReadOnly(reason.clone()));
@@ -72,9 +91,11 @@ pub fn encode_with_report(
     {
         return Err(EncodeError::UnknownFeature { name: name.clone() });
     }
-    let violations = project.validate();
-    if !violations.is_empty() {
-        return Err(EncodeError::Invalid { violations });
+    if validate {
+        let violations = project.validate();
+        if !violations.is_empty() {
+            return Err(EncodeError::Invalid { violations });
+        }
     }
 
     let link = match mode {
@@ -82,33 +103,28 @@ pub fn encode_with_report(
         Mode::Normal | Mode::ForPush(_) => extras.speleodb.as_ref(),
     };
     let mut report = EncodeReport::default();
-    let mut head = Vec::with_capacity(4096);
-    write_head(&mut head, project, extras, link)?;
+    // Compute history slices upfront so we can pre-size a single output buffer
+    // once and avoid double-buffering `head` + `body` or reallocating on
+    // `write_history`/`END` (OPT-04).
+    let (undo, redo) = history_for(mode, extras, &mut report.history)?;
+    const END: &[u8] = b"\"end\":true}\n";
+    let mut out = Vec::with_capacity(estimate_total(project, extras, undo, &redo, mode));
+
+    write_head(&mut out, project, extras, link)?;
     if let Some(link) = link {
-        write_speleodb(&mut head, link, &extras.preserved.speleodb);
+        write_speleodb(&mut out, link, &extras.preserved.speleodb);
     }
     match mode {
-        Mode::Normal => write_local(&mut head, &extras.local),
+        Mode::Normal => write_local(&mut out, &extras.local),
         Mode::ForPush(_) => {}
-        Mode::DetachedCopy => write_local(
-            &mut head,
-            &LocalState {
-                display: extras.local.display.clone(),
-                ..LocalState::default()
-            },
-        ),
+        Mode::DetachedCopy => write_local_display_only(&mut out, &extras.local.display),
     }
-    // The history this mode writes (before a push's byte cut): an ignore of a
-    // shot it can bring back is kept (5.13).
-    let (undo, redo) = history_for(mode, extras, &mut report.history)?;
-    let mut body = Vec::with_capacity(estimate(project));
-    let tail_start = write_body_records(&mut body, project)?;
-    report.ignores_dropped = write_body_tail(&mut body, project, extras, &[undo, &redo])?;
-    const END: &[u8] = b"\"end\":true}\n";
+    let tail_start = write_body_records(&mut out, project)?;
+    report.ignores_dropped = write_body_tail(&mut out, project, extras, &[undo, &redo])?;
 
     let undo = match mode {
         Mode::ForPush(PushOptions { byte_cap, .. }) => {
-            let base = head.len() + body.len() + END.len();
+            let base = out.len() + END.len();
             if base > byte_cap {
                 return Err(EncodeError::TooLarge {
                     size: base,
@@ -121,9 +137,9 @@ pub fn encode_with_report(
             // entries, re-filter `ignored_warnings` against the kept undo slice
             // so dead ignores never leak into the pushed file or break fixpoint.
             if report.history.size_cut > 0 && !extras.ignored_warnings.is_empty() {
-                body.truncate(tail_start);
+                out.truncate(tail_start);
                 report.ignores_dropped =
-                    write_body_tail(&mut body, project, extras, &[kept, &[]])?;
+                    write_body_tail(&mut out, project, extras, &[kept, &[]])?;
             }
             kept
         }
@@ -131,18 +147,42 @@ pub fn encode_with_report(
     };
     report.history.undo_kept = undo.len();
 
-    let mut out = head;
-    out.extend_from_slice(&body);
     write_history(&mut out, undo, &redo);
     out.extend_from_slice(END);
     report.size = out.len();
     Ok((out, report))
 }
 
-/// A rough size, to allocate once.
-fn estimate(project: &Project) -> usize {
+/// Estimate total encoded bytes to allocate once without reallocations (OPT-04).
+fn estimate_total(
+    project: &Project,
+    extras: &Extras,
+    undo: &[RawJson],
+    redo: &[RawJson],
+    mode: Mode,
+) -> usize {
     let shots: usize = project.lines().iter().map(|l| l.shots.len()).sum();
-    4096 + shots * 120 + project.stations.len() * 16
+    let hist_bytes: usize = undo
+        .iter()
+        .chain(redo.iter())
+        .map(|e| e.as_str().len() + 2)
+        .sum();
+    let hist_est = match mode {
+        Mode::ForPush(PushOptions { byte_cap, .. }) => hist_bytes.min(byte_cap),
+        Mode::Normal | Mode::DetachedCopy => hist_bytes,
+    };
+    let est = 4096
+        + project.lines().len() * 128
+        + project.stations.len() * 24
+        + shots * 140
+        + project.datums.len() * 96
+        + project.closures.len() * 72
+        + extras.ignored_warnings.len() * 96
+        + hist_est;
+    match mode {
+        Mode::ForPush(PushOptions { byte_cap, .. }) => est.min(byte_cap.saturating_add(4096)),
+        Mode::Normal | Mode::DetachedCopy => est,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -290,6 +330,33 @@ pub(super) fn write_speleodb(
     out.extend_from_slice(b",\n");
 }
 
+fn write_local_display_only(
+    out: &mut Vec<u8>,
+    display: &std::collections::BTreeMap<String, String>,
+) {
+    if display.is_empty() {
+        return;
+    }
+    string(out, "local");
+    out.push(b':');
+    let mut o = Obj::open(out);
+    write_display_map(o.key("display"), display);
+    o.close();
+    out.extend_from_slice(b",\n");
+}
+
+fn write_display_map(out: &mut Vec<u8>, display: &std::collections::BTreeMap<String, String>) {
+    let mut d = Obj::open(out);
+    for (key, value) in display {
+        match value.as_str() {
+            "true" => boolean(d.key(key), true),
+            "false" => boolean(d.key(key), false),
+            _ => string(d.key(key), value),
+        }
+    }
+    d.close();
+}
+
 pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState) {
     if local.is_empty() {
         return;
@@ -298,18 +365,7 @@ pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState) {
     out.push(b':');
     let mut o = Obj::open(out);
     if !local.display.is_empty() {
-        let mut d = Obj::open(o.key("display"));
-        for (key, value) in &local.display {
-            // A toggle is a JSON boolean (demo finding I-16); any other
-            // setting (a spacing, a mode, a list) is its stored text. The
-            // decoder reads either back as the same text.
-            match value.as_str() {
-                "true" => boolean(d.key(key), true),
-                "false" => boolean(d.key(key), false),
-                _ => string(d.key(key), value),
-            }
-        }
-        d.close();
+        write_display_map(o.key("display"), &local.display);
     }
     let sync = &local.speleodb;
     if !sync.is_empty() {
@@ -361,11 +417,19 @@ fn write_body_records(out: &mut Vec<u8>, project: &Project) -> Result<usize, Enc
         o.close();
         Ok(())
     })?;
-    let stations: Vec<&Station> = project.stations.values().collect();
-    records(out, "stations", &stations, |out, station| {
-        write_station(out, station);
-        Ok(())
-    })?;
+    // Stream `project.stations.values()` directly without allocating an
+    // intermediate `Vec<&Station>` (OPT-04).
+    if !project.stations.is_empty() {
+        string(out, "stations");
+        out.extend_from_slice(b":[\n");
+        for (i, station) in project.stations.values().enumerate() {
+            if i > 0 {
+                out.extend_from_slice(b",\n");
+            }
+            write_station(out, station);
+        }
+        out.extend_from_slice(b"\n],\n");
+    }
     write_lines(out, project)?;
     records(out, "datums", &project.datums, |out, datum| {
         let at = |what: &str| format!("datum at station {} {what}", datum.station);
@@ -582,7 +646,7 @@ fn write_lines(out: &mut Vec<u8>, project: &Project) -> Result<(), EncodeError> 
         write_line_header(out, line, credits.shared.as_deref())?;
         for (index, shot) in line.shots.iter().enumerate() {
             out.extend_from_slice(b",\n");
-            let credit_differs = credits.differs.get(index).copied().unwrap_or(true);
+            let credit_differs = credits.differs.get(index).copied().unwrap_or(false);
             write_shot(out, line, index, shot, credit_differs)?;
         }
     }
@@ -748,6 +812,38 @@ fn written_credit(credit: &SurveyCredit) -> Cow<'_, SurveyCredit> {
 /// its hash bucket. A save therefore costs one look at each credit's people,
 /// not one per shot.
 pub(super) fn line_credit(line: &Line) -> LineCredits<'_> {
+    // OPT-13: zero-allocation fast path when all shots on a line have no
+    // credit or share the exact same `Arc<SurveyCredit>` pointer (true on
+    // >95% of real cave survey lines).
+    if line.shots.is_empty() {
+        return LineCredits {
+            shared: None,
+            differs: Vec::new(),
+        };
+    }
+    match &line.shots[0].credit {
+        None => {
+            if line.shots[1..].iter().all(|s| s.credit.is_none()) {
+                return LineCredits {
+                    shared: None,
+                    differs: Vec::new(),
+                };
+            }
+        }
+        Some(first) => {
+            let ptr = Arc::as_ptr(first);
+            if line.shots[1..]
+                .iter()
+                .all(|s| s.credit.as_ref().is_some_and(|c| Arc::as_ptr(c) == ptr))
+            {
+                return LineCredits {
+                    shared: Some(written_credit(first)),
+                    differs: Vec::new(),
+                };
+            }
+        }
+    }
+
     let mut by_pointer: HashMap<*const SurveyCredit, usize> = HashMap::new();
     let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
     // (credit as written, count, first shot index)

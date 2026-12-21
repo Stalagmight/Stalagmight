@@ -41,7 +41,6 @@
 //! different, which is the conservative answer: the copy keeps its mark.
 
 use std::borrow::Cow;
-use std::fmt::Write as _;
 
 use sha2::{Digest as _, Sha256};
 
@@ -112,11 +111,12 @@ pub fn survey_digest(bytes: &[u8], base: &str) -> Result<String, EncodeError> {
         field(&mut hash, key.as_bytes());
         field(&mut hash, value);
     }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(PREFIX.len() + 64);
     out.push_str(PREFIX);
     for byte in hash.finalize() {
-        // Writing to a String cannot fail.
-        let _ = write!(out, "{byte:02x}");
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
     }
     Ok(out)
 }

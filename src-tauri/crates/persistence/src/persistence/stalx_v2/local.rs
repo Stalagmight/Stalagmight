@@ -150,7 +150,7 @@ pub(super) fn complete_v2(original: &[u8]) -> Result<&str, EncodeError> {
             return Err(EncodeError::Original(DecodeError::NotStalx))
         }
     }
-    std::str::from_utf8(original).map_err(|_| {
+    simdutf8::basic::from_utf8(original).map_err(|_| {
         EncodeError::Original(DecodeError::BadValue {
             at: "the file".to_string(),
             message: "not UTF-8 text".to_string(),
@@ -318,23 +318,27 @@ pub(super) fn replace_keys(
     let mut first = true;
     for (key, value) in ordered {
         let replacement = replace.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
-        let text: Option<Vec<u8>> = match (replacement, value) {
+        match (replacement, value) {
             (Some(Some(new)), _) => {
-                let mut b = Vec::new();
-                string(&mut b, new);
-                Some(b)
+                if !first {
+                    out.push(b',');
+                }
+                first = false;
+                string(out, key);
+                out.push(b':');
+                string(out, new);
             }
-            (Some(None), _) | (None, None) => None,
-            (None, Some(v)) => Some(v.get().as_bytes().to_vec()),
-        };
-        let Some(text) = text else { continue };
-        if !first {
-            out.push(b',');
+            (Some(None), _) | (None, None) => {}
+            (None, Some(v)) => {
+                if !first {
+                    out.push(b',');
+                }
+                first = false;
+                string(out, key);
+                out.push(b':');
+                out.extend_from_slice(v.get().as_bytes());
+            }
         }
-        first = false;
-        string(out, key);
-        out.push(b':');
-        out.extend_from_slice(&text);
     }
     out.push(b'}');
     Ok(())

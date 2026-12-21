@@ -457,7 +457,11 @@ impl AppState {
         } else {
             Mode::Normal
         };
-        let mut bytes = match crate::persistence::stalx_v2::encode(project, &extras, mode) {
+        // `project.validate()` already passed above under the same `project`
+        // lock with no intervening mutation, so skip the duplicate validation
+        // inside `encode` (OPT-03).
+        let mut bytes =
+            match crate::persistence::stalx_v2::encode_prevalidated(project, &extras, mode) {
             Ok(bytes) => bytes,
             Err(e) => {
                 tracing::error!(error = %e, "Encoding the project failed");
@@ -600,10 +604,18 @@ impl AppState {
     /// callers must NOT hold `project` (the save paths drop it first).
     pub(super) fn note_recent_project(&self, path: &Path) {
         if let Ok(mut recent) = self.recent_projects.lock() {
-            recent.retain(|p| p != path);
-            recent.insert(0, path.to_path_buf());
+            let already_head = recent.first().map(PathBuf::as_path) == Some(path);
+            if !already_head {
+                recent.retain(|p| p != path);
+                recent.insert(0, path.to_path_buf());
+            }
             if let Ok(mut config) = self.config.lock() {
                 recent.truncate(config.general.recent_projects_max);
+                // OPT-03: skip redundant `config.save()` (2 `sync_all()` fsyncs)
+                // when `path` is already head of `recent_projects` in config.
+                if config.general.recent_projects == *recent {
+                    return;
+                }
                 config.general.recent_projects.clone_from(&recent);
                 if let Err(e) = config.save() {
                     tracing::warn!(
