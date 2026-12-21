@@ -497,7 +497,14 @@ pub fn convert_walls_to_import_configs(
                 // the measurement bound. Out-of-bounds negative lengths
                 // (`< -MAX_MEASUREMENT_M`) and coincident-station ties (`<= 0.0`)
                 // stay untouched so `import_funnel` handles them consistently.
-                let length = if dz > 0.0 && v.length_m >= -MAX_MEASUREMENT_M && v.length_m < dz {
+                // Do not clamp a valid steep shot just because rounding the
+                // endpoints pushed dz above the tape reading. In that case
+                // round_survey_length must preserve the horizontal component.
+                let length = if dz > 0.0
+                    && v.length_m >= -MAX_MEASUREMENT_M
+                    && v.length_m < dz
+                    && v.length_m < raw_dz
+                {
                     if dz - v.length_m > 0.05 {
                         ImportReceipt::push_capped_warning(
                             &mut chain_landed_warnings,

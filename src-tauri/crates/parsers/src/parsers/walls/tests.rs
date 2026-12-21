@@ -2802,6 +2802,23 @@ fn walls_rounding_keeps_plumb_and_near_vertical_legs_in_place() {
     );
 }
 
+#[test]
+fn walls_steep_legs_survive_depth_rounding_in_both_directions() {
+    // Each stored depth difference rounds up to 30.0838 m, just above the
+    // 30.08376 m tape reading. The raw shot still travels 5.25 cm horizontally.
+    for (approach, pitch) in [(10.08, -89.9), (10.0, 89.9)] {
+        let srv = format!("#UNITS feet ORDER=DAV\nA1 A2 {approach} 0 -35\nA2 A3 98.7 0 {pitch}\n");
+        let (configs, _, _) = convert_one(parse_srv(&srv));
+        let shot = &configs[0].shots[1];
+        let want = 98.7 * 0.3048 * 89.9_f64.to_radians().cos();
+        let got = shot.horizontal_length();
+        assert!(
+            (got - want).abs() < 1e-4,
+            "{pitch} degrees: {got} m, want {want}"
+        );
+    }
+}
+
 /// H2: rounding output floats must NOT clamp out-of-range inclinations to
 /// [-90, 90], so `Validator` still reports non-ignorable `INVALID_PITCH`.
 #[test]
