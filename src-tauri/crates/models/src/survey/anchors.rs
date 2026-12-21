@@ -59,7 +59,7 @@ use super::{Placement, Project, RawPositions, Topology, ZeroDatum, CORRECTION_EP
 #[derive(Debug, Clone)]
 pub struct AnchorSnapshot {
     topology: Arc<Topology>,
-    positions: RawPositions,
+    positions: Arc<RawPositions>,
     datums: Vec<ZeroDatum>,
     was_placement: Vec<bool>,
     placements: Vec<Placement>,
@@ -74,7 +74,7 @@ impl AnchorSnapshot {
 
     /// The pre-edit raw positions.
     pub fn positions(&self) -> &RawPositions {
-        &self.positions
+        self.positions.as_ref()
     }
 
     /// The pre-edit frame datum's index.
@@ -275,7 +275,7 @@ impl Project {
     /// edit.
     pub fn anchor_snapshot(&self) -> AnchorSnapshot {
         let topology = self.topology_arc();
-        let positions = self.raw_positions();
+        let positions = self.raw_positions_cached();
         let mut was_placement = vec![false; self.datums.len()];
         for anchor in positions.anchors() {
             if let Some(datum) = anchor.datum() {

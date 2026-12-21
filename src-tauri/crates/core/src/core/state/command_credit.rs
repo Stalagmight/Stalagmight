@@ -102,16 +102,16 @@ fn edit_credits(
     let empty = SurveyCredit::default();
     let mut memo: Option<(SurveyCredit, Outcome)> = None;
     let mut changed = 0usize;
-    let all = project.lines_mut();
     for &(line_id, index) in targets {
-        let Some(shot) = positions
-            .get(&line_id)
-            .and_then(|&at| all.get_mut(at))
-            .and_then(|l| l.shots.get_mut(index))
-        else {
+        let Some(&at) = positions.get(&line_id) else {
             continue;
         };
-        let before = shot.credit.as_deref().unwrap_or(&empty);
+        let before = {
+            let Some(shot) = project.lines().get(at).and_then(|l| l.shots.get(index)) else {
+                continue;
+            };
+            shot.credit.as_deref().unwrap_or(&empty)
+        };
         let reuse = memo.as_ref().is_some_and(|(seen, _)| seen == before);
         if !reuse {
             let after = edit.apply(before);
@@ -123,7 +123,7 @@ fn edit_credits(
             memo = Some((before.clone(), outcome));
         }
         if let Some((_, Outcome::Store(stored))) = &memo {
-            shot.credit.clone_from(stored);
+            project.edit_shot_credit_at(at, index, stored.clone());
             changed += 1;
         }
     }

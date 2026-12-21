@@ -227,6 +227,7 @@ pub(crate) fn same_model_but_counters(
         counters: _,
         file_path: _,
         caches: _,
+        tx: _,
     } = a;
     *name == b.name
         && *location == b.location

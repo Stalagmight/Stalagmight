@@ -235,7 +235,7 @@ impl Project {
         data: ShotData,
         place: ShotPlace,
     ) -> Result<Edited<CreatedShot>, EditError> {
-        self.apply_edit(|p| {
+        self.apply_edit_no_identities(|p| {
             let created = p.create_shot_in_place(line, data, place)?;
             Ok((created, Epilogue::settle(EditContext::geometry(line))))
         })
@@ -417,31 +417,26 @@ impl Project {
                 )));
             }
         }
-        if !updates.touches_geometry() && updates.kind.is_none() {
-            // An annotation (walls, comment, marker, temperature) moves
-            // nothing and breaks no invariant but finiteness, checked above:
-            // no working copy, no anchor pass, no validation (as E4's
-            // accuracy-only datum edit). A paste of 1,000 wall cells is 1,000
-            // of these, and a full pass each made it O(cells x survey).
-            let Some(l) = self.line_mut(line) else {
+        if !updates.touches_geometry() {
+            // An annotation or shot-kind edit moves nothing and breaks no
+            // invariant beyond finiteness, checked above: no working copy, no
+            // anchor pass, no validation, and preserve Topology / ShotUuidIndex.
+            let position = self.line_position(line).ok_or_else(EditError::line_gone)?;
+            if !self.edit_shot_values(position, index, |s| apply_shot_updates(s, updates)) {
                 return Err(EditError::line_gone());
-            };
-            apply_shot_updates(&mut l.shots[index], updates);
+            }
+            self.note_outer_tx_step();
             return Ok(Edited {
                 value: (),
                 report: super::EditReport::default(),
             });
         }
-        let ctx = if updates.touches_geometry() {
-            EditContext::geometry(line)
-        } else {
-            EditContext::none()
-        };
-        self.apply_edit(|p| {
-            let Some(l) = p.line_mut(line) else {
+        let ctx = EditContext::geometry(line);
+        self.apply_edit_no_identities(|p| {
+            let position = p.line_position(line).ok_or_else(EditError::line_gone)?;
+            if !p.edit_shot_values(position, index, |s| apply_shot_updates(s, updates)) {
                 return Err(EditError::line_gone());
-            };
-            apply_shot_updates(&mut l.shots[index], updates);
+            }
             Ok(((), Epilogue::settle(ctx)))
         })
     }
@@ -454,12 +449,17 @@ impl Project {
         kind: ShotKind,
     ) -> Result<Edited<()>, EditError> {
         let index = self.shot_index(line, shot)?;
-        self.apply_edit(|p| {
-            let Some(l) = p.line_mut(line) else {
-                return Err(EditError::line_gone());
-            };
-            l.shots[index].kind = kind;
-            Ok(((), Epilogue::settle(EditContext::none())))
+        let position = self.line_position(line).ok_or_else(EditError::line_gone)?;
+        // Changing `shot.kind` touches no geometry, anchors, topology, or
+        // station identities, and cannot break any invariant. Edit in place
+        // without cloning, running raw_positions, or dropping Topology.
+        if !self.edit_shot_values(position, index, |s| s.kind = kind) {
+            return Err(EditError::line_gone());
+        }
+        self.note_outer_tx_step();
+        Ok(Edited {
+            value: (),
+            report: super::EditReport::default(),
         })
     }
 
@@ -700,7 +700,7 @@ impl Project {
         head_uuid: Option<String>,
     ) -> Result<Edited<SplitShot>, EditError> {
         let index = self.shot_index(line, shot)?;
-        self.apply_edit(|p| {
+        self.apply_edit_no_identities(|p| {
             let made = p.split_shot_in_place(line, index, distance, head_uuid)?;
             Ok((made, Epilogue::settle(EditContext::geometry(line))))
         })

@@ -266,18 +266,21 @@ fn commit(project: &mut Project, changes: &Changeset, direction: Direction, plan
         return;
     }
     if plan.order.is_none() && plan.removed.is_empty() {
-        // Every touched line already exists in place and line order is
-        // unchanged (`prepare` rejects created lines without an order change):
-        // update affected lines directly without moving untouched lines
-        // through a temporary map.
+        // With the same line order, prepare guarantees each rebuilt line
+        // already exists. Walk once even when the topology index is cold.
+        // Metadata and shot edits can reuse topology and UUID indexes when
+        // the chain is unchanged.
         let mut built = plan.built;
-        for line in project.lines_mut() {
-            if let Some(rebuilt_line) = built.remove(&line.id) {
-                *line = with_session_ids(rebuilt_line);
-            } else if let Ok(idx) = changes.lines.binary_search_by_key(&line.id, |c| c.id) {
+        for pos in 0..project.lines().len() {
+            let id = project.lines()[pos].id;
+            if let Some(rebuilt) = built.remove(&id) {
+                project.replace_line_at_preserving_caches(pos, with_session_ids(rebuilt));
+            } else if let Ok(idx) = changes.lines.binary_search_by_key(&id, |c| c.id) {
                 let change = &changes.lines[idx];
                 if !change.meta.is_empty() {
-                    change.meta.apply(line, direction);
+                    project.edit_line_at_preserving_caches(pos, |line| {
+                        change.meta.apply(line, direction);
+                    });
                 }
             }
         }

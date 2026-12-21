@@ -129,9 +129,7 @@ fn write(project: &mut Project, holder: Holder, comment: Option<String>) {
             }
         }
         Holder::Shot { line, index } => {
-            if let Some(shot) = project.line_mut(line).and_then(|l| l.shots.get_mut(index)) {
-                shot.comment = comment;
-            }
+            project.edit_shot_comment(line, index, comment);
         }
     }
 }

@@ -24,7 +24,7 @@ impl Project {
     /// and right. A line with no shots reverses to itself.
     pub fn reverse_line(&mut self, line: LineId, swap_lr: bool) -> Result<Edited<()>, EditError> {
         self.line_or_refuse(line)?;
-        self.apply_edit(|p| {
+        self.apply_edit_no_identities(|p| {
             p.reverse_line_in_place(line, swap_lr)?;
             Ok(((), Epilogue::settle(EditContext::line(line))))
         })

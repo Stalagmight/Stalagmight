@@ -142,7 +142,7 @@ impl Project {
         options: &SplitOptions,
     ) -> Result<Edited<LineId>, EditError> {
         let (cut, name_a, name_b) = self.split_cut(line, at, options)?;
-        self.apply_edit(|p| {
+        self.apply_edit_no_identities(|p| {
             let second = p.split_line_in_place(line, cut, (name_a, name_b), options)?;
             Ok((second, split_epilogue(line)))
         })

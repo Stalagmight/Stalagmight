@@ -53,6 +53,10 @@ pub(crate) struct Record {
     pub(crate) label_parts: Vec<crate::models::ProsePart>,
     pub(crate) refs: HistoryRefs,
     pub(crate) preview: RecordedPreview,
+    /// Optional custom error message if post-mutation [`Project::validate`]
+    /// fails (used by imports so they do not run a redundant second validation
+    /// just to supply 0.6.0's refusal text).
+    pub(crate) invalid_message: Option<String>,
 }
 
 impl Record {
@@ -65,6 +69,7 @@ impl Record {
             label_parts: label.parts,
             refs: super::labels::command_refs(project, cmd),
             preview: super::labels::command_preview(project, cmd),
+            invalid_message: None,
         }
     }
 
@@ -216,10 +221,12 @@ pub(crate) fn apply_command(
                     .count();
                 if updates > 0 {
                     command_shot::apply_updates(project, &rest[..updates])?;
+                    project.note_outer_tx_step();
                     rest = &rest[updates..];
                     continue;
                 }
                 applied.merge(apply_command(project, record, sub)?);
+                project.note_outer_tx_step();
                 rest = tail;
             }
             // A reverse is reported for the lines the batch leaves (0.6.0's
@@ -329,12 +336,18 @@ impl AppState {
         let Some(project) = guard.as_mut() else {
             return Err(CommandResult::failure("No project open".to_string()));
         };
-        let mut record = record(project);
-        let before = project.clone();
-        let value = match mutate(project, &mut record, &before) {
+        let before = std::sync::Arc::new(project.clone());
+        let cached_raw = self.cached_raw_positions();
+        let (record, outcome) =
+            project.with_outer_tx(std::sync::Arc::clone(&before), cached_raw, |project| {
+                let mut record = record(project);
+                let outcome = mutate(project, &mut record, &before);
+                (record, outcome)
+            });
+        let value = match outcome {
             Ok(value) => value,
             Err(message) => {
-                *project = before;
+                *project = std::sync::Arc::try_unwrap(before).unwrap_or_else(|arc| (*arc).clone());
                 return Err(CommandResult::failure(message));
             }
         };
@@ -346,8 +359,10 @@ impl AppState {
                 kind = %record.kind,
                 "an edit would have left the survey invalid; rolled back"
             );
-            let message = format!("The edit would leave the survey invalid: {first}");
-            *project = before;
+            let message = record
+                .invalid_message
+                .unwrap_or_else(|| format!("The edit would leave the survey invalid: {first}"));
+            *project = std::sync::Arc::try_unwrap(before).unwrap_or_else(|arc| (*arc).clone());
             return Err(CommandResult::failure(message));
         }
         let changes = capture(&before, project);
@@ -357,8 +372,9 @@ impl AppState {
                 changed: false,
             });
         }
+        let impact = changes.derived_impact();
         project.touch();
-        self.bump_revision();
+        self.bump_revision_for(impact);
         let entry = HistoryEntry {
             timestamp: chrono::Utc::now(),
             kind: record.kind,
