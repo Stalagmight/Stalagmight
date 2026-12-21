@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { ColorScaleEditor } from '../Map/colorScale/ColorScaleEditor';
 import { HISTOGRAM_BINS } from '../Map/colorScale/histogram';
 import { useColorScaleStore } from '../../store/colorScaleStore';
@@ -19,11 +20,26 @@ import type { ValueHistogram } from '../../types/ipc.generated';
 export function ExportColorScaleControls({ kind }: { kind: ColorScaleKind }) {
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
-  const project = useProjectStore((s) => s.project);
-  const includeRefLegs = useProjectStore((s) => s.config?.gas.include_reference_legs);
-  // The depth histogram is binned over the adjusted solve, which these settings
-  // change without touching the project.
-  const closureAdjustment = useProjectStore((s) => s.config?.closure_adjustment);
+  // Select primitive config inputs via `useShallow` so unrelated settings saves
+  // (where `loadConfig()` replaces the whole `config` object) do not trigger
+  // redundant histogram IPC calls, while any real value change does:
+  // - depth bins over the adjusted solve (`closure_adjustment` sigmas)
+  // - distance bins over the measured network (`gas.include_reference_legs`)
+  const {
+    project,
+    includeRefLegs,
+    closureSigmaLength,
+    closureSigmaAzimuth,
+    closureSigmaDepth,
+  } = useProjectStore(
+    useShallow((s) => ({
+      project: s.project,
+      includeRefLegs: kind === 'distance' ? s.config?.gas?.include_reference_legs : undefined,
+      closureSigmaLength: kind === 'depth' ? s.config?.closure_adjustment?.base_sigma_length_m : undefined,
+      closureSigmaAzimuth: kind === 'depth' ? s.config?.closure_adjustment?.base_sigma_azimuth_deg : undefined,
+      closureSigmaDepth: kind === 'depth' ? s.config?.closure_adjustment?.base_sigma_depth_m : undefined,
+    })),
+  );
   const scale = useColorScaleStore((s) => s.exportScale[kind]);
   const setExportScale = useColorScaleStore((s) => s.setExportScale);
   // Tagged with the kind it was fetched for: after a depth / distance switch the
@@ -48,7 +64,7 @@ export function ExportColorScaleControls({ kind }: { kind: ColorScaleKind }) {
     return () => {
       cancelled = true;
     };
-  }, [kind, project, includeRefLegs, closureAdjustment]);
+  }, [kind, project, includeRefLegs, closureSigmaLength, closureSigmaAzimuth, closureSigmaDepth]);
 
   if (!histogram) {
     return (
