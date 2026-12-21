@@ -574,12 +574,20 @@ fn sweep_stale_temps(dest: &Path, legacy_temp: &Path, prefix: &str) {
         else {
             continue;
         };
-        let Some(pid_str) = rest.split('.').next() else {
+        // A numeric prefix alone can belong to another program's backup.
+        // Match exactly the decimal PID, decimal sequence and eight hex digits
+        // emitted by unique_temp_path before considering any unlink.
+        let mut parts = rest.split('.');
+        let (Some(pid), Some(seq), Some(tag)) = (
+            parts.next().and_then(|s| s.parse::<u32>().ok()),
+            parts.next().and_then(|s| s.parse::<u64>().ok()),
+            parts.next().and_then(|s| u32::from_str_radix(s, 16).ok()),
+        ) else {
             continue;
         };
-        let Ok(pid) = pid_str.parse::<u32>() else {
+        if rest != format!("{pid}.{seq}.{tag:08x}") {
             continue;
-        };
+        }
         let candidate = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
             continue;

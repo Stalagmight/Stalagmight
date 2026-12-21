@@ -382,6 +382,25 @@ fn decode_salvage_refuses_read_only_future_files() {
     assert!(report.error.is_some());
 }
 
+#[test]
+fn save_only_sweeps_generated_temp_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("project.stalx");
+    let pid = std::process::id();
+    let sibling = |suffix: &str| dir.path().join(format!("project.stalx.{pid}.{suffix}.tmp"));
+    let unrelated = ["backup", "1.zzzzzzzz", "1.12345678.copy", "01.12345678"];
+    for suffix in unrelated {
+        std::fs::write(sibling(suffix), b"keep").unwrap();
+    }
+    let stale = sibling("1.12abcdef");
+    std::fs::write(&stale, b"stale").unwrap();
+    write_atomic(&dest, b"saved", Guard::Absent).unwrap();
+    assert!(!stale.exists());
+    for suffix in unrelated {
+        assert_eq!(std::fs::read(sibling(suffix)).unwrap(), b"keep");
+    }
+}
+
 /// H6: `write_atomic` handles long UTF-8 filenames within `NAME_MAX`, preserves
 /// preexisting `<dest>.tmp` on guard failure, and never corrupts `dest` under
 /// concurrent saves.
