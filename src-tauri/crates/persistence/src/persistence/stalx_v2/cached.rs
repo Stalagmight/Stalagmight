@@ -548,3 +548,171 @@ fn push_member_slice(
         out.push(SliceRef::from_vec(owned));
     }
 }
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit tests assert exact format invariants"
+)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::persistence::stalx_v2::encode::{
+        encode, encode_validated_with_layout, ValidatedProject,
+    };
+    use crate::persistence::stalx_v2::local::{
+        rename_project, rewrite_local, rewrite_local_keeping_history,
+    };
+    use crate::persistence::stalx_v2::test_helpers::{generate, SMALL};
+    use crate::persistence::stalx_v2::{Mode, SpeleoDbLink};
+
+    #[test]
+    fn cached_v2_matches_rewrite_local_and_rename_byte_for_byte() {
+        for seed in 1..=5 {
+            let (project, mut extras) = generate(seed, SMALL);
+            let validated = ValidatedProject::validate(&project).unwrap();
+            let (bytes, _, layout) =
+                encode_validated_with_layout(validated, &extras, Mode::Normal).unwrap();
+            let arc: Arc<[u8]> = Arc::from(bytes.clone());
+
+            let from_encoded = CachedV2::from_encoded(Arc::clone(&arc), layout);
+            let from_parsed = CachedV2::parse(Arc::clone(&arc)).unwrap();
+            assert_eq!(from_encoded.to_bytes(), bytes);
+            assert_eq!(from_parsed.to_bytes(), bytes);
+
+            // Toggle display settings + add SpeleoDB link + toggle keep_history
+            extras
+                .local
+                .display
+                .insert("showGrid".to_string(), "true".to_string());
+            extras
+                .local
+                .display
+                .insert("gridSpacing".to_string(), "25".to_string());
+            extras.speleodb = Some(SpeleoDbLink {
+                endpoint: "https://example.invalid".to_string(),
+                project_id: "11111111-2222-4333-8444-555555555555".to_string(),
+                project_name: "Demo".to_string(),
+                undo_mode: None,
+            });
+
+            let expected_rewrite = rewrite_local(&bytes, &extras).unwrap();
+            let expected_keep = rewrite_local_keeping_history(&bytes, &extras).unwrap();
+            let expected_rename = rename_project(&bytes, "Renamed Cave").unwrap();
+
+            assert_eq!(
+                from_encoded.with_local(&extras, false).unwrap().to_bytes(),
+                expected_rewrite
+            );
+            assert_eq!(
+                from_parsed.with_local(&extras, false).unwrap().to_bytes(),
+                expected_rewrite
+            );
+            assert_eq!(
+                from_encoded.with_local(&extras, true).unwrap().to_bytes(),
+                expected_keep
+            );
+            assert_eq!(
+                from_parsed.with_local(&extras, true).unwrap().to_bytes(),
+                expected_keep
+            );
+            assert_eq!(
+                from_encoded
+                    .with_renamed_project("Renamed Cave")
+                    .unwrap()
+                    .to_bytes(),
+                expected_rename
+            );
+            assert_eq!(
+                from_parsed
+                    .with_renamed_project("Renamed Cave")
+                    .unwrap()
+                    .to_bytes(),
+                expected_rename
+            );
+
+            // Chained rewrites stay byte-exact.
+            let step1 = from_encoded.with_local(&extras, true).unwrap();
+            extras
+                .local
+                .display
+                .insert("showGrid".to_string(), "false".to_string());
+            extras.speleodb = None;
+            let step2 = step1.with_local(&extras, false).unwrap();
+            assert_eq!(
+                step2.to_bytes(),
+                rewrite_local(&expected_keep, &extras).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn cached_v2_handles_non_canonical_whitespace_and_unknown_members() {
+        let (project, mut extras) = generate(42, SMALL);
+        let bytes = encode(&project, &extras, Mode::Normal).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        // Inject whitespace around colons and an unknown top-level member.
+        let edited = text
+            .replacen("\"stations\":", "\"stations\" : ", 1)
+            .replacen("\"end\":true}", "\"x_future\":{\"a\":1},\n\"end\":true}", 1);
+        let original = edited.into_bytes();
+        extras
+            .local
+            .display
+            .insert("showGrid".to_string(), "true".to_string());
+
+        let parsed = CachedV2::parse(Arc::from(original.clone())).unwrap();
+        assert_eq!(
+            parsed.with_local(&extras, false).unwrap().to_bytes(),
+            rewrite_local(&original, &extras).unwrap()
+        );
+        assert_eq!(
+            parsed.with_local(&extras, true).unwrap().to_bytes(),
+            rewrite_local_keeping_history(&original, &extras).unwrap()
+        );
+        assert_eq!(
+            parsed
+                .with_renamed_project("New Name")
+                .unwrap()
+                .to_bytes(),
+            rename_project(&original, "New Name").unwrap()
+        );
+    }
+
+    #[test]
+    fn cached_v2_refuses_rename_with_unknown_required_feature() {
+        let (project, extras) = generate(7, SMALL);
+        let text = String::from_utf8(encode(&project, &extras, Mode::Normal).unwrap()).unwrap();
+        let future = text.replacen(
+            "\"requires\":[\"archived-stations\"]",
+            "\"requires\":[\"archived-stations\",\"x-future-feature\"]",
+            1,
+        );
+        let parsed = CachedV2::parse(Arc::from(future.as_bytes())).unwrap();
+        assert!(matches!(
+            parsed.with_renamed_project("Nope"),
+            Err(EncodeError::UnknownFeature { ref name }) if name == "x-future-feature"
+        ));
+        // Local-only rewrite still succeeds on unknown requires.
+        assert!(parsed.with_local(&extras, true).is_ok());
+    }
+
+    #[test]
+    fn hash_file_matches_read_across_chunk_boundaries_and_enforces_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        for size in [0usize, 17, 32 * 1024 - 1, 32 * 1024, 32 * 1024 + 1, 100 * 1024] {
+            let path = dir.path().join(format!("blob-{size}.bin"));
+            let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            std::fs::write(&path, &data).unwrap();
+            let (_, read_fp) = Fingerprint::read(&path, size as u64).unwrap();
+            let stream_fp = Fingerprint::hash_file(&path, size as u64).unwrap();
+            assert!(stream_fp.same_content(&read_fp), "size {size}");
+            if size > 0 {
+                let err = Fingerprint::hash_file(&path, (size - 1) as u64).unwrap_err();
+                assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+            }
+        }
+    }
+}

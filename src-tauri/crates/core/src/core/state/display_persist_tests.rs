@@ -1,0 +1,534 @@
+//! Coalesced display-settings persistence tests (#844 P2):
+//! - rapid toggles coalesce into one atomic write with last-toggle-wins;
+//! - toggling back to on-disk state skips disk I/O completely;
+//! - close / switch / full save flush or subsume pending toggles with zero loss;
+//! - external modifications are never overwritten by background flushes;
+//! - read-only v2 files, legacy files, unsaved projects, and dirty surveys
+//!   preserve all format/durability invariants;
+//! - background display writes never lock `AppState::project`;
+//! - concurrent edits + saves + coalesced toggles never deadlock or corrupt.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+
+use crate::core::{AppState, Command};
+use crate::models::survey::{LineMeta, Project, StartAt};
+use crate::models::{ShotData, ShotUpdates};
+use crate::persistence::stalx_v2::{self, DecodeOptions, Extras, Mode};
+
+fn simple_survey(name: &str) -> Project {
+    let mut p = Project::new(name.to_string(), None);
+    let shots: Vec<ShotData> = (0..3)
+        .map(|i| ShotData {
+            length: 10.0 + f64::from(i),
+            azimuth_in: 45.0,
+            azimuth_out: 225.0,
+            depth_in: 12.0,
+            depth_out: 13.0,
+            ..Default::default()
+        })
+        .collect();
+    p.add_line(
+        LineMeta {
+            name: Some("Main".to_string()),
+            color: "#00aaff".to_string(),
+            ..Default::default()
+        },
+        StartAt::New,
+        shots,
+    )
+    .unwrap();
+    let first = p.lines()[0].start;
+    p.set_placement(first, 0.0, 0.0).unwrap();
+    assert!(p.validate().is_empty());
+    p
+}
+
+fn write_v2(dir: &Path, filename: &str, project: &Project, extras: &Extras) -> PathBuf {
+    let path = dir.join(filename);
+    let bytes = stalx_v2::encode(project, extras, Mode::Normal).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn open(path: &Path) -> AppState {
+    let state = AppState::new().unwrap();
+    let res = state.execute(Command::OpenProject {
+        path: path.to_path_buf(),
+    });
+    assert!(res.success, "{:?}", res.error);
+    state
+}
+
+fn read_display(path: &Path) -> std::collections::BTreeMap<String, String> {
+    stalx_v2::decode(&std::fs::read(path).unwrap(), &DecodeOptions::default())
+        .unwrap()
+        .extras
+        .local
+        .display
+}
+
+#[test]
+fn rapid_display_toggles_coalesce_into_one_write_with_last_toggle_wins() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(dir.path(), "coalesce.stalx", &simple_survey("Coalesce"), &Extras::default());
+    let state = open(&path);
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_millis(40), Duration::from_millis(200));
+
+    // Fire 10 rapid toggles including alternating values and an exclusive pair.
+    for i in 0..5 {
+        state
+            .save_display_setting_coalesced("showGrid", if i % 2 == 0 { "true" } else { "false" })
+            .unwrap();
+    }
+    state
+        .save_display_setting_coalesced("showStationNames", "false")
+        .unwrap();
+    state
+        .save_display_setting_coalesced("showStationLabels", "true")
+        .unwrap();
+    state
+        .save_display_setting_coalesced("showDepthGradient", "true")
+        .unwrap();
+    state
+        .save_display_setting_coalesced("gridSpacing", "25")
+        .unwrap();
+    state
+        .save_display_setting_coalesced("showDepthGradient", "false")
+        .unwrap();
+
+    // In-memory readback sees every final value immediately.
+    assert_eq!(state.get_display_setting("showGrid").unwrap().as_deref(), Some("true"));
+    assert_eq!(
+        state.get_display_setting("showDepthGradient").unwrap().as_deref(),
+        Some("false")
+    );
+    assert_eq!(state.get_display_setting("gridSpacing").unwrap().as_deref(), Some("25"));
+
+    assert!(
+        state.display_persist.wait_idle_for_test(Duration::from_secs(3)),
+        "background writer should flush within timeout"
+    );
+    let (writes, _skipped) = state.display_persist.stats();
+    assert_eq!(
+        writes, 1,
+        "10 rapid toggles within debounce window must coalesce into 1 disk write"
+    );
+
+    let on_disk = read_display(&path);
+    assert_eq!(on_disk.get("showGrid").map(String::as_str), Some("true"));
+    assert_eq!(
+        on_disk.get("showStationNames").map(String::as_str),
+        Some("false")
+    );
+    assert_eq!(
+        on_disk.get("showStationLabels").map(String::as_str),
+        Some("true")
+    );
+    assert_eq!(
+        on_disk.get("showDepthGradient").map(String::as_str),
+        Some("false")
+    );
+    assert_eq!(on_disk.get("gridSpacing").map(String::as_str), Some("25"));
+}
+
+#[test]
+fn toggling_back_to_on_disk_value_skips_disk_write() {
+    let dir = TempDir::new().unwrap();
+    let mut extras = Extras::default();
+    extras
+        .local
+        .display
+        .insert("showGrid".to_string(), "false".to_string());
+    let path = write_v2(dir.path(), "noop.stalx", &simple_survey("NoOp"), &extras);
+    let before_bytes = std::fs::read(&path).unwrap();
+    let state = open(&path);
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_millis(40), Duration::from_millis(200));
+
+    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    state.save_display_setting_coalesced("showGrid", "false").unwrap();
+
+    assert!(state.display_persist.wait_idle_for_test(Duration::from_secs(3)));
+    let (writes, skipped) = state.display_persist.stats();
+    assert_eq!(writes, 0, "returning to on-disk value must skip disk write");
+    assert!(skipped >= 1, "expected skipped_unchanged counter to increment");
+    assert_eq!(std::fs::read(&path).unwrap(), before_bytes);
+}
+
+#[test]
+fn close_project_flushes_pending_coalesced_display_setting() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(dir.path(), "close.stalx", &simple_survey("Close"), &Extras::default());
+    let state = open(&path);
+    // Long debounce ensures the timer has NOT elapsed before close.
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_secs(30), Duration::from_secs(30));
+
+    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    assert!(state.close_project().success);
+
+    let on_disk = read_display(&path);
+    assert_eq!(
+        on_disk.get("showGrid").map(String::as_str),
+        Some("true"),
+        "closing the project must flush pending display toggles durably"
+    );
+}
+
+#[test]
+fn switching_projects_flushes_previous_and_never_clobbers_next() {
+    let dir = TempDir::new().unwrap();
+    let path_a = write_v2(dir.path(), "a.stalx", &simple_survey("Project A"), &Extras::default());
+    let path_b = write_v2(dir.path(), "b.stalx", &simple_survey("Project B"), &Extras::default());
+    let state = open(&path_a);
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_secs(30), Duration::from_secs(30));
+
+    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    // Switch directly to B without an explicit close first.
+    let opened_b = state.execute(Command::OpenProject {
+        path: path_b.clone(),
+    });
+    assert!(opened_b.success, "{:?}", opened_b.error);
+
+    assert_eq!(
+        read_display(&path_a).get("showGrid").map(String::as_str),
+        Some("true"),
+        "Project A's pending toggle must flush before switching"
+    );
+    assert_eq!(
+        read_display(&path_b).get("showGrid"),
+        None,
+        "Project A's toggle must never leak into Project B"
+    );
+}
+
+#[test]
+fn full_save_subsumes_pending_display_toggle_without_extra_write() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(dir.path(), "save.stalx", &simple_survey("Save"), &Extras::default());
+    let state = open(&path);
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_millis(60), Duration::from_millis(200));
+
+    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    let saved = state.execute(Command::SaveProject { path: None });
+    assert!(saved.success, "{:?}", saved.error);
+
+    // Wait past the debounce window to verify no redundant follow-up write fires.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(state.display_persist.wait_idle_for_test(Duration::from_secs(2)));
+    let (writes, _) = state.display_persist.stats();
+    assert_eq!(
+        writes, 0,
+        "full save already wrote the latest display state; worker must not rewrite"
+    );
+    assert_eq!(
+        read_display(&path).get("showGrid").map(String::as_str),
+        Some("true")
+    );
+}
+
+#[test]
+fn external_modification_refuses_coalesced_display_write_and_preserves_disk() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(dir.path(), "ext.stalx", &simple_survey("Ext"), &Extras::default());
+    let state = open(&path);
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_millis(20), Duration::from_millis(100));
+
+    let external_bytes = b"externally edited content".to_vec();
+    std::fs::write(&path, &external_bytes).unwrap();
+
+    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    assert!(state.display_persist.wait_idle_for_test(Duration::from_secs(3)));
+
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        external_bytes,
+        "coalesced display flush must never overwrite an externally modified file"
+    );
+    let (writes, _) = state.display_persist.stats();
+    assert_eq!(writes, 0);
+
+    // A subsequent normal save still reports EXTERNALLY_MODIFIED.
+    let refused = state.execute(Command::SaveProject { path: None });
+    assert!(!refused.success);
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with(super::EXTERNALLY_MODIFIED_CODE),
+        "{:?}",
+        refused.error
+    );
+}
+
+#[test]
+fn coalesced_display_toggle_on_read_only_v2_keeps_history_and_body_verbatim() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(dir.path(), "ro.stalx", &simple_survey("RO"), &Extras::default());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let patched = text
+        .replacen(
+            "\"requires\":[\"archived-stations\"]",
+            "\"requires\":[\"archived-stations\",\"x-future-readonly\"]",
+            1,
+        )
+        .replacen(
+            "\"end\":true}",
+            "\"history\":{\"undo\":[{\"future\":1}]},\n\"end\":true}",
+            1,
+        );
+    std::fs::write(&path, patched.as_bytes()).unwrap();
+
+    let state = open(&path);
+    assert!(state.read_only_reason().is_some());
+    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    state.flush_display_settings().unwrap();
+
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(after.contains("\"showGrid\":true"), "{after}");
+    assert!(after.contains("\"history\":{\"undo\":[{\"future\":1}]}"), "{after}");
+    assert!(after.contains("x-future-readonly"), "{after}");
+}
+
+#[test]
+fn coalesced_display_toggle_with_unsaved_edits_keeps_dirty_and_old_body_on_disk() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(dir.path(), "dirty.stalx", &simple_survey("Dirty"), &Extras::default());
+    let state = open(&path);
+    let (line_id, shot_id) = {
+        let p = state.get_project_state().unwrap();
+        (p.lines()[0].id, p.lines()[0].shots[0].id)
+    };
+    let edited = state.execute(Command::UpdateShot {
+        line_id,
+        shot_id,
+        updates: ShotUpdates {
+            length: Some(99.5),
+            ..ShotUpdates::default()
+        },
+    });
+    assert!(edited.success);
+    assert!(state.has_unsaved_changes());
+
+    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    state.flush_display_settings().unwrap();
+
+    assert!(
+        state.has_unsaved_changes(),
+        "display flush must not clear unsaved survey dirty flag"
+    );
+    let decoded = stalx_v2::decode(&std::fs::read(&path).unwrap(), &DecodeOptions::default()).unwrap();
+    assert_eq!(
+        decoded.extras.local.display.get("showGrid").map(String::as_str),
+        Some("true")
+    );
+    assert!(
+        (decoded.project.lines()[0].shots[0].length - 10.0).abs() < 1e-9,
+        "unsaved survey edit must not leak into display-only rewrite"
+    );
+}
+
+#[test]
+fn coalesced_display_write_does_not_block_on_project_lock() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(dir.path(), "lock.stalx", &simple_survey("LockFree"), &Extras::default());
+    let state = open(&path);
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_millis(10), Duration::from_millis(50));
+
+    // Hold the `project` mutex for the ENTIRE duration of scheduling AND
+    // completing the background disk write. If the background writer ever
+    // tried to acquire `project`, this would time out / deadlock.
+    let _held_project_guard = state
+        .project
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    assert!(
+        state.display_persist.wait_idle_for_test(Duration::from_secs(3)),
+        "background display writer must complete disk I/O without locking `project`"
+    );
+    drop(_held_project_guard);
+
+    assert_eq!(
+        read_display(&path).get("showGrid").map(String::as_str),
+        Some("true")
+    );
+}
+
+#[test]
+fn concurrent_edits_saves_and_coalesced_toggles_never_deadlock_or_lose_final_state() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(dir.path(), "race.stalx", &simple_survey("Race"), &Extras::default());
+    let state = Arc::new(open(&path));
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_millis(5), Duration::from_millis(20));
+
+    let (line_id, shot_id) = {
+        let p = state.get_project_state().unwrap();
+        (p.lines()[0].id, p.lines()[0].shots[0].id)
+    };
+
+    let s1 = Arc::clone(&state);
+    let t_edits = std::thread::spawn(move || {
+        for i in 0..20 {
+            let res = s1.execute(Command::UpdateShot {
+                line_id,
+                shot_id,
+                updates: ShotUpdates {
+                    length: Some(10.0 + f64::from(i) * 0.1),
+                    ..ShotUpdates::default()
+                },
+            });
+            assert!(res.success, "{:?}", res.error);
+            if i % 5 == 4 {
+                let saved = s1.execute(Command::SaveProject { path: None });
+                assert!(saved.success, "{:?}", saved.error);
+            }
+        }
+    });
+
+    let s2 = Arc::clone(&state);
+    let t_toggles = std::thread::spawn(move || {
+        for i in 0..40 {
+            s2.save_display_setting_coalesced(
+                "showGrid",
+                if i % 2 == 0 { "true" } else { "false" },
+            )
+            .unwrap();
+            s2.save_display_setting_coalesced("gridSpacing", &format!("{}", 5 + (i % 4) * 5))
+                .unwrap();
+        }
+        // Final deterministic values: last-toggle-wins.
+        s2.save_display_setting_coalesced("showGrid", "true").unwrap();
+        s2.save_display_setting_coalesced("gridSpacing", "50").unwrap();
+    });
+
+    t_edits.join().unwrap();
+    t_toggles.join().unwrap();
+    state.flush_display_settings().unwrap();
+
+    let on_disk = read_display(&path);
+    assert_eq!(on_disk.get("showGrid").map(String::as_str), Some("true"));
+    assert_eq!(on_disk.get("gridSpacing").map(String::as_str), Some("50"));
+}
+
+#[test]
+#[ignore = "P2 AppState benchmark: run on demand in release"]
+fn p2_appstate_bench() {
+    let dir = TempDir::new().unwrap();
+    println!("| shots | file_bytes | save_project_ms | sync_5_toggles_ms | coalesced_5_toggles_caller_us | coalesced_disk_writes | coalesced_logical_io_bytes | uncoalesced_logical_io_bytes |");
+    println!("|---|---|---|---|---|---|---|---|");
+    for shots in [500usize, 3_000, 12_000] {
+        let mut p = Project::new("P2 AppState Bench".to_string(), None);
+        let shots_per = 100;
+        let mut uuid = 0usize;
+        for l in 0..(shots / shots_per) {
+            let batch: Vec<ShotData> = (0..shots_per)
+                .map(|_| {
+                    let i = uuid;
+                    uuid += 1;
+                    ShotData {
+                        uuid: Some(format!("00000000-0000-4000-8000-{i:012x}")),
+                        length: 5.0,
+                        azimuth_in: (i % 360) as f64,
+                        azimuth_out: ((i + 180) % 360) as f64,
+                        depth_in: 10.0,
+                        depth_out: 10.5,
+                        left: Some(2.0),
+                        right: Some(2.5),
+                        up: Some(3.0),
+                        down: Some(1.5),
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            let start = if l == 0 {
+                StartAt::New
+            } else {
+                StartAt::Station(p.lines()[l - 1].shots.last().unwrap().to)
+            };
+            p.add_line(
+                LineMeta {
+                    name: Some(format!("Line {l}")),
+                    color: "#00aaff".to_string(),
+                    ..Default::default()
+                },
+                start,
+                batch,
+            )
+            .unwrap();
+        }
+        let ids: Vec<_> = p.stations.keys().copied().collect();
+        for id in ids {
+            p.station_mut(id).unwrap().name = format!("S{id}");
+        }
+        let first = p.lines()[0].start;
+        p.set_placement(first, 0.0, 0.0).unwrap();
+
+        let path = write_v2(dir.path(), &format!("bench-{shots}.stalx"), &p, &Extras::default());
+        let file_bytes = std::fs::metadata(&path).unwrap().len();
+        let state = open(&path);
+        state
+            .display_persist
+            .set_timings_for_test(Duration::from_millis(40), Duration::from_millis(200));
+
+        // Measure AppState::save_project (median of 5 after 1 warmup).
+        assert!(state.execute(Command::SaveProject { path: None }).success);
+        let mut save_samples = Vec::new();
+        for _ in 0..5 {
+            let t = Instant::now();
+            assert!(state.execute(Command::SaveProject { path: None }).success);
+            save_samples.push(t.elapsed());
+        }
+        save_samples.sort();
+        let save_ms = save_samples[save_samples.len() / 2].as_secs_f64() * 1e3;
+
+        // Measure 5 rapid synchronous toggles.
+        let t_sync = Instant::now();
+        for i in 0..5 {
+            state
+                .save_display_setting("showGrid", if i % 2 == 0 { "true" } else { "false" })
+                .unwrap();
+        }
+        let sync_5_ms = t_sync.elapsed().as_secs_f64() * 1e3;
+
+        // Measure 5 rapid coalesced toggles (as UI IPC calls them).
+        let (writes_before, _) = state.display_persist.stats();
+        let t_coal = Instant::now();
+        for i in 0..5 {
+            state
+                .save_display_setting_coalesced(
+                    "showStations",
+                    if i % 2 == 0 { "false" } else { "true" },
+                )
+                .unwrap();
+        }
+        let coal_caller_us = t_coal.elapsed().as_secs_f64() * 1e6;
+        assert!(state.display_persist.wait_idle_for_test(Duration::from_secs(5)));
+        let (writes_after, _) = state.display_persist.stats();
+        let coal_writes = writes_after - writes_before;
+        let coal_io = coal_writes * file_bytes * 2;
+        let uncoal_io = 5 * file_bytes * 2;
+        println!(
+            "| {shots} | {file_bytes} | {save_ms:.2} | {sync_5_ms:.2} | {coal_caller_us:.1} | {coal_writes} | {coal_io} | {uncoal_io} |"
+        );
+    }
+}
