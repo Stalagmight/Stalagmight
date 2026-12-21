@@ -80,7 +80,7 @@ describe('ExportColorScaleControls', () => {
           },
         });
       });
-      await waitFor(() => expect(histogramCalls()).toBe(expectedCalls));
+      await waitFor(() => expect(histogramCalls()).toHaveLength(expectedCalls));
     }
   });
 
@@ -88,7 +88,7 @@ describe('ExportColorScaleControls', () => {
     invokeIpcMock.mockResolvedValue(distance);
     render(<ExportColorScaleControls kind="distance" />);
     await screen.findByTestId('export-color-scale-distance');
-    expect(histogramCalls()).toBe(1);
+    expect(histogramCalls()).toHaveLength(1);
 
     const config = useProjectStore.getState().config!;
     act(() => {
@@ -219,7 +219,7 @@ describe('ExportColorScaleControls', () => {
     invokeIpcMock.mockResolvedValue(depth);
     const { rerender } = render(<ExportColorScaleControls kind="depth" />);
     await screen.findByTestId('export-color-scale-depth');
-    expect(histogramCalls()).toBe(1);
+    expect(histogramCalls()).toHaveLength(1);
 
     // Full config clone (as `loadConfig()` produces on unrelated settings saves)
     // plus toggling `include_reference_legs` (which only affects distance).
@@ -230,14 +230,14 @@ describe('ExportColorScaleControls', () => {
       useProjectStore.setState({ config: clonedForDepth });
     });
     await Promise.resolve();
-    expect(histogramCalls()).toBe(1);
+    expect(histogramCalls()).toHaveLength(1);
 
     // Switch to distance (fetches once for the new kind), then mutate only
     // `closure_adjustment` and unrelated fields: distance uses raw layout.
     invokeIpcMock.mockResolvedValue(distance);
     rerender(<ExportColorScaleControls kind="distance" />);
     await screen.findByTestId('export-color-scale-distance');
-    expect(histogramCalls()).toBe(2);
+    expect(histogramCalls()).toHaveLength(2);
 
     const clonedForDistance = structuredClone(useProjectStore.getState().config!) as Config;
     clonedForDistance.closure_adjustment.base_sigma_length_m = 5.0;
@@ -246,7 +246,7 @@ describe('ExportColorScaleControls', () => {
       useProjectStore.setState({ config: clonedForDistance });
     });
     await Promise.resolve();
-    expect(histogramCalls()).toBe(2);
+    expect(histogramCalls()).toHaveLength(2);
   });
 
   it('discards out-of-order histogram replies when settings change rapidly', async () => {
