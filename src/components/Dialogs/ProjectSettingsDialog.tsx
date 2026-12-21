@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { DialogWrapper } from './DialogWrapper';
@@ -7,14 +7,37 @@ import { SettingsSection } from './settings/SettingsSection';
 import { SettingRow } from './settings/SettingRow';
 import { getPanelId, getTabId, type SettingsCategory } from './SettingsSidebar';
 import { Button } from '../common/Button';
+import { DisabledReason } from '../common/DisabledReason';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { defaultConfig, type Config } from '../../types/config';
 import { isValidationConfigValid } from '../../utils/validation';
 import { TOAST_KEYS } from '../../utils/toastKeys';
-import { useEditingBlocked } from '../../hooks/useEditingBlocked';
+import { showBlockedNotice } from '../../utils/blockedNotice';
+import {
+  isEditDisabledError,
+  isEditRefusalError,
+  isReadOnlyFileError,
+  READ_ONLY_EDIT_NOTICE,
+  READ_ONLY_FILE_NOTICE,
+} from '../../utils/editErrors';
+import {
+  useEditingBlocked,
+  useProjectEditRestriction,
+  projectRestrictionReason,
+} from '../../hooks/useEditingBlocked';
 import { convertLength, convertLengthToMeters, clampPrecision } from '../../utils/formatStats';
+
+/** Explains why Save is disabled under a project-level read-only restriction. */
+function SaveReason({ reason, children }: { reason: string | undefined; children: ReactNode }) {
+  if (reason === undefined) return <>{children}</>;
+  return (
+    <DisabledReason reason={reason} placement="above" testId="project-settings-save-reason">
+      {children}
+    </DisabledReason>
+  );
+}
 
 // A compiler-checked subset of SettingsCategory, so these tabs can never drift
 // from the shared id helpers they are paired with.
@@ -50,6 +73,23 @@ export function ProjectSettingsDialog() {
   // guard-parity rule): the backend also rejects via guard_mutation, but the field
   // must disable itself too.
   const editingBlocked = useEditingBlocked();
+  // Project-level read-only (newer-version file or linked SpeleoDB without write
+  // lock) blocks ALL local settings writes - name, validation, elevation, and Save.
+  // View-level read-only (closure-adjusted, Plan, Export) only blocks elevation so
+  // name and validation stay editable there.
+  const projectRestriction = useProjectEditRestriction();
+  const projectReadOnly = projectRestriction !== null;
+  const projectReadOnlyReason = projectRestrictionReason(projectRestriction, t);
+  const nameDisabled = isRemote || projectReadOnly;
+  const nameReadOnlyReason =
+    projectRestriction === 'file'
+      ? projectReadOnlyReason
+      : isRemote
+        ? t('dialogs.projectSettings.name.remoteHelp')
+        : projectReadOnlyReason;
+  const elevationReadOnlyReason =
+    projectReadOnlyReason ??
+    (editingBlocked ? t('dialogs.projectSettings.elevation.readOnlyReason') : undefined);
   const panelIdBase = useId();
 
   const [tab, setTab] = useState<ProjectSettingsTab>('general');
@@ -70,6 +110,15 @@ export function ProjectSettingsDialog() {
   );
   const [hasValidationError, setHasValidationError] = useState(false);
   const [saving, setSaving] = useState(false);
+  // Populated if a late backend refusal (EDIT_DISABLED / READ_ONLY_FILE) lands
+  // before the store's reactive read-only flag flips, so the user sees the
+  // reason inline inside the modal rather than only behind the modal scrim.
+  const [refusalNotice, setRefusalNotice] = useState<string | null>(null);
+  // Clear a stale refusal banner if editing rights are later restored while the
+  // dialog stays open (transitioning projectReadOnly true -> false).
+  useEffect(() => {
+    if (!projectReadOnly) setRefusalNotice(null);
+  }, [projectReadOnly]);
 
   // Entrance elevation (#465): edited in the project's configured depth unit,
   // stored in meters. Empty string means "not recorded" (surface_elevation: null).
@@ -103,8 +152,9 @@ export function ProjectSettingsDialog() {
   // state. It only ever mutates `.validation`.
   const syntheticConfig = useMemo<Config>(() => ({ ...defaultConfig, validation }), [validation]);
   const handleConfigChange = useCallback((updates: Partial<Config>) => {
+    if (projectReadOnly) return;
     if (updates.validation) setValidation(updates.validation);
-  }, []);
+  }, [projectReadOnly]);
   const handleValidationError = useCallback((_cat: SettingsCategory, hasError: boolean) => {
     setHasValidationError(hasError);
   }, []);
@@ -113,19 +163,25 @@ export function ProjectSettingsDialog() {
   // Gate on the values directly (robust even if the Validation tab was never
   // opened), plus the live component check while it is mounted.
   const validationValid = isValidationConfigValid(validation);
-  // Read-only mode blocks ONLY the elevation write (see the field's own
-  // `disabled={editingBlocked}` below): folding it into `canSave` would block
-  // the whole dialog - name + validation thresholds - in closure-adjusted/Plan/
-  // Export views, where those saves are allowed and the backend accepts them.
+  // View-level read-only blocks ONLY the elevation write (see `disabled={editingBlocked}`
+  // below) so name + validation thresholds stay saveable in closure-adjusted/Plan/Export
+  // views. Project-level read-only (newer-version file or SpeleoDB without write lock)
+  // blocks every write in the dialog, including Save (#841 C5).
   const canSave =
     !!project &&
+    !projectReadOnly &&
     trimmedName.length > 0 &&
     validationValid &&
     !hasValidationError &&
     elevationValid &&
     !saving;
+  const saveExplained = !!project && projectReadOnlyReason !== undefined && !saving;
 
   const handleSave = useCallback(async () => {
+    if (projectReadOnlyReason !== undefined) {
+      showBlockedNotice(projectReadOnlyReason);
+      return;
+    }
     if (
       !project ||
       trimmedName.length === 0 ||
@@ -136,6 +192,20 @@ export function ProjectSettingsDialog() {
     )
       return;
     setSaving(true);
+    setRefusalNotice(null);
+    const handleSaveFailure = (error: string | null | undefined) => {
+      setSaving(false);
+      // Read-only / lock-loss refusals are already surfaced once by projectStore
+      // (friendly warning notice or re-verify divergence prompt); reflect the
+      // friendly reason inline in the dialog instead of stacking a second raw
+      // error toast on top.
+      if (isEditRefusalError(error)) {
+        if (isReadOnlyFileError(error)) setRefusalNotice(READ_ONLY_FILE_NOTICE());
+        else if (isEditDisabledError(error)) setRefusalNotice(READ_ONLY_EDIT_NOTICE());
+        return;
+      }
+      showToast(error ?? t('dialogs.projectSettings.saveFailed'), TOAST_KEYS.PROJECT_SETTINGS, 'error');
+    };
     // Skip the settings command when neither the name nor the validation changed:
     // it routes through executeCommand, which marks every success dirty, so even
     // the backend's no-op early-return would otherwise leave an unsaved-changes
@@ -147,8 +217,7 @@ export function ProjectSettingsDialog() {
     if (settingsChanged) {
       const result = await updateProjectSettings(trimmedName, validation);
       if (!result.success) {
-        setSaving(false);
-        showToast(result.error ?? t('dialogs.projectSettings.saveFailed'), TOAST_KEYS.PROJECT_SETTINGS, 'error');
+        handleSaveFailure(result.error);
         return;
       }
     }
@@ -161,26 +230,26 @@ export function ProjectSettingsDialog() {
     //
     // `editingBlocked` is NOT checked here: it only disables the input
     // against NEW edits (see `disabled={editingBlocked}` below). Gating the
-    // SAVE on it too would let a flip from editable to read-only, landing
-    // between typing and clicking Save, silently discard an already-staged
-    // change (closeDialog() would still run). The backend is authoritative -
-    // attempt the write whenever the draft changed, and if guard_mutation
-    // rejects it (EDIT_DISABLED), fall into the same failure path as a
-    // rejected name/validation save: dialog stays open, error shown, the
-    // user's staged draft is untouched.
+    // SAVE on view-level read-only too would let a flip to closure-adjusted
+    // view, landing between typing and clicking Save, silently discard an
+    // already-staged change (closeDialog() would still run). The backend is
+    // authoritative - attempt the write whenever the draft changed, and if
+    // guard_mutation rejects it (EDIT_DISABLED), fall into the same failure
+    // path as a rejected name/validation save: dialog stays open, the single
+    // store refusal notice is shown, and the user's staged draft is untouched.
     if (elevationDraftChanged) {
       const elevationMeters =
         elevationParsed === null ? null : convertLengthToMeters(elevationParsed, elevationUnit);
       const result = await setSurfaceElevation(elevationMeters);
       if (!result.success) {
-        setSaving(false);
-        showToast(result.error ?? t('dialogs.projectSettings.saveFailed'), TOAST_KEYS.PROJECT_SETTINGS, 'error');
+        handleSaveFailure(result.error);
         return;
       }
     }
     setSaving(false);
     closeDialog();
   }, [
+    projectReadOnlyReason,
     trimmedName,
     hasValidationError,
     elevationValid,
@@ -213,6 +282,15 @@ export function ProjectSettingsDialog() {
         <p className="text-text-secondary p-4">{t('dialogs.projectSettings.noProject')}</p>
       ) : (
         <>
+          {(projectReadOnlyReason ?? refusalNotice) !== null && (projectReadOnlyReason ?? refusalNotice) !== undefined && (
+            <div
+              className="bg-warning-10 border-b border-warning-20 px-4 py-2 text-xs text-warning shrink-0"
+              role="status"
+              data-testid="project-settings-readonly-notice"
+            >
+              {projectReadOnlyReason ?? refusalNotice}
+            </div>
+          )}
           <div className="flex flex-1 min-h-0">
             {/* Sidebar tabs (mirrors the global Settings structure). */}
             <div className="w-44 shrink-0 border-r border-border p-2 space-y-1" role="tablist">
@@ -249,12 +327,17 @@ export function ProjectSettingsDialog() {
                         type="text"
                         value={name}
                         // A remote project's name is authoritative on SpeleoDB: editing it
-                        // here would be reverted by the pre-push name fold (#216), so route
-                        // renames to the SpeleoDB tab and disable this field.
-                        disabled={isRemote}
-                        onChange={(e) => setName(e.target.value)}
-                        className="w-64 px-2 py-1 bg-background border border-border rounded text-sm disabled:opacity-60"
+                        // here would be reverted by the pre-push name fold, so route
+                        // renames to the SpeleoDB tab and disable this field. A project-level
+                        // read-only restriction (newer-version file or SpeleoDB without write
+                        // lock) also disables it.
+                        disabled={nameDisabled}
+                        onChange={(e) => {
+                          if (!nameDisabled) setName(e.target.value);
+                        }}
+                        className="w-64 px-2 py-1 bg-background border border-border rounded text-sm disabled:opacity-60 disabled:cursor-not-allowed"
                         aria-label={t('dialogs.projectSettings.name.label')}
+                        title={nameDisabled ? nameReadOnlyReason : undefined}
                         data-testid="project-settings-name"
                       />
                     </SettingRow>
@@ -269,11 +352,13 @@ export function ProjectSettingsDialog() {
                           step="any"
                           value={elevationDraft}
                           disabled={editingBlocked}
-                          onChange={(e) => setElevationDraft(e.target.value)}
+                          onChange={(e) => {
+                            if (!projectReadOnly) setElevationDraft(e.target.value);
+                          }}
                           placeholder={t('dialogs.projectSettings.elevation.notRecorded')}
-                          className="w-32 px-2 py-1 bg-background border border-border rounded text-sm disabled:opacity-60"
+                          className="w-32 px-2 py-1 bg-background border border-border rounded text-sm disabled:opacity-60 disabled:cursor-not-allowed"
                           aria-label={t('dialogs.projectSettings.elevation.aria')}
-                          title={editingBlocked ? t('dialogs.projectSettings.elevation.readOnlyReason') : undefined}
+                          title={elevationReadOnlyReason}
                           data-testid="project-settings-elevation"
                         />
                         <span className="text-xs text-text-secondary">
@@ -293,6 +378,8 @@ export function ProjectSettingsDialog() {
                   panelIdBase={panelIdBase}
                   scope="project"
                   defaults={globalConfig?.validation ?? defaultConfig.validation}
+                  readOnly={projectReadOnly}
+                  readOnlyReason={projectReadOnlyReason}
                 />
               )}
 
@@ -303,9 +390,24 @@ export function ProjectSettingsDialog() {
             <Button variant="secondary" onClick={closeDialog} data-testid="project-settings-cancel">
               {t('common.actions.cancel')}
             </Button>
-            <Button variant="primary" onClick={handleSave} disabled={!canSave} data-testid="project-settings-save">
-              {t('common.actions.save')}
-            </Button>
+            <SaveReason reason={saveExplained ? projectReadOnlyReason : undefined}>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  if (saveExplained) {
+                    showBlockedNotice(projectReadOnlyReason);
+                    return;
+                  }
+                  void handleSave();
+                }}
+                disabled={saveExplained ? false : !canSave}
+                aria-disabled={saveExplained ? true : undefined}
+                className={saveExplained ? 'opacity-50 cursor-not-allowed hover:bg-accent' : ''}
+                data-testid="project-settings-save"
+              >
+                {t('common.actions.save')}
+              </Button>
+            </SaveReason>
           </div>
         </>
       )}

@@ -8,6 +8,7 @@ import { notifyIfFileReadOnly } from '../../hooks/useEditingBlocked';
 import { getErrorMessage } from '../../utils/ipc';
 import { setSource, type SourceName } from '../../utils/telemetry';
 import { showBlockedNotice } from '../../utils/blockedNotice';
+import { isEditRefusalError } from '../../utils/editErrors';
 import { normalizeShortcut, parseKeyEvent } from '../../utils/shortcuts';
 import { defaultConfig } from '../../types/config';
 import { DisabledReason } from '../common/DisabledReason';
@@ -573,6 +574,13 @@ export default function UndoHistoryDropdown({
 
         // Primary error path: check CommandResult.success (fail closed: treat missing result as error)
         if (!result?.success) {
+          // The store already displayed the read-only notice or divergence prompt.
+          if (isEditRefusalError(result?.error)) {
+            actionQueueRef.current = [];
+            hardClose();
+            return;
+          }
+
           console.error(`${direction} action failed:`, result?.error);
           const errorReason = result?.error ?? t('undo.errors.unknownError');
 
@@ -769,6 +777,11 @@ export default function UndoHistoryDropdown({
 
   // Handle item click with index validation - closes dropdown after action
   const handleItemClick = useCallback(async (index: number) => {
+    if (disabledRef.current) {
+      if (reason !== undefined) showBlockedNotice(reason);
+      hardClose();
+      return;
+    }
     // Validate index before sending to backend
     if (!Number.isInteger(index) || index < 0) {
       console.error('Invalid undo/redo index:', index);
@@ -789,7 +802,7 @@ export default function UndoHistoryDropdown({
     });
     // Close dropdown immediately after clicking an item
     hardClose();
-  }, [mode, undoTo, redoTo, enqueueAction, hardClose, items, t]);
+  }, [mode, undoTo, redoTo, enqueueAction, hardClose, items, t, reason]);
 
   // Handle keyboard navigation on trigger button
   const handleButtonKeyDown = useCallback(async (event: React.KeyboardEvent) => {
@@ -1062,7 +1075,11 @@ export default function UndoHistoryDropdown({
 
         if (appMode !== 'survey' || placementMode !== null) return;
         if (notifyIfFileReadOnly()) return;
-        if (disabledRef.current) return;
+        if (disabledRef.current) {
+          if (reason !== undefined) showBlockedNotice(reason);
+          hardClose();
+          return;
+        }
 
         // Check availability in the requested direction before dispatch.
         // When the requested stack is empty (e.g. Ctrl+Y while the Undo menu is
@@ -1090,7 +1107,7 @@ export default function UndoHistoryDropdown({
     return () => {
       document.removeEventListener('keydown', handleShortcut, true);
     };
-  }, [isOpen, mode, undo, redo, enqueueAction, t]);
+  }, [isOpen, mode, undo, redo, enqueueAction, t, reason, hardClose]);
 
   // Close on outside mousedown / external scroll / resize via the shared hook.
   // The whole layer (trigger + absolutely-positioned dropdown) lives inside
@@ -1149,8 +1166,7 @@ export default function UndoHistoryDropdown({
       hardClose();
       return;
     }
-    if (isActionInProgressRef.current) return;
-    if (!canUndoOrRedo || disabled) {
+    if (disabled || (!isActionInProgressRef.current && !canUndoOrRedo)) {
       hardClose();
     }
   }, [isOpen, canUndoOrRedo, disabled, projectOpenGeneration, hardClose]);

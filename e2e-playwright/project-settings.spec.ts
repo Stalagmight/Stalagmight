@@ -152,4 +152,73 @@ test.describe('Project Settings', () => {
     await page.getByTestId('open-project-settings').click();
     await expect(page.getByTestId('project-settings-name')).toHaveValue('Proj Settings');
   });
+
+  test('disables Local settings and toolbar Undo/Redo under a SpeleoDB read-only restriction (#841 C5)', async ({ page }) => {
+    await createProject(page, 'Linked Cave');
+    await seedProjectWithLines(page, lineSeeds);
+    await waitForMapIdle(page);
+
+    // Simulate a linked SpeleoDB project open read-only (no write lock) with
+    // persisted undo/redo availability.
+    await page.evaluate(() => {
+      const e2e = (
+        window as unknown as {
+          __E2E_TEST__: {
+            speleoStore: { setState: (s: Record<string, unknown>) => void };
+            projectStore: { setState: (s: Record<string, unknown>) => void };
+          };
+        }
+      ).__E2E_TEST__;
+      e2e.speleoStore.setState({
+        projectLinkKind: 'remote',
+        link: {
+          permission: 'READ_AND_WRITE',
+          editState: 'read-only',
+          lockHolder: null,
+          lockedByOther: false,
+          hasUnpushedEdits: false,
+          unwound: false,
+          undoMode: 'local',
+          remoteState: 'up_to_date',
+          noAccess: false,
+          serverError: null,
+        },
+      });
+      e2e.projectStore.setState({ canUndo: true, canRedo: true });
+    });
+
+    const speleoNotice = 'This project is open read-only - click Start editing to take the write lock.';
+
+    // Toolbar Undo and Redo are aria-disabled with the SpeleoDB reason and never open a dropdown.
+    for (const id of ['toolbar-undo-button', 'toolbar-redo-button']) {
+      const btn = page.getByTestId(id);
+      await expect(btn, id).toHaveAttribute('aria-disabled', 'true');
+      await btn.hover();
+      await expect(page.getByTestId(`${id}-reason`), id).toContainText(speleoNotice);
+      await expect(page.getByTestId(`${id}-dropdown`), id).toHaveCount(0);
+    }
+    await page.getByTestId('toolbar-undo-button').click({ force: true });
+    const toast = page.locator('[data-toast-key="edit-disabled"]');
+    await expect(toast).toHaveCount(1);
+    await expect(toast).toContainText(speleoNotice);
+    await expect(page.getByTestId('error-dialog')).toHaveCount(0);
+    await toast.getByRole('button').click();
+
+    // Open Local settings: name, elevation, validation inputs, and Save are all read-only.
+    await page.getByTestId('detail-tab-details').click();
+    await page.getByTestId('open-project-settings').click();
+    await expect(page.getByTestId('project-settings-dialog')).toBeVisible();
+    await expect(page.getByTestId('project-settings-readonly-notice')).toContainText(speleoNotice);
+    await expect(page.getByTestId('project-settings-name')).toBeDisabled();
+    await expect(page.getByTestId('project-settings-elevation')).toBeDisabled();
+
+    const saveBtn = page.getByTestId('project-settings-save');
+    await expect(saveBtn).toHaveAttribute('aria-disabled', 'true');
+    await saveBtn.hover();
+    await expect(page.getByTestId('project-settings-save-reason')).toContainText(speleoNotice);
+
+    await page.getByTestId('project-settings-tab-validation').click();
+    await expect(page.getByTestId('input-shot-length-min')).toBeDisabled();
+    await expect(page.getByTestId('input-azimuth-diff')).toBeDisabled();
+  });
 });

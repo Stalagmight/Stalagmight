@@ -95,6 +95,32 @@ export function markOwnReleaseEnded(): void {
     : {}));
 }
 
+/** The backend refused a mutation with `EDIT_DISABLED`, so the edit gate is
+    closed even if the frontend's cached link still read `'editing'`. Drop back
+    to `'read-only'` immediately so toolbar controls and open dialogs stop
+    inviting further doomed edits, clear stale lock-holder display until live
+    status arrives, and schedule a status refresh without dropping an already
+    in-flight refresh or suppressing lock-loss attribution. */
+export function syncEditDisabled(): void {
+  let reconciled = false;
+  useSpeleoStore.setState((state) => {
+    if (state.link?.editState !== 'editing') return {};
+    reconciled = true;
+    const next: SpeleoLinkState = {
+      ...state.link,
+      editState: 'read-only',
+      lockHolder: null,
+      lockedByOther: false,
+    };
+    seededLinks.add(next);
+    editDisabledReconciledLinks.set(next, state.link);
+    return { link: next };
+  });
+  if (reconciled) {
+    void useSpeleoStore.getState().refreshLinkStatus();
+  }
+}
+
 /** A hand-off verb found SpeleoDB diverged from the copy: the SpeleoDB tab says so
     ("Resolve synchronization conflict") from now on, not only while the prompt it
     raised is open (sdbdemo2 P3, screenshot 16b: after Cancel the tab showed no
@@ -702,6 +728,11 @@ export function unhandledHandoffKind(kind: never): Record<string, never> {
 /// mutator would have to remember to bump, and without retaining dead objects.
 const seededLinks = new WeakSet<SpeleoLinkState>();
 
+/// Maps a link object synthesized by `syncEditDisabled()` back to the prior
+/// `'editing'` link so the follow-up `refreshLinkStatus()` still attributes lock
+/// loss to the user via `speleoLockLostMessage()`.
+const editDisabledReconciledLinks = new WeakMap<SpeleoLinkState, SpeleoLinkState>();
+
 /// Issue order for `refreshLinkStatus`, so that when replies do overlap the newest
 /// one wins instead of whichever happened to land last.
 let authRequestSeq = 0;
@@ -958,9 +989,11 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
         // Keyed by the project the status is about (its own answer, else the
         // one open when the refresh was issued): a release of another project's
         // lock is no reason to stay quiet about this one's.
+        const effectiveBefore =
+          (requestedLink && editDisabledReconciledLinks.get(requestedLink)) ?? requestedLink;
         const lost = ownReleaseSince(releaseMark, status.project_id ?? requestedProject)
           ? null
-          : speleoLockLostMessage(requestedLink, status, get().session?.userEmail ?? null);
+          : speleoLockLostMessage(effectiveBefore, status, get().session?.userEmail ?? null);
         get().seedFromStatus(status);
         if (lost) showSpeleoReadOnlyNotice(lost, 'lockLost');
       } catch {

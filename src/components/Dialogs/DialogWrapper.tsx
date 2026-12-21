@@ -251,7 +251,9 @@ export function DialogWrapper({
       }
 
       // Priority 3: enabled element with [data-primary-action]
-      const primaryCandidates = el.querySelectorAll<HTMLElement>('[data-primary-action]:not(:disabled)');
+      const primaryCandidates = el.querySelectorAll<HTMLElement>(
+        '[data-primary-action]:not(:disabled):not([aria-disabled="true"])',
+      );
       for (const candidate of primaryCandidates) {
         if (isVisibleAndAccessible(candidate, el)) {
           focusElement(candidate);
@@ -260,7 +262,7 @@ export function DialogWrapper({
       }
 
       // Priority 4: first enabled button that is NOT the close X button
-      const buttons = el.querySelectorAll<HTMLElement>('button:not(:disabled)');
+      const buttons = el.querySelectorAll<HTMLElement>('button:not(:disabled):not([aria-disabled="true"])');
       for (const btn of buttons) {
         if (btn.getAttribute('aria-label') !== 'Close dialog' && isVisibleAndAccessible(btn, el)) {
           focusElement(btn);

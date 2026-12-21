@@ -1,4 +1,5 @@
 import { useUIStore } from '../store/uiStore';
+import { syncEditDisabled } from '../store/speleoStore';
 import {
   classifySaveError,
   isFileExistsError,
@@ -125,6 +126,7 @@ export function surfaceCommandFailure(
 ): void {
   const ui = useUIStore.getState();
   if (isEditDisabledError(error)) {
+    if (!context.projectSwitched) syncEditDisabled();
     ui.showToast(READ_ONLY_EDIT_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
     return;
   }

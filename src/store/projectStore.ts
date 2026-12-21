@@ -28,7 +28,7 @@ import { useUIStore } from './uiStore';
 import { splitSecondHalfColor } from '../utils/colors';
 import { surfaceCommandFailure, surfaceSaveFailure } from '../utils/saveFeedback';
 import { useGlobalViewStore } from './globalViewStore';
-import { useSpeleoStore } from './speleoStore';
+import { useSpeleoStore, syncEditDisabled } from './speleoStore';
 import { useExportStore } from './exportStore';
 import type {
   Project,
@@ -775,6 +775,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         if (isReverifyDivergedError(result.error)) {
           useSpeleoStore.getState().notifyReverifyDivergence();
         } else if (isEditDisabledError(result.error)) {
+          if (issued.openPath === null || get().project?.file_path === issued.openPath) syncEditDisabled();
           useUIStore.getState().showToast(READ_ONLY_EDIT_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
         } else if (isReadOnlyFileError(result.error)) {
           useUIStore.getState().showToast(READ_ONLY_FILE_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');

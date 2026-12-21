@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import { useKeyboardShortcuts } from '../useKeyboardShortcuts';
 import { useUIStore } from '../../store/uiStore';
+import { useSpeleoStore } from '../../store/speleoStore';
 import { useProjectStore } from '../../store/projectStore';
 import { defaultConfig } from '../../types/config';
 import { READ_ONLY_FILE_NOTICE } from '../../utils/editErrors';
@@ -24,6 +25,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 const initialProjectState = useProjectStore.getState();
+const initialSpeleoState = useSpeleoStore.getState();
 const initialUIState = useUIStore.getState();
 
 function dispatchKey(init: KeyboardEventInit): KeyboardEvent {
@@ -33,6 +35,7 @@ function dispatchKey(init: KeyboardEventInit): KeyboardEvent {
 }
 
 beforeEach(() => {
+  useSpeleoStore.setState({ projectLinkKind: 'local', link: null });
   useUIStore.setState({
     activeDialog: null,
     dialogData: {},
@@ -58,6 +61,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useSpeleoStore.setState(initialSpeleoState);
   useProjectStore.setState(initialProjectState);
   useUIStore.setState(initialUIState);
 });
