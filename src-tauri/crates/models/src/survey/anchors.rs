@@ -22,7 +22,10 @@
 //!   component holds a pre-edit placement station (preferring the merge's
 //!   stationary piece's): that station; (c) the first station of the edited
 //!   line with a pre-edit position; (d) its lowest station with a pre-edit
-//!   position. The component is laid out with `s*` at its pre-edit position,
+//!   position; (e) its lowest station split from a pre-edit station
+//!   ([`EditContext::renamed`]), at that former station's pre-edit position
+//!   (e.g. a detached zero-shot waypoint). The component is laid out with `s*`
+//!   at its pre-edit position,
 //!   and its placement is stored at its *placement station*: the explicit
 //!   placement's, else the surviving pre-edit placement station (the merge's
 //!   stationary one first), else its lowest station. So the least-squares
@@ -122,7 +125,9 @@ pub struct EditContext {
     pub merge: Option<MergeSides>,
     /// Stations whose datums now sit on another id, `(old, new)`: a merge's
     /// retired station and its survivor, a detach's station and the new one.
-    /// Used to recognise a datum across the edit.
+    /// Used to recognise a datum across the edit, and as a last-resort
+    /// position fallback when a detached component holds no pre-edit or
+    /// re-identified station of its own.
     pub renamed: Vec<(StationId, StationId)>,
     /// A GPS edit of one datum (its correction is cleared).
     pub gps_edit: Option<GpsEdit>,
@@ -188,21 +193,43 @@ impl EditContext {
     }
 
     /// The pre-edit id of post-edit station `station` (itself unless it was
-    /// re-identified).
+    /// re-identified, following chained re-identifications in reverse order).
     fn pre_edit_id(&self, station: StationId) -> StationId {
-        self.reidentified
-            .iter()
-            .find(|(_, new)| *new == station)
-            .map_or(station, |(old, _)| *old)
+        let mut id = station;
+        for &(old, new) in self.reidentified.iter().rev() {
+            if new == id {
+                id = old;
+            }
+        }
+        id
     }
 
     /// The post-edit id of pre-edit station `station` that was
-    /// re-identified, if it was.
+    /// re-identified, if it was (following chained re-identifications).
     fn post_edit_id(&self, station: StationId) -> Option<StationId> {
-        self.reidentified
-            .iter()
-            .find(|(old, _)| *old == station)
-            .map(|(_, new)| *new)
+        let mut id = station;
+        let mut changed = false;
+        for &(old, new) in &self.reidentified {
+            if old == id {
+                id = new;
+                changed = true;
+            }
+        }
+        changed.then_some(id)
+    }
+
+    /// The pre-edit station `station` split from via [`Self::renamed`],
+    /// following chained renames in reverse order.
+    fn renamed_from(&self, station: StationId) -> Option<StationId> {
+        let mut id = station;
+        let mut changed = false;
+        for &(old, new) in self.renamed.iter().rev() {
+            if new == id {
+                id = old;
+                changed = true;
+            }
+        }
+        changed.then_some(id)
     }
 
     /// Record a GPS edit of post-edit datum `datum`, whose GPS was `previous`.
@@ -397,12 +424,15 @@ impl Project {
                 Some(edit) if edit.datum == index => edit.previous,
                 _ => datum.gps,
             };
+            let pre = ctx.pre_edit_id(datum.station);
             let found = before.datums.iter().enumerate().position(|(i, old)| {
                 !used[i]
                     && old.same_gps_bits(&gps)
                     && (old.station == datum.station
+                        || old.station == pre
                         || ctx.renamed.contains(&(old.station, datum.station))
-                        || ctx.reidentified.contains(&(old.station, datum.station)))
+                        || ctx.renamed.contains(&(old.station, pre))
+                        || ctx.renamed_from(pre) == Some(old.station))
             });
             if let Some(i) = found {
                 used[i] = true;
@@ -508,6 +538,12 @@ impl Project {
                         .copied()
                         .find(|&s| has_position(s))
                         .and_then(|s| pre(s).map(|p| (s, shift(p))))
+                })
+                .or_else(|| {
+                    component.stations.iter().copied().find_map(|s| {
+                        let origin = ctx.renamed_from(ctx.pre_edit_id(s))?;
+                        before.position(origin).map(|p| (s, shift(p)))
+                    })
                 });
             let (s_star, at) = match still {
                 Some(found) => found,
