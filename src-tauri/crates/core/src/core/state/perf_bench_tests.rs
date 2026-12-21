@@ -261,6 +261,23 @@ impl Bench {
         let wire = self.state.project_state_wire().unwrap();
         serde_json::to_vec(&wire).unwrap().len()
     }
+
+    /// The msgpack binary envelope the `get_project_state_binary` IPC sends
+    /// (includes validation warnings from the same snapshot).
+    fn project_state_binary(&self) -> usize {
+        self.state.project_state_binary().unwrap().unwrap().len()
+    }
+
+    /// The JSON the `get_adjusted_stations` IPC sends.
+    fn adjusted_stations_json(&self) -> usize {
+        let stations = self.state.get_adjusted_stations().unwrap();
+        serde_json::to_vec(&stations).unwrap().len()
+    }
+
+    /// The flat f64 buffer the `get_adjusted_stations_binary` IPC sends.
+    fn adjusted_stations_binary(&self) -> usize {
+        self.state.get_adjusted_stations_binary().unwrap().len()
+    }
 }
 
 // ----- the actions --------------------------------------------------------------
@@ -468,7 +485,10 @@ fn measure_actions(b: &Bench, label: &str, report: &mut Report) {
 }
 
 fn measure_reads(b: &Bench, label: &str, report: &mut Report) {
-    let mut state = Vec::new();
+    let mut state_json = Vec::new();
+    let mut state_bin = Vec::new();
+    let mut adj_json = Vec::new();
+    let mut adj_bin = Vec::new();
     let mut gas = Vec::new();
     let diver = Diver::new(20.0, None).unwrap();
     let cylinders = vec![Cylinder::new(
@@ -490,12 +510,15 @@ fn measure_reads(b: &Bench, label: &str, report: &mut Report) {
             line_id: b.mid(),
             shot_id: b.shot_ids(b.mid())[3],
             updates: ShotUpdates {
-                comment: Some(Some(format!("rev {}", state.len()))),
+                comment: Some(Some(format!("rev {}", state_json.len()))),
                 ..Default::default()
             },
         });
         assert!(r.success);
-        state.push(millis(|| b.project_state_json()).1);
+        state_json.push(millis(|| b.project_state_json()).1);
+        state_bin.push(millis(|| b.project_state_binary()).1);
+        adj_json.push(millis(|| b.adjusted_stations_json()).1);
+        adj_bin.push(millis(|| b.adjusted_stations_binary()).1);
         gas.push(
             millis(|| {
                 b.state
@@ -516,7 +539,19 @@ fn measure_reads(b: &Bench, label: &str, report: &mut Report) {
     }
     report.add(
         &format!("{label} get_project_state (+ JSON)"),
-        [median(state), 0.0, 0.0],
+        [median(state_json), 0.0, 0.0],
+    );
+    report.add(
+        &format!("{label} get_project_state_binary (+ warnings)"),
+        [median(state_bin), 0.0, 0.0],
+    );
+    report.add(
+        &format!("{label} get_adjusted_stations (+ JSON)"),
+        [median(adj_json), 0.0, 0.0],
+    );
+    report.add(
+        &format!("{label} get_adjusted_stations_binary"),
+        [median(adj_bin), 0.0, 0.0],
     );
     report.add(&format!("{label} gas reach field"), [median(gas), 0.0, 0.0]);
 }

@@ -1539,6 +1539,94 @@ fn test_get_project_state_none_when_no_project() {
     assert!(get_project_state(&app).is_none());
 }
 
+#[test]
+fn test_get_project_state_binary_empty_when_no_project_and_matches_open_project() {
+    use tauri::ipc::{InvokeResponseBody, IpcResponse};
+
+    let app = app_with_state();
+    let empty_resp =
+        tauri::async_runtime::block_on(project::get_project_state_binary(app.handle().clone()))
+            .expect("binary refresh without open project");
+    let InvokeResponseBody::Raw(empty_bytes) = empty_resp.body().expect("raw body") else {
+        panic!("expected raw binary response");
+    };
+    assert!(
+        empty_bytes.is_empty(),
+        "no open project must return 0 bytes"
+    );
+
+    create_project(&app);
+    create_line_with_shots(
+        &app,
+        vec![
+            shot_data_with_depth(10.0, 5.0, 6.0),
+            shot_data_with_depth(10.0, 6.0, 8.0),
+        ],
+    );
+
+    let resp =
+        tauri::async_runtime::block_on(project::get_project_state_binary(app.handle().clone()))
+            .expect("binary refresh with open project");
+    let InvokeResponseBody::Raw(bytes) = resp.body().expect("raw body") else {
+        panic!("expected raw binary response");
+    };
+    let expected = state(&app)
+        .project_state_binary()
+        .expect("encode binary")
+        .expect("open project bytes");
+    assert!(!bytes.is_empty());
+    assert_eq!(bytes, expected);
+}
+
+#[test]
+fn test_get_adjusted_stations_binary_empty_and_matches_json_coords() {
+    use tauri::ipc::{InvokeResponseBody, IpcResponse};
+
+    let app = app_with_state();
+    let empty_resp =
+        tauri::async_runtime::block_on(project::get_adjusted_stations_binary(app.handle().clone()));
+    let InvokeResponseBody::Raw(empty_bytes) = empty_resp.body().expect("raw body") else {
+        panic!("expected raw binary response");
+    };
+    assert!(empty_bytes.is_empty());
+
+    create_project(&app);
+    let line_id = create_line_with_shots(
+        &app,
+        vec![
+            shot_data_with_depth(10.0, 5.0, 6.0),
+            shot_data_with_depth(10.0, 6.0, 7.0),
+            shot_data_with_depth(10.0, 7.0, 8.0),
+        ],
+    );
+    assert_success(&state(&app).execute(Command::CreateLoopClosure {
+        station_a: StationRef::new(LineId::from(line_id), 0),
+        station_b: StationRef::new(LineId::from(line_id), 3),
+        closure_strategy: ClosureStrategy::Batch,
+        keep: None,
+        renames: None,
+    }));
+
+    let json_adjusted = state(&app)
+        .get_adjusted_stations()
+        .expect("adjusted stations");
+    let resp =
+        tauri::async_runtime::block_on(project::get_adjusted_stations_binary(app.handle().clone()));
+    let InvokeResponseBody::Raw(bytes) = resp.body().expect("raw body") else {
+        panic!("expected raw binary response");
+    };
+    assert_eq!(bytes.len(), json_adjusted.len() * 3 * 8);
+    for (i, station) in json_adjusted.iter().enumerate() {
+        let base = i * 24;
+        let x = f64::from_le_bytes(bytes[base..base + 8].try_into().unwrap());
+        let y = f64::from_le_bytes(bytes[base + 8..base + 16].try_into().unwrap());
+        let z = f64::from_le_bytes(bytes[base + 16..base + 24].try_into().unwrap());
+        assert_eq!(x.to_bits(), station.coordinates.x.to_bits());
+        assert_eq!(y.to_bits(), station.coordinates.y.to_bits());
+        assert_eq!(z.to_bits(), station.coordinates.z.to_bits());
+    }
+}
+
 /// The depth stats the frontend gets are the ABSOLUTE station range, matching
 /// the station z on the very same payload - not the per-line delta walk that
 /// reported 0..3 for a survey that never leaves 5..8 m (#481).
