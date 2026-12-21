@@ -16,7 +16,7 @@ export interface ScreenPoint {
   y: number;
 }
 
-interface SnapCandidate {
+export interface SnapCandidate {
   station_ref: StationRef;
   coordinates: Coordinates;
 }
@@ -25,14 +25,17 @@ interface SnapCandidate {
  * The station nearest `point` (screen pixels) within `threshold`, or null.
  * Skips the stations of `hiddenLines` and those `skip` names (the dragged
  * feature's own stations). `toScreen` projects a station onto the screen.
+ *
+ * Callbacks receive a read-only `SnapCandidate` view (station_ref + coordinates)
+ * that is only valid during the synchronous callback invocation.
  */
 export function nearestSnapStation<S extends SnapCandidate>(
   stations: Iterable<S>,
-  toScreen: (station: S) => ScreenPoint,
+  toScreen: (station: SnapCandidate) => ScreenPoint,
   point: ScreenPoint,
   threshold: number,
   hiddenLines: ReadonlySet<number>,
-  skip: (station: S) => boolean,
+  skip: (station: SnapCandidate) => boolean,
 ): StationRef | null {
   let nearest: StationRef | null = null;
   let nearestDist = Infinity;
@@ -43,20 +46,25 @@ export function nearestSnapStation<S extends SnapCandidate>(
     const lineIds = data.stationLineIds;
     const indices = data.stationIndices;
     const coords = data.stationCoords;
-    const count = data.stationCount;
+    const count = Math.min(
+      data.stationCount,
+      lineIds.length,
+      indices.length,
+      Math.floor(coords.length / 3),
+    );
     const scratchRef: StationRef = { line_id: 0, station_index: 0 };
     const scratchCoords: Coordinates = { x: 0, y: 0, z: 0 };
-    const scratch = { station_ref: scratchRef, coordinates: scratchCoords } as unknown as S;
+    const scratch: SnapCandidate = { station_ref: scratchRef, coordinates: scratchCoords };
     for (let g = 0; g < count; g++) {
       const lineId = lineIds[g]!;
       if (hiddenLines.has(lineId)) continue;
       scratchRef.line_id = lineId;
       scratchRef.station_index = indices[g]!;
-      if (skip(scratch)) continue;
       const base = g * 3;
       scratchCoords.x = coords[base]!;
       scratchCoords.y = coords[base + 1]!;
       scratchCoords.z = coords[base + 2]!;
+      if (skip(scratch)) continue;
       const sp = toScreen(scratch);
       const dx = sp.x - point.x;
       const dy = sp.y - point.y;

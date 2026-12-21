@@ -161,13 +161,13 @@ function getSurveyStationRefIndex(data: StationRefColumns): SurveyStationRefInde
   const byLine = new Map<number, LineStationLookup>();
   const lineIds = data.stationLineIds;
   const indices = data.stationIndices;
-  const count = data.stationCount;
+  const count = Math.min(data.stationCount, lineIds.length, indices.length);
   for (let g = 0; g < count; g++) {
     addToLineIndex(byLine, lineIds[g]!, indices[g]!, g);
   }
   const built: SurveyStationRefIndex = {
     indices,
-    stationCount: count,
+    stationCount: data.stationCount,
     byLine,
   };
   surveyRefIndexCache.set(lineIds, built);
@@ -252,7 +252,7 @@ export function findLineById<T extends { id: number }>(
   const hit = cached.byId.get(lineId);
   if (hit !== undefined && hit.id === lineId) return hit;
   if (hit !== undefined) {
-    // Defensive rebuild if an element's id was mutated in place in a test.
+    // Hit-only sanity guard for immutable-array contract (rebuilds on stale hit).
     const byId = new Map<number, T>();
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]!;
@@ -277,11 +277,15 @@ export function findShotGlobalIndex(
   lineId: number,
   shotId: number,
 ): number | null {
+  if (!Number.isInteger(shotId)) return null;
   const sec = findLineById(data.lines, lineId);
-  if (!sec || sec.shotCount === 0) return null;
+  if (!sec || !Number.isInteger(sec.shotCount) || sec.shotCount <= 0) return null;
   const start = sec.shotOffset;
-  const end = start + sec.shotCount;
-  if (sec.shotCount <= SMALL_LINE_SHOT_SCAN_LIMIT) {
+  if (!Number.isInteger(start) || start < 0 || start >= data.shotIds.length) return null;
+  const end = Math.min(data.shotIds.length, start + sec.shotCount);
+  const effectiveCount = end - start;
+  if (effectiveCount <= 0) return null;
+  if (effectiveCount <= SMALL_LINE_SHOT_SCAN_LIMIT) {
     for (let i = start; i < end; i++) {
       if (data.shotIds[i] === shotId) return i;
     }
@@ -293,13 +297,13 @@ export function findShotGlobalIndex(
     shotIdIndexCache.set(data.shotIds, perLine);
   }
   let entry = perLine.get(lineId);
-  if (!entry || entry.shotOffset !== start || entry.shotCount !== sec.shotCount) {
+  if (!entry || entry.shotOffset !== start || entry.shotCount !== effectiveCount) {
     const byShotId = new Map<number, number>();
     for (let i = start; i < end; i++) {
       const id = data.shotIds[i]!;
       if (!byShotId.has(id)) byShotId.set(id, i);
     }
-    entry = { shotOffset: start, shotCount: sec.shotCount, byShotId };
+    entry = { shotOffset: start, shotCount: effectiveCount, byShotId };
     perLine.set(lineId, entry);
   }
   return entry.byShotId.get(shotId) ?? null;
@@ -350,7 +354,7 @@ export function findPlainStationIndex(
     ) {
       return idx;
     }
-    // Defensive rebuild if a caller mutated an element's station_ref in place.
+    // Hit-only sanity guard for immutable-array contract (rebuilds on stale hit).
     const rebuilt = buildPlainStationIndex(stations);
     return lookupInLineEntry(rebuilt.byLine.get(lineId), stationIndex);
   }

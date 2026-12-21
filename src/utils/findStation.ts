@@ -126,28 +126,34 @@ export function getStationDepthRange(stations: readonly Station[]): {
 } {
   const data = surveyDataOfStationArray(stations);
   if (data) {
-    const count = data.stationCount;
-    if (count === 0) return { min: 0, max: 0, count: 0 };
     const coords = data.stationCoords;
+    const count = Math.min(data.stationCount, Math.floor(coords.length / 3));
+    if (count === 0) return { min: 0, max: 0, count: 0 };
     let min = Infinity;
     let max = -Infinity;
+    let finite = 0;
     for (let i = 2; i < count * 3; i += 3) {
       const z = coords[i]!;
+      if (!Number.isFinite(z)) continue;
       if (z < min) min = z;
       if (z > max) max = z;
+      finite++;
     }
-    return { min, max, count };
+    return finite === 0 ? { min: 0, max: 0, count: 0 } : { min, max, count };
   }
   const count = stations.length;
   if (count === 0) return { min: 0, max: 0, count: 0 };
   let min = Infinity;
   let max = -Infinity;
+  let finite = 0;
   for (let i = 0; i < count; i++) {
     const z = stations[i]!.coordinates.z;
+    if (!Number.isFinite(z)) continue;
     if (z < min) min = z;
     if (z > max) max = z;
+    finite++;
   }
-  return { min, max, count };
+  return finite === 0 ? { min: 0, max: 0, count: 0 } : { min, max, count };
 }
 
 /**
@@ -166,43 +172,57 @@ export function getLineDepthRange(
     const entry = getLineStationLookup(data, lineId);
     if (!entry) return { min: 0, max: 0, count: 0 };
     const coords = data.stationCoords;
+    const maxSlots = Math.floor(coords.length / 3);
     let min = Infinity;
     let max = -Infinity;
+    let finite = 0;
     if (entry.kind === 'range') {
-      for (let i = 0; i < entry.count; i++) {
+      const limit = Math.min(entry.count, Math.max(0, maxSlots - entry.start));
+      for (let i = 0; i < limit; i++) {
         const z = coords[(entry.start + i) * 3 + 2]!;
+        if (!Number.isFinite(z)) continue;
         if (z < min) min = z;
         if (z > max) max = z;
+        finite++;
       }
-      return { min, max, count: entry.count };
+      return finite === 0 ? { min: 0, max: 0, count: 0 } : { min, max, count: limit };
     }
     const globals = entry.globals;
     for (let i = 0; i < globals.length; i++) {
-      const z = coords[globals[i]! * 3 + 2]!;
+      const g = globals[i]!;
+      if (g >= maxSlots) continue;
+      const z = coords[g * 3 + 2]!;
+      if (!Number.isFinite(z)) continue;
       if (z < min) min = z;
       if (z > max) max = z;
+      finite++;
     }
-    return { min, max, count: globals.length };
+    return finite === 0 ? { min: 0, max: 0, count: 0 } : { min, max, count: globals.length };
   }
   const entry = getPlainLineStationLookup(stations, lineId);
   if (!entry) return { min: 0, max: 0, count: 0 };
   let min = Infinity;
   let max = -Infinity;
+  let finite = 0;
   if (entry.kind === 'range') {
     for (let i = 0; i < entry.count; i++) {
       const z = stations[entry.start + i]!.coordinates.z;
+      if (!Number.isFinite(z)) continue;
       if (z < min) min = z;
       if (z > max) max = z;
+      finite++;
     }
-    return { min, max, count: entry.count };
+    return finite === 0 ? { min: 0, max: 0, count: 0 } : { min, max, count: entry.count };
   }
   const globals = entry.globals;
   for (let i = 0; i < globals.length; i++) {
     const z = stations[globals[i]!]!.coordinates.z;
+    if (!Number.isFinite(z)) continue;
     if (z < min) min = z;
     if (z > max) max = z;
+    finite++;
   }
-  return { min, max, count: globals.length };
+  return finite === 0 ? { min: 0, max: 0, count: 0 } : { min, max, count: globals.length };
 }
 
 /**

@@ -11,8 +11,8 @@
  *      `useUIStore()` subscriptions.
  */
 import { Profiler } from 'react';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { act, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -375,19 +375,27 @@ describe('DetailPanel P6 performance and correctness invariants', () => {
     expect(screen.getByTestId('station-detail').textContent).toContain('Beta Line 2');
   });
 
-  it('prevents broad no-selector store subscriptions from creeping back into hot panels', () => {
-    const hotFiles = [
-      'src/components/SingleSystemView/DetailPanel.tsx',
-      'src/components/SingleSystemView/DataTable.tsx',
-      'src/components/Map/MapCanvas.tsx',
-      'src/components/Map/GridOverlay.tsx',
-      'src/components/common/ContextMenu.tsx',
-      'src/hooks/useMapTools.ts',
-    ];
+  it('prevents broad no-selector store subscriptions from creeping back across components and hooks', () => {
+    const roots = ['src/components', 'src/hooks'];
     const broadCall = /\buse(?:Project|UI|GlobalView)Store\(\s*\)/;
-    for (const rel of hotFiles) {
-      const src = readFileSync(resolve(process.cwd(), rel), 'utf8');
-      expect(src, `${rel} must use narrow store selectors`).not.toMatch(broadCall);
-    }
+    const stripComments = (src: string) =>
+      src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        if (entry === '__tests__') continue;
+        const full = join(dir, entry);
+        const st = statSync(full);
+        if (st.isDirectory()) {
+          walk(full);
+        } else if ((entry.endsWith('.ts') || entry.endsWith('.tsx')) && !entry.endsWith('.test.ts') && !entry.endsWith('.test.tsx')) {
+          const code = stripComments(readFileSync(full, 'utf8'));
+          if (broadCall.test(code)) offenders.push(full);
+        }
+      }
+    };
+    for (const r of roots) walk(resolve(process.cwd(), r));
+    expect(offenders).toEqual([]);
   });
 });

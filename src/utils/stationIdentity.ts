@@ -95,6 +95,15 @@ export function lineStationNamesOf(src: IdentitySource, lineId: number): string[
       for (const idx of entry.byIndex.keys()) {
         if (idx > maxIdx) maxIdx = idx;
       }
+      if (maxIdx < 0) return [];
+      // Guard against hostile/corrupted huge station_index gaps causing dense array OOM/RangeError.
+      if (maxIdx > entry.byIndex.size * 4 + 64) {
+        const out: string[] = [];
+        for (const [idx, g] of entry.byIndex) {
+          out.push(data.stationNames.get(g) || String(idx));
+        }
+        return out;
+      }
       const out = new Array<string>(maxIdx + 1);
       for (let i = 0; i <= maxIdx; i++) {
         const g = entry.byIndex.get(i);
@@ -204,8 +213,9 @@ export function lineWithStationNamed(src: IdentitySource, ref: StationRef, name:
             if ((data.stationNames.get(s) || String(i)) === name) return line;
           }
         } else {
-          for (const [i, s] of entry.byIndex) {
+          for (const s of entry.globals) {
             if (!isNativeAt(data, s) || data.stationIds[s] === target) continue;
+            const i = data.stationIndices[s]!;
             if ((data.stationNames.get(s) || String(i)) === name) return line;
           }
         }
@@ -399,6 +409,7 @@ function findClosureById(
   closureId: bigint | number,
 ): ClosureArchiveSource | undefined {
   if (!closures || closures.length === 0) return undefined;
+  if (typeof closureId === 'number' && !Number.isFinite(closureId)) return undefined;
   if (closures.length <= 16) {
     return closures.find((c) => sameClosureId(c.id, closureId));
   }
@@ -407,6 +418,7 @@ function findClosureById(
     const byKey = new Map<string, ClosureArchiveSource>();
     for (let i = 0; i < closures.length; i++) {
       const c = closures[i]!;
+      if (typeof c.id === 'number' && !Number.isFinite(c.id)) continue;
       const k = closureIdKey(c.id);
       if (!byKey.has(k)) byKey.set(k, c);
     }

@@ -38,9 +38,13 @@ export function StationOtherLineShots({ mergedWith }: { mergedWith: ReadonlyArra
   const shots = mergedWith.flatMap((ref) => {
     const meta = findLineById(surveyData?.lines, ref.line_id);
     if (meta && surveyData) {
-      return [ref.station_index - 1, ref.station_index]
-        .filter((k) => k >= 0 && k < meta.shotCount)
-        .map((k) => ({ lineId: meta.id, shotIndex: k, shotId: surveyData.shotIds[meta.shotOffset + k]! }));
+      const out: Array<{ lineId: number; shotIndex: number; shotId: number }> = [];
+      for (const k of [ref.station_index - 1, ref.station_index]) {
+        if (k < 0 || k >= meta.shotCount) continue;
+        const shotId = surveyData.shotIds[meta.shotOffset + k];
+        if (shotId !== undefined) out.push({ lineId: meta.id, shotIndex: k, shotId });
+      }
+      return out;
     }
     const line = findLineById(lines, ref.line_id);
     if (!line) return [];

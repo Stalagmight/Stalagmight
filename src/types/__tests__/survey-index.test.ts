@@ -405,42 +405,138 @@ describe('survey-index: withGpsFixFlags, lines, shots, closures, and frozen shot
     expect(findShotIndexInSurvey(bigLine, 1, 100_500)).toBe(499);
     expect(shotIndexOf({ surveyData: bigLine }, 1, 100_500)).toBe(499);
     expect(shotIndexOf({ surveyData: bigLine }, 1, 999_999)).toBeNull();
+
+    // Multi-line offset > 0: line 100 starts at shotOffset = 99 * 100 = 9900
+    const lastLineShotId = 100 * 100_000 + 75;
+    expect(findShotGlobalIndex(data, 100, lastLineShotId)).toBe(99 * 100 + 74);
+    expect(findShotIndexInSurvey(data, 100, lastLineShotId)).toBe(74);
+    expect(shotIndexOf({ surveyData: data }, 100, lastLineShotId)).toBe(74);
   });
 
-  it('isFrozenShotInList indexes large frozen-shot lists cleanly', () => {
-    const frozen = Array.from({ length: 100 }, (_, i) => ({
-      line_id: (i % 10) + 1,
-      shot_index: Math.floor(i / 10),
-    }));
-    expect(isFrozenShotInList(frozen, 1, 0)).toBe(true);
-    expect(isFrozenShotInList(frozen, 10, 9)).toBe(true);
-    expect(isFrozenShotInList(frozen, 10, 10)).toBe(false);
-    expect(isFrozenShotInList(frozen, 99, 0)).toBe(false);
+  it('matches exact scan-to-map thresholds (16/17 and 32/33) and rejects non-finite / out-of-bounds inputs', () => {
+    // 16 vs 17 lines for findLineById
+    for (const n of [16, 17]) {
+      const lines = Array.from({ length: n }, (_, i) => ({ id: i + 1, name: `L${i + 1}` }));
+      expect(findLineById(lines, 1)?.name).toBe('L1');
+      expect(findLineById(lines, n)?.name).toBe(`L${n}`);
+      expect(findLineById(lines, n + 1)).toBeUndefined();
+    }
+
+    // 32 vs 33 shots for findShotGlobalIndex / findShotIndexInSurvey on a non-zero offset line
+    for (const shotsPerLine of [32, 33]) {
+      const d = buildSyntheticSurvey(2, shotsPerLine);
+      const lastId = 2 * 100_000 + shotsPerLine;
+      expect(findShotGlobalIndex(d, 2, lastId)).toBe(shotsPerLine * 2 - 1);
+      expect(findShotIndexInSurvey(d, 2, lastId)).toBe(shotsPerLine - 1);
+      expect(findShotGlobalIndex(d, 2, 999_999)).toBeNull();
+    }
+
+    // Hostile / corrupted shotOffset & shotCount exceeding shotIds.length
+    const badShots = buildSyntheticSurvey(1, 4);
+    badShots.lines[0]!.shotCount = 10_000;
+    expect(findShotGlobalIndex(badShots, 1, 100_004)).toBe(3);
+    expect(findShotGlobalIndex(badShots, 1, Number.NaN)).toBeNull();
+    expect(findShotGlobalIndex(badShots, 1, undefined as unknown as number)).toBeNull();
+
+    // Hostile / corrupted stationCount exceeding typed-array lengths
+    const badStations = buildSyntheticSurvey(1, 2);
+    badStations.stationCount = 50_000;
+    expect(findStationGlobalIndex(badStations, 1, 2)).toBe(2);
+    expect(findStationGlobalIndex(badStations, 1, 49_999)).toBeNull();
+
+    // Hostile huge non-contiguous station_index (0xFFFFFFFF) must not RangeError/OOM in lineStationNamesOf
+    const sparse = emptySurveyData();
+    sparse.stationCount = 2;
+    sparse.stationLineIds = new Uint32Array([7, 7]);
+    sparse.stationIndices = new Uint32Array([0, 0xffffffff]);
+    sparse.stationCoords = new Float64Array(6);
+    sparse.stationFlags = new Uint8Array(2);
+    sparse.stationIds = new Uint32Array([1, 2]);
+    sparse.stationNames.set(0, 'A');
+    sparse.stationNames.set(1, 'Far');
+    expect(lineStationNamesOf({ surveyData: sparse }, 7)).toEqual(['A', 'Far']);
+
+    // NaN depth handling in getStationDepthRange / getLineDepthRange
+    const nanData = buildSyntheticSurvey(1, 2);
+    nanData.stationCoords[2] = Number.NaN;
+    nanData.stationCoords[5] = Number.NaN;
+    nanData.stationCoords[8] = Number.NaN;
+    const nanLazy = lazyStationArray(nanData);
+    expect(getStationDepthRange(nanLazy)).toEqual({ min: 0, max: 0, count: 0 });
+    expect(getLineDepthRange(nanLazy, 1)).toEqual({ min: 0, max: 0, count: 0 });
+    nanData.stationCoords[5] = -3.5;
+    expect(getStationDepthRange(nanLazy)).toEqual({ min: -3.5, max: -3.5, count: 3 });
+    expect(getLineDepthRange(nanLazy, 1)).toEqual({ min: -3.5, max: -3.5, count: 3 });
+  });
+
+  it('isFrozenShotInList indexes both <=16 and >16 frozen-shot lists cleanly', () => {
+    for (const count of [16, 17, 100]) {
+      const frozen = Array.from({ length: count }, (_, i) => ({
+        line_id: (i % 10) + 1,
+        shot_index: Math.floor(i / 10),
+      }));
+      expect(isFrozenShotInList(frozen, 1, 0)).toBe(true);
+      const last = frozen[count - 1]!;
+      expect(isFrozenShotInList(frozen, last.line_id, last.shot_index)).toBe(true);
+      expect(isFrozenShotInList(frozen, 99, 0)).toBe(false);
+    }
     expect(isFrozenShotInList([], 1, 0)).toBe(false);
   });
 
-  it('planStationLabelOf resolves archived loop-end names with >16 closures via cached closure index', () => {
-    const data = buildSyntheticSurvey(2, 2);
-    data.stationShown.set(4, {
-      id: 1,
-      home_line: 1,
-      foreign: false,
-      loop_end: true,
-      loop_closure: 25n,
-    });
-    const closures = Array.from({ length: 30 }, (_, i) => ({
-      id: BigInt(i + 1),
-      archived: {
-        end: 'b' as const,
-        shown_as: { id: 1, name: '0', home_line: 1 },
-        station: { id: 100 + i, name: `Own${i + 1}`, home_line: 2 },
-        comments: [],
-      },
-    }));
-    const label = planStationLabelOf(
-      { surveyData: data, closures },
-      { line_id: 2, station_index: 1 },
-    );
-    expect(label).toContain('Own25');
+  it('planStationLabelOf handles 16 vs 17 closures, mixed number/bigint IDs, and rejects non-finite IDs', () => {
+    for (const count of [16, 17, 30]) {
+      const data = buildSyntheticSurvey(2, 2);
+      const targetId = count;
+      // Pass JS number as loop_closure against bigint closure.id to verify cross-type key parity
+      data.stationShown.set(4, {
+        id: 1,
+        home_line: 1,
+        foreign: false,
+        loop_end: true,
+        loop_closure: targetId as unknown as bigint,
+      });
+      const closures = Array.from({ length: count }, (_, i) => ({
+        id: BigInt(i + 1),
+        archived: {
+          end: 'b' as const,
+          shown_as: { id: 1, name: '0', home_line: 1 },
+          station: { id: 100 + i, name: `Own${i + 1}`, home_line: 2 },
+          comments: [],
+        },
+      }));
+      const label = planStationLabelOf(
+        { surveyData: data, closures },
+        { line_id: 2, station_index: 1 },
+      );
+      expect(label).toContain(`Own${targetId}`);
+
+      // Non-finite numeric closure ID must never match on either side of the 16/17 threshold
+      data.stationShown.set(4, {
+        id: 1,
+        home_line: 1,
+        foreign: false,
+        loop_end: true,
+        loop_closure: Number.NaN as unknown as bigint,
+      });
+      const nanLabel = planStationLabelOf(
+        {
+          surveyData: data,
+          closures: [
+            ...closures,
+            {
+              id: Number.NaN as unknown as bigint,
+              archived: {
+                end: 'b' as const,
+                shown_as: { id: 1, name: '0', home_line: 1 },
+                station: { id: 999, name: 'ShouldNotMatch', home_line: 2 },
+                comments: [],
+              },
+            },
+          ],
+        },
+        { line_id: 2, station_index: 1 },
+      );
+      expect(nanLabel).not.toContain('ShouldNotMatch');
+    }
   });
 });

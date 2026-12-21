@@ -22,10 +22,12 @@ import '../../../i18n';
 import EditShotDialog from '../../Dialogs/EditShotDialog';
 import EditLineDialog from '../../Dialogs/EditLineDialog';
 import DataTable from '../DataTable';
+import { WarningResolution } from '../WarningResolution';
 import { useProjectStore } from '../../../store/projectStore';
 import { useUIStore } from '../../../store/uiStore';
 import { useSpeleoStore } from '../../../store/speleoStore';
 import type { Project } from '../../../types/project';
+import type { ProjectWarning } from '../../../types/commands';
 
 class NoopResizeObserver {
   observe() {}
@@ -90,7 +92,7 @@ beforeEach(() => {
   useUIStore.setState({
     appMode: 'survey',
     geometryMode: 'measured',
-    activeDialog: 'editShot',
+    activeDialog: 'edit-shot',
     dialogData: { lineId: 1, shotId: 101 },
     selection: { type: 'line', lineId: 1 },
   });
@@ -115,7 +117,7 @@ describe('frozenShots selector reactivity (#844 P6)', () => {
 
   it('re-renders EditLineDialog frozen row state when frozenShots updates in projectStore', () => {
     useUIStore.setState({
-      activeDialog: 'editLine',
+      activeDialog: 'edit-line',
       dialogData: { lineId: 1 },
     });
     render(<EditLineDialog />);
@@ -145,5 +147,41 @@ describe('frozenShots selector reactivity (#844 P6)', () => {
       useProjectStore.setState({ frozenShots: [] });
     });
     expect(document.querySelector('.sg-row-frozen')).toBeNull();
+  });
+
+  it('re-renders WarningResolution frozen options when frozenShots updates in projectStore', () => {
+    const line = project.lines[0]!;
+    const shot = line.shots[0]!;
+    const warning: ProjectWarning = {
+      code: 'AZIMUTH_DEVIATION',
+      severity: 'warning',
+      message: 'Azimuth deviation',
+      lineId: 1,
+      shotId: 101,
+      shotIndex: 0,
+      isResolved: false,
+    };
+    render(
+      <WarningResolution
+        warning={warning}
+        line={line}
+        shot={shot}
+        onExit={vi.fn()}
+        onResolved={vi.fn()}
+        onSkip={vi.fn()}
+      />,
+    );
+    const radio = () => screen.getByTestId('warning-resolution-option-use-in') as HTMLInputElement;
+    expect(radio().disabled).toBe(false);
+
+    act(() => {
+      useProjectStore.setState({ frozenShots: [{ line_id: 1, shot_index: 0 }] });
+    });
+    expect(radio().disabled).toBe(true);
+
+    act(() => {
+      useProjectStore.setState({ frozenShots: [] });
+    });
+    expect(radio().disabled).toBe(false);
   });
 });

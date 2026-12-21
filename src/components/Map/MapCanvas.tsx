@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, memo, startTransition } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as maplibregl from 'maplibre-gl';
-import type { LineId, ShotId, Station, StationRef, DistanceField } from '../../types/project';
+import type { LineId, ShotId, StationRef, DistanceField } from '../../types/project';
 import type { GasReachField } from '../../types/ipc.generated';
 import type { BatchCommand } from '../../types/commands';
 import { useProjectStore } from '../../store/projectStore';
@@ -18,7 +18,7 @@ import { surveyFrameBounds } from '../../utils/surveyFrame';
 import { findLineById, findStation, getStationsForLines } from '../../utils/findStation';
 import { findShotIndexInSurvey } from '../../types/survey-index';
 import { withHiddenColocated } from './hiddenColocated';
-import { heldSnapStation, nearestSnapStation } from './dragSnapTarget';
+import { heldSnapStation, nearestSnapStation, type SnapCandidate } from './dragSnapTarget';
 import { isMutatingTool, shouldResetNavigationTool, toolCursor } from '../../utils/toolUtils';
 import { mapGestureMode } from '../../utils/mapGestures';
 import { attachDragReleaseForwarder } from '../../utils/mapDragRelease';
@@ -1258,7 +1258,7 @@ function MapCanvas() {
       // draws (`dragSnapTarget.ts`); a segment drag snaps only when it started
       // from a station. Returns the offset that puts the origin on the target,
       // or null for no snap (the raw offset applies).
-      const snapOffset = (skip: (st: Station) => boolean): { dx: number; dy: number } | null => {
+      const snapOffset = (skip: (st: SnapCandidate) => boolean): { dx: number; dy: number } | null => {
         const snapThreshold = config?.map.snap.threshold ?? 10;
         const origin = dragOriginStationRef.current;
         // Enter for a live scan, OR (on the zoom path) only to re-align a held snap.
@@ -1266,7 +1266,7 @@ function MapCanvas() {
         const originSt = findStation(stations, origin.line_id, origin.station_index);
         if (!originSt) return null;
         const m = map.current!;
-        const toScreen = (st: Station) => m.project(metersToMapCoords(st.coordinates.x, st.coordinates.y, gpsOrigin));
+        const toScreen = (st: SnapCandidate) => m.project(metersToMapCoords(st.coordinates.x, st.coordinates.y, gpsOrigin));
         const originScreen = toScreen(originSt);
         // Hidden Sections' lines (#327) are never a target - nor a held one
         // whose line was hidden since.
@@ -3359,9 +3359,10 @@ function MapCanvas() {
     (lineId: LineId, shotId: ShotId) => {
       if (!map.current || !config || !project) return;
 
-      const shotIndex = activeSurveyData
-        ? findShotIndexInSurvey(activeSurveyData, lineId, shotId)
-        : (findLineById(project.lines, lineId)?.shots.findIndex((s) => s.id === shotId) ?? -1);
+      const shotIndex =
+        activeSurveyData && findLineById(activeSurveyData.lines, lineId)
+          ? findShotIndexInSurvey(activeSurveyData, lineId, shotId)
+          : (findLineById(project.lines, lineId)?.shots.findIndex((s) => s.id === shotId) ?? -1);
       if (shotIndex === null || shotIndex === -1) return;
       const fromStation = findStation(activeStations, lineId, shotIndex);
       const toStation = findStation(activeStations, lineId, shotIndex + 1);
@@ -3394,9 +3395,10 @@ function MapCanvas() {
   const zoomToShotMidpoint = useCallback(
     (lineId: LineId, shotId: ShotId) => {
       if (!map.current || !config || !project) return;
-      const shotIndex = activeSurveyData
-        ? findShotIndexInSurvey(activeSurveyData, lineId, shotId)
-        : (findLineById(project.lines, lineId)?.shots.findIndex((s) => s.id === shotId) ?? -1);
+      const shotIndex =
+        activeSurveyData && findLineById(activeSurveyData.lines, lineId)
+          ? findShotIndexInSurvey(activeSurveyData, lineId, shotId)
+          : (findLineById(project.lines, lineId)?.shots.findIndex((s) => s.id === shotId) ?? -1);
       if (shotIndex === null || shotIndex === -1) return;
       const fromStation = findStation(activeStations, lineId, shotIndex);
       const toStation = findStation(activeStations, lineId, shotIndex + 1);
@@ -3457,9 +3459,10 @@ function MapCanvas() {
     (lineId: LineId, shotId: ShotId): boolean => {
       if (!map.current || !config || !project) return false;
 
-      const shotIndex = activeSurveyData
-        ? findShotIndexInSurvey(activeSurveyData, lineId, shotId)
-        : (findLineById(project.lines, lineId)?.shots.findIndex((s) => s.id === shotId) ?? -1);
+      const shotIndex =
+        activeSurveyData && findLineById(activeSurveyData.lines, lineId)
+          ? findShotIndexInSurvey(activeSurveyData, lineId, shotId)
+          : (findLineById(project.lines, lineId)?.shots.findIndex((s) => s.id === shotId) ?? -1);
       if (shotIndex === null || shotIndex === -1) return false;
       const fromStation = findStation(activeStations, lineId, shotIndex);
       const toStation = findStation(activeStations, lineId, shotIndex + 1);
