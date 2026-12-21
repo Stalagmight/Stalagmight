@@ -525,7 +525,7 @@ verbatim behind the external-modification guard (`stalx_v2::CachedV2` +
 open or last write kept (`FileState.saved_bytes`, used only while its
 fingerprint matches the guard), streaming the immutable survey body directly to
 `<file>.tmp` in a single pass with zero body copies and zero JSON re-parsing,
-while the guard stream-hashes the destination with a fixed 32 KiB buffer
+while the guard stream-hashes the destination with a fixed 16 KiB buffer
 (`Fingerprint::hash_file`). Without kept bytes it reads the file first, checked
 against the guard. Used so these changes are durable without saving the survey:
 

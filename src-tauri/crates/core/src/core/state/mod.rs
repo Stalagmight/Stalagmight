@@ -170,7 +170,6 @@ mod datum_ui_tests;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     clippy::cast_precision_loss,
     clippy::print_stdout,
     reason = "test module: panics on a failed assumption and benchmark stdout"

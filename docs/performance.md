@@ -538,7 +538,7 @@ sources of redundant work were eliminated:
 1. **Bounded streaming guard hashing (`atomic.rs`):** `check_unchanged` (and
    other fingerprint-only checks in `project_create.rs` and `project_load.rs`)
    stream-hashes the destination via `Fingerprint::hash_file` using a fixed
-   32 KiB stack buffer instead of allocating a full-file `Vec<u8>`.
+   16 KiB stack buffer instead of allocating a full-file `Vec<u8>`.
    `write_atomic_slices` also pre-checks destination metadata before staging
    `<file>.tmp` and computes the output SHA-256 in the same write pass.
    Bytes-only readers that discard the fingerprint use `read_capped`.

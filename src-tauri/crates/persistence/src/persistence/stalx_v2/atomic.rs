@@ -27,7 +27,7 @@ use sha2::{Digest as _, Sha256};
 
 /// Fixed streaming buffer size for guard verification and chunked writes.
 /// Keeps guard-hash memory O(1) regardless of project file size.
-const STREAM_BUF_BYTES: usize = 32 * 1024;
+const STREAM_BUF_BYTES: usize = 16 * 1024;
 
 /// What the guard knows about a file's content.
 #[derive(Debug, Clone, PartialEq, Eq)]

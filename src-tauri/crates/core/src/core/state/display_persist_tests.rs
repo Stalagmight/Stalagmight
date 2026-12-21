@@ -445,7 +445,7 @@ fn coalesced_display_write_does_not_block_on_project_lock() {
     // Hold the `project` mutex for the ENTIRE duration of scheduling AND
     // completing the background disk write. If the background writer ever
     // tried to acquire `project`, this would time out / deadlock.
-    let _held_project_guard = state
+    let held_project_guard = state
         .project
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -458,7 +458,7 @@ fn coalesced_display_write_does_not_block_on_project_lock() {
             .wait_idle_for_test(Duration::from_secs(3)),
         "background display writer must complete disk I/O without locking `project`"
     );
-    drop(_held_project_guard);
+    drop(held_project_guard);
 
     assert_eq!(
         read_display(&path).get("showGrid").map(String::as_str),

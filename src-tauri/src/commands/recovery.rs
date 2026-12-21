@@ -379,7 +379,7 @@ mod tests {
         let path = invalid_v2_file(dir.path(), "cave.stalx");
         let before = std::fs::read(&path).unwrap();
 
-        let salvaged = export_salvageable_data(path.clone()).unwrap();
+        let salvaged = super::export_salvageable_data_impl(path.clone()).unwrap();
 
         assert_eq!(salvaged.project_name.as_deref(), Some("Damaged"));
         assert_eq!((salvaged.line_count, salvaged.shot_count), (1, 1));

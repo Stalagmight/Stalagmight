@@ -1,6 +1,5 @@
 #![expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     clippy::cast_precision_loss,
     clippy::print_stdout,
     reason = "benchmark and allocation-measurement regression suite"

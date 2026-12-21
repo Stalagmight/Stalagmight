@@ -546,7 +546,6 @@ fn push_member_slice(
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     reason = "unit tests assert exact format invariants"
 )]
 mod tests {
@@ -696,9 +695,9 @@ mod tests {
         for size in [
             0usize,
             17,
-            32 * 1024 - 1,
-            32 * 1024,
-            32 * 1024 + 1,
+            16 * 1024 - 1,
+            16 * 1024,
+            16 * 1024 + 1,
             100 * 1024,
         ] {
             let path = dir.path().join(format!("blob-{size}.bin"));
