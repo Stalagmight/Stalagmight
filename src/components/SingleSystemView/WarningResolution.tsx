@@ -14,6 +14,7 @@ import { BackendProse } from '../common/Prose';
 import { formatFixed } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useActiveStations } from '../../hooks/useActiveStations';
+import { findStation } from '../../utils/findStation';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { normalizeAzimuth, averageAzimuth } from '../../utils/azimuth';
 import {
@@ -296,14 +297,14 @@ export function WarningResolution({
   const { t } = useTranslation();
   const identity = useIdentityLabels();
   const precision = useDecimalPrecision();
-  const { updateShot, deleteShot, resolveWarning, isShotFrozen } = useProjectStore(
+  const { updateShot, deleteShot, resolveWarning } = useProjectStore(
     useShallow((s) => ({
       updateShot: s.updateShot,
       deleteShot: s.deleteShot,
       resolveWarning: s.resolveWarning,
-      isShotFrozen: s.isShotFrozen,
     })),
   );
+  const frozen = useProjectStore((s) => s.isShotFrozen(warning.lineId, warning.shotIndex));
   // The closure a CLOSURE_ACROSS_ONE_SHOT warning is about (#737), looked up by
   // the id the warning carries; its first station is where "Go to" lands.
   const closureStation = useProjectStore((s) => {
@@ -331,7 +332,6 @@ export function WarningResolution({
   const projectSaved = useProjectStore((s) => s.databaseOpen);
   const activeStations = useActiveStations();
 
-  const frozen = isShotFrozen(warning.lineId, warning.shotIndex);
   const geometryDisabled = editingBlocked || frozen;
 
   const [selected, setSelected] = useState<string>('');
@@ -627,9 +627,7 @@ export function WarningResolution({
     if (opt.id === 'lrud-abs' || opt.id === 'lrud-clear' || opt.manual === 'lrud') return null;
 
     const stationAt = (stationIndex: number) =>
-      activeStations.find(
-        (s) => s.station_ref.line_id === warning.lineId && s.station_ref.station_index === stationIndex,
-      )?.coordinates;
+      findStation(activeStations, warning.lineId, stationIndex)?.coordinates;
     const start = stationAt(warning.shotIndex);
     const end = stationAt(warning.shotIndex + 1);
     if (!start || !end) return null;

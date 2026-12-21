@@ -33,6 +33,7 @@ import {
 } from '../../utils/importLineConfig';
 import { ShotTableEditor, type EditableShot } from '../common/ShotTableEditor';
 import { useProjectStore, projectSwitched } from '../../store/projectStore';
+import { findLineById } from '../../utils/findStation';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { convertToEditableShots } from '../../hooks/useImportState';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
@@ -1580,7 +1581,7 @@ export default function DmpNewImportDialog({
 
       if (targetType === 'existing' && existingLineId != null) {
         const currentProject = useProjectStore.getState().project;
-        const targetLine = currentProject?.lines.find((s) => s.id === existingLineId);
+        const targetLine = findLineById(currentProject?.lines, existingLineId);
         if (targetLine) targetShots = targetLine.shots;
       } else if (targetType === 'importing' && targetImportIndex != null) {
         const targetEdits = lineEditsRef.current.get(targetImportIndex);
@@ -2502,9 +2503,7 @@ export default function DmpNewImportDialog({
     const currentProject = useProjectStore.getState().project;
     if (!currentProject) return null;
 
-    const targetLine = currentProject.lines.find(
-      (s) => s.id === currentSuggestion.existingLineId
-    );
+    const targetLine = findLineById(currentProject.lines, currentSuggestion.existingLineId);
     if (!targetLine) return null;
 
     return {

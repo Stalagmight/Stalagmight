@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useProjectStore } from '../../store/projectStore';
+import { findLineById } from '../../utils/findStation';
 import { defaultSplitNames, lineNameProblemMessage, splitNameProblems } from '../../utils/nameValidation';
 
 /**
@@ -12,7 +13,7 @@ export function useSplitNames(lineId: number | undefined, active: boolean) {
   const lines = useProjectStore((s) => s.project?.lines);
   const [nameA, setNameA] = useState('');
   const [nameB, setNameB] = useState('');
-  const lineName = lines?.find((l) => l.id === lineId)?.name;
+  const lineName = findLineById(lines, lineId)?.name;
 
   // Prefill once the dialog knows it splits; later name changes elsewhere must
   // not overwrite what the user typed.

@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import { extractFilename } from '../../utils/path';
@@ -22,8 +23,22 @@ interface GpxSelectionDialogProps {
 
 export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDialogProps) {
   const { t } = useTranslation();
-  const { calculateFileHash, checkDuplicateImport, executeGpxImport } = useProjectStore();
-  const { closeDialog, openDialog, setView, triggerFitToBounds, showToast } = useUIStore();
+  const { calculateFileHash, checkDuplicateImport, executeGpxImport } = useProjectStore(
+    useShallow((s) => ({
+      calculateFileHash: s.calculateFileHash,
+      checkDuplicateImport: s.checkDuplicateImport,
+      executeGpxImport: s.executeGpxImport,
+    })),
+  );
+  const { closeDialog, openDialog, setView, triggerFitToBounds, showToast } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      openDialog: s.openDialog,
+      setView: s.setView,
+      triggerFitToBounds: s.triggerFitToBounds,
+      showToast: s.showToast,
+    })),
+  );
 
   const [importWaypoints, setImportWaypoints] = useState(gpxFile.waypoints.length > 0);
   const [importTracks, setImportTracks] = useState(gpxFile.tracks.length > 0);

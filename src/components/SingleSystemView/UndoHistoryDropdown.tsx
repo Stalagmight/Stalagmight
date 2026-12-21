@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback, useId, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
@@ -360,8 +361,20 @@ export default function UndoHistoryDropdown({
   // Unique ID for ARIA attributes
   const menuId = useId();
 
-  const { getUndoStack, getRedoStack, undoTo, redoTo, undo, redo, canUndo, canRedo, projectOpenGeneration } = useProjectStore();
-  const { openDialog } = useUIStore();
+  const { getUndoStack, getRedoStack, undoTo, redoTo, undo, redo, canUndo, canRedo, projectOpenGeneration } = useProjectStore(
+    useShallow((s) => ({
+      getUndoStack: s.getUndoStack,
+      getRedoStack: s.getRedoStack,
+      undoTo: s.undoTo,
+      redoTo: s.redoTo,
+      undo: s.undo,
+      redo: s.redo,
+      canUndo: s.canUndo,
+      canRedo: s.canRedo,
+      projectOpenGeneration: s.projectOpenGeneration,
+    })),
+  );
+  const openDialog = useUIStore((s) => s.openDialog);
   const hasModalOverlay = useUIStore((s) => s.activeDialog !== null || s.screenOccupants > 0);
   const openGenerationAtOpenRef = useRef<number | null>(null);
 

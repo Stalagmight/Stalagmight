@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { getErrorMessage } from '../../utils/ipc';
@@ -19,8 +20,15 @@ import { computeTmlImportStats } from '../../utils/tmlImportStats';
  */
 export default function NewProjectForImportDialog() {
   const { t } = useTranslation();
-  const { closeDialog, dialogData, openDialog, setImportContext } = useUIStore();
-  const { createProject } = useProjectStore();
+  const { closeDialog, dialogData, openDialog, setImportContext } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      openDialog: s.openDialog,
+      setImportContext: s.setImportContext,
+    })),
+  );
+  const { createProject } = useProjectStore(useShallow((s) => ({ createProject: s.createProject })));
 
   const dmpFile = dialogData.dmpFile as DmpFile | undefined;
   const tmlFile = dialogData.tmlFile as TmlFile | undefined;

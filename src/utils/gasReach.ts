@@ -1,6 +1,7 @@
 import type { ExpressionSpecification } from 'maplibre-gl';
 import type { GasReachField } from '../types/ipc.generated';
 import type { SurveyData } from '../types/survey-data';
+import { findStation, getZeroDatumStations } from './findStation';
 import type { Coordinates, StationRef } from '../types/project';
 import { encodeFeatureId } from './ids';
 
@@ -96,13 +97,24 @@ export function nearestOriginShotEndpoint(
   entrances?: ReadonlyArray<{ station_ref: StationRef; is_entrance: boolean }>,
 ): StationRef {
   if (reachField) {
-    const byKey = new Map<string, number | null>();
-    for (let i = 0; i < reachField.station_refs.length; i++) {
-      const r = reachField.station_refs[i]!;
-      byKey.set(`${r.line_id}:${r.station_index}`, reachField.gas_to_reach[i] ?? null);
+    let aGas: number | null = null;
+    let bGas: number | null = null;
+    let foundA = false;
+    let foundB = false;
+    const refs = reachField.station_refs;
+    const costs = reachField.gas_to_reach;
+    for (let i = 0; i < refs.length; i++) {
+      const r = refs[i]!;
+      if (!foundA && r.line_id === a.line_id && r.station_index === a.station_index) {
+        aGas = costs[i] ?? null;
+        foundA = true;
+      }
+      if (!foundB && r.line_id === b.line_id && r.station_index === b.station_index) {
+        bGas = costs[i] ?? null;
+        foundB = true;
+      }
+      if (foundA && foundB) break;
     }
-    const aGas = byKey.get(`${a.line_id}:${a.station_index}`) ?? null;
-    const bGas = byKey.get(`${b.line_id}:${b.station_index}`) ?? null;
     if (aGas != null || bGas != null) {
       const aCost = aGas ?? Infinity;
       const bCost = bGas ?? Infinity;
@@ -117,19 +129,14 @@ export function nearestOriginShotEndpoint(
           .map((d) => `${d.station_ref.line_id}:${d.station_ref.station_index}`)
       )
     : null;
-  const zeroDatums = activeStations.filter(
+  const zeroDatums = getZeroDatumStations(activeStations).filter(
     (s) =>
-      s.is_zero_datum &&
-      (entranceKeys === null || entranceKeys.has(`${s.station_ref.line_id}:${s.station_ref.station_index}`))
+      entranceKeys === null || entranceKeys.has(`${s.station_ref.line_id}:${s.station_ref.station_index}`)
   );
   if (zeroDatums.length === 0) return a;
 
-  const coordsOf = new Map<string, Coordinates>();
-  for (const s of activeStations) {
-    coordsOf.set(`${s.station_ref.line_id}:${s.station_ref.station_index}`, s.coordinates);
-  }
   const nearestDatumDistSq = (ref: StationRef): number => {
-    const c = coordsOf.get(`${ref.line_id}:${ref.station_index}`);
+    const c = findStation(activeStations, ref.line_id, ref.station_index)?.coordinates;
     if (!c) return Infinity;
     let best = Infinity;
     for (const zd of zeroDatums) {

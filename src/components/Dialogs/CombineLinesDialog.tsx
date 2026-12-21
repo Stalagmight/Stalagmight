@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findLineById } from '../../utils/findStation';
 import {
   useEditingBlocked,
   useEditingBlockedReason,
@@ -132,8 +134,22 @@ function stationRenameNote(renames: CombineStationRenames, keptName: string, oth
  */
 export default function CombineLinesDialog() {
   const { t } = useTranslation();
-  const { closeDialog, dialogData, setSelection } = useUIStore();
-  const { combineLines, project, stations, surveyData, config } = useProjectStore();
+  const { closeDialog, dialogData, setSelection } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      setSelection: s.setSelection,
+    })),
+  );
+  const { combineLines, project, stations, surveyData, config } = useProjectStore(
+    useShallow((s) => ({
+      combineLines: s.combineLines,
+      project: s.project,
+      stations: s.stations,
+      surveyData: s.surveyData,
+      config: s.config,
+    })),
+  );
   const editingBlocked = useEditingBlocked();
   const editingBlockedReason = useEditingBlockedReason();
   const readOnlyMessage =
@@ -145,8 +161,8 @@ export default function CombineLinesDialog() {
   const lengthUnit = config?.units?.length ?? defaultConfig.units.length;
   const candidate = dialogData.candidate as CombineCandidate | undefined;
 
-  const lineA = project?.lines.find((s) => s.id === candidate?.line_a);
-  const lineB = project?.lines.find((s) => s.id === candidate?.line_b);
+  const lineA = findLineById(project?.lines, candidate?.line_a);
+  const lineB = findLineById(project?.lines, candidate?.line_b);
   const isStale = !candidate || !lineA || !lineB;
 
   // `a` (the lower id) is kept unless the user swaps.

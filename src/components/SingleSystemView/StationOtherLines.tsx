@@ -5,7 +5,7 @@ import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useEditingBlocked } from '../../hooks/useEditingBlocked';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
-import { findStation } from '../../utils/findStation';
+import { hasStation } from '../../utils/findStation';
 import { detachLineAsking } from '../../utils/keptStationActions';
 import { setSource, trackContextMenuAction } from '../../utils/telemetry';
 import type { Station, StationRef } from '../../types/project';
@@ -88,7 +88,7 @@ export function StationOtherLines({ station }: { station: Station }) {
                     setSource('detail-panel');
                     setSelection({ type: 'station', stationRef: { line_id: ref.line_id, station_index: ref.station_index } });
                   }}
-                  isMissing={findStation(stations, ref.line_id, ref.station_index) === undefined}
+                  isMissing={!hasStation(stations, ref.line_id, ref.station_index)}
                   onAnnounce={announceSelection}
                   onHoverStart={() => setHoveredStation({ line_id: ref.line_id, station_index: ref.station_index })}
                   onHoverEnd={() => setHoveredStation(null)}
