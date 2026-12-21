@@ -540,3 +540,188 @@ fn a_lines_own_12_is_its_own_node_beside_the_dotted_junction() {
     assert_ne!(fixture.own_12, fixture.junction);
     let _ = fixture.main;
 }
+
+/// Extract the raw XML document from an exported `.tml` (ZIP containing
+/// `Data.xml`) or `.tmlu` (plain XML) file.
+fn read_exported_xml(path: &std::path::Path) -> String {
+    if path.extension().and_then(|e| e.to_str()) == Some("tml") {
+        let file = std::fs::File::open(path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut entry = archive.by_name("Data.xml").unwrap();
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut out).unwrap();
+        out
+    } else {
+        std::fs::read_to_string(path).unwrap()
+    }
+}
+
+/// Assert that `xml` is accepted by a strict XML 1.0 parser (`roxmltree`,
+/// which enforces the XML 1.0 `Char` production and rejects raw C0 controls
+/// like `0x0B` and noncharacters `U+FFFE`/`U+FFFF`).
+fn assert_strict_xml_1_0(xml: &str, label: &str) {
+    assert!(
+        !xml.chars().any(crate::export::xml::is_xml_illegal_char),
+        "{label}: emitted XML still contains an XML 1.0 illegal character"
+    );
+    usvg::roxmltree::Document::parse(xml)
+        .unwrap_or_else(|e| panic!("{label}: strict XML 1.0 parser rejected document: {e}"));
+}
+
+/// Issue #839 I6: XML 1.0 illegal characters (C0 controls other than tab/LF/CR
+/// such as vertical tab `U+000B` and form feed `U+000C`, plus `U+FFFE` and
+/// `U+FFFF`) in any user text field must be stripped before writing `.tml` and
+/// `.tmlu` so strict XML readers accept both files, and the export must emit
+/// the `invalid-xml-chars-removed` note without mutating the project.
+/// Injection: bypass `write_sanitized_text_element` in `tml.rs` and both
+/// `roxmltree` and the note assertion fail.
+#[test]
+fn ariane_exports_strip_xml_illegal_chars_and_emit_note() {
+    const NOTE: &str = "invalid-xml-chars-removed";
+    let mut cave = cave();
+    // Clear entrance comment so only our note is under test.
+    cave.project.station_mut(cave.t[0]).unwrap().comment = None;
+    cave.project.name = "Cave\u{FFFE}One".to_string();
+    cave.project.line_mut(cave.trunk).unwrap().name = Some("Trunk\u{FFFF}Line".to_string());
+    cave.project.station_mut(cave.t[1]).unwrap().comment = Some("Alpha\u{000B}Beta".to_string());
+    cave.project.line_mut(cave.trunk).unwrap().shots[0].comment =
+        Some("Shot\u{000C}\u{0000}Note".to_string());
+    cave.project.line_mut(cave.trunk).unwrap().shots[0].credit =
+        Some(std::sync::Arc::new(crate::models::SurveyCredit {
+            explorers: vec![crate::models::Person {
+                name: "Diver\u{0007}One".to_string(),
+                email: None,
+            }],
+            surveyors: Vec::new(),
+            date: None,
+        }));
+
+    let dir = tempfile::TempDir::new().unwrap();
+    for ext in ["tml", "tmlu"] {
+        let path = dir.path().join(format!("dirty.{ext}"));
+        let notes = super::export_tml(&cave.project, &path).unwrap();
+        assert_eq!(
+            notes.iter().filter(|n| *n == NOTE).count(),
+            1,
+            "{ext}: expected exactly one {NOTE} note, got {notes:?}"
+        );
+
+        let xml = read_exported_xml(&path);
+        assert_strict_xml_1_0(&xml, ext);
+        assert!(xml.contains("CaveOne"), "{ext}: cave name stripped cleanly");
+        assert!(
+            xml.contains("TrunkLine"),
+            "{ext}: line name stripped cleanly"
+        );
+        assert!(
+            xml.contains("AlphaBeta"),
+            "{ext}: station comment vertical tab stripped cleanly"
+        );
+        assert!(
+            xml.contains("ShotNote"),
+            "{ext}: shot comment form feed and NUL stripped cleanly"
+        );
+        assert!(
+            xml.contains("DiverOne"),
+            "{ext}: explorer BEL stripped cleanly"
+        );
+
+        let parsed = crate::parsers::tml::parse_tml(&path).unwrap();
+        assert_eq!(parsed.cave_name, "CaveOne");
+        let (configs, _, _) =
+            crate::parsers::tml::convert_tml_to_import_configs(&parsed, false, true).unwrap();
+        let trunk_cfg = configs
+            .iter()
+            .find(|c| c.name.as_deref() == Some("TrunkLine"))
+            .unwrap_or_else(|| panic!("{ext}: sanitized line name missing after round-trip"));
+        assert_eq!(trunk_cfg.shots[0].comment.as_deref(), Some("ShotNote"));
+        assert_eq!(
+            trunk_cfg
+                .station_comments
+                .iter()
+                .find(|(idx, _)| *idx == 1)
+                .map(|(_, c)| c.as_str()),
+            Some("AlphaBeta")
+        );
+    }
+
+    // SpeleoDB sidecar shares the same XML writer and must also be strictly valid XML 1.0.
+    let sidecar = dir.path().join("sidecar.tml");
+    super::export_tml_for_speleodb(&cave.project, &sidecar).unwrap();
+    let sidecar_xml = read_exported_xml(&sidecar);
+    assert_strict_xml_1_0(&sidecar_xml, "sidecar.tml");
+
+    // Export sanitization must never mutate the in-memory project.
+    assert_eq!(cave.project.name, "Cave\u{FFFE}One");
+    assert_eq!(
+        cave.project.station(cave.t[1]).unwrap().comment.as_deref(),
+        Some("Alpha\u{000B}Beta")
+    );
+}
+
+/// Issue #839 I6: legal whitespace (tab, LF, CR), XML metacharacters (`&`, `<`,
+/// `>`, quotes, `]]>`), and valid Unicode (accented letters, emoji, `U+FDD0`,
+/// and the ZWSP shot/station comment marker) survive intact without triggering
+/// `invalid-xml-chars-removed`.
+#[test]
+fn ariane_exports_preserve_legal_whitespace_escaping_and_unicode_without_note() {
+    let mut cave = cave();
+    cave.project.station_mut(cave.t[0]).unwrap().comment = None;
+    cave.project.name = "Cenote & <Cave> \"1\"".to_string();
+    cave.project.station_mut(cave.t[1]).unwrap().comment =
+        Some("Alpha\tBeta\nGamma & <tag> ]]> caf\u{00E9} \u{1F30A} \u{FDD0}".to_string());
+    cave.project.line_mut(cave.trunk).unwrap().shots[0].comment =
+        Some("Shot & 'quoted'".to_string());
+
+    let dir = tempfile::TempDir::new().unwrap();
+    for ext in ["tml", "tmlu"] {
+        let path = dir.path().join(format!("clean.{ext}"));
+        let notes = super::export_tml(&cave.project, &path).unwrap();
+        assert!(
+            notes.is_empty(),
+            "{ext}: legal text must not emit notes, got {notes:?}"
+        );
+
+        let xml = read_exported_xml(&path);
+        assert_strict_xml_1_0(&xml, ext);
+        assert!(xml.contains("Cenote &amp; &lt;Cave&gt;"));
+        assert!(xml.contains("]]&gt;"));
+
+        let parsed = crate::parsers::tml::parse_tml(&path).unwrap();
+        assert_eq!(parsed.cave_name, "Cenote & <Cave> \"1\"");
+        let (configs, _, _) =
+            crate::parsers::tml::convert_tml_to_import_configs(&parsed, false, true).unwrap();
+        let trunk_cfg = configs
+            .iter()
+            .find(|c| c.name.as_deref() == Some("Trunk"))
+            .unwrap();
+        assert_eq!(
+            trunk_cfg.shots[0].comment.as_deref(),
+            Some("Shot & 'quoted'")
+        );
+        assert_eq!(
+            trunk_cfg
+                .station_comments
+                .iter()
+                .find(|(idx, _)| *idx == 1)
+                .map(|(_, c)| c.as_str()),
+            Some("Alpha\tBeta\nGamma & <tag> ]]> caf\u{00E9} \u{1F30A} \u{FDD0}")
+        );
+    }
+}
+
+/// An XML-illegal character on a dropped entrance-station comment never reaches
+/// the XML document, so it must not falsely trigger `invalid-xml-chars-removed`.
+#[test]
+fn dropped_entrance_comment_with_illegal_char_does_not_emit_xml_strip_note() {
+    let mut cave = cave();
+    cave.project.station_mut(cave.t[0]).unwrap().comment = Some("Entrance\u{000B}Note".to_string());
+
+    let (xml_bytes, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
+    assert_strict_xml_1_0(&String::from_utf8(xml_bytes).unwrap(), "dropped-entrance");
+    assert!(notes.iter().any(|n| n == "station-comments-not-written"));
+    assert!(
+        !notes.iter().any(|n| n == "invalid-xml-chars-removed"),
+        "dropped comment was not written, so no XML-strip note should fire: {notes:?}"
+    );
+}

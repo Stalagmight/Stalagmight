@@ -89,6 +89,22 @@ describe('exportTml surfaces the backend azimuth notes', () => {
   });
 
   /**
+   * Issue #839 I6: XML 1.0 illegal characters stripped during Ariane export
+   * surface as a non-blocking warning toast keyed per note code.
+   */
+  it('translates the invalid XML characters removed note', async () => {
+    invokeIpcMock.mockResolvedValue(['invalid-xml-chars-removed']);
+
+    await useProjectStore.getState().exportTml('/tmp/cave.tml');
+
+    const [message, key, kind] = showToastMock.mock.calls[0] as [string, string, string];
+    expect(message).not.toBe('invalid-xml-chars-removed');
+    expect(message.length).toBeGreaterThan(0);
+    expect(key).toBe(`${TOAST_KEYS.EXPORT_NOTE}:invalid-xml-chars-removed`);
+    expect(kind).toBe('warning');
+  });
+
+  /**
    * A backend that grows a third note must not crash the export: an unknown
    * code falls back to itself rather than rendering the i18n key path.
    */
