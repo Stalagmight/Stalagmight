@@ -29,6 +29,7 @@ import type { Line, Shot, ShotUpdates } from '../../types/project';
 import type { GeometryPreview } from '../../store/uiStore';
 import type { ProjectWarning } from '../../types/commands';
 import { TOAST_KEYS } from '../../utils/toastKeys';
+import { sameClosureId } from '../../utils/closures';
 import { removeClosureAsking } from '../../utils/keptStationActions';
 
 /** Color for the on-map resolution preview ghost (issue #57). */
@@ -307,7 +308,7 @@ export function WarningResolution({
   // the id the warning carries; its first station is where "Go to" lands.
   const closureStation = useProjectStore((s) => {
     if (warning.closureId === undefined) return undefined;
-    const closure = s.project?.loop_closures.find((lc) => Number(lc.id) === warning.closureId);
+    const closure = s.project?.loop_closures.find((lc) => sameClosureId(lc.id, warning.closureId));
     return closure?.station_a;
   });
   const { setSelection, setDetailPanelTab, triggerCenterOnStation, showToast, setGeometryPreview, triggerZoomToShot, openDialog } = useUIStore(

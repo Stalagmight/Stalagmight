@@ -1204,6 +1204,11 @@
       "title": "Detach a Line from This Station",
       "lead": "{{station}} is where {{count}} lines meet. Choose what comes off:",
       "leadWaiting": "{{station}} is where {{count}} lines meet.",
+      "checkingPreviews": "Checking what changes for each line...",
+      "previewFailed": "Could not check what detaching {{line}} would change.",
+      "previewFailedReason": "Could not check what detaching {{line}} would change: {{error}}",
+      "previewFailedHint": "Detach stays disabled until the preview loads.",
+      "previewUnavailable": "(preview unavailable)",
       "comesOff": "{{line}} comes off: it gets back {{name}} (Station ID {{id}}); {{keeper}} keeps station {{station}}.",
       "explainComesOff": "{{line}} keeps its shots, and a datum or loop closure set on it goes with it. Undo puts it back.",
       "explain": "The line you detach keeps its shots and gets its own station here. A datum or loop closure set on that line goes with it. The other lines stay joined, and Undo puts it back.",
@@ -2817,6 +2822,7 @@
       "pinLimit": "You can pin up to {{count}} palettes. Unpin one to pin another.",
       "noValues": {
         "depth": "This survey has no depths to color.",
+        "depthAllHidden": "All lines are hidden, so there are no depths to color.",
         "distance": "No station is reachable from an entrance, so nothing is colored by distance. Set a zero datum to use this."
       },
       "issuesDefaultPalette": "Default",

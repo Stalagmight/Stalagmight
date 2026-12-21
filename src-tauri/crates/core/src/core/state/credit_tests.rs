@@ -121,7 +121,7 @@ fn run_model(
         |p, _| f(p),
     );
     match recorded {
-        Ok(()) => CommandResult::success(),
+        Ok(r) => r.into_result(|()| CommandResult::success()),
         Err(failure) => failure,
     }
 }

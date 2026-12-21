@@ -15,7 +15,8 @@
 //!   closure aligned in this state (`closure_alignment` on the raw layout).
 //! - Distances along the whole survey (hidden Sections included), from the
 //!   station graph.
-//! - The depth histogram counts each station once.
+//! - The depth histogram excludes hidden lines (matching the drawn sketch) and
+//!   counts each visible station once.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -73,9 +74,10 @@ pub fn export_image_with_positions(
 }
 
 /// Bin counts for the export's Levels slider: station depths in `positions`
-/// (each station once) over the extent the render normalises across, or the
-/// distance from the entrances over the measured network `raw` (each station
-/// once).
+/// (each visible station once, excluding lines in `hidden_line_ids`) over the
+/// extent the render normalises across, or the distance from the entrances
+/// over the full measured network `raw` (each station once, hidden lines
+/// included so hiding an intermediate passage never alters route distances).
 pub fn export_value_histogram(
     project: &Project,
     positions: &impl StationPositions,
@@ -83,27 +85,52 @@ pub fn export_value_histogram(
     kind: ExportValueKind,
     bins: usize,
     include_reference_legs: bool,
+    hidden_line_ids: Option<&[LineId]>,
 ) -> ValueHistogram {
     let topology = project.topology();
     let ((min, max), counts) = match kind {
         ExportValueKind::Depth => {
-            // The render's extent: every slot's depth (its line's hand z
-            // included) and every shot reading.
-            let slot_depths = project.lines().iter().flat_map(|line| {
-                line.stations()
-                    .filter_map(|s| Some(positions.station_z(s)? + line.hand(s)[2]))
-            });
-            let extent = depth_extent(
-                slot_depths,
+            // Bound `hidden` to ids that actually exist in the project so a
+            // caller passing huge lists of unknown ids cannot force unbounded
+            // HashSet growth.
+            let project_ids: HashSet<LineId> = project.lines().iter().map(|l| l.id).collect();
+            let hidden: HashSet<LineId> = hidden_line_ids
+                .unwrap_or_default()
+                .iter()
+                .copied()
+                .filter(|id| project_ids.contains(id))
+                .collect();
+            let visible_lines = || {
                 project
                     .lines()
                     .iter()
-                    .flat_map(|l| l.shots.iter().map(|s| (s.depth_in, s.depth_out))),
+                    .filter(|line| !hidden.contains(&line.id))
+            };
+            // The render's extent: every drawn slot's depth (its line's hand z
+            // included) and every shot reading on drawn lines.
+            let slot_depths = visible_lines().flat_map(|line| {
+                line.stations().filter_map(|s| {
+                    let _ = positions.station_xy(s)?;
+                    Some(positions.station_z(s)? + line.hand(s)[2])
+                })
+            });
+            let extent = depth_extent(
+                slot_depths,
+                visible_lines().flat_map(|l| l.shots.iter().map(|s| (s.depth_in, s.depth_out))),
             );
             let depths = topology
                 .stations()
                 .iter()
-                .filter_map(|&s| positions.station_z(s));
+                .filter(|&&s| {
+                    topology
+                        .slots_of(s)
+                        .iter()
+                        .any(|slot| !hidden.contains(&slot.line_id))
+                })
+                .filter_map(|&s| {
+                    let _ = positions.station_xy(s)?;
+                    positions.station_z(s)
+                });
             (extent, bin_values(depths, extent, bins))
         }
         ExportValueKind::Distance => {

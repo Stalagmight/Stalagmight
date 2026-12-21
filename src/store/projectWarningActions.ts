@@ -4,6 +4,7 @@ import { invokeIpc } from '../utils/ipc';
 import type { ProjectWarning } from '../types/commands';
 import { useSpeleoStore } from './speleoStore';
 import { useUIStore } from './uiStore';
+import { captureCommandSession, sessionChanged } from './projectSession';
 import type { ProjectStore } from './projectStore';
 import { notifyIfEditingBlocked } from '../hooks/useEditingBlocked';
 import { showBlockedNotice, showReadOnlyFileNotice } from '../utils/blockedNotice';
@@ -115,14 +116,19 @@ export function createProjectWarningActions(
 
   return {
     refreshWarnings: async () => {
+      const issued = captureCommandSession(get());
       try {
         const warnings = await invokeIpc<ProjectWarning[]>('get_project_warnings', undefined, {
           purpose: 'refresh validation warnings',
         });
-        set({ warnings });
+        if (!sessionChanged(issued, get())) {
+          set({ warnings });
+        }
       } catch (e) {
         console.error('Failed to refresh warnings:', e);
-        set({ warnings: [] });
+        if (!sessionChanged(issued, get())) {
+          set({ warnings: [] });
+        }
       }
     },
 

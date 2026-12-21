@@ -362,9 +362,9 @@ impl AppState {
             },
         );
         match recorded {
-            Ok((line_id, warnings)) => {
+            Ok(recorded) => recorded.into_result(|(line_id, warnings)| {
                 with_warnings(CommandResult::success().with_line_id(line_id), warnings)
-            }
+            }),
             Err(failure) => failure,
         }
     }
@@ -488,7 +488,9 @@ impl AppState {
             // and `decorate_receipt` attaches the converter's warnings saying
             // why to it. (The DMP wizard only sends overlap updates with the
             // lines they belong to, so none are lost here.)
-            return CommandResult::success().with_import_receipt(ImportReceipt::empty());
+            return CommandResult::success()
+                .with_no_change()
+                .with_import_receipt(ImportReceipt::empty());
         }
         tracing::info!(
             count = lines.len(),
@@ -528,20 +530,22 @@ impl AppState {
                 Ok(outcome)
             },
         );
-        let outcome = match recorded {
-            Ok(outcome) => outcome,
+        let recorded = match recorded {
+            Ok(recorded) => recorded,
             Err(failure) => return failure,
         };
         tracing::debug!(
-            lines = outcome.line_ids.len(),
+            lines = recorded.value.line_ids.len(),
             total_ms = started.elapsed().as_millis() as u64,
             purpose = "import timing",
             "execute_import_lines done"
         );
-        let receipt = receipt_of(&outcome, closures.len() as u32);
-        let result = CommandResult::success()
-            .with_line_ids(outcome.line_ids)
-            .with_import_receipt(receipt);
-        with_warnings(result, outcome.warnings)
+        recorded.into_result(|outcome| {
+            let receipt = receipt_of(&outcome, closures.len() as u32);
+            let result = CommandResult::success()
+                .with_line_ids(outcome.line_ids)
+                .with_import_receipt(receipt);
+            with_warnings(result, outcome.warnings)
+        })
     }
 }

@@ -167,12 +167,12 @@ impl AppState {
             },
         );
         match result {
-            Ok(second) => {
+            Ok(recorded) => recorded.into_result(|second| {
                 tracing::info!(line_id, second_id = second, "Split line completed");
                 CommandResult::success()
                     .with_line_id(second)
                     .with_line_ids(vec![line_id, second])
-            }
+            }),
             Err(failure) => failure,
         }
     }
