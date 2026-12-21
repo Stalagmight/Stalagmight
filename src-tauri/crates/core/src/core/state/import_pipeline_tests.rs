@@ -1174,23 +1174,27 @@ fn a_negative_length_with_a_depth_step_is_a_tie_that_keeps_its_depth() {
     assert!(note.starts_with("1 shot with no length "), "{note}");
 }
 
-/// #839 I8: an Ariane TML shot with a negative length past `-MAX_MEASUREMENT_M`
-/// refuses its line instead of becoming a 1 mm tie, and a refused line carrying
-/// an eligible tie never adds to the receipt's tie count.
+/// An Ariane TML shot with a negative length past `-MAX_MEASUREMENT_M` refuses
+/// its line instead of becoming a 1 mm tie, a refused line carrying an eligible
+/// tie never adds to the receipt's tie count, and disconnected placement
+/// warnings appear for accepted orphan lines only (never refused ones).
 #[test]
 fn tml_refused_lines_never_credit_ties_and_out_of_bounds_negative_is_refused() {
     let (project, receipt) = import_tml_rows_receipt(&[
         tml_row(0, -1, "START", "Good", "0.0", false),
         tml_row(1, 0, "REAL", "Good", "10.0", false),
         tml_row(2, 1, "REAL", "Good", "0.0", false),
-        // Out-of-bounds negative length: refused, not tied.
-        tml_row(3, 0, "REAL", "RefusedNeg", "-1000010.0", false),
-        // Eligible 0.0 tie on a line refused for another shot > MAX_MEASUREMENT_M.
-        tml_row(4, 0, "REAL", "RefusedMixed", "0.0", false),
+        // Accepted disconnected orphan line: must emit its placed-at-origin warning.
+        tml_row(10, 998, "REAL", "AcceptedOrphan", "8.0", false),
+        // Refused disconnected orphan line (out-of-bounds negative): refused,
+        // NOT tied, and must NOT emit a placed-at-origin warning.
+        tml_row(3, 999, "REAL", "RefusedNeg", "-1000010.0", false),
+        // Eligible 0.0 tie on a disconnected line refused for another shot > MAX_MEASUREMENT_M.
+        tml_row(4, 997, "REAL", "RefusedMixed", "0.0", false),
         tml_row(5, 4, "REAL", "RefusedMixed", "1000010.0", false),
     ]);
-    assert_eq!(project.lines().len(), 1, "only Good may land");
-    assert_eq!(project.lines()[0].name.as_deref(), Some("Good"));
+    let names: Vec<Option<&str>> = project.lines().iter().map(|l| l.name.as_deref()).collect();
+    assert_eq!(names, vec![Some("Good"), Some("AcceptedOrphan")]);
     let problems = receipt.line_problems.as_deref().unwrap_or(&[]);
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert!(
@@ -1205,6 +1209,14 @@ fn tml_refused_lines_never_credit_ties_and_out_of_bounds_negative_is_refused() {
     assert!(
         note.starts_with("1 shot with no length "),
         "refused lines must not inflate the tie count: {note}"
+    );
+    assert!(
+        receipt
+            .warnings
+            .iter()
+            .any(|w| w.contains("AcceptedOrphan") && w.contains("placed at the origin")),
+        "accepted orphan line must still report its placed-at-origin warning: {:?}",
+        receipt.warnings
     );
     assert!(
         !receipt.warnings.iter().any(|w| w.contains("Refused")),

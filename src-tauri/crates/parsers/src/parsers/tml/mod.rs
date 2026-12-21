@@ -1355,8 +1355,7 @@ pub fn convert_tml_with_options(
         )
         .map_err(|e| anyhow!("{e}"))?;
         // Attach the line's placement warning to the line config so a refused
-        // line never claims on the receipt that it was "placed at the origin"
-        // (#839 I8).
+        // line never claims on the receipt that it was "placed at the origin".
         let landed_warnings: Vec<String> = placement_warning.into_iter().collect();
 
         // Every shot's Comment field is decoded through the ZWSP marker
@@ -1913,10 +1912,10 @@ pub fn normalize_tml_shot(shot: &TmlShot, depth_in: f64) -> ShotData {
     // Leave eligible tie lengths ([-MAX_MEASUREMENT_M, 0]) and out-of-bounds
     // negative lengths (`< -MAX_MEASUREMENT_M`) intact for `import_funnel`,
     // which converts only eligible ties to `COINCIDENT_TIE_EPSILON_M`, refuses
-    // out-of-bounds lines, and counts ties only for lines that land (#812,
-    // #818, #839 I8). Use `COINCIDENT_TIE_EPSILON_M` when deriving implied
-    // pitch for an eligible tie so a vertical tie with wire `Inclination=0`
-    // still suppresses false `INCLINATION_DEPTH_MISMATCH` warnings (#482).
+    // out-of-bounds lines, and counts ties only for lines that land. Use
+    // `COINCIDENT_TIE_EPSILON_M` when deriving implied pitch for an eligible
+    // tie so a vertical tie with wire `Inclination=0` still suppresses false
+    // `INCLINATION_DEPTH_MISMATCH` warnings.
     let pitch_length = if is_coincident_tie_length(shot.length) {
         COINCIDENT_TIE_EPSILON_M
     } else {

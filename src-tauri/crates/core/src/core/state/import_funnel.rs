@@ -85,7 +85,7 @@ use crate::models::{
     SECTION_PALETTE,
 };
 
-use super::command_import::{with_coincident_ties, VirtualShotMode};
+use super::command_import::{record_landed_warnings, with_coincident_ties, VirtualShotMode};
 
 /// The longest text an import names in its receipt (a line name).
 const MAX_RECEIPT_NAME_LEN: usize = crate::core::command::MAX_FILE_NAME_LEN;
@@ -187,10 +187,12 @@ pub(super) struct ImportOutcome {
     /// a project station a closure now shows as another, and each rule-L
     /// letter the closures made.
     pub(super) identity_warnings: Vec<String>,
-    /// Parser-supplied per-line warnings from lines that actually landed
-    /// (#839 I8): omitted for refused lines so a refused line never claims
-    /// one of its shots was imported.
+    /// Parser-supplied per-line warnings from lines that actually landed,
+    /// capped at `ImportReceipt::MAX_WARNINGS` so hostile files cannot cause
+    /// unbounded allocations; dropped counts accumulate in
+    /// `landed_warnings_overflow`.
     pub(super) landed_warnings: Vec<String>,
+    pub(super) landed_warnings_overflow: usize,
 }
 
 /// Why one line could not be built. The funnel and the create-and-merge
@@ -1157,11 +1159,11 @@ pub(super) fn import_lines(
     // be made.
     let mut skipped: Vec<String> = Vec::new();
     let mut unconnected: Vec<String> = Vec::new();
-    for (idx, config) in request.lines.iter().enumerate() {
+    for (idx, orig_config) in request.lines.iter().enumerate() {
         // Sanitised where the file-controlled name is born (0.6.0's F12c):
         // the DMP route never calls `decorate_receipt`.
-        let line_name = receipt_line_name(config, idx);
-        let (tied, ties) = with_coincident_ties(config);
+        let line_name = receipt_line_name(orig_config, idx);
+        let (tied, ties) = with_coincident_ties(orig_config);
         let config: &ImportLineConfig = &tied;
         let built = match builder.build(
             project,
@@ -1196,9 +1198,11 @@ pub(super) fn import_lines(
         outcome.line_ids.push(built.id);
         outcome.shot_count = outcome.shot_count.saturating_add(config.shots.len() as u32);
         outcome.coincident_ties = outcome.coincident_ties.saturating_add(ties);
-        outcome
-            .landed_warnings
-            .extend_from_slice(&config.landed_warnings);
+        record_landed_warnings(
+            &mut outcome.landed_warnings,
+            &mut outcome.landed_warnings_overflow,
+            &orig_config.landed_warnings,
+        );
         outcome.warnings.extend(built.warnings);
         if let Some((_, station, target)) = built.junction {
             outcome.junctions.push(station);

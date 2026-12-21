@@ -906,10 +906,9 @@ fn units_tolerates_stray_spaces_around_equals() {
 
 #[test]
 fn zero_length_tie_clamped_not_rejected() {
-    // `A B 0 0 0` is a coincident-station tie; since #818/#839 I8 the Walls
-    // converter passes the 0.0 length through unchanged so `import_funnel`
-    // converts it to `COINCIDENT_TIE_EPSILON_M` and reports it ONLY if the
-    // line actually lands (never crediting a tie for a refused line).
+    // `A B 0 0 0` is a coincident-station tie; the Walls converter passes the
+    // 0.0 length through unchanged so `import_funnel` converts it to
+    // `COINCIDENT_TIE_EPSILON_M` and reports it ONLY if the line actually lands.
     let srv = "#UNITS meters order=DAV\nA B 0 0 0\nB C 10 90 0\n";
     let (configs, _closures, warnings) = convert_one(parse_srv(srv));
     assert_eq!(configs.len(), 1);
@@ -926,8 +925,8 @@ fn zero_length_tie_clamped_not_rejected() {
 
 #[test]
 fn walls_length_below_measurement_bound_passes_through_unclamped() {
-    // #839 I8: a negative length beyond `-MAX_MEASUREMENT_M` must NOT be
-    // silently clamped to `dz` (0.0) or dropped as an equate; it must reach
+    // A negative length beyond `-MAX_MEASUREMENT_M` must NOT be silently
+    // clamped to `dz` (0.0) or dropped as an equate; it must reach
     // `import_funnel` so the line is refused cleanly.
     let srv = "#UNITS meters order=DAV\nA B -1000010 90 0\n";
     let (configs, _closures, warnings) = convert_one(parse_srv(srv));
@@ -937,6 +936,14 @@ fn walls_length_below_measurement_bound_passes_through_unclamped() {
     assert!(
         !warnings.iter().any(|w| w.contains("clamped")),
         "an out-of-bounds negative length must not be clamped to dz: {warnings:?}"
+    );
+    assert!(
+        !configs[0]
+            .landed_warnings
+            .iter()
+            .any(|w| w.contains("clamped")),
+        "an out-of-bounds negative length must not emit a landed clamp warning: {:?}",
+        configs[0].landed_warnings
     );
 }
 
@@ -1137,10 +1144,18 @@ fn a_mid_survey_declination_change_bakes_true_north_bearings_under_a_grid() {
         "already true north: nothing to add"
     );
     assert!(
-        warnings
+        configs[0]
+            .landed_warnings
             .iter()
             .any(|w| w.contains("more than one declination")),
-        "rewriting the readings must be announced: {warnings:?}"
+        "rewriting the readings must be announced on landed_warnings: {:?} (top-level: {warnings:?})",
+        configs[0].landed_warnings
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| w.contains("more than one declination")),
+        "per-line declination rewrite warning must not leak to top-level warnings: {warnings:?}"
     );
 }
 

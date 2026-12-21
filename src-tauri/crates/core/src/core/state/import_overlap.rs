@@ -17,7 +17,7 @@ use crate::models::{ExistingShotUpdate, LineId, ShotId, StationId};
 
 /// Validate every import-time existing-shot update before mutating the
 /// project: finite, within `MAX_MEASUREMENT_M`, and strictly positive when
-/// `length` is updated (matching `Project::update_shot`, #275, #839 I8).
+/// `length` is updated (matching `Project::update_shot`).
 pub(super) fn validate_existing_shot_updates(updates: &[ExistingShotUpdate]) -> Result<(), String> {
     if let Some(update) = updates.iter().find(|u| !u.updates.all_finite()) {
         return Err(format!(

@@ -95,23 +95,16 @@ impl ImportReceipt {
 
     /// Keep at most this many individual warnings before folding the rest
     /// into a single summary entry.
-    const MAX_WARNINGS: usize = 50;
+    pub const MAX_WARNINGS: usize = 50;
     /// Clamp each warning string to this many characters.
-    const MAX_WARNING_LEN: usize = 300;
+    pub const MAX_WARNING_LEN: usize = 300;
 
-    /// Cap and clamp `warnings` so a hostile or malformed import file (this
-    /// app is open-source, so an untrusted file is a real input, not a
-    /// hypothetical) can't inflate the receipt into an unbounded allocation
-    /// shipped back over IPC: at most [`Self::MAX_WARNINGS`] entries (the rest
-    /// folded into one "... and N more warnings" summary), each clamped to
-    /// [`Self::MAX_WARNING_LEN`] chars on a char boundary (never a raw byte
-    /// slice - a warning can embed arbitrary user-controlled text). The
-    /// per-line entries and the notes (`info`, which an import fills with one
-    /// entry per archived station, RS 9) get the same bounds.
+    /// Cap, sanitize, and clamp `warnings`, `line_problems`, and `info` so a
+    /// hostile or malformed import file can neither inflate the receipt into an
+    /// unbounded IPC payload nor smuggle control characters / Unicode bidi
+    /// overrides into rendered UI text.
     pub fn cap_warnings(&mut self) {
         cap_entries(&mut self.warnings, "warning");
-        // The same bounds for the per-line entries, which a hostile file can
-        // multiply just as easily (one per line).
         if let Some(problems) = self.line_problems.as_mut() {
             cap_entries(problems, "line");
         }
@@ -119,12 +112,37 @@ impl ImportReceipt {
     }
 }
 
+/// Recognize an overflow tail previously emitted by [`cap_entries`] so a second
+/// cap (for example `decorate_receipt` prepending converter warnings after
+/// `receipt_of` already capped execute warnings) preserves the true total of
+/// omitted entries instead of dropping the earlier count.
+fn parse_overflow_tail(entry: &str, noun: &str) -> Option<usize> {
+    let rest = entry.strip_prefix("... and ")?;
+    let (digits, suffix) = rest.split_once(" more ")?;
+    let count: usize = digits.parse().ok()?;
+    let expected = if count == 1 {
+        noun.to_string()
+    } else {
+        format!("{noun}s")
+    };
+    (suffix == expected).then_some(count)
+}
+
 /// At most [`ImportReceipt::MAX_WARNINGS`] of `entries` (the rest folded into
-/// one "... and N more {noun}s" entry), each clamped to
-/// [`ImportReceipt::MAX_WARNING_LEN`] chars on a char boundary.
+/// one "... and N more {noun}s" entry), each sanitized against control chars
+/// and Unicode bidi overrides and clamped to [`ImportReceipt::MAX_WARNING_LEN`]
+/// chars on a char boundary.
 fn cap_entries(entries: &mut Vec<String>, noun: &str) {
-    if entries.len() > ImportReceipt::MAX_WARNINGS {
-        let overflow = entries.len() - ImportReceipt::MAX_WARNINGS;
+    let prior_overflow = entries
+        .last()
+        .and_then(|last| parse_overflow_tail(last, noun))
+        .unwrap_or(0);
+    if prior_overflow > 0 {
+        entries.pop();
+    }
+    if entries.len() > ImportReceipt::MAX_WARNINGS || prior_overflow > 0 {
+        let truncated = entries.len().saturating_sub(ImportReceipt::MAX_WARNINGS);
+        let overflow = truncated.saturating_add(prior_overflow);
         entries.truncate(ImportReceipt::MAX_WARNINGS);
         entries.push(format!(
             "... and {overflow} more {noun}{}",
@@ -132,8 +150,6 @@ fn cap_entries(entries: &mut Vec<String>, noun: &str) {
         ));
     }
     for entry in entries.iter_mut() {
-        if let Some((cut, _)) = entry.char_indices().nth(ImportReceipt::MAX_WARNING_LEN) {
-            entry.truncate(cut);
-        }
+        *entry = sanitize_display_text(entry, ImportReceipt::MAX_WARNING_LEN);
     }
 }

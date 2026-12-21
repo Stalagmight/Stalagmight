@@ -536,8 +536,8 @@ pub struct InvalidShotCounts {
 /// Whether a resolved length is eligible for a 1 mm coincident tie (zero or
 /// negative within `MAX_MEASUREMENT_M`). Lengths below `-MAX_MEASUREMENT_M`
 /// are out-of-bounds measurements that the import funnel refuses rather than
-/// ties (#839 I8). Shared with the import funnel so the preview and converter
-/// agree on every boundary.
+/// ties. Shared with the import funnel so the preview and converter agree on
+/// every boundary.
 fn has_no_length(length_m: f64) -> bool {
     is_coincident_tie_length(length_m)
 }
@@ -1498,8 +1498,7 @@ pub fn convert_compass_to_import_configs(
             // A station tied to itself with an eligible tie length carries no
             // connection and would put a station twice into one chain. Out-of-
             // bounds negative lengths (`< -MAX_MEASUREMENT_M`) are NOT skipped
-            // as self-ties so the import funnel refuses them consistently (#275,
-            // #839 I8).
+            // as self-ties so the import funnel refuses them consistently.
             if shot.from == shot.to && has_no_length(length_m) {
                 warnings.push(format!(
                     "Shot {} -> {}: skipped (a station tied to itself).",
@@ -1549,8 +1548,8 @@ pub fn convert_compass_to_import_configs(
         /// The Section the line is grouped into (#327): the survey's name
         /// when the survey produced two lines or more.
         section: Option<String>,
-        /// Per-shot tie warnings emitted only if this line actually lands in
-        /// the project (#839 I8).
+        /// Per-shot tie and placement warnings emitted only if this line
+        /// actually lands in the project.
         landed_warnings: Vec<String>,
     }
     let mut chains: Vec<PendingChain> = Vec::new();
@@ -1586,9 +1585,9 @@ pub fn convert_compass_to_import_configs(
                 // a negative reading within MAX_MEASUREMENT_M, or a correction
                 // that takes it into [-MAX_MEASUREMENT_M, 0]) was a real leg,
                 // so name it - but attach the warning to the line so it is only
-                // emitted if the line actually lands (#275, #839 I8). A
-                // non-finite length already has its own warning above, and a
-                // length below -MAX_MEASUREMENT_M is refused instead of tied.
+                // emitted if the line actually lands. A non-finite length
+                // already has its own warning above, and a length below
+                // -MAX_MEASUREMENT_M is refused instead of tied.
                 if is_coincident_tie_length(shot_data.length)
                     && shot.length.is_finite()
                     && shot.length != 0.0
@@ -1731,7 +1730,7 @@ pub fn convert_compass_to_import_configs(
                 placement[seed] = Some(ImportPlacement::Origin);
                 if next_root_warns {
                     // Attach to the chain so a refused line never claims on
-                    // the receipt that it was "placed at origin" (#839 I8).
+                    // the receipt that it was "placed at origin".
                     let warning = format!(
                         "Line '{}' starts a separate component not connected to the georeferenced survey; placed at origin",
                         chains[seed].label
@@ -1795,6 +1794,7 @@ pub fn convert_compass_to_import_configs(
     // precede their dependents at create time.
     let mut configs: Vec<ImportLineConfig> = Vec::with_capacity(chains.len());
     for ci in creation_order {
+        let landed_warnings = std::mem::take(&mut chains[ci].landed_warnings);
         let chain = &chains[ci];
         let p = placement[ci].clone().unwrap_or(ImportPlacement::Origin);
         // The team are the surveyors of every shot of the survey, on its date;
@@ -1833,7 +1833,7 @@ pub fn convert_compass_to_import_configs(
             explorers: None,
             override_date: None,
             surveyors: None,
-            landed_warnings: chain.landed_warnings.clone(),
+            landed_warnings,
         });
     }
 
@@ -2669,8 +2669,15 @@ mod tests {
         assert_eq!(zero, 1, "exactly one zero datum expected");
         assert_eq!(origin, 0, "no line should be stranded at origin");
         assert!(
-            warnings.iter().all(|w| !w.contains("origin")),
-            "no 'placed at origin' warnings expected, got: {warnings:?}"
+            warnings
+                .iter()
+                .chain(configs.iter().flat_map(|c| c.landed_warnings.iter()))
+                .all(|w| !w.contains("origin")),
+            "no 'placed at origin' warnings expected, got top-level: {warnings:?}, landed: {:?}",
+            configs
+                .iter()
+                .flat_map(|c| c.landed_warnings.iter())
+                .collect::<Vec<_>>()
         );
     }
 
@@ -2928,7 +2935,7 @@ mod tests {
     /// A real leg with no usable length (here a negative reading within the
     /// measurement bound) is named on its line's `landed_warnings` so it only
     /// reaches the receipt if the line lands; a deliberate equate (an explicit
-    /// 0) is not (#275, #839 I8).
+    /// 0) is not.
     #[test]
     fn only_a_leg_with_no_usable_length_is_named() {
         let (configs, warnings) = convert_rows(
@@ -2956,10 +2963,10 @@ mod tests {
         );
     }
 
-    /// #839 I8: lengths below `-MAX_MEASUREMENT_M` are out-of-bounds
-    /// measurements that `import_funnel` refuses, never 1 mm ties. The preview
-    /// must not count them as ties (nor skip self-shots as same-station ties),
-    /// and conversion must not claim they were imported as 1 mm ties. The exact
+    /// Lengths below `-MAX_MEASUREMENT_M` are out-of-bounds measurements that
+    /// `import_funnel` refuses, never 1 mm ties. The preview must not count
+    /// them as ties (nor skip self-shots as same-station ties), and conversion
+    /// must not claim they were imported as 1 mm ties. The exact
     /// `-MAX_MEASUREMENT_M` boundary stays tie-eligible.
     #[test]
     fn compass_length_below_measurement_bound_is_not_counted_or_warned_as_a_tie() {

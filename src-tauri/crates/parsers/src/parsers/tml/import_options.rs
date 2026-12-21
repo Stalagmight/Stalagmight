@@ -509,6 +509,10 @@ mod tests {
             c.landed_warnings
         );
         assert!(
+            !warnings.iter().any(|w| w.contains("placed at the origin")),
+            "placement warning must not duplicate into top-level warnings: {warnings:?}"
+        );
+        assert!(
             !c.landed_warnings
                 .iter()
                 .any(|w| w.contains("was disconnected")),
@@ -537,6 +541,10 @@ mod tests {
                 .any(|w| w.contains("was disconnected")),
             "expected the disconnected wording on Orphan's landed_warnings, got: {:?} (top-level: {warnings:?})",
             orphan.landed_warnings
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("placed at the origin")),
+            "placement warning must not duplicate into top-level warnings: {warnings:?}"
         );
     }
 
@@ -1011,6 +1019,10 @@ mod root_and_coordinate_tests {
                 .any(|w| w.contains("was disconnected")),
             "expected the disconnected warning on Orphan's landed_warnings, got: {:?} (top-level: {warnings:?})",
             orphan_config.landed_warnings
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("placed at the origin")),
+            "placement warning must not duplicate into top-level warnings: {warnings:?}"
         );
     }
 }

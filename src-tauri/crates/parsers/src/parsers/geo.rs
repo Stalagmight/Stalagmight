@@ -19,14 +19,14 @@ pub const FEET_TO_METERS: f64 = 0.3048;
 /// which fails the whole import), so a coincident-station tie - two names for
 /// one point, or a tape reading of 0 - gets this negligible length instead: the
 /// stations stay connected and effectively coincident. Shared so every importer
-/// and the import funnel nudge by the same amount (#812, #818). Only the
-/// horizontal offset collapses: the depth each end records is kept, so a tie
-/// with a depth step is a vertical shot of one depth difference.
+/// and the import funnel nudge by the same amount. Only the horizontal offset
+/// collapses: the depth each end records is kept, so a tie with a depth step
+/// is a vertical shot of one depth difference.
 pub const COINCIDENT_TIE_EPSILON_M: f64 = 0.001;
 
 /// Whether a resolved shot length (meters) is eligible to become a
-/// [`COINCIDENT_TIE_EPSILON_M`] coincident-station tie on import (#818, #839 I8):
-/// finite, non-positive, and within the model's `MAX_MEASUREMENT_M` bound.
+/// [`COINCIDENT_TIE_EPSILON_M`] coincident-station tie on import: finite,
+/// non-positive, and within the model's `MAX_MEASUREMENT_M` bound.
 ///
 /// Negative lengths past `-MAX_MEASUREMENT_M` (for example `-1,000,010 m`) are
 /// out-of-bounds measurements that the import funnel refuses rather than ties.

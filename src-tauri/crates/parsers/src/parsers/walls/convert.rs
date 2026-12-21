@@ -254,6 +254,9 @@ pub fn convert_walls_to_import_configs(
         /// What this vector's stored reading IS: a compass reading, or the
         /// already-true-north bearing a RECT vector's E/N components imply.
         north: NorthReference,
+        /// Per-shot warnings that only apply if the line carrying this vector
+        /// lands in the project.
+        landed_warnings: Vec<String>,
     }
 
     let mut kept: Vec<KeptSurvey> = Vec::new();
@@ -339,11 +342,13 @@ pub fn convert_walls_to_import_configs(
 
             // The model stores azimuth as a plain f64, so an omitted/unreadable
             // bearing collapses to 0° (due north). That is correct for a plumb
-            // shot but silently wrong for anything else - surface it.
+            // shot but silently wrong for anything else - surface it only if
+            // the line actually lands.
+            let mut vec_landed_warnings = Vec::new();
             if v.azimuth_in.is_none() && !v.is_depth_gauge {
                 let plumb = v.inc_deg.map(|i| i.abs() >= 89.5).unwrap_or(false);
                 if !plumb {
-                    warnings.push(format!(
+                    vec_landed_warnings.push(format!(
                         "Shot {}->{}: missing or unreadable azimuth; recorded as 0° (due north).",
                         v.from, v.to
                     ));
@@ -373,7 +378,7 @@ pub fn convert_walls_to_import_configs(
             } else {
                 let inc = v.inc_deg.unwrap_or(0.0);
                 // No length, no vertical step: a negative length must not flip
-                // the shot vertically in the elevation graph (#839 I8).
+                // the shot vertically in the elevation graph.
                 let mut g = v.length_m.max(0.0) * inc.to_radians().sin();
                 // IncH adjusts the vertical of non-plumb CT shots. Require a real
                 // measured distance: a zero-length coincident-station bearing tie
@@ -412,6 +417,7 @@ pub fn convert_walls_to_import_configs(
                 azimuth_correction,
                 correction_source,
                 north,
+                landed_warnings: vec_landed_warnings,
             });
         }
         if kept_vectors.is_empty() {
@@ -445,13 +451,15 @@ pub fn convert_walls_to_import_configs(
         surveyor: Option<String>,
         date: Option<NaiveDate>,
         azimuth_reference: AzimuthReference,
-        /// The survey's segment path (#327 auto-grouping); empty for none.
+        /// The survey's segment path (auto-grouping); empty for none.
         segment: String,
+        /// Per-line warnings emitted only if this chain lands in the project.
+        landed_warnings: Vec<String>,
     }
     // Coincident-station ties (length in [-MAX_MEASUREMENT_M, 0]) flow through
     // unchanged so `import_funnel` converts them to `COINCIDENT_TIE_EPSILON_M`,
     // refuses out-of-bounds lengths (`< -MAX_MEASUREMENT_M`), and counts only
-    // ties on lines that actually land (#818, #839 I8).
+    // ties on lines that actually land.
     let mut chains: Vec<PendingChain> = Vec::new();
     for survey in &kept {
         let split = split_into_chains(&survey.vectors, |v| (v.from.as_str(), v.to.as_str()));
@@ -467,8 +475,10 @@ pub fn convert_walls_to_import_configs(
                 names.push(survey.vectors[idx].to.clone());
             }
             let mut shots = Vec::with_capacity(chain.len());
+            let mut chain_landed_warnings: Vec<String> = Vec::new();
             for (pos, &idx) in chain.iter().enumerate() {
                 let v = &survey.vectors[idx];
+                chain_landed_warnings.extend(v.landed_warnings.iter().cloned());
                 let depth_in = depth_of(&v.from);
                 let depth_out = depth_of(&v.to);
                 // Slope length must be >= |Δdepth| or the model can't form the
@@ -476,11 +486,11 @@ pub fn convert_walls_to_import_configs(
                 // when there is a real vertical step and the length is within
                 // the measurement bound. Out-of-bounds negative lengths
                 // (`< -MAX_MEASUREMENT_M`) stay untouched so `import_funnel`
-                // refuses the line instead of clamping them into a tie (#839 I8).
+                // refuses the line instead of clamping them into a tie.
                 let dz = (depth_out - depth_in).abs();
                 let length = if dz > 0.0 && v.length_m >= -MAX_MEASUREMENT_M && v.length_m < dz {
                     if dz - v.length_m > 0.05 {
-                        warnings.push(format!(
+                        chain_landed_warnings.push(format!(
                             "Shot {}->{}: slope length {:.2} m < depth change {:.2} m; clamped",
                             v.from, v.to, v.length_m, dz
                         ));
@@ -607,7 +617,7 @@ pub fn convert_walls_to_import_configs(
                             shot.azimuth_in = (shot.azimuth_in + correction).rem_euclid(360.0);
                             shot.azimuth_out = (shot.azimuth_out + correction).rem_euclid(360.0);
                         }
-                        warnings.push(format!(
+                        chain_landed_warnings.push(format!(
                             "Line '{}': the shots declare more than one declination, which a \
                              single line-level north reference cannot express. Each shot's own \
                              correction was applied to its readings and the line is recorded \
@@ -629,6 +639,7 @@ pub fn convert_walls_to_import_configs(
                 date: survey.date,
                 azimuth_reference,
                 segment: survey.segment.clone(),
+                landed_warnings: chain_landed_warnings,
             });
         }
     }
@@ -660,6 +671,10 @@ pub fn convert_walls_to_import_configs(
     let mut configs: Vec<ImportLineConfig> = Vec::with_capacity(chains.len());
     for &ci in &placements.creation_order {
         let chain = &chains[ci];
+        let mut landed_warnings = chain.landed_warnings.clone();
+        landed_warnings.extend(placements.landed_warnings[ci].iter().cloned());
+        let mut seen_landed: HashSet<String> = HashSet::new();
+        landed_warnings.retain(|w| seen_landed.insert(w.clone()));
         // The team are the surveyors of every shot of the survey, on its date;
         // the credit rides on the shots, so the line template stays empty.
         // One allocation for the whole survey: every shot shares it
@@ -697,7 +712,7 @@ pub fn convert_walls_to_import_configs(
             explorers: None,
             override_date: None,
             surveyors: None,
-            landed_warnings: placements.landed_warnings[ci].clone(),
+            landed_warnings,
         });
     }
     topological_sort_configs(&mut configs);
@@ -1030,7 +1045,7 @@ pub(crate) struct Placements {
     /// For each chain: (parent chain index, merge station index) when joined.
     pub(crate) merge_station: Vec<Option<u32>>,
     pub(crate) parent: Vec<Option<usize>>,
-    /// Per-chain placement warnings emitted only if that chain lands (#839 I8).
+    /// Per-chain placement warnings emitted only if that chain lands.
     pub(crate) landed_warnings: Vec<Vec<String>>,
 }
 

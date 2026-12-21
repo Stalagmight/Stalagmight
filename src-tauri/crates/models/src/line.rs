@@ -270,10 +270,11 @@ pub struct ImportLineConfig {
     #[ts(optional)]
     pub cave_section: Option<String>,
     /// Per-line receipt warnings emitted by a parser ONLY if this line actually
-    /// lands in the project (#839 I8). Dropped when the import funnel refuses
-    /// the line, so a refused line never claims one of its shots was imported
-    /// (for example, as a 1 mm tie). Backend-only like `station_external`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// lands in the project. Dropped when the import funnel refuses the line,
+    /// so a refused line never claims one of its shots was imported (for
+    /// example, as a 1 mm tie). Backend-only and skipped by serde so IPC
+    /// callers cannot inject receipt warnings over the wire.
+    #[serde(skip)]
     #[ts(skip)]
     pub landed_warnings: Vec<String>,
 }

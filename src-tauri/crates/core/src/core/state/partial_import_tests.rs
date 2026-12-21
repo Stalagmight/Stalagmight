@@ -1066,11 +1066,11 @@ fn a_line_with_a_distance_past_the_bound_costs_only_itself() {
     );
 }
 
-/// #839 I8: import-time updates to existing shots (overlap interpolation)
-/// must enforce the same strictly-positive length constraint as `UpdateShot`:
-/// zero, `-0.0`, negative within `MAX_MEASUREMENT_M`, and negative past
-/// `-MAX_MEASUREMENT_M` are all rejected cleanly, preserving the original shot
-/// and adding no lines. A positive update still succeeds.
+/// Import-time updates to existing shots (overlap interpolation) must enforce
+/// the same strictly-positive length constraint as `UpdateShot`: zero, `-0.0`,
+/// negative within `MAX_MEASUREMENT_M`, and negative past `-MAX_MEASUREMENT_M`
+/// are all rejected cleanly (even when `lines` is empty), preserving the
+/// original shot and adding no lines. A positive update still succeeds.
 #[test]
 fn existing_shot_updates_reject_zero_and_negative_lengths_and_preserve_old_shot() {
     let state = new_state();
@@ -1082,6 +1082,34 @@ fn existing_shot_updates_reject_zero_and_negative_lengths_and_preserve_old_shot(
     assert!(seed.success, "{:?}", seed.error);
     let existing_line = line_named(&project(&state), "Existing");
     let shot_id = project(&state).line(existing_line).unwrap().shots[1].id;
+
+    // Even when `lines` is empty, an invalid existing-shot update must fail
+    // rather than silently returning an empty-import success.
+    let empty_lines_bad = state.execute_import_lines(
+        Vec::new(),
+        Vec::new(),
+        None,
+        Vec::new(),
+        vec![crate::models::ExistingShotUpdate {
+            line_id: existing_line,
+            shot_id,
+            updates: crate::models::ShotUpdates {
+                length: Some(0.0),
+                ..Default::default()
+            },
+        }],
+        VirtualShotMode::Auto,
+    );
+    assert!(!empty_lines_bad.success);
+    assert!(
+        empty_lines_bad
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("has zero length"),
+        "{:?}",
+        empty_lines_bad.error
+    );
 
     for (bad_length, expected_fragment) in [
         (0.0, "has zero length"),
@@ -1157,11 +1185,39 @@ fn existing_shot_updates_reject_zero_and_negative_lengths_and_preserve_old_shot(
     assert!((p.line(existing_line).unwrap().shots[1].length - 15.0).abs() < 1e-12);
 }
 
-/// #839 I8 desktop reproduction (Compass): importing a valid one-shot line and
-/// a second Compass line `Refused` containing `B -> C` at `-1,000,010 m` must
-/// exclude `Refused`, report 0 coincident ties, and never claim `B -> C` was
-/// imported as a 1 mm tie. Also verifies mixed accepted + refused lines with
-/// eligible ties and the `-1,000,000 m` exact boundary.
+/// `ImportLineConfig::landed_warnings` is skipped by serde so IPC JSON callers
+/// cannot spoof receipt warnings over the wire.
+#[test]
+fn import_line_config_ignores_landed_warnings_from_json() {
+    let raw = serde_json::json!({
+        "line_index": 0,
+        "name": "WireLine",
+        "surveyor": null,
+        "date": null,
+        "color": "#ff0000",
+        "direction": null,
+        "quality": 1.0,
+        "shots": [],
+        "placement": { "type": "origin" },
+        "station_comments": [],
+        "station_names": [],
+        "reverse": false,
+        "landed_warnings": ["spoofed warning"]
+    });
+    let cfg: ImportLineConfig = serde_json::from_value(raw).unwrap();
+    assert!(
+        cfg.landed_warnings.is_empty(),
+        "serde must ignore landed_warnings on deserialization: {:?}",
+        cfg.landed_warnings
+    );
+}
+
+/// Compass import receipt: importing a valid one-shot line and a second line
+/// `Refused` containing `B -> C` at `-1,000,010 m` must exclude `Refused`,
+/// report 0 coincident ties, and never claim `B -> C` was imported as a 1 mm
+/// tie or placed at origin. Also verifies mixed accepted + refused lines with
+/// eligible ties, the `-1,000,000 m` exact boundary, and positive delivery of
+/// `placed at origin` for accepted disconnected lines.
 #[test]
 fn compass_import_receipt_never_credits_ties_for_refused_lines() {
     use crate::parsers::compass::{
@@ -1273,6 +1329,13 @@ fn compass_import_receipt_never_credits_ties_for_refused_lines() {
         r.warnings
     );
     assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("AcceptedBoundaryTie") && w.contains("placed at origin")),
+        "accepted disconnected line must still report its placed-at-origin warning: {:?}",
+        r.warnings
+    );
+    assert!(
         !r.warnings.iter().any(|w| w.contains("B -> C")),
         "refused out-of-bounds shot must never be reported as a 1 mm tie: {:?}",
         r.warnings
@@ -1289,9 +1352,11 @@ fn compass_import_receipt_never_credits_ties_for_refused_lines() {
     );
 }
 
-/// #839 I8 (Walls): Walls defers tie conversion and counting to `import_funnel`,
-/// so out-of-bounds negative lengths refuse their line without tie credit, and
-/// eligible ties on refused lines never inflate the receipt's tie count.
+/// Walls defers tie conversion and counting to `import_funnel`, and attaches
+/// per-line placement and missing-azimuth warnings to `landed_warnings`:
+/// out-of-bounds negative lengths (with or without bearing) refuse their line
+/// without tie/azimuth/origin credit, while accepted anchored/unanchored lines
+/// still receive their expected tie and placed-at-origin receipt notes.
 #[test]
 fn walls_import_receipt_counts_only_ties_on_accepted_lines() {
     use crate::parsers::walls::{convert_walls_to_import_configs, parse_walls, WallsImportOptions};
@@ -1302,11 +1367,18 @@ fn walls_import_receipt_counts_only_ties_on_accepted_lines() {
         &wpj,
         ".BOOK I8\n\
          .NAME I8\n\
+         .REF 2258942.000 467427.000 16 0.0 30 6 20 25 42.950 87 18 44.073 19 \"WGS 1984\"\n\
          .SURVEY GoodTie\n\
          .NAME good.srv\n\
          .STATUS 8\n\
+         .SURVEY UnanchoredGood\n\
+         .NAME unanchored.srv\n\
+         .STATUS 8\n\
          .SURVEY RefusedNeg\n\
          .NAME refused_neg.srv\n\
+         .STATUS 8\n\
+         .SURVEY RefusedNoBearing\n\
+         .NAME refused_nobearing.srv\n\
          .STATUS 8\n\
          .SURVEY RefusedMixed\n\
          .NAME refused_mixed.srv\n\
@@ -1316,12 +1388,22 @@ fn walls_import_receipt_counts_only_ties_on_accepted_lines() {
     .unwrap();
     std::fs::write(
         dir.path().join("good.srv"),
-        "#UNITS meters order=DAV\nA1 A2 0 90 0\nA2 A3 10 90 0\n",
+        "#UNITS meters order=DAV\n#FIX A1 467427 2258942 0\nA1 A2 0 90 0\nA2 A3 10 90 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("unanchored.srv"),
+        "#UNITS meters order=DAV\nU1 U2 8 90 0\n",
     )
     .unwrap();
     std::fs::write(
         dir.path().join("refused_neg.srv"),
         "#UNITS meters order=DAV\nB1 B2 -1000010 90 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("refused_nobearing.srv"),
+        "#UNITS meters order=DAV\nN1 N2 -1000010 -- --\n",
     )
     .unwrap();
     std::fs::write(
@@ -1344,19 +1426,23 @@ fn walls_import_receipt_counts_only_ties_on_accepted_lines() {
         VirtualShotMode::Auto,
     );
     assert!(result.success, "{:?}", result.error);
-    crate::core::command::decorate_receipt(&mut result, "Walls", &wpj, 3, None, converter_warnings);
+    crate::core::command::decorate_receipt(&mut result, "Walls", &wpj, 5, None, converter_warnings);
 
     let p = project(&state);
-    assert_eq!(names(&p), ["GoodTie"]);
+    assert_eq!(names(&p), ["GoodTie", "UnanchoredGood"]);
     assert!(
         (p.lines()[0].shots[0].length - crate::parsers::geo::COINCIDENT_TIE_EPSILON_M).abs()
             < 1e-12
     );
     let r = receipt(&result);
     let line_problems = r.line_problems.as_deref().unwrap_or(&[]);
-    assert_eq!(line_problems.len(), 2, "{line_problems:?}");
+    assert_eq!(line_problems.len(), 3, "{line_problems:?}");
     assert!(
         line_problems.iter().any(|w| w.contains("RefusedNeg")),
+        "{line_problems:?}"
+    );
+    assert!(
+        line_problems.iter().any(|w| w.contains("RefusedNoBearing")),
         "{line_problems:?}"
     );
     assert!(
@@ -1368,6 +1454,20 @@ fn walls_import_receipt_counts_only_ties_on_accepted_lines() {
             .iter()
             .any(|w| w.starts_with("1 shot with no length was given a negligible")),
         "only GoodTie's 1 tie may be counted: {:?}",
+        r.warnings
+    );
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("UnanchoredGood") && w.contains("placed at origin")),
+        "accepted unanchored survey must still report its placed-at-origin warning: {:?}",
+        r.warnings
+    );
+    assert!(
+        !r.warnings
+            .iter()
+            .any(|w| w.contains("Refused") || w.contains("N1->N2")),
+        "refused Walls lines must never emit placed-at-origin or missing-azimuth warnings: {:?}",
         r.warnings
     );
 }
