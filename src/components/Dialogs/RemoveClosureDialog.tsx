@@ -7,6 +7,7 @@ import type { StationRef } from '../../types/project';
 import type { RemoveClosureNaming } from '../../types/ipc/RemoveClosureNaming';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { useEditingBlocked, isEditingBlockedNow } from '../../hooks/useEditingBlocked';
+import { sameClosureId } from '../../utils/closures';
 import { listNames } from '../../utils/listNames';
 import { StationBlob } from '../common/EntityBlob';
 import { Prose } from '../common/Prose';
@@ -30,13 +31,6 @@ interface ClosureChoice {
 
 function sameStationRef(a: StationRef, b: StationRef): boolean {
   return a.line_id === b.line_id && a.station_index === b.station_index;
-}
-
-/** Whether two closure ids are one: an id is a bigint from the store and a
- *  plain number from an IPC answer (JSON has no bigint), so compare values,
- *  as the preview's own check does (RS-FX9). */
-function sameClosureId(a: bigint | number | null | undefined, b: bigint | number | null | undefined): boolean {
-  return a !== null && a !== undefined && b !== null && b !== undefined && String(a) === String(b);
 }
 
 /**
@@ -121,7 +115,7 @@ export default function RemoveClosureDialog() {
         ),
       )
       .then((answer) => {
-        if (live && answer && String(answer.closure_id) === key) setNaming(answer);
+        if (live && answer && sameClosureId(answer.closure_id, selectedClosure.closureId)) setNaming(answer);
       })
       .catch(() => undefined)
       .finally(() => {

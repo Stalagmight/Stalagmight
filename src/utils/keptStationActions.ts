@@ -12,11 +12,54 @@ import i18n from '../i18n';
 import { useProjectStore } from '../store/projectStore';
 import { useUIStore } from '../store/uiStore';
 import { isEditingBlockedNow } from '../hooks/useEditingBlocked';
-import type { StationRef } from '../types/project';
+import type { LoopClosure, Station, StationRef } from '../types/project';
 import type { DetachLinePreview } from '../types/ipc/DetachLinePreview';
 import type { RemoveClosureNaming } from '../types/ipc/RemoveClosureNaming';
+import { sameClosureId, type ClosureId } from './closures';
 import { invokeIpc } from './ipc';
 import { TOAST_KEYS } from './toastKeys';
+
+function sameStationRef(a: StationRef, b: StationRef): boolean {
+  return a.line_id === b.line_id && a.station_index === b.station_index;
+}
+
+/**
+ * Resolve the opposite endpoint of a loop closure relative to `anchorStation`.
+ * Never returns `anchorStation` itself as its own partner.
+ */
+function resolveClosurePartner(
+  closure: LoopClosure | undefined,
+  anchorStation: StationRef | undefined,
+  closureId: ClosureId,
+  stations: readonly Station[],
+  archivedSlot: StationRef | undefined,
+): StationRef | undefined {
+  if (!anchorStation) return undefined;
+  if (closure) {
+    if (sameStationRef(closure.station_a, anchorStation)) return closure.station_b;
+    if (sameStationRef(closure.station_b, anchorStation)) return closure.station_a;
+    // Anchor is another slot of a junction merged with one of the closure's ends.
+    const anchorEntry = stations.find((s) => sameStationRef(s.station_ref, anchorStation));
+    if (anchorEntry?.merged_with?.some((m) => sameStationRef(m, closure.station_a))) {
+      return closure.station_b;
+    }
+    if (anchorEntry?.merged_with?.some((m) => sameStationRef(m, closure.station_b))) {
+      return closure.station_a;
+    }
+    return closure.station_a;
+  }
+  const anchorEntry = stations.find((s) => sameStationRef(s.station_ref, anchorStation));
+  const fromStation =
+    anchorEntry?.closures_with?.find(
+      (c) => !c.is_transitive && sameClosureId(c.closure_id, closureId) && !sameStationRef(c.station_ref, anchorStation),
+    ) ??
+    anchorEntry?.closures_with?.find(
+      (c) => sameClosureId(c.closure_id, closureId) && !sameStationRef(c.station_ref, anchorStation),
+    );
+  if (fromStation) return fromStation.station_ref;
+  if (archivedSlot && !sameStationRef(archivedSlot, anchorStation)) return archivedSlot;
+  return undefined;
+}
 
 /** What a one-click action did: acted, opened its dialog, or failed. */
 export type AskingOutcome = 'done' | 'asked' | 'failed';
@@ -104,18 +147,27 @@ export async function removeClosureAsking(closureId: bigint, anchor?: StationRef
     .catch(() => null);
   if (blockedAfterPreview()) return 'failed';
   if (naming && removalNeedsDialog(naming)) {
-    const closure = useProjectStore.getState().project?.loop_closures?.find((c) => c.id === closureId);
-    const same = (a: StationRef, b: StationRef) => a.line_id === b.line_id && a.station_index === b.station_index;
+    const state = useProjectStore.getState();
+    const closure = state.project?.loop_closures?.find((c) => sameClosureId(c.id, closureId));
     const anchorStation = anchor ?? closure?.station_a ?? naming.archived_slot;
-    const other = closure && anchorStation
-      ? same(closure.station_a, anchorStation)
-        ? closure.station_b
-        : closure.station_a
-      : naming.archived_slot;
+    const other = resolveClosurePartner(
+      closure,
+      anchorStation,
+      closureId,
+      state.stations ?? [],
+      naming.archived_slot,
+    );
     if (anchorStation && other) {
       useUIStore.getState().openDialog('remove-closure', {
         anchorStation,
         closures: [{ closureId, stationRef: other }],
+      });
+      return 'asked';
+    }
+    if (anchorStation) {
+      useUIStore.getState().openDialog('remove-closure', {
+        anchorStation,
+        closures: [],
       });
       return 'asked';
     }
