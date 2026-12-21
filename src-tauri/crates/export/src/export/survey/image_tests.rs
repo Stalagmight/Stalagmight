@@ -224,8 +224,8 @@ fn the_depth_histogram_counts_each_station_once() {
     assert_eq!(reachable as usize, expected);
 }
 
-/// Issue #839 I4: the depth histogram excludes hidden lines (matching what the
-/// image renderer draws and normalises across), preserves shared junctions on
+/// The depth histogram excludes hidden lines (matching what the image
+/// renderer draws and normalises across), preserves shared junctions on
 /// visible lines, empties cleanly when every line is hidden, restores on
 /// reveal, and keeps distance on the full graph so hiding an intermediate line
 /// never shortens or breaks a route.
@@ -364,6 +364,106 @@ fn depth_histogram_excludes_hidden_lines_while_distance_uses_full_graph() {
     assert_eq!(dist_all.min, 0.0);
     assert!((dist_all.max - 85.0).abs() < 1e-6, "{dist_all:?}");
     assert_eq!(dist_all.counts.iter().sum::<u32>(), 6);
+}
+
+/// Unknown/duplicate hidden line ids, extreme bin counts, hidden-line hand Z
+/// offsets, and unpositioned stations (`station_xy == None`) match `sketch()`
+/// without panicking or leaking hidden offsets into the visible extent.
+#[test]
+fn depth_histogram_handles_adversarial_hidden_ids_hand_offsets_and_unpositioned_stations() {
+    use super::super::test_helpers::shot;
+    use crate::models::survey::StationPositions;
+    use crate::models::StationId;
+
+    let mut p = project("AdversarialDepth");
+    let visible = p
+        .add_line(
+            meta("Visible", "#336699"),
+            StartAt::New,
+            vec![shot(1, 90.0, 10.0, 5.0, 15.0)],
+        )
+        .unwrap();
+    let junction = p.line(visible).unwrap().station(1).unwrap();
+    let hidden_line = p
+        .add_line(
+            meta("Hidden", "#aa5500"),
+            StartAt::Station(junction),
+            vec![shot(2, 0.0, 10.0, 15.0, 20.0)],
+        )
+        .unwrap();
+    // Give the hidden line a large vertical hand offset on the shared junction
+    // and its far end; hiding it must keep the visible extent at 5..15 m.
+    let hidden_end = p.line(hidden_line).unwrap().station(1).unwrap();
+    let hline = p.line_mut(hidden_line).unwrap();
+    hline.hand_moves.insert(junction, [0.0, 0.0, 40.0]);
+    hline.hand_moves.insert(hidden_end, [0.0, 0.0, 60.0]);
+
+    let raw = p.raw_positions();
+
+    // Unknown and duplicate ids alongside `hidden_line`, plus extreme bin counts.
+    let noisy = [u32::MAX, 999_999, hidden_line, hidden_line, u32::MAX];
+    let h_min_bins = export_value_histogram(
+        &p,
+        &raw,
+        &raw,
+        ExportValueKind::Depth,
+        0,
+        false,
+        Some(&noisy),
+    );
+    assert_eq!((h_min_bins.min, h_min_bins.max), (5.0, 15.0));
+    assert_eq!(h_min_bins.counts, vec![2]);
+
+    let h_max_bins = export_value_histogram(
+        &p,
+        &raw,
+        &raw,
+        ExportValueKind::Depth,
+        usize::MAX,
+        false,
+        Some(&noisy),
+    );
+    assert_eq!((h_max_bins.min, h_max_bins.max), (5.0, 15.0));
+    assert_eq!(h_max_bins.counts.len(), 1024);
+    assert_eq!(h_max_bins.counts.iter().sum::<u32>(), 2);
+
+    // Custom StationPositions where one station on `visible` has `station_xy == None`
+    // while `station_z == Some(100.0)` - must be skipped just like `sketch()`.
+    struct MissingXy<'a, P: StationPositions> {
+        inner: &'a P,
+        missing: StationId,
+    }
+    impl<P: StationPositions> StationPositions for MissingXy<'_, P> {
+        fn station_xy(&self, id: StationId) -> Option<[f64; 2]> {
+            (id != self.missing)
+                .then(|| self.inner.station_xy(id))
+                .flatten()
+        }
+        fn station_z(&self, id: StationId) -> Option<f64> {
+            if id == self.missing {
+                Some(100.0)
+            } else {
+                self.inner.station_z(id)
+            }
+        }
+    }
+    let partial = MissingXy {
+        inner: &raw,
+        missing: junction,
+    };
+    let h_partial = export_value_histogram(
+        &p,
+        &partial,
+        &raw,
+        ExportValueKind::Depth,
+        8,
+        false,
+        Some(&[hidden_line]),
+    );
+    // Station `junction` (z=100.0, xy=None) is skipped: extent stays 5..15 from
+    // visible's shot readings and station 0, and only 1 positioned station is binned.
+    assert_eq!((h_partial.min, h_partial.max), (5.0, 15.0));
+    assert_eq!(h_partial.counts.iter().sum::<u32>(), 1);
 }
 
 /// Hiding a line leaves it out of the picture.

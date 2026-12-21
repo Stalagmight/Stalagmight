@@ -6533,24 +6533,32 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               return { min: 0, max: 50, counts: Array.from({ length: bins }, () => 0) };
             }
             const depths: number[] = [];
+            let min = Infinity;
+            let max = -Infinity;
             for (const line of visibleLines) {
               const shots = line.shots ?? [];
               if (shots.length > 0) {
                 const first = shots[0]!.depth_in;
-                if (typeof first === 'number' && Number.isFinite(first)) depths.push(first);
+                if (typeof first === 'number' && Number.isFinite(first)) {
+                  depths.push(first);
+                  if (first < min) min = first;
+                  if (first > max) max = first;
+                }
                 for (const s of shots) {
-                  if (typeof s.depth_out === 'number' && Number.isFinite(s.depth_out)) depths.push(s.depth_out);
+                  if (typeof s.depth_in === 'number' && Number.isFinite(s.depth_in)) {
+                    if (s.depth_in < min) min = s.depth_in;
+                    if (s.depth_in > max) max = s.depth_in;
+                  }
+                  if (typeof s.depth_out === 'number' && Number.isFinite(s.depth_out)) {
+                    depths.push(s.depth_out);
+                    if (s.depth_out < min) min = s.depth_out;
+                    if (s.depth_out > max) max = s.depth_out;
+                  }
                 }
               }
             }
-            if (depths.length === 0) {
+            if (depths.length === 0 || !Number.isFinite(min) || !Number.isFinite(max)) {
               return { min: 0, max: 50, counts: Array.from({ length: bins }, () => 0) };
-            }
-            let min = Infinity;
-            let max = -Infinity;
-            for (const d of depths) {
-              if (d < min) min = d;
-              if (d > max) max = d;
             }
             const counts = Array.from({ length: bins }, () => 0);
             const span = max - min;

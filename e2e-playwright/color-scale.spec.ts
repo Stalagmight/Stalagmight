@@ -290,11 +290,11 @@ test.describe('Colour scale', () => {
     await max.press('Enter');
     await expect(preview).toHaveAttribute('data-depth-scale', /^#440154:-20-20-1$/, { timeout: 4000 });
   });
+});
 
-  test('export depth Levels tracks hidden sections, shows all-hidden notice, and restores on reveal (#839 I4)', async ({
-    page,
-  }) => {
-    // Seed a second deeper line (15..55 m) alongside a shallow line (5..15 m).
+test.describe('Export depth Levels visibility', () => {
+  test('tracks hidden sections, shows all-hidden notice, and restores on reveal', async ({ page }) => {
+    // Seed a shallow line (5..15 m) and a deeper line (15..55 m) in separate Sections.
     await setupTauriMocks(page);
     await page.goto('/');
     await page.waitForSelector('button:has-text("New Project"), h3:has-text("New Project")', { timeout: 10000 });

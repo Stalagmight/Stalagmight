@@ -90,10 +90,15 @@ pub fn export_value_histogram(
     let topology = project.topology();
     let ((min, max), counts) = match kind {
         ExportValueKind::Depth => {
+            // Bound `hidden` to ids that actually exist in the project so a
+            // caller passing huge lists of unknown ids cannot force unbounded
+            // HashSet growth.
+            let project_ids: HashSet<LineId> = project.lines().iter().map(|l| l.id).collect();
             let hidden: HashSet<LineId> = hidden_line_ids
                 .unwrap_or_default()
                 .iter()
                 .copied()
+                .filter(|id| project_ids.contains(id))
                 .collect();
             let visible_lines = || {
                 project
