@@ -653,13 +653,16 @@ pub fn convert_walls_to_import_configs(
         |idx| chains[idx].label.clone(),
     );
 
-    // Pass 2c: loop closures for shared stations that aren't tree edges.
-    let closures = build_closures(
-        &chains
-            .iter()
-            .map(|c| (c.line_index, c.names.clone()))
-            .collect::<Vec<_>>(),
-        &placements,
+    // Pass 2c: loop closures for shared stations not already unified by
+    // spanning-tree placement.
+    let closures = crate::parsers::chain_closures::build_chain_closures(
+        chains.iter().enumerate().map(|(ci, chain)| {
+            (
+                chain.line_index,
+                chain.names.as_slice(),
+                placements.placement[ci].as_ref(),
+            )
+        }),
     );
 
     // Auto-grouping (#327): every line of a survey in a segment joins a
@@ -1036,16 +1039,13 @@ pub(crate) fn build_station_depths(
 pub(crate) struct Placements {
     pub(crate) placement: Vec<Option<ImportPlacement>>,
     pub(crate) creation_order: Vec<usize>,
-    /// For each chain: (parent chain index, merge station index) when joined.
-    pub(crate) merge_station: Vec<Option<u32>>,
-    pub(crate) parent: Vec<Option<usize>>,
 }
 
 /// Spanning-tree placement over chain connectivity. Each connected component is
 /// rooted at a fixed station (ZeroDatum) when it contains one, else at Origin;
 /// every other chain in the component merges to its discoverer via
-/// FromImporting, and shared stations that aren't the tree edge become loop
-/// closures (see [`build_closures`]). At most ONE zero datum is emitted per
+/// FromImporting, and shared stations not unified by placement become loop
+/// closures (see [`crate::parsers::chain_closures::build_chain_closures`]). At most ONE zero datum is emitted per
 /// component - the model forbids multiple datums per merge component - so extra
 /// fixed stations in the same connected survey ride along via merges + closures
 /// rather than becoming separate datums.
@@ -1067,8 +1067,8 @@ pub(crate) fn place_chains(
     // than a full clique: O(k) edges instead of O(k²) for a station shared by k
     // chains. Every adjacency edge still corresponds to a shared station (so each
     // spanning-tree merge is valid) and the connected components are identical;
-    // loop closures for the other shared occurrences are emitted separately in
-    // `build_closures`.
+    // loop closures for the other shared occurrences are emitted separately by
+    // `build_chain_closures`.
     let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); n];
     for occ in occurrences.values() {
         let hub = occ[0];
@@ -1134,8 +1134,6 @@ pub(crate) fn place_chains(
         .collect();
 
     let mut placement: Vec<Option<ImportPlacement>> = vec![None; n];
-    let mut merge_station: Vec<Option<u32>> = vec![None; n];
-    let mut parent: Vec<Option<usize>> = vec![None; n];
     let mut visited = vec![false; n];
     let mut creation_order: Vec<usize> = Vec::with_capacity(n);
     let have_any_anchor = !anchors.is_empty();
@@ -1214,8 +1212,6 @@ pub(crate) fn place_chains(
                         target_line_index: p as u32,
                         target_station_index: parent_st,
                     });
-                    merge_station[nb] = Some(child_st);
-                    parent[nb] = Some(p);
                 }
                 visited[nb] = true;
                 creation_order.push(nb);
@@ -1227,65 +1223,7 @@ pub(crate) fn place_chains(
     Placements {
         placement,
         creation_order,
-        merge_station,
-        parent,
     }
-}
-
-/// Emit loop closures for shared stations that aren't the spanning-tree edge.
-pub(crate) fn build_closures(
-    chains: &[(u32, Vec<String>)],
-    placements: &Placements,
-) -> Vec<ImportClosure> {
-    let mut canonical: HashMap<&str, (u32, u32)> = HashMap::new();
-    for (line_index, names) in chains {
-        for (k, name) in names.iter().enumerate() {
-            canonical
-                .entry(name.as_str())
-                .and_modify(|prev| {
-                    if *line_index < prev.0 {
-                        *prev = (*line_index, k as u32);
-                    }
-                })
-                .or_insert((*line_index, k as u32));
-        }
-    }
-    let mut closures = Vec::new();
-    let mut seen: HashSet<(u32, u32, u32, u32)> = HashSet::new();
-    for (ci, (line_index, names)) in chains.iter().enumerate() {
-        let merge_st = placements.merge_station[ci];
-        let parent_line = placements.parent[ci].map(|p| chains[p].0);
-        for (k, name) in names.iter().enumerate() {
-            if let Some(&(canon_sec, canon_st)) = canonical.get(name.as_str()) {
-                // The canonical occurrence itself needs no closure.
-                if canon_sec == *line_index && canon_st == k as u32 {
-                    continue;
-                }
-                // A station revisited later within the SAME chain (a contiguous
-                // intra-chain loop, e.g. A->B->C->A) is the same physical station
-                // as its canonical occurrence and must be tied by an
-                // intra-line closure - fall through to emit it. The
-                // already-joined-by-merge shortcut only applies to cross-line
-                // ties.
-                if canon_sec != *line_index
-                    && Some(k as u32) == merge_st
-                    && parent_line == Some(canon_sec)
-                {
-                    continue;
-                }
-                let key = (*line_index, k as u32, canon_sec, canon_st);
-                if seen.insert(key) {
-                    closures.push(ImportClosure {
-                        from_line_index: *line_index,
-                        from_station_index: k as u32,
-                        to_line_index: canon_sec,
-                        to_station_index: canon_st,
-                    });
-                }
-            }
-        }
-    }
-    closures
 }
 
 /// Reorder configs so any `FromImporting` target precedes its dependent.

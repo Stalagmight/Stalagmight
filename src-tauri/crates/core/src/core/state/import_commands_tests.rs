@@ -1790,3 +1790,687 @@ fn profile_tml_import_full() {
     );
     assert!(result.success, "{:?}", result.error);
 }
+
+fn synthetic_compass_survey(name: &str, rows: &str) -> String {
+    format!(
+        "Synthetic Cave\r\n\
+         SURVEY NAME: {name}\r\n\
+         SURVEY DATE: 7 10 2026\r\n\
+         SURVEY TEAM:\r\n\
+         Tester\r\n\
+         DECLINATION: 0.00  FORMAT: DMMDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+         \r\n\
+         FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+         \r\n\
+         {rows}\x0c\r\n"
+    )
+}
+
+/// Importing a single continuous Compass loop creates 1 loop closure on the
+/// imported line with zero skipped-closure warnings.
+#[test]
+fn compass_i1_single_line_loop_creates_closure_end_to_end() {
+    use crate::parsers::compass::{
+        convert_compass_to_import_configs, parse_compass, CompassImportOptions,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let dat = dir.path().join("i1_loop.dat");
+    std::fs::write(
+        &dat,
+        synthetic_compass_survey(
+            "Loop",
+            "A1 A2 20.00 30.00 0.00 1.00 1.00 1.00 1.00\r\n\
+             A2 A3 20.00 150.00 0.00 1.00 1.00 1.00 1.00\r\n\
+             A3 A1 19.00 270.00 0.00 1.00 1.00 1.00 1.00\r\n",
+        ),
+    )
+    .unwrap();
+
+    let parsed = parse_compass(&dat).unwrap();
+    let (lines, closures, parse_warnings) =
+        convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+    assert!(parse_warnings.is_empty(), "{parse_warnings:?}");
+    assert_eq!(closures.len(), 1);
+
+    let state = new_state();
+    let res = state.execute_import_lines(
+        lines,
+        closures,
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(res.success, "{:?}", res.error);
+    let receipt = res.import_receipt.expect("import receipt");
+    assert_eq!(receipt.closures_requested, 1);
+    assert_eq!(receipt.closures_created, 1);
+    assert!(
+        !receipt.warnings.iter().any(|w| w.contains("loop closure")),
+        "unexpected closure warning: {:?}",
+        receipt.warnings
+    );
+
+    let guard = state.project.lock().unwrap();
+    let project = guard.as_ref().unwrap();
+    assert_eq!(project.lines().len(), 1);
+    assert_eq!(project.closures.len(), 1);
+    let line = &project.lines()[0];
+    let c = &project.closures[0];
+    let start_id = line.start;
+    let end_id = line.shots.last().expect("3 shots").to;
+    assert_ne!(start_id, end_id);
+    assert_eq!(
+        (c.a.min(c.b), c.a.max(c.b)),
+        (start_id.min(end_id), start_id.max(end_id))
+    );
+    assert!(project.validate().is_empty(), "{:?}", project.validate());
+}
+
+/// Compass anchored-second-line junctions (2-way in both orders and 3-way) join
+/// into one connected component at the shared station with 0 closures requested,
+/// 0 created, and no skipped-closure warning, while a genuine loop creates 1.
+#[test]
+fn compass_i2_anchored_junction_has_zero_spurious_closures_end_to_end() {
+    use crate::parsers::compass::{
+        convert_compass_to_import_configs, parse_compass, CompassImportOptions,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let left = synthetic_compass_survey("Left", "A B 20.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n");
+    let right = synthetic_compass_survey("Right", "B C 20.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n");
+    let branch = synthetic_compass_survey("Branch", "B D 15.00 0.00 0.00 1.00 1.00 1.00 1.00\r\n");
+    let right_loop = synthetic_compass_survey(
+        "Right",
+        "B C 20.00 180.00 0.00 1.00 1.00 1.00 1.00\r\n\
+         C A 28.00 315.00 0.00 1.00 1.00 1.00 1.00\r\n",
+    );
+
+    for (tag, dat_body, expected_lines, expected_closures) in [
+        ("two_way_left_right", format!("{left}{right}"), 2usize, 0u32),
+        ("two_way_right_left", format!("{right}{left}"), 2usize, 0u32),
+        (
+            "three_way_junction",
+            format!("{left}{right}{branch}"),
+            3usize,
+            0u32,
+        ),
+        (
+            "real_loop_with_fix_c",
+            format!("{left}{right_loop}"),
+            2usize,
+            1u32,
+        ),
+    ] {
+        let dat_name = format!("{tag}.dat");
+        std::fs::write(dir.path().join(&dat_name), dat_body).unwrap();
+        let mak_path = dir.path().join(format!("{tag}.mak"));
+        std::fs::write(
+            &mak_path,
+            format!(
+                "@500000.0,2200000.0,10.0,16,0.0;\r\n\
+                 &WGS 1984;\r\n\
+                 $16;\r\n\
+                 #{dat_name}, C[m,500000.0,2200000.0,10.0];\r\n"
+            ),
+        )
+        .unwrap();
+
+        let parsed = parse_compass(&mak_path).unwrap();
+        let (lines, closures, parse_warnings) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        assert!(parse_warnings.is_empty(), "{tag}: {parse_warnings:?}");
+
+        let state = new_state();
+        let res = state.execute_import_lines(
+            lines,
+            closures,
+            None,
+            Vec::new(),
+            Vec::new(),
+            VirtualShotMode::Auto,
+        );
+        assert!(res.success, "{tag}: {:?}", res.error);
+        let receipt = res.import_receipt.expect("import receipt");
+        assert_eq!(receipt.closures_requested, expected_closures, "{tag}");
+        assert_eq!(receipt.closures_created, expected_closures, "{tag}");
+        assert!(
+            !receipt.warnings.iter().any(|w| w.contains("loop closure")),
+            "{tag}: unexpected closure warning: {:?}",
+            receipt.warnings
+        );
+
+        let guard = state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        assert_eq!(project.lines().len(), expected_lines, "{tag}");
+        assert_eq!(project.closures.len(), expected_closures as usize, "{tag}");
+        let topology = project.topology();
+        let first_station = project.lines()[0].start;
+        for line in project.lines() {
+            assert!(
+                topology.connected(first_station, line.start),
+                "{tag}: every imported line must be in one connected component"
+            );
+        }
+        if expected_closures == 0 {
+            let shared_junctions = project
+                .stations
+                .keys()
+                .filter(|&&sid| topology.lines_of(sid).len() == expected_lines)
+                .count();
+            assert_eq!(
+                shared_junctions, 1,
+                "{tag}: all {expected_lines} lines must meet at one shared junction station"
+            );
+        }
+        assert!(
+            project.validate().is_empty(),
+            "{tag}: {:?}",
+            project.validate()
+        );
+    }
+}
+
+/// Walls anchored junctions in both orders and 3-way join at the shared station
+/// with 0 closures and 0 warnings, while intra-line and cross-line loops create 1.
+#[test]
+fn walls_i1_and_i2_closures_end_to_end() {
+    use crate::parsers::walls::{convert_walls_to_import_configs, parse_walls, WallsImportOptions};
+
+    let dir = TempDir::new().unwrap();
+    let write_wpj = |tag: &str, entries: &[(&str, &str)]| {
+        let sub = dir.path().join(tag);
+        std::fs::create_dir_all(&sub).unwrap();
+        let mut wpj = String::from(
+            ".BOOK\tTest\n.NAME\tTEST\n.STATUS\t8\n.REF\t2258942.000 467427.000 16 0.0 30 6 20 25 42.950 87 18 44.073 27 \"WGS 1984\"\n",
+        );
+        for (name, body) in entries {
+            std::fs::write(sub.join(format!("{name}.srv")), body).unwrap();
+            wpj.push_str(&format!(".SURVEY\t{name}\n.NAME\t{name}\n.STATUS\t8\n"));
+        }
+        wpj.push_str(".ENDBOOK\n");
+        let wpj_path = sub.join("test.wpj");
+        std::fs::write(&wpj_path, wpj).unwrap();
+        wpj_path
+    };
+
+    let left = "#UNITS meters order=DAV\nA B 20 90 0\n";
+    let right = "#UNITS meters order=DAV\n#FIX C W87:18:44 N20:25:42 0\nB C 20 90 0\n";
+    let branch = "#UNITS meters order=DAV\nB D 15 0 0\n";
+    let right_loop =
+        "#UNITS meters order=DAV\n#FIX C W87:18:44 N20:25:42 0\nB C 20 180 0\nC A 28 315 0\n";
+    let single_loop = "#UNITS meters order=DAV\nA1 A2 20 30 0\nA2 A3 20 150 0\nA3 A1 19 270 0\n";
+
+    let cases: [(&str, &[(&str, &str)], usize, u32); 5] = [
+        ("two_way_lr", &[("LEFT", left), ("RIGHT", right)], 2, 0),
+        ("two_way_rl", &[("RIGHT", right), ("LEFT", left)], 2, 0),
+        (
+            "three_way",
+            &[("LEFT", left), ("RIGHT", right), ("BRANCH", branch)],
+            3,
+            0,
+        ),
+        ("cross_loop", &[("LEFT", left), ("RIGHT", right_loop)], 2, 1),
+        ("single_loop", &[("LOOP", single_loop)], 1, 1),
+    ];
+
+    for (tag, entries, expected_lines, expected_closures) in cases {
+        let wpj_path = write_wpj(tag, entries);
+        let parsed = parse_walls(&wpj_path).unwrap();
+        let (lines, closures, parse_warnings) =
+            convert_walls_to_import_configs(&parsed, &WallsImportOptions::default()).unwrap();
+        assert!(parse_warnings.is_empty(), "{tag}: {parse_warnings:?}");
+
+        let state = new_state();
+        let res = state.execute_import_lines(
+            lines,
+            closures,
+            None,
+            Vec::new(),
+            Vec::new(),
+            VirtualShotMode::Auto,
+        );
+        assert!(res.success, "{tag}: {:?}", res.error);
+        let receipt = res.import_receipt.expect("import receipt");
+        assert_eq!(receipt.closures_requested, expected_closures, "{tag}");
+        assert_eq!(receipt.closures_created, expected_closures, "{tag}");
+        assert!(
+            !receipt.warnings.iter().any(|w| w.contains("loop closure")),
+            "{tag}: unexpected closure warning: {:?}",
+            receipt.warnings
+        );
+
+        let guard = state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        assert_eq!(project.lines().len(), expected_lines, "{tag}");
+        assert_eq!(project.closures.len(), expected_closures as usize, "{tag}");
+        let topology = project.topology();
+        let first_station = project.lines()[0].start;
+        for line in project.lines() {
+            assert!(
+                topology.connected(first_station, line.start),
+                "{tag}: every imported line must be in one connected component"
+            );
+        }
+        if expected_closures == 0 {
+            let shared_junctions = project
+                .stations
+                .keys()
+                .filter(|&&sid| topology.lines_of(sid).len() == expected_lines)
+                .count();
+            assert_eq!(
+                shared_junctions, 1,
+                "{tag}: all {expected_lines} lines must meet at one shared junction station"
+            );
+        }
+        assert!(
+            project.validate().is_empty(),
+            "{tag}: {:?}",
+            project.validate()
+        );
+    }
+}
+
+/// An intra-line loop joined to an anchored sibling line keeps closure ownership
+/// on the loop line so detaching it from the junction preserves its loop closure,
+/// and a partial import that refuses the sibling line still lands the loop closure.
+#[test]
+fn intra_line_loop_attached_to_anchored_line_survives_detach_and_refused_anchor() {
+    use crate::parsers::compass::{
+        convert_compass_to_import_configs, parse_compass, CompassImportOptions,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let dat = dir.path().join("combo.dat");
+    std::fs::write(
+        &dat,
+        format!(
+            "{}{}",
+            synthetic_compass_survey(
+                "Loop",
+                "B X 20.00 30.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                 X Y 20.00 150.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                 Y B 19.00 270.00 0.00 1.00 1.00 1.00 1.00\r\n",
+            ),
+            synthetic_compass_survey("Right", "B C 15.00 180.00 0.00 1.00 1.00 1.00 1.00\r\n"),
+        ),
+    )
+    .unwrap();
+    let mak = dir.path().join("combo.mak");
+    std::fs::write(
+        &mak,
+        "@500000.0,2200000.0,10.0,16,0.0;\r\n\
+         &WGS 1984;\r\n\
+         $16;\r\n\
+         #combo.dat, C[m,500000.0,2200000.0,10.0];\r\n",
+    )
+    .unwrap();
+
+    // Case 1: Detaching Loop from Right keeps Loop's intra-line closure intact.
+    let parsed = parse_compass(&mak).unwrap();
+    let (lines, closures, warnings) =
+        convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let state = new_state();
+    let res = state.execute_import_lines(
+        lines.clone(),
+        closures.clone(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(res.success, "{:?}", res.error);
+    let (loop_id, right_id) = {
+        let guard = state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        let loop_line = project
+            .lines()
+            .iter()
+            .find(|l| l.name.as_deref() == Some("Loop"))
+            .expect("Loop line");
+        let right_line = project
+            .lines()
+            .iter()
+            .find(|l| l.name.as_deref() == Some("Right"))
+            .expect("Right line");
+        assert_eq!(project.closures.len(), 1);
+        assert_eq!(project.closures[0].a_via, Some(loop_line.id));
+        assert_eq!(project.closures[0].b_via, Some(loop_line.id));
+        (loop_line.id, right_line.id)
+    };
+
+    let detach = state.execute(Command::UnmergeStations {
+        station_ref: StationRef::new(loop_id, 0),
+        renames: None,
+        rest_keep: None,
+    });
+    assert!(detach.success, "detach failed: {:?}", detach.error);
+    {
+        let guard = state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        let topology = project.topology();
+        let loop_line = project.line(loop_id).expect("Loop line");
+        let right_line = project.line(right_id).expect("Right line");
+        assert!(
+            !topology.connected(loop_line.start, right_line.start),
+            "detaching Loop must separate it from Right instead of promoting its closure into a merge"
+        );
+        assert_eq!(
+            project.closures.len(),
+            1,
+            "Loop must retain its intra-line loop closure after detaching from Right"
+        );
+        assert!(project.validate().is_empty(), "{:?}", project.validate());
+    }
+
+    // Case 2: If Right is refused during partial import, Loop floats and still keeps its closure.
+    let mut partial_lines = lines;
+    for line in &mut partial_lines {
+        if line.name.as_deref() == Some("Right") {
+            line.shots[0].length = crate::models::survey::MAX_MEASUREMENT_M + 10.0;
+        }
+    }
+    let partial_state = new_state();
+    let partial_res = partial_state.execute_import_lines(
+        partial_lines,
+        closures,
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(partial_res.success, "{:?}", partial_res.error);
+    let receipt = partial_res.import_receipt.expect("import receipt");
+    assert_eq!(receipt.lines_imported, 1);
+    assert_eq!(receipt.closures_requested, 1);
+    assert_eq!(receipt.closures_created, 1);
+    assert!(
+        !receipt.warnings.iter().any(|w| w.contains("loop closure")),
+        "unexpected closure warning: {:?}",
+        receipt.warnings
+    );
+    let guard = partial_state.project.lock().unwrap();
+    let project = guard.as_ref().unwrap();
+    assert_eq!(project.lines().len(), 1);
+    assert_eq!(project.closures.len(), 1);
+    assert!(project.validate().is_empty(), "{:?}", project.validate());
+}
+
+/// Cross-line loops at a 3-way anchored tail (Walls) keep closure ownership on
+/// the loop lines rather than the anchored tail, surviving both detaching the
+/// tail and partial-import refusal of the tail. Also verifies that a non-zero
+/// Compass self-loop shot is safely dropped by the across-one-shot filter.
+#[test]
+fn walls_cross_line_loop_at_anchored_tail_survives_detach_and_refusal() {
+    use crate::parsers::compass::{
+        convert_compass_to_import_configs, parse_compass, CompassImportOptions,
+    };
+    use crate::parsers::walls::{convert_walls_to_import_configs, parse_walls, WallsImportOptions};
+
+    let dir = TempDir::new().unwrap();
+    let sub = dir.path().join("walls_tail");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(
+        sub.join("LEFT.srv"),
+        "#UNITS meters order=DAV\nA B 20 90 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sub.join("RIGHT.srv"),
+        "#UNITS meters order=DAV\nA C 15 180 0\nC B 24 53 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sub.join("TAIL.srv"),
+        "#UNITS meters order=DAV\n#FIX D W87:18:44 N20:25:42 0\nB D 18 0 0\n",
+    )
+    .unwrap();
+    let wpj = sub.join("project.wpj");
+    std::fs::write(
+        &wpj,
+        ".BOOK\tTest\n.NAME\tTEST\n.STATUS\t8\n\
+         .REF\t2258942.000 467427.000 16 0.0 30 6 20 25 42.950 87 18 44.073 27 \"WGS 1984\"\n\
+         .SURVEY\tLEFT\n.NAME\tLEFT\n.STATUS\t8\n\
+         .SURVEY\tRIGHT\n.NAME\tRIGHT\n.STATUS\t8\n\
+         .SURVEY\tTAIL\n.NAME\tTAIL\n.STATUS\t8\n\
+         .ENDBOOK\n",
+    )
+    .unwrap();
+
+    let parsed = parse_walls(&wpj).unwrap();
+    let (lines, closures, warnings) =
+        convert_walls_to_import_configs(&parsed, &WallsImportOptions::default()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(closures.len(), 1);
+
+    // Case 1: Detaching TAIL preserves the LEFT-RIGHT loop closure.
+    let state = new_state();
+    let res = state.execute_import_lines(
+        lines.clone(),
+        closures.clone(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(res.success, "{:?}", res.error);
+    let (left_id, right_id, tail_id) = {
+        let guard = state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        let id_of = |name: &str| {
+            project
+                .lines()
+                .iter()
+                .find(|l| l.name.as_deref() == Some(name))
+                .expect(name)
+                .id
+        };
+        let left_id = id_of("LEFT");
+        let right_id = id_of("RIGHT");
+        let tail_id = id_of("TAIL");
+        assert_eq!(project.closures.len(), 1);
+        assert_ne!(project.closures[0].a_via, Some(tail_id));
+        assert_ne!(project.closures[0].b_via, Some(tail_id));
+        (left_id, right_id, tail_id)
+    };
+    let detach = state.execute(Command::UnmergeStations {
+        station_ref: StationRef::new(tail_id, 0),
+        renames: None,
+        rest_keep: None,
+    });
+    assert!(detach.success, "detach failed: {:?}", detach.error);
+    {
+        let guard = state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        let topology = project.topology();
+        let left_line = project.line(left_id).expect("LEFT");
+        let right_line = project.line(right_id).expect("RIGHT");
+        let tail_line = project.line(tail_id).expect("TAIL");
+        assert!(topology.connected(left_line.start, right_line.start));
+        assert!(
+            !topology.connected(tail_line.start, left_line.start),
+            "detaching TAIL must separate it from LEFT+RIGHT"
+        );
+        assert_eq!(
+            project.closures.len(),
+            1,
+            "LEFT-RIGHT loop closure must survive detaching TAIL"
+        );
+        assert!(project.validate().is_empty(), "{:?}", project.validate());
+    }
+
+    // Case 2: Refusing TAIL during partial import still keeps the LEFT-RIGHT closure.
+    let mut partial_lines = lines;
+    for line in &mut partial_lines {
+        if line.name.as_deref() == Some("TAIL") {
+            line.shots[0].length = crate::models::survey::MAX_MEASUREMENT_M + 10.0;
+        }
+    }
+    let partial_state = new_state();
+    let partial_res = partial_state.execute_import_lines(
+        partial_lines,
+        closures,
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(partial_res.success, "{:?}", partial_res.error);
+    let receipt = partial_res.import_receipt.expect("import receipt");
+    assert_eq!(receipt.lines_imported, 2);
+    assert_eq!(receipt.closures_requested, 1);
+    assert_eq!(receipt.closures_created, 1);
+    assert!(
+        !receipt.warnings.iter().any(|w| w.contains("loop closure")),
+        "unexpected closure warning: {:?}",
+        receipt.warnings
+    );
+
+    // Case 3: Non-zero-length Compass self-shot A -> A is filtered cleanly as across-one-shot.
+    let self_dat = dir.path().join("self_shot.dat");
+    std::fs::write(
+        &self_dat,
+        synthetic_compass_survey("SelfShot", "A A 5.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n"),
+    )
+    .unwrap();
+    let self_parsed = parse_compass(&self_dat).unwrap();
+    let (self_lines, self_closures, _) =
+        convert_compass_to_import_configs(&self_parsed, &CompassImportOptions::default()).unwrap();
+    assert_eq!(
+        self_closures.len(),
+        1,
+        "parser emits the A -> A closure so import_closures filters it"
+    );
+    let self_state = new_state();
+    let self_res = self_state.execute_import_lines(
+        self_lines,
+        self_closures,
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(self_res.success, "{:?}", self_res.error);
+    let self_receipt = self_res.import_receipt.expect("self receipt");
+    assert_eq!(self_receipt.closures_requested, 1);
+    assert_eq!(self_receipt.closures_created, 0);
+    let guard = self_state.project.lock().unwrap();
+    let project = guard.as_ref().unwrap();
+    assert!(project.closures.is_empty());
+    assert!(project.validate().is_empty(), "{:?}", project.validate());
+
+    // Case 4: Spur preceding the loop lines in file order (Spur(0): B->X,
+    // Left(1): A->B, Right(2, anchored at F): A->F->B) does not steal closure
+    // ownership: detaching or refusing Spur preserves the Left-Right loop.
+    let spur_dat = dir.path().join("spur_first.dat");
+    std::fs::write(
+        &spur_dat,
+        format!(
+            "{}{}{}",
+            synthetic_compass_survey("Spur", "B X 12.00 0.00 0.00 1.00 1.00 1.00 1.00\r\n"),
+            synthetic_compass_survey("Left", "A B 20.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n"),
+            synthetic_compass_survey(
+                "Right",
+                "A F 15.00 180.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                 F B 24.00 53.00 0.00 1.00 1.00 1.00 1.00\r\n",
+            ),
+        ),
+    )
+    .unwrap();
+    let spur_mak = dir.path().join("spur_first.mak");
+    std::fs::write(
+        &spur_mak,
+        "@500000.0,2200000.0,10.0,16,0.0;\r\n\
+         &WGS 1984;\r\n\
+         $16;\r\n\
+         #spur_first.dat, F[m,500000.0,2200000.0,10.0];\r\n",
+    )
+    .unwrap();
+    let spur_parsed = parse_compass(&spur_mak).unwrap();
+    let (spur_lines, spur_closures, spur_warnings) =
+        convert_compass_to_import_configs(&spur_parsed, &CompassImportOptions::default()).unwrap();
+    assert!(spur_warnings.is_empty(), "{spur_warnings:?}");
+    assert_eq!(spur_closures.len(), 1);
+
+    let spur_state = new_state();
+    let spur_res = spur_state.execute_import_lines(
+        spur_lines.clone(),
+        spur_closures.clone(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(spur_res.success, "{:?}", spur_res.error);
+    let (spur_id, s_left_id, s_right_id) = {
+        let guard = spur_state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        let id_of = |name: &str| {
+            project
+                .lines()
+                .iter()
+                .find(|l| l.name.as_deref() == Some(name))
+                .expect(name)
+                .id
+        };
+        let sid = id_of("Spur");
+        let lid = id_of("Left");
+        let rid = id_of("Right");
+        assert_eq!(project.closures.len(), 1);
+        assert_ne!(project.closures[0].a_via, Some(sid));
+        assert_ne!(project.closures[0].b_via, Some(sid));
+        (sid, lid, rid)
+    };
+    let detach_spur = spur_state.execute(Command::UnmergeStations {
+        station_ref: StationRef::new(spur_id, 0),
+        renames: None,
+        rest_keep: None,
+    });
+    assert!(detach_spur.success, "{:?}", detach_spur.error);
+    {
+        let guard = spur_state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        let topo = project.topology();
+        assert!(topo.connected(
+            project.line(s_left_id).unwrap().start,
+            project.line(s_right_id).unwrap().start
+        ));
+        assert!(!topo.connected(
+            project.line(spur_id).unwrap().start,
+            project.line(s_right_id).unwrap().start
+        ));
+        assert_eq!(project.closures.len(), 1);
+        assert!(project.validate().is_empty(), "{:?}", project.validate());
+    }
+
+    let mut refused_spur_lines = spur_lines;
+    for line in &mut refused_spur_lines {
+        if line.name.as_deref() == Some("Spur") {
+            line.shots[0].length = crate::models::survey::MAX_MEASUREMENT_M + 10.0;
+        }
+    }
+    let refused_spur_state = new_state();
+    let refused_spur_res = refused_spur_state.execute_import_lines(
+        refused_spur_lines,
+        spur_closures,
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(refused_spur_res.success, "{:?}", refused_spur_res.error);
+    let refused_receipt = refused_spur_res.import_receipt.expect("receipt");
+    assert_eq!(refused_receipt.lines_imported, 2);
+    assert_eq!(refused_receipt.closures_requested, 1);
+    assert_eq!(refused_receipt.closures_created, 1);
+    assert!(
+        !refused_receipt
+            .warnings
+            .iter()
+            .any(|w| w.contains("loop closure")),
+        "{:?}",
+        refused_receipt.warnings
+    );
+}

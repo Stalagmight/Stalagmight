@@ -1661,8 +1661,6 @@ pub fn convert_compass_to_import_configs(
         .and_then(|a| chains.iter().position(|ch| ch.names.iter().any(|n| n == a)));
 
     let mut placement: Vec<Option<ImportPlacement>> = vec![None; chains.len()];
-    let mut placement_merge_station: Vec<Option<u32>> = vec![None; chains.len()];
-    let mut placement_parent: Vec<Option<usize>> = vec![None; chains.len()];
     let mut visited = vec![false; chains.len()];
     let mut creation_order: Vec<usize> = Vec::with_capacity(chains.len());
     let mut queue: VecDeque<usize> = VecDeque::new();
@@ -1700,8 +1698,6 @@ pub fn convert_compass_to_import_configs(
                         target_line_index: chains[parent_idx].line_index,
                         target_station_index: parent_st,
                     });
-                    placement_merge_station[nb] = Some(child_st);
-                    placement_parent[nb] = Some(parent_idx);
                 }
                 visited[nb] = true;
                 creation_order.push(nb);
@@ -1728,49 +1724,18 @@ pub fn convert_compass_to_import_configs(
         }
     }
 
-    // Pass 2c: emit loop closures for shared stations that aren't the
-    // spanning-tree merge edge - pin each chain's other shared station to the
-    // canonical (earliest by line_index) occurrence.
-    let mut canonical: HashMap<&str, (u32, u32)> = HashMap::new();
-    for chain in &chains {
-        for (k, name) in chain.names.iter().enumerate() {
-            canonical
-                .entry(name.as_str())
-                .and_modify(|prev| {
-                    if chain.line_index < prev.0 {
-                        *prev = (chain.line_index, k as u32);
-                    }
-                })
-                .or_insert((chain.line_index, k as u32));
-        }
-    }
-    let mut closures: Vec<ImportClosure> = Vec::new();
-    let mut closure_keys: std::collections::HashSet<(u32, u32, u32, u32)> =
-        std::collections::HashSet::new();
-    for (ci, chain) in chains.iter().enumerate() {
-        let merge_st = placement_merge_station[ci];
-        let parent_line = placement_parent[ci].map(|p| chains[p].line_index);
-        for (k, name) in chain.names.iter().enumerate() {
-            if let Some(&(canon_sec, canon_st)) = canonical.get(name.as_str()) {
-                if canon_sec == chain.line_index {
-                    continue; // This chain owns the canonical occurrence.
-                }
-                // Skip the spanning-tree merge edge for THIS chain.
-                if Some(k as u32) == merge_st && parent_line == Some(canon_sec) {
-                    continue;
-                }
-                let key = (chain.line_index, k as u32, canon_sec, canon_st);
-                if closure_keys.insert(key) {
-                    closures.push(ImportClosure {
-                        from_line_index: chain.line_index,
-                        from_station_index: k as u32,
-                        to_line_index: canon_sec,
-                        to_station_index: canon_st,
-                    });
-                }
-            }
-        }
-    }
+    // Pass 2c: emit loop closures for shared stations not already unified by
+    // spanning-tree placement (including intra-line loops where one chain
+    // revisits an earlier station on itself).
+    let closures = crate::parsers::chain_closures::build_chain_closures(
+        chains.iter().enumerate().map(|(ci, chain)| {
+            (
+                chain.line_index,
+                chain.names.as_slice(),
+                placement[ci].as_ref(),
+            )
+        }),
+    );
 
     // Emit configs in BFS creation order so FromImporting targets always
     // precede their dependents at create time.
@@ -3498,6 +3463,235 @@ mod tests {
                 ("Upper (branch 1)".to_string(), Some("Upper".to_string())),
                 ("Upper (branch 2)".to_string(), Some("Upper".to_string())),
             ]
+        );
+    }
+
+    fn synthetic_metric_survey(name: &str, rows: &str) -> String {
+        format!(
+            "Synthetic Cave\r\n\
+             SURVEY NAME: {name}\r\n\
+             SURVEY DATE: 7 10 2026\r\n\
+             SURVEY TEAM:\r\n\
+             Tester\r\n\
+             DECLINATION: 0.00  FORMAT: DMMDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+             \r\n\
+             FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+             \r\n\
+             {rows}\x0c\r\n"
+        )
+    }
+
+    /// A single continuous Compass line that returns to its starting station
+    /// must emit an intra-line loop closure; an open chain must emit 0.
+    #[test]
+    fn i1_single_line_loop_emits_intra_line_closure() {
+        let dir = tempfile::tempdir().unwrap();
+        let loop_dat = dir.path().join("loop.dat");
+        std::fs::write(
+            &loop_dat,
+            synthetic_metric_survey(
+                "Loop",
+                "A1 A2 20.00 30.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                 A2 A3 20.00 150.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                 A3 A1 19.00 270.00 0.00 1.00 1.00 1.00 1.00\r\n",
+            ),
+        )
+        .unwrap();
+
+        let parsed = parse_compass(&loop_dat).unwrap();
+        let (configs, closures, warnings) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        assert_eq!(configs.len(), 1);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(closures.len(), 1, "expected 1 closure, got {closures:?}");
+        assert_eq!(
+            (
+                closures[0].from_line_index,
+                closures[0].from_station_index,
+                closures[0].to_line_index,
+                closures[0].to_station_index,
+            ),
+            (0, 3, 0, 0)
+        );
+
+        let open_dat = dir.path().join("open.dat");
+        std::fs::write(
+            &open_dat,
+            synthetic_metric_survey(
+                "Open",
+                "A1 A2 20.00 30.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                 A2 A3 20.00 150.00 0.00 1.00 1.00 1.00 1.00\r\n",
+            ),
+        )
+        .unwrap();
+        let open_parsed = parse_compass(&open_dat).unwrap();
+        let (open_configs, open_closures, open_warnings) =
+            convert_compass_to_import_configs(&open_parsed, &CompassImportOptions::default())
+                .unwrap();
+        assert_eq!(open_configs.len(), 1);
+        assert!(open_warnings.is_empty(), "{open_warnings:?}");
+        assert!(
+            open_closures.is_empty(),
+            "open chain must emit 0 closures, got {open_closures:?}"
+        );
+    }
+
+    /// When placement starts from an anchored later line and joins an earlier
+    /// line at a shared junction, Compass must emit 0 redundant closures in
+    /// both survey orders and for 3-way junctions.
+    #[test]
+    fn i2_anchored_junction_emits_zero_closures_in_both_orders_and_three_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = synthetic_metric_survey("Left", "A B 20.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n");
+        let right =
+            synthetic_metric_survey("Right", "B C 20.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n");
+        let branch =
+            synthetic_metric_survey("Branch", "B D 15.00 0.00 0.00 1.00 1.00 1.00 1.00\r\n");
+
+        for (tag, dat_body, fixed_station, expected_lines) in [
+            ("left_then_right", format!("{left}{right}"), "C", 2usize),
+            ("right_then_left", format!("{right}{left}"), "C", 2usize),
+            (
+                "three_way_fix_c",
+                format!("{left}{right}{branch}"),
+                "C",
+                3usize,
+            ),
+            (
+                "three_way_fix_d",
+                format!("{left}{right}{branch}"),
+                "D",
+                3usize,
+            ),
+        ] {
+            let dat_name = format!("{tag}.dat");
+            std::fs::write(dir.path().join(&dat_name), dat_body).unwrap();
+            let mak_path = dir.path().join(format!("{tag}.mak"));
+            std::fs::write(
+                &mak_path,
+                format!(
+                    "@500000.0,2200000.0,10.0,16,0.0;\r\n\
+                     &WGS 1984;\r\n\
+                     $16;\r\n\
+                     #{dat_name}, {fixed_station}[m,500000.0,2200000.0,10.0];\r\n"
+                ),
+            )
+            .unwrap();
+
+            let parsed = parse_compass(&mak_path).unwrap();
+            let (configs, closures, warnings) =
+                convert_compass_to_import_configs(&parsed, &CompassImportOptions::default())
+                    .unwrap();
+            assert_eq!(configs.len(), expected_lines, "{tag}: line count");
+            assert!(
+                closures.is_empty(),
+                "{tag}: already-joined junction must emit 0 closures, got {closures:?}"
+            );
+            assert!(
+                warnings.is_empty(),
+                "{tag}: unexpected warnings {warnings:?}"
+            );
+        }
+    }
+
+    /// A genuine loop back to a free endpoint or an intra-line loop joined to
+    /// an anchored line still emits 1 closure (and 0 for the placement-merged
+    /// junction), keeping an intra-line loop's endpoints on its own line.
+    #[test]
+    fn i1_and_i2_real_loops_with_anchored_second_line_emit_single_closure() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Cross-line loop: Left (A -> B), Right (B -> C -> A) with C fixed on Right.
+        let cross_dat = dir.path().join("cross.dat");
+        std::fs::write(
+            &cross_dat,
+            format!(
+                "{}{}",
+                synthetic_metric_survey("Left", "A B 20.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n",),
+                synthetic_metric_survey(
+                    "Right",
+                    "B C 20.00 180.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                     C A 28.00 315.00 0.00 1.00 1.00 1.00 1.00\r\n",
+                ),
+            ),
+        )
+        .unwrap();
+        let cross_mak = dir.path().join("cross.mak");
+        std::fs::write(
+            &cross_mak,
+            "@500000.0,2200000.0,10.0,16,0.0;\r\n\
+             &WGS 1984;\r\n\
+             $16;\r\n\
+             #cross.dat, C[m,500000.0,2200000.0,10.0];\r\n",
+        )
+        .unwrap();
+        let parsed = parse_compass(&cross_mak).unwrap();
+        let (configs, closures, warnings) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        assert_eq!(configs.len(), 2);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // `shared_station(Left, Right)` merges Left's first shared station `A`
+        // (`(0, 0)` -> `(1, 2)`), leaving `B` (`(0, 1)` and `(1, 0)`) as the
+        // one unmerged loop closure.
+        assert_eq!(
+            closures.len(),
+            1,
+            "expected 1 real loop closure, got {closures:?}"
+        );
+        assert_eq!(
+            (
+                closures[0].from_line_index,
+                closures[0].from_station_index,
+                closures[0].to_line_index,
+                closures[0].to_station_index,
+            ),
+            (1, 0, 0, 1)
+        );
+
+        // Intra-line loop attached to an anchored line: Loop (B -> X -> Y -> B), Right (B -> C) fixed at C.
+        let combo_dat = dir.path().join("combo.dat");
+        std::fs::write(
+            &combo_dat,
+            format!(
+                "{}{}",
+                synthetic_metric_survey(
+                    "Loop",
+                    "B X 20.00 30.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                     X Y 20.00 150.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                     Y B 19.00 270.00 0.00 1.00 1.00 1.00 1.00\r\n",
+                ),
+                synthetic_metric_survey("Right", "B C 15.00 0.00 0.00 1.00 1.00 1.00 1.00\r\n",),
+            ),
+        )
+        .unwrap();
+        let combo_mak = dir.path().join("combo.mak");
+        std::fs::write(
+            &combo_mak,
+            "@500000.0,2200000.0,10.0,16,0.0;\r\n\
+             &WGS 1984;\r\n\
+             $16;\r\n\
+             #combo.dat, C[m,500000.0,2200000.0,10.0];\r\n",
+        )
+        .unwrap();
+        let combo_parsed = parse_compass(&combo_mak).unwrap();
+        let (combo_configs, combo_closures, combo_warnings) =
+            convert_compass_to_import_configs(&combo_parsed, &CompassImportOptions::default())
+                .unwrap();
+        assert_eq!(combo_configs.len(), 2);
+        assert!(combo_warnings.is_empty(), "{combo_warnings:?}");
+        assert_eq!(
+            combo_closures.len(),
+            1,
+            "expected 1 intra-line closure on Loop, got {combo_closures:?}"
+        );
+        assert_eq!(
+            (
+                combo_closures[0].from_line_index,
+                combo_closures[0].from_station_index,
+                combo_closures[0].to_line_index,
+                combo_closures[0].to_station_index,
+            ),
+            (0, 3, 0, 0)
         );
     }
 }
