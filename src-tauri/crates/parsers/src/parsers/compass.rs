@@ -37,7 +37,7 @@ use crate::models::station::GpsCoordinates;
 use crate::parsers::encoding::{read_latin1, reject_bom};
 use crate::parsers::geo::{
     is_coincident_tie_length, non_empty, round_survey_azimuth, round_survey_degrees,
-    round_survey_meters, FEET_TO_METERS,
+    round_survey_length, round_survey_meters, FEET_TO_METERS,
 };
 
 /// Distances/LRUD at or above this are Compass "missing data" sentinels.
@@ -968,18 +968,9 @@ fn shot_to_shot_data(
     let raw_dz = (depth_out - depth_in).abs();
     let depth_in = round_survey_meters(depth_in);
     let depth_out = round_survey_meters(depth_out);
-    let rounded_dz = round_survey_meters((depth_out - depth_in).abs());
-    let mut length = round_survey_meters(length_m);
-    if length_m > 0.0 && length == 0.0 {
-        // Preserve tiny positive sub-0.05 mm lengths rather than collapsing to 0.0.
-        length = 0.0001;
-    }
-    // Match `Validator`'s `1e-6` triangle-inequality tolerance so rounding
-    // `depth_in`/`depth_out` independently cannot turn a previously valid steep
-    // shot into `LENGTH_BELOW_DEPTH_CHANGE`.
-    if length > 0.0 && raw_dz <= length_m + 1e-6 && length < rounded_dz {
-        length = rounded_dz;
-    }
+    // Rounded so the horizontal leg stays put: a plumb leg stays plumb, and a
+    // valid steep shot cannot become `LENGTH_BELOW_DEPTH_CHANGE`.
+    let length = round_survey_length(length_m, raw_dz, depth_in, depth_out);
     ShotData {
         // Compass files carry no shot identity; every shot gets a fresh mint.
         uuid: None,
@@ -3727,6 +3718,41 @@ mod tests {
         assert!(
             frac_len <= 4,
             "expected <= 4 decimal places for depth_out, got {depth_str}"
+        );
+    }
+
+    /// A plumb leg in a feet survey imports plumb, and a near-vertical one
+    /// keeps its horizontal leg: rounding the length and both depths
+    /// independently drew the 98.70 ft pit 7.8 cm off vertical.
+    #[test]
+    fn rounding_keeps_plumb_and_near_vertical_legs_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let dat = "Synthetic Cave\r\n\
+                   SURVEY NAME: PIT\r\n\
+                   SURVEY DATE: 01 01 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Nobody\r\n\
+                   DECLINATION: 0.00  FORMAT: DDDDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 10.00 0.00 -35.00 1.00 1.00 1.00 1.00\r\n\
+                   A2 A3 98.70 0.00 -90.00 1.00 1.00 1.00 1.00\r\n\
+                   A3 A4 98.70 0.00 -89.90 1.00 1.00 1.00 1.00\r\n";
+        let path = dir.path().join("pit.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        let shots = &configs[0].shots;
+        let plumb = shots[1].horizontal_length();
+        assert!(plumb < 1e-4, "plumb leg drawn {plumb} m off vertical");
+        assert_eq!(shots[1].length.to_bits(), 30.0837_f64.to_bits());
+        let want = 98.70 * FEET_TO_METERS * 89.9_f64.to_radians().cos();
+        let steep = shots[2].horizontal_length();
+        assert!(
+            (steep - want).abs() < 1e-4,
+            "steep leg {steep} m, want {want}"
         );
     }
 

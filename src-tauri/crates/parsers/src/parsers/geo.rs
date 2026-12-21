@@ -59,6 +59,75 @@ pub fn round_survey_azimuth(v: f64) -> f64 {
     }
 }
 
+/// The most rounding may move a shot's horizontal leg (meters): the 0.1 mm
+/// rounding step itself.
+const MAX_ROUNDING_HORIZONTAL_SHIFT_M: f64 = 1e-4;
+
+/// The slope-below-depth-change slack `Validator` allows (`1e-6` m), so a
+/// rounded length that ties its rounded depth change is not reported.
+const TRIANGLE_SLACK_M: f64 = 1e-6;
+
+/// Horizontal leg of a shot from its slope length and depth change, the way
+/// the model derives it (`0.0` when the slope is shorter than the change).
+fn horizontal_leg(length: f64, dz: f64) -> f64 {
+    let squared = length * length - dz * dz;
+    if squared <= 0.0 {
+        0.0
+    } else {
+        squared.sqrt()
+    }
+}
+
+/// Round a shot's slope length (meters) at the importer output boundary
+/// without moving its horizontal leg.
+///
+/// The model has no horizontal field: it derives one as
+/// `sqrt(length^2 - dz^2)` from the stored length and depths. Near vertical
+/// that is very sensitive, so rounding the length and the two depths
+/// independently to 0.1 mm can draw a 30 m plumb leg 7.8 cm off vertical.
+/// The length is therefore rounded to 0.1 mm only when that keeps the
+/// horizontal leg within the rounding step of the unrounded one. Otherwise it
+/// is the length that keeps the horizontal leg with the stored depths, on the
+/// coarsest decimal grid that still does, or unrounded.
+///
+/// `length_m` and `raw_dz` are the unrounded slope length and absolute depth
+/// change; `depth_in` and `depth_out` are the depths as stored (rounded). A
+/// measurement already shorter than its depth change keeps its rounded
+/// reading, so validation still reports it. A positive length never rounds to
+/// `0.0`.
+pub fn round_survey_length(length_m: f64, raw_dz: f64, depth_in: f64, depth_out: f64) -> f64 {
+    let rounded = round_survey_meters(length_m);
+    if !(length_m > 0.0 && length_m.is_finite() && raw_dz.is_finite()) {
+        return rounded;
+    }
+    let chosen = if raw_dz > length_m + TRIANGLE_SLACK_M {
+        rounded
+    } else {
+        let dz = (depth_out - depth_in).abs();
+        let horizontal = horizontal_leg(length_m, raw_dz);
+        let keeps = |candidate: f64| {
+            candidate + TRIANGLE_SLACK_M >= dz
+                && (horizontal_leg(candidate, dz) - horizontal).abs()
+                    <= MAX_ROUNDING_HORIZONTAL_SHIFT_M
+        };
+        if keeps(rounded) {
+            rounded
+        } else {
+            let exact = horizontal.hypot(dz);
+            [1e4, 1e5, 1e6, 1e7, 1e8]
+                .into_iter()
+                .map(|scale| (exact * scale).round() / scale)
+                .find(|&candidate| keeps(candidate))
+                .unwrap_or(exact)
+        }
+    };
+    if chosen == 0.0 {
+        0.0001
+    } else {
+        chosen
+    }
+}
+
 /// The length (meters) a leg with no usable tape length imports as.
 ///
 /// The project model has no zero-length shot (`create_line` rejects one,
@@ -237,6 +306,83 @@ mod tests {
             igrf_declination(0.0, 0.0, today).is_ok(),
             "the bundled IGRF model does not cover today ({today}); update vendor/igrf \
              to the next IGRF generation (see vendor/igrf/MODIFICATIONS.md)"
+        );
+    }
+
+    /// A 98.70 ft plumb leg after a 10 ft leg at -35: rounding the length and
+    /// both depths independently left the slope 0.1 mm longer than the depth
+    /// change, which drew the pit 7.8 cm off vertical.
+    #[test]
+    fn round_survey_length_keeps_a_plumb_leg_plumb() {
+        let length = 98.70 * FEET_TO_METERS;
+        let raw_in = 10.0 * FEET_TO_METERS * 35.0_f64.to_radians().sin();
+        let raw_out = raw_in + length;
+        let (depth_in, depth_out) = (round_survey_meters(raw_in), round_survey_meters(raw_out));
+        let dz = depth_out - depth_in;
+        assert!(
+            horizontal_leg(round_survey_meters(length), dz) > 0.07,
+            "the case no longer reproduces the plain-rounding stub"
+        );
+        let rounded = round_survey_length(length, raw_out - raw_in, depth_in, depth_out);
+        assert!(horizontal_leg(rounded, dz) < 1e-6, "{rounded} over {dz}");
+        assert!(rounded + TRIANGLE_SLACK_M >= dz);
+        assert_eq!(rounded.to_bits(), 30.0837_f64.to_bits());
+    }
+
+    /// Every inclination from flat to plumb, feet and metric lengths, many
+    /// starting depths: the stored horizontal leg stays within the rounding
+    /// step of the unrounded one, the length stays within it of the reading
+    /// and never below the stored depth change, and up to 45 degrees the
+    /// length keeps the 0.1 mm grid.
+    #[test]
+    fn round_survey_length_never_moves_the_horizontal_leg() {
+        let inclinations = [
+            0.0, 14.25, 30.0, 45.0, 60.0, 80.0, 85.0, 89.5, 89.9, 89.99, 90.0,
+        ];
+        for k in 0..400_u32 {
+            let step = f64::from(k);
+            for length in [(3.0 + 0.37 * step) * FEET_TO_METERS, 0.5 + 0.0731 * step] {
+                let raw_in = (0.123_456_7 * step) % 97.0;
+                for inc in inclinations {
+                    let raw_dz = length * f64::to_radians(inc).sin();
+                    let raw_out = raw_in + raw_dz;
+                    let depth_in = round_survey_meters(raw_in);
+                    let depth_out = round_survey_meters(raw_out);
+                    let dz = (depth_out - depth_in).abs();
+                    let got = round_survey_length(length, raw_dz.abs(), depth_in, depth_out);
+                    let want = horizontal_leg(length, raw_dz.abs());
+                    let shift = (horizontal_leg(got, dz) - want).abs();
+                    assert!(
+                        shift <= MAX_ROUNDING_HORIZONTAL_SHIFT_M + 1e-9,
+                        "{length} m at {inc}: horizontal moved {shift}"
+                    );
+                    assert!(got + TRIANGLE_SLACK_M >= dz, "{got} below {dz}");
+                    assert!((got - length).abs() <= 1.5e-4 + 1e-9, "{got} vs {length}");
+                    if inc <= 45.0 {
+                        assert_eq!(got.to_bits(), round_survey_meters(got).to_bits());
+                    }
+                    if inc == 0.0 {
+                        assert_eq!(got.to_bits(), round_survey_meters(length).to_bits());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn round_survey_length_keeps_a_too_short_reading_and_a_tiny_length() {
+        // Shorter than its depth change: validation must still see it.
+        assert_eq!(
+            round_survey_length(5.00004, 6.0, 0.0, 6.0).to_bits(),
+            5.0_f64.to_bits()
+        );
+        assert_eq!(
+            round_survey_length(0.00003, 0.0, 1.0, 1.0).to_bits(),
+            0.0001_f64.to_bits()
+        );
+        assert_eq!(
+            round_survey_length(0.0, 0.0, 1.0, 1.0).to_bits(),
+            0.0_f64.to_bits()
         );
     }
 

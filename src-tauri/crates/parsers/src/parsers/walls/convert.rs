@@ -10,7 +10,8 @@ use crate::models::shot::{ShotData, ShotKind};
 use crate::models::station::GpsCoordinates;
 use crate::models::survey::MAX_MEASUREMENT_M;
 use crate::parsers::geo::{
-    is_coincident_tie_length, round_survey_azimuth, round_survey_degrees, round_survey_meters,
+    is_coincident_tie_length, round_survey_azimuth, round_survey_degrees, round_survey_length,
+    round_survey_meters,
 };
 
 use super::{
@@ -484,6 +485,7 @@ pub fn convert_walls_to_import_configs(
                 let v = &survey.vectors[idx];
                 let raw_depth_in = depth_of(&v.from);
                 let raw_depth_out = depth_of(&v.to);
+                let raw_dz = (raw_depth_out - raw_depth_in).abs();
                 // Round at the importer output boundary (0.1 mm / 0.001 deg)
                 // AFTER graph depth integration finishes in full f64 precision.
                 let depth_in = round_survey_meters(raw_depth_in);
@@ -507,16 +509,10 @@ pub fn convert_walls_to_import_configs(
                     }
                     dz
                 } else if v.length_m > 0.0 {
-                    let rounded = round_survey_meters(v.length_m);
-                    // Preserve tiny positive sub-0.05 mm lengths rather than
-                    // letting them collapse to 0.0 and become coincident ties.
-                    if rounded == 0.0 {
-                        0.0001
-                    } else if dz > 0.0 && rounded < dz {
-                        dz
-                    } else {
-                        rounded
-                    }
+                    // Rounded so the horizontal leg stays put (a plumb leg
+                    // stays plumb), never below the rounded depth change and
+                    // never collapsing to a 0.0 coincident tie.
+                    round_survey_length(v.length_m, raw_dz, depth_in, depth_out).max(dz)
                 } else {
                     v.length_m
                 };

@@ -2782,6 +2782,26 @@ fn walls_feet_and_trig_output_floats_round_to_tenth_mm_and_millidegree() {
     );
 }
 
+/// A plumb leg in a feet survey imports plumb, and a near-vertical one keeps
+/// its horizontal leg (the Compass twin is in `compass.rs`).
+#[test]
+fn walls_rounding_keeps_plumb_and_near_vertical_legs_in_place() {
+    let srv = "#UNITS feet ORDER=DAV\n\
+               A1 A2 10 0 -35\n\
+               A2 A3 98.7 0 -90\n\
+               A3 A4 98.7 0 -89.9\n";
+    let (configs, _, _) = convert_one(parse_srv(srv));
+    let shots = &configs[0].shots;
+    let plumb = shots[1].horizontal_length();
+    assert!(plumb < 1e-4, "plumb leg drawn {plumb} m off vertical");
+    let want = 98.7 * 0.3048 * 89.9_f64.to_radians().cos();
+    let steep = shots[2].horizontal_length();
+    assert!(
+        (steep - want).abs() < 1e-4,
+        "steep leg {steep} m, want {want}"
+    );
+}
+
 /// H2: rounding output floats must NOT clamp out-of-range inclinations to
 /// [-90, 90], so `Validator` still reports non-ignorable `INVALID_PITCH`.
 #[test]
