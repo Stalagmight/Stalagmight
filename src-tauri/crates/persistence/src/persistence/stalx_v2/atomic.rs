@@ -70,7 +70,11 @@ impl Fingerprint {
         let mut buf = [0u8; STREAM_BUF_BYTES];
         let mut total: u64 = 0;
         loop {
-            let n = file.read(&mut buf)?;
+            let n = match file.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
             if n == 0 {
                 break;
             }

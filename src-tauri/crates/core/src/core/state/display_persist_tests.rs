@@ -1,4 +1,4 @@
-//! Coalesced display-settings persistence tests (#844 P2):
+//! Coalesced display-settings persistence tests:
 //! - rapid toggles coalesce into one atomic write with last-toggle-wins;
 //! - toggling back to on-disk state skips disk I/O completely;
 //! - close / switch / full save flush or subsume pending toggles with zero loss;
@@ -577,6 +577,241 @@ fn reverting_display_toggle_does_not_drop_other_pending_local_state() {
     let decoded =
         stalx_v2::decode(&std::fs::read(&path).unwrap(), &DecodeOptions::default()).unwrap();
     assert!(decoded.extras.local.speleodb.unpushed_edits);
+}
+
+#[test]
+fn explicit_flush_retries_and_surfaces_error_after_failed_background_attempt() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(
+        dir.path(),
+        "retry.stalx",
+        &simple_survey("Retry"),
+        &Extras::default(),
+    );
+    let state = open(&path);
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_millis(30), Duration::from_millis(120));
+
+    let original_bytes = std::fs::read(&path).unwrap();
+    // Externally modify the file on disk so the background writer hits ExternallyModified.
+    let mut external_extras = Extras::default();
+    external_extras
+        .local
+        .display
+        .insert("external".to_string(), "1".to_string());
+    let modified_bytes =
+        stalx_v2::encode(&simple_survey("External"), &external_extras, Mode::Normal).unwrap();
+    std::fs::write(&path, &modified_bytes).unwrap();
+
+    state
+        .save_display_setting_coalesced("showGrid", "true")
+        .unwrap();
+    assert!(state
+        .display_persist
+        .wait_idle_for_test(Duration::from_secs(3)));
+    // Background attempt failed and left the external file untouched.
+    assert_eq!(std::fs::read(&path).unwrap(), modified_bytes);
+    assert!(state.with_file(|f| f.local_pending));
+
+    // Explicit flush must still retry and report the ExternallyModified error
+    // instead of silently returning Ok(()).
+    let err = state.flush_display_settings().unwrap_err();
+    assert!(
+        err.contains("EXTERNALLY_MODIFIED") || err.contains("changed"),
+        "unexpected error: {err}"
+    );
+
+    // Once the transient disk mismatch clears, explicit flush succeeds and persists the toggle.
+    std::fs::write(&path, &original_bytes).unwrap();
+    state.flush_display_settings().unwrap();
+    assert!(!state.with_file(|f| f.local_pending));
+    let on_disk = read_display(&path);
+    assert_eq!(on_disk.get("showGrid").map(String::as_str), Some("true"));
+}
+
+#[test]
+fn reopening_same_path_with_pending_toggle_preserves_toggle_and_fresh_fingerprint() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(
+        dir.path(),
+        "reopen-same.stalx",
+        &simple_survey("ReopenSame"),
+        &Extras::default(),
+    );
+    let state = open(&path);
+    // Long debounce so the toggle is guaranteed pending when we reopen the same path.
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_secs(10), Duration::from_secs(10));
+
+    state
+        .save_display_setting_coalesced("showDepthGradient", "true")
+        .unwrap();
+
+    let res = state.execute(Command::OpenProject { path: path.clone() });
+    assert!(res.success, "reopen failed: {:?}", res.error);
+    assert_eq!(
+        state
+            .get_display_setting("showDepthGradient")
+            .unwrap()
+            .as_deref(),
+        Some("true")
+    );
+    // Fingerprint must match disk so a subsequent save succeeds without EXTERNALLY_MODIFIED.
+    let save_res = state.execute(Command::SaveProject { path: None });
+    assert!(
+        save_res.success,
+        "save after reopen failed: {:?}",
+        save_res.error
+    );
+}
+
+#[test]
+fn speleodb_cache_replace_serializes_with_background_display_writer() {
+    use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+    use crate::core::state::stalx_fixtures::{extras_for, fixture_link};
+
+    let dir = TempDir::new().unwrap();
+    let link = fixture_link("https://example.invalid", false);
+    let path = write_v2(
+        dir.path(),
+        "managed.stalx",
+        &simple_survey("Rev1"),
+        &extras_for(Some(&link)),
+    );
+    let download_src = write_v2(
+        dir.path(),
+        "download-rev2.stalx",
+        &simple_survey("Rev2"),
+        &Extras::default(),
+    );
+    let state = Arc::new(open(&path));
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_millis(5), Duration::from_millis(15));
+
+    let s_toggles = Arc::clone(&state);
+    let toggle_thread = std::thread::spawn(move || {
+        for i in 0..40 {
+            let _ = s_toggles.save_display_setting_coalesced(
+                "showGrid",
+                if i % 2 == 0 { "true" } else { "false" },
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+
+    // Prepare a new SpeleoDB revision and install it in place while display toggles churn.
+    let mut rev2_link = link.clone();
+    rev2_link.base_commit_sha = Some("rev-2".to_string());
+    let prepared = state
+        .prepare_download(
+            &download_src,
+            rev2_link,
+            InheritedUndo::Drop,
+            &DecodeOptions::default(),
+        )
+        .unwrap();
+    let gen = state.speleodb_session_generation();
+    state
+        .replace_cache_for_session(
+            prepared,
+            &path,
+            &link.project_id,
+            LocalEditsPolicy::Discard,
+            gen,
+        )
+        .unwrap();
+    toggle_thread.join().unwrap();
+
+    // No leftover .tmp file, valid decodable v2 file, and the installed Rev2 survey survived intact!
+    assert!(!stalx_v2::temp_path(&path).exists());
+    let decoded =
+        stalx_v2::decode(&std::fs::read(&path).unwrap(), &DecodeOptions::default()).unwrap();
+    assert_eq!(decoded.project.name, "Rev2");
+}
+
+#[test]
+fn speleodb_in_place_download_reload_serializes_with_background_display_writer() {
+    use crate::core::state::speleodb_cache::{InheritedUndo, OpenProjectToken};
+    use crate::core::state::stalx_fixtures::{extras_for, fixture_link};
+
+    let dir = TempDir::new().unwrap();
+    let link = fixture_link("https://example.invalid", false);
+    let path = write_v2(
+        dir.path(),
+        "managed-reload.stalx",
+        &simple_survey("Rev1"),
+        &extras_for(Some(&link)),
+    );
+    let download_src = write_v2(
+        dir.path(),
+        "download-reload-rev2.stalx",
+        &simple_survey("Rev2Reload"),
+        &Extras::default(),
+    );
+    let state = Arc::new(open(&path));
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_millis(5), Duration::from_millis(15));
+
+    // Seed a pending display toggle that must be folded into the installed download.
+    state
+        .save_display_setting_coalesced("showDepthGradient", "true")
+        .unwrap();
+
+    let s_toggles = Arc::clone(&state);
+    let toggle_thread = std::thread::spawn(move || {
+        for i in 0..40 {
+            let _ = s_toggles.save_display_setting_coalesced(
+                "showGrid",
+                if i % 2 == 0 { "true" } else { "false" },
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+
+    let mut rev2_link = link.clone();
+    rev2_link.base_commit_sha = Some("rev-2".to_string());
+    let prepared = state
+        .prepare_download(
+            &download_src,
+            rev2_link,
+            InheritedUndo::Drop,
+            &DecodeOptions::default(),
+        )
+        .unwrap();
+    let consent = OpenProjectToken {
+        generation: state.speleodb_session_generation(),
+        revision: state.current_revision(),
+    };
+    state
+        .open_project_download(prepared, path.clone(), consent, false)
+        .unwrap();
+    toggle_thread.join().unwrap();
+
+    // Flush any post-commit toggles, then verify Rev2Reload + display survived + save succeeds.
+    state.flush_display_settings().unwrap();
+    assert!(!stalx_v2::temp_path(&path).exists());
+    let decoded =
+        stalx_v2::decode(&std::fs::read(&path).unwrap(), &DecodeOptions::default()).unwrap();
+    assert_eq!(decoded.project.name, "Rev2Reload");
+    assert_eq!(
+        decoded
+            .extras
+            .local
+            .display
+            .get("showDepthGradient")
+            .map(String::as_str),
+        Some("true")
+    );
+    let save_res = state.execute(Command::SaveProject { path: None });
+    assert!(
+        save_res.success,
+        "save after download reload failed: {:?}",
+        save_res.error
+    );
 }
 
 #[test]

@@ -464,6 +464,12 @@ impl AppState {
         let mut extras = file.extras.clone();
         extras.generator = generator();
         extras.history = self.history_to_persist(&file);
+        let expected_fp = file.fingerprint.clone();
+        let older = file.origin == FileOrigin::Legacy || file.upgrade_pending;
+        // Release `file` before encoding and disk I/O (while still holding
+        // `file_io_lock`) so mid-save display toggles never wait on CPU-bound
+        // serialization or fsync and follow up cleanly after the save.
+        drop(file);
         let mode = if detached {
             Mode::DetachedCopy
         } else {
@@ -491,11 +497,6 @@ impl AppState {
         } else {
             (false, layout)
         };
-        let expected_fp = file.fingerprint.clone();
-        let older = file.origin == FileOrigin::Legacy || file.upgrade_pending;
-        // Release `file` while holding `file_io_lock` so mid-save display
-        // toggles can update memory immediately and follow up after the save.
-        drop(file);
         let guard = match (on_disk, to_open_file, expected_fp.as_ref()) {
             (OnDisk::Overwrite, _, _) => Guard::Overwrite,
             (OnDisk::Checked, true, Some(fp)) => Guard::Expect(fp),
@@ -605,7 +606,7 @@ impl AppState {
         drop(_io_guard);
         drop(proj_guard);
         if follow_up_display {
-            self.display_persist.schedule();
+            let _ = self.display_persist.schedule();
         }
         self.initial_save_deferred
             .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -672,23 +673,38 @@ impl AppState {
     /// holds the `project` guard (passed in). Unsaved changes are the
     /// caller's to have asked about.
     pub(super) fn close_open_project_locked(&self, project: &mut Option<Project>) -> CommandResult {
-        {
-            let io_guard = self
-                .file_io_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(error) = self.display_persist.flush_under_io_lock(&io_guard) {
+        let io_guard = self
+            .file_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.close_open_project_under_io_lock(project, &io_guard, true)
+    }
+
+    /// [`Self::close_open_project_locked`] when the caller already holds
+    /// `file_io_lock`. Pass `flush_outgoing_display = false` when the caller
+    /// already folded live in-memory display settings into replacement bytes on
+    /// disk under `io_guard`.
+    pub(super) fn close_open_project_under_io_lock(
+        &self,
+        project: &mut Option<Project>,
+        io_guard: &std::sync::MutexGuard<'_, ()>,
+        flush_outgoing_display: bool,
+    ) -> CommandResult {
+        if flush_outgoing_display {
+            if let Err(error) = self.display_persist.flush_under_io_lock(io_guard) {
                 tracing::warn!(
                     error = %error,
                     purpose = "flush pending display settings before closing project",
                     "Could not flush pending display settings on project close"
                 );
             }
-            *self
-                .file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = FileState::default();
+        } else {
+            self.display_persist.clear_scheduled_work();
         }
+        *self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = FileState::default();
         *project = None;
         // A session boundary: the caller holds the `project` guard, which is the
         // bump rule (`speleodb_session`).

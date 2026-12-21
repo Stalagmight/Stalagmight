@@ -92,8 +92,11 @@ impl DisplayPersistHandle {
     }
 
     /// Schedule a coalesced background flush of pending display settings.
-    pub(super) fn schedule(&self) {
-        self.ensure_worker();
+    /// Returns `false` if the background writer thread could not be spawned.
+    pub(super) fn schedule(&self) -> bool {
+        if !self.ensure_worker() {
+            return false;
+        }
         let mut state = self
             .coord
             .state
@@ -105,6 +108,7 @@ impl DisplayPersistHandle {
         state.deadline = Some((now + state.debounce).min(max_deadline));
         state.has_work = true;
         self.coord.cv.notify_one();
+        true
     }
 
     /// Flush any pending coalesced display settings to disk immediately,
@@ -118,22 +122,28 @@ impl DisplayPersistHandle {
     }
 
     /// Flush any pending coalesced display settings while the caller already
-    /// holds `file_io_lock`.
+    /// holds `file_io_lock`. Explicit flushes retry even if an earlier
+    /// background attempt hit a transient error or external modification.
     pub(super) fn flush_under_io_lock(
         &self,
         _io_guard: &MutexGuard<'_, ()>,
     ) -> Result<(), LocalSaveError> {
-        {
-            let mut state = self
-                .coord
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.has_work = false;
-            state.deadline = None;
-            state.first_pending_at = None;
-        }
-        flush_pending_display_locked(&self.file, &self.coord)
+        self.clear_scheduled_work();
+        flush_pending_display_locked(&self.file, &self.coord, true)
+    }
+
+    /// Clear any scheduled timer state without writing (used when an in-place
+    /// file replacement already folded in-memory display settings into the new
+    /// file bytes under `file_io_lock`).
+    pub(super) fn clear_scheduled_work(&self) {
+        let mut state = self
+            .coord
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.has_work = false;
+        state.deadline = None;
+        state.first_pending_at = None;
     }
 
     /// Configure the coalescing timings (tests only).
@@ -198,13 +208,13 @@ impl DisplayPersistHandle {
         }
     }
 
-    fn ensure_worker(&self) {
+    fn ensure_worker(&self) -> bool {
         let mut slot = self
             .worker
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if slot.is_some() {
-            return;
+            return true;
         }
         let coord = Arc::clone(&self.coord);
         let file_io_lock = Arc::clone(&self.file_io_lock);
@@ -213,14 +223,17 @@ impl DisplayPersistHandle {
             .name("display-settings-writer".to_string())
             .spawn(move || worker_loop(&coord, &file_io_lock, &file))
         {
-            Ok(handle) => *slot = Some(handle),
+            Ok(handle) => {
+                *slot = Some(handle);
+                true
+            }
             Err(error) => {
                 tracing::warn!(
                     error = %error,
                     purpose = "spawn background display-settings persistence worker",
-                    "Could not spawn display-settings writer thread; flushing synchronously"
+                    "Could not spawn display-settings writer thread; settings stay pending for next flush or save"
                 );
-                let _ = self.flush_now();
+                false
             }
         }
     }
@@ -299,7 +312,7 @@ fn worker_loop(coord: &DisplayPersistCoord, file_io_lock: &Mutex<()>, file: &Mut
             let io_guard = file_io_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(error) = flush_pending_display_locked(file, coord) {
+            if let Err(error) = flush_pending_display_locked(file, coord, false) {
                 tracing::warn!(
                     error = %error,
                     purpose = "persist coalesced display settings",
@@ -326,16 +339,29 @@ fn worker_loop(coord: &DisplayPersistCoord, file_io_lock: &Mutex<()>, file: &Mut
 /// `file_io_lock`. Drops the `file` mutex across all disk I/O so edits and
 /// further toggles never wait on fsync, and loops if another toggle arrives
 /// while a write is in flight (last-toggle-wins).
+///
+/// When `retry_attempted` is `false` (background timer worker), toggles that
+/// were already attempted and failed are skipped to avoid spinning on a
+/// standing error (such as an external modification). When `retry_attempted`
+/// is `true` (explicit `flush_now` / close / switch / exit), any toggle not
+/// yet durably persisted (`display_seq > display_persisted_seq`) is retried
+/// so transient errors recover and persistent refusals surface to the caller.
 fn flush_pending_display_locked(
     file_mutex: &Mutex<FileState>,
     coord: &DisplayPersistCoord,
+    retry_attempted: bool,
 ) -> Result<(), LocalSaveError> {
     loop {
         let snapshot = {
             let mut file = file_mutex
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if file.display_seq <= file.display_attempted_seq {
+            let done_seq = if retry_attempted {
+                file.display_persisted_seq
+            } else {
+                file.display_attempted_seq
+            };
+            if file.display_seq <= done_seq {
                 return Ok(());
             }
             let (Some(path), true, Some(expected)) = (
@@ -402,6 +428,7 @@ fn flush_pending_display_locked(
             }
             Err(err) => {
                 file.display_attempted_seq = file.display_attempted_seq.max(target_seq);
+                file.local_pending = true;
                 return Err(err);
             }
         }

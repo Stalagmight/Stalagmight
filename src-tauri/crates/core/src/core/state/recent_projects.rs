@@ -654,63 +654,71 @@ impl AppState {
                 .file_io_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut file = self
-                .file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if file.extras.read_only.is_some() {
-                return CommandResult::failure(format!(
-                    "{READ_ONLY_FILE_CODE}: this project was made with a newer Stalagmight; \
-                     it is open read-only and cannot be renamed"
-                ));
-            }
-            match (file.origin, file.fingerprint.clone()) {
-                (FileOrigin::V2, Some(expected)) => {
-                    let cached = match file.saved_for(&expected) {
-                        Some(saved) => match saved.into_indexed() {
+            let rename_target = {
+                let mut file = self
+                    .file
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if file.extras.read_only.is_some() {
+                    return CommandResult::failure(format!(
+                        "{READ_ONLY_FILE_CODE}: this project was made with a newer Stalagmight; \
+                         it is open read-only and cannot be renamed"
+                    ));
+                }
+                match (file.origin, file.fingerprint.clone()) {
+                    (FileOrigin::V2, Some(expected)) => {
+                        let saved = file.saved_for(&expected);
+                        Some((expected, saved))
+                    }
+                    // A legacy file is upgraded by its first save, and a project
+                    // never saved has nothing on disk: the name rides that save.
+                    _ => {
+                        file.dirty = true;
+                        None
+                    }
+                }
+            };
+            if let Some((expected, saved)) = rename_target {
+                let cached = match saved {
+                    Some(saved) => match saved.into_indexed() {
+                        Ok(cached) => cached,
+                        Err(e) => {
+                            return CommandResult::failure(format!("Failed to rename project: {e}"))
+                        }
+                    },
+                    None => {
+                        let original = match super::open_file::read_unchanged(&open_path, &expected)
+                        {
+                            Ok(bytes) => bytes,
+                            Err(e) => return rename_local_save_failure(&e),
+                        };
+                        match stalx_v2::CachedV2::parse(std::sync::Arc::from(original)) {
                             Ok(cached) => cached,
                             Err(e) => {
                                 return CommandResult::failure(format!(
                                     "Failed to rename project: {e}"
                                 ))
                             }
-                        },
-                        None => {
-                            let original =
-                                match super::open_file::read_unchanged(&open_path, &expected) {
-                                    Ok(bytes) => bytes,
-                                    Err(e) => return rename_local_save_failure(&e),
-                                };
-                            match stalx_v2::CachedV2::parse(std::sync::Arc::from(original)) {
-                                Ok(cached) => cached,
-                                Err(e) => {
-                                    return CommandResult::failure(format!(
-                                        "Failed to rename project: {e}"
-                                    ))
-                                }
-                            }
-                        }
-                    };
-                    match cached.rename_atomic(&open_path, name, Guard::Expect(&expected)) {
-                        Ok((fingerprint, next_cached)) => {
-                            file.saved_bytes =
-                                Some((fingerprint.clone(), SavedV2::Indexed(next_cached)));
-                            file.fingerprint = Some(fingerprint);
-                        }
-                        Err(stalx_v2::CachedWriteError::Encode(e)) => {
-                            return CommandResult::failure(format!("Failed to rename project: {e}"))
-                        }
-                        Err(stalx_v2::CachedWriteError::Write(e)) => {
-                            return rename_write_failure(&e)
                         }
                     }
+                };
+                match cached.rename_atomic(&open_path, name, Guard::Expect(&expected)) {
+                    Ok((fingerprint, next_cached)) => {
+                        let mut file = self
+                            .file
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        file.saved_bytes =
+                            Some((fingerprint.clone(), SavedV2::Indexed(next_cached)));
+                        file.fingerprint = Some(fingerprint);
+                    }
+                    Err(stalx_v2::CachedWriteError::Encode(e)) => {
+                        return CommandResult::failure(format!("Failed to rename project: {e}"))
+                    }
+                    Err(stalx_v2::CachedWriteError::Write(e)) => return rename_write_failure(&e),
                 }
-                // A legacy file is upgraded by its first save, and a project
-                // never saved has nothing on disk: the name rides that save.
-                _ => file.dirty = true,
             }
             name.clone_into(&mut project.name);
-            drop(file);
             self.bump_revision();
         }
         // Dirty-bit flip (#191, D-B16): the gated open project was mutated.

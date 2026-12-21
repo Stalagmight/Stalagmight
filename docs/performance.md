@@ -525,7 +525,7 @@ so a production build stays diagnosable.
 consumer; the live FPS readout is `useMapDevStats`' own loop. Do not wire
 adaptive work to it without wiring the hook up first.
 
-## Project Persistence & Display-Toggle I/O (#844 P2)
+## Project Persistence & Display-Toggle I/O
 
 **Files:** `src-tauri/crates/persistence/src/persistence/stalx_v2/{atomic.rs,encode.rs,cached.rs,ignores.rs}`,
 `src-tauri/crates/core/src/core/state/{display_persist.rs,open_file.rs,project_io.rs}`,
@@ -542,14 +542,15 @@ sources of redundant work were eliminated:
    `write_atomic_slices` also pre-checks destination metadata before staging
    `<file>.tmp` and computes the output SHA-256 in the same write pass.
    Bytes-only readers that discard the fingerprint use `read_capped`.
-2. **Single-buffer encoding, single-pass validation, and O(ignores) reachability (`encode.rs`, `ignores.rs`, `project_io.rs`):**
+2. **Single-buffer encoding, single-pass validation, and O(ignores) heap reachability (`encode.rs`, `ignores.rs`, `project_io.rs`):**
    - `ValidatedProject::validate` proves invariants once so `save_with` and
      project creation do not run `Project::validate()` a second time inside
      `encode`.
    - `encode_validated_with_layout` writes header, body, and history into one
-     pre-sized `Vec<u8>` (removing the old `head` + `body` double-buffer copy)
-     and avoids cloning all shot UUIDs when `ignored_warnings` is empty (or
-     small) and avoids per-line credit maps on creditless lines.
+     pre-sized `Vec<u8>` (removing the old `head` + `body` double-buffer copy),
+     checks ignore reachability with O(ignores) heap and an early-exit scan
+     (O(0) when `ignored_warnings` is empty), and avoids per-line credit maps
+     on creditless lines.
 3. **Zero-copy `CachedV2` local rewrites (`cached.rs`, `open_file.rs`):**
    `FileState::saved_bytes` holds pre-indexed `CachedV2` slices (built in O(1)
    from `EncodedLayout` on save, or lazily on the first local rewrite after
@@ -558,13 +559,16 @@ sources of redundant work were eliminated:
    survey body directly via `write_atomic_slices` without re-validating UTF-8,
    re-tokenizing JSON, or copying the body in RAM.
 4. **Off-UI-thread I/O and coalesced display persistence (`display_persist.rs`, `commands/`):**
-   - `save_display_setting`, `save_project`, `save_project_overwriting`,
-     `set_project_name_for_path`, `merge_projects`, and recovery commands run
-     as `async fn` via `spawn_blocking` off the UI thread.
-   - UI display toggles update `FileState.extras.local.display` immediately in
-     memory (last-toggle-wins) and coalesce rapid bursts (120 ms debounce,
-     400 ms max wait) onto a dedicated background writer that holds only
-     `file_io_lock` across disk I/O (never `AppState::project` or `file`).
+   - `save_project`, `save_project_overwriting`, `set_project_name_for_path`,
+     `merge_projects`, and recovery commands run as `async fn` via
+     `spawn_blocking` off the UI thread.
+   - `save_display_setting` applies the in-memory `FileState.extras.local.display`
+     update synchronously in strict IPC arrival order (guaranteeing
+     last-toggle-wins with ~1-5 us latency and zero disk I/O), and coalesces
+     rapid bursts (120 ms debounce, 400 ms max wait) onto a dedicated background
+     writer that holds only `file_io_lock` across disk I/O (never
+     `AppState::project` or `file`). All other open-file writers serialize on
+     `file_io_lock` and drop `file` across CPU encoding and disk I/O.
      Toggles that return to the already-on-disk values before flush do zero
      disk I/O; full saves subsume pending display changes; project close,
      project switch, and app exit flush durably before teardown.

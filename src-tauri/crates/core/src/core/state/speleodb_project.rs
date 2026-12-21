@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use super::open_file::{read_unchanged, write_error, FileOrigin, FileState, SavedV2};
+use super::open_file::{read_unchanged, write_error, FileOrigin, SavedV2};
 use super::speleodb::{local_dto, validate_project_id, MANAGED_PROJECT_TYPE};
 use super::speleodb_push::PushOutcome;
 use super::AppState;
@@ -132,26 +132,57 @@ impl AppState {
                 .file_io_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut file = self
-                .file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(mut link) = file.speleo_link() else {
-                return;
+            let rename_plan = {
+                let mut file = self
+                    .file
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(mut link) = file.speleo_link() else {
+                    return;
+                };
+                if link.project_id != project_id {
+                    return;
+                }
+                name.clone_into(&mut link.project_name);
+                file.set_speleo_link(Some(&link));
+                let rename = open.name != name && file.extras.read_only.is_none();
+                if rename {
+                    name.clone_into(&mut open.name);
+                    match (path.as_deref(), file.fingerprint.clone(), file.origin) {
+                        (Some(_), Some(expected), FileOrigin::V2) => {
+                            let saved = file.saved_for(&expected);
+                            Some(Some((expected, saved)))
+                        }
+                        _ => {
+                            file.local_pending = true;
+                            file.local_pending_asks = true;
+                            Some(None)
+                        }
+                    }
+                } else {
+                    None
+                }
             };
-            if link.project_id != project_id {
-                return;
-            }
-            name.clone_into(&mut link.project_name);
-            file.set_speleo_link(Some(&link));
-            let rename = open.name != name && file.extras.read_only.is_none();
-            if rename {
-                name.clone_into(&mut open.name);
-                if let Err(error) = rename_on_disk(path.as_deref(), &mut file, name) {
-                    tracing::warn!(%error, "could not persist the SpeleoDB project name");
+            let did_rename = rename_plan.is_some();
+            if let Some(Some((expected, saved))) = rename_plan {
+                if let Some(path) = path.as_deref() {
+                    match rename_on_disk(path, &expected, saved, name) {
+                        Ok((fingerprint, next_cached)) => {
+                            let mut file = self
+                                .file
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            file.saved_bytes =
+                                Some((fingerprint.clone(), SavedV2::Indexed(next_cached)));
+                            file.fingerprint = Some(fingerprint);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "could not persist the SpeleoDB project name");
+                        }
+                    }
                 }
             }
-            rename
+            did_rename
         };
         if renamed {
             // A name change is a change of the project slot.
@@ -420,34 +451,28 @@ impl AppState {
     }
 }
 
-/// Rename the `project` member of the open version 2 file at `path` (the
-/// caller holds `project` and `file`), guarded by the fingerprint last read or
-/// written. A legacy file not upgraded yet, or a project never saved, keeps the
-/// name in memory for its first save.
-fn rename_on_disk(path: Option<&Path>, file: &mut FileState, name: &str) -> Result<(), String> {
-    let (Some(path), Some(expected), FileOrigin::V2) =
-        (path, file.fingerprint.clone(), file.origin)
-    else {
-        file.local_pending = true;
-        file.local_pending_asks = true;
-        return Ok(());
-    };
-    let cached = match file.saved_for(&expected) {
+/// Rename the `project` member of the open version 2 file at `path` while the
+/// caller holds `project` and `file_io_lock` (having dropped `file` across I/O),
+/// guarded by the fingerprint last read or written.
+fn rename_on_disk(
+    path: &Path,
+    expected: &stalx_v2::Fingerprint,
+    saved: Option<SavedV2>,
+    name: &str,
+) -> Result<(stalx_v2::Fingerprint, stalx_v2::CachedV2), String> {
+    let cached = match saved {
         Some(saved) => saved.into_indexed().map_err(|e| e.to_string())?,
         None => {
-            let original = read_unchanged(path, &expected).map_err(String::from)?;
+            let original = read_unchanged(path, expected).map_err(String::from)?;
             stalx_v2::CachedV2::parse(std::sync::Arc::from(original)).map_err(|e| e.to_string())?
         }
     };
-    let (fingerprint, next_cached) = cached
-        .rename_atomic(path, name, stalx_v2::Guard::Expect(&expected))
+    cached
+        .rename_atomic(path, name, stalx_v2::Guard::Expect(expected))
         .map_err(|e| match e {
             stalx_v2::CachedWriteError::Encode(err) => err.to_string(),
             stalx_v2::CachedWriteError::Write(err) => String::from(write_error(&err)),
-        })?;
-    file.saved_bytes = Some((fingerprint.clone(), SavedV2::Indexed(next_cached)));
-    file.fingerprint = Some(fingerprint);
-    Ok(())
+        })
 }
 
 #[cfg(test)]

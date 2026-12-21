@@ -410,7 +410,7 @@ impl AppState {
                 "The project file kept changing while it was opened; opened as last read"
             );
         }
-        self.commit_opened_locked(&mut proj_guard, opened, None);
+        self.commit_opened_locked(&mut proj_guard, opened, None, None, true);
         let revision = self.current_revision();
         drop(proj_guard);
         self.persist_pending_local_state();
@@ -429,6 +429,8 @@ impl AppState {
         proj_guard: &mut Option<Project>,
         opened: Opened,
         carry_from: Option<u64>,
+        held_io: Option<&std::sync::MutexGuard<'_, ()>>,
+        flush_outgoing_display: bool,
     ) {
         let Opened {
             project,
@@ -500,18 +502,38 @@ impl AppState {
         file.session_id = super::open_file::next_file_session_id();
         file.persisted_display = file.extras.local.display.clone();
         {
-            let io_guard = self
-                .file_io_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if replacing.is_none() {
-                if let Err(error) = self.display_persist.flush_under_io_lock(&io_guard) {
+            let owned_io;
+            let io_ref = match held_io {
+                Some(guard) => guard,
+                None => {
+                    owned_io = self
+                        .file_io_lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    &owned_io
+                }
+            };
+            let same_as_outgoing = {
+                let current = self
+                    .file
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                current
+                    .path
+                    .as_deref()
+                    .zip(project.file_path.as_deref())
+                    .is_some_and(|(a, b)| super::project_io::same_file(a, b))
+            };
+            if flush_outgoing_display && replacing.is_none() && !same_as_outgoing {
+                if let Err(error) = self.display_persist.flush_under_io_lock(io_ref) {
                     tracing::warn!(
                         error = %error,
                         purpose = "flush pending display settings before switching projects",
                         "Could not flush pending display settings before opening next project"
                     );
                 }
+            } else {
+                self.display_persist.clear_scheduled_work();
             }
             *proj_guard = Some(project);
             *self
@@ -568,6 +590,13 @@ impl AppState {
     /// Open a project (the executor's `Command::OpenProject` and tests): no
     /// progress events, no canonical-storage guard.
     pub(super) fn open_project(&self, path: PathBuf) -> CommandResult {
+        if self
+            .open_file_path()
+            .as_deref()
+            .is_some_and(|open| super::project_io::same_file(open, &path))
+        {
+            self.flush_display_settings_best_effort();
+        }
         let mut attempt = 1;
         loop {
             let opened = match self.read_project_file(&path) {
@@ -650,11 +679,16 @@ impl AppState {
         {
             return Err(SpeleoDbError::SessionMoved);
         }
+        let io_guard = self
+            .file_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let display = self.outgoing_display(proj_guard.as_ref(), &dest);
         let fingerprint = self.install_prepared(&mut prepared, &dest, display)?;
         let opened = prepared.into_opened(dest.clone(), fingerprint);
         let carry_from = editing.then_some(consent.generation);
-        self.commit_opened_locked(&mut proj_guard, opened, carry_from);
+        self.commit_opened_locked(&mut proj_guard, opened, carry_from, Some(&io_guard), false);
+        drop(io_guard);
         drop(proj_guard);
         self.persist_pending_local_state();
         self.note_recent_project(&dest);
@@ -674,7 +708,11 @@ impl AppState {
             .get_event_sink()
             .ok_or_else(|| LoadError::internal("EventSink not initialized"))?;
         tracing::info!(path = ?path, purpose = "load project for workspace", "Starting full project load");
-        if self.open_file_path().as_ref() == Some(&path) {
+        if self
+            .open_file_path()
+            .as_deref()
+            .is_some_and(|open| super::project_io::same_file(open, &path))
+        {
             return Err(LoadError::already_open());
         }
         let cancel_token = self.start_new_load();

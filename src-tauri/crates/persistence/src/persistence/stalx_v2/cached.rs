@@ -85,6 +85,23 @@ impl CachedV2 {
     /// Construct directly from bytes just emitted by [`super::encode_validated_with_layout`]
     /// in O(1), with zero JSON scanning and zero copies.
     pub fn from_encoded(bytes: Arc<[u8]>, layout: EncodedLayout) -> Self {
+        let len = bytes.len();
+        assert!(
+            layout.header_end <= len
+                && layout.summary_value.start <= layout.summary_value.end
+                && layout.summary_value.end <= layout.header_end
+                && layout.project_value.start <= layout.project_value.end
+                && layout.project_value.end <= layout.header_end
+                && layout.speleodb_local.start <= layout.speleodb_local.end
+                && layout.speleodb_local.end <= len
+                && layout.body.start <= layout.body.end
+                && layout.body.end <= len
+                && layout
+                    .history
+                    .as_ref()
+                    .is_none_or(|r| r.start <= r.end && r.end <= len),
+            "EncodedLayout span exceeds encoded byte buffer length ({len})"
+        );
         let header = SliceRef::new(Arc::clone(&bytes), 0..layout.header_end);
         let speleodb_local = SliceRef::new(Arc::clone(&bytes), layout.speleodb_local);
         let body = if layout.body.is_empty() {

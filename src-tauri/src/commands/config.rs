@@ -509,20 +509,18 @@ pub(crate) fn load_display_settings_impl(
 
 /// Save a display setting to the current project.
 ///
-/// Async + `spawn_blocking` with backend coalescing: updates in-memory display
-/// state immediately and coalesces rapid toggles onto a background writer so
-/// the UI thread and project lock never block on whole-file rewrites or fsync.
+/// Updates in-memory display state synchronously in strict IPC arrival order
+/// (guaranteeing last-toggle-wins for fire-and-forget frontend bursts without
+/// thread-pool reordering) and coalesces disk persistence onto a background
+/// writer thread so neither the UI thread nor `AppState::project` ever blocks
+/// on whole-file rewrites or fsync.
 #[tauri::command]
-pub async fn save_display_setting(
-    app: AppHandle,
+pub fn save_display_setting(
+    state: State<AppState>,
     key: String,
     value: String,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        save_display_setting_impl(app.state::<AppState>().inner(), key, value)
-    })
-    .await
-    .map_err(|e| format!("Saving display setting failed: {e}"))?
+    save_display_setting_impl(state.inner(), key, value)
 }
 
 pub(crate) fn save_display_setting_impl(

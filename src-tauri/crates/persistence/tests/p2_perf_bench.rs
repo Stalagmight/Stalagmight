@@ -168,7 +168,7 @@ fn median_ms(mut samples: Vec<Duration>) -> f64 {
     samples[samples.len() / 2].as_secs_f64() * 1e3
 }
 
-/// Regression test (#844 P2): guard verification must stream-hash with bounded
+/// Regression test: guard verification must stream-hash with bounded
 /// constant memory rather than buffering the entire `.stalx` file on the heap.
 #[test]
 fn guard_check_uses_bounded_heap_memory() {
@@ -187,7 +187,7 @@ fn guard_check_uses_bounded_heap_memory() {
     );
 }
 
-/// Regression test (#844 P2): cached local rewrites must touch only the small
+/// Regression test: cached local rewrites must touch only the small
 /// header/local slices and never copy or re-parse the survey body.
 #[test]
 fn cached_local_rewrite_does_not_copy_survey_body() {
@@ -228,7 +228,7 @@ fn cached_local_rewrite_does_not_copy_survey_body() {
     );
 }
 
-/// Regression test (#844 P2): single-buffer validated encoding must not double
+/// Regression test: single-buffer validated encoding must not double
 /// the survey output buffer (eliminating the old `head` + `body` copy).
 #[test]
 fn encode_validated_uses_single_output_buffer() {

@@ -847,15 +847,17 @@ impl AppState {
             .file_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut file = self
-            .file
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut extras = on_disk.extras;
-        extras.speleodb.clone_from(&file.extras.speleodb);
-        extras.local = file.extras.local.clone();
-        extras.generator = super::project_io::generator();
-        let written_display_seq = file.display_seq;
+        let (extras, written_display_seq) = {
+            let file = self
+                .file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut extras = on_disk.extras;
+            extras.speleodb.clone_from(&file.extras.speleodb);
+            extras.local = file.extras.local.clone();
+            extras.generator = super::project_io::generator();
+            (extras, file.display_seq)
+        };
         let validated = crate::persistence::stalx_v2::ValidatedProject::validate(&project)
             .map_err(|violations| {
                 LocalSaveError::Encode(
@@ -868,34 +870,48 @@ impl AppState {
             crate::persistence::stalx_v2::Mode::Normal,
         )
         .map_err(|e| LocalSaveError::Encode(e.to_string()))?;
-        match super::legacy_upgrade::upgrade(path, &bytes, Guard::Expect(expected)) {
-            Ok(fingerprint) => {
-                file.path = Some(path.to_path_buf());
-                file.saved_bytes = Some((
-                    fingerprint.clone(),
-                    SavedV2::Indexed(CachedV2::from_encoded(Arc::from(bytes), layout)),
-                ));
-                file.fingerprint = Some(fingerprint);
-                file.origin = FileOrigin::V2;
-                file.saved_history = History::default();
-                file.history_unread = false;
-                file.persisted_display = extras.local.display;
-                file.display_persisted_seq = file.display_persisted_seq.max(written_display_seq);
-                file.display_attempted_seq = file.display_attempted_seq.max(written_display_seq);
-                file.local_pending = file.display_seq > file.display_persisted_seq;
-                file.local_pending_asks = false;
-            }
-            Err(failure) => {
-                if let Some(settled) = failure.settled {
-                    file.fingerprint = Some(settled);
+        let upgraded = super::legacy_upgrade::upgrade(path, &bytes, Guard::Expect(expected));
+        let follow_up_display = {
+            let mut file = self
+                .file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match upgraded {
+                Ok(fingerprint) => {
+                    file.path = Some(path.to_path_buf());
+                    file.saved_bytes = Some((
+                        fingerprint.clone(),
+                        SavedV2::Indexed(CachedV2::from_encoded(Arc::from(bytes), layout)),
+                    ));
+                    file.fingerprint = Some(fingerprint);
+                    file.origin = FileOrigin::V2;
+                    file.saved_history = History::default();
+                    file.history_unread = false;
+                    file.persisted_display = extras.local.display;
+                    file.display_persisted_seq =
+                        file.display_persisted_seq.max(written_display_seq);
+                    file.display_attempted_seq =
+                        file.display_attempted_seq.max(written_display_seq);
+                    let follow_up = file.display_seq > file.display_persisted_seq;
+                    file.local_pending = follow_up;
+                    file.local_pending_asks = false;
+                    follow_up
                 }
-                return Err(match failure.error {
-                    super::legacy_upgrade::UpgradeError::Write(e) => write_error(&e),
-                    other => LocalSaveError::Io(other.to_string()),
-                });
+                Err(failure) => {
+                    if let Some(settled) = failure.settled {
+                        file.fingerprint = Some(settled);
+                    }
+                    return Err(match failure.error {
+                        super::legacy_upgrade::UpgradeError::Write(e) => write_error(&e),
+                        other => LocalSaveError::Io(other.to_string()),
+                    });
+                }
             }
+        };
+        drop(_io_guard);
+        if follow_up_display {
+            let _ = self.display_persist.schedule();
         }
-        drop(file);
         tracing::info!(
             path = ?path,
             purpose = "make a SpeleoDB unlink durable on a legacy file",

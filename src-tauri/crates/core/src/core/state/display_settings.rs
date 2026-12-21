@@ -58,8 +58,8 @@ impl AppState {
                 false
             }
         });
-        if should_schedule {
-            self.display_persist.schedule();
+        if should_schedule && !self.display_persist.schedule() {
+            self.with_file(|file| file.local_pending = true);
         }
         Ok(())
     }

@@ -548,8 +548,10 @@ against the guard. Used so these changes are durable without saving the survey:
 A Recents rename of the open project is durable at once in the same way,
 rewriting only `summary.name` and `project.name` via `CachedV2::rename_atomic`
 behind the guard (`recent_projects.rs`); it is not an undo step, and unsaved
-survey edits stay unsaved. All blocking project-file IPC commands
-(`save_project`, `save_project_overwriting`, `save_display_setting`,
+survey edits stay unsaved. `save_display_setting` records the toggle
+synchronously in strict IPC arrival order (~microseconds, zero disk I/O) and
+coalesces disk persistence onto the background writer; all blocking
+project-file IPC commands (`save_project`, `save_project_overwriting`,
 `set_project_name_for_path`, `merge_projects`, and recovery commands) run off
 the UI thread via `async fn` + `spawn_blocking`.
 
