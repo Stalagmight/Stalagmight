@@ -322,4 +322,51 @@ test.describe('Combine Lines', () => {
     await expect(page.getByRole('button', { name: 'Edit Station' })).toBeVisible();
     await expect(page.getByRole('button', { name: /^Combine Line/ })).toHaveCount(0);
   });
+
+  test('disables Combine reactively if the view becomes read-only while the dialog is open (#842 U9)', async ({ page }) => {
+    const [main] = await seed(page, [{ name: 'Main', count: 4 }]);
+    await openContextMenu(page, { type: 'station', ref: { line_id: main!.id, station_index: 2 } });
+    await page.getByRole('button', { name: 'Split Line Here' }).click();
+    await page.getByTestId('split-here-confirm').click();
+    await waitForNoDialogs(page);
+
+    // Add a loop closure so Closures Computed View stays active (MapCanvas reverts
+    // to measured when a project has no adjustment inputs).
+    const [, second] = await readLines(page);
+    const closed = await page.evaluate(
+      ({ a, b }) => (window as any).__E2E_TEST__.projectStore.getState().createLoopClosure(a, b),
+      {
+        a: { line_id: main!.id, station_index: 0 },
+        b: { line_id: second!.id, station_index: 2 },
+      },
+    );
+    expect(closed).toMatchObject({ success: true });
+
+    await openContextMenu(page, { type: 'station', ref: { line_id: main!.id, station_index: 2 } });
+    await combineWith(page, 'Main B');
+
+    const dialog = page.getByTestId('combine-lines-dialog');
+    const confirm = page.getByTestId('combine-confirm');
+    await expect(dialog).toBeVisible();
+    await expect(confirm).toBeEnabled();
+    await expect(page.getByTestId('combine-readonly-notice')).toHaveCount(0);
+
+    // Switch to Closures Computed View while Combine is open.
+    await page.evaluate(() => {
+      (window as any).__E2E_TEST__.uiStore.getState().setGeometryMode('closureAdjusted');
+    });
+    await expect(confirm).toBeDisabled();
+    await expect(page.getByTestId('combine-readonly-notice')).toHaveText('Editing is disabled in the current view.');
+
+    // Switching back to Raw Data View re-enables Combine without executing any combine mutation.
+    await page.evaluate(() => {
+      (window as any).__E2E_TEST__.uiStore.getState().setGeometryMode('measured');
+    });
+    await expect(confirm).toBeEnabled();
+    await expect(page.getByTestId('combine-readonly-notice')).toHaveCount(0);
+    expect(await lineShape(page)).toEqual([
+      ['Main A', 2],
+      ['Main B', 2],
+    ]);
+  });
 });

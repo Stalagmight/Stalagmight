@@ -11,6 +11,10 @@ import { setSource, trackDialogComplete } from '../../utils/telemetry';
 import { useProse } from '../../hooks/useProse';
 import { Prose } from '../common/Prose';
 
+type ImpactPreviewState =
+  | { key: string; status: 'loaded'; impact: DeleteShotImpact }
+  | { key: string; status: 'error'; message: string };
+
 export default function DeleteShotChoiceDialog() {
   const { closeDialog, dialogData, openDialog, clearSelection } = useUIStore();
   const { deleteShot } = useProjectStore();
@@ -19,32 +23,63 @@ export default function DeleteShotChoiceDialog() {
   const lineId = dialogData.lineId as number | undefined;
   const shotId = dialogData.shotId as number | undefined;
   const lineName = dialogData.lineName as string | undefined;
+  const targetKey = lineId !== undefined && shotId !== undefined ? `${lineId}:${shotId}` : null;
   // The shot as a prose pill (RS-PROSE): `Main Line: 4 → 5` in plain words.
   const shotLabel = lineId !== undefined && shotId !== undefined ? prose.shot(lineId, shotId, true) : null;
 
-  const [impact, setImpact] = useState<DeleteShotImpact | null>(null);
-  const [impactError, setImpactError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<ImpactPreviewState | null>(null);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const [deleteError, setDeleteError] = useState<{ key: string; message: string } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+
+  const currentPreview = targetKey !== null && preview?.key === targetKey ? preview : null;
+  const impact = currentPreview?.status === 'loaded' ? currentPreview.impact : null;
+  const impactError = currentPreview?.status === 'error' ? currentPreview.message : null;
+  const isPreviewLoading = targetKey !== null && currentPreview === null;
+  const hasCurrentImpact = impact !== null;
+  const error = targetKey !== null && deleteError?.key === targetKey ? deleteError.message : null;
   const shiftBlocked = impact?.shift_blocked ?? false;
   const shiftBlockedReasons = impact?.shift_blocked_reasons ?? [];
+  const shiftDisabled = isLoading || !hasCurrentImpact || shiftBlocked;
+  const shiftDisabledTitle = isPreviewLoading
+    ? 'Checking shot deletion impact...'
+    : impactError
+      ? 'Shift Geometry is unavailable until the shot deletion impact loads.'
+      : shiftBlocked
+        ? 'Shift Geometry is not available for this shot.'
+        : undefined;
 
   useEffect(() => {
-    if (lineId !== undefined && shotId !== undefined) {
-      invokeIpc<DeleteShotImpact>('preview_delete_shot', { lineId, shotId }, { purpose: 'preview shot deletion' })
-        .then((result) => {
-          setImpact(result);
-          setImpactError(null);
-        })
-        .catch((e) => {
-          setImpact(null);
-          setImpactError(getErrorMessage(e, 'Failed to load shot impacts'));
-        });
-    } else {
-      setImpact(null);
-      setImpactError(null);
+    if (lineId === undefined || shotId === undefined || targetKey === null) {
+      setPreview(null);
+      return;
     }
-  }, [lineId, shotId]);
+
+    let cancelled = false;
+    invokeIpc<DeleteShotImpact>('preview_delete_shot', { lineId, shotId }, { purpose: 'preview shot deletion' })
+      .then((result) => {
+        if (cancelled) return;
+        setPreview({ key: targetKey, status: 'loaded', impact: result });
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setPreview({
+          key: targetKey,
+          status: 'error',
+          message: getErrorMessage(e, 'Failed to load shot impacts'),
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [lineId, shotId, targetKey, previewAttempt]);
+
+  const handleRetryPreview = () => {
+    if (isLoading || targetKey === null) return;
+    setPreview(null);
+    setPreviewAttempt((attempt) => attempt + 1);
+  };
 
   const handleSplit = () => {
     if (lineId === undefined || shotId === undefined) return;
@@ -57,20 +92,23 @@ export default function DeleteShotChoiceDialog() {
   };
 
   const handleShift = async () => {
-    if (lineId === undefined || shotId === undefined) return;
+    if (lineId === undefined || shotId === undefined || targetKey === null) return;
+    if (isLoading || !hasCurrentImpact || shiftBlocked) return;
     setIsLoading(true);
-    setError(null);
+    setDeleteError(null);
+    const dialogKey = dialogData;
     try {
       const result = await deleteShot(lineId, shotId);
       if (result.success) {
         clearSelection();
+        if (useUIStore.getState().dialogData !== dialogKey) return;
         trackDialogComplete('delete-shot-choice');
         closeDialog();
       } else {
-        setError(result.error ?? 'Failed to delete shot');
+        setDeleteError({ key: targetKey, message: result.error ?? 'Failed to delete shot' });
       }
     } catch (e) {
-      setError(getErrorMessage(e, 'Failed to delete shot'));
+      setDeleteError({ key: targetKey, message: getErrorMessage(e, 'Failed to delete shot') });
     } finally {
       setIsLoading(false);
     }
@@ -85,19 +123,43 @@ export default function DeleteShotChoiceDialog() {
         </p>
 
         {error && (
-          <div className="p-3 bg-error-10 border border-error-20 rounded text-error text-sm">
+          <div className="p-3 bg-error-10 border border-error-20 rounded text-error text-sm" data-testid="delete-shot-choice-error">
             {error}
           </div>
         )}
 
+        {isPreviewLoading && (
+          <p className="text-sm text-text-secondary" role="status" data-testid="delete-shot-choice-loading">
+            Checking shot deletion impact...
+          </p>
+        )}
+
         {impactError && (
-          <div className="p-3 bg-warning-10 border border-warning-20 rounded text-warning text-sm">
-            {impactError}
+          <div
+            className="p-3 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm space-y-2"
+            role="alert"
+            data-testid="delete-shot-choice-impact-error"
+          >
+            <p className="font-medium">Shift Geometry is unavailable until the shot deletion impact loads.</p>
+            <p>{impactError}</p>
+            <div>
+              <Button
+                size="sm"
+                onClick={handleRetryPreview}
+                disabled={isLoading}
+                data-testid="delete-shot-choice-retry-preview"
+              >
+                Retry
+              </Button>
+            </div>
           </div>
         )}
 
         {shiftBlocked && (
-          <div className="p-3 bg-warning-10 border border-warning-20 rounded text-warning text-sm">
+          <div
+            className="p-3 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm"
+            data-testid="delete-shot-choice-shift-blocked"
+          >
             <p className="font-medium">Shift Geometry is not available for this shot.</p>
             {shiftBlockedReasons.length > 0 && (
               <ul className="list-disc list-inside">
@@ -125,14 +187,19 @@ export default function DeleteShotChoiceDialog() {
           <Button onClick={closeDialog} disabled={isLoading} data-testid="delete-shot-choice-cancel">
             Cancel
           </Button>
-          <Button onClick={handleSplit} disabled={isLoading} data-testid="delete-shot-choice-split">
+          <Button
+            onClick={handleSplit}
+            disabled={isLoading || targetKey === null}
+            data-testid="delete-shot-choice-split"
+          >
             Split Line
           </Button>
           <Button
             data-testid="delete-shot-choice-shift"
             variant="danger"
             onClick={handleShift}
-            disabled={isLoading || shiftBlocked}
+            disabled={shiftDisabled}
+            title={shiftDisabledTitle}
             data-primary-action=""
           >
             {isLoading ? 'Deleting...' : 'Shift Geometry'}

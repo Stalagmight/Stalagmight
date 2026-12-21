@@ -81,8 +81,13 @@ vi.mock('../../../store/projectStore', () => ({
 }));
 
 let blocked = false;
+let blockedReason: 'view' | 'project' | null = null;
+let blockedNow: boolean | null = null;
 vi.mock('../../../hooks/useEditingBlocked', () => ({
-  isEditingBlockedNow: () => blocked,
+  useEditingBlocked: () => blocked,
+  useEditingBlockedReason: () => (blocked ? (blockedReason ?? 'view') : null),
+  isEditingBlockedNow: () => blockedNow ?? blocked,
+  editingBlockedReasonNow: () => ((blockedNow ?? blocked) ? (blockedReason ?? 'view') : null),
 }));
 
 vi.mock('../../../utils/telemetry', () => ({ trackDialogComplete: vi.fn() }));
@@ -168,6 +173,8 @@ describe('CombineLinesDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     blocked = false;
+    blockedReason = null;
+    blockedNow = null;
     combineLines.mockResolvedValue({ success: true });
     lines = creditedLines();
     stations = [];
@@ -529,12 +536,49 @@ describe('CombineLinesDialog', () => {
     expect(pillsIn('combine-loose-ends-note')).toEqual(['line']);
   });
 
-  it('refuses to combine in a read-only view', () => {
+  it('disables confirmation and explains why in a read-only view, and updates when edit access changes', () => {
+    const { rerender } = render(<CombineLinesDialog />);
+    const confirm = screen.getByTestId('combine-confirm');
+    expect(confirm).toBeEnabled();
+    expect(screen.queryByTestId('combine-readonly-notice')).toBeNull();
+
+    // Switching to a read-only view while the dialog is open disables Combine.
     blocked = true;
+    blockedReason = 'view';
+    rerender(<CombineLinesDialog />);
+    expect(confirm).toBeDisabled();
+    expect(confirm).toHaveAttribute('title', 'Editing is disabled in the current view.');
+    expect(screen.getByTestId('combine-readonly-notice')).toHaveTextContent('Editing is disabled in the current view.');
+    fireEvent.click(confirm);
+    expect(combineLines).not.toHaveBeenCalled();
+
+    // Returning to an editable view re-enables Combine and clears the notice.
+    blocked = false;
+    blockedReason = null;
+    rerender(<CombineLinesDialog />);
+    expect(confirm).toBeEnabled();
+    expect(screen.queryByTestId('combine-readonly-notice')).toBeNull();
+  });
+
+  it('shows the project read-only message when the project itself is read-only', () => {
+    blocked = true;
+    blockedReason = 'project';
+    render(<CombineLinesDialog />);
+    const confirm = screen.getByTestId('combine-confirm');
+    expect(confirm).toBeDisabled();
+    expect(confirm).toHaveAttribute('title', 'This project is open read-only, so lines cannot be combined.');
+    expect(screen.getByTestId('combine-readonly-notice')).toHaveTextContent(
+      'This project is open read-only, so lines cannot be combined.',
+    );
+  });
+
+  it('keeps the imperative read-only guard if access is lost before React re-renders', () => {
+    blocked = false;
+    blockedNow = true;
     render(<CombineLinesDialog />);
     fireEvent.click(screen.getByTestId('combine-confirm'));
     expect(combineLines).not.toHaveBeenCalled();
-    expect(screen.getByTestId('combine-error')).toHaveTextContent('Editing is disabled');
+    expect(screen.getByTestId('combine-error')).toHaveTextContent('Editing is disabled in the current view.');
   });
 
   it('across a loop closure, says what moves and which ties become closures, per kept line', async () => {

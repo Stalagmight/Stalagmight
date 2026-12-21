@@ -1933,7 +1933,9 @@
       "replacedWhy_one": "Two loop closures on the same two stations would count one loop twice, so the combine keeps the one the Closures Computed View adjusts. Undo brings this one back.",
       "replacedWhy_other": "Two loop closures on the same two stations would count one loop twice, so the combine keeps the one the Closures Computed View adjusts. Undo brings these back.",
       "joinArchived_one": "{{station}} stays the own station of {{lines}}, which shows {{kept}} from now on; {{station}} and its comment come back with Detach Line from Station, so the comment choice does not apply to it.",
-      "joinArchived_other": "{{station}} stays the own station of {{lines}}, which show {{kept}} from now on; {{station}} and its comment come back with Detach Line from Station, so the comment choice does not apply to it."
+      "joinArchived_other": "{{station}} stays the own station of {{lines}}, which show {{kept}} from now on; {{station}} and its comment come back with Detach Line from Station, so the comment choice does not apply to it.",
+      "readOnlyView": "Editing is disabled in the current view.",
+      "readOnlyProject": "This project is open read-only, so lines cannot be combined."
     },
     "keptStations": {
       "collisionsLead_one": "One name would then repeat on a line. Choose which station takes a new name:",
