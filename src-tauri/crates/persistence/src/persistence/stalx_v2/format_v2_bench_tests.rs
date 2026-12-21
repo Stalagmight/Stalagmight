@@ -122,8 +122,8 @@ fn review_suite() {
     // 1) Core operations on 20k and 100k bench surveys (cold encode, warm encode,
     //    decode, guarded write, rewrite_local, rewrite_local_keeping_history, digest)
     println!("\n=== CORE OPERATIONS (20k & 100k shots, with 50 undo entries) ===");
-    println!("| shots | bytes | cold_enc ms | warm_enc ms | decode ms | guard_write ms | rewrite_local ms | rewrite_keep_hist ms | digest ms | canon_probe us | noncanon_probe ms |");
-    println!("|---|---|---|---|---|---|---|---|---|---|---|");
+    println!("| shots | bytes | cold_enc ms | warm_enc ms | preval_enc ms | decode ms | guard_write ms | rewrite_local ms | rewrite_keep_hist ms | digest ms | canon_probe us | noncanon_probe ms |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
 
     let undo_entries: Vec<RawJson> = (0..50)
         .map(|i| {
@@ -162,6 +162,9 @@ fn review_suite() {
         let warm_enc_ms = time(reps, || {
             let _ = encode(&base_p, &extras, Mode::Normal).unwrap();
         });
+        let prevalidated_enc_ms = time(reps, || {
+            let _ = super::encode_prevalidated(&base_p, &extras, Mode::Normal).unwrap();
+        });
         let decode_ms = time(reps, || {
             let _ = decode(&bytes, &DecodeOptions::default()).unwrap();
         });
@@ -186,11 +189,11 @@ fn review_suite() {
             let _ = probe_path(&path).unwrap();
         }) * 1e3;
 
-        // Non-canonical: space after `"format":` breaks canonical layout so
-        // `probe_path` must scan past the body to find trailing header keys.
+        // Non-canonical: space before `"version"` breaks `key_follows`, forcing
+        // `probe_path` to scan past the body to confirm no trailing header keys.
         let mut noncanon = bytes.clone();
-        if let Some(pos) = noncanon.windows(9).position(|w| w == b"\"format\":") {
-            noncanon.insert(pos + 9, b' ');
+        if let Some(pos) = noncanon.windows(10).position(|w| w == b",\"version\"") {
+            noncanon.insert(pos + 1, b' ');
         }
         let nc_path = dir.join(format!("review-noncanon-{lines}.stalx"));
         std::fs::write(&nc_path, &noncanon).unwrap();
@@ -200,7 +203,7 @@ fn review_suite() {
         });
 
         println!(
-            "| {} | {} | {cold_enc_ms:.2} | {warm_enc_ms:.2} | {decode_ms:.2} | {guard_write_ms:.2} | {rewrite_local_ms:.2} | {rewrite_keep_ms:.2} | {digest_ms:.2} | {canon_probe_us:.1} | {noncanon_probe_ms:.2} |",
+            "| {} | {} | {cold_enc_ms:.2} | {warm_enc_ms:.2} | {prevalidated_enc_ms:.2} | {decode_ms:.2} | {guard_write_ms:.2} | {rewrite_local_ms:.2} | {rewrite_keep_ms:.2} | {digest_ms:.2} | {canon_probe_us:.1} | {noncanon_probe_ms:.2} |",
             lines * 25,
             bytes.len()
         );
@@ -442,5 +445,103 @@ fn review_suite() {
             "| {kind} | {} | {bps:.1} | {gz} | {ratio:.2}x | {ceiling} |",
             bytes.len()
         );
+    }
+
+    // 4) Size-optimization tier simulation on 20,000-shot realistic profiles
+    println!("\n=== SIZE OPTIMIZATION TIERS (20,000 shots, real random UUIDv4s) ===");
+    println!("| profile | tier | raw bytes | vs base | gzip-6 bytes | 5 MiB ceiling (shots) |");
+    println!("|---|---|---|---|---|---|");
+
+    let strip_default_keys = |text: &str| -> String {
+        text.replace(",\"direction\":\"in\",\"quality\":1.0", "")
+            .replace(",\"depth\":0.0", "")
+            .replace(",\"strategy\":\"batch\"", "")
+    };
+    let simulate_tier_c = |text: &str| -> String {
+        // Approximate 22-char base64url UUIDs (-14 B/shot) and dropping `.0`
+        // (except `-0.0`) on whole floats, measured accurately on the exact bytes.
+        let mut out = String::with_capacity(text.len());
+        for line in text.lines() {
+            let mut l = line.to_string();
+            if l.starts_with("[\"") && l.len() > 40 && l.as_bytes()[38] == b'"' {
+                // Replace 36-char hyphenated UUID with 22-char base64url equivalent
+                let short_id = &l[2..24];
+                l = format!("[\"{short_id}\"{}", &l[39..]);
+            }
+            // Strip `.0` before `,`, `]`, or `}` unless preceded by `-` (`-0.0`)
+            let bytes = l.as_bytes();
+            let mut cleaned = Vec::with_capacity(bytes.len());
+            let mut i = 0;
+            while i < bytes.len() {
+                if i + 2 < bytes.len()
+                    && bytes[i] == b'.'
+                    && bytes[i + 1] == b'0'
+                    && matches!(bytes[i + 2], b',' | b']' | b'}')
+                    && !(i >= 2 && bytes[i - 2] == b'-' && bytes[i - 1] == b'0')
+                {
+                    i += 2;
+                    continue;
+                }
+                cleaned.push(bytes[i]);
+                i += 1;
+            }
+            out.push_str(&String::from_utf8(cleaned).unwrap());
+            out.push('\n');
+        }
+        out
+    };
+
+    for kind in ["dmp-raw", "compass-ft-raw", "mixed-credit-60-40"] {
+        let base_p = build_profile(kind);
+        let base_bytes = encode(&base_p, &Extras::default(), Mode::Normal).unwrap();
+        let base_len = base_bytes.len();
+        let mut tier_a_p = base_p.clone();
+        if kind == "dmp-raw" {
+            for line in tier_a_p.lines_mut() {
+                for s in &mut line.shots {
+                    if s.marker_index == Some(0) {
+                        s.marker_index = None;
+                    }
+                }
+            }
+        } else if kind == "compass-ft-raw" {
+            let r4 = |v: f64| (v * 10_000.0).round() / 10_000.0;
+            for line in tier_a_p.lines_mut() {
+                for s in &mut line.shots {
+                    s.length = r4(s.length);
+                    s.depth_in = r4(s.depth_in);
+                    s.depth_out = r4(s.depth_out);
+                    s.left = s.left.map(r4);
+                    s.right = s.right.map(r4);
+                    s.up = s.up.map(r4);
+                    s.down = s.down.map(r4);
+                }
+            }
+            for st in tier_a_p.stations.values_mut() {
+                if st.external.as_deref() == Some(st.name.as_str()) {
+                    st.external = None;
+                }
+            }
+        }
+        let tier_a_bytes = encode(&tier_a_p, &Extras::default(), Mode::Normal).unwrap();
+        let tier_a_str = String::from_utf8(tier_a_bytes.clone()).unwrap();
+        let tier_b_bytes = strip_default_keys(&tier_a_str).into_bytes();
+        let tier_b_str = String::from_utf8(tier_b_bytes.clone()).unwrap();
+        let tier_c_bytes = simulate_tier_c(&tier_b_str).into_bytes();
+
+        for (label, b) in [
+            ("Baseline 0.6.0", base_bytes.as_slice()),
+            ("Tier A (zero-format-change)", tier_a_bytes.as_slice()),
+            ("Tier B (+omit defaults)", tier_b_bytes.as_slice()),
+            ("Tier C (+22B UUID & drop .0)", tier_c_bytes.as_slice()),
+        ] {
+            let gz = gzip_len(b);
+            let pct = (b.len() as f64 - base_len as f64) * 100.0 / base_len as f64;
+            let ceiling = (PUSH_BYTE_CAP as f64 / (b.len() as f64 / 20_000.0)) as usize;
+            println!(
+                "| {kind} | {label} | {} | {pct:+.1}% | {gz} | {ceiling} |",
+                b.len()
+            );
+        }
     }
 }

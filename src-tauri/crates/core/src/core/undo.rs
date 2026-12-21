@@ -379,15 +379,33 @@ impl UndoStack {
 
     /// [`Self::persisted`] keeping at most the newest `count` entries of
     /// each stack (`None`: all of them) - the persisted window
-    /// (`general.undo_persist_limit`).
+    /// (`general.undo_persist_limit`). When `count` is `Some(_)`, also bounds
+    /// total persisted history bytes to 8 MiB while always keeping at least
+    /// the newest 1 entry of each non-empty stack (SIZE-03).
     pub fn persisted_window(&self, count: Option<usize>) -> History {
-        let newest = |list: &VecDeque<UndoEntry>| -> Vec<RawJson> {
+        const COUNT_MODE_PERSIST_BYTE_CAP: usize = 8 * 1024 * 1024;
+        let newest = |list: &VecDeque<UndoEntry>, byte_cap: Option<usize>| -> Vec<RawJson> {
             let skip = count.map_or(0, |n| list.len().saturating_sub(n));
-            list.iter().skip(skip).map(|e| e.raw.clone()).collect()
+            let slice: Vec<&UndoEntry> = list.iter().skip(skip).collect();
+            let Some(cap) = byte_cap else {
+                return slice.into_iter().map(|e| e.raw.clone()).collect();
+            };
+            let mut used = 0usize;
+            let mut start = slice.len();
+            for (i, entry) in slice.iter().enumerate().rev() {
+                let cost = entry.bytes();
+                if start < slice.len() && used.saturating_add(cost) > cap {
+                    break;
+                }
+                used = used.saturating_add(cost);
+                start = i;
+            }
+            slice[start..].iter().map(|e| e.raw.clone()).collect()
         };
+        let cap = count.map(|_| COUNT_MODE_PERSIST_BYTE_CAP);
         History {
-            undo: newest(&self.undo),
-            redo: newest(&self.redo),
+            undo: newest(&self.undo, cap),
+            redo: newest(&self.redo, cap),
         }
     }
 
