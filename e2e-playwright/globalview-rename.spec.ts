@@ -63,15 +63,19 @@ test.describe('GlobalView - rename project', () => {
     await page.getByTestId(systemCardTestId(ALPHA)).dblclick();
     await expect(page.getByTestId('single-system-view')).toBeVisible({ timeout: 10000 });
     // Keep Alpha open & clean while switching to GlobalView to rename closed Beta.
-    await page.evaluate(() => {
+    const genBefore = await page.evaluate(() => {
       const e2e = (window as unknown as {
         __E2E_TEST__: {
-          projectStore: { setState: (s: unknown) => void };
+          projectStore: {
+            setState: (s: unknown) => void;
+            getState: () => { projectTreeGeneration: number };
+          };
           uiStore: { getState: () => { setView: (v: string) => void } };
         };
       }).__E2E_TEST__;
       e2e.projectStore.setState({ isDirty: false });
       e2e.uiStore.getState().setView('global');
+      return e2e.projectStore.getState().projectTreeGeneration;
     });
     await expect(page.getByTestId('global-view')).toBeVisible({ timeout: 10000 });
 
@@ -82,9 +86,15 @@ test.describe('GlobalView - rename project', () => {
     await page.getByTestId('metadata-name-save').click();
     await expect(page.getByTestId('metadata-name')).toContainText('Renamed Closed Beta');
 
-    const isDirty = await page.evaluate(() =>
-      (window as unknown as { __E2E_TEST__: { projectStore: { getState: () => { isDirty: boolean } } } }).__E2E_TEST__.projectStore.getState().isDirty,
-    );
-    expect(isDirty).toBe(false);
+    const after = await page.evaluate(() => {
+      const s = (window as unknown as {
+        __E2E_TEST__: {
+          projectStore: { getState: () => { isDirty: boolean; projectTreeGeneration: number } };
+        };
+      }).__E2E_TEST__.projectStore.getState();
+      return { isDirty: s.isDirty, projectTreeGeneration: s.projectTreeGeneration };
+    });
+    expect(after.isDirty).toBe(false);
+    expect(after.projectTreeGeneration).toBe(genBefore);
   });
 });

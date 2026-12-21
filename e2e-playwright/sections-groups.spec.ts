@@ -609,16 +609,32 @@ test.describe('Sections (groups of lines)', () => {
     ).toBe('#2563eb');
 
     // Mark saved/clean, then reapply the exact same section colour.
-    await page.evaluate(() => {
-      (window as unknown as { __E2E_TEST__: { projectStore: { setState: (s: unknown) => void } } }).__E2E_TEST__.projectStore.setState({ isDirty: false });
+    const genBefore = await page.evaluate(() => {
+      const store = (window as unknown as {
+        __E2E_TEST__: {
+          projectStore: {
+            setState: (s: unknown) => void;
+            getState: () => { projectTreeGeneration: number };
+          };
+        };
+      }).__E2E_TEST__.projectStore;
+      store.setState({ isDirty: false });
+      return store.getState().projectTreeGeneration;
     });
     await page.getByTestId(`section-header-${blueSection}`).click({ button: 'right' });
     await page.getByRole('button', { name: 'Apply Color to Lines' }).click();
+    // Wait for closeAfter(...) to finish awaiting applyCaveSectionColor before reading store state.
+    await expect(page.getByRole('button', { name: 'Apply Color to Lines' })).toHaveCount(0);
 
-    await expect.poll(() =>
-      page.evaluate(() =>
-        (window as unknown as { __E2E_TEST__: { projectStore: { getState: () => { isDirty: boolean } } } }).__E2E_TEST__.projectStore.getState().isDirty,
-      ),
-    ).toBe(false);
+    const after = await page.evaluate(() => {
+      const s = (window as unknown as {
+        __E2E_TEST__: {
+          projectStore: { getState: () => { isDirty: boolean; projectTreeGeneration: number } };
+        };
+      }).__E2E_TEST__.projectStore.getState();
+      return { isDirty: s.isDirty, projectTreeGeneration: s.projectTreeGeneration };
+    });
+    expect(after.isDirty).toBe(false);
+    expect(after.projectTreeGeneration).toBe(genBefore);
   });
 });

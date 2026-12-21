@@ -202,6 +202,31 @@ describe('issue #841 C2 - no_change results, session guards, and closed-project 
       expect(useProjectStore.getState().databaseOpen).toBe(false);
       expect(markForwardEdit).not.toHaveBeenCalled();
     });
+
+    it('keeps a committed edit reply when startLoading bumps clientOpId without changing projectOpenGeneration', async () => {
+      const pending = deferred<unknown>();
+      invokeIpcMock.mockImplementation(async (cmd: string) => {
+        if (cmd === 'apply_cave_section_color') return pending.promise;
+        return null;
+      });
+
+      const run = useProjectStore.getState().applyCaveSectionColor(1);
+      await vi.waitFor(() =>
+        expect(invokeIpcMock).toHaveBeenCalledWith('apply_cave_section_color', expect.anything(), expect.anything()),
+      );
+
+      // Simulate an in-session import or failed load that bumps clientOpId while leaving the same project open.
+      useProjectStore.setState((s) => ({
+        loading: { ...s.loading, clientOpId: s.loading.clientOpId + 1 },
+      }));
+
+      pending.resolve({ success: true, warnings: [], error: null, line_ids: [] });
+      await run;
+
+      expect(refreshProjectState).toHaveBeenCalledTimes(1);
+      expect(useProjectStore.getState().isDirty).toBe(true);
+      expect(markForwardEdit).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('delayed undo and redo replies across session changes', () => {
@@ -428,6 +453,38 @@ describe('issue #841 C2 - no_change results, session guards, and closed-project 
       expect(useProjectStore.getState().isDirty).toBe(false);
       expect(refreshProjectState).not.toHaveBeenCalled();
       expect(markForwardEdit).not.toHaveBeenCalled();
+    });
+
+    it('refuses a queued setProjectNameForPath before invoking IPC when the session changes while waiting', async () => {
+      const firstGate = deferred<unknown>();
+      invokeIpcMock.mockImplementation(async (cmd: string) => {
+        if (cmd === 'apply_cave_section_color') return firstGate.promise;
+        return { success: true, warnings: [], error: null, line_ids: [] };
+      });
+
+      const first = useProjectStore.getState().applyCaveSectionColor(1);
+      await vi.waitFor(() =>
+        expect(invokeIpcMock).toHaveBeenCalledWith('apply_cave_section_color', expect.anything(), expect.anything()),
+      );
+
+      const queuedRename = useProjectStore.getState().setProjectNameForPath('/caves/A.stalx', 'Renamed A');
+      // Project closes while the rename is still waiting in the mutation queue.
+      useProjectStore.setState({
+        project: null,
+        projectOpenGeneration: 11,
+        isDirty: false,
+      } as never);
+
+      firstGate.resolve({ success: true, warnings: [], error: null, line_ids: [] });
+      const [, renameResult] = await Promise.all([first, queuedRename]);
+
+      expect(renameResult.success).toBe(false);
+      expect(renameResult.error).toContain('project changed');
+      expect(invokeIpcMock).not.toHaveBeenCalledWith(
+        'set_project_name_for_path',
+        expect.anything(),
+        expect.anything(),
+      );
     });
   });
 });

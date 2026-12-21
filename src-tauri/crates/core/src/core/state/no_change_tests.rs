@@ -1,4 +1,4 @@
-//! Tests for explicit `CommandResult::no_change` reporting (#841 C2):
+//! Tests for explicit `CommandResult::no_change` reporting:
 //! commands whose captured changeset is empty, empty imports, unchanged
 //! settings/elevation, and closed-project renames must tell the frontend that
 //! the open project did not change so it never falsely marks a clean project

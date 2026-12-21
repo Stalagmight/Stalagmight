@@ -681,7 +681,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     // current must not mutate whatever replaced it.
     if (lostSession(issued)) return emptyCommandResult(false, PROJECT_CHANGED);
     try {
-      // #310: anchor the gas-plan pins against the survey as it stands BEFORE this edit.
+      // Anchor gas-plan pins against the survey as it stands before this edit.
       const edit = await beforeSurveyEdit(get().project?.lines);
       // Re-checked AFTER the flush: a project can open/close while the flush is in flight.
       if (lostSession(issued)) return emptyCommandResult(false, PROJECT_CHANGED);
@@ -699,7 +699,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
           lineNameOf({ lines: get().project?.lines, surveyData: get().surveyData }, lineId),
         );
         noteImportResolvedDeferredSave(command, result, set);
-        // #204 / #303: mirror both the SpeleoDB dirty bit and forward-edit mark.
+        // Mirror both the SpeleoDB dirty bit and forward-edit mark for linked copies.
         useSpeleoStore.getState().markForwardEdit();
       } else {
         if (!lostSession(issued)) {
@@ -2031,6 +2031,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   setProjectNameForPath: async (path: string, name: string) => {
     const issued = captureCommandSession(get());
     return runSerialized(async () => {
+      if (lostSession(issued) || (issued.openPath === null && get().project !== null)) {
+        return emptyCommandResult(false, PROJECT_CHANGED);
+      }
       const result = await invokeIpc<CommandResult>(
         'set_project_name_for_path',
         { path, name },

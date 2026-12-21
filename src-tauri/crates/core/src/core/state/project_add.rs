@@ -317,6 +317,7 @@ impl AppState {
         };
         let changed = recorded.changed || !carried.is_empty();
         if !recorded.changed && !carried.is_empty() {
+            self.bump_revision();
             self.with_file(|file| file.dirty = true);
             self.mark_remote_forward_edit();
         }
