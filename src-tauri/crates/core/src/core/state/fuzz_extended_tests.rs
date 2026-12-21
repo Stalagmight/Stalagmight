@@ -764,6 +764,7 @@ fn import_configs(
             override_date: None,
             surveyors: None,
             cave_section: None,
+            landed_warnings: Vec::new(),
         });
     }
     (configs, file_hash, hashes)

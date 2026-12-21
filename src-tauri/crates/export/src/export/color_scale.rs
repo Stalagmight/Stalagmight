@@ -386,6 +386,7 @@ mod tests {
             ExportValueKind::Depth,
             8,
             false,
+            None,
         );
         assert_eq!((h.min, h.max), (0.0, 20.0));
         assert_eq!(h.counts.len(), 8);

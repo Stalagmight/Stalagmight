@@ -40,6 +40,7 @@ import { StationOtherLines } from './StationOtherLines';
 import { StationNameRows } from './StationNames';
 import { useProse } from '../../hooks/useProse';
 import { Prose } from '../common/Prose';
+import { closureIdKey, sameClosureId } from '../../utils/closures';
 import { removeClosureAsking } from '../../utils/keptStationActions';
 import { StationOtherLineShots } from './StationOtherLineShots';
 import { warningKey, warningMessageTestId, warningOpenShotTestId, warningResolveTestId, warningUndoResolveTestId } from '../../utils/testId';
@@ -1521,35 +1522,37 @@ function ClosuresSection({
     return stationKeySet.has(`${ref.line_id}:${ref.station_index}`);
   };
 
-  // Precompute loop closures map for O(1) lookups
+  // Precompute loop closures map for O(1) lookups (keyed canonically so
+  // number and bigint closure ids match by value).
   const closureMap = useMemo(() => {
-    const map = new Map<bigint, LoopClosure>();
+    const map = new Map<string, LoopClosure>();
     for (const lc of loopClosures) {
-      map.set(lc.id, lc);
+      map.set(closureIdKey(lc.id), lc);
     }
     return map;
   }, [loopClosures]);
 
-  // Group closures by closure_id and sort deterministically
+  // Group closures by canonical closure_id and sort deterministically
   const sortedGroups = useMemo(() => {
-    const grouped = new Map<bigint, ClosureRef[]>();
+    const grouped = new Map<string, { closureId: bigint; refs: ClosureRef[] }>();
     for (const c of closures) {
-      const existing = grouped.get(c.closure_id);
+      const key = closureIdKey(c.closure_id);
+      const existing = grouped.get(key);
       if (existing) {
-        existing.push(c);
+        existing.refs.push(c);
       } else {
-        grouped.set(c.closure_id, [c]);
+        grouped.set(key, { closureId: c.closure_id, refs: [c] });
       }
     }
 
     // Sort: direct closures first, then transitive; tiebreak by closure_id ascending
-    return Array.from(grouped.entries()).sort(([idA, refsA], [idB, refsB]) => {
-      const aHasDirect = refsA.some((r) => !r.is_transitive);
-      const bHasDirect = refsB.some((r) => !r.is_transitive);
+    return Array.from(grouped.entries()).sort(([, groupA], [, groupB]) => {
+      const aHasDirect = groupA.refs.some((r) => !r.is_transitive);
+      const bHasDirect = groupB.refs.some((r) => !r.is_transitive);
       if (aHasDirect && !bHasDirect) return -1;
       if (!aHasDirect && bHasDirect) return 1;
-      if (idA < idB) return -1;
-      if (idA > idB) return 1;
+      if (groupA.closureId < groupB.closureId) return -1;
+      if (groupA.closureId > groupB.closureId) return 1;
       return 0;
     });
   }, [closures]);
@@ -1583,9 +1586,8 @@ function ClosuresSection({
       </button>
       {expanded && (
         <div className="mt-1 space-y-2" id={contentId} data-testid="closures-section-content">
-          {sortedGroups.map(([closureId, refs]) => {
-            const closureIdLabel = closureId.toString();
-            const closure = closureMap.get(closureId);
+          {sortedGroups.map(([closureIdLabel, { closureId, refs }]) => {
+            const closure = closureMap.get(closureIdLabel);
             const directRefs = refs.filter((r) => !r.is_transitive);
             const transitiveRefs = refs.filter((r) => r.is_transitive);
 
@@ -1667,7 +1669,7 @@ function ClosuresSection({
                     title="Remove Closure"
                     aria-label={refs[0] ? `Remove closure with ${labels.station(refs[0].station_ref, true)}` : 'Remove closure'}
                     data-testid={`detail-remove-closure-${closureIdLabel}`}
-                    disabled={editingBlocked || !closure || removingClosureId === closureId}
+                    disabled={editingBlocked || !closure || sameClosureId(removingClosureId, closureId)}
                   >
                     <LinkOffIcon size={14} />
                   </button>
@@ -1681,7 +1683,7 @@ function ClosuresSection({
                     })}
                   </div>
                 ) : (
-                  <div className="text-xs text-text-secondary" data-testid={`closure-metrics-${closureId}`}>
+                  <div className="text-xs text-text-secondary" data-testid={`closure-metrics-${closureIdLabel}`}>
                     {t('detailPanel.closures.unavailable')}
                   </div>
                 )}

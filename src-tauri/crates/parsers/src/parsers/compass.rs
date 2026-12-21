@@ -30,11 +30,12 @@ use compass_data::{
 };
 
 use crate::models::azimuth_reference::{AzimuthReference, CorrectionSource};
+use crate::models::import_receipt::ImportReceipt;
 use crate::models::line::{ImportClosure, ImportLineConfig, ImportPlacement};
 use crate::models::shot::{ShotData, ShotKind};
 use crate::models::station::GpsCoordinates;
 use crate::parsers::encoding::{read_latin1, reject_bom};
-use crate::parsers::geo::{non_empty, FEET_TO_METERS};
+use crate::parsers::geo::{is_coincident_tie_length, non_empty, FEET_TO_METERS};
 
 /// Distances/LRUD at or above this are Compass "missing data" sentinels.
 const MISSING_VALUE_THRESHOLD: f64 = 990.0;
@@ -533,11 +534,13 @@ pub struct InvalidShotCounts {
     pub excluded_uncorrected: u32,
 }
 
-/// Whether a resolved length is no length: zero, negative after a
-/// correction, or not finite. The converter and the preview's counts share
-/// it, so the dialog's numbers follow what an import lands.
+/// Whether a resolved length is eligible for a 1 mm coincident tie (zero or
+/// negative within `MAX_MEASUREMENT_M`). Lengths below `-MAX_MEASUREMENT_M`
+/// are out-of-bounds measurements that the import funnel refuses rather than
+/// ties. Shared with the import funnel so the preview and converter agree on
+/// every boundary.
 fn has_no_length(length_m: f64) -> bool {
-    !length_m.is_finite() || length_m <= 0.0
+    is_coincident_tie_length(length_m)
 }
 
 /// A survey's shots with no length (`has_no_length`), in two sets of
@@ -821,13 +824,20 @@ fn shot_geometry(shot: &Shot, ctx: &SurveyCtx) -> (f64, f64, f64) {
     // depth reading) so the ratio is dimensionless.
     let inclination_deg = inclination_to_degrees(inclination, &ctx.inclination_units, length);
     // Backstop only: build_ctx sanitizes declination/convergence/corrections
-    // and inclination_to_degrees clamps the DepthGauge asin ratio, so with
-    // finite raw inputs these are already finite. 0.0 carries the same
-    // missing semantics the raw sentinel guards above produce; the per-shot
-    // corruption warning fires at the pass-1 scan, not here.
+    // and inclination_to_degrees clamps the DepthGauge asin ratio. If adding a
+    // finite correction to a finite length overflows to +/-inf, keep it out of
+    // bounds (+/- 2 * MAX_MEASUREMENT_M) rather than collapsing to 0.0 so
+    // import_funnel refuses it instead of silently turning it into a 1 mm tie.
+    let length_m_safe = if length_m.is_finite() {
+        length_m
+    } else if length_m.is_infinite() {
+        length_m.signum() * (crate::models::survey::MAX_MEASUREMENT_M * 2.0)
+    } else {
+        0.0
+    };
     (
         finite_or_zero(azimuth_final),
-        finite_or_zero(length_m),
+        length_m_safe,
         finite_or_zero(inclination_deg),
     )
 }
@@ -1493,26 +1503,16 @@ pub fn convert_compass_to_import_configs(
             // already turned a non-finite length into 0, with the warning
             // above.
             let (_, length_m, inclination) = shot_geometry(shot, &ctx);
-            // A station tied to itself carries no connection and would put a
-            // station twice into one chain. It used to be dropped with the
-            // other zero-length shots; it still is, and says so (#275).
+            // A station tied to itself with an eligible tie length carries no
+            // connection and would put a station twice into one chain. Out-of-
+            // bounds negative lengths (`< -MAX_MEASUREMENT_M`) are NOT skipped
+            // as self-ties so the import funnel refuses them consistently.
             if shot.from == shot.to && has_no_length(length_m) {
                 warnings.push(format!(
                     "Shot {} -> {}: skipped (a station tied to itself).",
                     shot.from, shot.to
                 ));
                 continue;
-            }
-            // An explicit 0 is an equate and is meant; anything else with no
-            // usable length (a missing-tape sentinel, a negative reading, or a
-            // correction that takes it to zero or below) was a real leg, so
-            // name it: the import ties it to 1 mm and moves what follows (#275).
-            // A non-finite length already has its own warning above.
-            if length_m <= 0.0 && shot.length.is_finite() && shot.length != 0.0 {
-                warnings.push(format!(
-                    "Shot {} -> {}: no usable length, imported as a 1 mm tie.",
-                    shot.from, shot.to
-                ));
             }
             edges.push((
                 shot.from.clone(),
@@ -1556,6 +1556,9 @@ pub fn convert_compass_to_import_configs(
         /// The Section the line is grouped into (#327): the survey's name
         /// when the survey produced two lines or more.
         section: Option<String>,
+        /// Per-shot tie and placement warnings emitted only if this line
+        /// actually lands in the project.
+        landed_warnings: Vec<String>,
     }
     let mut chains: Vec<PendingChain> = Vec::new();
     for kept_survey in &kept {
@@ -1574,16 +1577,38 @@ pub fn convert_compass_to_import_configs(
                 names.push(kept_survey.shots[idx].to.clone());
             }
             let mut shots_data = Vec::with_capacity(chain.len());
+            let mut landed_warnings = Vec::new();
             for &idx in chain {
                 let shot = kept_survey.shots[idx];
                 let flags = parse_flags(shot.flags.as_ref());
-                shots_data.push(shot_to_shot_data(
+                let shot_data = shot_to_shot_data(
                     shot,
                     &kept_survey.ctx,
                     depth_of(&shot.from),
                     depth_of(&shot.to),
                     flags.exclude_all,
-                ));
+                );
+                // An explicit 0 is an equate and is meant; anything else that
+                // resolves to an eligible tie length (a missing-tape sentinel,
+                // a negative reading within MAX_MEASUREMENT_M, or a correction
+                // that takes it into [-MAX_MEASUREMENT_M, 0]) was a real leg,
+                // so name it - but attach the warning to the line so it is only
+                // emitted if the line actually lands. A non-finite length
+                // already has its own warning above, and a length below
+                // -MAX_MEASUREMENT_M is refused instead of tied.
+                if is_coincident_tie_length(shot_data.length)
+                    && shot.length.is_finite()
+                    && shot.length != 0.0
+                {
+                    ImportReceipt::push_capped_warning(
+                        &mut landed_warnings,
+                        format!(
+                            "Shot {} -> {}: no usable length, imported as a 1 mm tie.",
+                            shot.from, shot.to
+                        ),
+                    );
+                }
+                shots_data.push(shot_data);
             }
             // Compass convention: comments describe the FROM station (where the
             // surveyor was standing). When the option is on, promote each
@@ -1609,6 +1634,7 @@ pub fn convert_compass_to_import_configs(
                 date: kept_survey.survey.date,
                 azimuth_reference: kept_survey.ctx.azimuth_reference,
                 section: section.clone(),
+                landed_warnings,
             });
         }
     }
@@ -1710,10 +1736,13 @@ pub fn convert_compass_to_import_configs(
             Some(seed) => {
                 placement[seed] = Some(ImportPlacement::Origin);
                 if next_root_warns {
-                    warnings.push(format!(
+                    // Attach to the chain so a refused line never claims on
+                    // the receipt that it was "placed at origin".
+                    let warning = format!(
                         "Line '{}' starts a separate component not connected to the georeferenced survey; placed at origin",
                         chains[seed].label
-                    ));
+                    );
+                    ImportReceipt::push_capped_warning(&mut chains[seed].landed_warnings, warning);
                 }
                 next_root_warns = true;
                 visited[seed] = true;
@@ -1741,6 +1770,7 @@ pub fn convert_compass_to_import_configs(
     // precede their dependents at create time.
     let mut configs: Vec<ImportLineConfig> = Vec::with_capacity(chains.len());
     for ci in creation_order {
+        let landed_warnings = std::mem::take(&mut chains[ci].landed_warnings);
         let chain = &chains[ci];
         let p = placement[ci].clone().unwrap_or(ImportPlacement::Origin);
         // The team are the surveyors of every shot of the survey, on its date;
@@ -1779,6 +1809,7 @@ pub fn convert_compass_to_import_configs(
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings,
         });
     }
 
@@ -2614,8 +2645,15 @@ mod tests {
         assert_eq!(zero, 1, "exactly one zero datum expected");
         assert_eq!(origin, 0, "no line should be stranded at origin");
         assert!(
-            warnings.iter().all(|w| !w.contains("origin")),
-            "no 'placed at origin' warnings expected, got: {warnings:?}"
+            warnings
+                .iter()
+                .chain(configs.iter().flat_map(|c| c.landed_warnings.iter()))
+                .all(|w| !w.contains("origin")),
+            "no 'placed at origin' warnings expected, got top-level: {warnings:?}, landed: {:?}",
+            configs
+                .iter()
+                .flat_map(|c| c.landed_warnings.iter())
+                .collect::<Vec<_>>()
         );
     }
 
@@ -2870,26 +2908,186 @@ mod tests {
         );
     }
 
-    /// A real leg with no usable length (here a negative reading) is named,
-    /// since tying it moves everything after it; a deliberate equate (an
-    /// explicit 0) is not.
+    /// A real leg with no usable length (here a negative reading within the
+    /// measurement bound) is named on its line's `landed_warnings` so it only
+    /// reaches the receipt if the line lands; a deliberate equate (an explicit
+    /// 0) is not.
     #[test]
     fn only_a_leg_with_no_usable_length_is_named() {
-        let (_, warnings) = convert_rows(
+        let (configs, warnings) = convert_rows(
             "A1 A2 10.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
              A2 A3 -4.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
              A3 A4 0.00 0.00 0.00 1.00 1.00 1.00 1.00\r\n",
             "0.00",
         );
         assert!(
-            warnings
+            !warnings
+                .iter()
+                .any(|w| w.contains("imported as a 1 mm tie")),
+            "tie claims must ride on the line until accepted, not top-level warnings: {warnings:?}"
+        );
+        let landed = &configs[0].landed_warnings;
+        assert!(
+            landed
                 .iter()
                 .any(|w| w == "Shot A2 -> A3: no usable length, imported as a 1 mm tie."),
+            "{landed:?}"
+        );
+        assert!(
+            !landed.iter().any(|w| w.starts_with("Shot A3 -> A4")),
+            "{landed:?}"
+        );
+    }
+
+    /// Lengths below `-MAX_MEASUREMENT_M` are out-of-bounds measurements that
+    /// `import_funnel` refuses, never 1 mm ties. The preview must not count
+    /// them as ties (nor skip self-shots as same-station ties), and conversion
+    /// must not claim they were imported as 1 mm ties. The exact
+    /// `-MAX_MEASUREMENT_M` boundary stays tie-eligible.
+    #[test]
+    fn compass_length_below_measurement_bound_is_not_counted_or_warned_as_a_tie() {
+        let dat = "Test Cave\r\n\
+                   SURVEY NAME: Bound\r\n\
+                   SURVEY DATE: 7 10 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Tester\r\n\
+                   DECLINATION: 0.00  FORMAT: DMMMLUDRLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 -1000010.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                   A2 A2 -1000010.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                   A3 A4 -1000000.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                   \x0c\r\n";
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("bound.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+
+        let preview = build_preview(&parsed);
+        assert_eq!(
+            preview.invalid_shot_counts.non_excluded_corrected, 1,
+            "only the exact -1,000,000 m shot is tie-eligible: {:?}",
+            preview.invalid_shot_counts
+        );
+        assert_eq!(
+            preview.skipped_shot_counts.non_excluded_corrected, 0,
+            "an out-of-bounds self-shot must not be counted as a skipped same-station tie: {:?}",
+            preview.skipped_shot_counts
+        );
+
+        let (configs, _, warnings) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| w.contains("imported as a 1 mm tie")),
             "{warnings:?}"
         );
         assert!(
-            !warnings.iter().any(|w| w.starts_with("Shot A3 -> A4")),
-            "{warnings:?}"
+            !warnings.iter().any(|w| w.contains("A2 -> A2")),
+            "out-of-bounds self-shot must reach import_funnel to be refused: {warnings:?}"
+        );
+        let all_tie_landed: Vec<&str> = configs
+            .iter()
+            .flat_map(|c| c.landed_warnings.iter().map(String::as_str))
+            .filter(|w| w.contains("1 mm tie"))
+            .collect();
+        assert_eq!(
+            all_tie_landed,
+            vec!["Shot A3 -> A4: no usable length, imported as a 1 mm tie."],
+            "only the in-bound -1,000,000 m tie should carry a landed tie warning"
+        );
+        // The -1,000,010 m shots keep their negative length so import_funnel refuses them.
+        assert!(configs
+            .iter()
+            .flat_map(|c| &c.shots)
+            .any(|s| (s.length - (-1_000_010.0)).abs() < 1e-6));
+    }
+
+    /// Adding a large negative length correction to a large negative shot
+    /// length overflows f64 to -inf; that overflow must stay out of bounds so
+    /// import_funnel refuses the line rather than collapsing to 0.0 (a tie).
+    #[test]
+    fn compass_correction_overflow_is_refused_not_converted_to_tie() {
+        let dat = "Test Cave\r\n\
+                   SURVEY NAME: Overflow\r\n\
+                   SURVEY DATE: 7 10 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Tester\r\n\
+                   DECLINATION: 0.00  FORMAT: DMMMLUDRLADN  CORRECTIONS: 0.00 0.00 -1e308\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 -1e308 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                   \x0c\r\n";
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("overflow.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+
+        let preview = build_preview(&parsed);
+        assert_eq!(
+            preview.invalid_shot_counts.non_excluded_corrected, 0,
+            "overflowed negative length must not be previewed as a tie: {:?}",
+            preview.invalid_shot_counts
+        );
+
+        let (configs, _, warnings) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        assert_eq!(configs.len(), 1);
+        assert!(
+            configs[0].shots[0].length < -crate::models::survey::MAX_MEASUREMENT_M,
+            "overflowed length must remain below -MAX_MEASUREMENT_M for refusal, got {}",
+            configs[0].shots[0].length
+        );
+        assert!(
+            !warnings
+                .iter()
+                .chain(configs[0].landed_warnings.iter())
+                .any(|w| w.contains("1 mm tie")),
+            "overflowed length must not emit a tie warning"
+        );
+    }
+
+    /// A hostile multi-thousand-shot survey with missing/negative lengths caps
+    /// per-line `landed_warnings` at `MAX_WARNINGS` + 1 overflow tail.
+    #[test]
+    fn compass_landed_warnings_are_bounded_for_large_surveys() {
+        let mut dat = String::from(
+            "Test Cave\r\n\
+             SURVEY NAME: Huge\r\n\
+             SURVEY DATE: 7 10 2024\r\n\
+             SURVEY TEAM:\r\n\
+             Tester\r\n\
+             DECLINATION: 0.00  FORMAT: DMMMLUDRLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+             \r\n\
+             FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+             \r\n",
+        );
+        for i in 0..5_000 {
+            dat.push_str(&format!(
+                "S{i} S{} -1.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n",
+                i + 1
+            ));
+        }
+        dat.push_str("\x0c\r\n");
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("huge.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+
+        assert_eq!(configs.len(), 1);
+        assert_eq!(
+            configs[0].landed_warnings.len(),
+            ImportReceipt::MAX_WARNINGS + 1
+        );
+        assert_eq!(
+            configs[0].landed_warnings.last().map(String::as_str),
+            Some("... and 4950 more warnings")
         );
     }
 

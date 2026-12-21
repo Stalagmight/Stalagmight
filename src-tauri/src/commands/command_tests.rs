@@ -1958,6 +1958,7 @@ fn test_import_lines_persists_deferred_new_project() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
         let result =
             import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
@@ -2107,6 +2108,7 @@ fn test_import_lines_provenance_params_decorate_receipt() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
 
         let result = import::import_lines(
@@ -2172,6 +2174,7 @@ fn test_import_lines_sanitizes_hostile_zero_datum_line_name() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
 
         let result = import::import_lines(
@@ -2235,6 +2238,7 @@ fn test_import_lines_without_provenance_params_leaves_receipt_defaults() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
 
         let result =
@@ -2517,6 +2521,7 @@ fn test_import_lines_deferred_save_failure_warns_no_phantom() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
         let result =
             import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
@@ -2640,6 +2645,7 @@ fn test_import_lines_deferred_save_permission_denied_humanizes_no_marker_leak() 
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
         let result =
             import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
@@ -2711,6 +2717,7 @@ fn test_import_lines_deferred_save_generic_open_failure_is_not_a_denial() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
         let result =
             import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
@@ -4750,20 +4757,27 @@ fn test_export_image_fails_no_project() {
 fn test_export_value_histogram_needs_a_project_and_bins_its_stations() {
     use crate::export::color_scale::ExportValueKind;
     let app = app_with_state();
-    assert!(
-        export::export_value_histogram_impl(state(&app).inner(), ExportValueKind::Depth, 16)
-            .is_err()
-    );
+    assert!(export::export_value_histogram_impl(
+        state(&app).inner(),
+        ExportValueKind::Depth,
+        16,
+        None
+    )
+    .is_err());
     create_project(&app);
     create_line_with_shots(&app, vec![shot_data(1.0), shot_data(2.0)]);
     let depth =
-        export::export_value_histogram_impl(state(&app).inner(), ExportValueKind::Depth, 16)
+        export::export_value_histogram_impl(state(&app).inner(), ExportValueKind::Depth, 16, None)
             .expect("depth histogram");
     assert_eq!(depth.counts.len(), 16);
     assert_eq!(depth.counts.iter().sum::<u32>(), 3, "one count per station");
-    let distance =
-        export::export_value_histogram_impl(state(&app).inner(), ExportValueKind::Distance, 4)
-            .expect("distance histogram");
+    let distance = export::export_value_histogram_impl(
+        state(&app).inner(),
+        ExportValueKind::Distance,
+        4,
+        None,
+    )
+    .expect("distance histogram");
     assert_eq!(distance.counts.len(), 4);
     assert_eq!(distance.min, 0.0);
 }

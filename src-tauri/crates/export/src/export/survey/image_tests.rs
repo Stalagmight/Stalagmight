@@ -205,15 +205,265 @@ fn comments_and_stars_are_drawn_once_per_station() {
 fn the_depth_histogram_counts_each_station_once() {
     let Cave { project, .. } = cave();
     let raw = project.raw_positions();
-    let h = export_value_histogram(&project, &raw, &raw, ExportValueKind::Depth, 8, false);
+    let h = export_value_histogram(&project, &raw, &raw, ExportValueKind::Depth, 8, false, None);
     let total: u32 = h.counts.iter().sum();
     assert_eq!(total as usize, project.stations.len());
     assert!(h.min <= 2.0 && h.max >= 9.0, "{h:?}");
-    let d = export_value_histogram(&project, &raw, &raw, ExportValueKind::Distance, 8, false);
+    let d = export_value_histogram(
+        &project,
+        &raw,
+        &raw,
+        ExportValueKind::Distance,
+        8,
+        false,
+        None,
+    );
     let reachable: u32 = d.counts.iter().sum();
     let field = project.distance_field(&raw, None, false);
     let expected = field.iter().filter(|(_, d)| d.is_finite()).count();
     assert_eq!(reachable as usize, expected);
+}
+
+/// The depth histogram excludes hidden lines (matching what the image
+/// renderer draws and normalises across), preserves shared junctions on
+/// visible lines, empties cleanly when every line is hidden, restores on
+/// reveal, and keeps distance on the full graph so hiding an intermediate line
+/// never shortens or breaks a route.
+#[test]
+fn depth_histogram_excludes_hidden_lines_while_distance_uses_full_graph() {
+    use super::super::test_helpers::shot;
+    use crate::export::color_scale::ExportColorScale;
+
+    let mut p = project("Visibility");
+    let shallow_shots = vec![
+        shot(1, 90.0, 10.0, 5.0, 10.0),
+        shot(2, 90.0, 10.0, 10.0, 15.0),
+    ];
+    let shallow = p
+        .add_line(meta("Shallow", "#336699"), StartAt::New, shallow_shots)
+        .unwrap();
+    let entrance = p.line(shallow).unwrap().start;
+    let junction = p.line(shallow).unwrap().station(2).unwrap();
+    p.datums.push(ZeroDatum::new(entrance, gps_at(0.0, 0.0)));
+
+    // Deep line shares `junction` (15 m) with Shallow and descends to 55 m.
+    let deep_shots = vec![
+        shot(3, 0.0, 25.0, 15.0, 35.0),
+        shot(4, 0.0, 25.0, 35.0, 55.0),
+    ];
+    let deep = p
+        .add_line(
+            meta("Deep", "#aa5500"),
+            StartAt::Station(junction),
+            deep_shots,
+        )
+        .unwrap();
+
+    // Downstream line beyond Deep, to prove hiding an intermediate line does
+    // NOT disconnect or shorten distance routes.
+    let deep_end = p.line(deep).unwrap().station(2).unwrap();
+    let beyond_shots = vec![shot(5, 90.0, 15.0, 55.0, 55.0)];
+    let beyond = p
+        .add_line(
+            meta("Beyond", "#558833"),
+            StartAt::Station(deep_end),
+            beyond_shots,
+        )
+        .unwrap();
+
+    let raw = p.raw_positions();
+
+    // 1. All visible: depth spans 5..55 m across all 6 unique stations.
+    let all_depth = export_value_histogram(&p, &raw, &raw, ExportValueKind::Depth, 16, false, None);
+    assert_eq!((all_depth.min, all_depth.max), (5.0, 55.0));
+    assert_eq!(all_depth.counts.iter().sum::<u32>(), 6);
+
+    // 2. Hide Deep and Beyond: depth narrows to 5..15 m, and the shared
+    //    junction at 15 m is still counted once (3 stations on Shallow).
+    let hidden_deep = [deep, beyond];
+    let shallow_only = export_value_histogram(
+        &p,
+        &raw,
+        &raw,
+        ExportValueKind::Depth,
+        16,
+        false,
+        Some(&hidden_deep),
+    );
+    assert_eq!((shallow_only.min, shallow_only.max), (5.0, 15.0));
+    assert_eq!(shallow_only.counts.iter().sum::<u32>(), 3);
+
+    // Confirm byte-exact parity with the rendered SVG under a linear palette:
+    // rendering with Auto levels produces the exact same SVG as passing the
+    // histogram's (min, max) explicitly (whereas the unfixed 5..55 m histogram
+    // would produce much darker strokes for Shallow's 5..15 m passage).
+    use crate::export::color_scale::ExportLevels;
+    let render_with = |levels: Option<ExportLevels>| {
+        generate_svg_string(
+            &p,
+            &ExportImageOptions {
+                format: ImageFormat::Png,
+                color_mode: ColorMode::Depth,
+                depth_scale: Some(ExportColorScale {
+                    palette: Some(vec!["#000000".into(), "#ffffff".into()]),
+                    levels,
+                }),
+                hidden_line_ids: Some(hidden_deep.to_vec()),
+                ..ExportImageOptions::default()
+            },
+        )
+        .unwrap()
+    };
+    let svg_auto = render_with(None);
+    let svg_from_histogram = render_with(Some(ExportLevels {
+        min: shallow_only.min,
+        max: shallow_only.max,
+        gamma: 1.0,
+    }));
+    let svg_full_range = render_with(Some(ExportLevels {
+        min: all_depth.min,
+        max: all_depth.max,
+        gamma: 1.0,
+    }));
+    assert_eq!(svg_auto, svg_from_histogram);
+    assert_ne!(svg_auto, svg_full_range);
+
+    // 3. All hidden: counts are all zero.
+    let all_hidden = [shallow, deep, beyond];
+    let empty_depth = export_value_histogram(
+        &p,
+        &raw,
+        &raw,
+        ExportValueKind::Depth,
+        16,
+        false,
+        Some(&all_hidden),
+    );
+    assert_eq!(empty_depth.counts.len(), 16);
+    assert_eq!(empty_depth.counts.iter().sum::<u32>(), 0);
+
+    // 4. Reveal (empty slice): restores the full 5..55 m range and all 6 stations.
+    let revealed =
+        export_value_histogram(&p, &raw, &raw, ExportValueKind::Depth, 16, false, Some(&[]));
+    assert_eq!(revealed, all_depth);
+
+    // 5. Distance stays on the full graph even when intermediate line `deep` is hidden:
+    //    `Beyond` remains reachable at 85 m (20 + 50 + 15) rather than disconnected.
+    let dist_all =
+        export_value_histogram(&p, &raw, &raw, ExportValueKind::Distance, 16, false, None);
+    let dist_with_mid_hidden = export_value_histogram(
+        &p,
+        &raw,
+        &raw,
+        ExportValueKind::Distance,
+        16,
+        false,
+        Some(&[deep]),
+    );
+    assert_eq!(dist_with_mid_hidden, dist_all);
+    assert_eq!(dist_all.min, 0.0);
+    assert!((dist_all.max - 85.0).abs() < 1e-6, "{dist_all:?}");
+    assert_eq!(dist_all.counts.iter().sum::<u32>(), 6);
+}
+
+/// Unknown/duplicate hidden line ids, extreme bin counts, hidden-line hand Z
+/// offsets, and unpositioned stations (`station_xy == None`) match `sketch()`
+/// without panicking or leaking hidden offsets into the visible extent.
+#[test]
+fn depth_histogram_handles_adversarial_hidden_ids_hand_offsets_and_unpositioned_stations() {
+    use super::super::test_helpers::shot;
+    use crate::models::survey::StationPositions;
+    use crate::models::StationId;
+
+    let mut p = project("AdversarialDepth");
+    let visible = p
+        .add_line(
+            meta("Visible", "#336699"),
+            StartAt::New,
+            vec![shot(1, 90.0, 10.0, 5.0, 15.0)],
+        )
+        .unwrap();
+    let junction = p.line(visible).unwrap().station(1).unwrap();
+    let hidden_line = p
+        .add_line(
+            meta("Hidden", "#aa5500"),
+            StartAt::Station(junction),
+            vec![shot(2, 0.0, 10.0, 15.0, 20.0)],
+        )
+        .unwrap();
+    // Give the hidden line a large vertical hand offset on the shared junction
+    // and its far end; hiding it must keep the visible extent at 5..15 m.
+    let hidden_end = p.line(hidden_line).unwrap().station(1).unwrap();
+    let hline = p.line_mut(hidden_line).unwrap();
+    hline.hand_moves.insert(junction, [0.0, 0.0, 40.0]);
+    hline.hand_moves.insert(hidden_end, [0.0, 0.0, 60.0]);
+
+    let raw = p.raw_positions();
+
+    // Unknown and duplicate ids alongside `hidden_line`, plus extreme bin counts.
+    let noisy = [u32::MAX, 999_999, hidden_line, hidden_line, u32::MAX];
+    let h_min_bins = export_value_histogram(
+        &p,
+        &raw,
+        &raw,
+        ExportValueKind::Depth,
+        0,
+        false,
+        Some(&noisy),
+    );
+    assert_eq!((h_min_bins.min, h_min_bins.max), (5.0, 15.0));
+    assert_eq!(h_min_bins.counts, vec![2]);
+
+    let h_max_bins = export_value_histogram(
+        &p,
+        &raw,
+        &raw,
+        ExportValueKind::Depth,
+        usize::MAX,
+        false,
+        Some(&noisy),
+    );
+    assert_eq!((h_max_bins.min, h_max_bins.max), (5.0, 15.0));
+    assert_eq!(h_max_bins.counts.len(), 1024);
+    assert_eq!(h_max_bins.counts.iter().sum::<u32>(), 2);
+
+    // Custom StationPositions where one station on `visible` has `station_xy == None`
+    // while `station_z == Some(100.0)` - must be skipped just like `sketch()`.
+    struct MissingXy<'a, P: StationPositions> {
+        inner: &'a P,
+        missing: StationId,
+    }
+    impl<P: StationPositions> StationPositions for MissingXy<'_, P> {
+        fn station_xy(&self, id: StationId) -> Option<[f64; 2]> {
+            (id != self.missing)
+                .then(|| self.inner.station_xy(id))
+                .flatten()
+        }
+        fn station_z(&self, id: StationId) -> Option<f64> {
+            if id == self.missing {
+                Some(100.0)
+            } else {
+                self.inner.station_z(id)
+            }
+        }
+    }
+    let partial = MissingXy {
+        inner: &raw,
+        missing: junction,
+    };
+    let h_partial = export_value_histogram(
+        &p,
+        &partial,
+        &raw,
+        ExportValueKind::Depth,
+        8,
+        false,
+        Some(&[hidden_line]),
+    );
+    // Station `junction` (z=100.0, xy=None) is skipped: extent stays 5..15 from
+    // visible's shot readings and station 0, and only 1 positioned station is binned.
+    assert_eq!((h_partial.min, h_partial.max), (5.0, 15.0));
+    assert_eq!(h_partial.counts.iter().sum::<u32>(), 1);
 }
 
 /// Hiding a line leaves it out of the picture.

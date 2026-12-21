@@ -18,11 +18,23 @@ pub const FEET_TO_METERS: f64 = 0.3048;
 /// The project model has no zero-length shot (`create_line` rejects one,
 /// which fails the whole import), so a coincident-station tie - two names for
 /// one point, or a tape reading of 0 - gets this negligible length instead: the
-/// stations stay connected and effectively coincident. Shared so the Walls and
-/// Ariane importers nudge by the same amount (#812). Only the horizontal offset
+/// stations stay connected and effectively coincident. Shared so every importer
+/// and the import funnel nudge by the same amount. Only the horizontal offset
 /// collapses: the depth each end records is kept, so a tie with a depth step
 /// is a vertical shot of one depth difference.
 pub const COINCIDENT_TIE_EPSILON_M: f64 = 0.001;
+
+/// Whether a resolved shot length (meters) is eligible to become a
+/// [`COINCIDENT_TIE_EPSILON_M`] coincident-station tie on import: finite,
+/// non-positive, and within the model's `MAX_MEASUREMENT_M` bound.
+///
+/// Negative lengths past `-MAX_MEASUREMENT_M` (for example `-1,000,010 m`) are
+/// out-of-bounds measurements that the import funnel refuses rather than ties.
+/// Shared by every parser preview/converter and the import funnel so they agree
+/// at every boundary.
+pub fn is_coincident_tie_length(length_m: f64) -> bool {
+    length_m.is_finite() && length_m <= 0.0 && length_m >= -crate::models::survey::MAX_MEASUREMENT_M
+}
 
 /// Trim `s` and return the owned result only when it is non-empty - the survey
 /// parsers' shared "skip blank fields" helper.
@@ -180,5 +192,21 @@ mod tests {
             "the bundled IGRF model does not cover today ({today}); update vendor/igrf \
              to the next IGRF generation (see vendor/igrf/MODIFICATIONS.md)"
         );
+    }
+
+    #[test]
+    fn coincident_tie_length_respects_measurement_bound() {
+        let bound = crate::models::survey::MAX_MEASUREMENT_M;
+        assert!(is_coincident_tie_length(0.0));
+        assert!(is_coincident_tie_length(-0.0));
+        assert!(is_coincident_tie_length(-5.0));
+        assert!(is_coincident_tie_length(-bound));
+        assert!(!is_coincident_tie_length(-bound - 0.001));
+        assert!(!is_coincident_tie_length(-1_000_010.0));
+        assert!(!is_coincident_tie_length(0.001));
+        assert!(!is_coincident_tie_length(10.0));
+        assert!(!is_coincident_tie_length(f64::NAN));
+        assert!(!is_coincident_tie_length(f64::INFINITY));
+        assert!(!is_coincident_tie_length(f64::NEG_INFINITY));
     }
 }

@@ -7,6 +7,7 @@ import type { StationRef } from '../../types/project';
 import type { RemoveClosureNaming } from '../../types/ipc/RemoveClosureNaming';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { useEditingBlocked, isEditingBlockedNow } from '../../hooks/useEditingBlocked';
+import { sameClosureId } from '../../utils/closures';
 import { listNames } from '../../utils/listNames';
 import { StationBlob } from '../common/EntityBlob';
 import { Prose } from '../common/Prose';
@@ -32,13 +33,6 @@ function sameStationRef(a: StationRef, b: StationRef): boolean {
   return a.line_id === b.line_id && a.station_index === b.station_index;
 }
 
-/** Whether two closure ids are one: an id is a bigint from the store and a
- *  plain number from an IPC answer (JSON has no bigint), so compare values,
- *  as the preview's own check does (RS-FX9). */
-function sameClosureId(a: bigint | number | null | undefined, b: bigint | number | null | undefined): boolean {
-  return a !== null && a !== undefined && b !== null && b !== undefined && String(a) === String(b);
-}
-
 /**
  * Remove a loop closure through one of its stations (RS 5.3, 7). Each row is
  * a closure, named by its other end, and says which station comes back when
@@ -61,19 +55,18 @@ export default function RemoveClosureDialog() {
   const closures = useMemo(() => {
     if (!anchorStation) return [];
 
-    const fromDialog = Array.isArray(closuresFromDialog) ? closuresFromDialog : [];
     const fromStation = stations.find((station) =>
       sameStationRef(station.station_ref, anchorStation)
     )?.closures_with ?? [];
 
     const fromStore: ClosureChoice[] = fromStation
-      .filter((closure) => !closure.is_transitive)
+      .filter((closure) => !closure.is_transitive && !sameStationRef(closure.station_ref, anchorStation))
       .map((closure) => ({
         closureId: closure.closure_id,
         stationRef: closure.station_ref,
       }));
 
-    const merged = fromDialog.length > 0 ? fromDialog : fromStore;
+    const merged = Array.isArray(closuresFromDialog) ? closuresFromDialog : fromStore;
     const deduped = new Map<string, ClosureChoice>();
     for (const closure of merged) {
       deduped.set(closure.closureId.toString(), closure);
@@ -121,7 +114,7 @@ export default function RemoveClosureDialog() {
         ),
       )
       .then((answer) => {
-        if (live && answer && String(answer.closure_id) === key) setNaming(answer);
+        if (live && answer && sameClosureId(answer.closure_id, selectedClosure.closureId)) setNaming(answer);
       })
       .catch(() => undefined)
       .finally(() => {
