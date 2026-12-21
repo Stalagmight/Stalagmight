@@ -1,15 +1,15 @@
 /**
- * #841 C1: ignoring and un-ignoring a validation warning are persisted survey
- * edits, so both must check the active edit restriction at invocation time
- * (Closures Computed View, Plan/Export modes, read-only newer-format files,
- * and read-only linked SpeleoDB sessions) AND route backend refusals through
- * one clear explanation with no dirty flag or duplicate error toasts.
+ * Ignoring and un-ignoring a validation warning are persisted survey edits, so
+ * both must check the active edit restriction at invocation time (Closures
+ * Computed View, Plan and Export modes, read-only newer-format files, and
+ * read-only linked SpeleoDB sessions) AND route backend refusals through one
+ * clear explanation with no dirty flag or duplicate error toasts.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../../i18n';
 import { useProjectStore } from '../projectStore';
 import { useSpeleoStore } from '../speleoStore';
-import { useUIStore } from '../uiStore';
+import { useUIStore, TOAST_DEDUP_WINDOW_MS } from '../uiStore';
 import { FILE_STATUS_CLEARED } from '../projectFileStatusActions';
 import {
   EDIT_DISABLED,
@@ -27,6 +27,7 @@ function makeSpeleoLink(overrides: Partial<{
   permission: 'READ_ONLY' | 'READ_AND_WRITE' | 'ADMIN' | null;
   editState: 'read-only' | 'editing';
   unwound: boolean;
+  noAccess: boolean;
 }> = {}) {
   return {
     permission: 'READ_AND_WRITE' as const,
@@ -43,12 +44,24 @@ function makeSpeleoLink(overrides: Partial<{
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 beforeEach(() => {
   ipc.mockReset();
   vi.spyOn(console, 'error').mockImplementation(() => {});
+  const loading = useProjectStore.getState().loading;
   useProjectStore.setState({
     ...FILE_STATUS_CLEARED,
     project: { file_path: '/survey.stalx', created_at: '2026-01-01T00:00:00Z' } as never,
+    loading: { ...loading, clientOpId: 1 },
     databaseOpen: true,
     isDirty: false,
     projectTreeGeneration: 5,
@@ -67,7 +80,11 @@ beforeEach(() => {
   } as never);
 });
 
-describe('projectWarningActions read-only gating (#841 C1)', () => {
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('projectWarningActions read-only gating', () => {
   const cases = [
     {
       name: 'Closures Computed View',
@@ -108,11 +125,38 @@ describe('projectWarningActions read-only gating (#841 C1)', () => {
       expectedNotice: 'Read-only - your SpeleoDB access does not allow editing',
     },
     {
-      name: 'linked SpeleoDB project while signed out',
+      name: 'linked SpeleoDB project with noAccess while signed in',
+      setup: () => useSpeleoStore.setState({
+        link: makeSpeleoLink({ editState: 'read-only', permission: null, noAccess: true }),
+        projectLinkKind: 'remote',
+        session: { loggedIn: true } as never,
+      } as never),
+      expectedNotice: 'Your SpeleoDB account has no access to this project.',
+    },
+    {
+      name: 'linked SpeleoDB project while signed out (loggedIn: false)',
       setup: () => useSpeleoStore.setState({
         link: makeSpeleoLink({ editState: 'read-only', permission: 'READ_AND_WRITE' }),
         projectLinkKind: 'remote',
         session: { loggedIn: false } as never,
+      } as never),
+      expectedNotice: 'Read-only copy - connect to SpeleoDB to edit',
+    },
+    {
+      name: 'linked SpeleoDB project after clearSession (session: null)',
+      setup: () => useSpeleoStore.setState({
+        link: makeSpeleoLink({ editState: 'read-only', permission: 'READ_AND_WRITE' }),
+        projectLinkKind: 'remote',
+        session: null,
+      } as never),
+      expectedNotice: 'Read-only copy - connect to SpeleoDB to edit',
+    },
+    {
+      name: 'linked SpeleoDB project after clearSession with cached READ_ONLY permission',
+      setup: () => useSpeleoStore.setState({
+        link: makeSpeleoLink({ editState: 'read-only', permission: 'READ_ONLY' }),
+        projectLinkKind: 'remote',
+        session: null,
       } as never),
       expectedNotice: 'Read-only copy - connect to SpeleoDB to edit',
     },
@@ -149,35 +193,48 @@ describe('projectWarningActions read-only gating (#841 C1)', () => {
     });
   }
 
-  it('deduplicates repeated blocked invocations into one visible toast', async () => {
+  it('suppresses repeated blocked notices while one is still visible past the burst window', async () => {
+    vi.useFakeTimers();
     useUIStore.setState({ appMode: 'survey', geometryMode: 'closureAdjusted' } as never);
     await useProjectStore.getState().resolveWarning(1, 2, 'AZIMUTH_DEVIATION');
+    const firstId = useUIStore.getState().toasts[0]?.id;
+    expect(firstId).toBeDefined();
+
+    // Advance past the store's burst-dedup window while the warning toast is still on screen.
+    vi.advanceTimersByTime(TOAST_DEDUP_WINDOW_MS + 500);
     await useProjectStore.getState().unresolveWarning(1, 2, 'AZIMUTH_DEVIATION');
 
     expect(ipc).not.toHaveBeenCalled();
     expect(useUIStore.getState().toasts).toHaveLength(1);
+    expect(useUIStore.getState().toasts[0]?.id).toBe(firstId);
     expect(useProjectStore.getState().isDirty).toBe(false);
   });
 
-  it('refuses after a live mode switch from editable Raw Data View to Closures Computed View', async () => {
+  it('succeeds in editable Raw Data View and refuses after switching to Closures Computed View', async () => {
     ipc.mockImplementation(async (command: string) => {
       if (command === 'has_unsaved_changes') return true;
       if (command === 'get_project_warnings') return [];
       return undefined;
     });
 
-    // Switch to read-only before invoking.
-    useUIStore.setState({ appMode: 'survey', geometryMode: 'closureAdjusted' } as never);
-    const ok = await useProjectStore.getState().resolveWarning(1, 2, 'AZIMUTH_DEVIATION');
+    const firstOk = await useProjectStore.getState().resolveWarning(1, 2, 'AZIMUTH_DEVIATION');
+    expect(firstOk).toBe(true);
+    expect(useProjectStore.getState().isDirty).toBe(true);
 
-    expect(ok).toBe(false);
+    // Save/clean, then switch to read-only computed view before invoking again.
+    ipc.mockClear();
+    useProjectStore.setState({ isDirty: false });
+    useUIStore.setState({ appMode: 'survey', geometryMode: 'closureAdjusted' } as never);
+
+    const secondOk = await useProjectStore.getState().unresolveWarning(1, 2, 'AZIMUTH_DEVIATION');
+    expect(secondOk).toBe(false);
     expect(ipc).not.toHaveBeenCalled();
     expect(useProjectStore.getState().isDirty).toBe(false);
     expect(useUIStore.getState().toasts).toHaveLength(1);
   });
 });
 
-describe('projectWarningActions backend refusal and error routing (#841 C1)', () => {
+describe('projectWarningActions backend refusal and session correlation', () => {
   for (const action of ['resolveWarning', 'unresolveWarning'] as const) {
     const call = () => (
       action === 'resolveWarning'
@@ -239,6 +296,50 @@ describe('projectWarningActions backend refusal and error routing (#841 C1)', ()
         expect(toasts).toHaveLength(1);
         expect(toasts[0]?.key).toBe(TOAST_KEYS.WARNING_RESOLVE);
         expect(toasts[0]?.kind).toBe('error');
+      });
+
+      it('drops stale rejection and divergence notices if a different project opened meanwhile', async () => {
+        const pending = deferred<void>();
+        const notifyReverifyDivergence = vi.fn();
+        useSpeleoStore.setState({
+          link: makeSpeleoLink({ editState: 'editing' }),
+          projectLinkKind: 'remote',
+          notifyReverifyDivergence,
+        } as never);
+        ipc.mockReturnValueOnce(pending.promise);
+
+        const inFlight = call();
+        // Switch to another open project while IPC is in flight.
+        const loading = useProjectStore.getState().loading;
+        useProjectStore.setState({
+          project: { file_path: '/other.stalx', created_at: '2026-02-01T00:00:00Z' } as never,
+          loading: { ...loading, clientOpId: loading.clientOpId + 1 },
+          isDirty: false,
+        });
+        pending.reject(`${EDIT_REVERIFY_DIVERGED}: write lock lost`);
+
+        await expect(inFlight).resolves.toBe(false);
+        expect(notifyReverifyDivergence).not.toHaveBeenCalled();
+        expect(useUIStore.getState().toasts).toHaveLength(0);
+        expect(useProjectStore.getState().isDirty).toBe(false);
+      });
+
+      it('returns false and skips state mutation if a different project opened before IPC resolved', async () => {
+        const pending = deferred<void>();
+        ipc.mockReturnValueOnce(pending.promise);
+
+        const inFlight = call();
+        const loading = useProjectStore.getState().loading;
+        useProjectStore.setState({
+          project: { file_path: '/other.stalx', created_at: '2026-02-01T00:00:00Z' } as never,
+          loading: { ...loading, clientOpId: loading.clientOpId + 1 },
+          isDirty: false,
+        });
+        pending.resolve(undefined);
+
+        await expect(inFlight).resolves.toBe(false);
+        expect(useProjectStore.getState().isDirty).toBe(false);
+        expect(ipc).toHaveBeenCalledTimes(1);
       });
     });
   }

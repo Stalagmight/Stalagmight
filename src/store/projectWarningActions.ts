@@ -135,15 +135,17 @@ export function createProjectWarningActions(
           { lineId, shotId, warningCode, comment },
           { purpose: 'acknowledge validation warning', fields: { lineId, shotId, warningCode } },
         );
+        if (isSameSession !== null && !isSameSession()) return false;
+        useSpeleoStore.getState().markForwardEdit();
+        if (isSameSession !== null) await syncDirtyAfterIgnore(isSameSession);
         if (isSameSession === null || isSameSession()) {
-          useSpeleoStore.getState().markForwardEdit();
-          if (isSameSession !== null) await syncDirtyAfterIgnore(isSameSession);
           await get().refreshWarnings();
         }
         return true;
       } catch (e) {
-        // Surface failure once here (including EDIT_DISABLED / READ_ONLY_FILE /
-        // EDIT_REVERIFY_DIVERGED refusals) and leave isDirty untouched (#841 C1).
+        if (isSameSession !== null && !isSameSession()) return false;
+        // Surface failure once here (including read-only and re-verify refusals)
+        // and leave isDirty untouched.
         surfaceWarningMutationError(e, 'detailPanel.warnings.resolveFailed', 'Failed to resolve warning');
         return false;
       }
@@ -158,13 +160,15 @@ export function createProjectWarningActions(
           { lineId, shotId, warningCode },
           { purpose: 'reopen validation warning', fields: { lineId, shotId, warningCode } },
         );
+        if (isSameSession !== null && !isSameSession()) return false;
+        useSpeleoStore.getState().markForwardEdit();
+        if (isSameSession !== null) await syncDirtyAfterIgnore(isSameSession);
         if (isSameSession === null || isSameSession()) {
-          useSpeleoStore.getState().markForwardEdit();
-          if (isSameSession !== null) await syncDirtyAfterIgnore(isSameSession);
           await get().refreshWarnings();
         }
         return true;
       } catch (e) {
+        if (isSameSession !== null && !isSameSession()) return false;
         surfaceWarningMutationError(e, 'detailPanel.warnings.unresolveFailed', 'Failed to unresolve warning');
         return false;
       }

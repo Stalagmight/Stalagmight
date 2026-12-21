@@ -249,7 +249,7 @@ test.describe('DetailPanel footer verbs are gated when editing is blocked', () =
     expect(await readGeometryMode(page)).toBe('closureAdjusted');
   });
 
-  test('warning Ignore and resolved-warning Undo are disabled across read-only states (#841 C1)', async ({ page }) => {
+  test('warning Ignore and resolved-warning Undo are disabled across read-only states', async ({ page }) => {
     const { lineId, shotId } = await seedIds(page);
     await seedEligibleClosure(page, lineId);
 

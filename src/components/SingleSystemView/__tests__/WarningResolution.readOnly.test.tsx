@@ -1,5 +1,5 @@
 /**
- * #841 C1 component tests:
+ * Warning resolution and Warnings tab read-only gating component tests:
  * - WarningResolution disables Ignore alongside measurement fixes in every
  *   read-only state (Closures Computed View, Plan/Export mode, read-only file,
  *   linked SpeleoDB read-only), clears selection across mode switches, keeps
@@ -141,7 +141,7 @@ beforeEach(() => {
   } as never);
 });
 
-describe('WarningResolution read-only gating (#841 C1)', () => {
+describe('WarningResolution read-only gating', () => {
   it('disables all fixes, Ignore, and Apply in Closures Computed View with an inline notice', () => {
     useUIStore.setState({ appMode: 'survey', geometryMode: 'closureAdjusted' } as never);
 
@@ -316,7 +316,7 @@ describe('WarningResolution read-only gating (#841 C1)', () => {
   });
 });
 
-describe('DetailPanel Warnings tab Undo read-only gating (#841 C1)', () => {
+describe('DetailPanel Warnings tab Undo read-only gating', () => {
   it('disables Undo on resolved warnings in Closures Computed View, read-only file, and linked read-only', async () => {
     useProjectStore.setState({ warnings: [resolvedAzimuthWarning] });
     useUIStore.setState({ appMode: 'survey', geometryMode: 'closureAdjusted' } as never);

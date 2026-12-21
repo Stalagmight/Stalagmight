@@ -35,7 +35,7 @@ import { useProjectStore } from '../store/projectStore';
 import i18n from '../i18n';
 import { showBlockedNotice, showReadOnlyFileNotice } from '../utils/blockedNotice';
 import { READ_ONLY_EDIT_NOTICE, READ_ONLY_FILE_NOTICE } from '../utils/editErrors';
-import { permissionAtLeast } from '../utils/speleoPermission';
+import { speleoReadOnlyReason, speleoReadOnlyReasonKey } from '../utils/speleoReadOnlyReason';
 import type { Permission } from '../types/ipc.generated';
 
 /**
@@ -120,16 +120,16 @@ function blockedNotice(
   appMode: AppMode,
   speleoReadOnly: boolean,
   fileReadOnly: boolean,
-  speleoLink: { permission: Permission | null } | null,
+  speleoLink: { permission: Permission | null; noAccess: boolean } | null,
   speleoSession: { loggedIn: boolean } | null,
 ): string | null {
   if (fileReadOnly) return READ_ONLY_FILE_NOTICE();
   if (speleoReadOnly) {
-    if (speleoLink?.permission && !permissionAtLeast(speleoLink.permission, 'READ_AND_WRITE')) {
-      return i18n.t('speleodb.cachedCopies.viewOnly');
-    }
-    if (speleoLink && speleoSession && !speleoSession.loggedIn) {
-      return i18n.t('speleodb.cachedCopies.readOnlySignedOut');
+    if (speleoLink !== null) {
+      const reason = speleoReadOnlyReason(speleoLink, speleoSession);
+      if (reason === 'signed_out') return i18n.t(speleoReadOnlyReasonKey(reason));
+      if (speleoLink.noAccess) return i18n.t('speleodb.workspace.disabled.noAccess');
+      if (reason !== null) return i18n.t(speleoReadOnlyReasonKey(reason));
     }
     return READ_ONLY_EDIT_NOTICE();
   }

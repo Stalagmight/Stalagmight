@@ -354,8 +354,8 @@ export function WarningResolution({
       id: 'ignore',
       label: t('detailPanel.warnings.resolveOptions.ignore'),
       ignore: true,
-      // An ignore is persisted survey content (plan 6.5): it requires both an
-      // open database (saved project) and an editable state (#841 C1).
+      // An ignore is persisted survey content: it requires both an open
+      // database (saved project) and an editable state.
       disabled: !projectSaved || editingBlocked,
     };
     // Errors are never ignorable (issue #57): offer Ignore only for advisory
@@ -739,10 +739,10 @@ export function WarningResolution({
     if (opt.disabled) return 'failed';
 
     if (opt.ignore) {
-      // The backend can refuse (e.g. the shot no longer exists, lock lost, or
-      // read-only file): only count it resolved if it actually persisted
-      // (#57 #1). Failure and read-only refusal notices are owned by
-      // `resolveWarning` so a denied ignore never double-toasts (#841 C1).
+      // The backend can refuse (for example, the shot no longer exists, lock
+      // was lost, or the file is read-only): only count it resolved if it
+      // actually persisted. Failure and read-only refusal notices are owned by
+      // `resolveWarning` so a denied ignore never double-toasts.
       const ok = await resolveWarning(warning.lineId, warning.shotId, warning.code);
       return ok ? 'resolved' : 'failed';
     }
