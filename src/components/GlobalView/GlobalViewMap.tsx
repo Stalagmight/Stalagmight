@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback, useState, forwardRef, useImperativeHandle } from 'react';
+import { useEffect, useMemo, useRef, useCallback, useState, forwardRef, useImperativeHandle } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as maplibregl from 'maplibre-gl';
 import type { ProjectMetadata } from '../../types/project';
@@ -137,6 +137,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
   const markersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
   const surveyLayerRef = useRef<GlobalSurveyLayer | null>(null);
   const errorPopupRef = useRef<maplibregl.Popup | null>(null);
+  const errorPopupFilePathRef = useRef<string | null>(null);
   const markerTooltipRef = useRef<HTMLDivElement | null>(null);
   const contextMenuOpenRef = useRef(false);
   const [mapLoaded, setMapLoaded] = useState(false);
@@ -159,6 +160,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     selectSystem,
     toggleSystemSelection,
     cancelPendingLoads,
+    invalidationVersion,
   } = useGlobalViewStore();
 
   // View mode state (persisted in localStorage)
@@ -173,8 +175,15 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
   // source simplification) has no vector-tile equivalent, so there is nothing
   // left for an FPS monitor to throttle.
 
-  // Filter to only projects with GPS coordinates (null check only, no sentinel)
-  const gpsProjects = projects.filter((p) => p.gps_center !== null);
+  // Filter to only projects with GPS coordinates (null check only, no sentinel).
+  // Memoized on `projects` so geometryStates updates (such as a damaged project
+  // settling into 'error') do not produce a new array identity and re-trigger
+  // the viewport lazy-loader in a tight retry loop.
+  const gpsProjects = useMemo(
+    () => projects.filter((p) => p.gps_center !== null),
+    [projects],
+  );
+  const hasGpsProjects = gpsProjects.length > 0;
 
   // Store gpsProjects and geometryData in refs for imperative handle
   const gpsProjectsRef = useRef(gpsProjects);
@@ -324,10 +333,13 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     }
   }, [calculateRawBounds, addPaddingToBounds, calculateHardBounds]);
 
-  // Initialize map
+  // Initialize map whenever GPS projects exist (and tear it down cleanly if
+  // the last GPS project is restored to a pre-GPS copy or removed, so a later
+  // 0 -> 1 transition mounts a fresh MapLibre instance instead of a blank canvas).
   useEffect(() => {
-    if (!mapContainer.current || map.current) return;
+    if (!hasGpsProjects || !mapContainer.current || map.current) return;
 
+    let disposed = false;
     const bounds = calculateBounds();
     const defaultCenter = bounds.getCenter();
 
@@ -379,6 +391,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
       setWebgl2Unavailable(true);
       return;
     }
+    setWebgl2Unavailable(false);
     map.current = created;
 
     // Disable rotation
@@ -405,9 +418,10 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     );
 
     map.current.on('load', () => {
+      if (disposed || !map.current) return;
       // Fit to bounds after load only if no persisted state
       // (persisted state is already applied via initial center/zoom)
-      if (gpsProjects.length > 0 && map.current && !persistedState) {
+      if (gpsProjectsRef.current.length > 0 && !persistedState) {
         map.current.fitBounds(bounds, { padding: 50, maxZoom: 15 });
       }
 
@@ -444,7 +458,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
         // Only apply if still in survey mode (user may have toggled to markers while map was loading)
         if (pendingGeometryRef.current && pendingGeometryRef.current.size > 0 && viewModeRef.current === 'survey') {
           const systems: SystemGeometry[] = [];
-          for (const project of gpsProjects) {
+          for (const project of gpsProjectsRef.current) {
             const geometry = pendingGeometryRef.current.get(project.file_path);
             if (geometry) {
               systems.push({ metadata: project, geometry });
@@ -562,6 +576,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     const detachDragReleaseForwarder = attachDragReleaseForwarder(() => map.current);
 
     return () => {
+      disposed = true;
       detachDragReleaseForwarder();
       // Clean up rubber-band handler and any pending idle listener
       if (rubberBandIdleHandler && map.current) {
@@ -576,6 +591,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
       // Clean up error popup
       errorPopupRef.current?.remove();
       errorPopupRef.current = null;
+      errorPopupFilePathRef.current = null;
       // Clean up marker tooltip
       markerTooltipRef.current?.remove();
       markerTooltipRef.current = null;
@@ -584,8 +600,10 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
       markersRef.current.clear();
       map.current?.remove();
       map.current = null;
+      setMapLoaded(false);
+      setWebgl2Unavailable(false);
     };
-  }, []);
+  }, [hasGpsProjects]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Reload stale satellite tiles after offline→online recovery
   const tileReloadGeneration = useNetworkStore((s) => s.tileReloadGeneration);
@@ -614,7 +632,14 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
 
   // Update survey layer when geometry data changes (from props)
   useEffect(() => {
-    if (geometryData.size === 0) return;
+    if (geometryData.size === 0) {
+      pendingGeometryRef.current = null;
+      // Clear stale lines if the last cached system was invalidated/removed
+      if (surveyLayerRef.current?.hasData()) {
+        surveyLayerRef.current.update([]);
+      }
+      return;
+    }
 
     // Build system geometry array
     const systems: SystemGeometry[] = [];
@@ -638,7 +663,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
   // Update survey layer selection when selected systems change (from store)
   useEffect(() => {
     surveyLayerRef.current?.setSelectedSystems(selectedSystemIds);
-  }, [selectedSystemIds]);
+  }, [selectedSystemIds, mapLoaded]);
 
   // Apply theme colors to survey layer when theme changes
   useEffect(() => {
@@ -652,7 +677,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     if (surveyLayerRef.current) {
       surveyLayerRef.current.setPrecision(precision);
     }
-  }, [precision]);
+  }, [precision, mapLoaded]);
 
   // Sync search filter to survey layer (searchTerm is owned by GlobalView, passed as prop)
   useEffect(() => {
@@ -737,7 +762,20 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     return () => {
       map.current?.off('moveend', handleMoveEnd);
     };
-  }, [mapLoaded, gpsProjects, loadGeometryBatch, viewMode]);
+  }, [mapLoaded, gpsProjects, loadGeometryBatch, viewMode, invalidationVersion]);
+
+  // Dismiss an open error popup if that project recovered or left the GPS list
+  useEffect(() => {
+    const popupPath = errorPopupFilePathRef.current;
+    if (!popupPath) return;
+    const state = geometryStates.get(popupPath)?.state;
+    const stillOnMap = gpsProjects.some((p) => p.file_path === popupPath);
+    if (state !== 'error' || !stillOnMap) {
+      errorPopupRef.current?.remove();
+      errorPopupRef.current = null;
+      errorPopupFilePathRef.current = null;
+    }
+  }, [geometryStates, gpsProjects]);
 
   // Show error popup for a failed geometry load
   const showErrorPopup = useCallback((filePath: string, name: string, error: string, lng: number, lat: number) => {
@@ -767,7 +805,7 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     pathDiv.textContent = filePath;
     container.appendChild(pathDiv);
 
-    errorPopupRef.current = new maplibregl.Popup({
+    const popup = new maplibregl.Popup({
       closeButton: true,
       closeOnClick: true,
       maxWidth: '320px',
@@ -776,6 +814,14 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
       .setLngLat([lng, lat])
       .setDOMContent(container)
       .addTo(map.current);
+    popup.on('close', () => {
+      if (errorPopupRef.current === popup) {
+        errorPopupRef.current = null;
+        errorPopupFilePathRef.current = null;
+      }
+    });
+    errorPopupRef.current = popup;
+    errorPopupFilePathRef.current = filePath;
   }, [t]);
 
   // Update markers when projects or selection changes

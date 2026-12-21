@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
@@ -134,8 +134,9 @@ fn private_dir(opts: &OpenOptions) -> std::io::Result<tempfile::TempDir> {
 /// here.
 fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyError> {
     sniff(copy)?;
+    let expires = Instant::now().checked_add(opts.sqlite_deadline);
     let max_value_bytes = i32::try_from(opts.max_file_bytes).unwrap_or(i32::MAX);
-    let (schema_version, history) = inspect(copy, max_value_bytes)?;
+    let (schema_version, history) = inspect(copy, max_value_bytes, expires)?;
     if schema_version > SCHEMA_VERSION {
         return Err(LegacyError::NewerSchema {
             found: schema_version,
@@ -143,7 +144,8 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
         });
     }
 
-    let db = Database::open_existing_untrusted(copy, max_value_bytes, opts.sqlite_deadline)
+    let remaining = remaining_budget(expires, opts.sqlite_deadline)?;
+    let db = Database::open_existing_untrusted(copy, max_value_bytes, remaining)
         .map_err(|e| LegacyError::from_load(&e))?;
     let mut project = db.load_project().map_err(|e| LegacyError::from_load(&e))?;
     let loaded_modified_at = project.modified_at;
@@ -207,6 +209,11 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
             .load_speleo_undo_watermark()
             .map_err(|e| LegacyError::from_load(&e))?,
     };
+    // Verify the deadline before dropping `db`: best-effort queries above
+    // (`backfill_resolved_warning_uuids`, `unrecognised_shot_kinds`,
+    // `load_display_settings`) discard SQLite errors, so an interrupt there
+    // must not return a silently truncated LegacySurvey.
+    remaining_budget(expires, opts.sqlite_deadline)?;
     drop(db);
 
     let (adjusted_positions, adjustment_failures) = if opts.with_adjusted {
@@ -289,16 +296,30 @@ fn sniff(copy: &Path) -> Result<(), LegacyError> {
     }
 }
 
-/// Refuse schema objects that would run file-chosen SQL, and read the
-/// stamped schema version and the history row counts, before anything
-/// migrates the copy. Read-write, so a hot journal is rolled back first, as
-/// the app's own open would.
-fn inspect(copy: &Path, max_value_bytes: i32) -> Result<(i32, HistoryPresence), LegacyError> {
+fn remaining_budget(expires: Option<Instant>, fallback: Duration) -> Result<Duration, LegacyError> {
+    let Some(deadline) = expires else {
+        return Ok(fallback);
+    };
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(LegacyError::Corrupt(
+            "interrupted: SQLite deadline exceeded".to_string(),
+        ));
+    }
+    Ok(deadline.saturating_duration_since(now))
+}
+
+fn open_inspection_connection(
+    copy: &Path,
+    max_value_bytes: i32,
+    expires: Option<Instant>,
+) -> Result<rusqlite::Connection, LegacyError> {
     use rusqlite::config::DbConfig;
     use rusqlite::limits::Limit;
 
+    remaining_budget(expires, Duration::ZERO)?;
     let sql = |e: rusqlite::Error| LegacyError::from_sqlite(&e);
-    let conn = rusqlite::Connection::open_with_flags(
+    let mut conn = rusqlite::Connection::open_with_flags(
         copy,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
@@ -309,8 +330,28 @@ fn inspect(copy: &Path, max_value_bytes: i32) -> Result<(i32, HistoryPresence), 
         .map_err(sql)?;
     conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, max_value_bytes)
         .map_err(sql)?;
-    conn.execute_batch("PRAGMA mmap_size = 0; PRAGMA cell_size_check = ON;")
-        .map_err(sql)?;
+    if let Some(deadline) = expires {
+        conn.progress_handler(1_000, Some(move || Instant::now() >= deadline))
+            .map_err(sql)?;
+    }
+    conn.execute_batch(
+        "PRAGMA mmap_size = 0; PRAGMA cell_size_check = ON; PRAGMA temp_store = FILE;",
+    )
+    .map_err(sql)?;
+    Ok(conn)
+}
+
+/// Refuse schema objects that would run file-chosen SQL, and read the
+/// stamped schema version and the history row counts, before anything
+/// migrates the copy. Read-write, so a hot journal is rolled back first, as
+/// the app's own open would.
+fn inspect(
+    copy: &Path,
+    max_value_bytes: i32,
+    expires: Option<Instant>,
+) -> Result<(i32, HistoryPresence), LegacyError> {
+    let sql = |e: rusqlite::Error| LegacyError::from_sqlite(&e);
+    let conn = open_inspection_connection(copy, max_value_bytes, expires)?;
 
     if let Some(refused) = refused_schema_object(&conn).map_err(sql)? {
         return Err(LegacyError::RefusedSchema(refused));
@@ -330,6 +371,7 @@ fn inspect(copy: &Path, max_value_bytes: i32) -> Result<(i32, HistoryPresence), 
         )));
     }
     if stamped > 0 {
+        remaining_budget(expires, Duration::ZERO)?;
         return Ok((stamped, history));
     }
     let has_column: i64 = conn
@@ -340,6 +382,7 @@ fn inspect(copy: &Path, max_value_bytes: i32) -> Result<(i32, HistoryPresence), 
         )
         .map_err(sql)?;
     if has_column == 0 {
+        remaining_budget(expires, Duration::ZERO)?;
         return Ok((0, history));
     }
     let claimed: Option<i32> = conn
@@ -351,6 +394,7 @@ fn inspect(copy: &Path, max_value_bytes: i32) -> Result<(i32, HistoryPresence), 
             e => Err(e),
         })
         .map_err(sql)?;
+    remaining_budget(expires, Duration::ZERO)?;
     Ok((claimed.unwrap_or(0).max(0), history))
 }
 
@@ -412,4 +456,85 @@ fn derive_missing_shot_uuids(project: &mut LegacyProject) -> BTreeSet<(LineId, S
         }
     }
     derived
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "unit tests fail loudly on setup or assertion errors"
+)]
+mod tests {
+    use super::{inspect, open_inspection_connection, remaining_budget};
+    use crate::{write_v18, LegacyError, LegacyExtras, LegacyProject, SUPPORTED_SCHEMA_VERSION};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn remaining_budget_handles_expired_active_and_unbounded_deadlines() {
+        let past = Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap();
+        let err = remaining_budget(Some(past), Duration::from_secs(10)).unwrap_err();
+        assert!(
+            matches!(&err, LegacyError::Corrupt(msg) if msg.contains("interrupted")),
+            "{err}"
+        );
+
+        let future = Instant::now() + Duration::from_secs(5);
+        let rem = remaining_budget(Some(future), Duration::ZERO).unwrap();
+        assert!(rem > Duration::ZERO && rem <= Duration::from_secs(5));
+
+        let unbounded = remaining_budget(None, Duration::MAX).unwrap();
+        assert_eq!(unbounded, Duration::MAX);
+    }
+
+    #[test]
+    fn inspect_aborts_when_deadline_is_already_expired() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("newer.stalx");
+        let project = LegacyProject::new("DeadlineCheck".to_string(), None);
+        std::fs::write(
+            &path,
+            write_v18(&project, &LegacyExtras::default()).unwrap(),
+        )
+        .unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", SUPPORTED_SCHEMA_VERSION + 1)
+            .unwrap();
+
+        let err = inspect(&path, i32::MAX, Some(Instant::now())).unwrap_err();
+        assert!(
+            matches!(&err, LegacyError::Corrupt(msg) if msg.contains("interrupted")),
+            "expected deadline interrupt inside inspect, got: {err}"
+        );
+    }
+
+    #[test]
+    fn inspection_connection_interrupts_long_running_query_on_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slow.stalx");
+        let project = LegacyProject::new("SlowQuery".to_string(), None);
+        std::fs::write(
+            &path,
+            write_v18(&project, &LegacyExtras::default()).unwrap(),
+        )
+        .unwrap();
+
+        let expires = Some(Instant::now() + Duration::from_millis(100));
+        let conn = open_inspection_connection(&path, i32::MAX, expires).unwrap();
+        let err = conn
+            .query_row(
+                "WITH RECURSIVE cnt(x) AS (
+                    SELECT 1 UNION ALL SELECT x + 1 FROM cnt
+                 ) SELECT SUM(x) FROM cnt",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::OperationInterrupted),
+            "expected progress_handler to interrupt long query, got: {err}"
+        );
+    }
 }

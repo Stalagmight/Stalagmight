@@ -4,8 +4,9 @@ use crate::core::{CommandResult, ValidationWarning, WarningSeverity};
 use crate::models::{GpsBounds, ProjectMetadata};
 use crate::persistence::migrate::legacy_header;
 use crate::persistence::stalx_v2::{
-    self, decode, encode, probe_path_listing, rename_project, sniff, write_atomic, DecodeOptions,
-    Fingerprint, Format, Guard, Header, History, Mode, Summary, WriteError, MAX_PROJECT_FILE_BYTES,
+    self, decode, encode, probe_path_listing, read_capped, rename_project, sniff, write_atomic,
+    DecodeOptions, Fingerprint, Format, Guard, Header, History, Mode, Summary, WriteError,
+    MAX_PROJECT_FILE_BYTES, MAX_V2_FILE_BYTES,
 };
 
 use super::legacy_upgrade::{self, UpgradeError};
@@ -795,6 +796,16 @@ pub(super) fn rename_write_failure(e: &WriteError) -> CommandResult {
 /// The Recents entry of the file at `path`, from its header (see
 /// [`AppState::get_recent_projects`]).
 fn recent_metadata(path: &Path) -> Result<ProjectMetadata, String> {
+    recent_metadata_with_max_v2_bytes(path, MAX_V2_FILE_BYTES)
+}
+
+/// [`recent_metadata`] with an explicit byte cap for the headerless-v2 decode
+/// fallback (production passes [`MAX_V2_FILE_BYTES`]; tests pin the exact
+/// boundary without writing 256 MiB).
+pub(super) fn recent_metadata_with_max_v2_bytes(
+    path: &Path,
+    max_v2_bytes: u64,
+) -> Result<ProjectMetadata, String> {
     // Display only: the listing read stops at the first survey member (a
     // file that puts its link after the body is listed without it).
     let header = probe_path_listing(path).map_err(|e| e.to_string())?;
@@ -812,10 +823,14 @@ fn recent_metadata(path: &Path) -> Result<ProjectMetadata, String> {
     let (summary, project, speleodb) = if let (Some(summary), Some(project)) = (summary, project) {
         (summary, project, speleodb)
     } else {
-        // A version 2 file without a usable header: decode it (rare; a
-        // third-party writer may leave the cache out).
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let decoded = decode(&bytes, &DecodeOptions::default()).map_err(|e| e.to_string())?;
+        // A version 2 file without a usable header: decode it under the v2
+        // byte cap (rare; a third-party writer may leave the cache out).
+        let bytes = read_capped(path, max_v2_bytes).map_err(|e| e.to_string())?;
+        let decode_opts = DecodeOptions {
+            max_file_bytes: max_v2_bytes,
+            ..DecodeOptions::default()
+        };
+        let decoded = decode(&bytes, &decode_opts).map_err(|e| e.to_string())?;
         let link = decoded.extras.speleodb.clone();
         let p = &decoded.project;
         (

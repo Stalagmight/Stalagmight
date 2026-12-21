@@ -4,8 +4,8 @@
 use crate::{DatumRole, StationRef};
 
 use super::ops_test_helpers::{
-    assert_shifted, assert_still, assert_valid, branch, free_line, gps_at, ok, origin, run, xy,
-    xy_all,
+    assert_shifted, assert_still, assert_valid, branch, free_line, gps_at, near, ok, origin, run,
+    xy, xy_all,
 };
 use super::test_helpers::{at, project};
 use super::{AnchorReport, ClosureEnd, NameAnswers, OpError};
@@ -624,4 +624,138 @@ fn a_command_without_collisions_takes_no_rename() {
         not_asked
     );
     assert_eq!(p, merged);
+}
+
+/// Detaching a zero-shot waypoint from a junction keeps its horizontal (X, Y)
+/// position whether the detached station is restored from merge history,
+/// freshly minted, or given back to the other side when the detached line
+/// keeps the junction, and when the parent line is held by a datum. Asserts X
+/// and Y independently of depth.
+#[test]
+fn detaching_a_zero_shot_waypoint_keeps_its_horizontal_position() {
+    let mut shot_at_5m = run(90.0, 1, 100.0);
+    shot_at_5m[0].depth_in = 5.0;
+    shot_at_5m[0].depth_out = 5.0;
+
+    // Case 1 (restored ID): waypoint merged onto Main/1 keeping Main/1, then detached.
+    {
+        let mut p = project();
+        let main = free_line(&mut p, [0.0, 0.0], shot_at_5m.clone());
+        let main_end = at(&p, main, 1);
+        let wp = free_line(&mut p, [100.0, 0.0], Vec::new());
+        let wp0 = at(&p, wp, 0);
+        ok(p.merge_stations(main_end, wp0, main_end, &[]));
+        near(xy(&p, main_end), [100.0, 0.0], TOL, "at junction");
+
+        let out = ok(p.detach_line(main_end, wp, &[], None));
+        assert_valid(&p);
+        assert!(out.value.restored && !out.value.kept);
+        assert_eq!(out.value.new_station, wp0);
+        near(xy(&p, main_end), [100.0, 0.0], TOL, "main end stays");
+        near(
+            xy(&p, wp0),
+            [100.0, 0.0],
+            TOL,
+            "detached restored waypoint stays at (100, 0)",
+        );
+    }
+
+    // Case 3 (fresh ID): waypoint started directly at Main/1 (both native), then detached.
+    {
+        let mut p = project();
+        let main = free_line(&mut p, [0.0, 0.0], shot_at_5m.clone());
+        let main_end = at(&p, main, 1);
+        let wp = branch(&mut p, main_end, Vec::new());
+        near(xy(&p, main_end), [100.0, 0.0], TOL, "at junction");
+
+        let out = ok(p.detach_line(main_end, wp, &[], None));
+        assert_valid(&p);
+        assert!(!out.value.restored && !out.value.kept);
+        let fresh = out.value.new_station;
+        assert_eq!(at(&p, wp, 0), fresh);
+        near(xy(&p, main_end), [100.0, 0.0], TOL, "main end stays");
+        near(
+            xy(&p, fresh),
+            [100.0, 0.0],
+            TOL,
+            "detached fresh waypoint stays at (100, 0)",
+        );
+    }
+
+    // Case 2 (kept = true): two zero-shot waypoints merged at (100, 0); detaching
+    // the native one restores the archived waypoint onto its own singleton node.
+    {
+        let mut p = project();
+        let w1 = free_line(&mut p, [100.0, 0.0], Vec::new());
+        let w2 = free_line(&mut p, [100.0, 0.0], Vec::new());
+        let (s1, s2) = (at(&p, w1, 0), at(&p, w2, 0));
+        ok(p.merge_stations(s1, s2, s1, &[]));
+
+        let out = ok(p.detach_line(s1, w1, &[], None));
+        assert_valid(&p);
+        assert!(out.value.kept && out.value.restored);
+        assert_eq!(out.value.new_station, s2);
+        near(xy(&p, s1), [100.0, 0.0], TOL, "kept waypoint stays");
+        near(
+            xy(&p, s2),
+            [100.0, 0.0],
+            TOL,
+            "restored sibling waypoint stays at (100, 0)",
+        );
+    }
+
+    // Datum-held parent line: Main/0 has a zero datum, Main/1 is at (100, 0).
+    // Detaching the zero-shot waypoint leaves it datum-less with a placement at (100, 0).
+    {
+        let mut p = project();
+        let main = free_line(&mut p, [0.0, 0.0], shot_at_5m);
+        let (main_start, main_end) = (at(&p, main, 0), at(&p, main, 1));
+        ok(p.set_datum(main_start, None, origin(), None));
+        let wp = branch(&mut p, main_end, Vec::new());
+        near(xy(&p, main_end), [100.0, 0.0], TOL, "at junction");
+
+        let out = ok(p.detach_line(main_end, wp, &[], None));
+        assert_valid(&p);
+        let fresh = out.value.new_station;
+        near(xy(&p, main_end), [100.0, 0.0], TOL, "datum-held main end");
+        near(
+            xy(&p, fresh),
+            [100.0, 0.0],
+            TOL,
+            "waypoint detached from datum-held main stays at (100, 0)",
+        );
+    }
+}
+
+/// A zero-shot waypoint archived inside a former junction whose own native
+/// line was later deleted still keeps the outer junction's horizontal position
+/// when detached.
+#[test]
+fn detaching_a_zero_shot_waypoint_after_deleting_intermediate_line_keeps_its_xy() {
+    let mut p = project();
+    let main = free_line(&mut p, [0.0, 0.0], run(90.0, 1, 100.0));
+    let main_end = at(&p, main, 1);
+    let mid = free_line(&mut p, [100.0, 0.0], run(0.0, 1, 10.0));
+    let mid0 = at(&p, mid, 0);
+    let wp = free_line(&mut p, [100.0, 0.0], Vec::new());
+    let wp0 = at(&p, wp, 0);
+
+    // Archive wp0 inside mid0, then archive mid0 (holding wp0) inside main_end.
+    ok(p.merge_stations(mid0, wp0, mid0, &[]));
+    ok(p.merge_stations(main_end, mid0, main_end, &[]));
+    // Delete mid so mid0's record loses its line and wp0 promotes under main_end.
+    p.delete_line(mid).unwrap();
+    assert_valid(&p);
+
+    let out = ok(p.detach_line(main_end, wp, &[], None));
+    assert_valid(&p);
+    assert_eq!(out.value.new_station, wp0);
+    assert_eq!(at(&p, wp, 0), wp0);
+    near(xy(&p, main_end), [100.0, 0.0], TOL, "main end stays");
+    near(
+        xy(&p, wp0),
+        [100.0, 0.0],
+        TOL,
+        "detached nested waypoint stays at (100, 0)",
+    );
 }

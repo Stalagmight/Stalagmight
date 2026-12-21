@@ -339,3 +339,24 @@ fn a_header_out_of_canonical_form_is_still_read_to_its_end() {
         assert_eq!(probe_path(&path).unwrap(), header, "{shape}");
     }
 }
+
+/// An oversized (> 256 MiB) v2 file without a body member in its first 64 KiB
+/// stops after the first chunk instead of doubling up to 256 MiB.
+#[test]
+fn an_oversized_v2_file_without_early_body_stops_at_the_first_chunk() {
+    const FIRST: usize = 64 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("padded-oversized.stalx");
+    std::fs::write(&path, b"{\"format\":\"stalx\",\"version\":2,\"pad\":\"").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(super::MAX_V2_FILE_BYTES + 1)
+        .unwrap();
+
+    let (header, read) = super::probe::probe_path_counting(&path).unwrap();
+    assert_eq!(header.format, Format::V2);
+    assert!(header.summary.is_none());
+    assert_eq!(read, FIRST, "must not grow past the first 64 KiB chunk");
+}

@@ -1045,6 +1045,419 @@ fn a_missing_project_takes_the_backups_permissions() {
     assert_eq!(mode, 0o604);
 }
 
+fn set_readonly(path: &Path, readonly: bool) {
+    let mut permissions = std::fs::metadata(path).unwrap().permissions();
+    permissions.set_readonly(readonly);
+    std::fs::set_permissions(path, permissions).unwrap();
+}
+
+/// A read-only backup must not leave read-only staged temp files behind when a
+/// later step fails (validation, safety-copy install after parking, or final
+/// project replacement).
+#[test]
+fn a_failed_restore_from_a_readonly_backup_leaves_no_temp_files() {
+    // 1. Replacement fails after staging and creating a new safety copy.
+    {
+        let dir = TempDir::new().unwrap();
+        let (project, backup) = cave(&dir);
+        set_readonly(&backup, true);
+        block_the_rename_onto(&project);
+        let before = snapshot(dir.path());
+
+        let err = state()
+            .restore_project_from_backup(&project, &backup)
+            .unwrap_err();
+        assert!(
+            err.starts_with("Not restored: could not replace cave.stalx (")
+                && err.ends_with("). Nothing was changed."),
+            "{err}"
+        );
+        assert_eq!(
+            snapshot(dir.path()),
+            before,
+            "failed replacement must leave no orphan temp file and change nothing"
+        );
+        set_readonly(&backup, false);
+    }
+
+    // 2. Replacement fails after staging and parking a pre-existing read-only
+    //    safety copy: the parked copy returns with its read-only attribute
+    //    intact and no temp file stays behind.
+    {
+        let dir = TempDir::new().unwrap();
+        let (project, backup) = cave(&dir);
+        let safety = project_file(dir.path(), "cave.stalx.pre-restore", "Previous");
+        set_readonly(&backup, true);
+        set_readonly(&safety, true);
+        block_the_rename_onto(&project);
+        let before = snapshot(dir.path());
+
+        let err = state()
+            .restore_project_from_backup(&project, &backup)
+            .unwrap_err();
+        assert!(
+            err.starts_with("Not restored: could not replace cave.stalx (")
+                && err.ends_with("). Nothing was changed."),
+            "{err}"
+        );
+        assert_eq!(
+            snapshot(dir.path()),
+            before,
+            "failed replacement with parked safety copy must leave no orphan temp file"
+        );
+        assert!(
+            std::fs::metadata(&safety).unwrap().permissions().readonly(),
+            "parked safety copy keeps its original read-only attribute on rollback"
+        );
+        set_readonly(&backup, false);
+        set_readonly(&safety, false);
+    }
+
+    // 3. Safety-copy install fails right after parking: both staged files are
+    //    cleaned up and the parked safety copy returns with its read-only
+    //    attribute intact.
+    {
+        let dir = TempDir::new().unwrap();
+        let (project, backup) = cave(&dir);
+        let safety = project_file(dir.path(), "cave.stalx.pre-restore", "Previous");
+        set_readonly(&backup, true);
+        set_readonly(&safety, true);
+        block_the_rename_onto(&safety);
+        let before = snapshot(dir.path());
+
+        let err = state()
+            .restore_project_from_backup(&project, &backup)
+            .unwrap_err();
+        assert!(
+            err.starts_with("Not restored: could not keep a copy of cave.stalx as ")
+                && err.ends_with("). Nothing was changed."),
+            "{err}"
+        );
+        assert_eq!(
+            snapshot(dir.path()),
+            before,
+            "failed safety-copy install after parking must leave no orphan temp file"
+        );
+        assert!(
+            std::fs::metadata(&safety).unwrap().permissions().readonly(),
+            "parked safety copy keeps its original read-only attribute after failed safety install"
+        );
+        set_readonly(&backup, false);
+        set_readonly(&safety, false);
+    }
+
+    // 4. Validation fails after staging a corrupt read-only backup.
+    {
+        let dir = TempDir::new().unwrap();
+        let project = project_file(dir.path(), "cave.stalx", "Current");
+        let corrupt_backup = dir.path().join("cave.stalx.backup.bad");
+        std::fs::write(&corrupt_backup, invalid_v2_bytes()).unwrap();
+        set_readonly(&corrupt_backup, true);
+        let before = snapshot(dir.path());
+
+        let err = state()
+            .restore_project_from_backup(&project, &corrupt_backup)
+            .unwrap_err();
+        assert!(err.contains("Not restored:"), "{err}");
+        assert_eq!(
+            snapshot(dir.path()),
+            before,
+            "validation failure after staging a read-only backup must leave no orphan temp file"
+        );
+        set_readonly(&corrupt_backup, false);
+    }
+}
+
+/// Replacing a read-only project (with or without an existing read-only safety
+/// copy) must not leave orphaned temp files when replacement fails.
+#[test]
+fn a_failed_restore_over_a_readonly_project_leaves_no_temp_files() {
+    for with_safety in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let (project, backup) = cave(&dir);
+        let safety = pre_restore_path(&project);
+        if with_safety {
+            std::fs::write(&safety, v2_bytes("Previous")).unwrap();
+            set_readonly(&safety, true);
+        }
+        set_readonly(&project, true);
+        block_the_rename_onto(&project);
+        let before = snapshot(dir.path());
+
+        let err = state()
+            .restore_project_from_backup(&project, &backup)
+            .unwrap_err();
+        assert!(
+            err.starts_with("Not restored: could not replace cave.stalx (")
+                && err.ends_with("). Nothing was changed."),
+            "with_safety={with_safety}: {err}"
+        );
+        assert_eq!(
+            snapshot(dir.path()),
+            before,
+            "with_safety={with_safety}: failed replacement over read-only project must clean up"
+        );
+        if with_safety {
+            assert!(
+                std::fs::metadata(&safety).unwrap().permissions().readonly(),
+                "parked safety copy keeps its read-only attribute on rollback"
+            );
+        }
+
+        set_readonly(&project, false);
+        if with_safety {
+            set_readonly(&safety, false);
+        }
+    }
+}
+
+/// A successful restore from a read-only backup with a pre-existing read-only
+/// safety copy cleanly discards the parked copy without leaving `.previous-*`
+/// or `.restore-*` temp files behind.
+#[test]
+fn a_successful_restore_discards_a_parked_readonly_safety_copy() {
+    let dir = TempDir::new().unwrap();
+    let (project, backup) = cave(&dir);
+    let safety = project_file(dir.path(), "cave.stalx.pre-restore", "Ancient");
+    set_readonly(&backup, true);
+    set_readonly(&safety, true);
+
+    state()
+        .restore_project_from_backup(&project, &backup)
+        .unwrap();
+
+    assert_eq!(label(&project), "Older");
+    assert_eq!(label(&safety), "Current");
+    assert_eq!(label(&backup), "Older");
+    assert!(
+        std::fs::metadata(&backup).unwrap().permissions().readonly(),
+        "the backup itself is only read"
+    );
+    assert_eq!(
+        names(dir.path()),
+        ["cave.stalx", "cave.stalx.backup", "cave.stalx.pre-restore"],
+        "parked read-only safety copy and staged temp files must all be gone"
+    );
+    #[cfg(not(unix))]
+    {
+        assert!(!std::fs::metadata(&project)
+            .unwrap()
+            .permissions()
+            .readonly());
+        assert!(!std::fs::metadata(&safety).unwrap().permissions().readonly());
+    }
+
+    set_readonly(&backup, false);
+}
+
+/// Restoring a read-only legacy SQLite backup with a read-only armed rollback
+/// journal folds the journal into a writable private copy and leaves no orphan
+/// files behind.
+#[test]
+fn a_readonly_legacy_backup_with_readonly_journal_restores_cleanly() {
+    let dir = TempDir::new().unwrap();
+    let project = project_file(dir.path(), "cave.stalx", "Current");
+    let backup = legacy_file(dir.path(), "cave.stalx.backup", "Committed");
+    let journal = dir.path().join("cave.stalx.backup-journal");
+    interrupt_a_write_on(&backup);
+    set_readonly(&backup, true);
+    set_readonly(&journal, true);
+
+    state()
+        .restore_project_from_backup(&project, &backup)
+        .unwrap();
+
+    assert_eq!(label(&project), "Committed");
+    assert_eq!(label(&pre_restore_path(&project)), "Current");
+    assert_eq!(
+        names(dir.path()),
+        [
+            "cave.stalx",
+            "cave.stalx.backup",
+            "cave.stalx.backup-journal",
+            "cave.stalx.pre-restore",
+        ]
+    );
+    assert!(std::fs::metadata(&backup).unwrap().permissions().readonly());
+    assert!(std::fs::metadata(&journal)
+        .unwrap()
+        .permissions()
+        .readonly());
+
+    set_readonly(&backup, false);
+    set_readonly(&journal, false);
+}
+
+/// A legacy backup whose sidecar exceeds the project byte cap (tested via a
+/// sparse file) is refused before copying into the temp folder, and a symlinked
+/// sidecar is refused as not a regular file.
+#[cfg(unix)]
+#[test]
+fn settled_bytes_refuses_oversized_or_symlinked_sidecars() {
+    let dir = TempDir::new().unwrap();
+    let backup = legacy_file(dir.path(), "cave.stalx.backup", "Committed");
+    let main = std::fs::read(&backup).unwrap();
+
+    // 1. Oversized sparse `-journal` is refused upfront before writing into temp.
+    let journal = dir.path().join("cave.stalx.backup-journal");
+    let file = std::fs::File::create(&journal).unwrap();
+    file.set_len(stalx_v2::MAX_PROJECT_FILE_BYTES + 1).unwrap();
+    drop(file);
+    let err = super::legacy_upgrade::settled_bytes(&main, &backup).unwrap_err();
+    assert!(err.contains("is larger than"), "{err}");
+    std::fs::remove_file(&journal).unwrap();
+
+    // 2. Symlinked `-journal` is refused rather than followed.
+    let target = dir.path().join("outside.bin");
+    std::fs::write(&target, b"target").unwrap();
+    std::os::unix::fs::symlink(&target, &journal).unwrap();
+    let err = super::legacy_upgrade::settled_bytes(&main, &backup).unwrap_err();
+    assert!(err.contains("not a regular file"), "{err}");
+}
+
+/// Unix control: a failed restore from a read-only backup cleans up and leaves
+/// the project's, backup's and read-only safety copy's POSIX mode bits
+/// untouched.
+#[cfg(unix)]
+#[test]
+fn unix_failed_restore_preserves_modes_and_cleans_up() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = TempDir::new().unwrap();
+    let (project, backup) = cave(&dir);
+    let safety = project_file(dir.path(), "cave.stalx.pre-restore", "Previous");
+    std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(&safety, std::fs::Permissions::from_mode(0o400)).unwrap();
+    block_the_rename_onto(&project);
+    let before = snapshot(dir.path());
+
+    let err = state()
+        .restore_project_from_backup(&project, &backup)
+        .unwrap_err();
+    assert!(
+        err.starts_with("Not restored: could not replace cave.stalx (")
+            && err.ends_with("). Nothing was changed."),
+        "{err}"
+    );
+    assert_eq!(snapshot(dir.path()), before);
+
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&project), 0o640);
+    assert_eq!(mode(&backup), 0o444);
+    assert_eq!(mode(&safety), 0o400);
+}
+
+/// Unix control (Linux): copying permissions onto the restored file and safety
+/// copy preserves only `rwx` bits and strips special mode bits (e.g. sticky),
+/// both when replacing an existing project and when restoring a missing one.
+/// Linux-only because BSD/macOS kernels refuse non-root sticky bits on regular
+/// files with `EFTYPE`.
+#[cfg(target_os = "linux")]
+#[test]
+fn unix_restore_strips_special_mode_bits() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let full_mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+
+    // 1. Existing project with sticky bit -> both restored project and safety copy strip it.
+    {
+        let dir = TempDir::new().unwrap();
+        let (project, backup) = cave(&dir);
+        std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o1640)).unwrap();
+        assert_eq!(full_mode(&project), 0o1640);
+
+        state()
+            .restore_project_from_backup(&project, &backup)
+            .unwrap();
+
+        assert_eq!(full_mode(&project), 0o640);
+        assert_eq!(full_mode(&pre_restore_path(&project)), 0o640);
+    }
+
+    // 2. Missing project with sticky bit on backup -> restored project strips it.
+    {
+        let dir = TempDir::new().unwrap();
+        let backup = project_file(dir.path(), "cave.stalx.backup", "Older");
+        std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o1604)).unwrap();
+        assert_eq!(full_mode(&backup), 0o1604);
+        let project = dir.path().join("cave.stalx");
+
+        state()
+            .restore_project_from_backup(&project, &backup)
+            .unwrap();
+
+        assert_eq!(full_mode(&project), 0o604);
+    }
+}
+
+/// Windows OS-level: genuine replacement failures after staging (a sharing
+/// violation on a writable project, and access denied on a read-only project
+/// with a read-only parked safety copy) leave no orphaned temporary files and
+/// keep original files and attributes untouched.
+#[cfg(windows)]
+#[test]
+fn windows_os_replacement_failure_with_readonly_backup_leaves_no_temp_files() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_SHARE_READ: u32 = 0x1;
+
+    // 1. Ordinary replacement failure on a writable project (another handle
+    //    allows reading for the safety copy but denies delete/replace).
+    let dir = TempDir::new().unwrap();
+    let (project, backup) = cave(&dir);
+    set_readonly(&backup, true);
+    let before = snapshot(dir.path());
+
+    let err = {
+        let _lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&project)
+            .unwrap();
+        state()
+            .restore_project_from_backup(&project, &backup)
+            .unwrap_err()
+    };
+    assert!(
+        err.starts_with("Not restored: could not replace cave.stalx (")
+            && err.ends_with("). Nothing was changed."),
+        "{err}"
+    );
+    assert_eq!(
+        snapshot(dir.path()),
+        before,
+        "sharing-violation replacement failure must leave no orphan temp file"
+    );
+
+    // 2. Replacement failure over a read-only project with an existing
+    //    read-only safety copy parked during step 2.
+    let safety = project_file(dir.path(), "cave.stalx.pre-restore", "Previous");
+    set_readonly(&safety, true);
+    set_readonly(&project, true);
+    let before = snapshot(dir.path());
+
+    let err = state()
+        .restore_project_from_backup(&project, &backup)
+        .unwrap_err();
+    assert!(
+        err.starts_with("Not restored: could not replace cave.stalx (")
+            && err.ends_with("). Nothing was changed."),
+        "{err}"
+    );
+    assert_eq!(
+        snapshot(dir.path()),
+        before,
+        "read-only project replacement failure must restore parked safety copy and leave no orphan temp file"
+    );
+    assert!(
+        std::fs::metadata(&safety).unwrap().permissions().readonly(),
+        "parked safety copy keeps its read-only attribute on rollback"
+    );
+
+    set_readonly(&project, false);
+    set_readonly(&backup, false);
+    set_readonly(&safety, false);
+}
+
 // --- list_project_backups -------------------------------------------------
 
 fn offered(path: &Path) -> Vec<String> {

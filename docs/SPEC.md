@@ -3301,16 +3301,19 @@ salvage export for a SQLite one.
   station" or Ignore. The Ignore is kept on that shot, so if the piece later gains
   an earlier line the warning moves to that line's first shot and shows again. A
   project with no zero datum at all gets none
-- A junction whose depth readings disagree (`JUNCTION_DEPTH_SPREAD`): a station on
-  two or more lines whose readings (each incoming shot's depth out, each outgoing
-  shot's depth in) span more than 0.5 m (`JUNCTION_DEPTH_SPREAD_M`, the threshold
-  the Merge dialog uses to name the depths). The station's depth is their mean, so
-  a reading off by metres moves it silently otherwise. One warning per junction,
-  on the shot arriving at it on its first line that has one, else on a shot
-  leaving it under `JUNCTION_DEPTH_SPREAD_START` (so two junctions never share an
-  Ignore), naming the junction, the spread and the mean. Advisory; it resolves
-  with "Go to station" (the junction) or Ignore. The threshold is fixed, not a
-  `settings.validation` key
+- A junction or aligned tie group whose depth readings disagree
+  (`JUNCTION_DEPTH_SPREAD`): a merged junction, or stations joined transitively
+  by rigid ties or aligned snaps (two or more slots sharing depth), whose
+  readings (each incoming shot's depth out, each outgoing shot's depth in) span
+  more than 0.5 m (`JUNCTION_DEPTH_SPREAD_M`, the threshold the Merge dialog
+  uses to name the depths). The group's depth is their mean, so a reading off by
+  metres moves it silently otherwise. One warning per group, on the shot
+  arriving at it on its first slot in sorted order that has one, else on a shot
+  leaving it under `JUNCTION_DEPTH_SPREAD_START` (so two groups never share an
+  Ignore), naming the anchored slot's station, the spread and the mean. Non-
+  finite readings raise `NON_FINITE_VALUE` instead of a spread row. Advisory; it
+  resolves with "Go to station" (the anchored slot) or Ignore. The threshold is
+  fixed, not a `settings.validation` key
 
 ---
 

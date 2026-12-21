@@ -585,3 +585,286 @@ fn correction_to_hold_is_the_frame_change_formula() {
     let held = p.correction_to_hold(1, [base[0] + 3.0, base[1]]).unwrap();
     assert!((held[0] - 3.0).abs() < 1e-9 && held[1].abs() < 1e-9);
 }
+
+#[test]
+fn detaching_a_singleton_line_keeps_its_former_junction_xy() {
+    let mut p = project();
+    let main = add(&mut p, StartAt::New, vec![flat(90.0, 100.0)]);
+    let main_end = at(&p, main, 1);
+    let waypoint = add(&mut p, StartAt::Station(main_end), Vec::new());
+    p.set_placement(at(&p, main, 0), 0.0, 0.0).unwrap();
+
+    let fresh = p.mint_station("1").unwrap();
+    let (before, _) = edit_and_settle(
+        &mut p,
+        &EditContext::line(waypoint).with_renamed(main_end, fresh),
+        |p| {
+            replace_station(p, main_end, fresh, Some(waypoint));
+        },
+    );
+    assert_eq!(p.topology().components().len(), 2);
+    let after = p.raw_positions();
+    assert_xy_near(xy_of(&after, main_end), [100.0, 0.0], TOL, "main end stays");
+    assert_xy_near(
+        xy_of(&after, fresh),
+        before.position(main_end).unwrap(),
+        TOL,
+        "detached singleton stays at former junction",
+    );
+    let [bx, by] = before.position(main_end).unwrap();
+    assert_eq!(
+        p.placements,
+        vec![
+            Placement {
+                station: at(&p, main, 0),
+                x: 0.0,
+                y: 0.0,
+            },
+            Placement {
+                station: fresh,
+                x: bx,
+                y: by,
+            },
+        ]
+    );
+}
+
+#[test]
+fn detaching_a_singleton_across_chained_rename_and_reidentify_keeps_its_xy() {
+    let mut p = project();
+    let main = add(&mut p, StartAt::New, vec![flat(90.0, 100.0)]);
+    let main_end = at(&p, main, 1);
+    let waypoint = add(&mut p, StartAt::Station(main_end), Vec::new());
+    p.set_placement(at(&p, main, 0), 0.0, 0.0).unwrap();
+
+    let mid = p.mint_station("mid").unwrap();
+    let final_id = p.mint_station("wp").unwrap();
+    let ctx = EditContext::line(waypoint)
+        .with_renamed(main_end, mid)
+        .with_reidentified(&[(mid, final_id)]);
+    let (before, _) = edit_and_settle(&mut p, &ctx, |p| {
+        p.stations.remove(&mid);
+        replace_station(p, main_end, final_id, Some(waypoint));
+    });
+    let after = p.raw_positions();
+    assert_xy_near(
+        xy_of(&after, final_id),
+        before.position(main_end).unwrap(),
+        TOL,
+        "chained renamed -> reidentified singleton keeps former junction xy",
+    );
+}
+
+#[test]
+fn detaching_a_singleton_during_a_frame_change_translates_with_the_frame() {
+    let mut p = project();
+    let main = add(&mut p, StartAt::New, vec![flat(90.0, 100.0)]);
+    let main_start = at(&p, main, 0);
+    let main_end = at(&p, main, 1);
+    let waypoint = add(&mut p, StartAt::Station(main_end), Vec::new());
+    p.set_placement(main_start, 25.0, -10.0).unwrap();
+
+    let fresh = p.mint_station("wp").unwrap();
+    let ctx = EditContext::line(waypoint).with_renamed(main_end, fresh);
+    let (_, report) = edit_and_settle(&mut p, &ctx, |p| {
+        replace_station(p, main_end, fresh, Some(waypoint));
+        // Adding a first datum on main_start shifts the whole survey by (-25, +10).
+        p.push_datum(ZeroDatum::new(main_start, gps(20.0, -87.0)));
+    });
+    assert!(report.frame_changed);
+    assert_xy_near(report.translation, [-25.0, 10.0], TOL, "frame shift");
+    let after = p.raw_positions();
+    assert_xy_near(xy_of(&after, main_end), [100.0, 0.0], TOL, "main end");
+    assert_xy_near(
+        xy_of(&after, fresh),
+        [100.0, 0.0],
+        TOL,
+        "detached singleton translates rigidly with frame change",
+    );
+}
+
+#[test]
+fn combine_style_detached_singleton_branch_keeps_its_former_junction_xy() {
+    // Mirrors Combine's EditContext shape when a tear leaves a singleton branch
+    // on `rest_node` outside the explicitly placed `joined` component.
+    let mut p = project();
+    let main = add(&mut p, StartAt::New, vec![flat(90.0, 100.0)]);
+    let main_start = at(&p, main, 0);
+    let main_end = at(&p, main, 1);
+    let branch = add(&mut p, StartAt::Station(main_end), Vec::new());
+    p.set_placement(main_start, 0.0, 0.0).unwrap();
+
+    let rest_node = p.mint_station("wp").unwrap();
+    let ctx = EditContext::line(main)
+        .with_renamed(main_end, rest_node)
+        .with_placed(main_start);
+    let (before, _) = edit_and_settle(&mut p, &ctx, |p| {
+        replace_station(p, main_end, rest_node, Some(branch));
+        p.placements = vec![Placement {
+            station: main_start,
+            x: 10.0,
+            y: 20.0,
+        }];
+    });
+    let after = p.raw_positions();
+    assert_xy_near(xy_of(&after, main_start), [10.0, 20.0], TOL, "joined moved");
+    assert_xy_near(
+        xy_of(&after, rest_node),
+        before.position(main_end).unwrap(),
+        TOL,
+        "detached singleton branch stays at pre-edit junction xy",
+    );
+}
+
+#[test]
+fn multi_hop_reidentification_preserves_placement_and_position() {
+    // 2-station line: final_id > s1, so keeping the placement on final_id
+    // proves post_edit_id followed both hops instead of falling back to s1.
+    {
+        let mut p = project();
+        let line = add(&mut p, StartAt::New, vec![flat(90.0, 40.0)]);
+        let s0 = at(&p, line, 0);
+        p.set_placement(s0, 30.0, -15.0).unwrap();
+
+        let mid = p.mint_station("mid").unwrap();
+        let final_id = p.mint_station("final").unwrap();
+        let ctx = EditContext::none().with_reidentified(&[(s0, mid), (mid, final_id)]);
+        let (before, _) = edit_and_settle(&mut p, &ctx, |p| {
+            p.stations.remove(&mid);
+            replace_station(p, s0, final_id, None);
+        });
+        assert_eq!(
+            p.placements,
+            vec![Placement {
+                station: final_id,
+                x: 30.0,
+                y: -15.0,
+            }]
+        );
+        assert_xy_near(
+            xy_of(&p.raw_positions(), final_id),
+            before.position(s0).unwrap(),
+            TOL,
+            "2-hop reidentified station keeps its pre-edit xy",
+        );
+    }
+
+    // Singleton line: no neighbour exists, so keeping (30, -15) proves
+    // pre_edit_id followed both hops instead of falling back to the origin.
+    {
+        let mut p = project();
+        let line = add(&mut p, StartAt::New, Vec::new());
+        let s0 = at(&p, line, 0);
+        p.set_placement(s0, 30.0, -15.0).unwrap();
+
+        let mid = p.mint_station("mid").unwrap();
+        let final_id = p.mint_station("final").unwrap();
+        let ctx = EditContext::none().with_reidentified(&[(s0, mid), (mid, final_id)]);
+        let (before, _) = edit_and_settle(&mut p, &ctx, |p| {
+            p.stations.remove(&mid);
+            replace_station(p, s0, final_id, None);
+        });
+        assert_eq!(
+            p.placements,
+            vec![Placement {
+                station: final_id,
+                x: 30.0,
+                y: -15.0,
+            }]
+        );
+        assert_xy_near(
+            xy_of(&p.raw_positions(), final_id),
+            before.position(s0).unwrap(),
+            TOL,
+            "2-hop reidentified singleton keeps its pre-edit xy",
+        );
+    }
+}
+
+#[test]
+fn multi_hop_renamed_singleton_keeps_its_original_junction_xy() {
+    let mut p = project();
+    let main = add(&mut p, StartAt::New, vec![flat(90.0, 100.0)]);
+    let main_end = at(&p, main, 1);
+    let waypoint = add(&mut p, StartAt::Station(main_end), Vec::new());
+    p.set_placement(at(&p, main, 0), 0.0, 0.0).unwrap();
+
+    let mid = p.mint_station("mid").unwrap();
+    let final_id = p.mint_station("wp").unwrap();
+    let ctx = EditContext::line(waypoint)
+        .with_renamed(main_end, mid)
+        .with_renamed(mid, final_id);
+    let (before, _) = edit_and_settle(&mut p, &ctx, |p| {
+        p.stations.remove(&mid);
+        replace_station(p, main_end, final_id, Some(waypoint));
+    });
+    assert_xy_near(
+        xy_of(&p.raw_positions(), final_id),
+        before.position(main_end).unwrap(),
+        TOL,
+        "2-hop renamed singleton stays at original junction xy",
+    );
+}
+
+#[test]
+fn datum_origins_recognises_placement_datum_across_chained_rename_and_reidentify() {
+    // Subcase 1: renamed (main_end -> mid) then reidentified (mid -> final_id).
+    {
+        let mut p = project();
+        let main = add(&mut p, StartAt::New, vec![flat(90.0, 100.0)]);
+        let main_end = at(&p, main, 1);
+        let wp = add(&mut p, StartAt::Station(main_end), Vec::new());
+        p.push_datum(ZeroDatum::new(at(&p, main, 0), gps(20.0, -87.0)));
+        let other = add(&mut p, StartAt::New, vec![flat(0.0, 10.0)]);
+        let mut d = ZeroDatum::new(at(&p, other, 0), gps(20.001, -87.001));
+        d.correction = Some([3.0, -4.0]);
+        p.push_datum(d);
+        // Move the second datum onto main_end (as a separate piece's placement datum).
+        p.datums.remove(0);
+        p.datums[0].station = main_end;
+        p.datums[0].via = Some(wp);
+        p.placements.clear();
+        p.set_placement(at(&p, other, 0), 0.0, 0.0).unwrap();
+
+        let mid = p.mint_station("mid").unwrap();
+        let final_id = p.mint_station("wp").unwrap();
+        let ctx = EditContext::line(wp)
+            .with_renamed(main_end, mid)
+            .with_reidentified(&[(mid, final_id)]);
+        let (_, report) = edit_and_settle(&mut p, &ctx, |p| {
+            p.stations.remove(&mid);
+            replace_station(p, main_end, final_id, Some(wp));
+            p.datums[0].station = final_id;
+        });
+        assert!(!report.frame_changed);
+        assert!(report.placed_on_gps.is_empty());
+        assert_eq!(p.datums[0].correction, Some([3.0, -4.0]));
+    }
+
+    // Subcase 2: 2-hop renamed (main_end -> mid -> final_id).
+    {
+        let mut p = project();
+        let main = add(&mut p, StartAt::New, vec![flat(90.0, 100.0)]);
+        let main_end = at(&p, main, 1);
+        let wp = add(&mut p, StartAt::Station(main_end), Vec::new());
+        let mut d = ZeroDatum::new(main_end, gps(20.001, -87.001));
+        d.via = Some(wp);
+        d.correction = Some([2.5, 1.5]);
+        p.push_datum(d);
+        p.placements.clear();
+
+        let mid = p.mint_station("mid").unwrap();
+        let final_id = p.mint_station("wp").unwrap();
+        let ctx = EditContext::line(wp)
+            .with_renamed(main_end, mid)
+            .with_renamed(mid, final_id);
+        let (_, report) = edit_and_settle(&mut p, &ctx, |p| {
+            p.stations.remove(&mid);
+            replace_station(p, main_end, final_id, Some(wp));
+            p.datums[0].station = final_id;
+        });
+        assert!(!report.frame_changed);
+        assert!(report.placed_on_gps.is_empty());
+        assert_eq!(p.datums[0].correction, Some([2.5, 1.5]));
+    }
+}

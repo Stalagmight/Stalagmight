@@ -48,27 +48,8 @@ impl Fingerprint {
     /// Read a file of at most `max_bytes` and fingerprint it in one go (what
     /// an open does). A larger file is refused before it is read.
     pub fn read(path: &Path, max_bytes: u64) -> std::io::Result<(Vec<u8>, Self)> {
-        use std::io::Read as _;
-        let mut file = File::open(path)?;
-        let metadata = file.metadata()?;
-        let too_large = || {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "the file is larger than {} MiB, the most Stalagmight reads",
-                    max_bytes / (1024 * 1024)
-                ),
-            )
-        };
-        if metadata.len() > max_bytes {
-            return Err(too_large());
-        }
-        let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        std::io::Read::take(&mut file, max_bytes.saturating_add(1)).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > max_bytes {
-            return Err(too_large());
-        }
-        let fingerprint = Self::of(&bytes, metadata.modified().ok());
+        let (bytes, modified) = read_capped_with_modified(path, max_bytes)?;
+        let fingerprint = Self::of(&bytes, modified);
         Ok((bytes, fingerprint))
     }
 
@@ -76,6 +57,45 @@ impl Fingerprint {
     pub fn same_content(&self, other: &Self) -> bool {
         self.len == other.len && self.sha256 == other.sha256
     }
+}
+
+/// Read a file of at most `max_bytes` into memory without hashing it. A file
+/// whose size exceeds `max_bytes` is refused before allocating or reading, and
+/// the stream itself is capped at `max_bytes + 1` bytes so a file growing
+/// mid-read is still refused.
+pub fn read_capped(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    read_capped_with_modified(path, max_bytes).map(|(bytes, _)| bytes)
+}
+
+fn read_capped_with_modified(
+    path: &Path,
+    max_bytes: u64,
+) -> std::io::Result<(Vec<u8>, Option<SystemTime>)> {
+    use std::io::Read as _;
+    const MIB: u64 = 1024 * 1024;
+    let mut file = File::open(path)?;
+    let metadata = file.metadata()?;
+    let too_large = || {
+        let limit = if max_bytes >= MIB && max_bytes.is_multiple_of(MIB) {
+            format!("{} MiB", max_bytes / MIB)
+        } else {
+            format!("{max_bytes} bytes")
+        };
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("the file is larger than {limit}, the most Stalagmight reads"),
+        )
+    };
+    if metadata.len() > max_bytes {
+        return Err(too_large());
+    }
+    let initial_cap = usize::try_from(metadata.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    std::io::Read::take(&mut file, max_bytes.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(too_large());
+    }
+    Ok((bytes, metadata.modified().ok()))
 }
 
 /// What the destination must hold just before the rename.

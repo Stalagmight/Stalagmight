@@ -54,7 +54,7 @@
 //! made read-only).
 
 use std::fmt;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::persistence::legacy_settle;
@@ -253,15 +253,55 @@ pub(super) fn settled_bytes(main: &[u8], beside: &Path) -> Result<Vec<u8>, Strin
         .map_err(|e| format!("could not create a private folder: {e}"))?;
     let copy = dir.path().join("project.stalx");
     std::fs::write(&copy, main).map_err(|e| format!("could not copy the file: {e}"))?;
+    let mut remaining = MAX_PROJECT_FILE_BYTES.saturating_sub(main.len() as u64);
+    let over_cap = |path: &Path| {
+        format!(
+            "{} is larger than {} MiB, the most Stalagmight reads",
+            path.display(),
+            MAX_PROJECT_FILE_BYTES / (1024 * 1024)
+        )
+    };
     for suffix in legacy_settle::SIDECARS {
         let from = sidecar_path(beside, suffix);
-        if from.is_file() {
-            std::fs::copy(&from, sidecar_path(&copy, suffix))
-                .map_err(|e| format!("could not copy {}: {e}", from.display()))?;
+        match std::fs::symlink_metadata(&from) {
+            Ok(meta) if !meta.is_file() => {
+                return Err(format!("{} is not a regular file", from.display()));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("could not read {}: {e}", from.display())),
         }
+        // Stream into a freshly created file instead of `std::fs::copy`:
+        // on Windows `std::fs::copy` preserves `FILE_ATTRIBUTE_READONLY`,
+        // which would stop `legacy_settle::settle` from removing the copy
+        // and leak the temp directory. Check length upfront against the
+        // shared byte budget so a sparse or oversized sidecar is refused
+        // before writing into the temp folder.
+        let src = std::fs::File::open(&from)
+            .map_err(|e| format!("could not read {}: {e}", from.display()))?;
+        let src_meta = src
+            .metadata()
+            .map_err(|e| format!("could not read {}: {e}", from.display()))?;
+        if !src_meta.is_file() {
+            return Err(format!("{} is not a regular file", from.display()));
+        }
+        if src_meta.len() > remaining {
+            return Err(over_cap(&from));
+        }
+        let dest = sidecar_path(&copy, suffix);
+        let mut dst = std::fs::File::create(&dest)
+            .map_err(|e| format!("could not copy {}: {e}", from.display()))?;
+        let copied = std::io::copy(&mut src.take(remaining.saturating_add(1)), &mut dst)
+            .map_err(|e| format!("could not copy {}: {e}", from.display()))?;
+        if copied > remaining {
+            return Err(over_cap(&from));
+        }
+        remaining = remaining.saturating_sub(copied);
     }
     legacy_settle::settle(&copy).map_err(|e| format!("{e:#}"))?;
-    std::fs::read(&copy).map_err(|e| format!("could not read the settled copy: {e}"))
+    Fingerprint::read(&copy, MAX_PROJECT_FILE_BYTES)
+        .map(|(bytes, _)| bytes)
+        .map_err(|e| format!("could not read the settled copy: {e}"))
 }
 
 /// Step 2: put `whole` (the settled original) in place of `original`, which
