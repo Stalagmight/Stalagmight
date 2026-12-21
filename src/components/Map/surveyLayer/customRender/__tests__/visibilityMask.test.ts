@@ -34,7 +34,7 @@ import {
 } from '../visibilityMask';
 import { FakeGl, FakeWebGLBuffer } from './fakeGl';
 
-const themeColors = getMapThemeColors('dark');
+const themeColors = getMapThemeColors();
 
 function baseColorCtx() {
   return {
@@ -148,10 +148,10 @@ class TrackingGl extends FakeGl {
     target: number,
     dstByteOffset: number,
     src: ArrayBufferView,
-    srcOffset?: number,
+    _srcOffset?: number,
     length?: number,
   ): void {
-    super.bufferSubData(target, dstByteOffset, src, srcOffset, length);
+    super.bufferSubData(target, dstByteOffset, src);
     const elemBytes = (src as unknown as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1;
     const bytes = length !== undefined ? length * elemBytes : src.byteLength;
     this.bufferSubDataLog.push({ dstByteOffset, bytes });
@@ -634,15 +634,18 @@ describe('SurveyLabelController & buildLabelDescriptors visibility mask (#844 P7
       station_b: { line_id: 2, station_index: 0 },
       error_percentage: 2.5,
       misclosure_distance: 1.5,
+      horizontal_misclosure: 1.2,
+      vertical_misclosure: 0.9,
       path_length: 60,
       is_aligned: false,
+      strategy: 'LeastSquaresWeighted' as const,
     };
     const errors = {
       metrics: {
-        azDiff: new Float32Array(data.shotCount),
-        incDiff: new Float32Array(data.shotCount),
-        incDepthDiff: new Float32Array(data.shotCount),
-        lenDepthExcess: new Float32Array(data.shotCount),
+        azDelta: new Float32Array(data.shotCount),
+        pitchDelta: new Float32Array(data.shotCount),
+        inclDepthDelta: new Float32Array(data.shotCount),
+        lengthDelta: new Float32Array(data.shotCount),
       },
       scores: {
         shotScore: new Float32Array(data.shotCount),
@@ -661,11 +664,11 @@ describe('SurveyLabelController & buildLabelDescriptors visibility mask (#844 P7
           azimuth: { min: 0, warn: 5, max: 15 },
           inclination: { min: 0, warn: 5, max: 15 },
           inclinationDepth: { min: 0, warn: 1, max: 3 },
-          lengthDepth: { min: 0, warn: 0.5, max: 1.5 },
+          length: { min: 0, warn: 0.5, max: 1.5 },
           closure: { min: 0, warn: 1, max: 3 },
         },
         hiddenMask: 0,
-        combine: 'max' as const,
+        combine: 'worst' as const,
       },
       palette: null,
       graded: true,

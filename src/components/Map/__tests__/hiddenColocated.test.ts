@@ -74,7 +74,7 @@ describe('collectVisibleColocatedDragStations (#844 P7)', () => {
   it('excludes hidden lines from the drag preview while keeping visible co-located stations', () => {
     const d = data();
     d.stationCoords = new Float64Array(4 * 3);
-    const alignedClosures = [{ id: 5n, is_aligned: true }] as Parameters<typeof collectVisibleColocatedDragStations>[1];
+    const alignedClosures = [{ id: 5n, is_aligned: true }] as unknown as Parameters<typeof collectVisibleColocatedDragStations>[1];
 
     // Line 2 is hidden -> dragging 1:1 previews ONLY 1:1 (not hidden 2:0, nor 3:0 via hidden 2:0)
     const { movingStations, movingRefKeys } = collectVisibleColocatedDragStations(
