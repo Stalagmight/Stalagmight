@@ -297,14 +297,14 @@ export function WarningResolution({
   const { t } = useTranslation();
   const identity = useIdentityLabels();
   const precision = useDecimalPrecision();
-  const { updateShot, deleteShot, resolveWarning, isShotFrozen } = useProjectStore(
+  const { updateShot, deleteShot, resolveWarning } = useProjectStore(
     useShallow((s) => ({
       updateShot: s.updateShot,
       deleteShot: s.deleteShot,
       resolveWarning: s.resolveWarning,
-      isShotFrozen: s.isShotFrozen,
     })),
   );
+  const frozen = useProjectStore((s) => s.isShotFrozen(warning.lineId, warning.shotIndex));
   // The closure a CLOSURE_ACROSS_ONE_SHOT warning is about (#737), looked up by
   // the id the warning carries; its first station is where "Go to" lands.
   const closureStation = useProjectStore((s) => {
@@ -332,7 +332,6 @@ export function WarningResolution({
   const projectSaved = useProjectStore((s) => s.databaseOpen);
   const activeStations = useActiveStations();
 
-  const frozen = isShotFrozen(warning.lineId, warning.shotIndex);
   const geometryDisabled = editingBlocked || frozen;
 
   const [selected, setSelected] = useState<string>('');

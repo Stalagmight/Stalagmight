@@ -15,11 +15,10 @@ export default function EditShotDialog() {
   const { closeDialog, dialogData } = useUIStore(
     useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
   );
-  const { updateShot, project, isShotFrozen } = useProjectStore(
+  const { updateShot, project } = useProjectStore(
     useShallow((s) => ({
       updateShot: s.updateShot,
       project: s.project,
-      isShotFrozen: s.isShotFrozen,
     })),
   );
   // The shot the caption names, as a prose pill (RS-PROSE), like Draw Shot's `From:`.
@@ -31,7 +30,7 @@ export default function EditShotDialog() {
   const line = findLineById(project?.lines, lineId);
   const shot = line?.shots.find((s) => s.id === shotId);
   const shotIndex = line?.shots.findIndex((s) => s.id === shotId) ?? -1;
-  const frozen = lineId !== undefined && shotIndex >= 0 && isShotFrozen(lineId, shotIndex);
+  const frozen = useProjectStore((s) => lineId !== undefined && shotIndex >= 0 && s.isShotFrozen(lineId, shotIndex));
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

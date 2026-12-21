@@ -35,7 +35,7 @@ export default function EditLineDialog() {
       showToast: s.showToast,
     })),
   );
-  const { updateLine, createShot, updateShot, deleteShot, editShotCredit, executeBatch, project, isShotFrozen } = useProjectStore(
+  const { updateLine, createShot, updateShot, deleteShot, editShotCredit, executeBatch, project, frozenShots, isShotFrozen } = useProjectStore(
     useShallow((s) => ({
       updateLine: s.updateLine,
       createShot: s.createShot,
@@ -44,6 +44,7 @@ export default function EditLineDialog() {
       editShotCredit: s.editShotCredit,
       executeBatch: s.executeBatch,
       project: s.project,
+      frozenShots: s.frozenShots,
       isShotFrozen: s.isShotFrozen,
     })),
   );
@@ -96,6 +97,7 @@ export default function EditLineDialog() {
   // array, so the lock follows the shot (the identity-key rule, #157-era
   // landmine).
   const frozenShotIndices = useMemo(() => {
+    void frozenShots;
     if (lineId === undefined || !line) return undefined;
     const frozenIds = new Set<number>();
     line.shots.forEach((shot, i) => {
@@ -109,7 +111,7 @@ export default function EditLineDialog() {
       if (shot.isNew !== true && frozenIds.has(shot.id)) indices.add(i);
     });
     return indices.size > 0 ? indices : undefined;
-  }, [lineId, line, isShotFrozen, shots]);
+  }, [lineId, line, frozenShots, isShotFrozen, shots]);
   const [nextTempId, setNextTempId] = useState(-1);
   const [selectedShotKey, setSelectedShotKey] = useState<string | null>(null);
   // `newKeys` are unsaved rows caught in the same delete range. They need no

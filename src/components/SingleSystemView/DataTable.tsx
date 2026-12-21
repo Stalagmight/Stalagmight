@@ -291,11 +291,12 @@ function ProjectDataTable({ lines }: DataTableProps) {
   // Flag to skip scroll when selection originated from within the table
   const internalSelectionRef = useRef(false);
 
-  const { updateShot, setShotKind, warnings, isShotFrozen, updateStationComment, setStationName, executeBatch, createShot, isDirty } = useProjectStore(
+  const { updateShot, setShotKind, warnings, frozenShots, isShotFrozen, updateStationComment, setStationName, executeBatch, createShot, isDirty } = useProjectStore(
     useShallow((s) => ({
       updateShot: s.updateShot,
       setShotKind: s.setShotKind,
       warnings: s.warnings,
+      frozenShots: s.frozenShots,
       isShotFrozen: s.isShotFrozen,
       updateStationComment: s.updateStationComment,
       setStationName: s.setStationName,
@@ -303,6 +304,15 @@ function ProjectDataTable({ lines }: DataTableProps) {
       createShot: s.createShot,
       isDirty: s.isDirty,
     })),
+  );
+  // Subscribe to frozenShots so row classes and column cells recompute when
+  // shots are frozen or unfrozen (isShotFrozen is a stable store closure).
+  const checkShotFrozen = useCallback(
+    (lineId: number, shotIndex: number) => {
+      void frozenShots;
+      return isShotFrozen(lineId, shotIndex);
+    },
+    [frozenShots, isShotFrozen],
   );
   const labels = useIdentityLabels();
   // Coordinate columns follow the active geometry (adjusted in the read-only
@@ -989,11 +999,11 @@ function ProjectDataTable({ lines }: DataTableProps) {
     (shot: Shot, rowIndex: number) => {
       if (shot.id < 0) return 'sg-row-draft';
       const shotIndex = shotIndexAt(rowIndex);
-      return selectedLineId !== null && shotIndex !== null && isShotFrozen(selectedLineId, shotIndex)
+      return selectedLineId !== null && shotIndex !== null && checkShotFrozen(selectedLineId, shotIndex)
         ? 'sg-row-frozen'
         : undefined;
     },
-    [selectedLineId, isShotFrozen, shotIndexAt]
+    [selectedLineId, checkShotFrozen, shotIndexAt]
   );
 
   // "Insert N shots above/below" → blank draft rows anchored at the boundary;
@@ -1182,7 +1192,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
         precision,
         lineId: selectedLineId,
         geometryReadOnly: editingBlocked,
-        isShotFrozen,
+        isShotFrozen: checkShotFrozen,
         getShotWarnings,
         shotIndexAt,
         onCycleShotKind: handleCycleShotKind,
@@ -1197,7 +1207,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
     // getShotWarnings reads shotWarningsMap (derived from `warnings`); rebuild when
     // warnings change so frozen/warning icons stay current.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t, precision, selectedLineId, editingBlocked, isShotFrozen, warnings, shotIndexAt, handleCycleShotKind, triggerResolveWarning, labels]
+    [t, precision, selectedLineId, editingBlocked, checkShotFrozen, warnings, shotIndexAt, handleCycleShotKind, triggerResolveWarning, labels]
   );
   // The credit columns sit just before the comment, which absorbs the leftover width.
   const shotColumns = useMemo(() => {
