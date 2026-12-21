@@ -1,8 +1,19 @@
 import type { StoreApi } from 'zustand';
+import i18n from '../i18n';
 import { invokeIpc } from '../utils/ipc';
 import type { ProjectWarning } from '../types/commands';
 import { useSpeleoStore } from './speleoStore';
+import { useUIStore } from './uiStore';
 import type { ProjectStore } from './projectStore';
+import { notifyIfEditingBlocked } from '../hooks/useEditingBlocked';
+import { showBlockedNotice, showReadOnlyFileNotice } from '../utils/blockedNotice';
+import {
+  isEditDisabledError,
+  isReadOnlyFileError,
+  isReverifyDivergedError,
+  READ_ONLY_EDIT_NOTICE,
+} from '../utils/editErrors';
+import { TOAST_KEYS } from '../utils/toastKeys';
 
 /**
  * The validation warnings and their ignores (resolve / unresolve).
@@ -25,7 +36,7 @@ import type { ProjectStore } from './projectStore';
 export interface ProjectWarningActions {
   refreshWarnings: () => Promise<void>;
   resolveWarning: (lineId: number, shotId: number, warningCode: string, comment?: string) => Promise<boolean>;
-  unresolveWarning: (lineId: number, shotId: number, warningCode: string) => Promise<void>;
+  unresolveWarning: (lineId: number, shotId: number, warningCode: string) => Promise<boolean>;
 }
 
 export function createProjectWarningActions(
@@ -33,6 +44,24 @@ export function createProjectWarningActions(
   get: StoreApi<ProjectStore>['getState'],
   nextTreeGeneration: () => number,
 ): ProjectWarningActions {
+  const captureProjectSession = () => {
+    const issued = get();
+    const project = issued.project;
+    if (project === null) return null;
+    const pathAtStart = project.file_path ?? null;
+    const createdAtStart = project.created_at ?? null;
+    const opAtStart = issued.loading.clientOpId;
+    return () => {
+      const cur = get();
+      return (
+        cur.project !== null &&
+        (cur.project.file_path ?? null) === pathAtStart &&
+        (cur.project.created_at ?? null) === createdAtStart &&
+        cur.loading.clientOpId === opAtStart
+      );
+    };
+  };
+
   /**
    * Follow the backend's dirty flag after an ignore changed (see above).
    *
@@ -43,22 +72,8 @@ export function createProjectWarningActions(
    * `isDirty` on a 0.6.0 file the user had only reopened would arm autosave,
    * which converts it.
    */
-  const syncDirtyAfterIgnore = async (): Promise<void> => {
-    const issued = get();
-    const project = issued.project;
-    if (project === null) return;
-    const pathAtStart = project.file_path ?? null;
-    const createdAtStart = project.created_at ?? null;
-    const opAtStart = issued.loading.clientOpId;
-    const current = () => {
-      const cur = get();
-      return (
-        cur.project !== null &&
-        (cur.project.file_path ?? null) === pathAtStart &&
-        (cur.project.created_at ?? null) === createdAtStart &&
-        cur.loading.clientOpId === opAtStart
-      );
-    };
+  const syncDirtyAfterIgnore = async (isSameSession: () => boolean): Promise<void> => {
+    if (!isSameSession()) return;
     set({ projectTreeGeneration: nextTreeGeneration() });
     try {
       const dirty = await invokeIpc<boolean>('has_unsaved_changes', undefined, {
@@ -66,12 +81,36 @@ export function createProjectWarningActions(
       });
       // Only ever SET it from here: a cleared backend flag says nothing about
       // edits the frontend is still tracking (a save in flight clears both).
-      if (dirty && current()) set({ isDirty: true });
+      if (dirty && isSameSession()) set({ isDirty: true });
     } catch (e) {
       // The ignore itself landed; failing safe means assuming it is unsaved.
       console.error('Failed to read the unsaved-changes flag:', e);
-      if (current()) set({ isDirty: true });
+      if (isSameSession()) set({ isDirty: true });
     }
+  };
+
+  /**
+   * Surface a backend warning-ignore refusal or error through ONE channel:
+   * re-verify divergence opens the divergence prompt, read-only refusals show
+   * the shared blocked-edit warning toast, and any other error shows one
+   * localized failure toast (no duplicate messaging from callers).
+   */
+  const surfaceWarningMutationError = (e: unknown, fallbackKey: string, logLabel: string): void => {
+    const message = typeof e === 'string' ? e : e instanceof Error ? e.message : String(e);
+    if (isReverifyDivergedError(message)) {
+      useSpeleoStore.getState().notifyReverifyDivergence();
+      return;
+    }
+    if (isEditDisabledError(message)) {
+      showBlockedNotice(READ_ONLY_EDIT_NOTICE());
+      return;
+    }
+    if (isReadOnlyFileError(message)) {
+      showReadOnlyFileNotice();
+      return;
+    }
+    console.error(`${logLabel}:`, e);
+    useUIStore.getState().showToast(i18n.t(fallbackKey), TOAST_KEYS.WARNING_RESOLVE, 'error');
   };
 
   return {
@@ -88,36 +127,46 @@ export function createProjectWarningActions(
     },
 
     resolveWarning: async (lineId, shotId, warningCode, comment) => {
+      if (notifyIfEditingBlocked()) return false;
+      const isSameSession = captureProjectSession();
       try {
         await invokeIpc(
           'resolve_warning',
           { lineId, shotId, warningCode, comment },
           { purpose: 'acknowledge validation warning', fields: { lineId, shotId, warningCode } },
         );
-        useSpeleoStore.getState().markForwardEdit();
-        await syncDirtyAfterIgnore();
-        await get().refreshWarnings();
+        if (isSameSession === null || isSameSession()) {
+          useSpeleoStore.getState().markForwardEdit();
+          if (isSameSession !== null) await syncDirtyAfterIgnore(isSameSession);
+          await get().refreshWarnings();
+        }
         return true;
       } catch (e) {
-        // Surface failure to the caller (e.g. the shot no longer exists) so the
-        // resolve flow doesn't report a suppression that never persisted (#57).
-        console.error('Failed to resolve warning:', e);
+        // Surface failure once here (including EDIT_DISABLED / READ_ONLY_FILE /
+        // EDIT_REVERIFY_DIVERGED refusals) and leave isDirty untouched (#841 C1).
+        surfaceWarningMutationError(e, 'detailPanel.warnings.resolveFailed', 'Failed to resolve warning');
         return false;
       }
     },
 
     unresolveWarning: async (lineId, shotId, warningCode) => {
+      if (notifyIfEditingBlocked()) return false;
+      const isSameSession = captureProjectSession();
       try {
         await invokeIpc(
           'unresolve_warning',
           { lineId, shotId, warningCode },
           { purpose: 'reopen validation warning', fields: { lineId, shotId, warningCode } },
         );
-        useSpeleoStore.getState().markForwardEdit();
-        await syncDirtyAfterIgnore();
-        await get().refreshWarnings();
+        if (isSameSession === null || isSameSession()) {
+          useSpeleoStore.getState().markForwardEdit();
+          if (isSameSession !== null) await syncDirtyAfterIgnore(isSameSession);
+          await get().refreshWarnings();
+        }
+        return true;
       } catch (e) {
-        console.error('Failed to unresolve warning:', e);
+        surfaceWarningMutationError(e, 'detailPanel.warnings.unresolveFailed', 'Failed to unresolve warning');
+        return false;
       }
     },
   };

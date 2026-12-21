@@ -2231,6 +2231,7 @@
       "resolveRemaining": "Resolve remaining",
       "resolveSummary": "Resolved {{resolved}}, skipped {{skipped}} - {{remaining}} remaining.",
       "resolveFailed": "Could not apply the fix.",
+      "unresolveFailed": "Could not reopen the warning.",
       "resolveInvalid": "Enter a valid number.",
       "resolveInvalidLength": "Length must be greater than 0.",
       "resolveInvalidAzimuth": "Azimuth must be between -360° and 360°.",
@@ -3060,6 +3061,8 @@
   "editGate": {
     "readOnlyNotice": "This project is open read-only - click Start editing to take the write lock.",
     "readOnlyFileNotice": "This project was made with a newer version of Stalagmight, so it is open read-only. Update Stalagmight to change it.",
+    "readOnlyViewNotice": "Closures Computed View is read-only - switch to Raw Data View to edit.",
+    "readOnlyModeNotice": "This mode is read-only - switch to Survey mode to edit.",
     "commandFailed": "The change could not be applied."
   },
   "importGate": {

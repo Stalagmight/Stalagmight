@@ -22,6 +22,7 @@ import {
   waitForMapIdle,
   type LineSeed,
 } from './helpers/app';
+import { warningResolveTestId, warningUndoResolveTestId } from './helpers/testIds';
 
 const lineSeeds: LineSeed[] = [
   {
@@ -246,5 +247,128 @@ test.describe('DetailPanel footer verbs are gated when editing is blocked', () =
     // leave the SpeleoDB term as the only thing gating these buttons, quietly
     // turning this case into a duplicate of the ones above.
     expect(await readGeometryMode(page)).toBe('closureAdjusted');
+  });
+
+  test('warning Ignore and resolved-warning Undo are disabled across read-only states (#841 C1)', async ({ page }) => {
+    const { lineId, shotId } = await seedIds(page);
+    await seedEligibleClosure(page, lineId);
+
+    // Seed one unresolved and one resolved azimuth warning on a clean saved project.
+    await page.evaluate(
+      ({ lid, sid }) => {
+        const stores = (window as unknown as {
+          __E2E_TEST__?: {
+            projectStore: {
+              setState: (s: Record<string, unknown>) => void;
+            };
+          };
+        }).__E2E_TEST__;
+        stores?.projectStore.setState({
+          databaseOpen: true,
+          isDirty: false,
+          warnings: [
+            {
+              lineId: lid,
+              shotId: sid,
+              shotIndex: 0,
+              code: 'AZIMUTH_DEVIATION',
+              message: 'Shot Main Tunnel: 0 -> 1 azimuth in/out differs by 15.0°.',
+              severity: 'warning',
+              isResolved: false,
+            },
+            {
+              lineId: lid,
+              shotId: sid,
+              shotIndex: 0,
+              code: 'SHORT_SHOT',
+              message: 'Shot Main Tunnel: 0 -> 1 is short.',
+              severity: 'warning',
+              isResolved: true,
+            },
+          ],
+        });
+      },
+      { lid: lineId, sid: shotId },
+    );
+
+    const isDirtyNow = () =>
+      page.evaluate(() => {
+        const stores = (window as unknown as {
+          __E2E_TEST__?: { projectStore: { getState: () => { isDirty: boolean } } };
+        }).__E2E_TEST__;
+        return stores?.projectStore.getState().isDirty ?? false;
+      });
+
+    await page.getByTestId('detail-tab-warnings').click();
+    await page.getByTestId('warnings-show-resolved-toggle').click();
+
+    const undoTestId = warningUndoResolveTestId({ lineId, shotId, code: 'SHORT_SHOT' });
+    const resolveTestId = warningResolveTestId({ lineId, shotId, code: 'AZIMUTH_DEVIATION' });
+
+    // Editable baseline: Undo enabled.
+    await expect(page.getByTestId(undoTestId)).toBeEnabled();
+
+    // 1. Closures Computed View: Undo disabled, Ignore + Apply disabled, clean stays clean.
+    await setClosureAdjusted(page, true);
+    await expect.poll(() => readGeometryMode(page)).toBe('closureAdjusted');
+    await expect(page.getByTestId(undoTestId)).toBeDisabled();
+    await expect(page.getByTestId('warnings-readonly-notice')).toContainText('Closures Computed View is read-only');
+
+    await page.getByTestId(resolveTestId).click();
+    await expect(page.getByTestId('warning-resolution-option-ignore')).toBeDisabled();
+    await expect(page.getByTestId('warning-resolution-apply')).toBeDisabled();
+    await expect(page.getByTestId('warning-resolution-readonly-notice')).toContainText('Closures Computed View is read-only');
+
+    // Direct store invocation while in computed view refuses with one toast and no dirty flag.
+    const refusedInComputed = await page.evaluate(
+      async ({ lid, sid }) => {
+        const stores = (window as unknown as {
+          __E2E_TEST__?: {
+            projectStore: {
+              getState: () => {
+                resolveWarning: (l: number, s: number, c: string) => Promise<boolean>;
+              };
+            };
+          };
+        }).__E2E_TEST__;
+        return stores?.projectStore.getState().resolveWarning(lid, sid, 'AZIMUTH_DEVIATION') ?? true;
+      },
+      { lid: lineId, sid: shotId },
+    );
+    expect(refusedInComputed).toBe(false);
+    expect(await isDirtyNow()).toBe(false);
+    await expect(page.locator('[data-toast-key="edit-disabled"]')).toHaveCount(1);
+
+    // 2. Linked SpeleoDB read-only (back in Raw Data View): Ignore + Undo stay disabled.
+    await setClosureAdjusted(page, false);
+    await setSpeleoReadOnly(page, true);
+    await expect(page.getByTestId('warning-resolution-option-ignore')).toBeDisabled();
+    await expect(page.getByTestId('warning-resolution-apply')).toBeDisabled();
+    await page.getByTestId('warning-resolution-back').click();
+    await expect(page.getByTestId(undoTestId)).toBeDisabled();
+
+    // 3. Read-only newer-format file: Ignore + Undo disabled.
+    await setSpeleoReadOnly(page, false);
+    await page.evaluate(() => {
+      const stores = (window as unknown as {
+        __E2E_TEST__?: { projectStore: { setState: (s: Record<string, unknown>) => void } };
+      }).__E2E_TEST__;
+      stores?.projectStore.setState({ fileReadOnlyReason: 'made with a newer Stalagmight' });
+    });
+    await expect(page.getByTestId(undoTestId)).toBeDisabled();
+    await page.getByTestId(resolveTestId).click();
+    await expect(page.getByTestId('warning-resolution-option-ignore')).toBeDisabled();
+    await expect(page.getByTestId('warning-resolution-apply')).toBeDisabled();
+    expect(await isDirtyNow()).toBe(false);
+
+    // Clear read-only file: Ignore + Apply re-enable.
+    await page.evaluate(() => {
+      const stores = (window as unknown as {
+        __E2E_TEST__?: { projectStore: { setState: (s: Record<string, unknown>) => void } };
+      }).__E2E_TEST__;
+      stores?.projectStore.setState({ fileReadOnlyReason: null });
+    });
+    await expect(page.getByTestId('warning-resolution-option-ignore')).toBeEnabled();
+    await expect(page.getByTestId('warning-resolution-apply')).toBeEnabled();
   });
 });

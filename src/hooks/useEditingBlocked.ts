@@ -29,10 +29,14 @@
  * adjusted/Plan view must therefore be gated here at every entry point; there
  * is no server backstop to catch a miss.
  */
-import { useUIStore, isMapReadOnly } from '../store/uiStore';
+import { useUIStore, isMapReadOnly, type AppMode } from '../store/uiStore';
 import { useSpeleoStore, selectSpeleoReadOnly } from '../store/speleoStore';
 import { useProjectStore } from '../store/projectStore';
-import { showReadOnlyFileNotice } from '../utils/blockedNotice';
+import i18n from '../i18n';
+import { showBlockedNotice, showReadOnlyFileNotice } from '../utils/blockedNotice';
+import { READ_ONLY_EDIT_NOTICE, READ_ONLY_FILE_NOTICE } from '../utils/editErrors';
+import { permissionAtLeast } from '../utils/speleoPermission';
+import type { Permission } from '../types/ipc.generated';
 
 /**
  * The third term: the open FILE is read-only because a newer Stalagmight made
@@ -109,4 +113,73 @@ export function editingBlockedReasonNow(): EditingBlockedReason {
     isMapReadOnly(useUIStore.getState()),
     selectSpeleoReadOnly(useSpeleoStore.getState()) || selectFileReadOnly(useProjectStore.getState()),
   );
+}
+
+function blockedNotice(
+  mapReadOnly: boolean,
+  appMode: AppMode,
+  speleoReadOnly: boolean,
+  fileReadOnly: boolean,
+  speleoLink: { permission: Permission | null } | null,
+  speleoSession: { loggedIn: boolean } | null,
+): string | null {
+  if (fileReadOnly) return READ_ONLY_FILE_NOTICE();
+  if (speleoReadOnly) {
+    if (speleoLink?.permission && !permissionAtLeast(speleoLink.permission, 'READ_AND_WRITE')) {
+      return i18n.t('speleodb.cachedCopies.viewOnly');
+    }
+    if (speleoLink && speleoSession && !speleoSession.loggedIn) {
+      return i18n.t('speleodb.cachedCopies.readOnlySignedOut');
+    }
+    return READ_ONLY_EDIT_NOTICE();
+  }
+  if (mapReadOnly) {
+    return appMode !== 'survey'
+      ? i18n.t('editGate.readOnlyModeNotice')
+      : i18n.t('editGate.readOnlyViewNotice');
+  }
+  return null;
+}
+
+/**
+ * User-facing explanation of the active edit restriction, or `null` when
+ * editing is open. Priority matches `useEditingBlockedReason`: read-only file
+ * wins (leaving the view or taking a lock would not unblock it), then a linked
+ * SpeleoDB read-only state, then the read-only view/mode.
+ */
+export function useEditingBlockedNotice(): string | null {
+  const mapReadOnly = useUIStore(isMapReadOnly);
+  const appMode = useUIStore((s) => s.appMode);
+  const speleoReadOnly = useSpeleoStore(selectSpeleoReadOnly);
+  const speleoLink = useSpeleoStore((s) => s.link);
+  const speleoSession = useSpeleoStore((s) => s.session);
+  const fileReadOnly = useProjectStore(selectFileReadOnly);
+  return blockedNotice(mapReadOnly, appMode, speleoReadOnly, fileReadOnly, speleoLink, speleoSession);
+}
+
+/** Imperative twin of `useEditingBlockedNotice`, read via `getState()`. */
+export function editingBlockedNoticeNow(): string | null {
+  const ui = useUIStore.getState();
+  const speleo = useSpeleoStore.getState();
+  const project = useProjectStore.getState();
+  return blockedNotice(
+    isMapReadOnly(ui),
+    ui.appMode,
+    selectSpeleoReadOnly(speleo),
+    selectFileReadOnly(project),
+    speleo.link,
+    speleo.session,
+  );
+}
+
+/**
+ * Check the active edit restriction right now; when blocked, show ONE worded
+ * warning toast (`TOAST_KEYS.EDIT_DISABLED`) naming the active cause and return
+ * `true` so the caller aborts before invoking any mutation.
+ */
+export function notifyIfEditingBlocked(): boolean {
+  const notice = editingBlockedNoticeNow();
+  if (notice === null) return false;
+  showBlockedNotice(notice);
+  return true;
 }

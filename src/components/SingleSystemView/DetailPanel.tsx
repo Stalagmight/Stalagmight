@@ -4,7 +4,11 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { selectDistanceOverlayActive } from '../../store/displaySelectors';
 import { useUIStore, type Selection } from '../../store/uiStore';
-import { useEditingBlocked } from '../../hooks/useEditingBlocked';
+import {
+  useEditingBlocked,
+  useEditingBlockedNotice,
+  notifyIfEditingBlocked,
+} from '../../hooks/useEditingBlocked';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { Panel } from '../common/Panel';
@@ -218,6 +222,8 @@ type WarningFlow =
 // the resolve flow would act on the wrong datum (issue #57 / Codex).
 function WarningsContent({ warnings, project, onWarningClick }: WarningsContentProps) {
   const { t } = useTranslation();
+  const editingBlocked = useEditingBlocked();
+  const editingBlockedNotice = useEditingBlockedNotice();
   const { unresolveWarning } = useProjectStore(
     useShallow((s) => ({ unresolveWarning: s.unresolveWarning })),
   );
@@ -302,7 +308,8 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
 
   const handleUndoResolve = (e: React.MouseEvent, warning: ProjectWarning) => {
     e.stopPropagation();
-    unresolveWarning(warning.lineId, warning.shotId, warning.code);
+    if (notifyIfEditingBlocked()) return;
+    void unresolveWarning(warning.lineId, warning.shotId, warning.code);
   };
 
   const startResolve = (e: React.MouseEvent, warning: ProjectWarning) => {
@@ -473,6 +480,15 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
           </div>
         );
       })()}
+      {editingBlockedNotice && (
+        <div
+          className="mb-2 mx-2 px-2 py-1.5 rounded bg-background-50 text-xs text-text-secondary shrink-0"
+          role="status"
+          data-testid="warnings-readonly-notice"
+        >
+          {editingBlockedNotice}
+        </div>
+      )}
       <div ref={listParentRef} className="flex-1 min-h-0 overflow-auto" role="list" aria-label={t('detailPanel.tabs.warnings')}>
         <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative' }}>
           {rowVirtualizer.getVirtualItems().map((vItem) => {
@@ -497,10 +513,13 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
             {/* Action button floats right so the warning text wraps around it
                 (issue #57) instead of the button reserving its own column. */}
             {warning.isResolved ? (
-              <button onClick={(e) => handleUndoResolve(e, warning)}
+              <button
+                type="button"
+                onClick={(e) => handleUndoResolve(e, warning)}
+                disabled={editingBlocked}
                 data-testid={warningUndoResolveTestId(warning)}
-                className="float-right ml-2 text-xs px-2 py-0.5 rounded bg-background-50 hover:bg-background text-text-secondary"
-                title={t('detailPanel.warnings.markUnresolved')}
+                className="float-right ml-2 text-xs px-2 py-0.5 rounded bg-background-50 hover:bg-background text-text-secondary disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-background-50"
+                title={editingBlockedNotice ?? t('detailPanel.warnings.markUnresolved')}
               >
                 {t('common.actions.undo')}
               </button>
