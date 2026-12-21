@@ -238,13 +238,7 @@ pub(crate) fn get_line_relationships_impl(
     state: &AppState,
     line_id: LineId,
 ) -> Result<LineRelationships, String> {
-    let project = state
-        .get_project_state()
-        .ok_or_else(|| "No project open".to_string())?;
-    if project.line(line_id).is_none() {
-        return Err(crate::models::LINE_GONE.to_string());
-    }
-    Ok(project.line_relationships(line_id))
+    state.get_line_relationships(line_id)
 }
 
 /// What the line ending at `station` can be combined with: one candidate

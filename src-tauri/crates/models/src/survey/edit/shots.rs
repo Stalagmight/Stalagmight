@@ -642,6 +642,16 @@ impl Project {
         line: LineId,
         shot: ShotId,
     ) -> Result<DeleteShotPreview, EditError> {
+        self.preview_delete_shot_with(line, shot, None)
+    }
+
+    /// [`Self::preview_delete_shot`] reusing a cached raw layout when given.
+    pub fn preview_delete_shot_with(
+        &self,
+        line: LineId,
+        shot: ShotId,
+        raw: Option<&super::super::RawPositions>,
+    ) -> Result<DeleteShotPreview, EditError> {
         let index = self.shot_index(line, shot)?;
         let l = self.line_or_refuse(line)?;
         let slot_index = if index == 0 { 0 } else { index + 1 };
@@ -672,7 +682,7 @@ impl Project {
             removed_across_one_shot: edited.report.pre_edit_across_one_shot(),
             shift_blocked: !reasons.is_empty(),
             shift_blocked_reasons: reasons,
-            split_weld: self.split_delete_weld(line, index),
+            split_weld: self.split_delete_weld_with(line, index, raw),
             identities: edited.report.identities,
         })
     }

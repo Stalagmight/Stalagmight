@@ -4,11 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 
-use crate::models::survey::Project;
+use crate::models::survey::changeset::{encode_entry, EntryError};
+use crate::models::survey::{HistoryEntry, Project};
 use crate::models::UndoMode;
 use crate::persistence::undo_limits::MAX_PERSISTED_HISTORY_ROWS;
 
@@ -19,8 +21,12 @@ use super::{DEFAULT_GENERATOR, PUSH_BYTE_CAP};
 /// A JSON value in canonical text: no insignificant whitespace, strings
 /// escaped the format's way, numbers and key order as written. Holds
 /// preserved unknown content and opaque history entries.
+///
+/// Backed by `Arc<String>` so cloning an entry between the file state, the
+/// undo stack, and save snapshots is O(1) instead of copying megabytes of
+/// JSON text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RawJson(String);
+pub struct RawJson(Arc<String>);
 
 impl RawJson {
     /// Canonicalise `text`, which must be one well-formed JSON value at most
@@ -28,17 +34,34 @@ impl RawJson {
     pub fn parse(text: &str) -> Result<Self, String> {
         let value: &serde_json::value::RawValue =
             serde_json::from_str(text).map_err(|e| e.to_string())?;
-        canonical(value.get()).map(Self)
+        canonical(value.get()).map(Self::from_canonical)
+    }
+
+    /// Encode a [`HistoryEntry`] directly into canonical [`RawJson`] without
+    /// re-parsing the freshly encoded JSON text.
+    ///
+    /// Invariant: [`encode_entry`] serializes a fixed, non-recursive wire
+    /// schema (`WireOut` -> `Changeset` / `ProsePart` / `HistoryRefs` /
+    /// `RecordedPreview`, maximum JSON nesting depth well below
+    /// [`super::MAX_DEPTH`]) with compact `serde_json::to_string`, whose
+    /// string escaping (`"`, `\`, `\b`, `\f`, `\n`, `\r`, `\t`, `\u00xx`
+    /// lowercase hex for `0x00..=0x1f`, all other UTF-8 verbatim) matches
+    /// [`super::canon::canonical`] byte for byte, after rejecting non-finite
+    /// floats and malformed changesets. Pinned by unit tests in
+    /// `format_v2_canonical_tests`.
+    pub fn encode_history_entry(entry: &HistoryEntry) -> Result<Self, EntryError> {
+        let text = encode_entry(entry)?;
+        Ok(Self::from_canonical(text))
     }
 
     /// The canonical text.
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_str()
     }
 
     /// Wrap text already in canonical form (the canonicaliser's output).
     pub(super) fn from_canonical(text: String) -> Self {
-        Self(text)
+        Self(Arc::new(text))
     }
 }
 

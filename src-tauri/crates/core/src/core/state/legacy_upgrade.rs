@@ -138,6 +138,37 @@ pub(super) fn upgrade(
     guard: Guard<'_>,
 ) -> Result<Fingerprint, UpgradeFailure> {
     // 1. What is there, checked against the guard before anything is written.
+    // Fast-fail on size mismatch before buffering the original file into RAM.
+    if let Guard::Expect(expected) = guard {
+        match std::fs::metadata(original) {
+            Ok(meta) if meta.len() != expected.len => {
+                return Err(UpgradeFailure::before_any_write(UpgradeError::Write(
+                    WriteError::ExternallyModified {
+                        path: original.to_path_buf(),
+                        found_len: Some(meta.len()),
+                    },
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(UpgradeFailure::before_any_write(UpgradeError::Write(
+                    WriteError::ExternallyModified {
+                        path: original.to_path_buf(),
+                        found_len: None,
+                    },
+                )));
+            }
+            Err(error) => {
+                return Err(UpgradeFailure::before_any_write(UpgradeError::Write(
+                    WriteError::Io {
+                        stage: Stage::Guard,
+                        path: original.to_path_buf(),
+                        error,
+                    },
+                )));
+            }
+        }
+    }
     let current = match Fingerprint::read(original, MAX_PROJECT_FILE_BYTES) {
         Ok(read) => Some(read),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,

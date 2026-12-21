@@ -107,28 +107,44 @@ impl Project {
     /// `aligned` (parallel to `closures`). A closure with an end on no line
     /// is left out.
     pub fn loop_closures_wire(&self, raw: &RawPositions, aligned: &[bool]) -> Vec<LoopClosureWire> {
+        let forest = super::super::metrics::ShotForest::build(self);
         self.closures
             .iter()
-            .zip(self.closures_metrics(raw))
             .enumerate()
-            .filter_map(|(index, (closure, metrics))| {
-                let metrics = metrics?;
-                let pair = self.closure_pair(closure)?;
-                Some(LoopClosureWire {
-                    id: closure.id,
-                    station_a: pair.station_a,
-                    station_b: pair.station_b,
-                    path_length: metrics.path_length,
-                    misclosure_distance: metrics.misclosure_distance,
-                    error_percentage: metrics.error_percentage,
-                    horizontal_misclosure: metrics.horizontal_misclosure,
-                    vertical_misclosure: metrics.vertical_misclosure,
-                    strategy: wire_strategy(closure.strategy),
-                    is_aligned: aligned.get(index).copied().unwrap_or(false),
-                    archived: self.closure_archive_wire(closure),
-                })
+            .filter_map(|(index, closure)| {
+                self.closure_wire_in(index, closure, raw, aligned, &forest)
             })
             .collect()
+    }
+
+    pub(super) fn closure_wire_in(
+        &self,
+        index: usize,
+        closure: &LoopClosure,
+        raw: &RawPositions,
+        aligned: &[bool],
+        forest: &super::super::metrics::ShotForest,
+    ) -> Option<LoopClosureWire> {
+        let metrics = self.closure_metrics_in(
+            raw,
+            forest,
+            (closure.a, closure.a_via),
+            (closure.b, closure.b_via),
+        )?;
+        let pair = self.closure_pair(closure)?;
+        Some(LoopClosureWire {
+            id: closure.id,
+            station_a: pair.station_a,
+            station_b: pair.station_b,
+            path_length: metrics.path_length,
+            misclosure_distance: metrics.misclosure_distance,
+            error_percentage: metrics.error_percentage,
+            horizontal_misclosure: metrics.horizontal_misclosure,
+            vertical_misclosure: metrics.vertical_misclosure,
+            strategy: wire_strategy(closure.strategy),
+            is_aligned: aligned.get(index).copied().unwrap_or(false),
+            archived: self.closure_archive_wire(closure),
+        })
     }
 
     /// A closure by its id and its two end slots, in this state.

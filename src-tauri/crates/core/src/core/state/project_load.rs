@@ -57,7 +57,8 @@ use crate::models::survey::changeset::EntryLimits;
 use crate::models::survey::Project;
 use crate::persistence::migrate::{LegacyError, MigrateError};
 use crate::persistence::stalx_v2::{
-    decode, sniff, DecodeError, DecodeOptions, Fingerprint, Format, History, MAX_PROJECT_FILE_BYTES,
+    decode, open_sniffed, DecodeError, DecodeOptions, Fingerprint, History, OpenedFile,
+    MAX_PROJECT_FILE_BYTES,
 };
 use crate::speleodb::SpeleoDbError;
 
@@ -93,7 +94,7 @@ impl Opened {
         ) else {
             return true;
         };
-        Fingerprint::read(path, expected.len).is_ok_and(|(_, found)| found.same_content(expected))
+        Fingerprint::matches_path(path, expected).unwrap_or(false)
     }
 }
 
@@ -229,16 +230,15 @@ impl AppState {
     /// Read the project file at `path` into memory (no state changes).
     pub(crate) fn read_project_file(&self, path: &Path) -> Result<Opened, LoadError> {
         let options = DecodeOptions::default();
-        let (bytes, fingerprint) =
-            Fingerprint::read(path, MAX_PROJECT_FILE_BYTES).map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => LoadError::not_found(&path_text(path)),
-                std::io::ErrorKind::PermissionDenied => {
-                    LoadError::permission(e.to_string(), &path_text(path))
-                }
-                _ => LoadError::new("IO", e.to_string()),
-            })?;
-        match sniff(&bytes) {
-            Format::V2 => {
+        let opened = open_sniffed(path, MAX_PROJECT_FILE_BYTES).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => LoadError::not_found(&path_text(path)),
+            std::io::ErrorKind::PermissionDenied => {
+                LoadError::permission(e.to_string(), &path_text(path))
+            }
+            _ => LoadError::new("IO", e.to_string()),
+        })?;
+        match opened {
+            OpenedFile::V2 { bytes, fingerprint } => {
                 let mut decoded = decode(&bytes, &options).map_err(|e| decode_error(path, &e))?;
                 let upgrade = decoded.upgrade();
                 for note in &decoded.notes {
@@ -319,8 +319,7 @@ impl AppState {
                     replacing: None,
                 })
             }
-            Format::Legacy => {
-                drop(bytes);
+            OpenedFile::Legacy { fingerprint } => {
                 let config = self.get_config();
                 let migrated = crate::persistence::migrate::migrate_path_for_app(
                     path,
@@ -354,7 +353,7 @@ impl AppState {
                     replacing: None,
                 })
             }
-            Format::Unknown => Err(LoadError::corrupt(
+            OpenedFile::Unknown { .. } => Err(LoadError::corrupt(
                 "This is not a Stalagmight project file.",
                 &path_text(path),
             )),

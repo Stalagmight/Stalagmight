@@ -9,12 +9,60 @@ use std::collections::BTreeSet;
 use super::AppState;
 use crate::models::survey::Project;
 use crate::models::{
-    ClosureStrategy, ConnectivityResult, DetachLinePreview, GpsCoordinates, LineId,
-    LoopClosureNaming, RemoveClosureNaming, SegmentGeometry, SegmentLineGeometry, StationId,
-    StationOwner, StationRef, ZeroDatumPreview, LINE_GONE,
+    ClosureStrategy, ConnectivityResult, DeleteShotImpact, DeleteShotRangeImpact,
+    DetachLinePreview, GpsCoordinates, LineId, LineRelationships, LoopClosureNaming,
+    RemoveClosureNaming, SegmentGeometry, SegmentLineGeometry, ShotId, StationId, StationOwner,
+    StationRef, ZeroDatumPreview, LINE_GONE,
 };
 
 impl AppState {
+    /// Relationships that reference `line_id` (merges, closures, offsets, zero
+    /// datums), computed directly over the borrowed open project and its
+    /// cached raw layout without cloning the project.
+    pub fn get_line_relationships(&self, line_id: LineId) -> Result<LineRelationships, String> {
+        self.with_project(|project| {
+            if project.line(line_id).is_none() {
+                return Err(LINE_GONE.to_string());
+            }
+            let raw = self.raw_positions_of(project);
+            Ok(project.line_relationships_with(line_id, &raw))
+        })
+    }
+
+    /// Preview impacts of deleting a shot (read-only), borrowing the open
+    /// project and reusing its cached raw layout without an extra outer clone.
+    pub fn preview_delete_shot(
+        &self,
+        line_id: LineId,
+        shot_id: ShotId,
+    ) -> Result<DeleteShotImpact, String> {
+        self.with_project(|project| {
+            let raw = self.raw_positions_of(project);
+            let preview = project
+                .preview_delete_shot_with(line_id, shot_id, Some(&raw))
+                .map_err(|e| e.to_string())?;
+            Ok(project.delete_shot_impact(&preview))
+        })
+    }
+
+    /// Preview impacts of deleting a contiguous range of shots (read-only),
+    /// borrowing the open project and reusing its cached raw layout without an
+    /// extra outer clone.
+    pub fn preview_delete_shot_range(
+        &self,
+        line_id: LineId,
+        start_shot_id: ShotId,
+        end_shot_id: ShotId,
+    ) -> Result<DeleteShotRangeImpact, String> {
+        self.with_project(|project| {
+            let raw = self.raw_positions_of(project);
+            let preview = project
+                .preview_delete_shot_range_with(line_id, start_shot_id, end_shot_id, Some(&raw))
+                .map_err(|e| e.to_string())?;
+            Ok(project.delete_range_impact(&preview))
+        })
+    }
+
     /// What setting a zero datum with `coordinates` on `station_ref` would do
     /// (read-only, NOT a Command): its role, and for a GPS fix the gap between
     /// the GPS and the surveyed position (#741). `Ok(None)` when the station does

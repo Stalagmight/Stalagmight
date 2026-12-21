@@ -26,7 +26,7 @@ use std::collections::VecDeque;
 
 use chrono::{DateTime, Utc};
 
-use crate::models::survey::changeset::{decode_entry, encode_entry, EntryError, EntryLimits};
+use crate::models::survey::changeset::{decode_entry, EntryError, EntryLimits};
 use crate::models::survey::HistoryEntry;
 use crate::persistence::stalx_v2::{History, RawJson};
 
@@ -39,11 +39,21 @@ pub use history_item::{command_kind, FieldChange, PreviewData, UndoHistoryItem};
 /// 8.3 lowered it from 32 MiB (sized for gzip in SQLite) to 4 MiB of JSON.
 pub const UNDO_BYTE_BUDGET_BYTES: usize = 4 * 1024 * 1024;
 
+/// Secondary byte ceiling for local and Disabled-mode count-bounded stacks
+/// (`DepthLimit::Count`): prevents 100 huge entries (e.g. large imports or
+/// Add `.stalx` steps) from retaining unbounded memory while still keeping
+/// the newest undo entry and newest redo entry even if a single entry alone
+/// exceeds the ceiling.
+pub const LOCAL_UNDO_BYTE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
+
 /// The active depth bound of the stacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DepthLimit {
-    /// At most N undo entries (and N redo entries), oldest evicted first.
-    /// Local projects and Disabled mode.
+    /// At most N undo entries (and N redo entries), oldest evicted first,
+    /// also bounded by the stack's local byte ceiling
+    /// ([`LOCAL_UNDO_BYTE_BUDGET_BYTES`] by default) while always keeping the
+    /// newest entry of each non-empty stack when N >= 1. Local projects and
+    /// Disabled mode.
     Count(usize),
     /// At most N bytes of persisted entries over both stacks, oldest undo
     /// entries evicted first, then the furthest redo entries. Full mode on a
@@ -85,11 +95,11 @@ pub struct UndoEntry {
 }
 
 impl UndoEntry {
-    /// Encode `entry` (the text a save writes).
+    /// Encode `entry` directly into canonical `RawJson` (the text a save
+    /// writes), without re-parsing the freshly serialized JSON.
     pub fn new(mut entry: HistoryEntry) -> Result<Self, EntryError> {
         entry.fit_limits(&EntryLimits::default());
-        let text = encode_entry(&entry)?;
-        let raw = RawJson::parse(&text).map_err(EntryError::Syntax)?;
+        let raw = RawJson::encode_history_entry(&entry)?;
         Ok(Self { entry, raw })
     }
 
@@ -130,6 +140,8 @@ pub struct UndoStack {
     redo_bytes: usize,
     /// The configured entry-count window (`general.undo_history_limit`).
     history_limit: usize,
+    /// Secondary byte ceiling applied under [`DepthLimit::Count`].
+    count_byte_budget: usize,
     depth_limit: DepthLimit,
     /// The inherited-history watermark (#303): a new entry is stamped after
     /// it, so the push's cut of inherited entries never takes it.
@@ -154,6 +166,7 @@ impl UndoStack {
             undo_bytes: 0,
             redo_bytes: 0,
             history_limit,
+            count_byte_budget: LOCAL_UNDO_BYTE_BUDGET_BYTES,
             depth_limit: DepthLimit::Count(history_limit),
             inherited_through: None,
         }
@@ -161,6 +174,15 @@ impl UndoStack {
 
     pub fn history_limit(&self) -> usize {
         self.history_limit
+    }
+
+    pub fn count_byte_budget(&self) -> usize {
+        self.count_byte_budget
+    }
+
+    pub fn set_count_byte_budget(&mut self, budget: usize) {
+        self.count_byte_budget = budget;
+        self.enforce_depth_limit();
     }
 
     pub fn set_history_limit(&mut self, limit: usize) {
@@ -318,11 +340,12 @@ impl UndoStack {
 
     /// Evict the oldest entries past the active bound.
     ///
-    /// Under `Bytes`, the newest entry of each stack is always kept even if
-    /// it alone exceeds the budget, as 0.6.0 did: dropping it would silently
-    /// discard the operation the user just did (and, with it, every older
-    /// entry), and a single entry over the budget is a very large import, not
-    /// runaway growth.
+    /// Both `Bytes` and the secondary byte ceiling under `Count` always keep
+    /// the newest entry of each non-empty stack (when the count limit is
+    /// non-zero) even if it alone exceeds the budget: dropping it would
+    /// silently discard the operation the user just did (and, with it, every
+    /// older entry), and a single entry over the budget is a very large
+    /// import, not runaway growth.
     pub fn enforce_depth_limit(&mut self) {
         match self.depth_limit {
             DepthLimit::Count(limit) => {
@@ -336,38 +359,51 @@ impl UndoStack {
                         self.redo_bytes = self.redo_bytes.saturating_sub(e.bytes());
                     }
                 }
-            }
-            DepthLimit::Bytes(budget) => {
-                let mut dropped = 0_usize;
-                while self.bytes() > budget {
-                    let popped = if self.undo.len() > 1 {
-                        self.undo.pop_front().inspect(|e| {
-                            self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes());
-                        })
-                    } else if self.redo.len() > 1 {
-                        self.redo.pop_front().inspect(|e| {
-                            self.redo_bytes = self.redo_bytes.saturating_sub(e.bytes());
-                        })
-                    } else {
-                        None
-                    };
-                    if popped.is_none() {
-                        break;
-                    }
-                    dropped += 1;
-                }
-                if dropped > 0 {
-                    tracing::info!(
-                        dropped,
-                        undo_remaining = self.undo.len(),
-                        redo_remaining = self.redo.len(),
-                        bytes = self.bytes(),
-                        budget,
-                        purpose = "bound a Full-mode SpeleoDB project's undo history",
-                        "Trimmed the oldest undo entries to stay within the undo byte budget"
+                if limit > 0 {
+                    self.evict_to_byte_budget(
+                        self.count_byte_budget,
+                        "bound a local or Disabled-mode project's undo history",
                     );
                 }
             }
+            DepthLimit::Bytes(budget) => {
+                self.evict_to_byte_budget(
+                    budget,
+                    "bound a Full-mode SpeleoDB project's undo history",
+                );
+            }
+        }
+    }
+
+    fn evict_to_byte_budget(&mut self, budget: usize, purpose: &'static str) {
+        let mut dropped = 0_usize;
+        while self.bytes() > budget {
+            let popped = if self.undo.len() > 1 {
+                self.undo.pop_front().inspect(|e| {
+                    self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes());
+                })
+            } else if self.redo.len() > 1 {
+                self.redo.pop_front().inspect(|e| {
+                    self.redo_bytes = self.redo_bytes.saturating_sub(e.bytes());
+                })
+            } else {
+                None
+            };
+            if popped.is_none() {
+                break;
+            }
+            dropped += 1;
+        }
+        if dropped > 0 {
+            tracing::info!(
+                dropped,
+                undo_remaining = self.undo.len(),
+                redo_remaining = self.redo.len(),
+                bytes = self.bytes(),
+                budget,
+                purpose,
+                "Trimmed the oldest undo entries to stay within the undo byte budget"
+            );
         }
     }
 
