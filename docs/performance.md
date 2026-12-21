@@ -244,6 +244,22 @@ refusal without the dialog's two dry-run plans and reads the pipeline's snapshot
 instead of cloning again; a SpeleoDB-linked project rewrites its file when the
 dirty bit flips, not on every edit.
 
+**Explicit undo entry origin and O(changed) changeset apply (#844 P4).**
+`UndoEntry` (`core/undo.rs`) tracks `EntryOrigin` (`Session` vs `Decoded`)
+explicitly at creation and decode (backed by `Changeset::is_from_session()`,
+which is `#[serde(skip)]` so deserialized entries always fail closed as
+`Decoded`), instead of inferring file origin from `!changes.has_session_ids()`.
+In-session edits that touch no line's shot list (station renames, comments,
+floating moves/placements, line metadata, settings, datums, closures, Sections,
+and `line.start`-only merges/detaches) were previously misclassified as
+file-decoded and paid a full `Project::clone()` + `Project::validate()` on
+every undo and redo step. In addition, `changeset::apply` skips building the
+all-lines `HashMap` in `prepare` when `order.is_none() && lines.is_empty()` and
+updates touched lines in place in `commit` when `order.is_none() &&
+removed.is_empty()`. File-decoded entries still take a rollback snapshot and
+run post-step validation on every step. Reproducible benchmark:
+`cargo test --release --manifest-path src-tauri/Cargo.toml -p stalagmight-core --lib perf_p4_undo_origin -- --ignored --nocapture`.
+
 **Running the comparison.** `perf_bench_5k` / `perf_bench_20k`
 (`core/state/perf_bench_tests.rs`, ignored) time the `AppState` entry points the
 IPC commands call, on the size gate's surveys, median of

@@ -344,8 +344,9 @@ pub fn step(project: &mut Project, changes: &Changeset, direction: Direction) ->
 impl Changeset {
     pub fn is_empty(&self) -> bool;          // capture of two equal states
     pub fn digest(&self) -> Digest;          // what a preview shows
-    pub fn has_session_ids(&self) -> bool;   // captured in this session
-    pub fn forget_session_ids(&mut self);    // as a persisted round trip does
+    pub fn is_from_session(&self) -> bool;   // captured in this session (explicit origin)
+    pub fn has_session_ids(&self) -> bool;   // carries shot-side session id hints
+    pub fn forget_session_ids(&mut self);    // drops hints + session origin, as a persisted round trip does
 }
 pub fn encode_entry(entry: &HistoryEntry) -> Result<String, EntryError>;
 pub fn decode_entry(text: &str, limits: &EntryLimits) -> Result<HistoryEntry, EntryError>;

@@ -3,13 +3,16 @@
 //!
 //! A step applies the entry's changeset either way with its preconditions
 //! (`changeset::step`): a refusal changes nothing and keeps the entry where
-//! it was. An entry decoded from a file (no session ids) is also validated
-//! after its step and, on a violation, the project is put back as it was
-//! before the step (U10: only a crafted file can get there). The rollback is
-//! the copy kept aside, not the inverse step: a step checks only the side it
-//! reads, so a crafted entry's other side can be refused. Nothing derived is
-//! stored, so nothing is re-measured or healed after a step: `undo_to` /
-//! `redo_to` apply N steps and bump the revision once.
+//! it was. An entry decoded from a file (`UndoEntry::is_decoded`) is also
+//! validated after its step and, on a violation, the project is put back as
+//! it was before the step (U10: only a crafted file can get there). The
+//! rollback is the copy kept aside, not the inverse step: a step checks only
+//! the side it reads, so a crafted entry's other side can be refused. An
+//! entry captured in this session was already validated when recorded, so it
+//! skips the backup clone and full validation even when it touches no line's
+//! shot list. Nothing derived is stored, so nothing is re-measured or healed
+//! after a step: `undo_to` / `redo_to` apply N steps and bump the revision
+//! once.
 
 use crate::core::undo::history_item::history_item;
 use crate::core::{CommandResult, ReversedLine, UndoHistoryItem};
@@ -107,12 +110,17 @@ impl AppState {
             let Some(entry) = entry else {
                 break;
             };
-            // A decoded entry is stepped with the project as it was kept
-            // aside: a step checks only the side it reads, so the inverse of
-            // a crafted entry can be refused, and the rollback must not
-            // depend on it.
-            let decoded = !entry.entry().changes.has_session_ids();
-            let before = decoded.then(|| project.clone());
+            // A file-decoded entry is untrusted input and is stepped with the
+            // project as it was kept aside: a step checks only the side it
+            // reads, so the inverse of a crafted entry can be refused, and the
+            // rollback must not depend on it. An in-session entry was already
+            // validated when recorded, so it skips the backup clone and full
+            // validation.
+            let decoded = entry.is_decoded();
+            let before = decoded.then(|| {
+                note_decoded_step_safeguard();
+                project.clone()
+            });
             let refused = match step(project, &entry.entry().changes, direction) {
                 Err(refusal) => Some(refusal.to_string()),
                 Ok(()) => before.and_then(|before| {
@@ -209,5 +217,32 @@ impl AppState {
             .enumerate()
             .map(|(i, e)| history_item(i, e.entry()))
             .collect()
+    }
+}
+
+#[cfg(not(test))]
+fn note_decoded_step_safeguard() {}
+
+#[cfg(test)]
+thread_local! {
+    static DECODED_STEP_SAFEGUARDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_decoded_step_safeguard() {
+    DECODED_STEP_SAFEGUARDS.with(|n| n.set(n.get() + 1));
+}
+
+#[cfg(test)]
+impl AppState {
+    /// Number of decoded-entry safeguard passes (backup clone + post-step
+    /// `Project::validate()`) executed on the current thread so far.
+    pub(super) fn decoded_step_safeguard_count(&self) -> usize {
+        DECODED_STEP_SAFEGUARDS.with(std::cell::Cell::get)
+    }
+
+    /// Reset the current thread's decoded-entry safeguard counter.
+    pub(super) fn reset_decoded_step_safeguard_count(&self) {
+        DECODED_STEP_SAFEGUARDS.with(|n| n.set(0));
     }
 }
