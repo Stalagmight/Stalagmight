@@ -26,7 +26,7 @@ import { useAdjustmentReportStore } from './adjustmentReportStore';
 import { afterSurveyEdit, applyEditAftermath, beforeSurveyEdit, type SurveyEdit } from '../utils/reverseAftermath';
 import { useUIStore } from './uiStore';
 import { splitSecondHalfColor } from '../utils/colors';
-import { surfaceSaveFailure } from '../utils/saveFeedback';
+import { surfaceCommandFailure, surfaceSaveFailure } from '../utils/saveFeedback';
 import { useGlobalViewStore } from './globalViewStore';
 import { useSpeleoStore } from './speleoStore';
 import { useExportStore } from './exportStore';
@@ -682,14 +682,20 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     // identity inside the callback would capture B and run A's line ids against B's
     // lines - which, since line ids are small per-project integers, would mostly RESOLVE.
     const requestProjectKey = get().project?.created_at ?? null;
-    return runSerialized(() => executeCommandInner(command, args, meta, requestProjectKey));
+    const requestOpenPath = get().project?.file_path ?? null;
+    const requestOpenGeneration = get().projectOpenGeneration;
+    return runSerialized(() =>
+      executeCommandInner(command, args, meta, requestProjectKey, requestOpenPath, requestOpenGeneration),
+    );
   };
 
   const executeCommandInner = async (
     command: string,
     args: Record<string, unknown> | undefined,
     meta: { purpose: string; fields?: Record<string, unknown> },
-    requestProjectKey: string | null
+    requestProjectKey: string | null,
+    requestOpenPath: string | null,
+    requestOpenGeneration: number
   ): Promise<CommandResult> => {
     // Refuse before the IPC leaves: a command issued against a project that is no longer open
     // must not mutate whatever replaced it.
@@ -754,23 +760,17 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         // the feedback, and the backend already dropped its edit gate.
         if (isReverifyDivergedError(result.error)) {
           useSpeleoStore.getState().notifyReverifyDivergence();
-        } else if (isEditDisabledError(result.error)) {
-          useUIStore.getState().showToast(READ_ONLY_EDIT_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
-        } else if (isReadOnlyFileError(result.error)) {
-          useUIStore.getState().showToast(READ_ONLY_FILE_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
         } else {
-          // Catch-all (docs/notifications.md): a failure no specific handler
-          // claims must not die silently. Dialogs own their inline errors and
-          // are open when they issue commands, so the catch-all yields to them.
-          // The context menu is the exception: it issues commands but renders
-          // no errors (its actions await the command before closing), so it
-          // must not suppress.
-          const dialog = useUIStore.getState().activeDialog;
-          if (dialog === null || dialog === 'context-menu') {
-            useUIStore
-              .getState()
-              .showToast(result.error ?? i18n.t('editGate.commandFailed'), TOAST_KEYS.COMMAND_FAILED, 'error');
-          }
+          const current = get();
+          const projectChanged = lostProject(requestProjectKey)
+            || current.projectOpenGeneration !== requestOpenGeneration
+            || (requestOpenPath !== null && current.project?.file_path !== requestOpenPath);
+          surfaceCommandFailure(result.error, {
+            command,
+            args,
+            openPath: requestOpenPath,
+            projectSwitched: projectChanged,
+          });
         }
       }
       return result;

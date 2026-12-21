@@ -75,9 +75,26 @@ use crate::persistence::stalx_v2::{
 };
 use crate::persistence::{same_file_on_disk, BackupInfo, BackupKind};
 
-/// Where a restore keeps a copy of the file it replaces.
+/// Where a restore keeps a copy of the file it replaces (`<project>.pre-restore`,
+/// preserving the exact filename and extension casing, or a UTF-8-capped +
+/// full-name-hashed `<prefix>.<hash>.pre-restore` when `<project>.pre-restore`
+/// would exceed 255 bytes).
 pub(super) fn pre_restore_path(project: &Path) -> PathBuf {
-    project.with_extension("stalx.pre-restore")
+    const SUFFIX: &str = ".pre-restore";
+    let raw_os = project.file_name();
+    let raw = raw_os.map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
+    if raw.len() + SUFFIX.len() <= super::project_io::MAX_FILENAME_BYTES {
+        let mut name = project.as_os_str().to_os_string();
+        name.push(SUFFIX);
+        return PathBuf::from(name);
+    }
+    let key = super::project_io::fnv1a_48_hex(
+        raw_os.map_or(b"project", std::ffi::OsStr::as_encoded_bytes),
+    );
+    let tail = format!(".{key}{SUFFIX}");
+    let budget = super::project_io::MAX_FILENAME_BYTES.saturating_sub(tail.len());
+    let base = super::project_io::truncate_utf8_bytes(&raw, budget);
+    project.with_file_name(format!("{base}{tail}"))
 }
 
 impl AppState {
@@ -798,8 +815,12 @@ fn park(safety: &Path, dir: &Path) -> Result<Previous, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Previous::Nothing),
         Err(e) => return Err(failed(&e)),
     }
+    let safety_name = name(safety);
+    // `.{prefix}.previous-XXXXXX` = 17 overhead bytes; cap prefix so parking a
+    // long-named safety copy stays within 255-byte filename limits.
+    let prefix_name = super::project_io::truncate_utf8_bytes(&safety_name, 200);
     let mut parked = tempfile::Builder::new()
-        .prefix(&format!(".{}.previous-", name(safety)))
+        .prefix(&format!(".{prefix_name}.previous-"))
         .tempfile_in(dir)
         .map_err(|e| failed(&e))?
         .into_temp_path();
@@ -1074,8 +1095,13 @@ fn stage_from(
             name(source)
         )
     };
+    let project_name = name(project);
+    // `.{prefix}.restore-XXXXXX.stalx` (+ optional `-journal` = 30 overhead
+    // bytes); cap prefix so staging beside a long-named project never hits
+    // ENAMETOOLONG.
+    let prefix_name = super::project_io::truncate_utf8_bytes(&project_name, 200);
     let mut staged = tempfile::Builder::new()
-        .prefix(&format!(".{}.restore-", name(project)))
+        .prefix(&format!(".{prefix_name}.restore-"))
         .suffix(".stalx")
         .tempfile_in(dir)
         .map_err(|e| {

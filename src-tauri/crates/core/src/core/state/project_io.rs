@@ -211,17 +211,77 @@ pub(super) fn upgrade_backup_dir() -> Option<PathBuf> {
     Some(crate::app_dirs::data_local_dir()?.join("backups"))
 }
 
+/// Maximum UTF-8 byte length of a single filename component on Linux (ext4),
+/// macOS (APFS), and Windows (NTFS, where UTF-16 code units are always <= UTF-8
+/// bytes).
+pub(super) const MAX_FILENAME_BYTES: usize = 255;
+
+/// Bytes added around `<stem>` by the longest generated pre-upgrade backup name:
+/// `.<stem>.<12-hex-key>.<26-byte-UTC-stamp>.pre-v2.stalx.partial`.
+const UPGRADE_BACKUP_OVERHEAD_BYTES: usize = 1 + 14 + 26 + 13 + 8;
+
+/// Cap on the `<stem>` portion of [`upgrade_backup_prefix`] so both the staged
+/// `.partial` file and the final `.pre-v2.stalx` file stay within
+/// [`MAX_FILENAME_BYTES`].
+const MAX_UPGRADE_BACKUP_STEM_BYTES: usize = MAX_FILENAME_BYTES - UPGRADE_BACKUP_OVERHEAD_BYTES;
+
+/// Truncate `s` to at most `max_bytes` UTF-8 bytes without splitting a
+/// multi-byte character.
+pub(super) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Stable 48-bit FNV-1a key formatted as 12 lowercase hex characters. Used for
+/// collision-free filename disambiguation, never as a security boundary.
+pub(super) fn fnv1a_48_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:012x}", hash >> 16)
+}
+
+/// Whether `path`'s final filename component alone exceeds the OS single-component
+/// limit (255 bytes on Unix; 255 UTF-16 code units on Windows). Used to ensure
+/// `InvalidFilename` is only treated as "file cannot exist" when the basename
+/// itself is impossible, keeping `PATH_MAX` failures fail-closed.
+pub(super) fn filename_exceeds_component_limit(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        name.encode_wide().count() > MAX_FILENAME_BYTES
+    }
+    #[cfg(not(windows))]
+    {
+        name.as_encoded_bytes().len() > MAX_FILENAME_BYTES
+    }
+}
+
 /// The name prefix of the pre-upgrade originals kept for the project file at
 /// `original`: `<stem>.<path key>.`, then the UTC stamp and `.pre-v2.stalx`.
 /// The key is a hash of the file's full path (its folder resolved), so two
-/// projects with the same file name in different folders never share their
-/// backups in the one app-data folder (review findings D-migration-upgrade-3,
-/// J-docs-tests-truth-1). A file moved after its upgrade no longer lists the
-/// original kept before the move; it is still in the folder.
+/// projects with the same file name in different folders (or long names that
+/// truncate to the same stem prefix) never share their backups in the one
+/// app-data folder. A long stem is capped on a UTF-8 character boundary so the
+/// generated backup and staging filenames stay within filesystem limits. A file
+/// moved after its upgrade no longer lists the original kept before the move;
+/// it is still in the folder.
 pub(super) fn upgrade_backup_prefix(original: &Path) -> String {
-    let stem = original
+    let raw_stem = original
         .file_stem()
         .map_or_else(|| "project".into(), |s| s.to_string_lossy().into_owned());
+    let stem = truncate_utf8_bytes(&raw_stem, MAX_UPGRADE_BACKUP_STEM_BYTES);
     let full = match (original.parent(), original.file_name()) {
         (Some(folder), Some(name)) => {
             let folder = if folder.as_os_str().is_empty() {
@@ -236,14 +296,8 @@ pub(super) fn upgrade_backup_prefix(original: &Path) -> String {
         }
         _ => original.to_path_buf(),
     };
-    // FNV-1a, 64 bits: stable across builds and platforms (unlike the std
-    // hasher), and only a name, not a security boundary.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in full.as_os_str().as_encoded_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{stem}.{:012x}.", hash >> 16)
+    let key = fnv1a_48_hex(full.as_os_str().as_encoded_bytes());
+    format!("{stem}.{key}.")
 }
 
 impl AppState {

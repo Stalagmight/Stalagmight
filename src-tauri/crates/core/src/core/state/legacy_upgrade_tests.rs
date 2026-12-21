@@ -1434,3 +1434,178 @@ fn the_app_open_rolls_a_hot_journal_back_before_the_first_save() {
     assert_eq!(opened_as(&kept[0]).as_deref(), Ok(original.survey.as_str()));
     forget_backups(&stem);
 }
+
+/// A long multi-byte UTF-8 project stem must be capped on a character boundary
+/// when deriving the pre-upgrade backup prefix so the staged `.partial` and
+/// final `.pre-v2.stalx` filenames stay within the 255-byte filesystem
+/// component limit, distinct long stems sharing a prefix do not collide, and
+/// the full upgrade -> discovery -> repeated restore loop succeeds (including
+/// near-255-byte filenames where `-journal` and `.pre-restore` would overflow).
+/// Injection: removing the stem cap from `upgrade_backup_prefix`, `park()`, or
+/// `pre_restore_path` overflows 255 bytes and fails with `ENAMETOOLONG`.
+#[test]
+fn long_utf8_stem_upgrades_creates_discoverable_backup_and_restores() {
+    let _config = isolated_config();
+    crate::app_dirs::init_for_test();
+    let dir = TempDir::new().unwrap();
+
+    // 78 x 3-byte CJK chars = 234 UTF-8 bytes; with `.stalx` (6 bytes) the
+    // project filename is 240 bytes (valid on ext4/APFS/NTFS), while the
+    // uncapped staged backup name would be 234 + 62 = 296 bytes (> 255).
+    let shared_base = "洞".repeat(75);
+    let stem_a = format!("{shared_base}甲甲甲");
+    let stem_b = format!("{shared_base}乙乙乙");
+    let path_a = dir.path().join(format!("{stem_a}.stalx"));
+    let path_b = dir.path().join(format!("{stem_b}.stalx"));
+
+    // Verify prefix invariants for 1-, 2-, 3-, and 4-byte UTF-8 stems.
+    let sample_stamp = "20261220T172542.123456789Z";
+    for long_stem in ["a".repeat(240), "é".repeat(120), stem_a, "🌊".repeat(60)] {
+        let p = dir.path().join(format!("{long_stem}.stalx"));
+        let prefix = super::project_io::upgrade_backup_prefix(&p);
+        let staged_name = format!(".{prefix}{sample_stamp}.pre-v2.stalx.partial");
+        assert!(
+            staged_name.len() <= 255,
+            "staged name is {} bytes (> 255): {staged_name}",
+            staged_name.len()
+        );
+    }
+
+    // Two distinct long names that truncate to the same stem prefix keep
+    // distinct path hashes and therefore distinct prefixes.
+    let prefix_a = super::project_io::upgrade_backup_prefix(&path_a);
+    let prefix_b = super::project_io::upgrade_backup_prefix(&path_b);
+    assert_ne!(prefix_a, prefix_b);
+
+    // End-to-end upgrade on disk with the 240-byte UTF-8 filename.
+    write_legacy(&path_a, &mut Rng::new(42), "Long UTF-8 Legacy");
+    let state = AppState::new().unwrap();
+    let opened = state.execute(crate::core::Command::OpenProject {
+        path: path_a.clone(),
+    });
+    assert!(opened.success, "open failed: {:?}", opened.error);
+    let saved = state.save_project(None);
+    assert!(saved.success, "upgrading save failed: {:?}", saved.error);
+    drop(state);
+
+    let listed = AppState::list_project_backups(&path_a);
+    let pre_upgrade: Vec<_> = listed
+        .iter()
+        .filter(|b| b.kind == crate::persistence::BackupKind::PreUpgrade)
+        .collect();
+    assert_eq!(
+        pre_upgrade.len(),
+        1,
+        "expected 1 pre-upgrade backup: {listed:?}"
+    );
+
+    let backup_path = PathBuf::from(&pre_upgrade[0].path);
+    let backup_name = backup_path.file_name().unwrap().to_string_lossy();
+    assert!(
+        backup_name.len() <= 255,
+        "backup name too long: {backup_name}"
+    );
+
+    // First restore creates the safety copy; second restore exercises `park()`
+    // on the already-existing 252-byte safety copy.
+    let restore_state = AppState::new().unwrap();
+    restore_state
+        .restore_project_from_backup(&path_a, &backup_path)
+        .unwrap();
+    assert_eq!(
+        stalx_v2::sniff(&std::fs::read(&path_a).unwrap()),
+        Format::Legacy
+    );
+    let safety_copy = super::project_restore::pre_restore_path(&path_a);
+    assert!(safety_copy.is_file());
+    restore_state
+        .restore_project_from_backup(&path_a, &safety_copy)
+        .unwrap();
+    assert_eq!(
+        stalx_v2::sniff(&std::fs::read(&path_a).unwrap()),
+        Format::V2
+    );
+
+    let _ = std::fs::remove_file(&backup_path);
+
+    // Also verify a 249-byte filename (where `-journal` and `.pre-restore`
+    // would exceed 255 bytes while `.tmp` at +4 bytes = 253 bytes fits)
+    // upgrades, creates a discoverable backup, AND restores cleanly.
+    let near_max = dir.path().join(format!("{}.stalx", "洞".repeat(81))); // 243 + 6 = 249 bytes
+    write_legacy(&near_max, &mut Rng::new(43), "Near Max Legacy");
+    let near_state = AppState::new().unwrap();
+    let near_opened = near_state.execute(crate::core::Command::OpenProject {
+        path: near_max.clone(),
+    });
+    assert!(
+        near_opened.success,
+        "near-max open failed: {:?}",
+        near_opened.error
+    );
+    let near_saved = near_state.save_project(None);
+    assert!(
+        near_saved.success,
+        "near-max save failed: {:?}",
+        near_saved.error
+    );
+    drop(near_state);
+    let near_backups = AppState::list_project_backups(&near_max);
+    let near_pre_upgrade = near_backups
+        .iter()
+        .find(|b| b.kind == crate::persistence::BackupKind::PreUpgrade)
+        .unwrap();
+    let near_backup_path = PathBuf::from(&near_pre_upgrade.path);
+    let near_restore = AppState::new().unwrap();
+    near_restore
+        .restore_project_from_backup(&near_max, &near_backup_path)
+        .unwrap();
+    assert_eq!(
+        stalx_v2::sniff(&std::fs::read(&near_max).unwrap()),
+        Format::Legacy
+    );
+    let _ = std::fs::remove_file(&near_backup_path);
+
+    // Two >200-byte siblings sharing a 200-byte prefix with hot journals
+    // upgrade cleanly without `remove_leftovers` deleting the sibling's staged
+    // `.settled-` file (hashes distinguish their `hidden_sibling_prefix`).
+    let hot_original = Original::build(12, Kind::HotJournal).unwrap();
+    let hot_shared = "a".repeat(205);
+    let hot_a = hot_original
+        .place(dir.path(), &format!("{hot_shared}A.stalx"))
+        .unwrap();
+    let hot_b_name = format!("{hot_shared}B.stalx");
+    let hot_b = hot_original.place(dir.path(), &hot_b_name).unwrap();
+    let hot_b_key = super::project_io::fnv1a_48_hex(hot_b_name.as_bytes());
+    let hot_b_staged = dir.path().join(format!(
+        ".{}.{hot_b_key}.settled-99999-0",
+        &hot_b_name[..180]
+    ));
+    std::fs::write(&hot_b_staged, b"live sibling staged file").unwrap();
+
+    let hot_state = AppState::new().unwrap();
+    let hot_open = hot_state.execute(crate::core::Command::OpenProject {
+        path: hot_a.clone(),
+    });
+    assert!(
+        hot_open.success,
+        "hot long open failed: {:?}",
+        hot_open.error
+    );
+    let hot_save = hot_state.save_project(None);
+    assert!(
+        hot_save.success,
+        "hot long save failed: {:?}",
+        hot_save.error
+    );
+    drop(hot_state);
+    assert!(
+        hot_b_staged.exists(),
+        "upgrading sibling A must not delete sibling B's staged settled file"
+    );
+    assert!(hot_b.exists());
+    for backup in AppState::list_project_backups(&hot_a) {
+        if backup.kind == crate::persistence::BackupKind::PreUpgrade {
+            let _ = std::fs::remove_file(&backup.path);
+        }
+    }
+}

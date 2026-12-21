@@ -70,6 +70,27 @@ pub(super) fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
     db.with_file_name(name)
 }
 
+/// Temporary parked path for a sidecar during [`SetAsideSidecars::take`]:
+/// `<db><suffix>.set-aside` when it fits within 255 bytes; otherwise includes
+/// a 12-hex hash of the full filename bytes and truncates the leading name on
+/// a UTF-8 boundary so distinct long names never collide.
+fn parked_sidecar_path(db: &Path, suffix: &str) -> PathBuf {
+    let full_suffix = format!("{suffix}{SET_ASIDE}");
+    let raw_os = db.file_name();
+    let raw = raw_os.map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let max_bytes = super::project_io::MAX_FILENAME_BYTES;
+    if raw.len() + full_suffix.len() <= max_bytes {
+        return db.with_file_name(format!("{raw}{full_suffix}"));
+    }
+    let key = super::project_io::fnv1a_48_hex(
+        raw_os.map_or(b"project", std::ffi::OsStr::as_encoded_bytes),
+    );
+    let tail = format!(".{key}{full_suffix}");
+    let budget = max_bytes.saturating_sub(tail.len());
+    let base = super::project_io::truncate_utf8_bytes(&raw, budget);
+    db.with_file_name(format!("{base}{tail}"))
+}
+
 /// Whether the rollback journal beside `db` is armed, i.e. may hold committed
 /// pages that a read-write open would roll back into `db`.
 ///
@@ -78,15 +99,23 @@ pub(super) fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
 /// on which connection flags a reader happens to use. Fails closed: a journal
 /// that is there but cannot be read counts as armed.
 pub(super) fn has_hot_journal(db: &Path) -> bool {
+    let journal_path = sidecar_path(db, "-journal");
     let mut header = [0u8; JOURNAL_MAGIC.len()];
-    match std::fs::File::open(sidecar_path(db, "-journal")) {
+    match std::fs::File::open(&journal_path) {
         Ok(mut journal) => match journal.read_exact(&mut header) {
             Ok(()) => header == JOURNAL_MAGIC,
             // Shorter than a header: nothing was ever armed in it.
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => false,
             Err(_) => true,
         },
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::InvalidFilename
+                && super::project_io::filename_exceeds_component_limit(&journal_path) =>
+        {
+            false
+        }
+        Err(_) => true,
     }
 }
 
@@ -121,7 +150,24 @@ impl SetAsideSidecars {
         let mut set_aside = Self { moved: Vec::new() };
         for suffix in SIDECARS {
             let original = sidecar_path(db, suffix);
-            let parked = sidecar_path(db, &format!("{suffix}{SET_ASIDE}"));
+            match std::fs::symlink_metadata(&original) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::InvalidFilename
+                        && super::project_io::filename_exceeds_component_limit(&original) =>
+                {
+                    continue;
+                }
+                Err(e) => {
+                    set_aside.restore();
+                    return Err(SpeleoDbError::Io(format!(
+                        "could not move {} aside before replacing the project: {e}",
+                        original.display()
+                    )));
+                }
+            }
+            let parked = parked_sidecar_path(db, suffix);
             match std::fs::rename(&original, &parked) {
                 Ok(()) => set_aside.moved.push((original, parked)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -199,4 +245,73 @@ fn clear_readonly_file(path: &Path) {
     }
     permissions.set_readonly(false);
     let _ = std::fs::set_permissions(path, permissions);
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test fixtures and assertions")]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    /// `filename_exceeds_component_limit` returns true only when the final
+    /// filename component itself exceeds 255 bytes (not for a short basename
+    /// under a deep directory), keeping `PATH_MAX` failures fail-closed in
+    /// `has_hot_journal` and `SetAsideSidecars::take`.
+    /// Injection: ignoring `InvalidFilename` without the basename check causes
+    /// `has_hot_journal` to return `false` on a >`PATH_MAX` path.
+    #[test]
+    fn component_limit_predicate_checks_basename_only() {
+        let deep_dir = PathBuf::from("/".to_string() + &"sub/".repeat(1200) + "cave.stalx");
+        let deep_journal = sidecar_path(&deep_dir, "-journal");
+        assert!(
+            !super::super::project_io::filename_exceeds_component_limit(&deep_journal),
+            "short basename under deep path must stay fail-closed"
+        );
+        #[cfg(unix)]
+        assert!(
+            has_hot_journal(&deep_dir),
+            "PATH_MAX InvalidFilename with a short basename must fail closed"
+        );
+        let impossible_name = PathBuf::from(format!("/tmp/{}.stalx-journal", "a".repeat(250)));
+        assert!(super::super::project_io::filename_exceeds_component_limit(
+            &impossible_name
+        ));
+    }
+
+    /// Two long-named projects sharing a >237-byte prefix park their sidecars
+    /// at distinct hashed `.set-aside` paths so neither clobbers the other.
+    /// Injection: dropping the hash from `parked_sidecar_path` gives both
+    /// identical parked paths and clobbers sibling A's journal.
+    #[test]
+    fn parked_sidecars_do_not_collide_across_long_shared_prefixes() {
+        let dir = TempDir::new().unwrap();
+        // 238-byte shared prefix + 3-byte suffix + ".stalx" = 247 bytes;
+        // "+-journal" = 255 bytes (valid on disk), "+-journal.set-aside" = 265 bytes (requires truncation).
+        let shared = "a".repeat(238);
+        let db_a = dir.path().join(format!("{shared}AAA.stalx"));
+        let db_b = dir.path().join(format!("{shared}BBB.stalx"));
+        std::fs::write(&db_a, b"db-a").unwrap();
+        std::fs::write(&db_b, b"db-b").unwrap();
+        let journal_a = sidecar_path(&db_a, "-journal");
+        let journal_b = sidecar_path(&db_b, "-journal");
+        std::fs::write(&journal_a, b"journal-a").unwrap();
+        std::fs::write(&journal_b, b"journal-b").unwrap();
+
+        assert_ne!(
+            parked_sidecar_path(&db_a, "-journal"),
+            parked_sidecar_path(&db_b, "-journal")
+        );
+
+        let taken_a = SetAsideSidecars::take(&db_a).unwrap();
+        let taken_b = SetAsideSidecars::take(&db_b).unwrap();
+
+        assert!(!journal_a.exists());
+        assert!(!journal_b.exists());
+
+        taken_a.restore();
+        taken_b.restore();
+
+        assert_eq!(std::fs::read(&journal_a).unwrap(), b"journal-a");
+        assert_eq!(std::fs::read(&journal_b).unwrap(), b"journal-b");
+    }
 }

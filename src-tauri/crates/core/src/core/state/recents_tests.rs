@@ -471,7 +471,9 @@ fn renaming_an_open_legacy_project_waits_for_its_first_save() {
 }
 
 /// A rename of the open project whose file changed on disk since it was read
-/// is refused with the guard's code, and changes nothing.
+/// is refused with the guard's leading code (not wrapped behind a generic
+/// prefix), and changes nothing. Injection: wrapping `read_unchanged`'s error
+/// in `"Failed to rename project: {e}"` breaks `starts_with`.
 #[test]
 fn renaming_the_open_project_respects_the_external_modification_guard() {
     let dir = TempDir::new().unwrap();
@@ -486,11 +488,136 @@ fn renaming_the_open_project_respects_the_external_modification_guard() {
     assert!(
         r.error
             .as_deref()
-            .is_some_and(|e| e.contains(super::EXTERNALLY_MODIFIED_CODE)),
-        "{r:?}"
+            .is_some_and(|e| e.starts_with(super::EXTERNALLY_MODIFIED_CODE)),
+        "expected leading EXTERNALLY_MODIFIED code: {r:?}"
     );
     assert_eq!(state.get_project_state().unwrap().name, "Cave");
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+/// Renaming an open project whose file was deleted/moved on disk preserves both
+/// `EXTERNALLY_MODIFIED` and `FILE_MISSING` at the front of the error so
+/// callers open the missing-file conflict prompt.
+#[test]
+fn renaming_the_open_project_after_deletion_preserves_missing_code() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("cave.stalx");
+    write_v2(&path, &survey("Cave"), &Extras::default());
+    let state = open(&path);
+    std::fs::remove_file(&path).unwrap();
+
+    let r = state.set_project_name_for_path(path, "Renamed".to_string());
+
+    let expected_prefix = format!(
+        "{}: {}: ",
+        super::EXTERNALLY_MODIFIED_CODE,
+        super::FILE_MISSING_MARKER
+    );
+    assert!(
+        r.error
+            .as_deref()
+            .is_some_and(|e| e.starts_with(&expected_prefix)),
+        "expected leading {expected_prefix:?}, got: {r:?}"
+    );
+    assert_eq!(state.get_project_state().unwrap().name, "Cave");
+}
+
+/// Renaming a closed project whose file was moved or deleted externally before
+/// the rename started emits `EXTERNALLY_MODIFIED: FILE_MISSING:` so the UI
+/// shows the missing-file notice and refreshes Recents.
+/// Injection: mapping `NotFound` to `"Failed to open project: ..."` breaks `starts_with`.
+#[test]
+fn renaming_a_deleted_closed_project_preserves_missing_code() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("gone.stalx");
+    let state = AppState::new().unwrap();
+
+    let r = state.set_project_name_for_path(path, "Renamed".to_string());
+
+    let expected_prefix = format!(
+        "{}: {}: ",
+        super::EXTERNALLY_MODIFIED_CODE,
+        super::FILE_MISSING_MARKER
+    );
+    assert!(
+        r.error
+            .as_deref()
+            .is_some_and(|e| e.starts_with(&expected_prefix)),
+        "expected leading {expected_prefix:?}, got: {r:?}"
+    );
+}
+
+/// Both rename failure mappers preserve leading conflict codes (modified,
+/// missing, occupied/exists) and only wrap unstructured I/O or encode errors
+/// behind `"Failed to rename project: "`.
+#[test]
+fn rename_failure_mappers_preserve_conflict_codes_and_wrap_io_errors() {
+    use super::open_file::LocalSaveError;
+    use super::recent_projects::{rename_local_save_failure, rename_write_failure};
+    use crate::persistence::stalx_v2::{Stage, WriteError};
+
+    let modified = rename_local_save_failure(&LocalSaveError::ExternallyModified("changed".into()));
+    assert!(modified
+        .error
+        .as_deref()
+        .is_some_and(|e| e.starts_with(super::EXTERNALLY_MODIFIED_CODE)));
+
+    let missing = rename_local_save_failure(&LocalSaveError::Missing("gone".into()));
+    assert!(missing.error.as_deref().is_some_and(|e| {
+        e.starts_with(&format!(
+            "{}: {}: ",
+            super::EXTERNALLY_MODIFIED_CODE,
+            super::FILE_MISSING_MARKER
+        ))
+    }));
+
+    let exists = rename_local_save_failure(&LocalSaveError::Exists("occupied".into()));
+    assert!(exists.error.as_deref().is_some_and(|e| {
+        e.starts_with(&format!(
+            "{}: {}: ",
+            super::EXTERNALLY_MODIFIED_CODE,
+            super::FILE_EXISTS_MARKER
+        ))
+    }));
+
+    let io_local = rename_local_save_failure(&LocalSaveError::Io("disk full".into()));
+    assert_eq!(
+        io_local.error.as_deref(),
+        Some("Failed to rename project: disk full")
+    );
+
+    let write_exists = rename_write_failure(&WriteError::Exists {
+        path: PathBuf::from("cave.stalx"),
+    });
+    assert!(write_exists.error.as_deref().is_some_and(|e| {
+        e.starts_with(&format!(
+            "{}: {}: ",
+            super::EXTERNALLY_MODIFIED_CODE,
+            super::FILE_EXISTS_MARKER
+        ))
+    }));
+
+    let write_missing = rename_write_failure(&WriteError::ExternallyModified {
+        path: PathBuf::from("cave.stalx"),
+        found_len: None,
+    });
+    assert!(write_missing.error.as_deref().is_some_and(|e| {
+        e.starts_with(&format!(
+            "{}: {}: ",
+            super::EXTERNALLY_MODIFIED_CODE,
+            super::FILE_MISSING_MARKER
+        ))
+    }));
+
+    let write_io = rename_write_failure(&WriteError::Io {
+        stage: Stage::WriteTemp,
+        path: PathBuf::from("cave.stalx"),
+        error: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+    });
+    assert!(write_io
+        .error
+        .as_deref()
+        .is_some_and(|e| e.starts_with("Failed to rename project: ")));
 }
 
 /// Deleting the open project tears the session down first, then trashes the

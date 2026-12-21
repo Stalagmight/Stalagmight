@@ -41,15 +41,13 @@ export function formatBackupSize(sizeBytes: BackupInfo['sizeBytes'] | number): s
 
 /**
  * The name a restore keeps the replaced file under: the listed copy the last
- * restore kept, else `<project>` with its extension replaced by
- * `.stalx.pre-restore`, as the backend names it.
+ * restore kept, else `<project>.pre-restore` preserving the exact filename and
+ * extension casing, as the backend names it.
  */
 export function preRestoreName(projectPath: string, backups: BackupInfo[]): string {
   const listed = backups.find((b) => b.kind === 'pre_restore');
   if (listed) return extractFilename(listed.path);
-  const name = extractFilename(projectPath);
-  const dot = name.lastIndexOf('.');
-  return `${dot > 0 ? name.slice(0, dot) : name}.stalx.pre-restore`;
+  return `${extractFilename(projectPath)}.pre-restore`;
 }
 
 /**

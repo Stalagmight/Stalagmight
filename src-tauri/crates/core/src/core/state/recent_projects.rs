@@ -10,7 +10,7 @@ use crate::persistence::stalx_v2::{
 };
 
 use super::legacy_upgrade::{self, UpgradeError};
-use super::open_file::{guard_refusal, FileOrigin, READ_ONLY_FILE_CODE};
+use super::open_file::{guard_refusal, FileOrigin, LocalSaveError, READ_ONLY_FILE_CODE};
 use super::project_io::{generator, same_file};
 use super::AppState;
 
@@ -664,9 +664,7 @@ impl AppState {
                 (FileOrigin::V2, Some(expected)) => {
                     let original = match super::open_file::read_unchanged(&open_path, &expected) {
                         Ok(bytes) => bytes,
-                        Err(e) => {
-                            return CommandResult::failure(format!("Failed to rename project: {e}"))
-                        }
+                        Err(e) => return rename_local_save_failure(&e),
                     };
                     let renamed = match rename_project(&original, name) {
                         Ok(bytes) => bytes,
@@ -697,6 +695,12 @@ impl AppState {
     fn rename_closed_project(&self, path: &Path, name: &str) -> CommandResult {
         let (bytes, fingerprint) = match Fingerprint::read(path, MAX_PROJECT_FILE_BYTES) {
             Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return rename_local_save_failure(&LocalSaveError::Missing(format!(
+                    "{} was moved or deleted by another program",
+                    path.display()
+                )));
+            }
             Err(e) => return CommandResult::failure(format!("Failed to open project: {e}")),
         };
         match sniff(&bytes) {
@@ -765,8 +769,22 @@ impl AppState {
     }
 }
 
+/// A rename's pre-write check failed; preserve the guard's leading error code
+/// (`EXTERNALLY_MODIFIED`, `FILE_MISSING`, `FILE_EXISTS`) so callers classify
+/// it the same way as a save or write refusal.
+pub(super) fn rename_local_save_failure(e: &LocalSaveError) -> CommandResult {
+    match e {
+        LocalSaveError::ExternallyModified(_)
+        | LocalSaveError::Missing(_)
+        | LocalSaveError::Exists(_) => CommandResult::failure(e.to_string()),
+        LocalSaveError::Io(_) | LocalSaveError::Encode(_) => {
+            CommandResult::failure(format!("Failed to rename project: {e}"))
+        }
+    }
+}
+
 /// A rename's write failed; the file is unchanged.
-fn rename_write_failure(e: &WriteError) -> CommandResult {
+pub(super) fn rename_write_failure(e: &WriteError) -> CommandResult {
     match e {
         WriteError::ExternallyModified { .. } | WriteError::Exists { .. } => {
             CommandResult::failure(guard_refusal(e))

@@ -19,6 +19,7 @@ export default function OverwriteConfirmDialog() {
   // "Save and Close" defers here when the chosen file exists; once the overwrite
   // saves, finish the close it started (otherwise the close half is dropped).
   const closeAfterSave = dialogData.closeAfterSave === true;
+  const refreshRecents = dialogData.refreshRecents === true;
 
   const handleConfirm = async () => {
     if (!path) {
@@ -48,6 +49,9 @@ export default function OverwriteConfirmDialog() {
         // Save succeeded.
         trackDialogComplete('confirm-overwrite');
         closeDialog();
+        if (refreshRecents) {
+          void useProjectStore.getState().loadRecentProjects();
+        }
         // A managed project's explicit-destination save writes a detached COPY;
         // the open project itself was NOT saved, so "Save and Close" must not
         // proceed to close it (that would discard the unsaved edits the save

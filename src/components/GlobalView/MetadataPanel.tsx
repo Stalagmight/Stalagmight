@@ -12,6 +12,7 @@ import { useUIStore } from '../../store/uiStore';
 import { formatDate, formatFixed, formatNumber } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { TOAST_KEYS } from '../../utils/toastKeys';
+import { classifySaveError } from '../../utils/saveErrors';
 
 interface MetadataPanelProps {
   /** The selected project metadata to display (legacy single-selection) */
@@ -130,11 +131,11 @@ const MetadataPanel: FC<MetadataPanelProps> = ({
     setEditingName(false);
   }, []);
 
-  // Leave edit mode when the selection changes so a stale draft can't apply to
-  // a different project.
+  // Leave edit mode when the selection or its loaded name changes so a stale
+  // draft can't apply to a different project or hide a reloaded name.
   useEffect(() => {
     setEditingName(false);
-  }, [singleProject?.file_path]);
+  }, [singleProject?.file_path, singleProject?.name]);
 
   const commitName = useCallback(async () => {
     if (!singleProject?.file_path) return;
@@ -151,6 +152,10 @@ const MetadataPanel: FC<MetadataPanelProps> = ({
       const result = await setProjectNameForPath(singleProject.file_path, next);
       if (result.success) {
         setEditingName(false);
+        await loadRecentProjects();
+      } else if (classifySaveError(result.error) === 'externally-modified') {
+        // Re-sync Recents with disk truth (e.g. file moved/deleted or renamed
+        // by another program while closed).
         await loadRecentProjects();
       }
     } catch (e) {
