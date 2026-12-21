@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useProjectStore } from '../projectStore';
+import { useSpeleoStore } from '../speleoStore';
 import { useUIStore } from '../uiStore';
 import { EDIT_DISABLED, READ_ONLY_EDIT_NOTICE } from '../../utils/editErrors';
 
@@ -114,5 +115,26 @@ describe('projectStore executeCommand failure handling (#191 read-only gate)', (
       expect.stringContaining(EDIT_DISABLED),
       expect.anything()
     );
+  });
+
+  it('reconciles a stale SpeleoDB editing link back to read-only on EDIT_DISABLED from commands and undo (#841 C5)', async () => {
+    useSpeleoStore.setState({
+      link: { editState: 'editing' } as never,
+      projectLinkKind: 'remote',
+    });
+    invokeIpcMock.mockResolvedValue({
+      success: false,
+      error: `${EDIT_DISABLED}: Update project settings is disabled: this SpeleoDB project is open read-only.`,
+    });
+
+    await useProjectStore.getState().moveLine(1, { x: 1, y: 0, z: 0 });
+    expect(useSpeleoStore.getState().link?.editState).toBe('read-only');
+
+    useSpeleoStore.setState({
+      link: { editState: 'editing' } as never,
+      projectLinkKind: 'remote',
+    });
+    await useProjectStore.getState().undo();
+    expect(useSpeleoStore.getState().link?.editState).toBe('read-only');
   });
 });

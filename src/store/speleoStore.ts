@@ -95,6 +95,16 @@ export function markOwnReleaseEnded(): void {
     : {}));
 }
 
+/** The backend refused a mutation with `EDIT_DISABLED`, so the edit gate is
+    closed even if the frontend's cached link still read `'editing'`. Drop back
+    to `'read-only'` immediately so toolbar controls and open dialogs stop
+    inviting further doomed edits (#841 C5). */
+export function syncEditDisabled(): void {
+  useSpeleoStore.setState((state) => (state.link?.editState === 'editing'
+    ? { link: { ...state.link, editState: 'read-only' } }
+    : {}));
+}
+
 /** A hand-off verb found SpeleoDB diverged from the copy: the SpeleoDB tab says so
     ("Resolve synchronization conflict") from now on, not only while the prompt it
     raised is open (sdbdemo2 P3, screenshot 16b: after Cancel the tab showed no

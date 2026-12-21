@@ -445,7 +445,6 @@ export default function UndoHistoryDropdown({
 
       // Primary error path: check CommandResult.success (fail closed: treat missing result as error)
       if (!result?.success) {
-        console.error(`${mode} action failed:`, result?.error);
         // Clear loading state and queued actions before handling the failure
         isActionInProgressRef.current = false;
         setIsActionInProgress(false);
@@ -454,12 +453,13 @@ export default function UndoHistoryDropdown({
         // Refusals already explained by projectStore (newer-version read-only file,
         // missing SpeleoDB write lock, or re-verify divergence) already surfaced
         // their single notice or prompt - close the panel instead of opening the
-        // generic error dialog on top (#841 C5).
+        // generic error dialog or logging a console error on top (#841 C5).
         if (isEditRefusalError(result?.error)) {
           hardClose();
           return;
         }
 
+        console.error(`${mode} action failed:`, result?.error);
         const errorReason = result?.error ?? t('undo.errors.unknownError');
 
         // Refresh stack so dropdown reflects actual backend state even after error
