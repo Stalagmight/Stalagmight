@@ -2338,6 +2338,11 @@ fn walls_cross_line_loop_at_anchored_tail_survives_detach_and_refusal() {
     let self_parsed = parse_compass(&self_dat).unwrap();
     let (self_lines, self_closures, _) =
         convert_compass_to_import_configs(&self_parsed, &CompassImportOptions::default()).unwrap();
+    assert_eq!(
+        self_closures.len(),
+        1,
+        "parser emits the A -> A closure so import_closures filters it"
+    );
     let self_state = new_state();
     let self_res = self_state.execute_import_lines(
         self_lines,
@@ -2349,9 +2354,123 @@ fn walls_cross_line_loop_at_anchored_tail_survives_detach_and_refusal() {
     );
     assert!(self_res.success, "{:?}", self_res.error);
     let self_receipt = self_res.import_receipt.expect("self receipt");
+    assert_eq!(self_receipt.closures_requested, 1);
     assert_eq!(self_receipt.closures_created, 0);
     let guard = self_state.project.lock().unwrap();
     let project = guard.as_ref().unwrap();
     assert!(project.closures.is_empty());
     assert!(project.validate().is_empty(), "{:?}", project.validate());
+
+    // Case 4: Spur preceding the loop lines in file order (Spur(0): B->X,
+    // Left(1): A->B, Right(2, anchored at F): A->F->B) does not steal closure
+    // ownership: detaching or refusing Spur preserves the Left-Right loop.
+    let spur_dat = dir.path().join("spur_first.dat");
+    std::fs::write(
+        &spur_dat,
+        format!(
+            "{}{}{}",
+            synthetic_compass_survey("Spur", "B X 12.00 0.00 0.00 1.00 1.00 1.00 1.00\r\n"),
+            synthetic_compass_survey("Left", "A B 20.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n"),
+            synthetic_compass_survey(
+                "Right",
+                "A F 15.00 180.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                 F B 24.00 53.00 0.00 1.00 1.00 1.00 1.00\r\n",
+            ),
+        ),
+    )
+    .unwrap();
+    let spur_mak = dir.path().join("spur_first.mak");
+    std::fs::write(
+        &spur_mak,
+        "@500000.0,2200000.0,10.0,16,0.0;\r\n\
+         &WGS 1984;\r\n\
+         $16;\r\n\
+         #spur_first.dat, F[m,500000.0,2200000.0,10.0];\r\n",
+    )
+    .unwrap();
+    let spur_parsed = parse_compass(&spur_mak).unwrap();
+    let (spur_lines, spur_closures, spur_warnings) =
+        convert_compass_to_import_configs(&spur_parsed, &CompassImportOptions::default()).unwrap();
+    assert!(spur_warnings.is_empty(), "{spur_warnings:?}");
+    assert_eq!(spur_closures.len(), 1);
+
+    let spur_state = new_state();
+    let spur_res = spur_state.execute_import_lines(
+        spur_lines.clone(),
+        spur_closures.clone(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(spur_res.success, "{:?}", spur_res.error);
+    let (spur_id, s_left_id, s_right_id) = {
+        let guard = spur_state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        let id_of = |name: &str| {
+            project
+                .lines()
+                .iter()
+                .find(|l| l.name.as_deref() == Some(name))
+                .expect(name)
+                .id
+        };
+        let sid = id_of("Spur");
+        let lid = id_of("Left");
+        let rid = id_of("Right");
+        assert_eq!(project.closures.len(), 1);
+        assert_ne!(project.closures[0].a_via, Some(sid));
+        assert_ne!(project.closures[0].b_via, Some(sid));
+        (sid, lid, rid)
+    };
+    let detach_spur = spur_state.execute(Command::UnmergeStations {
+        station_ref: StationRef::new(spur_id, 0),
+        renames: None,
+        rest_keep: None,
+    });
+    assert!(detach_spur.success, "{:?}", detach_spur.error);
+    {
+        let guard = spur_state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        let topo = project.topology();
+        assert!(topo.connected(
+            project.line(s_left_id).unwrap().start,
+            project.line(s_right_id).unwrap().start
+        ));
+        assert!(!topo.connected(
+            project.line(spur_id).unwrap().start,
+            project.line(s_right_id).unwrap().start
+        ));
+        assert_eq!(project.closures.len(), 1);
+        assert!(project.validate().is_empty(), "{:?}", project.validate());
+    }
+
+    let mut refused_spur_lines = spur_lines;
+    for line in &mut refused_spur_lines {
+        if line.name.as_deref() == Some("Spur") {
+            line.shots[0].length = crate::models::survey::MAX_MEASUREMENT_M + 10.0;
+        }
+    }
+    let refused_spur_state = new_state();
+    let refused_spur_res = refused_spur_state.execute_import_lines(
+        refused_spur_lines,
+        spur_closures,
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(refused_spur_res.success, "{:?}", refused_spur_res.error);
+    let refused_receipt = refused_spur_res.import_receipt.expect("receipt");
+    assert_eq!(refused_receipt.lines_imported, 2);
+    assert_eq!(refused_receipt.closures_requested, 1);
+    assert_eq!(refused_receipt.closures_created, 1);
+    assert!(
+        !refused_receipt
+            .warnings
+            .iter()
+            .any(|w| w.contains("loop closure")),
+        "{:?}",
+        refused_receipt.warnings
+    );
 }
