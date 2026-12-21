@@ -9,7 +9,9 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 let blocked = false;
 vi.mock('../../../hooks/useEditingBlocked', () => ({
   useEditingBlocked: () => blocked,
+  useEditingBlockedNotice: () => (blocked ? 'Closures Computed View is read-only - switch to Raw Data View to edit.' : null),
   isEditingBlockedNow: () => blocked,
+  notifyIfEditingBlocked: () => blocked,
 }));
 
 import '../../../i18n';

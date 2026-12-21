@@ -6346,6 +6346,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'resolve_warning':
           case 'unresolve_warning':
+            // Mirror AppState::guard_ignore: a newer-format read-only file
+            // refuses every ignore change without dirtying the project.
+            if (mockReadOnlyReason !== null) {
+              throw new Error(
+                'READ_ONLY_FILE: warning change is disabled: this project was made with a newer Stalagmight and is open read-only'
+              );
+            }
             // A warning ignore is survey content on the station graph: it marks
             // the project dirty and rides the next save, with no undo entry
             // (plan 6.5). The mock has no warnings to hide, so only the dirty

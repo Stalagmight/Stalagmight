@@ -1,5 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useProjectStore } from '../projectStore';
+import { useSpeleoStore } from '../speleoStore';
+import { useUIStore } from '../uiStore';
 
 /**
  * H-frontend-wire-7: an ignore is survey content written by the next save
@@ -23,8 +25,11 @@ beforeEach(() => {
     project: { file_path: '/a.stalx', created_at: 'A' } as never,
     projectTreeGeneration: 10,
     isDirty: true,
+    fileReadOnlyReason: null,
     refreshUndoState: vi.fn(async () => {}),
   });
+  useSpeleoStore.setState({ link: null, projectLinkKind: 'local' } as never);
+  useUIStore.setState({ appMode: 'survey', geometryMode: 'measured' } as never);
 });
 
 it('a save issued before an ignore leaves the project unsaved', async () => {
