@@ -2681,3 +2681,24 @@ fn surveys_in_a_segment_are_grouped_into_a_section() {
     assert_eq!(section_of("U2").as_deref(), Some("West/Upper"));
     assert_eq!(section_of("Loose"), None);
 }
+
+#[test]
+fn walls_feet_and_trig_output_floats_round_to_tenth_mm_and_millidegree() {
+    let srv = "#UNITS feet ORDER=DAV\n\
+               A1 A2 17.3 123.4567 -14.25 <3.1,6.4,4.2,5.3>\n";
+    let (configs, _, _) = convert_one(parse_srv(srv));
+    let s = &configs[0].shots[0];
+    // 17.3 * 0.3048 = 5.27304 -> 5.273
+    assert_eq!(s.length.to_bits(), 5.273_f64.to_bits());
+    assert_eq!(s.left.map(f64::to_bits), Some(0.9449_f64.to_bits()));
+    assert_eq!(s.right.map(f64::to_bits), Some(1.9507_f64.to_bits()));
+    assert_eq!(s.up.map(f64::to_bits), Some(1.2802_f64.to_bits()));
+    assert_eq!(s.down.map(f64::to_bits), Some(1.6154_f64.to_bits()));
+    assert_eq!(s.azimuth_in.to_bits(), 123.457_f64.to_bits());
+    let depth_str = format!("{}", s.depth_out);
+    let frac_len = depth_str.split('.').nth(1).map_or(0, str::len);
+    assert!(
+        frac_len <= 4,
+        "expected <= 4 decimal places for depth_out, got {depth_str}"
+    );
+}

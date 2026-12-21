@@ -34,7 +34,9 @@ use crate::models::line::{ImportClosure, ImportLineConfig, ImportPlacement};
 use crate::models::shot::{ShotData, ShotKind};
 use crate::models::station::GpsCoordinates;
 use crate::parsers::encoding::{read_latin1, reject_bom};
-use crate::parsers::geo::{non_empty, FEET_TO_METERS};
+use crate::parsers::geo::{
+    non_empty, round_survey_azimuth, round_survey_degrees, round_survey_meters, FEET_TO_METERS,
+};
 
 /// Distances/LRUD at or above this are Compass "missing data" sentinels.
 const MISSING_VALUE_THRESHOLD: f64 = 990.0;
@@ -750,8 +752,8 @@ fn lrud_meters(raw: f64, length_to_m: f64) -> Option<f64> {
     if !raw.is_finite() || raw <= -1.0 || raw >= MISSING_VALUE_THRESHOLD {
         return None;
     }
-    let value = raw * length_to_m;
-    if value.abs() < f64::EPSILON {
+    let value = round_survey_meters(raw * length_to_m);
+    if value == 0.0 {
         None
     } else {
         Some(value)
@@ -948,17 +950,29 @@ fn shot_to_shot_data(
         Some((back_az, back_pitch)) => (back_az, back_pitch),
         None => (azimuth, None),
     };
+    // Round at the importer output boundary (0.1 mm / 0.001 deg) AFTER graph
+    // depth integration has completed in full f64 precision, so feet->meter
+    // multiplication and trig elevation steps do not serialize 17-digit IEEE 754
+    // dust into `.stalx` JSON without accumulating rounding drift along chains.
+    let raw_dz = (depth_out - depth_in).abs();
+    let depth_in = round_survey_meters(depth_in);
+    let depth_out = round_survey_meters(depth_out);
+    let rounded_dz = round_survey_meters((depth_out - depth_in).abs());
+    let mut length = round_survey_meters(length_m);
+    if length > 0.0 && raw_dz <= length_m + 1e-9 && length < rounded_dz {
+        length = rounded_dz;
+    }
     ShotData {
         // Compass files carry no shot identity; every shot gets a fresh mint.
         uuid: None,
-        azimuth_in: azimuth,
-        azimuth_out,
-        length: length_m,
+        azimuth_in: round_survey_azimuth(azimuth),
+        azimuth_out: round_survey_azimuth(azimuth_out),
+        length,
         depth_in,
         depth_out,
         // Stalagmight pitch is positive downward; Compass inclination is positive up.
-        pitch_in: Some(-inclination),
-        pitch_out,
+        pitch_in: Some(round_survey_degrees(-inclination).clamp(-90.0, 90.0)),
+        pitch_out: pitch_out.map(|p| round_survey_degrees(p).clamp(-90.0, 90.0)),
         left: lrud_meters(shot.left, ctx.length_to_m),
         right: lrud_meters(shot.right, ctx.length_to_m),
         up: lrud_meters(shot.up, ctx.length_to_m),
@@ -3498,6 +3512,48 @@ mod tests {
                 ("Upper (branch 1)".to_string(), Some("Upper".to_string())),
                 ("Upper (branch 2)".to_string(), Some("Upper".to_string())),
             ]
+        );
+    }
+
+    #[test]
+    fn feet_and_trig_output_floats_round_to_tenth_mm_and_millidegree() {
+        let dir = tempfile::tempdir().unwrap();
+        // Feet survey (`DDDD...`) with non-zero inclination so both `* 0.3048`
+        // and `length * sin(inc)` produce 17-digit binary floats before rounding.
+        let dat = "Synthetic Cave\r\n\
+                   SURVEY NAME: FT\r\n\
+                   SURVEY DATE: 01 01 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Nobody\r\n\
+                   DECLINATION: 0.00  FORMAT: DDDDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 17.30 123.4567 -14.25 3.10 4.20 5.30 6.40\r\n";
+        let path = dir.path().join("feet_round.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        let s = &configs[0].shots[0];
+        // 17.3 * 0.3048 = 5.27304 -> 5.273
+        assert_eq!(s.length.to_bits(), 5.273_f64.to_bits());
+        // 3.1 * 0.3048 = 0.94488 -> 0.9449
+        assert_eq!(s.left.map(f64::to_bits), Some(0.9449_f64.to_bits()));
+        // 6.4 * 0.3048 = 1.95072 -> 1.9507
+        assert_eq!(s.right.map(f64::to_bits), Some(1.9507_f64.to_bits()));
+        // 4.2 * 0.3048 = 1.28016 -> 1.2802
+        assert_eq!(s.up.map(f64::to_bits), Some(1.2802_f64.to_bits()));
+        // 5.3 * 0.3048 = 1.61544 -> 1.6154
+        assert_eq!(s.down.map(f64::to_bits), Some(1.6154_f64.to_bits()));
+        // Azimuth rounded to 0.001 deg
+        assert_eq!(s.azimuth_in.to_bits(), 123.457_f64.to_bits());
+        // Depth rounded to 0.1 mm (<= 4 fractional digits in canonical JSON)
+        let depth_str = format!("{}", s.depth_out);
+        let frac_len = depth_str.split('.').nth(1).map_or(0, str::len);
+        assert!(
+            frac_len <= 4,
+            "expected <= 4 decimal places for depth_out, got {depth_str}"
         );
     }
 }

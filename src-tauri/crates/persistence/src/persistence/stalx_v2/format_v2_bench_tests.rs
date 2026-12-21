@@ -421,9 +421,13 @@ fn review_suite() {
         let ids: Vec<_> = p.stations.keys().copied().collect();
         for id in ids {
             let st = p.station_mut(id).unwrap();
-            st.name = format!("A{id}");
             if kind == "compass-ft-raw" {
-                st.external = Some(st.name.clone());
+                // Real Compass/Walls imports seed `name` to a short numeric
+                // index and carry the file's station name in `external`.
+                st.name = id.to_string();
+                st.external = Some(format!("A{id}"));
+            } else {
+                st.name = format!("A{id}");
             }
         }
         let first = p.lines()[0].start;
@@ -507,7 +511,14 @@ fn review_suite() {
                 }
             }
         } else if kind == "compass-ft-raw" {
-            let r4 = |v: f64| (v * 10_000.0).round() / 10_000.0;
+            let r4 = |v: f64| {
+                let r = (v * 10_000.0).round() / 10_000.0;
+                if r == 0.0 {
+                    0.0
+                } else {
+                    r
+                }
+            };
             for line in tier_a_p.lines_mut() {
                 for s in &mut line.shots {
                     s.length = r4(s.length);
@@ -517,11 +528,6 @@ fn review_suite() {
                     s.right = s.right.map(r4);
                     s.up = s.up.map(r4);
                     s.down = s.down.map(r4);
-                }
-            }
-            for st in tier_a_p.stations.values_mut() {
-                if st.external.as_deref() == Some(st.name.as_str()) {
-                    st.external = None;
                 }
             }
         }

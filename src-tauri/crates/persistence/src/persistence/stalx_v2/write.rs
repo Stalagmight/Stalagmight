@@ -203,6 +203,13 @@ pub(super) fn time(out: &mut Vec<u8>, at: DateTime<Utc>) {
     out.extend_from_slice(&buf);
 }
 
+#[cfg(test)]
+pub(super) fn time_text(at: DateTime<Utc>) -> String {
+    let mut out = Vec::with_capacity(32);
+    time(&mut out, at);
+    String::from_utf8(out[1..out.len() - 1].to_vec()).unwrap_or_default()
+}
+
 /// Stack-formatted `"YYYY-MM-DD"` date (12 bytes, zero heap allocation, OPT-05).
 pub(super) fn date(out: &mut Vec<u8>, day: NaiveDate) {
     let d = normalized_date(day);

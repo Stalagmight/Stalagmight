@@ -7,6 +7,7 @@ use crate::models::azimuth_reference::{AzimuthReference, CorrectionSource, North
 use crate::models::line::{ImportClosure, ImportLineConfig, ImportPlacement};
 use crate::models::shot::{ShotData, ShotKind};
 use crate::models::station::GpsCoordinates;
+use crate::parsers::geo::{round_survey_azimuth, round_survey_degrees, round_survey_meters};
 
 use super::{
     ParsedSurvey, ParsedWalls, WallsFile, WallsImportOptions, WallsRef, WallsSurveySummary,
@@ -464,22 +465,23 @@ pub fn convert_walls_to_import_configs(
             let mut shots = Vec::with_capacity(chain.len());
             for (pos, &idx) in chain.iter().enumerate() {
                 let v = &survey.vectors[idx];
-                let depth_in = depth_of(&v.from);
-                let depth_out = depth_of(&v.to);
+                let raw_depth_in = depth_of(&v.from);
+                let raw_depth_out = depth_of(&v.to);
                 // Slope length must be >= |Δdepth| or the model can't form the
                 // triangle; clamp up (with a warning if the gap is material).
-                let dz = (depth_out - depth_in).abs();
-                let length = if v.length_m < dz {
-                    if dz - v.length_m > 0.05 {
-                        warnings.push(format!(
-                            "Shot {}->{}: slope length {:.2} m < depth change {:.2} m; clamped",
-                            v.from, v.to, v.length_m, dz
-                        ));
-                    }
-                    dz
-                } else {
-                    v.length_m
-                };
+                let raw_dz = (raw_depth_out - raw_depth_in).abs();
+                if v.length_m < raw_dz && raw_dz - v.length_m > 0.05 {
+                    warnings.push(format!(
+                        "Shot {}->{}: slope length {:.2} m < depth change {:.2} m; clamped",
+                        v.from, v.to, v.length_m, raw_dz
+                    ));
+                }
+                // Round at the importer output boundary (0.1 mm / 0.001 deg)
+                // AFTER graph depth integration finishes in full f64 precision.
+                let depth_in = round_survey_meters(raw_depth_in);
+                let depth_out = round_survey_meters(raw_depth_out);
+                let dz = round_survey_meters((depth_out - depth_in).abs());
+                let length = round_survey_meters(v.length_m).max(dz);
                 // A zero-length leg that survived the keep filter is a
                 // coincident-station tie (e.g. `A B 0 0 0` equating two names, or
                 // a bearing with no tape). The model rejects length == 0, so nudge
@@ -513,17 +515,21 @@ pub fn convert_walls_to_import_configs(
                     // Walls files carry no shot identity; every shot gets a
                     // fresh mint.
                     uuid: None,
-                    azimuth_in: v.azimuth_in,
-                    azimuth_out: v.azimuth_out,
+                    azimuth_in: round_survey_azimuth(v.azimuth_in),
+                    azimuth_out: round_survey_azimuth(v.azimuth_out),
                     length,
                     depth_in,
                     depth_out,
-                    pitch_in: v.pitch_in,
-                    pitch_out: v.pitch_out,
-                    left,
-                    right,
-                    up,
-                    down,
+                    pitch_in: v
+                        .pitch_in
+                        .map(|p| round_survey_degrees(p).clamp(-90.0, 90.0)),
+                    pitch_out: v
+                        .pitch_out
+                        .map(|p| round_survey_degrees(p).clamp(-90.0, 90.0)),
+                    left: left.map(round_survey_meters),
+                    right: right.map(round_survey_meters),
+                    up: up.map(round_survey_meters),
+                    down: down.map(round_survey_meters),
                     comment: v.comment.clone(),
                     // A Walls splay (anonymous `-`/`--` endpoint) is a passage
                     // cross-line, not a swum leg, so it seeds as Reference and
@@ -606,8 +612,8 @@ pub fn convert_walls_to_import_configs(
                     Some(_) => {
                         for (shot, &idx) in shots.iter_mut().zip(chain.iter()) {
                             let correction = survey.vectors[idx].azimuth_correction;
-                            shot.azimuth_in = (shot.azimuth_in + correction).rem_euclid(360.0);
-                            shot.azimuth_out = (shot.azimuth_out + correction).rem_euclid(360.0);
+                            shot.azimuth_in = round_survey_azimuth(shot.azimuth_in + correction);
+                            shot.azimuth_out = round_survey_azimuth(shot.azimuth_out + correction);
                         }
                         warnings.push(format!(
                             "Line '{}': the shots declare more than one declination, which a \

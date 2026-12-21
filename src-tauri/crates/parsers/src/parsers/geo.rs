@@ -13,6 +13,52 @@ use chrono::{Datelike, NaiveDate};
 /// conversion has a single source of truth.
 pub const FEET_TO_METERS: f64 = 0.3048;
 
+/// Round a converted survey length, depth, or LRUD (meters) to 0.1 mm
+/// (`1e-4 m`) at the importer output boundary so feet-to-meter multiplication
+/// (`* 0.3048`) and trig elevation walks do not serialize 17-digit IEEE 754
+/// dust into canonical `.stalx` JSON. Non-finite values and huge values pass
+/// through unchanged; `-0.0` normalizes to `0.0`.
+pub fn round_survey_meters(v: f64) -> f64 {
+    if !v.is_finite() || v.abs() >= 1e12 {
+        return if v == 0.0 { 0.0 } else { v };
+    }
+    let r = (v * 10_000.0).round() / 10_000.0;
+    if r == 0.0 {
+        0.0
+    } else {
+        r
+    }
+}
+
+/// Round a converted survey angle (degrees) to `0.001` deg (`1e-3 deg`) at the
+/// importer output boundary. Non-finite values and huge values pass through
+/// unchanged; `-0.0` normalizes to `0.0`.
+pub fn round_survey_degrees(v: f64) -> f64 {
+    if !v.is_finite() || v.abs() >= 1e12 {
+        return if v == 0.0 { 0.0 } else { v };
+    }
+    let r = (v * 1_000.0).round() / 1_000.0;
+    if r == 0.0 {
+        0.0
+    } else {
+        r
+    }
+}
+
+/// Round a converted survey azimuth (degrees) to `0.001` deg normalized into
+/// `[0.0, 360.0)`. Non-finite values pass through unchanged.
+pub fn round_survey_azimuth(v: f64) -> f64 {
+    if !v.is_finite() {
+        return v;
+    }
+    let r = round_survey_degrees(v.rem_euclid(360.0));
+    if r >= 360.0 {
+        0.0
+    } else {
+        r
+    }
+}
+
 /// The length (meters) a leg with no usable tape length imports as.
 ///
 /// The project model has no zero-length shot (`create_line` rejects one,
