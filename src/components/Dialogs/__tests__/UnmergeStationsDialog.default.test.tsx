@@ -167,15 +167,18 @@ describe('Detach dialog default (I-7)', () => {
     await screen.findByTestId('unmerge-stations-naming');
     expect(screen.getByTestId(`unmerge-station-option-${NORTH}-0`)).toBeChecked();
 
-    // The user picks MAIN explicitly; a subsequent refresh for the same junction
-    // (e.g., store stations array update) must not snap back to NORTH.
+    // The user picks MAIN explicitly; a subsequent project refresh for the same
+    // junction must not snap back to NORTH.
     fireEvent.click(screen.getByTestId(`unmerge-station-option-${MAIN}-3`));
     expect(screen.getByTestId(`unmerge-station-option-${MAIN}-3`)).toBeChecked();
     held = new Promise<void>((resolve) => {
       release = resolve;
     });
     act(() => {
-      useProjectStore.setState((state) => ({ ...state, stations: [...state.stations] }));
+      useProjectStore.setState((state) => ({
+        ...state,
+        project: { ...state.project!, modified_at: '2026-12-21T00:00:01Z' },
+      }));
     });
     expect(screen.getByTestId('unmerge-stations-confirm')).toBeDisabled();
     await act(async () => {

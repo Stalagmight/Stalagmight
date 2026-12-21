@@ -782,12 +782,12 @@ test.describe('Remove Closure follows the collision answer (RS-FX8)', () => {
 });
 
 /**
- * Issue #842 U1: on a three-way junction, explicit preview failure must show
- * an error and keep Detach disabled until Retry loads the previews cleanly.
+ * On a three-way junction, explicit preview failure must show an error and
+ * keep Detach disabled until Retry loads the previews cleanly.
  * Failure injection: re-enabling Detach when `targetPreview` is null fails the
  * disabled check before Retry.
  */
-test.describe('Detach preview gate on three-way junctions (#842 U1)', () => {
+test.describe('Detach preview gate on three-way junctions', () => {
   test('fails closed with Retry when previews fail, then preselects and detaches on recovery', async ({ page }) => {
     await setupMockedPage(page);
     await createProject(page, 'Detach Preview Gate');

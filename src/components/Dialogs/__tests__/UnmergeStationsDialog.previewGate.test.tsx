@@ -1,16 +1,20 @@
 /**
- * Issue #842 U1: Detach on a three-way (or larger) junction must wait for
- * previews before showing options or enabling confirmation, and must fail
- * closed with an explicit error and Retry when a preview fails.
+ * Detach on a three-way (or larger) junction must wait for previews before
+ * showing options or enabling confirmation, and must fail closed with an
+ * explicit error and Retry when a preview fails.
  *
  * Failure injections:
- * - Gating `previewsLoading` on `slots.length === 2` again fails the pending
- *   and staggered three-way tests (options appear prematurely, West is checked
+ * - Gating `previewsLoading` on `slots.length === 2` fails the pending and
+ *   staggered three-way tests (options appear prematurely, West is checked
  *   then jumps to North, and Detach is enabled while replies are pending).
- * - Removing `!targetPreview` from `canConfirm` / `handleConfirm` fails the
- *   explicit preview-failure tests (Detach becomes enabled on failed lines).
- * - Dropping `live` cancellation or `scopeKey` preservation fails the stale-
- *   response and Retry-preserves-selection tests.
+ * - Removing `targetPreview !== null` from `canConfirm` / `handleConfirm`
+ *   fails the explicit preview-failure tests.
+ * - Deleting `if (scopeChanged)` fails the partial-failure Retry test on
+ *   EAST (defaultDetachSlot would snap back to NORTH).
+ * - Dropping `projectIdentityKey` reply guards or `live` cancellation fails
+ *   the stale-project and junction-change tests.
+ * - Re-running the preview effect or clearing `error` on `stations` array
+ *   churn fails the mid-submit backend refusal test.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -155,7 +159,7 @@ beforeEach(() => {
   setupThreeWay();
 });
 
-describe('Detach preview gating on three-way junctions (U1)', () => {
+describe('Detach preview gating on three-way junctions', () => {
   it('waits with options hidden and Detach disabled while all three previews are pending, then selects North directly', async () => {
     const replies = new Map<number, Deferred<DetachLinePreview>>([
       [WEST, deferred()],
@@ -289,10 +293,10 @@ describe('Detach preview gating on three-way junctions (U1)', () => {
     expect(screen.getByTestId('unmerge-stations-confirm')).toBeEnabled();
   });
 
-  it('handles partial preview failure: disables Detach on the failed line, allows switching to a working line, and preserves selection across Retry', async () => {
-    let failNorth = true;
+  it('handles partial preview failure: disables Detach on the failed line, allows switching to a working line, and preserves non-default selection across Retry', async () => {
+    let failEast = true;
     invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) => {
-      if (args.lineId === NORTH && failNorth) {
+      if (args.lineId === EAST && failEast) {
         throw new Error('Preview calculation timed out');
       }
       if (args.lineId === WEST) return WEST_KEEPS;
@@ -302,14 +306,14 @@ describe('Detach preview gating on three-way junctions (U1)', () => {
 
     render(<UnmergeStationsDialog />);
 
-    // East succeeds and comes off alone, so East is preselected and enabled.
-    expect(await screen.findByTestId(`unmerge-station-option-${EAST}-0`)).toBeChecked();
+    // North succeeds and is the first comes-off-alone line, so North is preselected and enabled.
+    expect(await screen.findByTestId(`unmerge-station-option-${NORTH}-0`)).toBeChecked();
     expect(screen.getByTestId('unmerge-stations-confirm')).toBeEnabled();
-    expect(screen.getByTestId(`unmerge-station-option-failed-${NORTH}-0`)).toBeInTheDocument();
-    expect(screen.queryByTestId(`unmerge-station-option-failed-${EAST}-0`)).toBeNull();
+    expect(screen.getByTestId(`unmerge-station-option-failed-${EAST}-0`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`unmerge-station-option-failed-${NORTH}-0`)).toBeNull();
 
-    // Switching to the failed line (North) shows the explicit error + Retry and disables Detach.
-    fireEvent.click(screen.getByTestId(`unmerge-station-option-${NORTH}-0`));
+    // Switching to the failed line (East) shows the explicit error + Retry and disables Detach.
+    fireEvent.click(screen.getByTestId(`unmerge-station-option-${EAST}-0`));
     expect(said(screen.getByTestId('unmerge-stations-preview-error'))).toContain('Preview calculation timed out');
     expect(screen.queryByTestId('unmerge-stations-explain')).toBeNull();
     expect(screen.getByTestId('unmerge-stations-confirm')).toBeDisabled();
@@ -319,17 +323,19 @@ describe('Detach preview gating on three-way junctions (U1)', () => {
     expect(screen.queryByTestId('unmerge-stations-preview-error')).toBeNull();
     expect(screen.getByTestId('unmerge-stations-confirm')).toBeEnabled();
 
-    // Switch back to North and click Retry: North stays selected and recovers.
-    fireEvent.click(screen.getByTestId(`unmerge-station-option-${NORTH}-0`));
+    // Switch back to East (non-default!) and click Retry: East must stay selected
+    // when it recovers instead of defaultDetachSlot snapping back to North.
+    fireEvent.click(screen.getByTestId(`unmerge-station-option-${EAST}-0`));
     expect(screen.getByTestId('unmerge-stations-confirm')).toBeDisabled();
 
-    failNorth = false;
+    failEast = false;
     fireEvent.click(screen.getByTestId('unmerge-stations-preview-retry'));
 
     expect(await screen.findByTestId('unmerge-stations-comes-back')).toBeInTheDocument();
-    expect(screen.getByTestId(`unmerge-station-option-${NORTH}-0`)).toBeChecked();
+    expect(screen.getByTestId(`unmerge-station-option-${EAST}-0`)).toBeChecked();
+    expect(said(screen.getByTestId('unmerge-stations-comes-back'))).toContain('It gets back E0 (Station ID 30).');
     expect(screen.queryByTestId('unmerge-stations-preview-error')).toBeNull();
-    expect(screen.queryByTestId(`unmerge-station-option-failed-${NORTH}-0`)).toBeNull();
+    expect(screen.queryByTestId(`unmerge-station-option-failed-${EAST}-0`)).toBeNull();
     expect(screen.getByTestId('unmerge-stations-confirm')).toBeEnabled();
   });
 
@@ -409,5 +415,78 @@ describe('Detach preview gating on three-way junctions (U1)', () => {
     expect(screen.getByTestId(`unmerge-station-option-${EAST}-0`)).toBeChecked();
     expect(said(screen.getByTestId('unmerge-stations-comes-back'))).toContain('It gets back E0 (Station ID 30).');
     expect(screen.queryByText(/STALE/)).toBeNull();
+  });
+
+  it('drops in-flight preview replies when project identity changes mid-flight', async () => {
+    const staleReplies = new Map<number, Deferred<DetachLinePreview>>([
+      [WEST, deferred()],
+      [NORTH, deferred()],
+      [EAST, deferred()],
+    ]);
+    let batch = 1;
+    invokeIpc.mockImplementation((_cmd: string, args: { lineId: number }) => {
+      if (batch === 1) return staleReplies.get(args.lineId)!.promise;
+      if (args.lineId === WEST) return Promise.resolve(WEST_KEEPS);
+      if (args.lineId === NORTH) return Promise.resolve(NORTH_RESTORES);
+      return Promise.resolve(EAST_RESTORES);
+    });
+
+    render(<UnmergeStationsDialog />);
+    expect(screen.getByTestId('unmerge-stations-loading')).toBeInTheDocument();
+
+    batch = 2;
+    act(() => {
+      useProjectStore.setState((state) => ({
+        ...state,
+        project: { ...state.project!, modified_at: '2026-12-21T10:00:00Z' },
+      }));
+    });
+
+    expect(await screen.findByTestId(`unmerge-station-option-${NORTH}-0`)).toBeChecked();
+
+    await act(async () => {
+      staleReplies.get(WEST)!.resolve(WEST_KEEPS);
+      staleReplies.get(NORTH)!.resolve({ ...NORTH_RESTORES, name: 'OLD_PROJECT', station_id: 777 });
+      staleReplies.get(EAST)!.resolve(EAST_RESTORES);
+      await Promise.all(Array.from(staleReplies.values(), (d) => d.promise));
+    });
+
+    expect(said(screen.getByTestId('unmerge-stations-comes-back'))).toContain('It gets back N0 (Station ID 20).');
+    expect(screen.queryByText(/OLD_PROJECT/)).toBeNull();
+  });
+
+  it('keeps backend refusal error visible and avoids refetching when stations refreshes during submit', async () => {
+    invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) => {
+      if (args.lineId === WEST) return WEST_KEEPS;
+      if (args.lineId === NORTH) return NORTH_RESTORES;
+      return EAST_RESTORES;
+    });
+    unmergeStationPair.mockImplementation(async () => {
+      // Simulate executeCommandInner calling refreshProjectState() before returning refusal.
+      useProjectStore.setState((state) => ({ ...state, stations: [...state.stations] }));
+      return { success: false, error: 'Junction changed before detach' };
+    });
+
+    render(<UnmergeStationsDialog />);
+    expect(await screen.findByTestId(`unmerge-station-option-${NORTH}-0`)).toBeChecked();
+    const callsAfterMount = invokeIpc.mock.calls.length;
+
+    fireEvent.click(screen.getByTestId('unmerge-stations-confirm'));
+
+    expect(await screen.findByText('Junction changed before detach')).toBeInTheDocument();
+    expect(closeDialog).not.toHaveBeenCalled();
+    expect(invokeIpc.mock.calls.length).toBe(callsAfterMount);
+  });
+
+  it('renders fallback preview-failure message without a trailing colon for whitespace or control-only errors', async () => {
+    invokeIpc.mockRejectedValue(new Error('  \x01  '));
+
+    render(<UnmergeStationsDialog />);
+
+    const alert = await screen.findByTestId('unmerge-stations-preview-error');
+    const text = said(alert);
+    expect(text).toContain('Could not check what detaching West would change.');
+    expect(text).not.toContain('change:');
+    expect(screen.getByTestId('unmerge-stations-confirm')).toBeDisabled();
   });
 });
