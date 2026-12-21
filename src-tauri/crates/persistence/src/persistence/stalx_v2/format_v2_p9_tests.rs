@@ -371,7 +371,8 @@ fn open_sniffed_handles_hostile_whitespace_in_linear_time() {
     let dir = TempDir::new().unwrap();
 
     // 8 MiB of spaces followed by garbage: exponential chunk doubling must
-    // finish in linear time (not O(N^2) 4 KiB re-scans) and classify Unknown.
+    // finish in O(log N) iterations (not 2,048 fixed 4 KiB re-scans) and
+    // classify Unknown with exact file length.
     let mut spaces_bad = vec![b' '; 8 * 1024 * 1024];
     spaces_bad.extend_from_slice(b"not-a-stalx-header");
     let bad_path = dir.path().join("hostile_spaces_bad.stalx");
@@ -381,6 +382,25 @@ fn open_sniffed_handles_hostile_whitespace_in_linear_time() {
         open_sniffed(&bad_path, 16 * 1024 * 1024).unwrap(),
         OpenedFile::Unknown { len } if len == expected_len
     ));
+
+    // When `incomplete_cap < file_len <= max_bytes`, sniffing must stop at
+    // `<= incomplete_cap` bytes read (never overshooting via chunk doubling)
+    // in O(log N) iterations and still report the full file length.
+    let cap = 256 * 1024;
+    let (format, len, stats) =
+        super::atomic::sniff_with_cap_for_test(&bad_path, 16 * 1024 * 1024, cap).unwrap();
+    assert_eq!(format, super::Format::Unknown);
+    assert_eq!(len, expected_len);
+    assert!(
+        stats.bytes_read <= cap,
+        "must never overshoot incomplete_cap: read {} > cap {cap}",
+        stats.bytes_read
+    );
+    assert!(
+        stats.iterations <= 10,
+        "exponential chunk doubling must finish in O(log N) iterations, took {}",
+        stats.iterations
+    );
 
     // 8 MiB of pure spaces (EOF while Incomplete) also finishes cleanly.
     let pure_spaces_path = dir.path().join("hostile_spaces_eof.stalx");

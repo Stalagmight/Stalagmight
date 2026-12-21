@@ -213,6 +213,24 @@ fn too_large_error(max_bytes: u64) -> std::io::Error {
 }
 
 fn sniff_open_file(path: &Path, max_bytes: u64) -> std::io::Result<SniffedOpen> {
+    let incomplete_cap = max_bytes.min(super::MAX_V2_FILE_BYTES);
+    sniff_open_file_with_cap(path, max_bytes, incomplete_cap).map(|(opened, _)| opened)
+}
+
+#[cfg(test)]
+pub(super) struct SniffStats {
+    pub(super) iterations: usize,
+    pub(super) bytes_read: u64,
+}
+
+#[cfg(not(test))]
+struct SniffStats;
+
+fn sniff_open_file_with_cap(
+    path: &Path,
+    max_bytes: u64,
+    incomplete_cap: u64,
+) -> std::io::Result<(SniffedOpen, SniffStats)> {
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
     let metadata_len = metadata.len();
@@ -226,15 +244,19 @@ fn sniff_open_file(path: &Path, max_bytes: u64) -> std::io::Result<SniffedOpen> 
             .min(SNIFF_CHUNK_BYTES),
     );
     // Double the read chunk on `Incomplete` so a hostile whitespace-padded
-    // file is scanned in O(N) total work rather than O(N^2), and stop once
-    // past `MAX_V2_FILE_BYTES` (SQLite magic is always at byte 0, and no
-    // valid version 2 file can exceed `MAX_V2_FILE_BYTES`).
-    let incomplete_cap = max_bytes.min(super::MAX_V2_FILE_BYTES);
+    // file is scanned in O(N) total work rather than O(N^2), and bound the
+    // prefix read at `incomplete_cap` (for `max_bytes > MAX_V2_FILE_BYTES`)
+    // so an `Incomplete` file never overshoots `MAX_V2_FILE_BYTES`.
+    let read_limit = if max_bytes <= incomplete_cap {
+        max_bytes.saturating_add(1)
+    } else {
+        incomplete_cap
+    };
     let mut chunk = SNIFF_CHUNK_BYTES as u64;
+    let mut iterations = 0usize;
     loop {
-        let remaining = max_bytes
-            .saturating_add(1)
-            .saturating_sub(prefix.len() as u64);
+        iterations += 1;
+        let remaining = read_limit.saturating_sub(prefix.len() as u64);
         let want = chunk.min(remaining);
         let read = (&mut file).take(want).read_to_end(&mut prefix)?;
         if prefix.len() as u64 > max_bytes {
@@ -246,33 +268,64 @@ fn sniff_open_file(path: &Path, max_bytes: u64) -> std::io::Result<SniffedOpen> 
         } else {
             metadata_len.max(prefix.len() as u64)
         };
+        #[cfg(test)]
+        let stats = SniffStats {
+            iterations,
+            bytes_read: prefix.len() as u64,
+        };
+        #[cfg(not(test))]
+        let stats = {
+            let _ = iterations;
+            SniffStats
+        };
         match sniff_detail(&prefix) {
             Sniffed::Legacy => {
-                return Ok(SniffedOpen::Legacy {
-                    file,
-                    prefix,
-                    modified,
-                })
+                return Ok((
+                    SniffedOpen::Legacy {
+                        file,
+                        prefix,
+                        modified,
+                    },
+                    stats,
+                ));
             }
             Sniffed::V2(_) => {
-                return Ok(SniffedOpen::V2 {
-                    file,
-                    prefix,
-                    metadata_len,
-                    modified,
-                })
+                return Ok((
+                    SniffedOpen::V2 {
+                        file,
+                        prefix,
+                        metadata_len,
+                        modified,
+                    },
+                    stats,
+                ));
             }
             Sniffed::ByteOrderMark | Sniffed::NotStalx => {
-                return Ok(SniffedOpen::Unknown { len: known_len });
+                return Ok((SniffedOpen::Unknown { len: known_len }, stats));
             }
             Sniffed::Incomplete(_) if at_eof || prefix.len() as u64 >= incomplete_cap => {
-                return Ok(SniffedOpen::Unknown { len: known_len });
+                return Ok((SniffedOpen::Unknown { len: known_len }, stats));
             }
             Sniffed::Incomplete(_) => {
                 chunk = chunk.saturating_mul(2);
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn sniff_with_cap_for_test(
+    path: &Path,
+    max_bytes: u64,
+    incomplete_cap: u64,
+) -> std::io::Result<(super::Format, u64, SniffStats)> {
+    let (opened, stats) = sniff_open_file_with_cap(path, max_bytes, incomplete_cap)?;
+    let (format, len) = match opened {
+        SniffedOpen::V2 { metadata_len, .. } => (super::Format::V2, metadata_len),
+        SniffedOpen::Legacy { prefix, .. } => (super::Format::Legacy, prefix.len() as u64),
+        SniffedOpen::Unknown { len } => (super::Format::Unknown, len),
+    };
+    Ok((format, len, stats))
 }
 
 fn finish_read_capped(

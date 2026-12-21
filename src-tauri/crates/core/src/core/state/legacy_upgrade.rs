@@ -172,7 +172,17 @@ pub(super) fn upgrade(
             }
             expected.len
         }
-        Guard::Absent | Guard::Overwrite => MAX_PROJECT_FILE_BYTES,
+        Guard::Absent => {
+            if std::fs::symlink_metadata(original).is_ok() {
+                return Err(UpgradeFailure::before_any_write(UpgradeError::Write(
+                    WriteError::Exists {
+                        path: original.to_path_buf(),
+                    },
+                )));
+            }
+            MAX_PROJECT_FILE_BYTES
+        }
+        Guard::Overwrite => MAX_PROJECT_FILE_BYTES,
     };
     let current = match Fingerprint::read(original, read_cap) {
         Ok(read) => Some(read),
