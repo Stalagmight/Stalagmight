@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
+import { findStation } from '../../utils/findStation';
 import { getErrorMessage, invokeIpc } from '../../utils/ipc';
 import type { StationRef } from '../../types/project';
 import type { RemoveClosureNaming } from '../../types/ipc/RemoveClosureNaming';
@@ -43,8 +45,16 @@ function sameStationRef(a: StationRef, b: StationRef): boolean {
  */
 export default function RemoveClosureDialog() {
   const { t } = useTranslation();
-  const { closeDialog, dialogData } = useUIStore();
-  const { stations, removeLoopClosure, project } = useProjectStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
+  const { stations, removeLoopClosure, project } = useProjectStore(
+    useShallow((s) => ({
+      stations: s.stations,
+      removeLoopClosure: s.removeLoopClosure,
+      project: s.project,
+    })),
+  );
   const labels = useIdentityLabels();
   const prose = useKeptProse();
   const editingBlocked = useEditingBlocked();
@@ -55,9 +65,7 @@ export default function RemoveClosureDialog() {
   const closures = useMemo(() => {
     if (!anchorStation) return [];
 
-    const fromStation = stations.find((station) =>
-      sameStationRef(station.station_ref, anchorStation)
-    )?.closures_with ?? [];
+    const fromStation = findStation(stations, anchorStation.line_id, anchorStation.station_index)?.closures_with ?? [];
 
     const fromStore: ClosureChoice[] = fromStation
       .filter((closure) => !closure.is_transitive && !sameStationRef(closure.station_ref, anchorStation))

@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findLineById } from '../../utils/findStation';
 import { getErrorMessage, invokeIpc } from '../../utils/ipc';
 import type { DeleteShotImpact } from '../../types/commands';
 import SplitWeldNotice from './SplitWeldNotice';
@@ -14,14 +16,25 @@ import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
 
 export default function SplitLineDialog() {
-  const { closeDialog, dialogData, setSelection } = useUIStore();
-  const { deleteShotAndSplit, project } = useProjectStore();
+  const { closeDialog, dialogData, setSelection } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      setSelection: s.setSelection,
+    })),
+  );
+  const { deleteShotAndSplit, project } = useProjectStore(
+    useShallow((s) => ({
+      deleteShotAndSplit: s.deleteShotAndSplit,
+      project: s.project,
+    })),
+  );
 
   const lineId = dialogData.lineId as number | undefined;
   const shotId = dialogData.shotId as number | undefined;
   const lines = project?.lines;
   // The project's own name for the line; the opener's copy only as a fallback.
-  const lineName = lines?.find((l) => l.id === lineId)?.name ?? (dialogData.lineName as string | undefined);
+  const lineName = findLineById(lines, lineId)?.name ?? (dialogData.lineName as string | undefined);
 
   const defaults = defaultSplitNames(lineName, lines, lineId);
 

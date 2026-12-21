@@ -1,6 +1,8 @@
 import { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findLineById } from '../../utils/findStation';
 import { isEditingBlockedNow } from '../../hooks/useEditingBlocked';
 import { getErrorMessage } from '../../utils/ipc';
 import { trackDialogComplete } from '../../utils/telemetry';
@@ -20,8 +22,16 @@ import { Prose } from '../common/Prose';
  * travel is a survey convention - so it is an explicit, unticked choice here.
  */
 export default function ReverseLineDialog() {
-  const { closeDialog, dialogData } = useUIStore();
-  const { reverseLine, executeBatch, project } = useProjectStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
+  const { reverseLine, executeBatch, project } = useProjectStore(
+    useShallow((s) => ({
+      reverseLine: s.reverseLine,
+      executeBatch: s.executeBatch,
+      project: s.project,
+    })),
+  );
   // Each line and the stations it will run between, as prose pills (RS-PROSE).
   const prose = useProse();
 
@@ -36,7 +46,7 @@ export default function ReverseLineDialog() {
   // rolls back whole. The stale entry disables confirm instead of silently
   // reverse-ing a different set than the one on screen.
   const lines = lineIds
-    .map((id) => project?.lines.find((s) => s.id === id))
+    .map((id) => findLineById(project?.lines, id))
     .filter((s): s is NonNullable<typeof s> => s !== undefined);
   const hasMissing = lines.length < lineIds.length;
   // The lines this dialog would ACTUALLY renumber. A shot-less line is a single station

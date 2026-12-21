@@ -1,6 +1,8 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findLineById } from '../../utils/findStation';
 import { getErrorMessage } from '../../utils/ipc';
 import { Button } from '../common/Button';
 import { EntityBlob } from '../common/EntityBlob';
@@ -26,11 +28,19 @@ function offsetValue(raw: string): number {
  * Provides live preview as values change.
  */
 export default function LineAdjustDialog() {
-  const { closeDialog, dialogData } = useUIStore();
-  const { project, moveLine, getConnectedLineIds } = useProjectStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
+  const { project, moveLine, getConnectedLineIds } = useProjectStore(
+    useShallow((s) => ({
+      project: s.project,
+      moveLine: s.moveLine,
+      getConnectedLineIds: s.getConnectedLineIds,
+    })),
+  );
 
   const lineId = dialogData.lineId as LineId | undefined;
-  const line = project?.lines.find((s) => s.id === lineId);
+  const line = findLineById(project?.lines, lineId);
 
   // The text inputs are backed by string state so partial entries ('-', '', '.')
   // survive editing; the numeric offset is derived via offsetValue() at the

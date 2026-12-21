@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import {
@@ -30,9 +31,19 @@ import { setSource } from '../../utils/telemetry';
  */
 export default function GpxPlacementDialog() {
   const { t } = useTranslation();
-  const { executeGpxImport } = useProjectStore();
+  const { executeGpxImport } = useProjectStore(useShallow((s) => ({ executeGpxImport: s.executeGpxImport })));
   const { closeDialog, openDialog, dialogData, setView, triggerFitToBounds, resolvedTheme, showToast } =
-    useUIStore();
+    useUIStore(
+      useShallow((s) => ({
+        closeDialog: s.closeDialog,
+        openDialog: s.openDialog,
+        dialogData: s.dialogData,
+        setView: s.setView,
+        triggerFitToBounds: s.triggerFitToBounds,
+        resolvedTheme: s.resolvedTheme,
+        showToast: s.showToast,
+      })),
+    );
 
   const gpxFile = dialogData.gpxFile as GpxFile;
   const filePath = dialogData.filePath as string;

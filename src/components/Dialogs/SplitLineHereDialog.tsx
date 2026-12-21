@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findLineById } from '../../utils/findStation';
 import { isEditingBlockedNow } from '../../hooks/useEditingBlocked';
 import { getErrorMessage } from '../../utils/ipc';
 import { trackDialogComplete } from '../../utils/telemetry';
@@ -29,8 +31,21 @@ import { DialogWrapper } from './DialogWrapper';
  */
 export default function SplitLineHereDialog() {
   const { t } = useTranslation();
-  const { closeDialog, dialogData, clearSelection, resolvedTheme } = useUIStore();
-  const { splitLine, project, config } = useProjectStore();
+  const { closeDialog, dialogData, clearSelection, resolvedTheme } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      clearSelection: s.clearSelection,
+      resolvedTheme: s.resolvedTheme,
+    })),
+  );
+  const { splitLine, project, config } = useProjectStore(
+    useShallow((s) => ({
+      splitLine: s.splitLine,
+      project: s.project,
+      config: s.config,
+    })),
+  );
   const lengthUnit = config?.units?.length ?? defaultConfig.units.length;
   // The line, the shot and the station the summary names, as prose pills (RS-PROSE).
   const prose = useProse();
@@ -38,7 +53,7 @@ export default function SplitLineHereDialog() {
   const lineId = dialogData.lineId as number | undefined;
   const at = dialogData.at as SplitAt | undefined;
 
-  const line = project?.lines.find((s) => s.id === lineId);
+  const line = findLineById(project?.lines, lineId);
   // A line gone since the dialog opened reads plain (`Unnamed`); the dialog says it is stale.
   const lineName = line ? prose.line(line.id) : lineDisplayName(undefined);
   const lineColor = line?.color ?? '#3b82f6';

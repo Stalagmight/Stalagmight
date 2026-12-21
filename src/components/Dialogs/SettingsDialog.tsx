@@ -1,6 +1,7 @@
 import { finishSpeleoSettings } from '../../utils/finishSpeleoSettings';
 import { useState, useEffect, useCallback, useRef, useMemo, useId } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import type { TFunction } from 'i18next';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
@@ -396,7 +397,9 @@ export default function SettingsDialog() {
   const resolvedTheme = useUIStore((s) => s.resolvedTheme);
   const setThemePreview = useUIStore((s) => s.setThemePreview);
   const setSyntacticHighlightPreview = useUIStore((s) => s.setSyntacticHighlightPreview);
-  const { config, updateConfig } = useProjectStore();
+  const { config, updateConfig } = useProjectStore(
+    useShallow((s) => ({ config: s.config, updateConfig: s.updateConfig })),
+  );
 
   // Credential drafts are transient and are never applied by Settings Save.
   const clearPendingAuth = useSpeleoStore((s) => s.clearPendingAuth);
