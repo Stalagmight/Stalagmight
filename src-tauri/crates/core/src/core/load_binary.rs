@@ -1465,10 +1465,18 @@ mod tests {
 
     #[test]
     fn do_load_and_reload_project_full_binary_match_json_encode_and_lazy_credits() {
-        use crate::core::events::NoopEventSink;
+        use crate::core::events::EventSink;
         use crate::core::{AppState, Command};
         use crate::models::{Person, ShotUpdates, SurveyCredit};
         use std::sync::Arc;
+
+        struct NullSink;
+        impl EventSink for NullSink {
+            fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+            fn with_app_state(&self, _f: Box<dyn FnOnce(&AppState) + Send>) -> bool {
+                false
+            }
+        }
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("binary_open_reload.stalx");
@@ -1476,7 +1484,7 @@ mod tests {
         // Build a project with uncredited leading shots + a later credited shot
         // so ShotPacker's lazy-credit backfill is exercised on the real load path.
         let writer = AppState::new().unwrap();
-        writer.set_event_sink(Arc::new(NoopEventSink));
+        writer.set_event_sink(Arc::new(NullSink));
         assert!(
             writer
                 .execute(Command::CreateProject {
@@ -1485,6 +1493,12 @@ mod tests {
                 })
                 .success
         );
+        let mut s2 = shot(180.0, 8.0, 3.0, 4.0);
+        s2.credit = Some(Arc::new(SurveyCredit {
+            surveyors: vec![Person::new("Alice", None).unwrap()],
+            explorers: vec![],
+            date: None,
+        }));
         assert!(
             writer
                 .execute(Command::CreateLine {
@@ -1493,11 +1507,7 @@ mod tests {
                     date: None,
                     color: "#ff0000".to_string(),
                     direction: Some(SurveyDirection::In),
-                    shots: vec![
-                        shot(0.0, 10.0, 1.0, 2.0),
-                        shot(90.0, 12.0, 2.0, 3.0),
-                        shot(180.0, 8.0, 3.0, 4.0),
-                    ],
+                    shots: vec![shot(0.0, 10.0, 1.0, 2.0), shot(90.0, 12.0, 2.0, 3.0), s2],
                     cave_section_id: None,
                 })
                 .success
@@ -1507,36 +1517,26 @@ mod tests {
         let last_shot_id = p0.lines()[0].shots[2].id;
         assert!(
             writer
-                .execute(Command::UpdateShot {
-                    line_id: l1,
-                    shot_id: last_shot_id,
-                    updates: ShotUpdates {
-                        credit: Some(Some(SurveyCredit {
-                            surveyors: vec![Person::new("Alice")],
-                            explorers: vec![],
-                            date: None,
-                        })),
-                        ..Default::default()
-                    },
+                .execute(Command::SaveProject {
+                    path: Some(path.clone()),
                 })
                 .success
         );
-        writer.save_project(&path).unwrap();
 
         // Compare `do_load_project_full_binary` against `do_load_project_full` + `encode`.
         let bin_reader = AppState::new().unwrap();
-        bin_reader.set_event_sink(Arc::new(NoopEventSink));
+        bin_reader.set_event_sink(Arc::new(NullSink));
         let bin_bytes = bin_reader
             .do_load_project_full_binary(path.clone())
             .unwrap();
 
         let json_reader = AppState::new().unwrap();
-        json_reader.set_event_sink(Arc::new(NoopEventSink));
-        let json_res = json_reader.do_load_project_full(path.clone()).unwrap();
+        json_reader.set_event_sink(Arc::new(NullSink));
+        let json_res = json_reader.do_load_project_full(path).unwrap();
         let ref_bytes = encode(json_res).unwrap();
 
-        let decoded_bin: DecodedEnvelope = rmp_serde::from_slice(&bin_bytes).unwrap();
-        let decoded_ref: DecodedEnvelope = rmp_serde::from_slice(&ref_bytes).unwrap();
+        let decoded_bin: DecodedResult = rmp_serde::from_slice(&bin_bytes).unwrap();
+        let decoded_ref: DecodedResult = rmp_serde::from_slice(&ref_bytes).unwrap();
         assert_eq!(decoded_bin.version, BINARY_FORMAT_VERSION);
         assert_eq!(decoded_bin.shot_count, decoded_ref.shot_count);
         assert_eq!(decoded_bin.station_count, decoded_ref.station_count);
@@ -1585,7 +1585,7 @@ mod tests {
                 .success
         );
         let reloaded_bytes = bin_reader.do_reload_project_full_binary().unwrap();
-        let decoded_reloaded: DecodedEnvelope = rmp_serde::from_slice(&reloaded_bytes).unwrap();
+        let decoded_reloaded: DecodedResult = rmp_serde::from_slice(&reloaded_bytes).unwrap();
         assert_eq!(decoded_reloaded.shots_floats, decoded_ref.shots_floats);
         assert_eq!(decoded_reloaded.shots_credit, decoded_ref.shots_credit);
         assert_eq!(decoded_reloaded.shot_comments, decoded_ref.shot_comments);

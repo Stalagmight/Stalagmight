@@ -1544,17 +1544,22 @@ fn test_get_project_state_none_when_no_project() {
     assert!(get_project_state(&app).is_none());
 }
 
+fn unwrap_raw_response(resp: tauri::ipc::Response) -> Vec<u8> {
+    use tauri::ipc::{InvokeResponseBody, IpcResponse};
+    match resp.body().expect("raw body") {
+        InvokeResponseBody::Raw(bytes) => Some(bytes),
+        InvokeResponseBody::Json(_) => None,
+    }
+    .expect("expected raw binary response")
+}
+
 #[test]
 fn test_get_project_state_binary_empty_when_no_project_and_matches_open_project() {
-    use tauri::ipc::{InvokeResponseBody, IpcResponse};
-
     let app = app_with_state();
     let empty_resp =
         tauri::async_runtime::block_on(project::get_project_state_binary(app.handle().clone()))
             .expect("binary refresh without open project");
-    let InvokeResponseBody::Raw(empty_bytes) = empty_resp.body().expect("raw body") else {
-        panic!("expected raw binary response");
-    };
+    let empty_bytes = unwrap_raw_response(empty_resp);
     assert!(
         empty_bytes.is_empty(),
         "no open project must return 0 bytes"
@@ -1572,9 +1577,7 @@ fn test_get_project_state_binary_empty_when_no_project_and_matches_open_project(
     let resp =
         tauri::async_runtime::block_on(project::get_project_state_binary(app.handle().clone()))
             .expect("binary refresh with open project");
-    let InvokeResponseBody::Raw(bytes) = resp.body().expect("raw body") else {
-        panic!("expected raw binary response");
-    };
+    let bytes = unwrap_raw_response(resp);
     let expected = state(&app)
         .project_state_binary()
         .expect("encode binary")
@@ -1585,14 +1588,10 @@ fn test_get_project_state_binary_empty_when_no_project_and_matches_open_project(
 
 #[test]
 fn test_get_adjusted_stations_binary_empty_and_matches_json_coords() {
-    use tauri::ipc::{InvokeResponseBody, IpcResponse};
-
     let app = app_with_state();
     let empty_resp =
         tauri::async_runtime::block_on(project::get_adjusted_stations_binary(app.handle().clone()));
-    let InvokeResponseBody::Raw(empty_bytes) = empty_resp.body().expect("raw body") else {
-        panic!("expected raw binary response");
-    };
+    let empty_bytes = unwrap_raw_response(empty_resp);
     assert!(empty_bytes.is_empty());
 
     create_project(&app);
@@ -1617,9 +1616,7 @@ fn test_get_adjusted_stations_binary_empty_and_matches_json_coords() {
         .expect("adjusted stations");
     let resp =
         tauri::async_runtime::block_on(project::get_adjusted_stations_binary(app.handle().clone()));
-    let InvokeResponseBody::Raw(bytes) = resp.body().expect("raw body") else {
-        panic!("expected raw binary response");
-    };
+    let bytes = unwrap_raw_response(resp);
     assert_eq!(bytes.len(), json_adjusted.len() * 3 * 8);
     for (i, station) in json_adjusted.iter().enumerate() {
         let base = i * 24;
