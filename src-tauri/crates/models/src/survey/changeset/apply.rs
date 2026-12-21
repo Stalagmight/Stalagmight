@@ -263,6 +263,45 @@ fn commit(project: &mut Project, changes: &Changeset, direction: Direction, plan
     if !touched_lines {
         return;
     }
+    // Fast path: when no lines were added, removed, or reordered, update only
+    // the touched lines in place, preserving `Project`'s cached `Topology` and
+    // `ShotUuidIndex` whenever each line's `(id, start, shot len, shot.to,
+    // shot.id, shot.uuid)` is unchanged (e.g. undo/redo of comments, credits,
+    // line metadata, shot kinds, or wall annotations).
+    if plan.removed.is_empty() && plan.order.is_none() {
+        let mut all_present = true;
+        let mut positions: Vec<(LineId, usize)> = Vec::with_capacity(changes.lines.len());
+        for change in &changes.lines {
+            if let Some(pos) = project.line_position(change.id) {
+                positions.push((change.id, pos));
+            } else {
+                all_present = false;
+                break;
+            }
+        }
+        if all_present {
+            let pos_of = |id: LineId| -> Option<usize> {
+                positions
+                    .iter()
+                    .find(|&&(lid, _)| lid == id)
+                    .map(|&(_, pos)| pos)
+            };
+            let mut built = plan.built;
+            for change in &changes.lines {
+                let Some(pos) = pos_of(change.id) else {
+                    continue;
+                };
+                if let Some(b) = built.remove(&change.id) {
+                    project.replace_line_at_preserving_caches(pos, with_session_ids(b));
+                } else if !change.meta.is_empty() {
+                    project.edit_line_at_preserving_caches(pos, |line| {
+                        change.meta.apply(line, direction);
+                    });
+                }
+            }
+            return;
+        }
+    }
     let lines = std::mem::take(project.lines_mut());
     let live_order: Vec<LineId> = lines.iter().map(|l| l.id).collect();
     let mut by_id: HashMap<LineId, Line> = lines.into_iter().map(|l| (l.id, l)).collect();

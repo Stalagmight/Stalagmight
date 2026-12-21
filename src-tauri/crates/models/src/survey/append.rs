@@ -34,7 +34,7 @@ use crate::{
     StationId, MAX_LINE_ID, MAX_STATION_ID,
 };
 
-use super::ops::{OpError, OpOutcome, Sweep};
+use super::ops::{OpError, OpOutcome};
 use super::{
     BuildError, ClosureId, EditContext, LoopClosure, Placement, Project, RawPositions, ZeroDatum,
 };
@@ -118,9 +118,7 @@ impl Project {
         }
         let positions = source.raw_positions();
         let translation = self.append_translation(source, &positions);
-        self.run_op(Sweep::Skip, |p| {
-            p.append_copy(source, first_line, base, translation, &positions)
-        })
+        self.run_op_geometry(|p| p.append_copy(source, first_line, base, translation, &positions))
     }
 
     /// Today's `place_by_datum` vector: the source's frame station onto its

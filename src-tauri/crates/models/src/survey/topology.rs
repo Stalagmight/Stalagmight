@@ -62,6 +62,8 @@ pub struct Topology {
 impl Topology {
     /// Index `lines` (in list order).
     pub fn build(lines: &[Line]) -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        super::perf_counters::bump_topology_build();
         let mut line_positions = BTreeMap::new();
         let mut chains = Vec::with_capacity(lines.len());
         for (position, line) in lines.iter().enumerate() {

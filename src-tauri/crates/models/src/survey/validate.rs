@@ -637,6 +637,8 @@ impl fmt::Display for Violation {
 impl Project {
     /// Every broken invariant (plan section 2), empty for a valid model.
     pub fn validate(&self) -> Vec<Violation> {
+        #[cfg(any(test, feature = "test-support"))]
+        super::perf_counters::bump_project_validate();
         let topology = self.topology();
         let mut out = Vec::new();
         self.check_ids(&mut out);

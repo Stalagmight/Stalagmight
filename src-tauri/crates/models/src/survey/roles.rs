@@ -189,8 +189,13 @@ impl Project {
     }
 
     /// The gap of every GPS fix, by datum index in list order (today's
-    /// `gps_fix_gaps`): one raw layout and one multi-source Dijkstra.
+    /// `gps_fix_gaps`): one raw layout and one multi-source Dijkstra. Returns
+    /// immediately without computing raw positions when the project holds no
+    /// GPS fix.
     pub fn gps_fix_gaps(&self) -> Vec<(usize, DatumGap)> {
+        if self.datums.len() < 2 || self.datums_with_role(DatumRole::GpsFix).is_empty() {
+            return Vec::new();
+        }
         self.gps_fix_gaps_from(&self.raw_positions())
     }
 
@@ -221,8 +226,16 @@ impl Project {
     /// Every GPS fix whose gap exceeds its threshold, largest gap first, ties
     /// by slot (today's `far_gps_fixes`).
     pub fn far_gps_fixes(&self) -> Vec<FarFix> {
+        if self.datums.len() < 2 || self.datums_with_role(DatumRole::GpsFix).is_empty() {
+            return Vec::new();
+        }
+        self.far_gps_fixes_from(&self.raw_positions())
+    }
+
+    /// [`Self::far_gps_fixes`] using a precomputed raw layout `positions`.
+    pub fn far_gps_fixes_from(&self, positions: &RawPositions) -> Vec<FarFix> {
         let mut far: Vec<FarFix> = self
-            .gps_fix_gaps()
+            .gps_fix_gaps_from(positions)
             .into_iter()
             .filter(|(_, gap)| gap.exceeds_threshold)
             .filter_map(|(d, gap)| {

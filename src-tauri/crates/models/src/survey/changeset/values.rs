@@ -539,6 +539,11 @@ impl Cols {
         self.0.is_empty()
     }
 
+    /// The distinct shot fields touched by these columns.
+    pub(crate) fn fields(&self) -> impl Iterator<Item = ShotField> + '_ {
+        self.0.iter().map(|(field, _)| *field)
+    }
+
     /// Every cell, as `(field, offset, value)`.
     pub(crate) fn cells(&self) -> impl Iterator<Item = (ShotField, u32, &Val)> + '_ {
         self.0.iter().flat_map(|(field, spans)| {

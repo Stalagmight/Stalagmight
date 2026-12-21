@@ -274,7 +274,7 @@ fn memo_derived_text(state: &AppState) -> Option<String> {
         let project = guard.as_ref()?;
         state.raw_positions_of(project)
     };
-    let (_, adjusted) = state.adjusted_positions()?;
+    let adjusted = state.adjusted_positions_arc()?;
     Some(format!("{raw:?}\n{adjusted:?}"))
 }
 

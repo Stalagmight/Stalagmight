@@ -150,8 +150,8 @@ impl AppState {
             rename
         };
         if renamed {
-            // A name change is a change of the project slot.
-            self.bump_revision();
+            // A name change is a descriptive change of the project slot.
+            self.bump_metadata_revision();
         }
         if let Err(error) = self.persist_local_state_at(path) {
             tracing::warn!(%error, "could not persist the SpeleoDB link name");

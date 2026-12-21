@@ -153,7 +153,7 @@ impl Project {
                 return Err(EditError::refused("The line's placement is not finite"));
             }
         }
-        self.apply_edit(|p| {
+        self.apply_edit_no_identities(|p| {
             let id = p.add_line(meta, start, shots)?;
             if let Some(line) = p.line_mut(id) {
                 absorb_legacy_credit(line);
@@ -253,17 +253,20 @@ impl Project {
         line: LineId,
         updates: &LineUpdates,
     ) -> Result<Edited<()>, EditError> {
-        self.line_or_refuse(line)?;
+        let position = self.line_position(line).ok_or_else(EditError::line_gone)?;
         let name = match &updates.name {
             Some(name) => {
                 Some(self.validate_line_name(name.as_deref().unwrap_or_default(), &[line])?)
             }
             None => None,
         };
-        self.apply_edit(|p| {
-            let Some(l) = p.line_mut(line) else {
-                return Err(EditError::line_gone());
-            };
+        // Metadata updates (name, color, direction, quality, legacy credit)
+        // touch no topology, anchors, positions, or station identities, and
+        // cannot break any model invariant (name was validated above and
+        // quality is clamped to a positive finite number). Mutate in place
+        // without cloning, running raw_positions/settle_anchors, or dropping
+        // the cached Topology / ShotUuidIndex.
+        self.edit_line_at_preserving_caches(position, |l| {
             if let Some(name) = name {
                 l.name = Some(name);
             }
@@ -283,7 +286,10 @@ impl Project {
                     1.0
                 };
             }
-            Ok(((), Epilogue::settle(EditContext::none())))
+        });
+        Ok(Edited {
+            value: (),
+            report: super::EditReport::default(),
         })
     }
 
@@ -300,7 +306,7 @@ impl Project {
                 "The azimuth correction must be a finite number",
             ));
         }
-        self.apply_edit(|p| {
+        self.apply_edit_no_identities(|p| {
             let Some(l) = p.line_mut(line) else {
                 return Err(EditError::line_gone());
             };
@@ -321,7 +327,7 @@ impl Project {
                 "The new line order must name every line exactly once",
             ));
         }
-        self.apply_edit(|p| {
+        self.apply_edit_no_identities(|p| {
             let mut lines = std::mem::take(p.lines_mut());
             let mut ordered = Vec::with_capacity(lines.len());
             for id in order {

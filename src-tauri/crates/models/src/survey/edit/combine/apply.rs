@@ -77,20 +77,23 @@ impl Project {
         })
     }
 
-    /// Run the combine `decision` on `self` (a working copy) with the whole
-    /// protocol: anchors, the snap and closure rules, validation. Returns
-    /// what it did; `Err` leaves `self` part-way (drop it).
+    /// Run the combine `decision` on `self` (a working copy of `pre`) with the
+    /// whole protocol: anchors, the snap and closure rules, and optional
+    /// validation (`false` when an outer transaction validates once at commit).
+    /// Returns what it did; `Err` leaves `self` part-way (drop or roll back).
     pub(super) fn run_combine(
         &mut self,
+        pre: &Project,
         decision: &Decision,
         options: &CombineLinesOptions,
+        validate: bool,
     ) -> Result<CombineReport, EditError> {
         let join = decision.join;
         let (k, o) = (join.kept, join.other);
         let before = self.anchor_snapshot();
         let p0 = before.positions().clone();
         let skipped_before = self.skipped_closure_ids(&p0);
-        let pre = self.clone();
+        self.clear_outer_tx_raw();
         // The rigid ties before the combine: snaps (aligned `Move` closures)
         // and legacy `Tie`s; and the torn snaps (`Move`, not aligned), which
         // the move may bring back together.
@@ -209,8 +212,8 @@ impl Project {
                 kind: TornTieKind::Junction,
                 reason: d.reason,
                 station: d.station,
-                slot: slot(&pre, d.station, Some(d.line)),
-                other_slot: slot(&pre, d.station, d.toward),
+                slot: slot(pre, d.station, Some(d.line)),
+                other_slot: slot(pre, d.station, d.toward),
                 closure: Some(id),
             });
         }
@@ -298,8 +301,8 @@ impl Project {
                     kind: TornTieKind::SnappedClosure,
                     reason,
                     station: closure.a,
-                    slot: slot(&pre, closure.a, closure.a_via),
-                    other_slot: slot(&pre, closure.b, closure.b_via),
+                    slot: slot(pre, closure.a, closure.a_via),
+                    other_slot: slot(pre, closure.b, closure.b_via),
                     closure: Some(closure.id),
                 });
             }
@@ -528,8 +531,8 @@ impl Project {
                     kind: TornTieKind::SnappedClosure,
                     reason,
                     station: closure.a,
-                    slot: slot(&pre, closure.a, closure.a_via),
-                    other_slot: slot(&pre, closure.b, closure.b_via),
+                    slot: slot(pre, closure.a, closure.a_via),
+                    other_slot: slot(pre, closure.b, closure.b_via),
                     closure: Some(closure.id),
                 });
             }
@@ -540,10 +543,12 @@ impl Project {
         let mut unarchived: Vec<ClosureId> = join_unarchived.into_iter().collect();
         unarchived.extend(self.normalise_closure_archives());
         // Rule L (RS 4.4: collisions on the combined and third lines).
-        let lettered = self.letter_collisions(&pre);
-        let violations = self.validate();
-        if !violations.is_empty() {
-            return Err(EditError::Invalid(violations));
+        let lettered = self.letter_collisions(pre);
+        if validate {
+            let violations = self.validate();
+            if !violations.is_empty() {
+                return Err(EditError::Invalid(violations));
+            }
         }
         // The join station not kept, when it stays a record naming lines of
         // its own (a third line it was native on): those lines show the kept
@@ -658,7 +663,7 @@ impl Project {
                 lettered,
                 hidden: Vec::new(),
             }
-            .with_hidden(&pre, self),
+            .with_hidden(pre, self),
             reidentified,
         })
     }

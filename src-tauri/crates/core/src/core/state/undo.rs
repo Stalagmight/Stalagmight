@@ -13,7 +13,7 @@
 
 use crate::core::undo::history_item::history_item;
 use crate::core::{CommandResult, ReversedLine, UndoHistoryItem};
-use crate::models::survey::changeset::{step, Direction};
+use crate::models::survey::changeset::{step, DerivedImpact, Direction};
 
 use super::AppState;
 
@@ -93,6 +93,7 @@ impl AppState {
         let mut reversed: Vec<ReversedLine> = Vec::new();
         let mut failure = None;
         let mut applied = 0usize;
+        let mut impact = DerivedImpact::NONE;
         for i in 0..count {
             let entry = {
                 let mut stack = self
@@ -139,6 +140,7 @@ impl AppState {
                 });
                 break;
             }
+            impact.merge(entry.entry().changes.derived_impact());
             reversed.extend(entry.entry().changes.digest().reversed_lines.iter().map(
                 |&(line_id, shot_count)| ReversedLine {
                     line_id,
@@ -153,7 +155,7 @@ impl AppState {
         }
         if applied > 0 {
             project.touch();
-            self.bump_revision();
+            self.bump_revision_for(impact);
             self.with_file(|file| file.dirty = true);
         }
         drop(guard);

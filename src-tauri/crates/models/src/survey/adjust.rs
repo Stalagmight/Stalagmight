@@ -368,6 +368,8 @@ impl Project {
         raw: &RawPositions,
         config: &ClosureAdjustmentConfig,
     ) -> AdjustedPositions {
+        #[cfg(any(test, feature = "test-support"))]
+        super::perf_counters::bump_adjusted_positions();
         let topology = self.topology();
         let stations = topology.stations().to_vec();
         let mut xy: Vec<[f64; 2]> = Vec::with_capacity(stations.len());
@@ -422,6 +424,24 @@ impl Project {
     /// `get_adjustment_report`): the skipped closures and the far GPS fixes
     /// (always current), and the failures of `adjusted` when given.
     pub fn adjustment_report(&self, adjusted: Option<&AdjustedPositions>) -> AdjustmentReport {
+        self.adjustment_report_with_far(adjusted, self.far_gps_fixes())
+    }
+
+    /// [`Self::adjustment_report`] using a precomputed raw layout `raw` for
+    /// far GPS fix gaps so cache hits do not recompute raw positions.
+    pub fn adjustment_report_from(
+        &self,
+        raw: &RawPositions,
+        adjusted: Option<&AdjustedPositions>,
+    ) -> AdjustmentReport {
+        self.adjustment_report_with_far(adjusted, self.far_gps_fixes_from(raw))
+    }
+
+    fn adjustment_report_with_far(
+        &self,
+        adjusted: Option<&AdjustedPositions>,
+        far: Vec<super::FarFix>,
+    ) -> AdjustmentReport {
         let skipped = match adjusted {
             Some(a) => a.skipped().to_vec(),
             None => self.closures_across_one_shot(),
@@ -436,11 +456,7 @@ impl Project {
                         .collect()
                 })
                 .unwrap_or_default(),
-            far_gps_fixes: self
-                .far_gps_fixes()
-                .iter()
-                .map(super::FarFix::to_wire)
-                .collect(),
+            far_gps_fixes: far.iter().map(super::FarFix::to_wire).collect(),
         }
     }
 

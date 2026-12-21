@@ -573,7 +573,7 @@ impl Project {
         };
         let mut copy = self.clone();
         let options = super::apply::plain_options();
-        if copy.run_combine(&decision, &options).is_err() {
+        if copy.run_combine(self, &decision, &options, true).is_err() {
             return false;
         }
         end_station(&copy, join.kept, join.kept_end)

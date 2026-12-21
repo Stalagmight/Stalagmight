@@ -1289,22 +1289,9 @@ pub(super) fn import_lines(
     // which count Jumps and not References.
     archive_import_closures(project, first_new_station, &mut outcome);
     outcome.surface_elevation_warning = merge_surface_elevation(project, request.surface_elevation);
-    // Block corruption at the source with 0.6.0's words (the pipeline
-    // validates again and would refuse in its own).
-    let violations = project.validate();
-    if let Some(first) = violations.first() {
-        tracing::error!(
-            count = violations.len(),
-            first = %first,
-            purpose = "block corruption at the source",
-            "the import would leave the survey invalid; rolled back, nothing imported"
-        );
-        return Err(
-            "Blocked: the imported data would corrupt the survey structure \
-                    (dangling references or invalid geometry). Nothing was imported."
-                .to_string(),
-        );
-    }
+    // Validation runs once in the outer `run_recorded` wrapper (using the
+    // import's 0.6.0 refusal text via `Record::invalid_message`), so we do not
+    // run a redundant second full-project validation here.
     Ok(outcome)
 }
 

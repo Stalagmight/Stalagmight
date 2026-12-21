@@ -683,7 +683,7 @@ impl AppState {
             }
             name.clone_into(&mut project.name);
             drop(file);
-            self.bump_revision();
+            self.bump_metadata_revision();
         }
         // Dirty-bit flip (#191, D-B16): the gated open project was mutated.
         // Set-only; no-op for local-only (no SpeleoDB link).

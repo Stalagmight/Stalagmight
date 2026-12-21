@@ -656,17 +656,16 @@ impl AppState {
     /// could not adjust, when it was solved under the config keyed
     /// `config_key`; empty otherwise. Never solves.
     pub(super) fn memoised_adjustment_failures(&self, config_key: u64) -> Vec<AdjustmentFailure> {
-        let revision = self.current_revision();
+        let adjusted_rev = self.current_adjusted_revision();
         let cache = self
             .derived
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         cache
             .as_ref()
-            .filter(|entry| entry.revision == revision)
             .and_then(|entry| entry.adjusted.as_ref())
-            .filter(|(key, _)| *key == config_key)
-            .map(|(_, adjusted)| adjusted.failures().to_vec())
+            .filter(|(rev, key, _)| *rev == adjusted_rev && *key == config_key)
+            .map(|(_, _, adjusted)| adjusted.failures().to_vec())
             .unwrap_or_default()
     }
 

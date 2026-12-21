@@ -352,12 +352,45 @@ impl Project {
     /// Run `edit` with the operation protocol (module docs) and commit it only
     /// when it succeeds and the result validates; otherwise the project is
     /// left exactly as it was.
+    ///
+    /// When running inside an outer transaction ([`Self::with_outer_tx`]),
+    /// rollback and final validation belong to the outer transaction owner, so
+    /// this mutates `self` in place without a redundant working copy or inner
+    /// validation.
     pub(super) fn apply_edit<T>(
         &mut self,
         edit: impl FnOnce(&mut Project) -> Result<(T, Epilogue), EditError>,
     ) -> Result<Edited<T>, EditError> {
+        self.apply_edit_mode(true, edit)
+    }
+
+    /// [`Self::apply_edit`] for operations whose mutation and epilogue cannot
+    /// create station-name collisions or hide comments (e.g. creating a line
+    /// or shot, reversing, splitting, azimuth reference, reordering): on step
+    /// 2+ of a batched outer transaction, avoids cloning a step-level
+    /// `original` snapshot just for the identity epilogue.
+    pub(super) fn apply_edit_no_identities<T>(
+        &mut self,
+        edit: impl FnOnce(&mut Project) -> Result<(T, Epilogue), EditError>,
+    ) -> Result<Edited<T>, EditError> {
+        self.apply_edit_mode(false, edit)
+    }
+
+    fn apply_edit_mode<T>(
+        &mut self,
+        may_affect_identities: bool,
+        edit: impl FnOnce(&mut Project) -> Result<(T, Epilogue), EditError>,
+    ) -> Result<Edited<T>, EditError> {
+        if self.has_outer_tx() {
+            let original = self
+                .outer_tx_before()
+                .or_else(|| may_affect_identities.then(|| std::sync::Arc::new(self.clone())));
+            let edited = self.run_edit_inner(original.as_deref(), false, edit)?;
+            self.note_outer_tx_step();
+            return Ok(edited);
+        }
         let mut work = self.clone();
-        let edited = work.run_edit(self, edit)?;
+        let edited = work.run_edit_inner(Some(self), true, edit)?;
         *self = work;
         Ok(edited)
     }
@@ -365,23 +398,51 @@ impl Project {
     /// The operation protocol on `self`, a working copy of `original`:
     /// snapshot, mutate, epilogue, validate. On `Err` `self` is part-way and
     /// must be dropped. `original` (the state before the edit) is read only
-    /// when the epilogue removes closures newly across one shot.
+    /// when the epilogue removes closures newly across one shot or settles
+    /// identities.
     pub(super) fn run_edit<T>(
         &mut self,
         original: &Project,
         edit: impl FnOnce(&mut Project) -> Result<(T, Epilogue), EditError>,
     ) -> Result<Edited<T>, EditError> {
+        self.run_edit_inner(Some(original), true, edit)
+    }
+
+    fn run_edit_inner<T>(
+        &mut self,
+        original: Option<&Project>,
+        validate: bool,
+        edit: impl FnOnce(&mut Project) -> Result<(T, Epilogue), EditError>,
+    ) -> Result<Edited<T>, EditError> {
         let before = self.anchor_snapshot();
+        // If `original` is absent (batch step 2+ of a non-identity op), any
+        // pre-edit skipped-closure read must happen before `edit(self)` mutates.
+        let pre_skipped = if original.is_none() && !self.closures.is_empty() {
+            Some(self.skipped_closure_ids(before.positions()))
+        } else {
+            None
+        };
+        // Drop the pre-edit cached raw layout before `edit(self)` mutates
+        // datums, placements, closures, or lines so any internal post-mutation
+        // `anchor_snapshot()` (e.g. inside `sweep_orphan_closures`) computes
+        // fresh positions.
+        self.clear_outer_tx_raw();
         let (value, epilogue) = edit(self)?;
         let skipped_before = if epilogue.remove_across_one_shot {
-            original.skipped_closure_ids(before.positions())
+            match (original, pre_skipped) {
+                (Some(orig), _) => orig.skipped_closure_ids(before.positions()),
+                (None, Some(ids)) => ids,
+                (None, None) => Vec::new(),
+            }
         } else {
             Vec::new()
         };
         let report = self.finish_edit(original, &before, &skipped_before, &epilogue);
-        let violations = self.validate();
-        if !violations.is_empty() {
-            return Err(EditError::Invalid(violations));
+        if validate {
+            let violations = self.validate();
+            if !violations.is_empty() {
+                return Err(EditError::Invalid(violations));
+            }
         }
         Ok(Edited { value, report })
     }
@@ -390,7 +451,7 @@ impl Project {
     /// `original` is the state before the edit (rule L's "new on the line").
     fn finish_edit(
         &mut self,
-        original: &Project,
+        original: Option<&Project>,
         before: &AnchorSnapshot,
         skipped_before: &[ClosureId],
         epilogue: &Epilogue,
@@ -416,14 +477,24 @@ impl Project {
         // The sweep's letters (every collision standing when its promotions
         // end, the edit's own included) and the final pass's (see `run_op`).
         let mut lettered = sweep.lettered.clone();
-        lettered.extend(self.letter_collisions(original));
-        let identities = IdentityReport {
-            restored,
-            unarchived,
-            lettered,
-            hidden: Vec::new(),
-        }
-        .with_hidden(original, self);
+        let identities = if let Some(original) = original {
+            lettered.extend(self.letter_collisions(original));
+            IdentityReport {
+                restored,
+                unarchived,
+                lettered,
+                hidden: Vec::new(),
+            }
+            .with_hidden(original, self)
+        } else {
+            lettered.extend(self.letter_collisions_with(std::collections::BTreeSet::new));
+            IdentityReport {
+                restored,
+                unarchived,
+                lettered,
+                hidden: Vec::new(),
+            }
+        };
         EditReport {
             anchors,
             stale,

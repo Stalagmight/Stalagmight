@@ -411,10 +411,10 @@ impl AppState {
             );
         }
         self.commit_opened_locked(&mut proj_guard, opened, None);
-        let revision = self.current_revision();
+        let raw_revision = self.current_raw_revision();
         drop(proj_guard);
         self.persist_pending_local_state();
-        Ok(revision)
+        Ok(raw_revision)
     }
 
     /// [`Self::commit_opened`] under the caller's `project` guard, in ONE
@@ -809,20 +809,24 @@ impl AppState {
             );
         }
         self.set_unrecognised_shot_kinds(progress.loading_id(), unrecognised);
-        let revision =
+        let raw_revision =
             match self.commit_opened(opened, if_changed) {
-                Ok(revision) => revision,
+                Ok(raw_revision) => raw_revision,
                 Err(NotCommitted::ChangedWhileOpening) => return Ok(None),
                 Err(NotCommitted::SessionMoved) => return Err(LoadError::new(
                     RELOAD_REFUSED_CODE,
                     "the project changed while its file was read again, so nothing was replaced",
                 )),
             };
-        *self
-            .derived
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(super::app_state::DerivedCache::new(revision, raw));
+        {
+            let mut cache = self
+                .derived
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.current_raw_revision() == raw_revision {
+                *cache = Some(super::app_state::DerivedCache::with_raw(raw_revision, raw));
+            }
+        }
         self.note_recent_project(path);
         progress.complete_phase(LoadingPhase::Finalizing);
         tracing::info!(path = ?path, purpose = "load project for workspace", "Project loaded via load_project_full");

@@ -511,6 +511,11 @@ impl AppState {
         let recorded = self.run_recorded(
             |_| Record {
                 kind: "batch".to_string(),
+                invalid_message: Some(
+                    "Blocked: the imported data would corrupt the survey structure \
+                     (dangling references or invalid geometry). Nothing was imported."
+                        .to_string(),
+                ),
                 ..Record::default()
             },
             |project, record| {

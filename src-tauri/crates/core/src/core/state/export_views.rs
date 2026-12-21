@@ -27,26 +27,61 @@ impl AppState {
     /// The open project with its raw layout and its Computed View, or `None`
     /// when no project is open.
     ///
-    /// The Computed View comes from the cache (solved outside the project
-    /// lock on a miss). The raw layout is the cached one when no edit landed
-    /// while the view was fetched (the revision did not move, so the cache
-    /// describes exactly the cloned state); otherwise it is laid out from the
-    /// clone, so the three always describe one state.
+    /// Both derived views come from the granular per-view cache (solved
+    /// outside the project lock on a miss), and `project` is cloned once from
+    /// the live slot so exported names, comments, colors, and sections are
+    /// always current while preserving `Arc` sharing for `raw` and `adjusted`.
     pub fn export_views(&self) -> Option<ExportViews> {
-        let before = self.current_revision();
-        let (project, adjusted) = self.adjusted_positions()?;
-        let raw = {
-            let guard = self
-                .project
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match guard.as_ref() {
-                Some(live) if self.current_revision() == before => self.raw_positions_of(live),
-                _ => Arc::new(project.raw_positions()),
+        let config = self.get_config().closure_adjustment;
+        let key = super::app_state::adjusted_config_hash(&config);
+        let (snapshot, raw, adj_rev) = {
+            let guard = self.project.lock().ok()?;
+            let project = guard.as_ref()?;
+            let raw = self.raw_positions_of(project);
+            let adj_rev = self.current_adjusted_revision();
+            let hit = {
+                let cache = self
+                    .derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                cache
+                    .as_ref()
+                    .and_then(|e| e.adjusted.as_ref())
+                    .filter(|(rev, hash, _)| *rev == adj_rev && *hash == key)
+                    .map(|(_, _, adjusted)| Arc::clone(adjusted))
+            };
+            if let Some(adjusted) = hit {
+                return Some(ExportViews {
+                    project: project.clone(),
+                    raw,
+                    adjusted,
+                });
             }
+            (project.clone(), raw, adj_rev)
         };
+        let adjusted = Arc::new(snapshot.adjusted_positions_from(&raw, &config));
+        let guard = self.project.lock().ok()?;
+        if self.current_adjusted_revision() == adj_rev {
+            {
+                let mut cache = self
+                    .derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let entry = cache.get_or_insert_with(super::app_state::DerivedCache::default);
+                entry.adjusted = Some((adj_rev, key, Arc::clone(&adjusted)));
+            }
+            if let Some(live) = guard.as_ref() {
+                let raw = self.raw_positions_of(live);
+                return Some(ExportViews {
+                    project: live.clone(),
+                    raw,
+                    adjusted,
+                });
+            }
+        }
+        drop(guard);
         Some(ExportViews {
-            project,
+            project: snapshot,
             raw,
             adjusted,
         })
