@@ -1374,6 +1374,12 @@ interface ProjectStatsProps {
 function ProjectStats({ project, stats, stations }: ProjectStatsProps) {
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
+  // Calculate depth range directly from SoA coords when backed by SurveyData
+  // (must stay above the early return to satisfy React's Rules of Hooks).
+  const { min: minDepth, max: maxDepth } = useMemo(
+    () => getStationDepthRange(stations),
+    [stations],
+  );
   if (!project || !stats) {
     return (
       <div className="p-4 text-center text-text-secondary">
@@ -1381,12 +1387,6 @@ function ProjectStats({ project, stats, stations }: ProjectStatsProps) {
       </div>
     );
   }
-
-  // Calculate depth range directly from SoA coords when backed by SurveyData
-  const { min: minDepth, max: maxDepth } = useMemo(
-    () => getStationDepthRange(stations),
-    [stations],
-  );
 
   // The survey date range over every shot, computed by the backend so a
   // binary-loaded project's lazy lines are not materialized for it.

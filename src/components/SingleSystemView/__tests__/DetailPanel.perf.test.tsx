@@ -260,9 +260,14 @@ describe('DetailPanel P6 performance and correctness invariants', () => {
       config: null,
     });
 
-    // 1. ProjectStats (no selection) -> 0 station materializations
+    // 1. ProjectStats transitioning from empty (stats: null) to loaded -> Rules of Hooks safe + 0 materializations
+    useProjectStore.setState({ stats: null });
     fx.resetMaterializations();
     const { rerender } = render(<DetailPanel />);
+    act(() => {
+      useProjectStore.setState({ stats: fx.stats });
+    });
+    rerender(<DetailPanel />);
     expect(screen.getByTestId('project-stats-name').textContent).toBe('P1 Cave');
     expect(fx.getMaterializations()).toBe(0);
 
