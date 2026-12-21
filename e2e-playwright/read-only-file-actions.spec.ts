@@ -103,7 +103,7 @@ test.describe('a file made with a newer Stalagmight', () => {
 
     // The toolbar's Import, Undo and Redo say why too, the same way (V-5).
     // Even if the read-only file carries saved undo/redo history, the history
-    // chevrons stay hidden while preserving button width (#841 U8).
+    // chevrons stay hidden.
     await page.evaluate(() => {
       const store = (window as unknown as {
         __E2E_TEST__: { projectStore: { setState: (s: Record<string, unknown>) => void } };

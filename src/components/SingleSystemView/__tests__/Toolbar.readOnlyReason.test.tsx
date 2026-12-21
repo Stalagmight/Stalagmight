@@ -91,7 +91,7 @@ describe('toolbar Import, Undo and Redo in a read-only file (V-5)', () => {
     }
   });
 
-  it('hides both history chevrons in a read-only file even when saved undo/redo history exists (#841 U8)', () => {
+  it('hides both history chevrons in a read-only file even when saved undo/redo history exists', () => {
     useProjectStore.setState({ fileReadOnlyReason: 'requires zz-future' } as never);
     renderToolbar({ canUndo: true, canRedo: true });
     for (const id of ['undo-chevron', 'redo-chevron']) {

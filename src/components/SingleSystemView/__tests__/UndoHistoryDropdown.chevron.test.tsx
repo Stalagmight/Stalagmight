@@ -70,7 +70,7 @@ it('still undoes once on a click on the rest of the button', async () => {
   expect(screen.queryByTestId('undo-dropdown')).toBeNull();
 });
 
-it('built-in chevron opens history on click, stays full-height/flush-right, and hides when disabled or read-only (#841 U8)', async () => {
+it('built-in chevron opens history on click, stays full-height/flush-right, and hides when disabled or read-only', async () => {
   const onSingleAction = vi.fn();
   useProjectStore.setState({ getUndoStack: vi.fn(async () => ITEMS), canUndo: true });
 
@@ -122,13 +122,11 @@ it('built-in chevron opens history on click, stays full-height/flush-right, and 
   expect(readOnlyChevron.hasAttribute(HISTORY_TOGGLE_ATTR)).toBe(false);
   expect(readOnlyChevron.hasAttribute('title')).toBe(false);
 
-  // Linked-history affordance (`hoverableWhenEmpty`) keeps the chevron visible
-  // when empty and not blocked by file access, and hides it when file access blocks it.
+  // Plain disabled (empty stack or placement mode, no reason): chevron stays hidden.
   rerender(
     <UndoHistoryDropdown
       mode="undo"
       disabled={true}
-      hoverableWhenEmpty={true}
       onSingleAction={onSingleAction}
       testId="undo"
       chevronTestId="undo-chevron"
@@ -137,21 +135,8 @@ it('built-in chevron opens history on click, stays full-height/flush-right, and 
       Undo
     </UndoHistoryDropdown>,
   );
-  expect(screen.getByTestId('undo-chevron').className).not.toContain('invisible');
-
-  rerender(
-    <UndoHistoryDropdown
-      mode="undo"
-      disabled={true}
-      hoverableWhenEmpty={true}
-      reason="Read-only file"
-      onSingleAction={onSingleAction}
-      testId="undo"
-      chevronTestId="undo-chevron"
-      ariaLabel="Undo"
-    >
-      Undo
-    </UndoHistoryDropdown>,
-  );
-  expect(screen.getByTestId('undo-chevron').className).toContain('invisible');
+  const disabledChevron = screen.getByTestId('undo-chevron');
+  expect(disabledChevron.className).toContain('invisible');
+  expect(disabledChevron.hasAttribute(HISTORY_TOGGLE_ATTR)).toBe(false);
+  expect(disabledChevron.hasAttribute('title')).toBe(false);
 });

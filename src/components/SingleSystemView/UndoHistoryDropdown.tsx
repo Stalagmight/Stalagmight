@@ -29,8 +29,9 @@ import {
 
 /**
  * The attribute that marks the chevron inside an Undo / Redo trigger: a click
- * on it opens the history list instead of undoing (demo finding I-11). The
- * toolbar puts it on the chevron it passes as `children`.
+ * on it opens the history list instead of undoing. `UndoHistoryDropdown` sets
+ * it on its built-in chevron when `chevronTestId` is provided, and exports it
+ * for custom-chevron callers and tests.
  */
 export const HISTORY_TOGGLE_ATTR = 'data-history-toggle';
 
@@ -92,16 +93,10 @@ interface UndoHistoryDropdownProps {
    * When provided, renders the history chevron as a built-in full-height
    * right-edge segment inside the trigger button (with this `data-testid`) so
    * clicks anywhere from the chevron to the top, bottom, or right edge open
-   * the history list instead of triggering Undo/Redo (issue #841 U8), while
-   * keeping button width constant whether the chevron is visible or hidden.
+   * the history list instead of triggering Undo/Redo, while keeping button
+   * width constant whether the chevron is visible or hidden.
    */
   chevronTestId?: string;
-  /**
-   * Override whether the built-in chevron is shown (it still occupies layout
-   * space via `invisible` when false so toolbar width never shifts). Defaults
-   * to `!disabled || (Boolean(hoverableWhenEmpty) && reason === undefined)`.
-   */
-  showChevron?: boolean;
 }
 
 /** Map command types to icon components (matching toolbar icon style) */
@@ -296,10 +291,8 @@ export default function UndoHistoryDropdown({
   testId,
   ariaLabel,
   compact = false,
-  hoverableWhenEmpty = false,
   reason,
   chevronTestId,
-  showChevron,
 }: UndoHistoryDropdownProps) {
   const { t } = useTranslation();
   const modeLabel = mode === 'undo' ? t('undo.actions.undo') : t('undo.actions.redo');
@@ -988,10 +981,9 @@ export default function UndoHistoryDropdown({
   // A read-only file's reason (V-5): the button stays reachable by the
   // pointer (`aria-disabled`), so the reason can show and a click can say it.
   const explained = disabled && reason !== undefined;
-  // Hide the chevron whenever history is unavailable or blocked (including
-  // read-only files), while preserving an explicit `hoverableWhenEmpty`
-  // linked-history affordance when file access does not block it (#841 U8).
-  const chevronVisible = showChevron ?? (!disabled || (hoverableWhenEmpty && reason === undefined));
+  // Tie chevron visibility directly to the button's active state so history is
+  // never advertised when disabled (empty stack, placement mode, or read-only).
+  const chevronVisible = !disabled;
   const button = (
     <button
       ref={buttonRef}
@@ -1035,7 +1027,7 @@ export default function UndoHistoryDropdown({
               mode, or read-only status never changes button width (which would
               re-trigger carousel-fit compaction). Because the outer button has
               no padding, this segment stretches full button height and flush to
-              the right edge with zero dead margin (#841 U8). */}
+              the right edge with zero dead margin. */}
           <span
             className={`inline-flex items-center justify-center self-stretch text-[10px] rounded-r transition-colors ${
               compact ? 'px-1' : 'px-1.5'

@@ -1216,7 +1216,7 @@ test.describe('Undo/Redo Happy Path - Stack Mutation', () => {
   });
 });
 
-test.describe('Undo/Redo History Arrow Target Geometry and Edge Clicks (#841 U8)', () => {
+test.describe('Undo/Redo History Arrow Target Geometry and Edge Clicks', () => {
   test.beforeEach(async ({ page }) => {
     await setupTauriMocks(page);
     await page.goto('/');
@@ -1249,24 +1249,27 @@ test.describe('Undo/Redo History Arrow Target Geometry and Edge Clicks (#841 U8)
 
     // Also verify at a narrow viewport where history condenses to icon-only + compact padding.
     await page.setViewportSize({ width: 700, height: 800 });
-    await page.waitForTimeout(100);
+    await expect(page.getByTestId('toolbar-undo-button')).not.toContainText('Undo');
+    await expect(page.getByTestId('toolbar-redo-button')).not.toContainText('Redo');
     await assertFlushGeometry('toolbar-undo-button', 'undo-chevron');
     await assertFlushGeometry('toolbar-redo-button', 'redo-chevron');
   });
 
   test('clicking right edge, top edge, and bottom edge of Undo/Redo chevron opens history without executing action', async ({ page }) => {
     const checkEdgeClicks = async (buttonTestId: string, chevronTestId: string, dropdownTestId: string) => {
+      const buttonBox = await page.getByTestId(buttonTestId).boundingBox();
       const chevronBox = await page.getByTestId(chevronTestId).boundingBox();
+      expect(buttonBox).not.toBeNull();
       expect(chevronBox).not.toBeNull();
-      if (!chevronBox) return;
+      if (!buttonBox || !chevronBox) return;
 
       const edgePoints = [
-        // Right edge inside the button (where dead button padding used to trigger Undo)
-        { label: 'right edge', x: chevronBox.x + chevronBox.width - 1, y: chevronBox.y + chevronBox.height / 2 },
-        // Top edge directly above the arrow icon
-        { label: 'top edge', x: chevronBox.x + chevronBox.width / 2, y: chevronBox.y + 1 },
-        // Bottom edge directly below the arrow icon
-        { label: 'bottom edge', x: chevronBox.x + chevronBox.width / 2, y: chevronBox.y + chevronBox.height - 1 },
+        // Right edge of the button itself (where outer button padding used to trigger Undo/Redo)
+        { label: 'right edge', x: buttonBox.x + buttonBox.width - 1, y: buttonBox.y + buttonBox.height / 2 },
+        // Top edge of the button directly above the arrow icon
+        { label: 'top edge', x: chevronBox.x + chevronBox.width / 2, y: buttonBox.y + 1 },
+        // Bottom edge of the button directly below the arrow icon
+        { label: 'bottom edge', x: chevronBox.x + chevronBox.width / 2, y: buttonBox.y + buttonBox.height - 1 },
       ];
 
       for (const pt of edgePoints) {
@@ -1282,11 +1285,16 @@ test.describe('Undo/Redo History Arrow Target Geometry and Edge Clicks (#841 U8)
     await checkEdgeClicks('toolbar-undo-button', 'undo-chevron', 'toolbar-undo-button-dropdown');
     await checkEdgeClicks('toolbar-redo-button', 'redo-chevron', 'toolbar-redo-button-dropdown');
 
-    // Clicking the label side of the Undo button still executes a single undo.
+    // Also verify condensed/compact right-edge click opens history without undoing.
+    await page.setViewportSize({ width: 700, height: 800 });
+    await expect(page.getByTestId('toolbar-undo-button')).not.toContainText('Undo');
+    await checkEdgeClicks('toolbar-undo-button', 'undo-chevron', 'toolbar-undo-button-dropdown');
+
+    // Clicking the label/icon side of the Undo button still executes a single undo.
     const undoBox = await page.getByTestId('toolbar-undo-button').boundingBox();
     expect(undoBox).not.toBeNull();
     if (undoBox) {
-      await page.mouse.click(undoBox.x + 12, undoBox.y + undoBox.height / 2);
+      await page.mouse.click(undoBox.x + 10, undoBox.y + undoBox.height / 2);
       await page.waitForFunction(
         () => ((window as unknown as { __UNDO_REDO_CALLS__?: Array<{ cmd: string }> }).__UNDO_REDO_CALLS__ ?? []).length === 1,
         { timeout: 2000 },
