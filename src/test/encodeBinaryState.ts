@@ -125,7 +125,9 @@ export function encodeBinaryProjectState(input: MockBinaryStateInput): Uint8Arra
       shot_offset,
       shot_count: shots.length,
       next_shot_id: line.next_shot_id ?? shots.length + 1,
-      azimuth_reference: (line.azimuth_reference ?? null) as BinaryEnvelope['project_header']['lines'][number]['azimuth_reference'],
+      ...(line.azimuth_reference !== undefined
+        ? { azimuth_reference: line.azimuth_reference as Exclude<BinaryEnvelope['project_header']['lines'][number]['azimuth_reference'], undefined> }
+        : { azimuth_reference: null }),
       credits: [],
       cave_section_id: line.cave_section_id ?? null,
     });

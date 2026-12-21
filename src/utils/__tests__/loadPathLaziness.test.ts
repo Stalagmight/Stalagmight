@@ -282,7 +282,7 @@ describe('load-path laziness', () => {
   it('materializing a lazy line preserves shot fields, comments, and credits from surveyData', () => {
     const env = makeEnvelope(2, 3);
     env.shot_comments = [[1, 'tight squeeze']];
-    env.project_header.credit_people = [{ name: 'Alice', email: null }];
+    env.project_header.credit_people = [{ name: 'Alice' }];
     env.project_header.lines[0]!.credits = [{ surveyors: [0], explorers: [], date: '2026-04-01' }];
     const creditIdx = new Uint32Array(env.shot_count).fill(0xffffffff);
     creditIdx[1] = 0;
@@ -298,7 +298,7 @@ describe('load-path laziness', () => {
     expect(shots[1]!.length).toBe(2);
     expect(shots[1]!.comment).toBe('tight squeeze');
     expect(shots[1]!.credit).toEqual({
-      surveyors: [{ name: 'Alice', email: null }],
+      surveyors: [{ name: 'Alice' }],
       explorers: [],
       date: '2026-04-01',
     });
