@@ -1661,8 +1661,6 @@ pub fn convert_compass_to_import_configs(
         .and_then(|a| chains.iter().position(|ch| ch.names.iter().any(|n| n == a)));
 
     let mut placement: Vec<Option<ImportPlacement>> = vec![None; chains.len()];
-    let mut placement_merge_station: Vec<Option<u32>> = vec![None; chains.len()];
-    let mut placement_parent: Vec<Option<usize>> = vec![None; chains.len()];
     let mut visited = vec![false; chains.len()];
     let mut creation_order: Vec<usize> = Vec::with_capacity(chains.len());
     let mut queue: VecDeque<usize> = VecDeque::new();
@@ -1700,8 +1698,6 @@ pub fn convert_compass_to_import_configs(
                         target_line_index: chains[parent_idx].line_index,
                         target_station_index: parent_st,
                     });
-                    placement_merge_station[nb] = Some(child_st);
-                    placement_parent[nb] = Some(parent_idx);
                 }
                 visited[nb] = true;
                 creation_order.push(nb);
@@ -1728,49 +1724,15 @@ pub fn convert_compass_to_import_configs(
         }
     }
 
-    // Pass 2c: emit loop closures for shared stations that aren't the
-    // spanning-tree merge edge - pin each chain's other shared station to the
-    // canonical (earliest by line_index) occurrence.
-    let mut canonical: HashMap<&str, (u32, u32)> = HashMap::new();
-    for chain in &chains {
-        for (k, name) in chain.names.iter().enumerate() {
-            canonical
-                .entry(name.as_str())
-                .and_modify(|prev| {
-                    if chain.line_index < prev.0 {
-                        *prev = (chain.line_index, k as u32);
-                    }
-                })
-                .or_insert((chain.line_index, k as u32));
-        }
-    }
-    let mut closures: Vec<ImportClosure> = Vec::new();
-    let mut closure_keys: std::collections::HashSet<(u32, u32, u32, u32)> =
-        std::collections::HashSet::new();
-    for (ci, chain) in chains.iter().enumerate() {
-        let merge_st = placement_merge_station[ci];
-        let parent_line = placement_parent[ci].map(|p| chains[p].line_index);
-        for (k, name) in chain.names.iter().enumerate() {
-            if let Some(&(canon_sec, canon_st)) = canonical.get(name.as_str()) {
-                if canon_sec == chain.line_index {
-                    continue; // This chain owns the canonical occurrence.
-                }
-                // Skip the spanning-tree merge edge for THIS chain.
-                if Some(k as u32) == merge_st && parent_line == Some(canon_sec) {
-                    continue;
-                }
-                let key = (chain.line_index, k as u32, canon_sec, canon_st);
-                if closure_keys.insert(key) {
-                    closures.push(ImportClosure {
-                        from_line_index: chain.line_index,
-                        from_station_index: k as u32,
-                        to_line_index: canon_sec,
-                        to_station_index: canon_st,
-                    });
-                }
-            }
-        }
-    }
+    // Pass 2c: emit loop closures for shared stations not already unified by
+    // spanning-tree placement (including intra-line loops where one chain
+    // revisits an earlier station on itself, #839 I1/I2).
+    let closures = crate::parsers::chain_closures::build_chain_closures(
+        chains
+            .iter()
+            .enumerate()
+            .map(|(ci, chain)| (chain.line_index, chain.names.as_slice(), placement[ci].as_ref())),
+    );
 
     // Emit configs in BFS creation order so FromImporting targets always
     // precede their dependents at create time.
