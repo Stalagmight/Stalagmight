@@ -189,6 +189,21 @@ function validateAllCategories(config: Config): Partial<Record<SettingsCategory,
   const errors: Partial<Record<SettingsCategory, boolean>> = {};
 
   try {
+    // General validation
+    const gen = config?.general;
+    const generalHasError = !!(
+      gen &&
+      (gen.auto_save_interval_seconds < 10 ||
+        gen.auto_save_interval_seconds > 3600 ||
+        gen.recent_projects_max < 1 ||
+        gen.recent_projects_max > 50 ||
+        gen.undo_history_limit < 10 ||
+        gen.undo_history_limit > 1000 ||
+        gen.undo_persist_limit < 0 ||
+        gen.undo_persist_limit > gen.undo_history_limit)
+    );
+    errors.general = generalHasError;
+
     // Map validation - with defensive access
     const map = config?.map;
     const mapHasError = !!(

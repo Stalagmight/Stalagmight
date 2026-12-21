@@ -29,8 +29,8 @@ export function GeneralSettings({
   panelIdBase,
 }: SettingsCategoryProps) {
   const { t } = useTranslation();
-  // Validation state
-  const hasErrorRef = useRef(false);
+  // Validation state (null forces initial mount to reconcile with SettingsDialog)
+  const hasErrorRef = useRef<boolean | null>(null);
 
   const autoSaveIntervalError =
     config.general.auto_save_interval_seconds < 10 ||

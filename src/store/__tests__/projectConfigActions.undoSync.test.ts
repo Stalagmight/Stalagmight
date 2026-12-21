@@ -23,7 +23,7 @@ beforeEach(() => {
   useProjectStore.setState({
     ...initialProjectState,
     config: configWithUndo(100),
-    project: { id: 'p1', name: 'Test' } as never,
+    project: { id: 'p1', name: 'Test', created_at: '2026-12-21T00:00:00Z' } as never,
     canUndo: true,
     canRedo: true,
   });
@@ -33,7 +33,7 @@ afterEach(() => {
   useProjectStore.setState(initialProjectState, true);
 });
 
-describe('projectConfigActions undo state refresh (#841 C4)', () => {
+describe('projectConfigActions undo state refresh', () => {
   it('refreshes canUndo/canRedo when undo_history_limit changes with an open project', async () => {
     const next = configWithUndo(0);
     invokeIpcMock.mockImplementation(async (command: string) => {
@@ -64,6 +64,27 @@ describe('projectConfigActions undo state refresh (#841 C4)', () => {
     expect(result.success).toBe(true);
     expect(useProjectStore.getState().canUndo).toBe(true);
     expect(useProjectStore.getState().canRedo).toBe(false);
+  });
+
+  it('drops a stale refreshUndoState reply when the project switches while in flight', async () => {
+    let resolveCanUndo!: (v: boolean) => void;
+    invokeIpcMock.mockImplementation(async (command: string) => {
+      if (command === 'can_undo') return new Promise<boolean>((r) => { resolveCanUndo = r; });
+      if (command === 'can_redo') return false;
+      return undefined;
+    });
+
+    const pending = useProjectStore.getState().refreshUndoState();
+    useProjectStore.setState({
+      project: { id: 'p2', name: 'Other', created_at: '2026-12-21T01:00:00Z' } as never,
+      canUndo: true,
+      canRedo: true,
+    });
+    resolveCanUndo(false);
+    await pending;
+
+    expect(useProjectStore.getState().canUndo).toBe(true);
+    expect(useProjectStore.getState().canRedo).toBe(true);
   });
 
   it('skips undo availability refresh when no project is open or unrelated settings change', async () => {

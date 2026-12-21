@@ -1983,11 +1983,20 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   },
 
   refreshUndoState: async () => {
+    const projectBefore = get().project;
+    const requestProjectKey = projectBefore?.created_at ?? null;
     try {
       const [canUndo, canRedo] = await Promise.all([
         invokeIpc<boolean>('can_undo', undefined, { purpose: 'check undo availability' }),
         invokeIpc<boolean>('can_redo', undefined, { purpose: 'check redo availability' }),
       ]);
+      const projectAfter = get().project;
+      if (
+        (projectBefore !== null && projectAfter === null) ||
+        projectSwitched(requestProjectKey, projectAfter?.created_at ?? null)
+      ) {
+        return;
+      }
       set({ canUndo, canRedo });
     } catch (e) {
       console.error('Failed to refresh undo state:', e);

@@ -69,4 +69,49 @@ describe('credential identity on settings reload', () => {
       expect(useProjectStore.getState().canRedo).toBe(false);
     });
   });
+
+  it('still syncs global store config and undo state if the tab unmounts mid-reload', async () => {
+    const onChange = vi.fn();
+    let resolveReload!: (value: [typeof defaultConfig, boolean]) => void;
+    const reloadedConfig = {
+      ...defaultConfig,
+      general: { ...defaultConfig.general, undo_history_limit: 0 },
+    };
+    useProjectStore.setState({
+      config: defaultConfig,
+      project: { id: 'p1', name: 'Test', created_at: '2026-12-21T00:00:00Z' } as never,
+      canUndo: true,
+      canRedo: true,
+    });
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'reload_config') {
+        return new Promise<[typeof defaultConfig, boolean]>((resolve) => {
+          resolveReload = resolve;
+        });
+      }
+      if (command === 'can_undo') return false;
+      if (command === 'can_redo') return false;
+      return null;
+    });
+
+    const { unmount } = render(
+      <AdvancedSettings
+        config={defaultConfig}
+        onChange={onChange}
+        changedFields={new Set()}
+        onValidationError={vi.fn()}
+        panelIdBase="settings"
+      />
+    );
+    await userEvent.click(screen.getByTestId('reload-config-button'));
+    unmount();
+    resolveReload([reloadedConfig, false]);
+
+    await waitFor(() => {
+      expect(useProjectStore.getState().config?.general.undo_history_limit).toBe(0);
+      expect(useProjectStore.getState().canUndo).toBe(false);
+      expect(useProjectStore.getState().canRedo).toBe(false);
+    });
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

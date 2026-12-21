@@ -34,6 +34,7 @@ const MAX_ONBOARDING_FLOW_ID_LEN: usize = 128;
 const MAX_LOCALE_TAG_LEN: usize = 64;
 const MAX_RECENT_PROJECTS: usize = 256;
 const MAX_RECENT_PROJECT_PATH_LEN: usize = 4096;
+const MAX_UNDO_HISTORY_LIMIT: usize = 1000;
 
 /// Repair the `[general]` block in place: the three locale-ish tags, the
 /// onboarding flow list and the recent-projects list.
@@ -86,6 +87,13 @@ pub(super) fn normalize_general(general: &mut GeneralConfig) {
     general
         .recent_projects
         .truncate(general.recent_projects_max);
+
+    // Cap undo history limits on both IPC and disk load doors so a crafted
+    // payload cannot disable eviction (`usize::MAX`) or persist more steps than
+    // the in-memory ceiling. Only the upper bounds are clamped: 0 remains valid
+    // (persist none / empty window).
+    general.undo_history_limit = general.undo_history_limit.min(MAX_UNDO_HISTORY_LIMIT);
+    general.undo_persist_limit = general.undo_persist_limit.min(general.undo_history_limit);
 }
 
 /// Repair one of the three `[general]` locale-ish tags: blank, or too long to be

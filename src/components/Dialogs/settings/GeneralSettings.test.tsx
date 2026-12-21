@@ -139,20 +139,61 @@ describe('GeneralSettings switching to Beta (#650)', () => {
   });
 });
 
-describe('GeneralSettings undo history inline validation (#841 C4)', () => {
-  it('explains inline when Persist limit exceeds History limit', () => {
-    renderPanel({ undo_history_limit: 10, undo_persist_limit: 20 });
+describe('GeneralSettings undo history inline validation', () => {
+  it('explains inline when Persist limit exceeds History limit and clears on valid rerender', () => {
+    const onValidationError = vi.fn();
+    const invalidConfig: Config = {
+      ...defaultConfig,
+      general: { ...defaultConfig.general, undo_history_limit: 10, undo_persist_limit: 20 },
+    };
+    const { rerender } = render(
+      <GeneralSettings
+        config={invalidConfig}
+        onChange={onChange}
+        changedFields={new Set()}
+        onValidationError={onValidationError}
+        panelIdBase="settings"
+      />
+    );
+
     const error = screen.getByTestId('setting-undo-persist-error');
     expect(error).toHaveAttribute('role', 'alert');
     expect(error).toHaveTextContent(/between 0 and undo history limit/i);
     expect(screen.getByTestId('input-undo-persist')).toHaveAttribute('aria-invalid', 'true');
     expect(screen.queryByTestId('setting-undo-limit-error')).not.toBeInTheDocument();
-  });
+    expect(onValidationError).toHaveBeenCalledWith('general', true);
 
-  it('clears the inline error when Persist limit is brought within History limit', () => {
-    renderPanel({ undo_history_limit: 10, undo_persist_limit: 10 });
+    const validConfig: Config = {
+      ...defaultConfig,
+      general: { ...defaultConfig.general, undo_history_limit: 10, undo_persist_limit: 10 },
+    };
+    rerender(
+      <GeneralSettings
+        config={validConfig}
+        onChange={onChange}
+        changedFields={new Set()}
+        onValidationError={onValidationError}
+        panelIdBase="settings"
+      />
+    );
+
     expect(screen.queryByTestId('setting-undo-persist-error')).not.toBeInTheDocument();
     expect(screen.getByTestId('input-undo-persist')).toHaveAttribute('aria-invalid', 'false');
+    expect(onValidationError).toHaveBeenLastCalledWith('general', false);
+  });
+
+  it('reports valid state on initial mount so remounting after a reload clears stale tab errors', () => {
+    const onValidationError = vi.fn();
+    render(
+      <GeneralSettings
+        config={defaultConfig}
+        onChange={onChange}
+        changedFields={new Set()}
+        onValidationError={onValidationError}
+        panelIdBase="settings"
+      />
+    );
+    expect(onValidationError).toHaveBeenCalledWith('general', false);
   });
 
   it('shows an inline error when History limit is out of range', () => {

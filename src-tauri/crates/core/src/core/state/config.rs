@@ -349,7 +349,10 @@ impl AppState {
         if door != ConfigWrite::Partial
             || old_undo_history_limit != config.general.undo_history_limit
         {
-            self.sync_undo_limits_from_config(config.general.undo_history_limit);
+            self.sync_undo_limits_from_config(
+                config.general.undo_history_limit,
+                config.speleodb.undo_mode.resolved(),
+            );
         }
 
         Ok(Locked::Done(AfterConfigWrite { release }))
@@ -447,7 +450,10 @@ impl AppState {
         }
 
         // Sync live undo_stack history limit and depth policy from the reloaded config.
-        self.sync_undo_limits_from_config(new_config.general.undo_history_limit);
+        self.sync_undo_limits_from_config(
+            new_config.general.undo_history_limit,
+            new_config.speleodb.undo_mode.resolved(),
+        );
         Locked::Done(AfterConfigWrite { release })
     }
 }

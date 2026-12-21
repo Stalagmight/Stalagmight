@@ -281,9 +281,10 @@ joining it. Count is the wrong unit here: an entry is as large as what its
 command changed - a few hundred bytes for most, the deleted data for a delete,
 the whole added file for an Add or an import. Past the budget the oldest undo
 entries go first, then the furthest redo entries.
-`AppState::sync_undo_depth_limit` (and `sync_undo_limits_from_config` on config
-writes/reloads) re-arms the bound wherever the policy can change (an open, a
-close, a mode change, a config update or reload).
+`AppState::sync_undo_depth_limit_for` (on open), `UndoStack::use_count_limit`
+(on close and create), and `AppState::sync_undo_limits_from_config` (on config
+writes and reloads) re-arm the bound wherever the policy or configured count
+limit can change.
 
 **What a push carries** (`push_snapshot`, `Mode::ForPush` in the encoder): no
 `local` and no redo, ever; in Full mode the undo entries newer than the

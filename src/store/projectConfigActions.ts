@@ -73,15 +73,14 @@ export function createProjectConfigActions(
         const nextConfig = get().config;
         if (nextConfig?.gas.include_reference_legs !== routingBefore) {
           await get().refreshProjectState();
-        }
-        // Lowering `undo_history_limit` (or changing `speleodb.undo_mode`) trims
-        // the live stack immediately in the backend; refresh toolbar undo/redo
-        // availability when a project is open so `canUndo`/`canRedo` stay honest.
-        if (
+        } else if (
           get().project &&
           (nextConfig?.general.undo_history_limit !== undoLimitBefore ||
             nextConfig?.speleodb.undo_mode !== undoModeBefore)
         ) {
+          // Lowering `undo_history_limit` (or changing `speleodb.undo_mode`) trims
+          // the live stack immediately in the backend; refresh toolbar undo/redo
+          // availability when a project is open so `canUndo`/`canRedo` stay honest.
           await get().refreshUndoState();
         }
         return emptyCommandResult(true, null);
