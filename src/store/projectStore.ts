@@ -82,7 +82,12 @@ import { askAboutUnrecognisedShotKinds } from './unrecognisedShotKinds';
 import type { SurveyData } from '../types/survey-data';
 import { emptySurveyData, lazyStationArray, surveyDataFromLegacy, surveyDataWithAdjustedCoords, withGpsFixFlags } from '../types/survey-data';
 import { findLineById, isFrozenShotInList } from '../types/survey-index';
-import { getAdjustedStationsBinary, getProjectStateBinary } from '../utils/loadProjectBinary';
+import {
+  getAdjustedStationsBinary,
+  getProjectStateBinary,
+  loadProjectFullBinary,
+  reloadProjectFullBinary,
+} from '../utils/loadProjectBinary';
 import { createProjectConfigActions, type ProjectConfigActions } from './projectConfigActions';
 import { createProjectShotActions, type ProjectShotActions } from './projectShotActions';
 import { createLineStructureActions, type LineStructureActions } from './lineStructureActions';
@@ -959,9 +964,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         // doesn't need to change. See utils/loadProjectBinary.ts. A reload
         // (`reload`, the open file read again in place of the session) is
         // ONE backend operation: only a read that opened replaced the session.
-        const binary = await import('../utils/loadProjectBinary');
-        if (!current()) return superseded;
-        const result = await (opts?.reload ? binary.reloadProjectFullBinary() : binary.loadProjectFullBinary(path));
+        const result = await (opts?.reload ? reloadProjectFullBinary() : loadProjectFullBinary(path));
         // The await above includes both the Rust handler runtime AND the
         // JS-side msgpack decode + typed-array materialization.
         const tIpcDone = performance.now();
