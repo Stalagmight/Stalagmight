@@ -364,10 +364,18 @@ impl Project {
         } else {
             let aligned = self.closure_alignment(raw);
             let forest = super::super::metrics::ShotForest::build(self);
+            let mut identities = None;
             matching_closures
                 .into_iter()
                 .filter_map(|index| {
-                    self.closure_wire_in(index, &self.closures[index], raw, &aligned, &forest)
+                    self.closure_wire_in(
+                        index,
+                        &self.closures[index],
+                        raw,
+                        &aligned,
+                        &forest,
+                        &mut identities,
+                    )
                 })
                 .collect()
         };

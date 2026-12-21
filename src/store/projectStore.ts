@@ -82,6 +82,7 @@ import type { CreateProjectFullResult } from '../types/loading';
 import { askAboutUnrecognisedShotKinds } from './unrecognisedShotKinds';
 import type { SurveyData } from '../types/survey-data';
 import { emptySurveyData, surveyDataFromLegacy, surveyDataWithAdjustedStations, withGpsFixFlags } from '../types/survey-data';
+import { findLineById, isFrozenShotInList } from '../types/survey-index';
 import { createProjectConfigActions, type ProjectConfigActions } from './projectConfigActions';
 import { createProjectShotActions, type ProjectShotActions } from './projectShotActions';
 import { createLineStructureActions, type LineStructureActions } from './lineStructureActions';
@@ -521,7 +522,7 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
  *  Line Here does (demo finding I-9); `undefined` (the backend keeps the
  *  line's colour) when the line is not in the project. */
 function splitColorB(project: Project | null, lineId: LineId): string | undefined {
-  const line = project?.lines.find((l) => l.id === lineId);
+  const line = findLineById(project?.lines, lineId);
   if (!line) return undefined;
   return splitSecondHalfColor(project?.lines, line.color, useUIStore.getState().resolvedTheme);
 }
@@ -1428,9 +1429,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   },
 
   isShotFrozen: (lineId: number, shotIndex: number) => {
-    return get().frozenShots.some(
-      (f) => f.line_id === lineId && f.shot_index === shotIndex
-    );
+    return isFrozenShotInList(get().frozenShots, lineId, shotIndex);
   },
 
   refreshProjectState: async () => {

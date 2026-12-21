@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 
 use crate::{LineId, SkippedClosure, StationId, StationRef};
 
+use super::positions::is_aligned;
 use super::topology::find;
 use super::{ClosureId, ClosureStrategy, LoopClosure, Project, RawPositions};
 
@@ -122,9 +123,11 @@ impl Project {
     /// `is_aligned` of every closure, in list order (plan 3.6), for the raw
     /// layout `positions` of this state.
     pub fn closure_alignment(&self, positions: &RawPositions) -> Vec<bool> {
+        let topology = self.topology();
+        let anchors = positions.anchors();
         self.closures
             .iter()
-            .map(|closure| self.closure_is_aligned(positions, closure))
+            .map(|closure| is_aligned(topology, anchors, closure, |s| positions.xy(s)))
             .collect()
     }
 

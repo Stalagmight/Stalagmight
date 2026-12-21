@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useCallback, useState, forwardRef, useImperativeHandle } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import * as maplibregl from 'maplibre-gl';
 import type { ProjectMetadata } from '../../types/project';
 import GlobalSurveyLayer, { type SystemGeometry, generateSystemColor } from './GlobalSurveyLayer';
@@ -161,7 +162,16 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     toggleSystemSelection,
     cancelPendingLoads,
     invalidationVersion,
-  } = useGlobalViewStore();
+  } = useGlobalViewStore(
+    useShallow((s) => ({
+      loadGeometryBatch: s.loadGeometryBatch,
+      selectedSystemIds: s.selectedSystemIds,
+      selectSystem: s.selectSystem,
+      toggleSystemSelection: s.toggleSystemSelection,
+      cancelPendingLoads: s.cancelPendingLoads,
+      invalidationVersion: s.invalidationVersion,
+    })),
+  );
 
   // View mode state (persisted in localStorage)
   const [viewMode, setViewMode] = useViewMode();

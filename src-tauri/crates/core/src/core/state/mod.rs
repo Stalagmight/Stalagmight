@@ -16,6 +16,7 @@ mod command_station_name;
 mod commands;
 mod config;
 mod conversion_notice;
+mod display_persist;
 mod display_settings;
 pub mod dive_plan;
 pub mod export_views;
@@ -169,6 +170,14 @@ mod datum_ui_tests;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
+    clippy::cast_precision_loss,
+    clippy::print_stdout,
+    reason = "test module: panics on a failed assumption and benchmark stdout"
+)]
+mod display_persist_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
     clippy::expect_used,
     reason = "test module: panics on a failed assumption are the point"
 )]
@@ -199,6 +208,15 @@ mod fuzz_undo_tests;
     reason = "test module: panics on a failed assumption are the point"
 )]
 mod history_labels_tests;
+#[cfg(test)]
+mod history_preview_bench_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod history_preview_cache_tests;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,

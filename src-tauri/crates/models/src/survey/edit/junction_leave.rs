@@ -35,10 +35,12 @@
 //! piece moved by the 0.6.0 misclosure, and a promoted closure moved its far
 //! piece instead of the junction's (wire equivalence seeds 5 and 23).
 
+use std::collections::{HashMap, HashSet};
+
 use crate::{LineId, StationId, StationRef};
 
 use super::super::{
-    ClosureEnd, ClosureId, ClosureStrategy, LoopClosure, Project, RawPositions, Topology,
+    ClosureEnd, ClosureId, ClosureStrategy, LoopClosure, Project, RawPositions,
     ALIGNMENT_TOLERANCE_M,
 };
 
@@ -83,10 +85,14 @@ impl Project {
         stations: &[StationId],
         layout: Option<&RawPositions>,
     ) -> LeftJunctions {
+        if self.closures.is_empty() || stations.is_empty() {
+            return LeftJunctions::default();
+        }
         let topology = self.topology_arc();
+        let station_set: HashSet<StationId> = stations.iter().copied().collect();
         let left = |station: StationId, via: Option<LineId>| {
             via == Some(line)
-                && stations.contains(&station)
+                && station_set.contains(&station)
                 && topology.slot_on(station, line).is_none()
         };
         let co_located =
@@ -95,17 +101,80 @@ impl Project {
                 None => false,
             };
         let mut out = LeftJunctions::default();
-        let doubled: Vec<ClosureId> = self
+        let candidates: Vec<(usize, bool)> = self
             .closures
             .iter()
-            .filter(|c| c.strategy != ClosureStrategy::Tie)
-            .filter(|c| {
+            .enumerate()
+            .filter(|(_, c)| c.strategy != ClosureStrategy::Tie)
+            .filter_map(|(idx, c)| {
                 let a_left = left(c.a, c.a_via);
                 let b_left = left(c.b, c.b_via);
-                (a_left != b_left) && self.doubled_by_replacement(&topology, c, a_left, line)
+                (a_left != b_left).then_some((idx, a_left))
             })
-            .map(|c| c.id)
             .collect();
+        let doubled: HashSet<ClosureId> = if candidates.is_empty() {
+            HashSet::new()
+        } else {
+            let end_line = |station: StationId, via: Option<LineId>| {
+                via.or_else(|| topology.first_slot(station).map(|s: StationRef| s.line_id))
+            };
+            let canonical_pair = |a: (StationId, Option<LineId>),
+                                  b: (StationId, Option<LineId>)| {
+                if a <= b {
+                    (a, b)
+                } else {
+                    (b, a)
+                }
+            };
+            // Store up to two closure ids per canonical `(end, line)` pair so
+            // checking "does some other closure tie this replacement pair?"
+            // is O(1) instead of scanning all closures per candidate.
+            type EndKey = (StationId, Option<LineId>);
+            let mut by_pair: HashMap<(EndKey, EndKey), (ClosureId, Option<ClosureId>)> =
+                HashMap::with_capacity(self.closures.len());
+            for c in &self.closures {
+                let key =
+                    canonical_pair((c.a, end_line(c.a, c.a_via)), (c.b, end_line(c.b, c.b_via)));
+                by_pair
+                    .entry(key)
+                    .and_modify(|(first, second)| {
+                        if *first != c.id && second.is_none() {
+                            *second = Some(c.id);
+                        }
+                    })
+                    .or_insert((c.id, None));
+            }
+            let mut replacement_cache: HashMap<StationId, Option<LineId>> = HashMap::new();
+            candidates
+                .into_iter()
+                .filter_map(|(idx, left_is_a)| {
+                    let c = &self.closures[idx];
+                    let (junction, (far, far_via)) = if left_is_a {
+                        (c.a, (c.b, c.b_via))
+                    } else {
+                        (c.b, (c.a, c.a_via))
+                    };
+                    let replacement_line =
+                        *replacement_cache.entry(junction).or_insert_with(|| {
+                            topology
+                                .slots_of(junction)
+                                .iter()
+                                .filter(|slot| slot.line_id != line)
+                                .min_by_key(|slot| (slot.line_id, slot.station_index))
+                                .map(|slot| slot.line_id)
+                        });
+                    let replacement_line = replacement_line?;
+                    let target = canonical_pair(
+                        (junction, Some(replacement_line)),
+                        (far, end_line(far, far_via)),
+                    );
+                    let has_other = by_pair
+                        .get(&target)
+                        .is_some_and(|&(first, second)| first != c.id || second.is_some());
+                    has_other.then_some(c.id)
+                })
+                .collect()
+        };
         let mut kept = Vec::with_capacity(self.closures.len());
         for closure in std::mem::take(&mut self.closures) {
             let ends = [
@@ -141,48 +210,5 @@ impl Project {
         }
         self.closures = kept;
         out
-    }
-
-    /// Whether another closure already ties the junction's replacement
-    /// member to `closure`'s far slot (0.6.0's `are_stations_in_closure`
-    /// between the re-anchor target and the far end). `left_is_a`: the end
-    /// on the station `line` left is `a`. Each end is the slot its `via`
-    /// names, else its station's first slot; a `via` of the line that left
-    /// names the removed member, never the replacement.
-    fn doubled_by_replacement(
-        &self,
-        topology: &Topology,
-        closure: &LoopClosure,
-        left_is_a: bool,
-        line: LineId,
-    ) -> bool {
-        let (junction, (far, far_via)) = if left_is_a {
-            (closure.a, (closure.b, closure.b_via))
-        } else {
-            (closure.b, (closure.a, closure.a_via))
-        };
-        let Some(replacement) = topology
-            .slots_of(junction)
-            .iter()
-            .filter(|slot| slot.line_id != line)
-            .min_by_key(|slot| (slot.line_id, slot.station_index))
-            .copied()
-        else {
-            return false;
-        };
-        let end_line = |station: StationId, via: Option<LineId>| {
-            via.or_else(|| topology.first_slot(station).map(|s: StationRef| s.line_id))
-        };
-        let far_line = end_line(far, far_via);
-        let ties = |a: (StationId, Option<LineId>), b: (StationId, Option<LineId>)| {
-            a.0 == junction
-                && end_line(a.0, a.1) == Some(replacement.line_id)
-                && b.0 == far
-                && end_line(b.0, b.1) == far_line
-        };
-        self.closures.iter().any(|other| {
-            let (a, b) = ((other.a, other.a_via), (other.b, other.b_via));
-            other.id != closure.id && (ties(a, b) || ties(b, a))
-        })
     }
 }

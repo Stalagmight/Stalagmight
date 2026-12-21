@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { useUIStore } from '../../store/uiStore';
 import { isMac } from '../../utils/shortcuts';
@@ -24,7 +25,9 @@ const MACOS_PRIVACY_SETTINGS_URL =
  * exists for the user who needs their hand held to the right pane.
  */
 export default function SavePermissionDialog() {
-  const { closeDialog, dialogData } = useUIStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
   const mac = isMac();
   const context =
     dialogData.context === 'open'

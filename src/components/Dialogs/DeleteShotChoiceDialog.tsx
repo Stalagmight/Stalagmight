@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import {
@@ -32,8 +33,15 @@ const READ_ONLY_VIEW_MESSAGE = 'Editing is disabled in the current view.';
 const READ_ONLY_PROJECT_MESSAGE = 'This project is open read-only, so shots cannot be deleted.';
 
 export default function DeleteShotChoiceDialog() {
-  const { closeDialog, dialogData, openDialog, clearSelection } = useUIStore();
-  const { deleteShot } = useProjectStore();
+  const { closeDialog, dialogData, openDialog, clearSelection } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      openDialog: s.openDialog,
+      clearSelection: s.clearSelection,
+    })),
+  );
+  const deleteShot = useProjectStore((s) => s.deleteShot);
   const projectKey = useProjectStore((s) => projectIdentityKey(s.project));
   const editingBlocked = useEditingBlocked();
   const editingBlockedReason = useEditingBlockedReason();

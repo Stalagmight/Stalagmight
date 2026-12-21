@@ -467,7 +467,7 @@ fn a_display_toggle_rewrites_from_the_kept_bytes_and_reads_the_file_once() {
     let path = write_v2(dir.path(), &survey(), &Extras::default());
     let state = open(&path);
     let on_disk = std::fs::read(&path).unwrap();
-    let kept = state.with_file(|f| f.saved_bytes.as_ref().map(|(_, b)| b.to_vec()));
+    let kept = state.with_file(|f| f.saved_bytes.as_ref().map(|(_, b)| b.to_bytes()));
     assert_eq!(kept.as_deref(), Some(on_disk.as_slice()));
 
     let marked = String::from_utf8(on_disk.clone()).unwrap().replacen(
@@ -478,18 +478,24 @@ fn a_display_toggle_rewrites_from_the_kept_bytes_and_reads_the_file_once() {
     assert_ne!(marked.as_bytes(), on_disk.as_slice());
     state.with_file(|f| {
         let (fingerprint, _) = f.saved_bytes.take().unwrap();
-        f.saved_bytes = Some((fingerprint, std::sync::Arc::from(marked.as_bytes())));
+        f.saved_bytes = Some((
+            fingerprint,
+            super::open_file::SavedV2::Raw(std::sync::Arc::from(marked.as_bytes())),
+        ));
     });
     state.save_display_setting("showGrid", "true").unwrap();
     let after = std::fs::read_to_string(&path).unwrap();
     assert!(after.contains("\"project\":{\"name\":\"K0\""), "{after}");
-    let kept = state.with_file(|f| f.saved_bytes.as_ref().map(|(_, b)| b.to_vec()));
+    let kept = state.with_file(|f| f.saved_bytes.as_ref().map(|(_, b)| b.to_bytes()));
     assert_eq!(kept.as_deref(), Some(after.as_bytes()), "the write is kept");
 
     // Kept bytes of another fingerprint are not used: the file is read.
     state.with_file(|f| {
         let other = stalx_v2::Fingerprint::of(b"other", None);
-        f.saved_bytes = Some((other, std::sync::Arc::from(&b"other"[..])));
+        f.saved_bytes = Some((
+            other,
+            super::open_file::SavedV2::Raw(std::sync::Arc::from(&b"other"[..])),
+        ));
     });
     state.save_display_setting("showGrid", "false").unwrap();
     let decoded = stalx_v2::decode(

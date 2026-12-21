@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useId, useState, type ReactNode } fro
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useGasPlanStore } from '../../store/gasPlanStore';
+import { hasStation } from '../../utils/findStation';
 import { useProjectStore } from '../../store/projectStore';
 import { defaultConfig } from '../../types/config';
 import { flushGasConfigWrite, queueGasConfigWrite } from '../../utils/gasConfigDisk';
@@ -154,11 +155,7 @@ export function GasPlanPanel() {
   const entranceHasNoZeroDatum = useProjectStore((s) => {
     const zeroDatums = s.project?.zero_datums ?? [];
     return !zeroDatums.some((zd) =>
-      s.stations.some(
-        (st) =>
-          st.station_ref.line_id === zd.station_ref.line_id &&
-          st.station_ref.station_index === zd.station_ref.station_index
-      )
+      hasStation(s.stations, zd.station_ref.line_id, zd.station_ref.station_index)
     );
   });
 

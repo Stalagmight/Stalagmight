@@ -71,7 +71,7 @@ use super::AppState;
 use crate::models::NewerSchema;
 use crate::persistence::migrate::{LegacyError, MigrateError};
 use crate::persistence::stalx_v2::{
-    self, DecodeError, DecodeOptions, Fingerprint, Format, MAX_PROJECT_FILE_BYTES,
+    self, DecodeError, DecodeOptions, Format, MAX_PROJECT_FILE_BYTES,
 };
 use crate::persistence::{same_file_on_disk, BackupInfo, BackupKind};
 
@@ -1039,8 +1039,8 @@ fn stage_settled(
     dir: &Path,
     project: &Path,
 ) -> Result<StagedCopy, String> {
-    let read = Fingerprint::read(backup, MAX_PROJECT_FILE_BYTES)
-        .and_then(|(bytes, _)| std::fs::metadata(backup).map(|meta| (bytes, meta.permissions())));
+    let read = stalx_v2::read_capped(backup, MAX_PROJECT_FILE_BYTES)
+        .and_then(|bytes| std::fs::metadata(backup).map(|meta| (bytes, meta.permissions())));
     let (bytes, permissions) = read.map_err(|e| {
         format!(
             "Not restored: could not read {} ({e}). Nothing was changed.",

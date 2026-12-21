@@ -241,15 +241,21 @@ impl Project {
     /// one `other` shows) on a line through `other`: what keeping `kept` in
     /// a merge of the two would show twice there.
     fn name_repeats_on(&self, kept: StationId, other: StationId) -> bool {
-        let (identity, gone) = (self.shown(kept), self.shown(other));
-        let Some(name) = self.shown_name(kept) else {
+        let index = self.shown_index();
+        let (identity, gone) = (index.shown(kept), index.shown(other));
+        let Some(name) = self.stations.get(&identity).map(|s| s.name.as_str()) else {
             return false;
         };
         let topology = self.topology();
         topology.lines_of(other).into_iter().any(|line| {
             topology.chain(line).unwrap_or(&[]).iter().any(|&node| {
-                let shown = self.shown(node);
-                shown != identity && shown != gone && self.shown_name(node) == Some(name)
+                let shown = index.shown(node);
+                shown != identity
+                    && shown != gone
+                    && self
+                        .stations
+                        .get(&shown)
+                        .is_some_and(|s| s.name.as_str() == name)
             })
         })
     }

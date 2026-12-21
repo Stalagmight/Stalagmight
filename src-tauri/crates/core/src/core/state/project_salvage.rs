@@ -65,6 +65,25 @@ impl AppState {
         {
             SniffedRead::V2 { bytes, modified } => {
                 let fingerprint = Fingerprint::of(&bytes, modified);
+                let _proj = self
+                    .project
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let is_open = _proj
+                    .as_ref()
+                    .and_then(|p| p.file_path.as_deref())
+                    .is_some_and(|open| same_file(open, path));
+                let is_loading = self
+                    .active_loading
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some();
+                if is_open || is_loading {
+                    return Err(format!(
+                        "Not repaired: {} is open in Stalagmight. Close it, then repair.",
+                        name(path)
+                    ));
+                }
                 repair_v2(path, &bytes, &fingerprint)
             }
             SniffedRead::Legacy => repair_legacy(path, &self.get_config().closure_adjustment),

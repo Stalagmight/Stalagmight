@@ -355,8 +355,7 @@ pub(super) fn settled_bytes(main: &[u8], beside: &Path) -> Result<Vec<u8>, Strin
         remaining = remaining.saturating_sub(copied);
     }
     legacy_settle::settle(&copy).map_err(|e| format!("{e:#}"))?;
-    Fingerprint::read(&copy, MAX_PROJECT_FILE_BYTES)
-        .map(|(bytes, _)| bytes)
+    stalx_v2::read_capped(&copy, MAX_PROJECT_FILE_BYTES)
         .map_err(|e| format!("could not read the settled copy: {e}"))
 }
 

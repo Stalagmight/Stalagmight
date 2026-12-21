@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findLineById } from '../../utils/findStation';
 import { getErrorMessage } from '../../utils/ipc';
 import { normalizeAzimuth } from '../../utils/azimuth';
 import { trackDialogComplete } from '../../utils/telemetry';
@@ -10,18 +12,25 @@ import { useProse } from '../../hooks/useProse';
 import { Prose } from '../common/Prose';
 
 export default function EditShotDialog() {
-  const { closeDialog, dialogData } = useUIStore();
-  const { updateShot, project, isShotFrozen } = useProjectStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
+  const { updateShot, project } = useProjectStore(
+    useShallow((s) => ({
+      updateShot: s.updateShot,
+      project: s.project,
+    })),
+  );
   // The shot the caption names, as a prose pill (RS-PROSE), like Draw Shot's `From:`.
   const prose = useProse();
 
   const lineId = dialogData.lineId as number | undefined;
   const shotId = dialogData.shotId as number | undefined;
 
-  const line = project?.lines.find((s) => s.id === lineId);
+  const line = findLineById(project?.lines, lineId);
   const shot = line?.shots.find((s) => s.id === shotId);
   const shotIndex = line?.shots.findIndex((s) => s.id === shotId) ?? -1;
-  const frozen = lineId !== undefined && shotIndex >= 0 && isShotFrozen(lineId, shotIndex);
+  const frozen = useProjectStore((s) => lineId !== undefined && shotIndex >= 0 && s.isShotFrozen(lineId, shotIndex));
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

@@ -495,7 +495,7 @@ fn read_project_file_streams_legacy_and_v2_and_checks_still_on_disk() {
 
         let opened_legacy = state.read_project_file(&legacy_path).unwrap();
         assert_eq!(opened_legacy.project.name, "Legacy P9");
-        let expected_fp = Fingerprint::of_path(&legacy_path, 64 * 1024 * 1024).unwrap();
+        let expected_fp = Fingerprint::hash_file(&legacy_path, 64 * 1024 * 1024).unwrap();
         assert!(opened_legacy
             .file
             .fingerprint

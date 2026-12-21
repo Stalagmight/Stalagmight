@@ -288,7 +288,7 @@ fn the_file_status_commands_answer_what_the_frontend_acts_on() {
     // prompt keys on, and the Overwrite answer writes it.
     let theirs = format!("{}\n", std::fs::read_to_string(&path).unwrap());
     std::fs::write(&path, &theirs).unwrap();
-    let refused = project::save_project(state(), None, None);
+    let refused = project::save_project_impl(state().inner(), None);
     assert!(!refused.success);
     let error = refused.error.unwrap_or_default();
     assert!(error.starts_with(EXTERNALLY_MODIFIED_CODE), "{error}");
@@ -305,7 +305,7 @@ fn the_file_status_commands_answer_what_the_frontend_acts_on() {
     // session before the reload reads the file, fails here.
     let moved = dir.path().join("moved.stalx");
     std::fs::rename(&path, &moved).unwrap();
-    let refused = project::save_project(state(), None, None);
+    let refused = project::save_project_impl(state().inner(), None);
     let error = refused.error.unwrap_or_default();
     assert!(
         error.starts_with(&format!(
@@ -321,7 +321,7 @@ fn the_file_status_commands_answer_what_the_frontend_acts_on() {
     assert!(reload().is_err());
     assert!(project::has_unsaved_changes(state()), "the edits are kept");
     std::fs::rename(&moved, &path).unwrap();
-    let overwritten = project::save_project_overwriting(state(), None);
+    let overwritten = project::save_project_overwriting_impl(state().inner(), None);
     assert!(overwritten.success, "{:?}", overwritten.error);
     assert!(!project::has_unsaved_changes(state()));
     assert_ne!(std::fs::read_to_string(&path).unwrap(), theirs);
@@ -344,7 +344,7 @@ fn the_file_status_commands_answer_what_the_frontend_acts_on() {
     assert!(!project::has_unsaved_changes(state()));
     let length = state().get_project_state().unwrap().lines()[0].shots[0].length;
     assert!((length - 5.0).abs() < 1e-9, "the file's version: {length}");
-    assert!(project::save_project(state(), None, None).success);
+    assert!(project::save_project_impl(state().inner(), None).success);
 
     // A file made with a newer Stalagmight: the banner's reason, and no save.
     let text = std::fs::read_to_string(&path).unwrap();
@@ -361,7 +361,7 @@ fn the_file_status_commands_answer_what_the_frontend_acts_on() {
     assert!(reason.contains("x-future"), "{reason}");
     // A peek: asking again gives the same answer.
     assert_eq!(project::project_read_only_reason(state()), Some(reason));
-    let refused = project::save_project_overwriting(state(), None);
+    let refused = project::save_project_overwriting_impl(state().inner(), None);
     assert!(refused
         .error
         .as_deref()

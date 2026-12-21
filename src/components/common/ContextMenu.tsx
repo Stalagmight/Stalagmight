@@ -17,6 +17,7 @@ import {
 } from '../../utils/combineLines';
 import type { CombineCandidate } from '../../types/ipc/CombineCandidate';
 import { lineDisplayName, shownStationIdOf } from '../../utils/stationIdentity';
+import { findLineById, findStation } from '../../utils/findStation';
 import { setSource, trackContextMenuAction, trackDialogComplete } from '../../utils/telemetry';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
 import { MENU_ROW_HEIGHT_PX, MENU_ROW_HINT_HEIGHT_PX, MenuRow, MenuSeparator } from './MenuRow';
@@ -161,7 +162,15 @@ export default function ContextMenu() {
   // A remote SpeleoDB project without the lock is read-only (T2a) - treat it like
   // closure-adjusted for the right-click edit items.
   const speleoReadOnly = useSpeleoStore(selectSpeleoReadOnly);
-  const { project, stations, surveyData, setShotKind, fileReadOnlyReason } = useProjectStore();
+  const { project, stations, surveyData, setShotKind, fileReadOnlyReason } = useProjectStore(
+    useShallow((s) => ({
+      project: s.project,
+      stations: s.stations,
+      surveyData: s.surveyData,
+      setShotKind: s.setShotKind,
+      fileReadOnlyReason: s.fileReadOnlyReason,
+    })),
+  );
   // A file made with a newer Stalagmight refuses every edit (plan 6.4).
   const fileReadOnly = (fileReadOnlyReason ?? null) !== null;
 
@@ -232,7 +241,7 @@ export default function ContextMenu() {
     if (appMode !== 'survey' || !menuTarget) return null;
     if (menuTarget.type === 'station' && menuTarget.ref) {
       const { line_id, station_index } = menuTarget.ref;
-      const shots = project?.lines.find((s) => s.id === line_id)?.shots.length;
+      const shots = findLineById(project?.lines, line_id)?.shots.length;
       return shots !== undefined && (station_index === 0 || station_index === shots)
         ? `station:${line_id}:${station_index}`
         : null;
@@ -307,7 +316,7 @@ export default function ContextMenu() {
     // Refused outright, or neither line can be the kept one.
     const blockedOf = (c: CombineCandidate) =>
       c.blocked_reason ?? (c.blocked_keeping_a && c.blocked_keeping_b ? c.blocked_keeping_a : null);
-    const name = (id: LineId) => lineDisplayName(project?.lines.find((s) => s.id === id)?.name);
+    const name = (id: LineId) => lineDisplayName(findLineById(project?.lines, id)?.name);
     const open = (c: CombineCandidate, keep: LineId) => () => {
       openDialog('combine-lines', { candidate: c, keep, preview: combinePreview(c) });
     };
@@ -458,16 +467,10 @@ export default function ContextMenu() {
 
   // Get shot data for toggle reference
   const shot = target?.type === 'shot'
-    ? project?.lines
-        .find((s) => s.id === target.lineId)
-        ?.shots.find((sh) => sh.id === target.shotId)
+    ? findLineById(project?.lines, target.lineId)?.shots.find((sh) => sh.id === target.shotId)
     : null;
   /** The shot's current kind, defaulting to permanent when no shot resolves. */
   const shotKind: ShotKind = shot?.kind ?? 'Normal';
-
-  const sameStationRef = (a: StationRef, b: StationRef): boolean => (
-    a.line_id === b.line_id && a.station_index === b.station_index
-  );
 
   /**
    * Reverse entries for a line-targeting menu (#24).
@@ -507,8 +510,8 @@ export default function ContextMenu() {
 
     if (target.type === 'station') {
       const lineId = target.ref.line_id;
-      const stationLine = project?.lines.find((s) => s.id === lineId);
-      const currentStation = stations.find((station) => sameStationRef(station.station_ref, target.ref));
+      const stationLine = findLineById(project?.lines, lineId);
+      const currentStation = findStation(stations, target.ref.line_id, target.ref.station_index);
       const mergedStations = currentStation?.merged_with ?? [];
       const directClosures = (() => {
         const deduped = new Map<string, { closureId: bigint; stationRef: StationRef }>();
@@ -691,7 +694,7 @@ export default function ContextMenu() {
     }
 
     if (target.type === 'shot') {
-      const line = project?.lines.find((s) => s.id === target.lineId);
+      const line = findLineById(project?.lines, target.lineId);
       const shotIndex = line?.shots.findIndex((sh) => sh.id === target.shotId) ?? -1;
       const totalShots = line?.shots.length ?? 0;
       const isFirst = shotIndex === 0 && totalShots > 0;
@@ -881,7 +884,7 @@ export default function ContextMenu() {
       const items: ContextMenuItem[] = [];
 
       // Look up the source shot for geometry copying
-      const sourceLine = project?.lines.find((s) => s.id === target.lineId);
+      const sourceLine = findLineById(project?.lines, target.lineId);
       const sourceShot = sourceLine?.shots.find((sh) => sh.id === target.shotId);
       // Copy geometry only (azimuth, depth, pitch) - not temperature/marker_index
       const sourceGeometry = sourceShot ? {

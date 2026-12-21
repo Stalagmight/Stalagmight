@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findLineById } from '../../utils/findStation';
 import { getErrorMessage } from '../../utils/ipc';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { MIN_SPLIT_CHILD_LENGTH_M } from '../../utils/shotSplit';
@@ -31,8 +33,14 @@ function formatPercent(pct: number): string {
 }
 
 export default function InsertStationDialog() {
-  const { closeDialog, dialogData, setSelection } = useUIStore();
-  const { splitShotAtDistance } = useProjectStore();
+  const { closeDialog, dialogData, setSelection } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      setSelection: s.setSelection,
+    })),
+  );
+  const splitShotAtDistance = useProjectStore((s) => s.splitShotAtDistance);
   const labels = useIdentityLabels();
   const prose = useProse();
 
@@ -137,7 +145,7 @@ export default function InsertStationDialog() {
         // gone by the time the split resolves (project switched, or a racing
         // mutation), skip the selection and just close.
         const refreshedProject = useProjectStore.getState().project;
-        const line = refreshedProject?.lines.find((s) => s.id === lineId);
+        const line = findLineById(refreshedProject?.lines, lineId);
         const newStationIndex = line?.shots.findIndex((sh) => sh.id === shotId) ?? -1;
         if (newStationIndex >= 0) {
           setSelection({

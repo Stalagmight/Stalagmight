@@ -170,7 +170,7 @@ fn encode_history_entry_rejects_non_finite_numbers() {
 }
 
 #[test]
-fn fingerprint_of_path_and_matches_path_parity_and_bounds() {
+fn fingerprint_hash_file_and_matches_path_parity_and_bounds() {
     let dir = TempDir::new().unwrap();
     let cases: [(&str, Vec<u8>); 3] = [
         ("empty.bin", Vec::new()),
@@ -182,13 +182,13 @@ fn fingerprint_of_path_and_matches_path_parity_and_bounds() {
         let path = dir.path().join(name);
         std::fs::write(&path, data).unwrap();
         let (_, expected) = Fingerprint::read(&path, data.len() as u64).unwrap();
-        let streamed = Fingerprint::of_path(&path, data.len() as u64).unwrap();
+        let streamed = Fingerprint::hash_file(&path, data.len() as u64).unwrap();
         assert!(streamed.same_content(&expected));
         assert_eq!(streamed.len, data.len() as u64);
         assert!(Fingerprint::matches_path(&path, &expected).unwrap());
 
         if !data.is_empty() {
-            let err = Fingerprint::of_path(&path, (data.len() - 1) as u64).unwrap_err();
+            let err = Fingerprint::hash_file(&path, (data.len() - 1) as u64).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         }
     }
@@ -197,7 +197,7 @@ fn fingerprint_of_path_and_matches_path_parity_and_bounds() {
     let path = dir.path().join("guard.bin");
     let orig = vec![0x33u8; 100 * 1024];
     std::fs::write(&path, &orig).unwrap();
-    let expected = Fingerprint::of_path(&path, orig.len() as u64).unwrap();
+    let expected = Fingerprint::hash_file(&path, orig.len() as u64).unwrap();
     assert!(Fingerprint::matches_path(&path, &expected).unwrap());
 
     // Same length, 1 byte flipped near end of multi-chunk file.
@@ -334,7 +334,7 @@ fn check_unchanged_streaming_accepts_same_and_refuses_modified_or_missing() {
     let path = dir.path().join("check.stalx");
     let data = vec![0x5Cu8; 150 * 1024];
     std::fs::write(&path, &data).unwrap();
-    let fp = Fingerprint::of_path(&path, data.len() as u64).unwrap();
+    let fp = Fingerprint::hash_file(&path, data.len() as u64).unwrap();
 
     check_unchanged(&path, &fp).unwrap();
 

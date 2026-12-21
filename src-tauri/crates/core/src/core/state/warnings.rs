@@ -719,7 +719,7 @@ impl AppState {
                 comment: warning.resolved_comment.clone(),
             });
             list.sort();
-            file.dirty = true;
+            file.mark_dirty();
         });
         Ok(())
     }
@@ -755,7 +755,7 @@ impl AppState {
             let before = list.len();
             list.retain(|i| !(i.shot == uuid && i.code == warning_code));
             if list.len() != before {
-                file.dirty = true;
+                file.mark_dirty();
             }
         });
         Ok(())
