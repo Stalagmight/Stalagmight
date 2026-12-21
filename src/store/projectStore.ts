@@ -658,6 +658,7 @@ function clearOpenProjectState(set: (partial: Partial<ProjectStore>) => void): v
 }
 
 export const useProjectStore = create<ProjectStore>((set, get) => {
+  let undoStateRequestSeq = 0;
   /** True when the session a request was ISSUED against is no longer the current one. */
   const lostSession = (issued: CommandSession) => sessionChanged(issued, get());
   /** Shared helper: invoke IPC command, refresh state on real change, mark dirty. */
@@ -1881,13 +1882,15 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   },
 
   refreshUndoState: async () => {
+    const seq = ++undoStateRequestSeq;
+    const hadProject = get().project !== null;
     const issued = captureCommandSession(get());
     try {
       const [canUndo, canRedo] = await Promise.all([
         invokeIpc<boolean>('can_undo', undefined, { purpose: 'check undo availability' }),
         invokeIpc<boolean>('can_redo', undefined, { purpose: 'check redo availability' }),
       ]);
-      if (!lostSession(issued)) {
+      if (seq === undoStateRequestSeq && hadProject === (get().project !== null) && !lostSession(issued)) {
         set({ canUndo, canRedo });
       }
     } catch (e) {

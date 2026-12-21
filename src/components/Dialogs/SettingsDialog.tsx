@@ -12,7 +12,7 @@ import {
   CATEGORIES,
   type SettingsCategory,
 } from './SettingsSidebar';
-import { GeneralSettings } from './settings/GeneralSettings';
+import { GeneralSettings, isGeneralConfigValid } from './settings/GeneralSettings';
 import { UnitsSettings } from './settings/UnitsSettings';
 import { GasSettings } from './settings/GasSettings';
 import { DisplaySettings } from './settings/DisplaySettings';
@@ -189,6 +189,9 @@ function validateAllCategories(config: Config): Partial<Record<SettingsCategory,
   const errors: Partial<Record<SettingsCategory, boolean>> = {};
 
   try {
+    // General validation (shared rules, see GeneralSettings.tsx)
+    errors.general = config?.general ? !isGeneralConfigValid(config.general) : false;
+
     // Map validation - with defensive access
     const map = config?.map;
     const mapHasError = !!(

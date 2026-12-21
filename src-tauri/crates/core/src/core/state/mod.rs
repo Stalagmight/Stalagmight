@@ -200,6 +200,15 @@ mod fuzz_undo_tests;
 )]
 mod history_labels_tests;
 #[cfg(test)]
+mod history_preview_bench_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod history_preview_cache_tests;
+#[cfg(test)]
 #[expect(
     clippy::unwrap_used,
     clippy::expect_used,

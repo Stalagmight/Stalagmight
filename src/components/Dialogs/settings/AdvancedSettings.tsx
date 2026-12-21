@@ -313,13 +313,23 @@ export function AdvancedSettings({
         await useSpeleoStore.getState().refreshSession();
       }
 
+      // Always sync global store state (config + live undo/redo availability)
+      // even if this settings tab unmounted while reload_config was in flight.
+      const storeBefore = useProjectStore.getState();
+      const undoSettingsChanged =
+        storeBefore.config?.general.undo_history_limit !== newConfig.general.undo_history_limit ||
+        storeBefore.config?.speleodb.undo_mode !== newConfig.speleodb.undo_mode;
+      setConfig(newConfig);
+      if (storeBefore.project && undoSettingsChanged) {
+        await useProjectStore.getState().refreshUndoState();
+      }
+
       if (!mountedRef.current) return;
 
       const changes = computeConfigDiff(config, newConfig);
 
-      // Update both the store and the local dialog state via onChange
-      // This ensures the UI reflects the reloaded config and clears unsaved changes
-      setConfig(newConfig);
+      // Update local dialog state via onChange so the UI reflects the reloaded
+      // config and clears unsaved changes.
       onChange(newConfig);
 
       if (changes.length > 0) {

@@ -34,6 +34,7 @@ mod digest;
 mod entry;
 mod lines;
 mod lists;
+mod preview;
 mod shape;
 mod shots;
 mod stations;
@@ -67,11 +68,22 @@ mod changeset_tests;
 mod entry_tests;
 #[cfg(test)]
 #[expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod preview_tests;
+#[cfg(test)]
+#[expect(
     clippy::panic,
     reason = "test module: panics on a failed assumption are the point"
 )]
 mod property_tests;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use digest::{digest_call_count, reset_digest_call_count};
 pub use digest::{
     AddedShot, Digest, LineField, LineFieldChange, LineSummary, ListDiff, ProjectField,
     ProjectFieldChange, ShotCellChange, StationField, StationFieldChange, MAX_LISTED_SHOTS,
@@ -80,6 +92,7 @@ pub use entry::{
     decode_entry, encode_entry, EntryError, EntryLimits, HistoryEntry, HistoryRefs, PreviewRow,
     RecordedPreview, HISTORY_FORMAT_VERSION, OLDEST_HISTORY_FORMAT_VERSION,
 };
+pub use preview::CreditChangeSummary;
 pub use values::{ShotField, Val};
 
 use lines::LineChange;

@@ -14,7 +14,6 @@
 //! after a step: `undo_to` / `redo_to` apply N steps and bump the revision
 //! once.
 
-use crate::core::undo::history_item::history_item;
 use crate::core::{CommandResult, ReversedLine, UndoHistoryItem};
 use crate::models::survey::changeset::{step, Direction};
 
@@ -147,12 +146,16 @@ impl AppState {
                 });
                 break;
             }
-            reversed.extend(entry.entry().changes.digest().reversed_lines.iter().map(
-                |&(line_id, shot_count)| ReversedLine {
-                    line_id,
-                    shot_count,
-                },
-            ));
+            reversed.extend(
+                entry
+                    .entry()
+                    .changes
+                    .reversed_lines()
+                    .map(|(line_id, shot_count)| ReversedLine {
+                        line_id,
+                        shot_count,
+                    }),
+            );
             match direction {
                 Direction::Undo => stack.push_redo(entry),
                 Direction::Redo => stack.push_undo(entry),
@@ -204,7 +207,7 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .undo_entries()
             .enumerate()
-            .map(|(i, e)| history_item(i, e.entry()))
+            .map(|(i, e)| e.history_item(i))
             .collect()
     }
 
@@ -215,7 +218,7 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .redo_entries()
             .enumerate()
-            .map(|(i, e)| history_item(i, e.entry()))
+            .map(|(i, e)| e.history_item(i))
             .collect()
     }
 }

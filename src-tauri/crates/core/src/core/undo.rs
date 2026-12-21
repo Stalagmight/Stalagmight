@@ -23,6 +23,7 @@
 //! ceiling (plan 8.3) and the 5 MiB push cap are about.
 
 use std::collections::VecDeque;
+use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 
@@ -99,6 +100,9 @@ pub struct UndoEntry {
     entry: HistoryEntry,
     raw: RawJson,
     origin: EntryOrigin,
+    /// Lazily cached bounded preview for changeset-backed entries without
+    /// recorded preview rows. Carried with the entry across undo/redo steps.
+    preview_cache: OnceLock<Option<PreviewData>>,
 }
 
 impl UndoEntry {
@@ -119,7 +123,12 @@ impl UndoEntry {
         } else {
             EntryOrigin::Decoded
         };
-        Ok(Self { entry, raw, origin })
+        Ok(Self {
+            entry,
+            raw,
+            origin,
+            preview_cache: OnceLock::new(),
+        })
     }
 
     /// Decode an entry a file holds. Always marked [`EntryOrigin::Decoded`].
@@ -129,6 +138,7 @@ impl UndoEntry {
             entry,
             raw: raw.clone(),
             origin: EntryOrigin::Decoded,
+            preview_cache: OnceLock::new(),
         })
     }
 
@@ -150,6 +160,32 @@ impl UndoEntry {
     /// requires the rollback clone and post-step validation guard.
     pub fn is_decoded(&self) -> bool {
         self.origin == EntryOrigin::Decoded
+    }
+
+    /// The bounded preview of this entry, computed once and cached for
+    /// changeset-backed entries.
+    pub fn preview_data(&self) -> PreviewData {
+        history_item::preview_cached(&self.entry, &self.preview_cache)
+    }
+
+    /// The history item of this entry at `index` of its stack, reusing its
+    /// cached preview.
+    pub fn history_item(&self, index: usize) -> UndoHistoryItem {
+        history_item::history_item_with_preview(index, &self.entry, self.preview_data())
+    }
+
+    /// Whether this entry's preview cache has been populated.
+    pub fn has_cached_preview(&self) -> bool {
+        self.preview_cache.get().is_some()
+    }
+
+    /// Approximate heap bytes retained by this entry's cached preview (`0`
+    /// before the first lookup or for entries that do not cache one).
+    pub fn cached_preview_bytes(&self) -> usize {
+        self.preview_cache
+            .get()
+            .and_then(Option::as_ref)
+            .map_or(0, PreviewData::heap_bytes)
     }
 
     /// The persisted size, what the byte budget counts.
@@ -346,6 +382,15 @@ impl UndoStack {
     /// Persisted bytes of both stacks.
     pub fn bytes(&self) -> usize {
         self.undo_bytes.saturating_add(self.redo_bytes)
+    }
+
+    /// Total heap bytes retained by cached previews across both stacks.
+    pub fn cached_preview_bytes(&self) -> usize {
+        self.undo
+            .iter()
+            .chain(self.redo.iter())
+            .map(UndoEntry::cached_preview_bytes)
+            .sum()
     }
 
     /// Undo entries, most recent first (index 0 is the next undo).

@@ -6413,6 +6413,39 @@ fn test_reload_config_syncs_undo_history_limit() {
     });
 }
 
+#[test]
+fn test_update_config_enforces_undo_history_limit_without_reload() {
+    with_config_lock(|| {
+        let app = app_with_state();
+        with_restored_config(&app, || {
+            create_project(&app);
+            let line_id = create_line_with_shots(&app, vec![shot_data(5.0)]);
+            for i in 1..=12 {
+                let res = state(&app).execute(Command::SetStationName {
+                    station_ref: StationRef {
+                        line_id,
+                        station_index: 1,
+                    },
+                    name: format!("S{i}"),
+                });
+                assert!(res.success, "rename failed: {:?}", res.error);
+            }
+            assert!(state(&app).get_undo_stack().len() >= 12);
+
+            let mut cfg = config::get_config(state(&app));
+            cfg.general.undo_history_limit = 10;
+            cfg.general.undo_persist_limit = 10;
+            config::update_config_impl(state(&app).inner(), cfg).expect("update config");
+
+            assert_eq!(
+                state(&app).get_undo_stack().len(),
+                10,
+                "update_config must trim the active undo stack without needing reload_config"
+            );
+        });
+    });
+}
+
 // === get_segment_geometry ===
 
 #[test]
