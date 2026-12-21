@@ -9,6 +9,8 @@ import type { StationRef } from '../../types/project';
 import type { DetachLinePreview, DetachLineResult } from '../../types/ipc.generated';
 import type { ArchivedStation } from '../../types/ipc/ArchivedStation';
 import type { NameCollision } from '../../types/ipc/NameCollision';
+import type { ShownElsewhere as ShownElsewhereEntry } from '../../types/ipc/ShownElsewhere';
+import type { StationIdentity } from '../../types/ipc/StationIdentity';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { useEditingBlocked, isEditingBlockedNow } from '../../hooks/useEditingBlocked';
 import { listNames } from '../../utils/listNames';
@@ -180,16 +182,96 @@ export interface SameDetachResult {
   preview: DetachLinePreview;
 }
 
+function sameLineResults(
+  a: readonly DetachLineResult[] | undefined,
+  b: readonly DetachLineResult[] | undefined,
+): boolean {
+  const la = a ?? [];
+  const lb = b ?? [];
+  if (la.length !== lb.length) return false;
+  const byLine = new Map(lb.map((r) => [r.line_id, r] as const));
+  return la.every((ra) => {
+    const rb = byLine.get(ra.line_id);
+    if (!rb) return false;
+    return (
+      ra.station_id === rb.station_id &&
+      ra.name === rb.name &&
+      ra.comes_off === rb.comes_off &&
+      ra.joined_with.length === rb.joined_with.length &&
+      ra.joined_with.every((id, i) => id === rb.joined_with[i])
+    );
+  });
+}
+
+function sameShownElsewhere(
+  a: readonly ShownElsewhereEntry[] | undefined,
+  b: readonly ShownElsewhereEntry[] | undefined,
+): boolean {
+  const la = a ?? [];
+  const lb = b ?? [];
+  if (la.length !== lb.length) return false;
+  return la.every((ea, i) => {
+    const eb = lb[i]!;
+    return (
+      ea.station.line_id === eb.station.line_id &&
+      ea.station.station_index === eb.station.station_index &&
+      ea.before.id === eb.before.id &&
+      ea.before.name === eb.before.name &&
+      ea.before.home_line === eb.before.home_line &&
+      ea.after.id === eb.after.id &&
+      ea.after.name === eb.after.name &&
+      ea.after.home_line === eb.after.home_line
+    );
+  });
+}
+
+function sameHiddenComments(
+  a: readonly StationIdentity[] | undefined,
+  b: readonly StationIdentity[] | undefined,
+): boolean {
+  const la = a ?? [];
+  const lb = b ?? [];
+  if (la.length !== lb.length) return false;
+  return la.every((ha, i) => {
+    const hb = lb[i]!;
+    return (
+      ha.id === hb.id &&
+      ha.name === hb.name &&
+      ha.home_line === hb.home_line &&
+      (ha.comment ?? '') === (hb.comment ?? '')
+    );
+  });
+}
+
+function sameCollisions(
+  a: readonly NameCollision[] | undefined,
+  b: readonly NameCollision[] | undefined,
+): boolean {
+  const la = a ?? [];
+  const lb = b ?? [];
+  if (la.length !== lb.length) return false;
+  return la.every((ca, i) => {
+    const cb = lb[i]!;
+    return (
+      ca.line_id === cb.line_id &&
+      ca.name === cb.name &&
+      ca.letter.station.id === cb.letter.station.id &&
+      ca.letter.to === cb.letter.to &&
+      ca.alternative.station.id === cb.alternative.station.id &&
+      ca.alternative.to === cb.alternative.to
+    );
+  });
+}
+
 /**
- * Demo finding N-2: on a junction of two lines where one line keeps the
- * station when detached (`kept`: an archived station names every other line) and
- * the other gets back exactly the station the keeper's preview names, both
- * choices give the same result: the keeper stays on the junction and the
- * other line comes off with its own station back. Then there is nothing to
- * choose, and two radio rows that read as different actions mislead ("Main
- * Line (the line you clicked)" preselected, while North Passage is the line
- * that comes off). `null` while a preview is out, or when the choice changes
- * the result.
+ * On a junction of two lines where one line keeps the station when detached
+ * (`kept`: an archived station names every other line) and the other gets back
+ * exactly the station the keeper's preview names (with the same per-line
+ * outcomes, remote identity changes, hidden comments, and collisions), both
+ * choices give the same result: the keeper stays on the junction and the other
+ * line comes off with its own station back. Then there is nothing to choose,
+ * and two radio rows that read as different actions mislead. `null` while a
+ * preview is out, or when the choice changes the result.
  */
 export function sameDetachResult(
   slots: StationRef[],
@@ -202,6 +284,17 @@ export function sameDetachResult(
     const back = previews.get(off.line_id);
     if (!kept?.kept || !back || back.kept || !back.restored) return null;
     if (back.name !== kept.name || back.station_id !== kept.station_id) return null;
+    if (!sameLineResults(kept.lines, back.lines)) return null;
+    if (!sameShownElsewhere(kept.shown_elsewhere, back.shown_elsewhere)) return null;
+    if (!sameHiddenComments(kept.comments_hidden, back.comments_hidden)) return null;
+    if (!sameCollisions(kept.collisions, back.collisions)) return null;
+    // Without a sweep promotion joining or redirecting a line, a single loop
+    // closure can only make BOTH choices report `shown_before` when `via` is
+    // absent and the two choices move the closure to opposite lines.
+    const promoted = (back.lines ?? []).some(
+      (r) => r.joined_with.length > 0 || (r.comes_off && r.station_id !== back.station_id),
+    );
+    if (kept.shown_before !== undefined && back.shown_before !== undefined && !promoted) return null;
     return { off, keeper, preview: back };
   };
   return either(a, b) ?? either(b, a);
@@ -610,7 +703,11 @@ export default function UnmergeStationsDialog() {
         )}
 
         {same ? (
-          <SameResultBody same={same} nameOf={nameOf} />
+          <SameResultBody
+            same={same}
+            keeperPreview={previews.get(same.keeper.line_id)}
+            nameOf={nameOf}
+          />
         ) : (
           <>
             <p className="text-sm text-text-secondary" data-testid="unmerge-stations-lead">
@@ -753,6 +850,7 @@ export default function UnmergeStationsDialog() {
             {naming && selected && (
               <ComesBack
                 preview={naming}
+                slot={selected}
                 line={selected.line_id}
                 lines={naming.kept ? otherLines.length : 1}
                 nameOf={nameOf}
@@ -761,26 +859,28 @@ export default function UnmergeStationsDialog() {
             )}
 
             {naming && naming.lines.length > 0 && <DetachResults preview={naming} nameOf={nameOf} />}
-
-            {naming && <ShownElsewhere preview={naming} />}
-
-            {naming && <HiddenComments hidden={naming.comments_hidden} testId="unmerge-stations-comments-hidden" />}
-
-            {naming && selected && (
-              <p className="text-xs text-text-secondary" data-testid="unmerge-stations-explain">
-                <Prose
-                  text={
-                    naming.kept
-                      ? t('dialogs.detachLine.explainKeeps', {
-                          line: prose.line(selected.line_id),
-                          others: listNames(otherLines, t),
-                        })
-                      : t('dialogs.detachLine.explain')
-                  }
-                />
-              </p>
-            )}
           </>
+        )}
+
+        {targetPreview && <ShownElsewhere preview={targetPreview} nameOf={nameOf} />}
+
+        {targetPreview && <HiddenComments hidden={targetPreview.comments_hidden} testId="unmerge-stations-comments-hidden" />}
+
+        {targetPreview && (
+          <p className="text-xs text-text-secondary" data-testid="unmerge-stations-explain">
+            <Prose
+              text={
+                same
+                  ? t('dialogs.detachLine.explainComesOff', { line: prose.line(same.off.line_id) })
+                  : naming?.kept && selected
+                    ? t('dialogs.detachLine.explainKeeps', {
+                        line: prose.line(selected.line_id),
+                        others: listNames(otherLines, t),
+                      })
+                    : t('dialogs.detachLine.explain')
+              }
+            />
+          </p>
         )}
 
         {targetPreview && (
@@ -863,7 +963,7 @@ function DetachResults({ preview, nameOf }: { preview: DetachLinePreview; nameOf
  * the lines, or a station a promotion the detach makes merges. Nothing when
  * there are none.
  */
-function ShownElsewhere({ preview }: { preview: DetachLinePreview }) {
+function ShownElsewhere({ preview, nameOf }: { preview: DetachLinePreview; nameOf: NameOf }) {
   const { t } = useTranslation();
   const prose = useKeptProse();
   const entries = preview.shown_elsewhere ?? [];
@@ -881,12 +981,70 @@ function ShownElsewhere({ preview }: { preview: DetachLinePreview }) {
               text={t('dialogs.detachLine.shownElsewhere', {
                 line: prose.line(e.station.line_id),
                 before: prose.identity(e.before),
-                after: prose.identity(e.after),
+                after: prose.identity({ ...e.after, name: nameOf(e.after.id, e.after.name) }),
               })}
             />
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/** One line's displayed identity change at the junction when a loop closure
+ *  made it show another station before the detach. */
+interface ShownBeforeNotice {
+  line: number;
+  before: StationIdentity;
+  after: string;
+}
+
+/** The name `line` shows at the junction after the detach (following collision
+ *  answers), from `preview.lines` when present or `fallback` otherwise. */
+function shownAfterName(
+  preview: DetachLinePreview | undefined,
+  line: number,
+  nameOf: NameOf,
+  fallback: string,
+): string {
+  const lineResult = preview?.lines.find((r) => r.line_id === line);
+  return lineResult ? nameOf(lineResult.station_id, lineResult.name) : fallback;
+}
+
+/** Shared across both the full and simplified Detach layouts: explains which
+ *  loop-closure identity a line showed at the junction before the detach and
+ *  which name it will show afterwards. */
+function ShownBeforeNotices({ notices }: { notices: readonly ShownBeforeNotice[] }) {
+  const { t } = useTranslation();
+  const prose = useKeptProse();
+  if (notices.length === 0) return null;
+  if (notices.length === 1) {
+    const only = notices[0]!;
+    return (
+      <p className="text-sm text-text-secondary" data-testid="unmerge-stations-shown-before">
+        <Prose
+          text={t('dialogs.detachLine.shownBefore', {
+            line: prose.line(only.line),
+            station: prose.identity(only.before),
+            name: displayStationName(only.after),
+          })}
+        />
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-1 text-sm text-text-secondary" data-testid="unmerge-stations-shown-before">
+      {notices.map((notice) => (
+        <p key={notice.line} data-testid={`unmerge-stations-shown-before-${notice.line}`}>
+          <Prose
+            text={t('dialogs.detachLine.shownBefore', {
+              line: prose.line(notice.line),
+              station: prose.identity(notice.before),
+              name: displayStationName(notice.after),
+            })}
+          />
+        </p>
+      ))}
     </div>
   );
 }
@@ -909,6 +1067,17 @@ function insideText(t: TFunction, prose: KeptProse, record: ArchivedStation, inn
   });
 }
 
+/** Whether the station `preview` restores does not survive visibly on any
+ *  detached line (a promoted closure re-archived it, a moved loop closure
+ *  still hides it, or its comment is explicitly listed as hidden). */
+function restoredCommentHidden(preview: DetachLinePreview, junctionLoopEnd: boolean): boolean {
+  if ((preview.comments_hidden ?? []).some((h) => h.id === preview.station_id)) return true;
+  if (preview.lines.length > 0 && !preview.lines.some((r) => r.comes_off && r.station_id === preview.station_id)) {
+    return true;
+  }
+  return junctionLoopEnd && !preview.kept && preview.shown_before === undefined;
+}
+
 /**
  * What comes back on the detached line (RS 4.2, 7): the station's name (as
  * the chosen answers leave it, RS-FX6 P2-2), its comment when it has one, and
@@ -921,12 +1090,14 @@ function insideText(t: TFunction, prose: KeptProse, record: ArchivedStation, inn
  */
 function ComesBack({
   preview,
+  slot,
   line,
   lines,
   nameOf,
   inside,
 }: {
   preview: DetachLinePreview;
+  slot: StationRef;
   line: number;
   /** How many lines get the station back. */
   lines: number;
@@ -934,10 +1105,19 @@ function ComesBack({
   inside: readonly InsideRow[];
 }) {
   const { t } = useTranslation();
+  const labels = useIdentityLabels();
   const prose = useKeptProse();
   const comment = (preview.comment ?? '').trim();
-  const lineResult = preview.lines.find((r) => r.line_id === line);
-  const shownAfter = lineResult ? nameOf(lineResult.station_id, lineResult.name) : nameOf(preview.station_id, preview.name);
+  const commentHidden = restoredCommentHidden(preview, Boolean(labels.shown(slot)?.loop_end));
+  const shownBeforeNotices: ShownBeforeNotice[] = preview.shown_before
+    ? [
+        {
+          line,
+          before: preview.shown_before,
+          after: shownAfterName(preview, line, nameOf, nameOf(preview.station_id, preview.name)),
+        },
+      ]
+    : [];
   return (
     <>
       {preview.restored && (
@@ -950,7 +1130,7 @@ function ComesBack({
               count: lines,
             })}
           </p>
-          {comment !== '' && (
+          {comment !== '' && !commentHidden && (
             <p className="text-text-secondary" data-testid="unmerge-stations-comes-back-comment">
               {t('dialogs.detachLine.comesBackComment', { comment })}
             </p>
@@ -973,17 +1153,7 @@ function ComesBack({
           />
         </p>
       )}
-      {preview.shown_before && (
-        <p className="text-sm text-text-secondary" data-testid="unmerge-stations-shown-before">
-          <Prose
-            text={t('dialogs.detachLine.shownBefore', {
-              line: prose.line(line),
-              station: prose.identity(preview.shown_before),
-              name: displayStationName(shownAfter),
-            })}
-          />
-        </p>
-      )}
+      <ShownBeforeNotices notices={shownBeforeNotices} />
     </>
   );
 }
@@ -1024,14 +1194,88 @@ function RestPicker({
   );
 }
 
-/** The whole body when the choice does not change the result (N-2): which
- *  line comes off and what it gets back (its comment too), and which line
- *  keeps the station. */
-function SameResultBody({ same: { off, keeper, preview }, nameOf }: { same: SameDetachResult; nameOf: NameOf }) {
+/** The summary when the choice does not change the result: which line comes
+ *  off and what it gets back (its comment when still visible), which line
+ *  keeps the station, any loop-closure identity that stops showing at the
+ *  junction, and per-line post-detach results when a promoted closure places
+ *  either line on a different station. Remote identity changes, hidden
+ *  comments, and collisions are rendered by the shared notice blocks below. */
+function SameResultBody({
+  same: { off, keeper, preview },
+  keeperPreview,
+  nameOf,
+}: {
+  same: SameDetachResult;
+  keeperPreview: DetachLinePreview | undefined;
+  nameOf: NameOf;
+}) {
   const { t } = useTranslation();
+  const labels = useIdentityLabels();
   const prose = useKeptProse();
+  const currentKeeperNodeId = labels.stationId(keeper);
+  const currentKeeperShown = labels.shown(keeper);
+  const currentKeeperShownId = labels.shownStationId(keeper);
+  const currentKeeperName = labels.stationName(keeper);
   const line = prose.line(off.line_id);
   const comment = (preview.comment ?? '').trim();
+  const commentHidden = restoredCommentHidden(preview, Boolean(labels.shown(off)?.loop_end));
+  const shownBeforeNotices: ShownBeforeNotice[] = [];
+  if (preview.shown_before) {
+    shownBeforeNotices.push({
+      line: off.line_id,
+      before: preview.shown_before,
+      after: shownAfterName(preview, off.line_id, nameOf, nameOf(preview.station_id, preview.name)),
+    });
+  }
+  const offLineResult = preview.lines.find((r) => r.line_id === off.line_id);
+  const keeperLineResult =
+    preview.lines.find((r) => r.line_id === keeper.line_id) ??
+    keeperPreview?.lines.find((r) => r.line_id === keeper.line_id);
+  const keeperStaysLoopEnd =
+    keeperPreview?.shown_before === undefined &&
+    keeperLineResult !== undefined &&
+    currentKeeperNodeId !== null &&
+    keeperLineResult.station_id === currentKeeperNodeId &&
+    currentKeeperShown?.loop_end === true;
+  const keeperNameLookupId =
+    keeperStaysLoopEnd && currentKeeperShownId !== null ? currentKeeperShownId : keeperLineResult?.station_id;
+  const keeperAfterName =
+    keeperLineResult && keeperNameLookupId !== undefined
+      ? nameOf(keeperNameLookupId, keeperLineResult.name)
+      : currentKeeperName;
+  if (keeperPreview?.shown_before) {
+    shownBeforeNotices.push({
+      line: keeper.line_id,
+      before: keeperPreview.shown_before,
+      after: keeperAfterName,
+    });
+  }
+  const keeperChanged =
+    keeperLineResult !== undefined &&
+    (keeperPreview?.shown_before !== undefined ||
+      (currentKeeperNodeId !== null &&
+        (keeperLineResult.station_id !== currentKeeperNodeId || keeperAfterName !== currentKeeperName)));
+  const keeperStation =
+    keeperChanged && keeperLineResult
+      ? keeperStaysLoopEnd
+        ? prose.slotName(keeper, keeperAfterName)
+        : prose.identity(
+            {
+              id: keeperLineResult.station_id,
+              name: keeperAfterName,
+              ...(keeperLineResult.joined_with.length === 0 ? { home_line: keeper.line_id } : {}),
+            },
+            false,
+          )
+      : prose.station(keeper);
+  const offRedirected =
+    offLineResult !== undefined &&
+    (offLineResult.station_id !== preview.station_id || offLineResult.joined_with.length > 0);
+  const keeperRedirected =
+    keeperLineResult !== undefined &&
+    (keeperLineResult.joined_with.length > 0 ||
+      (currentKeeperNodeId !== null && keeperLineResult.station_id !== currentKeeperNodeId));
+  const showResults = preview.lines.length > 0 && (offRedirected || keeperRedirected);
   return (
     <>
       <p className="text-sm text-text-primary" data-testid="unmerge-stations-naming">
@@ -1041,18 +1285,17 @@ function SameResultBody({ same: { off, keeper, preview }, nameOf }: { same: Same
             name: displayStationName(nameOf(preview.station_id, preview.name)),
             id: preview.station_id,
             keeper: prose.line(keeper.line_id),
-            station: prose.station(keeper),
+            station: keeperStation,
           })}
         />
       </p>
-      {comment !== '' && (
+      {comment !== '' && !commentHidden && (
         <p className="text-sm text-text-secondary" data-testid="unmerge-stations-comes-back-comment">
           {t('dialogs.detachLine.comesBackComment', { comment })}
         </p>
       )}
-      <p className="text-xs text-text-secondary" data-testid="unmerge-stations-explain">
-        <Prose text={t('dialogs.detachLine.explainComesOff', { line })} />
-      </p>
+      <ShownBeforeNotices notices={shownBeforeNotices} />
+      {showResults && <DetachResults preview={preview} nameOf={nameOf} />}
     </>
   );
 }

@@ -49,18 +49,105 @@ beforeEach(() => {
   useProjectStore.setState({
     unmergeStationPair,
     removeLoopClosure,
+    stations: [],
     project: { lines: [], loop_closures: [{ id: 5n, station_a: MAIN, station_b: SIDE }] },
   } as never);
   useUIStore.setState({ openDialog } as never);
 });
 
 describe('detachNeedsDialog', () => {
-  it('asks when something comes back, comes off together, changes name or collides', () => {
+  it('asks when something comes back, comes off together, changes name or comment, or collides', () => {
     expect(detachNeedsDialog(preview())).toBe(false);
     expect(detachNeedsDialog(preview({ restored: true }))).toBe(true);
     expect(detachNeedsDialog(preview({ kept: true }))).toBe(true);
     expect(detachNeedsDialog(preview({ together: [4] }))).toBe(true);
     expect(detachNeedsDialog(preview({ shown_before: { id: 8, name: '8' } }))).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
+          shown_elsewhere: [
+            {
+              station: { line_id: 1, station_index: 3 },
+              before: { id: 13, name: '3', home_line: 1 },
+              after: { id: 21, name: '1', home_line: 2 },
+            },
+          ],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
+          comments_hidden: [{ id: 13, name: '3', home_line: 1, comment: 'White line' }],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
+          lines: [
+            { line_id: 1, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+            { line_id: 2, name: '3', station_id: 60, comes_off: true, joined_with: [] },
+          ],
+        }),
+        { id: 3, name: '3' },
+      ),
+    ).toBe(false);
+    expect(
+      detachNeedsDialog(
+        preview({
+          lines: [
+            { line_id: 1, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+            { line_id: 2, name: 'E1', station_id: 60, comes_off: true, joined_with: [] },
+          ],
+        }),
+        { id: 17, name: 'E1' },
+      ),
+    ).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
+          lines: [
+            { line_id: 1, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+            { line_id: 2, name: '3', station_id: 99, comes_off: true, joined_with: [] },
+          ],
+        }),
+        { id: 3, name: '3' },
+      ),
+    ).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
+          lines: [
+            { line_id: 1, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+            { line_id: 2, name: '3', station_id: 60, comes_off: true, joined_with: [3] },
+          ],
+        }),
+        { id: 3, name: '3' },
+      ),
+    ).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
+          lines: [
+            { line_id: 1, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+            { line_id: 2, name: '99', station_id: 60, comes_off: true, joined_with: [] },
+          ],
+        }),
+        { id: 3, name: '3' },
+      ),
+    ).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
+          lines: [
+            { line_id: 1, name: '3', station_id: 3, comes_off: false, joined_with: [3] },
+            { line_id: 2, name: '3', station_id: 60, comes_off: true, joined_with: [] },
+          ],
+        }),
+        { id: 3, name: '3' },
+      ),
+    ).toBe(true);
     expect(
       detachNeedsDialog(
         preview({
@@ -79,7 +166,7 @@ describe('detachNeedsDialog', () => {
 });
 
 describe('detachLineAsking', () => {
-  it('detaches at once when nothing comes back', async () => {
+  it('detaches at once when nothing comes back and no names or comments change', async () => {
     invokeIpc.mockResolvedValue(preview());
     await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('done');
     expect(invokeIpc).toHaveBeenCalledWith('preview_detach_line', { stationRef: MAIN, lineId: SIDE.line_id }, expect.anything());
@@ -87,8 +174,123 @@ describe('detachLineAsking', () => {
     expect(openDialog).not.toHaveBeenCalled();
   });
 
+  it('opens Detach Line from Station when a native detach carries a loop closure off and changes the staying line at the junction', async () => {
+    useProjectStore.setState({
+      stations: [
+        {
+          station_ref: MAIN,
+          id: 3,
+          name: 'E1',
+          shown: { id: 17, home_line: 3, foreign: true, loop_end: true },
+          merged_with: [SIDE],
+        },
+      ],
+    } as never);
+    invokeIpc.mockResolvedValue(
+      preview({
+        lines: [
+          { line_id: MAIN.line_id, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+          { line_id: SIDE.line_id, name: 'E1', station_id: 60, comes_off: true, joined_with: [] },
+        ],
+      }),
+    );
+    await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('unmerge-stations', {
+      stationRef: MAIN,
+      mergedStations: [SIDE],
+      chosenLine: SIDE.line_id,
+    });
+    expect(unmergeStationPair).not.toHaveBeenCalled();
+  });
+
+  it('opens Detach Line from Station when a loop closure leaving with a native line had the same name as the staying station', async () => {
+    useProjectStore.setState({
+      stations: [
+        {
+          station_ref: MAIN,
+          id: 3,
+          name: '3',
+          shown: { id: 17, home_line: 3, foreign: true, loop_end: true },
+          merged_with: [SIDE],
+        },
+      ],
+    } as never);
+    invokeIpc.mockResolvedValue(
+      preview({
+        lines: [
+          { line_id: MAIN.line_id, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+          { line_id: SIDE.line_id, name: '3', station_id: 60, comes_off: true, joined_with: [] },
+        ],
+      }),
+    );
+    await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('unmerge-stations', {
+      stationRef: MAIN,
+      mergedStations: [SIDE],
+      chosenLine: SIDE.line_id,
+    });
+    expect(unmergeStationPair).not.toHaveBeenCalled();
+  });
+
+  it('opens Detach Line from Station when a native detach promotes a closure that merges the detached line elsewhere', async () => {
+    useProjectStore.setState({
+      stations: [{ station_ref: MAIN, id: 3, name: '3', merged_with: [SIDE] }],
+    } as never);
+    invokeIpc.mockResolvedValue(
+      preview({
+        lines: [
+          { line_id: MAIN.line_id, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+          { line_id: SIDE.line_id, name: '99', station_id: 99, comes_off: true, joined_with: [3] },
+        ],
+      }),
+    );
+    await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('unmerge-stations', {
+      stationRef: MAIN,
+      mergedStations: [SIDE],
+      chosenLine: SIDE.line_id,
+    });
+    expect(unmergeStationPair).not.toHaveBeenCalled();
+  });
+
   it('opens Detach Line from Station on that line when its own station comes back', async () => {
     invokeIpc.mockResolvedValue(preview({ restored: true }));
+    await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('unmerge-stations', {
+      stationRef: MAIN,
+      mergedStations: [SIDE],
+      chosenLine: SIDE.line_id,
+    });
+    expect(unmergeStationPair).not.toHaveBeenCalled();
+  });
+
+  it('opens Detach Line from Station when another station changes identity elsewhere', async () => {
+    invokeIpc.mockResolvedValue(
+      preview({
+        shown_elsewhere: [
+          {
+            station: { line_id: 1, station_index: 3 },
+            before: { id: 13, name: '3', home_line: 1 },
+            after: { id: 21, name: '1', home_line: 2 },
+          },
+        ],
+      }),
+    );
+    await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('unmerge-stations', {
+      stationRef: MAIN,
+      mergedStations: [SIDE],
+      chosenLine: SIDE.line_id,
+    });
+    expect(unmergeStationPair).not.toHaveBeenCalled();
+  });
+
+  it('opens Detach Line from Station when a comment would be hidden', async () => {
+    invokeIpc.mockResolvedValue(
+      preview({
+        comments_hidden: [{ id: 13, name: '3', home_line: 1, comment: 'White line' }],
+      }),
+    );
     await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('asked');
     expect(openDialog).toHaveBeenCalledWith('unmerge-stations', {
       stationRef: MAIN,
