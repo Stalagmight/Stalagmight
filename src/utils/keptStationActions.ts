@@ -33,17 +33,26 @@ function blockedAfterPreview(): boolean {
   return true;
 }
 
-/** Whether a detach must be asked (RS 7): something comes back, other lines
- *  come off with it or keep another station, the line shows another name
- *  than a loop closure made it show, a station elsewhere changes what it
- *  shows, a comment becomes hidden, or a name would repeat. */
-export function detachNeedsDialog(preview: DetachLinePreview): boolean {
+/** Whether a detach must ask before running: something comes back, other lines
+ *  come off with it or keep another station, a line at the junction shows a
+ *  different identity afterwards, a station elsewhere changes what it shows, a
+ *  comment becomes hidden, or a name would repeat. */
+export function detachNeedsDialog(
+  preview: DetachLinePreview,
+  currentShown?: { id: number; name: string },
+): boolean {
+  const stayingChanges =
+    currentShown !== undefined &&
+    (preview.lines ?? []).some(
+      (r) => !r.comes_off && (r.station_id !== currentShown.id || r.name !== currentShown.name),
+    );
   return (
     preview.restored ||
     preview.kept ||
     (preview.together ?? []).length > 0 ||
     (preview.rest_choices ?? []).length > 1 ||
     preview.shown_before !== undefined ||
+    stayingChanges ||
     (preview.shown_elsewhere ?? []).length > 0 ||
     (preview.comments_hidden ?? []).length > 0 ||
     (preview.collisions ?? []).length > 0
@@ -77,7 +86,13 @@ export async function detachLineAsking(
     )
     .catch(() => null);
   if (blockedAfterPreview()) return 'failed';
-  if (preview && detachNeedsDialog(preview)) {
+  const currentStation = useProjectStore
+    .getState()
+    .stations?.find(
+      (s) => s.station_ref.line_id === stationRef.line_id && s.station_ref.station_index === stationRef.station_index,
+    );
+  const currentShown = currentStation ? { id: currentStation.id, name: currentStation.name } : undefined;
+  if (preview && detachNeedsDialog(preview, currentShown)) {
     useUIStore.getState().openDialog('unmerge-stations', {
       stationRef,
       mergedStations: [...mergedStations],
