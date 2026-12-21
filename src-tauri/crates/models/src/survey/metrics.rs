@@ -111,8 +111,8 @@ impl ShotForest {
         let mut pos = vec![0usize; n];
         let mut timer = 0usize;
         let mut stack: Vec<(usize, usize)> = Vec::new();
-        for r in 0..n {
-            if parent[r] != usize::MAX {
+        for (r, &p) in parent.iter().enumerate() {
+            if p != usize::MAX {
                 continue;
             }
             stack.push((r, r));

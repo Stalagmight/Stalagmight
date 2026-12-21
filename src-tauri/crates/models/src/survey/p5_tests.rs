@@ -577,7 +577,7 @@ fn shot_forest_hld_matches_naive_oracle_and_avoids_cancellation() {
             meta("Deep"),
             StartAt::Station(at(&p, b1, 1)),
             (0..60)
-                .map(|i| shot_len(45.0, 1.0 + (i % 7) as f64 * 0.25, 10.0, &format!("d-{i}")))
+                .map(|i| shot_len(45.0, 1.0 + f64::from(i % 7) * 0.25, 10.0, &format!("d-{i}")))
                 .collect(),
         )
         .unwrap();
@@ -898,7 +898,7 @@ fn p5_scaling_guards_stay_bounded_on_large_synthetic_inputs() {
         let (s0, s1) = (line.start, line.shots[0].to);
         p_align.push_datum(ZeroDatum {
             via: Some(lid),
-            ..ZeroDatum::new(s0, gps(20.5 + i as f64 * 1e-4, -87.25))
+            ..ZeroDatum::new(s0, gps(20.5 + f64::from(i) * 1e-4, -87.25))
         });
         ends.push((s0, s1, lid));
     }
@@ -977,8 +977,7 @@ fn p5_scaling_guards_stay_bounded_on_large_synthetic_inputs() {
             ClosureStrategy::Batch,
         );
     }
-    for i in 0..150 {
-        let sid = rchain[i];
+    for (i, &sid) in rchain.iter().enumerate().take(150) {
         let rid = p_res.counters.next_station_id;
         p_res.counters.next_station_id += 1;
         p_res

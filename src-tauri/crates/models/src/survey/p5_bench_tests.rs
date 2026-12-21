@@ -192,8 +192,12 @@ fn sweep_hidden_comments(stations: usize, changed: usize) -> (Project, Project) 
     // `after.stations`), half moved to a fresh archived record id (simulating
     // restore carry-over into a hidden record).
     let holder = chain[0];
-    for i in 1..=changed.min(chain.len() - 1) {
-        let sid = chain[i];
+    for (i, &sid) in chain
+        .iter()
+        .enumerate()
+        .take(changed.min(chain.len() - 1) + 1)
+        .skip(1)
+    {
         let text = format!("note-{i}");
         if i % 2 == 0 {
             // Archived under its own id (station record moved into holder.archived).
@@ -252,8 +256,7 @@ fn sweep_restore_identities(shots_count: usize, closure_count: usize, lacking: u
             p.push_closure(a, Some(main), b, Some(main), ClosureStrategy::Batch);
         }
     }
-    for i in 0..lacking.min(chain.len()) {
-        let sid = chain[i];
+    for (i, &sid) in chain.iter().enumerate().take(lacking.min(chain.len())) {
         let rec_id = p.counters.next_station_id;
         p.counters.next_station_id += 1;
         if let Some(s) = p.station_mut(sid) {

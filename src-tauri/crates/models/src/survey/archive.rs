@@ -616,7 +616,7 @@ impl Project {
             } else {
                 moved_holders
                     .get(text)
-                    .and_then(|&(first, second)| if first != id { Some(first) } else { second })
+                    .and_then(|&(first, second)| if first == id { second } else { Some(first) })
             };
             let Some(held_by) = held_by else { continue };
             if shown_after.get(&held_by) == Some(&text) {
