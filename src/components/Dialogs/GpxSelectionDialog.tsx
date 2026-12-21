@@ -13,6 +13,7 @@ import {
   surfaceImportFailure,
 } from '../../utils/saveFeedback';
 import { importButtonLabel } from '../../utils/importButtonLabel';
+import { sanitizeGpxSourceName } from '../../utils/nameValidation';
 
 interface GpxSelectionDialogProps {
   gpxFile: GpxFile;
@@ -127,8 +128,8 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
         {/* Header info */}
         <div className="space-y-1">
           <div className="text-sm text-text-secondary">{fileName}</div>
-          {gpxFile.name && (
-            <div className="text-lg font-medium">{gpxFile.name}</div>
+          {sanitizeGpxSourceName(gpxFile.name) && (
+            <div className="text-lg font-medium">{sanitizeGpxSourceName(gpxFile.name)}</div>
           )}
         </div>
 
@@ -236,7 +237,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                   <tbody>
                     {gpxFile.waypoints.map((wpt, i) => (
                       <tr key={i} className="border-t border-border">
-                        <td className="px-3 py-1">{wpt.name ?? '-'}</td>
+                        <td className="px-3 py-1">{sanitizeGpxSourceName(wpt.name) ?? '-'}</td>
                         <td className="px-3 py-1">{wpt.latitude.toFixed(6)}</td>
                         <td className="px-3 py-1">{wpt.longitude.toFixed(6)}</td>
                         <td className="px-3 py-1">{wpt.elevation != null ? `${wpt.elevation.toFixed(1)}m` : '-'}</td>
@@ -273,7 +274,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                   <tbody>
                     {gpxFile.tracks.map((trk, i) => (
                       <tr key={i} className="border-t border-border">
-                        <td className="px-3 py-1">{trk.name ?? t('dialogs.gpxSelection.trackFallbackName', { index: i + 1 })}</td>
+                        <td className="px-3 py-1">{sanitizeGpxSourceName(trk.name) ?? t('dialogs.gpxSelection.trackFallbackName', { index: i + 1 })}</td>
                         <td className="px-3 py-1">{trk.segments.length}</td>
                         <td className="px-3 py-1">
                           {trk.segments.reduce((s, seg) => s + seg.points.length, 0)}
@@ -310,7 +311,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                   <tbody>
                     {gpxFile.routes.map((rte, i) => (
                       <tr key={i} className="border-t border-border">
-                        <td className="px-3 py-1">{rte.name ?? t('dialogs.gpxSelection.routeFallbackName', { index: i + 1 })}</td>
+                        <td className="px-3 py-1">{sanitizeGpxSourceName(rte.name) ?? t('dialogs.gpxSelection.routeFallbackName', { index: i + 1 })}</td>
                         <td className="px-3 py-1">{rte.points.length}</td>
                       </tr>
                     ))}
