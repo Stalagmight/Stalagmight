@@ -60,15 +60,44 @@ describe('ExportColorScaleControls', () => {
     expect(maxField()).toBe(900);
   });
 
-  it('refetches when the closure-adjustment settings change the solve', async () => {
+  it('refetches depth histogram when any closure-adjustment sigma changes', async () => {
     invokeIpcMock.mockResolvedValue(depth);
     render(<ExportColorScaleControls kind="depth" />);
     await screen.findByTestId('export-color-scale-depth');
     expect(histogramCalls()).toHaveLength(1);
 
+    for (const [field, value, expectedCalls] of [
+      ['base_sigma_length_m', 2.0, 2],
+      ['base_sigma_azimuth_deg', 0.1, 3],
+      ['base_sigma_depth_m', 0.5, 4],
+    ] as const) {
+      const config = useProjectStore.getState().config!;
+      act(() => {
+        useProjectStore.setState({
+          config: {
+            ...config,
+            closure_adjustment: { ...config.closure_adjustment, [field]: value },
+          },
+        });
+      });
+      await waitFor(() => expect(histogramCalls()).toBe(expectedCalls));
+    }
+  });
+
+  it('refetches distance histogram when gas.include_reference_legs changes', async () => {
+    invokeIpcMock.mockResolvedValue(distance);
+    render(<ExportColorScaleControls kind="distance" />);
+    await screen.findByTestId('export-color-scale-distance');
+    expect(histogramCalls()).toBe(1);
+
     const config = useProjectStore.getState().config!;
     act(() => {
-      useProjectStore.setState({ config: { ...config, closure_adjustment: { ...config.closure_adjustment } } });
+      useProjectStore.setState({
+        config: {
+          ...config,
+          gas: { ...config.gas, include_reference_legs: !config.gas.include_reference_legs },
+        },
+      });
     });
     await waitFor(() => expect(histogramCalls()).toHaveLength(2));
   });
@@ -184,5 +213,76 @@ describe('ExportColorScaleControls', () => {
     // Distance stays on the full graph - no extra refetch needed.
     await new Promise((r) => setTimeout(r, 20));
     expect(histogramCalls()).toHaveLength(1);
+  });
+
+  it('does NOT refetch on unrelated config reloads or settings irrelevant to the active kind', async () => {
+    invokeIpcMock.mockResolvedValue(depth);
+    const { rerender } = render(<ExportColorScaleControls kind="depth" />);
+    await screen.findByTestId('export-color-scale-depth');
+    expect(histogramCalls()).toBe(1);
+
+    // Full config clone (as `loadConfig()` produces on unrelated settings saves)
+    // plus toggling `include_reference_legs` (which only affects distance).
+    const clonedForDepth = structuredClone(useProjectStore.getState().config!) as Config;
+    clonedForDepth.logging.level = clonedForDepth.logging.level === 'debug' ? 'info' : 'debug';
+    clonedForDepth.gas.include_reference_legs = !clonedForDepth.gas.include_reference_legs;
+    act(() => {
+      useProjectStore.setState({ config: clonedForDepth });
+    });
+    await Promise.resolve();
+    expect(histogramCalls()).toBe(1);
+
+    // Switch to distance (fetches once for the new kind), then mutate only
+    // `closure_adjustment` and unrelated fields: distance uses raw layout.
+    invokeIpcMock.mockResolvedValue(distance);
+    rerender(<ExportColorScaleControls kind="distance" />);
+    await screen.findByTestId('export-color-scale-distance');
+    expect(histogramCalls()).toBe(2);
+
+    const clonedForDistance = structuredClone(useProjectStore.getState().config!) as Config;
+    clonedForDistance.closure_adjustment.base_sigma_length_m = 5.0;
+    clonedForDistance.gas.swim_speed_m_per_min = 12;
+    act(() => {
+      useProjectStore.setState({ config: clonedForDistance });
+    });
+    await Promise.resolve();
+    expect(histogramCalls()).toBe(2);
+  });
+
+  it('discards out-of-order histogram replies when settings change rapidly', async () => {
+    const resolvers: Array<(h: ValueHistogram) => void> = [];
+    invokeIpcMock.mockImplementation(
+      () =>
+        new Promise<ValueHistogram>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    render(<ExportColorScaleControls kind="depth" />);
+    expect(resolvers).toHaveLength(1);
+
+    const config = useProjectStore.getState().config!;
+    act(() => {
+      useProjectStore.setState({
+        config: {
+          ...config,
+          closure_adjustment: { ...config.closure_adjustment, base_sigma_length_m: 2.0 },
+        },
+      });
+    });
+    expect(resolvers).toHaveLength(2);
+
+    // Second reply resolves first, then stale first reply arrives later.
+    await act(async () => {
+      resolvers[1]!({ min: 0, max: 75, counts: [1, 2, 3, 4, 5] });
+      await Promise.resolve();
+    });
+    expect(maxField()).toBe(75);
+
+    await act(async () => {
+      resolvers[0]!({ min: 0, max: 40, counts: [3, 1, 4, 1, 5] });
+      await Promise.resolve();
+    });
+    expect(maxField()).toBe(75);
   });
 });
