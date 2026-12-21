@@ -667,6 +667,9 @@ export default function UndoHistoryDropdown({
       leaveTimeoutRef.current = null;
     }
 
+    // Already open: re-entering only cancels the close timer without re-fetching.
+    if (isOpenRef.current) return;
+
     // Capture current token to detect if mouse left before timeout fires
     const currentToken = hoverTokenRef.current;
 

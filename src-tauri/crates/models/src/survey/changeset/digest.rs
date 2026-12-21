@@ -6,6 +6,27 @@
 
 use std::sync::Arc;
 
+#[cfg(any(test, feature = "test-support"))]
+use std::cell::Cell;
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static DIGEST_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Number of [`Changeset::digest`] calls on the current thread since the last
+/// [`reset_digest_call_count`].
+#[cfg(any(test, feature = "test-support"))]
+pub fn digest_call_count() -> usize {
+    DIGEST_CALLS.with(Cell::get)
+}
+
+/// Reset the current thread's [`Changeset::digest`] counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_digest_call_count() {
+    DIGEST_CALLS.with(|c| c.set(0));
+}
+
 use crate::{LineId, Section, StationId, SurveyCredit};
 
 use super::super::{LoopClosure, Placement, Shot, Station, ZeroDatum};
@@ -166,8 +187,16 @@ impl Changeset {
         }
     }
 
+    /// Lines reversed end to end by this step, with their shot count, in
+    /// ascending line-id order.
+    pub fn reversed_lines(&self) -> impl Iterator<Item = (LineId, u32)> + '_ {
+        self.lines.iter().filter_map(LineChange::reversed_line)
+    }
+
     /// What a preview shows of this step (module docs).
     pub fn digest(&self) -> Digest {
+        #[cfg(any(test, feature = "test-support"))]
+        DIGEST_CALLS.with(|c| c.set(c.get().saturating_add(1)));
         let mut d = Digest::default();
         self.digest_project(&mut d);
         self.digest_stations(&mut d);
@@ -297,12 +326,10 @@ impl Changeset {
             _ => {}
         }
         meta_fields(change.id, &change.meta, &mut d.line_fields);
+        if let Some(reversed) = change.reversed_line() {
+            d.reversed_lines.push(reversed);
+        }
         if let Some(after) = &change.after {
-            if let [Seg::Copy(run)] = after.s.as_slice() {
-                if run.line == change.id && run.mode.reversed() && run.n == after.n {
-                    d.reversed_lines.push((change.id, after.n));
-                }
-            }
             self.cells(change.id, after, &mut d.shot_cells);
             rows(
                 change.id,
@@ -358,7 +385,13 @@ impl Changeset {
 
 /// The value `field` takes at index `at` of `side` (a before side), when a
 /// forward run there reads `line` at `from` and records the field.
-fn value_at(side: &ShotSide, line: LineId, from: u32, at: u32, field: ShotField) -> Option<Val> {
+pub(super) fn value_at(
+    side: &ShotSide,
+    line: LineId,
+    from: u32,
+    at: u32,
+    field: ShotField,
+) -> Option<Val> {
     let mut offset = 0u32;
     for seg in &side.s {
         let len = seg.len();
@@ -393,28 +426,40 @@ fn rows(
             let take = MAX_LISTED_SHOTS
                 .saturating_sub(out.len())
                 .min(rows.uuids.len());
-            let mut shots: Vec<Shot> = rows.uuids[..take]
-                .iter()
-                .map(|uuid| blank_shot(uuid.clone()))
-                .collect();
-            for (field, at, value) in rows.cols.cells() {
-                if let Some(shot) = shots.get_mut(at as usize) {
-                    field.set(shot, value, credits);
+            if take > 0 {
+                let mut shots: Vec<Shot> = rows.uuids[..take]
+                    .iter()
+                    .map(|uuid| blank_shot(uuid.clone()))
+                    .collect();
+                for (field, spans) in &rows.cols.0 {
+                    for span in spans {
+                        if span.start() as usize >= take {
+                            break;
+                        }
+                        for (at, value) in span.cells() {
+                            if at as usize >= take {
+                                break;
+                            }
+                            if let Some(shot) = shots.get_mut(at as usize) {
+                                field.set(shot, value, credits);
+                            }
+                        }
+                    }
                 }
-            }
-            for (r, shot) in shots.into_iter().enumerate() {
-                out.push(AddedShot {
-                    line,
-                    index: offset + r as u32,
-                    shot,
-                });
+                for (r, shot) in shots.into_iter().enumerate() {
+                    out.push(AddedShot {
+                        line,
+                        index: offset + r as u32,
+                        shot,
+                    });
+                }
             }
         }
         offset += seg.len();
     }
 }
 
-fn meta_fields(line: LineId, meta: &LineMetaEdit, out: &mut Vec<LineFieldChange>) {
+pub(super) fn meta_fields(line: LineId, meta: &LineMetaEdit, out: &mut Vec<LineFieldChange>) {
     let mut push = |field, old, new| {
         out.push(LineFieldChange {
             line,

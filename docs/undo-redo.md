@@ -136,8 +136,9 @@ entry and step it (`changeset::step`):
 refusal mid-jump stops there: the steps already applied stay, the failing entry
 goes back, and the error says how far it got (`Undo failed at step 3 of 5:
 ...`). `reversed_lines` (the lines a step renumbered, for the frontend's pin
-mirroring) comes from each applied entry's digest. With no project open the
-answer is "No project open"; with an empty stack "Nothing to undo" / "Nothing
+mirroring) is read directly from each applied entry's changeset via
+`Changeset::reversed_lines` without building a full digest. With no project open
+the answer is "No project open"; with an empty stack "Nothing to undo" / "Nothing
 to redo".
 
 ### Labels and previews
@@ -147,17 +148,22 @@ the names before the edit (`core/state/labels.rs`): the label (0.6.0's
 `describe` rules), the refs, and the preview rows the changeset cannot say
 (a batch's first 8 sub-commands with `more`, a move's offset and affected
 lines, merge, closure and datum rows worded by slot). Everything else the
-hover shows is read off the changeset's digest when the history is listed
-(`core/undo/history_item.rs`): a shot edit's cells, a kind change, a created
-shot, a created or deleted line, a line metadata edit, a credit edit, a
-station comment. An entry therefore never changes after later edits: a
-reverse, an insert or a rename does not make an older entry name another
-station, and a deleted line stays named. Batch rows name lines and stations
-as they were before the batch. K's characterisation dump was the oracle for
-the wording when it was ported (compared with 0.6.0's once, plan C18); in
-CI the wording is pinned by `core/state/history_labels_tests.rs` and
-`batch_label_tests.rs` (the dump, `characterization_dump_tests.rs`, runs on
-demand).
+hover shows is derived from targeted, span-aware queries on the entry's
+changeset (`models/survey/changeset/preview.rs`, `core/undo/history_item.rs`)
+on the first history list and cached as bounded `PreviewData` on the immutable
+`UndoEntry` (`OnceLock<Option<PreviewData>>`): a shot edit's cells, a kind
+change, a created shot, a created or deleted line, a line metadata edit, a
+credit edit, a station comment. Because `UndoEntry` is immutable and moves
+intact between the undo and redo stacks, repeated history lists and stack moves
+reuse the cached preview without re-summarizing the changeset, while entries
+with recorded preview rows or plain `Action` fallbacks retain zero extra cache
+bytes. An entry therefore never changes after later edits: a reverse, an insert
+or a rename does not make an older entry name another station, and a deleted
+line stays named. Batch rows name lines and stations as they were before the
+batch. K's characterisation dump was the oracle for the wording when it was
+ported (compared with 0.6.0's once, plan C18); in CI the wording is pinned by
+`core/state/history_labels_tests.rs` and `batch_label_tests.rs` (the dump,
+`characterization_dump_tests.rs`, runs on demand).
 
 ### Persisted entries
 
