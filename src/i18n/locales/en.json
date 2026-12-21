@@ -1299,6 +1299,8 @@
       "toast": "{{source}} import: {{summary}}",
       "notesToggle_one": "Notes ({{count}})",
       "notesToggle_other": "Notes ({{count}})",
+      "notesOverflow_one": "... and {{count}} more note",
+      "notesOverflow_other": "... and {{count}} more notes",
       "viewDetails": "View details",
       "hideDetails": "Hide details",
       "continue": "Continue to map"

@@ -5,7 +5,7 @@ import { Button } from '../common/Button';
 import { ChevronRightIcon } from '../common/icons';
 import { DialogWrapper } from './DialogWrapper';
 import { trackDialogComplete } from '../../utils/telemetry';
-import { importReceiptSummaryParts } from '../../utils/importReceipt';
+import { importReceiptSummaryParts, partitionImportReceiptNotes } from '../../utils/importReceipt';
 import type { ImportReceipt } from '../../types/ipc/ImportReceipt';
 
 const MAX_VISIBLE_WARNINGS = 3;
@@ -58,7 +58,8 @@ export default function ImportReceiptDialog() {
   const hasHiddenWarnings = hiddenWarnings.length > 0;
   // `info` is `#[serde(default)]` on the Rust side so an older cached or
   // replayed receipt can arrive without the field at all.
-  const infoNotes = receipt.info ?? [];
+  const { items: infoNotes, overflowCount: infoOverflowCount, totalCount: totalInfoCount } =
+    partitionImportReceiptNotes(receipt.info);
 
   const summaryParts = importReceiptSummaryParts(receipt, t);
 
@@ -122,11 +123,10 @@ export default function ImportReceiptDialog() {
           </div>
         )}
 
-        {/* #839 I7: routine informational notes (loop/identity notes,
-            unanchored notices) live below line problems and warnings,
-            collapsed by default, so they never bury warnings or crowd out
-            the counts. */}
-        {infoNotes.length > 0 && (
+        {/* Routine informational notes (loop/identity notes, unanchored
+            notices) live below line problems and warnings, collapsed by
+            default, so they never bury warnings or crowd out the counts. */}
+        {totalInfoCount > 0 && (
           <div className="pt-2 border-t border-border" data-testid="import-receipt-notes-section">
             <button
               type="button"
@@ -134,24 +134,39 @@ export default function ImportReceiptDialog() {
               className="flex items-center gap-1.5 py-1 px-1.5 -mx-1.5 text-sm text-text-secondary hover:text-text-primary w-[calc(100%+0.75rem)] text-left rounded focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
               data-testid="import-receipt-notes-toggle"
               aria-expanded={notesExpanded}
-              aria-controls={notesListId}
+              aria-controls={notesExpanded ? notesListId : undefined}
             >
               <ChevronRightIcon
                 size={12}
                 className={`flex-shrink-0 transition-transform ${notesExpanded ? 'rotate-90' : ''}`}
               />
-              <span>{t('dialogs.importReceipt.notesToggle', { count: infoNotes.length })}</span>
+              <span>{t('dialogs.importReceipt.notesToggle', { count: totalInfoCount })}</span>
             </button>
             {notesExpanded && (
-              <ul
+              <div
                 id={notesListId}
-                className="mt-1.5 max-h-56 overflow-y-auto pr-2 space-y-1.5 pl-5 text-sm text-text-secondary list-disc list-outside"
-                data-testid="import-receipt-notes"
+                className="mt-1.5 max-h-56 overflow-y-auto pr-2"
+                data-testid="import-receipt-notes-panel"
               >
-                {infoNotes.map((note, i) => (
-                  <li key={i} className="break-words">{note}</li>
-                ))}
-              </ul>
+                {infoNotes.length > 0 && (
+                  <ul
+                    className="space-y-1.5 pl-5 text-sm text-text-secondary list-disc list-outside"
+                    data-testid="import-receipt-notes"
+                  >
+                    {infoNotes.map((note, i) => (
+                      <li key={i} className="break-words">{note}</li>
+                    ))}
+                  </ul>
+                )}
+                {infoOverflowCount > 0 && (
+                  <p
+                    className={`${infoNotes.length > 0 ? 'mt-1.5' : ''} pl-5 text-xs text-text-secondary italic`}
+                    data-testid="import-receipt-notes-overflow"
+                  >
+                    {t('dialogs.importReceipt.notesOverflow', { count: infoOverflowCount })}
+                  </p>
+                )}
+              </div>
             )}
           </div>
         )}

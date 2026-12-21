@@ -303,7 +303,7 @@ export function presentImportReceipt(
   // Toast path: counts only from `importReceiptSummaryParts`, plus the short
   // "N lines unanchored" scale when present - the toast's one-line budget has
   // no room for full `receipt.info` sentences (which the modal renders in its
-  // collapsible Notes section below warnings, #839 I7).
+  // collapsible Notes section below warnings).
   const parts = importReceiptSummaryParts(receipt, i18n.t);
   if (receipt.unanchoredCount) {
     parts.push(i18n.t('dialogs.importReceipt.unanchoredInfoShort', { count: receipt.unanchoredCount }));
@@ -352,11 +352,14 @@ export async function finishImportWithoutOrphanSuggestions(
         { purpose: 'check for unanchored lines after import' },
       );
       if (unanchoredCount > 0) {
+        // Prepend the file-wide unanchored notice ahead of per-station notes
+        // so it stays at the top of the Notes list and never lands after a
+        // trailing backend truncation sentinel.
         finalReceipt = {
           ...receipt,
           info: [
-            ...receipt.info,
             i18n.t('dialogs.importReceipt.unanchoredInfo', { count: unanchoredCount }),
+            ...(receipt.info ?? []),
           ],
           unanchoredCount,
         };

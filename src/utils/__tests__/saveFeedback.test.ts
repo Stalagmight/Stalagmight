@@ -18,7 +18,7 @@ import {
   type ImportDialogUi,
   type ImportReceiptWithUnanchoredCount,
 } from '../saveFeedback';
-import { importReceiptSummaryParts } from '../importReceipt';
+import { importReceiptSummaryParts, partitionImportReceiptNotes } from '../importReceipt';
 import { invokeIpc } from '../ipc';
 import i18n from '../../i18n';
 import {
@@ -421,7 +421,7 @@ describe('presentImportReceipt (#411/#420)', () => {
     expect(message).not.toContain('3 lines are not connected to a zero datum');
   });
 
-  it('importReceiptSummaryParts returns counts only and never mixes info notes into the summary (#839 I7)', () => {
+  it('importReceiptSummaryParts returns counts only and never mixes info notes into the summary', () => {
     const withInfo: ImportReceipt = {
       ...receiptFixture(['triggers the modal']),
       closures_requested: 2,
@@ -437,6 +437,28 @@ describe('presentImportReceipt (#411/#420)', () => {
     expect(parts).toEqual(['2 lines', '40 shots', '2 loops reconstructed']);
     expect(parts).not.toContain('3 lines are not connected to a zero datum');
     expect(parts).not.toContain('Station A1 kept name A1');
+  });
+
+  it('partitionImportReceiptNotes separates backend overflow sentinels from display items', () => {
+    expect(partitionImportReceiptNotes(undefined)).toEqual({
+      items: [],
+      overflowCount: 0,
+      totalCount: 0,
+    });
+    expect(
+      partitionImportReceiptNotes(['note 1', 'note 2', '... and 11 more notes']),
+    ).toEqual({
+      items: ['note 1', 'note 2'],
+      overflowCount: 11,
+      totalCount: 13,
+    });
+    expect(
+      partitionImportReceiptNotes(['note 1', '... and 1 more note', '... and 3 more notes']),
+    ).toEqual({
+      items: ['note 1'],
+      overflowCount: 4,
+      totalCount: 5,
+    });
   });
 });
 
@@ -523,7 +545,7 @@ describe('finishImportWithoutOrphanSuggestions (#446)', () => {
     expect(ui.closeDialog).toHaveBeenCalled();
   });
 
-  it('routes through the dialog path when the resulting receipt also carries a warning', async () => {
+  it('routes through the dialog path and prepends the unanchored notice ahead of existing info notes', async () => {
     invokeIpcMock.mockResolvedValue(1);
     const ui = mockUi();
 
@@ -531,7 +553,10 @@ describe('finishImportWithoutOrphanSuggestions (#446)', () => {
       'tml-import',
       ui,
       [1],
-      receiptFixture(['1 shot skipped']),
+      {
+        ...receiptFixture(['1 shot skipped']),
+        info: ['Loop note 1', '... and 4 more notes'],
+      },
     );
 
     expect(ui.showToast).not.toHaveBeenCalled();
@@ -539,7 +564,11 @@ describe('finishImportWithoutOrphanSuggestions (#446)', () => {
       'import-receipt',
       expect.objectContaining({
         receipt: expect.objectContaining({
-          info: ['1 line is not connected to a zero datum'],
+          info: [
+            '1 line is not connected to a zero datum',
+            'Loop note 1',
+            '... and 4 more notes',
+          ],
         }),
       }),
     );

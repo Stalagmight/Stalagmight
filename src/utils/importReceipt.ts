@@ -48,12 +48,12 @@ export function aggregateImportReceipts(receipts: ImportReceipt[]): ImportReceip
  * receipt toast (docs/notifications.md): lines imported, shots imported, and
  * loops reconstructed (only when the receipt actually requested a closure).
  *
- * Informational `receipt.info` notes (e.g. loop/identity notes or unanchored
- * line notices, #446 / #839 I7) are deliberately excluded here: the modal
- * renders them as a separate, individually readable collapsible list below
- * line problems and warnings so routine notes never bury skipped-line
- * warnings, and the toast path appends its own short-form unanchored count
- * to stay within its one-line budget.
+ * Informational `receipt.info` notes (such as loop/identity notes or
+ * unanchored-line notices) are deliberately excluded here: the modal renders
+ * them as a separate, individually readable collapsible list below line
+ * problems and warnings so routine notes never bury skipped-line warnings,
+ * and the toast path appends its own short-form unanchored count to stay
+ * within its one-line budget.
  *
  * `t` is either the component `useTranslation()` hook's `t`, or `i18n.t`
  * directly when called outside React (the toast path in `saveFeedback.ts`).
@@ -69,6 +69,41 @@ export function importReceiptSummaryParts(
       ? [t('dialogs.importReceipt.loops', { count: receipt.closures_created })]
       : []),
   ];
+}
+
+const INFO_OVERFLOW_SENTINEL_RE = /^\.\.\. and (\d+) more notes?$/;
+
+/**
+ * Split `receipt.info` into individual display notes and any backend
+ * truncation overflow count. The backend caps `info` at 50 entries and
+ * appends `"... and N more note(s)"` as a sentinel string; separating that
+ * sentinel keeps the toggle count mathematically accurate (`items.length +
+ * overflowCount`) and lets the dialog render the truncation line cleanly
+ * below the bulleted notes instead of counting it as a note itself.
+ */
+export function partitionImportReceiptNotes(info: readonly string[] | undefined): {
+  items: string[];
+  overflowCount: number;
+  totalCount: number;
+} {
+  const items: string[] = [];
+  let overflowCount = 0;
+  for (const entry of info ?? []) {
+    const match = INFO_OVERFLOW_SENTINEL_RE.exec(entry);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isSafeInteger(parsed) && parsed > 0) {
+        overflowCount += parsed;
+        continue;
+      }
+    }
+    items.push(entry);
+  }
+  return {
+    items,
+    overflowCount,
+    totalCount: items.length + overflowCount,
+  };
 }
 
 /**

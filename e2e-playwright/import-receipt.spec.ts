@@ -158,18 +158,24 @@ test.describe('Import receipt dialog', () => {
       '2 lines are not connected to a zero datum',
     ]);
 
-    // 50 notes with a skipped line + warning: counts stay clean, line problems
-    // and warnings sit visually above the collapsed Notes (50) header, and
-    // keyboard Enter/Space toggles the scrollable list cleanly.
-    const fiftyNotes = Array.from({ length: 50 }, (_, i) => `Loop note ${i + 1}: kept station A${i + 1}`);
+    // 50 notes (including an unbroken 300-char note) plus a backend overflow
+    // sentinel with a skipped line + warning: counts stay clean, line problems
+    // and warnings sit visually above the collapsed Notes (61) header, and
+    // keyboard Enter/Space toggles the scrollable list without horizontal overflow.
+    const unbrokenLongNote = 'A'.repeat(300);
+    const fiftyNotes = [
+      unbrokenLongNote,
+      ...Array.from({ length: 49 }, (_, i) => `Loop note ${i + 2}: kept station A${i + 2}`),
+      '... and 11 more notes',
+    ];
     await openReceipt({
       source_format: 'Compass',
       file_name: 'many-loops.dat',
-      lines_found: 52,
-      lines_imported: 51,
-      shot_count: 102,
-      closures_requested: 50,
-      closures_created: 50,
+      lines_found: 63,
+      lines_imported: 62,
+      shot_count: 124,
+      closures_requested: 61,
+      closures_created: 61,
       unit_conversion: null,
       line_problems: ['Line "ZeroShot" was not imported: Shot ZeroShot: Z1 -> Z2 has zero length'],
       warnings: ['1 line could not be imported'],
@@ -182,10 +188,10 @@ test.describe('Import receipt dialog', () => {
     const warnings = page.getByTestId('import-receipt-warnings');
     const toggle = page.getByTestId('import-receipt-notes-toggle');
 
-    await expect(summary).toHaveText('51 lines - 102 shots - 50 loops reconstructed');
+    await expect(summary).toHaveText('62 lines - 124 shots - 61 loops reconstructed');
     await expect(problems).toBeVisible();
     await expect(warnings).toBeVisible();
-    await expect(toggle).toHaveText('Notes (50)');
+    await expect(toggle).toHaveText('Notes (61)');
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await expect(page.getByTestId('import-receipt-notes')).toBeHidden();
 
@@ -208,9 +214,20 @@ test.describe('Import receipt dialog', () => {
     await toggle.focus();
     await page.keyboard.press('Enter');
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const notesPanel = page.getByTestId('import-receipt-notes-panel');
     const notesList = page.getByTestId('import-receipt-notes');
     await expect(notesList).toBeVisible();
     await expect(notesList.locator('li')).toHaveCount(50);
+    await expect(page.getByTestId('import-receipt-notes-overflow')).toHaveText(
+      '... and 11 more notes',
+    );
+
+    // Long unbroken note wraps cleanly inside the panel with no horizontal overflow.
+    const overflowMetrics = await notesPanel.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    expect(overflowMetrics.scrollWidth).toBeLessThanOrEqual(overflowMetrics.clientWidth);
 
     // Footer Continue button remains visible inside the viewport even with 50 notes expanded.
     const continueBtn = page.getByTestId('import-receipt-continue');
