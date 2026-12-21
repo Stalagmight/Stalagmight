@@ -69,3 +69,89 @@ it('still undoes once on a click on the rest of the button', async () => {
   expect(onSingleAction).toHaveBeenCalledTimes(1);
   expect(screen.queryByTestId('undo-dropdown')).toBeNull();
 });
+
+it('built-in chevron opens history on click, stays full-height/flush-right, and hides when disabled or read-only (#841 U8)', async () => {
+  const onSingleAction = vi.fn();
+  useProjectStore.setState({ getUndoStack: vi.fn(async () => ITEMS), canUndo: true });
+
+  const { rerender } = render(
+    <UndoHistoryDropdown
+      mode="undo"
+      disabled={false}
+      onSingleAction={onSingleAction}
+      testId="undo"
+      chevronTestId="undo-chevron"
+      ariaLabel="Undo"
+    >
+      Undo
+    </UndoHistoryDropdown>,
+  );
+
+  const button = screen.getByTestId('undo');
+  const chevron = screen.getByTestId('undo-chevron');
+  expect(button.className).toContain('items-stretch');
+  expect(button.className).not.toContain('px-3');
+  expect(chevron.className).toContain('self-stretch');
+  expect(chevron.className).not.toContain('invisible');
+  expect(chevron.hasAttribute(HISTORY_TOGGLE_ATTR)).toBe(true);
+  expect(chevron.getAttribute('title')).toBeTruthy();
+
+  await act(async () => {
+    fireEvent.click(chevron);
+  });
+  expect(await screen.findByTestId('undo-dropdown')).toBeInTheDocument();
+  expect(onSingleAction).not.toHaveBeenCalled();
+
+  // Read-only file disables Undo with a reason: chevron must hide while staying in layout.
+  rerender(
+    <UndoHistoryDropdown
+      mode="undo"
+      disabled={true}
+      reason="Read-only file"
+      onSingleAction={onSingleAction}
+      testId="undo"
+      chevronTestId="undo-chevron"
+      ariaLabel="Undo"
+    >
+      Undo
+    </UndoHistoryDropdown>,
+  );
+  // Switching `explained` wraps the button in DisabledReason, mounting a fresh node.
+  const readOnlyChevron = screen.getByTestId('undo-chevron');
+  expect(readOnlyChevron.className).toContain('invisible');
+  expect(readOnlyChevron.hasAttribute(HISTORY_TOGGLE_ATTR)).toBe(false);
+  expect(readOnlyChevron.hasAttribute('title')).toBe(false);
+
+  // Linked-history affordance (`hoverableWhenEmpty`) keeps the chevron visible
+  // when empty and not blocked by file access, and hides it when file access blocks it.
+  rerender(
+    <UndoHistoryDropdown
+      mode="undo"
+      disabled={true}
+      hoverableWhenEmpty={true}
+      onSingleAction={onSingleAction}
+      testId="undo"
+      chevronTestId="undo-chevron"
+      ariaLabel="Undo"
+    >
+      Undo
+    </UndoHistoryDropdown>,
+  );
+  expect(screen.getByTestId('undo-chevron').className).not.toContain('invisible');
+
+  rerender(
+    <UndoHistoryDropdown
+      mode="undo"
+      disabled={true}
+      hoverableWhenEmpty={true}
+      reason="Read-only file"
+      onSingleAction={onSingleAction}
+      testId="undo"
+      chevronTestId="undo-chevron"
+      ariaLabel="Undo"
+    >
+      Undo
+    </UndoHistoryDropdown>,
+  );
+  expect(screen.getByTestId('undo-chevron').className).toContain('invisible');
+});

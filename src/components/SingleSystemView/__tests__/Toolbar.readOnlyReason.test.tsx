@@ -34,16 +34,16 @@ const onImport = vi.fn();
 const onUndo = vi.fn();
 const onRedo = vi.fn();
 
-function renderToolbar() {
+function renderToolbar(overrides: { canUndo?: boolean; canRedo?: boolean; placementModeActive?: boolean } = {}) {
   render(
     <Toolbar
       menuItems={[]}
       onImport={onImport}
       onUndo={onUndo}
       onRedo={onRedo}
-      canUndo
-      canRedo={false}
-      placementModeActive={false}
+      canUndo={overrides.canUndo ?? true}
+      canRedo={overrides.canRedo ?? false}
+      placementModeActive={overrides.placementModeActive ?? false}
       dataTableFullScreen={false}
     />,
   );
@@ -91,12 +91,28 @@ describe('toolbar Import, Undo and Redo in a read-only file (V-5)', () => {
     }
   });
 
+  it('hides both history chevrons in a read-only file even when saved undo/redo history exists (#841 U8)', () => {
+    useProjectStore.setState({ fileReadOnlyReason: 'requires zz-future' } as never);
+    renderToolbar({ canUndo: true, canRedo: true });
+    for (const id of ['undo-chevron', 'redo-chevron']) {
+      const chevron = screen.getByTestId(id);
+      expect(chevron.className, id).toContain('invisible');
+      expect(chevron.hasAttribute('data-history-toggle'), id).toBe(false);
+      expect(chevron.hasAttribute('title'), id).toBe(false);
+    }
+  });
+
   it('stay as they were in an editable file', () => {
     renderToolbar();
     const importButton = screen.getByTestId('toolbar-import-button');
     expect(importButton.hasAttribute('aria-disabled')).toBe(false);
     fireEvent.click(importButton);
     expect(onImport).toHaveBeenCalledOnce();
+    // Editable undo with history shows its chevron; empty redo hides its chevron.
+    expect(screen.getByTestId('undo-chevron').className).not.toContain('invisible');
+    expect(screen.getByTestId('undo-chevron').hasAttribute('data-history-toggle')).toBe(true);
+    expect(screen.getByTestId('redo-chevron').className).toContain('invisible');
+    expect(screen.getByTestId('redo-chevron').hasAttribute('data-history-toggle')).toBe(false);
     // Redo has nothing to redo: plainly disabled, no reason.
     expect(screen.getByTestId('toolbar-redo-button').hasAttribute('disabled')).toBe(true);
     expect(screen.queryByTestId('toolbar-redo-button-reason')).toBeNull();

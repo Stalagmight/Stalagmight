@@ -1215,3 +1215,102 @@ test.describe('Undo/Redo Happy Path - Stack Mutation', () => {
     expect(callsAfterRedo[1]).toEqual({ cmd: 'redo', index: 0 });
   });
 });
+
+test.describe('Undo/Redo History Arrow Target Geometry and Edge Clicks (#841 U8)', () => {
+  test.beforeEach(async ({ page }) => {
+    await setupTauriMocks(page);
+    await page.goto('/');
+    await extendMocksWithUndoRedo(page, {
+      canUndo: true,
+      canRedo: true,
+      undoStack: getMockUndoStack(),
+      redoStack: getMockRedoStack(),
+    });
+    await createProject(page, 'History Arrow Target Test');
+  });
+
+  test('chevron target reaches full button height and right edge in normal and condensed modes', async ({ page }) => {
+    const assertFlushGeometry = async (buttonTestId: string, chevronTestId: string) => {
+      const buttonBox = await page.getByTestId(buttonTestId).boundingBox();
+      const chevronBox = await page.getByTestId(chevronTestId).boundingBox();
+      expect(buttonBox).not.toBeNull();
+      expect(chevronBox).not.toBeNull();
+      if (!buttonBox || !chevronBox) return;
+
+      expect(Math.abs(chevronBox.y - buttonBox.y)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs((chevronBox.y + chevronBox.height) - (buttonBox.y + buttonBox.height))).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(chevronBox.height - buttonBox.height)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs((chevronBox.x + chevronBox.width) - (buttonBox.x + buttonBox.width))).toBeLessThanOrEqual(0.5);
+      expect(chevronBox.width).toBeGreaterThanOrEqual(16);
+    };
+
+    await assertFlushGeometry('toolbar-undo-button', 'undo-chevron');
+    await assertFlushGeometry('toolbar-redo-button', 'redo-chevron');
+
+    // Also verify at a narrow viewport where history condenses to icon-only + compact padding.
+    await page.setViewportSize({ width: 700, height: 800 });
+    await page.waitForTimeout(100);
+    await assertFlushGeometry('toolbar-undo-button', 'undo-chevron');
+    await assertFlushGeometry('toolbar-redo-button', 'redo-chevron');
+  });
+
+  test('clicking right edge, top edge, and bottom edge of Undo/Redo chevron opens history without executing action', async ({ page }) => {
+    const checkEdgeClicks = async (buttonTestId: string, chevronTestId: string, dropdownTestId: string) => {
+      const chevronBox = await page.getByTestId(chevronTestId).boundingBox();
+      expect(chevronBox).not.toBeNull();
+      if (!chevronBox) return;
+
+      const edgePoints = [
+        // Right edge inside the button (where dead button padding used to trigger Undo)
+        { label: 'right edge', x: chevronBox.x + chevronBox.width - 1, y: chevronBox.y + chevronBox.height / 2 },
+        // Top edge directly above the arrow icon
+        { label: 'top edge', x: chevronBox.x + chevronBox.width / 2, y: chevronBox.y + 1 },
+        // Bottom edge directly below the arrow icon
+        { label: 'bottom edge', x: chevronBox.x + chevronBox.width / 2, y: chevronBox.y + chevronBox.height - 1 },
+      ];
+
+      for (const pt of edgePoints) {
+        await page.mouse.click(pt.x, pt.y);
+        await expect(page.getByTestId(dropdownTestId), `${buttonTestId} ${pt.label}`).toBeVisible({ timeout: 2000 });
+        expect(await getUndoRedoCalls(page), `${buttonTestId} ${pt.label} must not execute action`).toHaveLength(0);
+        // Dismiss cleanly before the next edge click
+        await page.keyboard.press('Escape');
+        await expect(page.getByTestId(dropdownTestId)).toBeHidden({ timeout: 2000 });
+      }
+    };
+
+    await checkEdgeClicks('toolbar-undo-button', 'undo-chevron', 'toolbar-undo-button-dropdown');
+    await checkEdgeClicks('toolbar-redo-button', 'redo-chevron', 'toolbar-redo-button-dropdown');
+
+    // Clicking the label side of the Undo button still executes a single undo.
+    const undoBox = await page.getByTestId('toolbar-undo-button').boundingBox();
+    expect(undoBox).not.toBeNull();
+    if (undoBox) {
+      await page.mouse.click(undoBox.x + 12, undoBox.y + undoBox.height / 2);
+      await page.waitForFunction(
+        () => ((window as unknown as { __UNDO_REDO_CALLS__?: Array<{ cmd: string }> }).__UNDO_REDO_CALLS__ ?? []).length === 1,
+        { timeout: 2000 },
+      );
+      const calls = await getUndoRedoCalls(page);
+      expect(calls[0]).toEqual({ cmd: 'undo', index: 0 });
+    }
+  });
+
+  test('toolbar button width remains stable when chevron visibility changes', async ({ page }) => {
+    const undoButton = page.getByTestId('toolbar-undo-button');
+    const redoButton = page.getByTestId('toolbar-redo-button');
+    const initialUndoWidth = (await undoButton.boundingBox())!.width;
+    const initialRedoWidth = (await redoButton.boundingBox())!.width;
+
+    // Toggle canUndo/canRedo off via store: chevrons hide, widths stay identical.
+    await page.evaluate(() => {
+      const store = (window as unknown as { __E2E_TEST__: { projectStore: { setState: (s: Record<string, unknown>) => void } } }).__E2E_TEST__.projectStore;
+      store.setState({ canUndo: false, canRedo: false });
+    });
+    await expect(page.getByTestId('undo-chevron')).toHaveCSS('visibility', 'hidden');
+    await expect(page.getByTestId('redo-chevron')).toHaveCSS('visibility', 'hidden');
+
+    expect((await undoButton.boundingBox())!.width).toBeCloseTo(initialUndoWidth, 1);
+    expect((await redoButton.boundingBox())!.width).toBeCloseTo(initialRedoWidth, 1);
+  });
+});

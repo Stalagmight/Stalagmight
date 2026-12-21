@@ -102,6 +102,16 @@ test.describe('a file made with a newer Stalagmight', () => {
     await expectNoticeOnce(page, 'Nothing to save: use Close Project.');
 
     // The toolbar's Import, Undo and Redo say why too, the same way (V-5).
+    // Even if the read-only file carries saved undo/redo history, the history
+    // chevrons stay hidden while preserving button width (#841 U8).
+    await page.evaluate(() => {
+      const store = (window as unknown as {
+        __E2E_TEST__: { projectStore: { setState: (s: Record<string, unknown>) => void } };
+      }).__E2E_TEST__.projectStore;
+      store.setState({ canUndo: true, canRedo: true });
+    });
+    await expect(page.getByTestId('undo-chevron')).toHaveCSS('visibility', 'hidden');
+    await expect(page.getByTestId('redo-chevron')).toHaveCSS('visibility', 'hidden');
     for (const id of ['toolbar-import-button', 'toolbar-undo-button', 'toolbar-redo-button']) {
       await expect(page.getByTestId(id), id).toHaveAttribute('aria-disabled', 'true');
       await page.getByTestId(id).hover();
