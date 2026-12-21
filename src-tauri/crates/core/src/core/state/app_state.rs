@@ -818,8 +818,9 @@ impl AppState {
     /// memoised solve without building `SlotRelations`, `ShownOf` or a JSON
     /// `Vec<Station>`. Returns `None` if no project is open.
     pub fn get_adjusted_stations_binary(&self) -> Option<Vec<u8>> {
-        let (project, adjusted) = self.adjusted_positions()?;
-        Some(project.adjusted_station_coords_bytes(&adjusted))
+        self.with_adjusted_positions(|project, _raw, adjusted| {
+            project.adjusted_station_coords_bytes(adjusted)
+        })
     }
 
     /// The adjustment report (skipped closures, failed components, far GPS
