@@ -6503,12 +6503,62 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             ].join('\n');
 
           case 'export_value_histogram': {
-            // A fixed, plausible histogram so the export panel's Levels slider
-            // renders: depth over 0..40 m, distance over 0..250 m.
+            // Distance uses a fixed plausible ramp over the full graph; depth
+            // mirrors the backend by filtering out `hiddenLineIds` from the
+            // current mock project's lines (falling back to 0..40 m when no
+            // lines have been seeded).
             const kind = args?.kind as string | undefined;
-            const bins = (args?.bins as number | undefined) ?? 64;
-            const counts = Array.from({ length: bins }, (_, k) => Math.round(20 * Math.exp(-((k - bins / 3) ** 2) / (bins * 2))));
-            return kind === 'distance' ? { min: 0, max: 250, counts } : { min: 0, max: 40, counts };
+            const bins = Math.min(1024, Math.max(1, (args?.bins as number | undefined) ?? 64));
+            if (kind === 'distance') {
+              const counts = Array.from({ length: bins }, (_, k) =>
+                Math.round(20 * Math.exp(-((k - bins / 3) ** 2) / (bins * 2))),
+              );
+              return { min: 0, max: 250, counts };
+            }
+            const hiddenSet = new Set<number>(
+              Array.isArray(args?.hiddenLineIds) ? (args.hiddenLineIds as number[]) : [],
+            );
+            const allLines = (currentProject?.lines ?? []) as Array<{
+              id: number;
+              shots?: Array<{ depth_in?: number; depth_out?: number }>;
+            }>;
+            if (allLines.length === 0) {
+              const counts = Array.from({ length: bins }, (_, k) =>
+                Math.round(20 * Math.exp(-((k - bins / 3) ** 2) / (bins * 2))),
+              );
+              return { min: 0, max: 40, counts };
+            }
+            const visibleLines = allLines.filter((l) => !hiddenSet.has(l.id));
+            if (visibleLines.length === 0) {
+              return { min: 0, max: 50, counts: Array.from({ length: bins }, () => 0) };
+            }
+            const depths: number[] = [];
+            for (const line of visibleLines) {
+              const shots = line.shots ?? [];
+              if (shots.length > 0) {
+                const first = shots[0]!.depth_in;
+                if (typeof first === 'number' && Number.isFinite(first)) depths.push(first);
+                for (const s of shots) {
+                  if (typeof s.depth_out === 'number' && Number.isFinite(s.depth_out)) depths.push(s.depth_out);
+                }
+              }
+            }
+            if (depths.length === 0) {
+              return { min: 0, max: 50, counts: Array.from({ length: bins }, () => 0) };
+            }
+            let min = Infinity;
+            let max = -Infinity;
+            for (const d of depths) {
+              if (d < min) min = d;
+              if (d > max) max = d;
+            }
+            const counts = Array.from({ length: bins }, () => 0);
+            const span = max - min;
+            for (const d of depths) {
+              const k = span > 0 ? Math.min(bins - 1, Math.max(0, Math.floor(((d - min) / span) * bins))) : 0;
+              counts[k]! += 1;
+            }
+            return { min, max, counts };
           }
 
           case 'preview_svg_export': {

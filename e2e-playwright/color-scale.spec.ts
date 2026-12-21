@@ -288,6 +288,92 @@ test.describe('Colour scale', () => {
     const max = page.getByTestId('export-color-scale-levels-max-input');
     await max.fill('20');
     await max.press('Enter');
-    await expect(preview).toHaveAttribute('data-depth-scale', /^#440154:0-20-1$/, { timeout: 4000 });
+    await expect(preview).toHaveAttribute('data-depth-scale', /^#440154:-20-20-1$/, { timeout: 4000 });
+  });
+
+  test('export depth Levels tracks hidden sections, shows all-hidden notice, and restores on reveal (#839 I4)', async ({
+    page,
+  }) => {
+    // Seed a second deeper line (15..55 m) alongside a shallow line (5..15 m).
+    await setupTauriMocks(page);
+    await page.goto('/');
+    await page.waitForSelector('button:has-text("New Project"), h3:has-text("New Project")', { timeout: 10000 });
+    await createProject(page, 'Export Depth Visibility');
+    await seedProjectWithLines(page, [
+      {
+        name: 'Shallow',
+        direction: 'in',
+        shots: [{ azimuth_in: 90, azimuth_out: 270, length: 20, depth_in: 5, depth_out: 15 }],
+      },
+      {
+        name: 'Deep',
+        direction: 'in',
+        shots: [{ azimuth_in: 0, azimuth_out: 180, length: 20, depth_in: 15, depth_out: 55 }],
+      },
+    ]);
+
+    // Put each line in its own Section so we can hide/reveal them independently.
+    const { shallowSec, deepSec } = await page.evaluate(async () => {
+      const store = (window as unknown as {
+        __E2E_TEST__: {
+          projectStore: {
+            getState: () => {
+              project: { lines: Array<{ id: number; name: string }> };
+              createCaveSection: (n: string, c: string, ids: number[]) => Promise<{ cave_section_id?: number }>;
+            };
+          };
+        };
+      }).__E2E_TEST__.projectStore.getState();
+      const shallowLine = store.project.lines.find((l) => l.name === 'Shallow')!;
+      const deepLine = store.project.lines.find((l) => l.name === 'Deep')!;
+      const s1 = await store.createCaveSection('Shallow Sec', '#22aa66', [shallowLine.id]);
+      const s2 = await store.createCaveSection('Deep Sec', '#aa4422', [deepLine.id]);
+      return { shallowSec: s1.cave_section_id!, deepSec: s2.cave_section_id! };
+    });
+
+    await page.locator('[data-testid="mode-export"]').click();
+    await expect(page.locator('[data-testid="export-mode-preview"]')).toBeVisible();
+    await page.getByTestId('export-labels-options-toggle').click();
+    await page.getByTestId('export-color-mode').click();
+    await page.getByRole('listbox').locator('[role="option"]:has-text("By depth")').click();
+    await expect(page.getByTestId('export-color-scale-depth')).toBeVisible();
+
+    const minInput = page.getByTestId('export-color-scale-levels-min-input');
+    const maxInput = page.getByTestId('export-color-scale-levels-max-input');
+    await expect(minInput).toHaveValue('5.0');
+    await expect(maxInput).toHaveValue('55.0');
+
+    // Hide Deep Sec -> Levels auto range narrows to 5.0..15.0 m.
+    await page.evaluate((id) => {
+      const ui = (window as unknown as {
+        __E2E_TEST__: { uiStore: { setState: (s: { hiddenSections: number[] }) => void } };
+      }).__E2E_TEST__.uiStore;
+      ui.setState({ hiddenSections: [id] });
+    }, deepSec);
+    await expect(minInput).toHaveValue('5.0');
+    await expect(maxInput).toHaveValue('15.0');
+
+    // Hide both sections -> distinct all-hidden notice.
+    await page.evaluate(
+      ([a, b]) => {
+        const ui = (window as unknown as {
+          __E2E_TEST__: { uiStore: { setState: (s: { hiddenSections: number[] }) => void } };
+        }).__E2E_TEST__.uiStore;
+        ui.setState({ hiddenSections: [a, b] });
+      },
+      [shallowSec, deepSec] as const,
+    );
+    await expect(page.getByTestId('export-color-scale-empty-depth')).toContainText(/all lines are hidden/i);
+
+    // Reveal both -> Levels restores 5.0..55.0 m.
+    await page.evaluate(() => {
+      const ui = (window as unknown as {
+        __E2E_TEST__: { uiStore: { setState: (s: { hiddenSections: number[] }) => void } };
+      }).__E2E_TEST__.uiStore;
+      ui.setState({ hiddenSections: [] });
+    });
+    await expect(page.getByTestId('export-color-scale-depth')).toBeVisible();
+    await expect(minInput).toHaveValue('5.0');
+    await expect(maxInput).toHaveValue('55.0');
   });
 });
