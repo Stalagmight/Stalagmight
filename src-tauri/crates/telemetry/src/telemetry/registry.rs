@@ -890,7 +890,7 @@ pub const EVENT_NAMES: &[&str] = &[
     // The save prompt's "Use the file's version": the open file read again
     // and, only when it opens, put in place of the session (one operation).
     "command.reload_project_full_binary",
-    // Binary refresh + adjusted-coordinates IPC (#844 P1): keep post-edit
+    // Binary refresh and adjusted-coordinates IPC: keep post-edit
     // refreshes and closure-adjusted geometry off JSON and lazy in memory.
     "command.get_project_state_binary",
     "command.get_adjusted_stations_binary",
@@ -1259,7 +1259,7 @@ mod tests {
         //       command.preview_station_identity = 756.
         //   + 4 the data table's "whose station is this?" prompt (RS 5.4): the
         //       full per-dialog set for shown-identity-edit = 760.
-        //   + 2 binary refresh + adjusted coords IPC (#844 P1):
+        //   + 2 binary refresh and adjusted coords IPC:
         //       command.get_project_state_binary,
         //       command.get_adjusted_stations_binary = 762.
         assert_eq!(EVENT_NAMES.len(), 762);

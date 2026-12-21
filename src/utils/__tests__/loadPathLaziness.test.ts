@@ -342,4 +342,22 @@ describe('load-path laziness', () => {
     const plain = Array.from({ length: stations.length }, (_, i) => getStation(surveyData, i));
     expect(nearestReachableStationRef({ x: 9.8, y: 10.1 }, plain, reachable, hidden)).toEqual(picked);
   });
+
+  it('buildResult rejects truncated stations_flags, non-multiple byte buffers, and out-of-range line shot spans', () => {
+    const badFlags = makeEnvelope(2, 3);
+    badFlags.stations_flags = badFlags.stations_flags.subarray(0, badFlags.station_count - 1);
+    expect(() => buildResult(badFlags, 0)).toThrow(/stations_flags length mismatch/);
+
+    const badFloatLen = makeEnvelope(2, 3);
+    badFloatLen.shots_floats = new Uint8Array(badFloatLen.shots_floats.byteLength - 1);
+    expect(() => buildResult(badFloatLen, 0)).toThrow(/not a multiple of 4/);
+
+    const badStationFloatLen = makeEnvelope(2, 3);
+    badStationFloatLen.stations_floats = new Uint8Array(badStationFloatLen.stations_floats.byteLength - 2);
+    expect(() => buildResult(badStationFloatLen, 0)).toThrow(/not a multiple of 8/);
+
+    const badLineSpan = makeEnvelope(2, 3);
+    badLineSpan.project_header.lines[1]!.shot_count = 99;
+    expect(() => buildResult(badLineSpan, 0)).toThrow(/exceeds shot_count/);
+  });
 });

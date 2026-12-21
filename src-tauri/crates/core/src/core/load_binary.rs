@@ -603,7 +603,7 @@ pub fn pack_from_project_with_meta(
         zero_datums: project.zero_datums_wire_with(raw),
         loop_closures: project.loop_closures_wire(raw, &aligned),
         // Neither field is read by the frontend decoder (per-slot comments
-        // ride `station_comments`), so refresh skips scanning for them.
+        // ride `station_comments`), so binary load and refresh skip scanning for them.
         station_offsets: Vec::new(),
         station_comments_map: Vec::new(),
         imported_file_hashes: project.imported_file_hashes.clone(),
@@ -1327,21 +1327,46 @@ mod tests {
         assert!(project.validate().is_empty(), "{:?}", project.validate());
 
         let raw = project.raw_positions();
-        let via_load: DecodedResult = rmp_serde::from_slice(
-            &encode(LoadProjectFullResult::from_envelope(
-                0,
-                project.load_envelope_input_with(&raw, false),
-                Vec::new(),
-                DisplaySettings::default(),
-                false,
-            ))
-            .unwrap(),
-        )
+        let load_bytes = encode(LoadProjectFullResult::from_envelope(
+            0,
+            project.load_envelope_input_with(&raw, false),
+            Vec::new(),
+            DisplaySettings::default(),
+            false,
+        ))
         .unwrap();
-        let via_direct: DecodedResult = rmp_serde::from_slice(
-            &encode_envelope(&pack_from_project(&project, &raw, false, Vec::new())).unwrap(),
-        )
-        .unwrap();
+        let direct_bytes =
+            encode_envelope(&pack_from_project(&project, &raw, false, Vec::new())).unwrap();
+
+        // Full-envelope parity across every wire field (including station_gps,
+        // station_closures_with, station_comments, zero_datums, loop_closures,
+        // station_merges, cave_sections, validation, stats, and frozen_shots).
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct DecodedHeaderExtra {
+            station_merges: serde_json::Value,
+            zero_datums: serde_json::Value,
+            loop_closures: serde_json::Value,
+            cave_sections: serde_json::Value,
+            validation: serde_json::Value,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct DecodedExtras {
+            project_header: DecodedHeaderExtra,
+            station_gps: Vec<(u32, serde_json::Value)>,
+            station_closures_with: Vec<(u32, serde_json::Value)>,
+            station_comments: Vec<(u32, String)>,
+            stats: serde_json::Value,
+            frozen_shots: serde_json::Value,
+        }
+        let load_extras: DecodedExtras = rmp_serde::from_slice(&load_bytes).unwrap();
+        let direct_extras: DecodedExtras = rmp_serde::from_slice(&direct_bytes).unwrap();
+        assert_eq!(direct_extras, load_extras);
+        assert!(!direct_extras.station_gps.is_empty());
+        assert!(!direct_extras.station_closures_with.is_empty());
+        assert!(!direct_extras.station_comments.is_empty());
+
+        let via_load: DecodedResult = rmp_serde::from_slice(&load_bytes).unwrap();
+        let via_direct: DecodedResult = rmp_serde::from_slice(&direct_bytes).unwrap();
 
         assert_eq!(via_direct.version, via_load.version);
         assert_eq!(via_direct.shot_count, via_load.shot_count);

@@ -788,9 +788,8 @@ impl AppState {
         }
         let cancel_token = self.start_new_load();
         let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
-        let envelope = self
-            .load_full(&path, &mut progress, None, LoadFormat::Binary)
-            .and_then(LoadedOutput::into_binary);
+        let envelope = self.load_full(&path, &mut progress, None, LoadFormat::Binary);
+        let envelope = envelope.and_then(LoadedOutput::into_binary);
         self.clear_active_load(&cancel_token);
         let envelope = envelope?;
         crate::core::load_binary::encode_envelope(&envelope)
@@ -839,9 +838,8 @@ impl AppState {
         let (sink, path, session) = self.prepare_reload()?;
         let cancel_token = self.start_new_load();
         let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
-        let envelope = self
-            .load_full(&path, &mut progress, Some(session), LoadFormat::Binary)
-            .and_then(LoadedOutput::into_binary);
+        let envelope = self.load_full(&path, &mut progress, Some(session), LoadFormat::Binary);
+        let envelope = envelope.and_then(LoadedOutput::into_binary);
         self.clear_active_load(&cancel_token);
         let envelope = match envelope {
             Ok(envelope) => envelope,

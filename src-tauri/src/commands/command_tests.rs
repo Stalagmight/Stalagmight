@@ -1590,7 +1590,8 @@ fn test_get_project_state_binary_empty_when_no_project_and_matches_open_project(
 fn test_get_adjusted_stations_binary_empty_and_matches_json_coords() {
     let app = app_with_state();
     let empty_resp =
-        tauri::async_runtime::block_on(project::get_adjusted_stations_binary(app.handle().clone()));
+        tauri::async_runtime::block_on(project::get_adjusted_stations_binary(app.handle().clone()))
+            .expect("adjusted binary without open project");
     let empty_bytes = unwrap_raw_response(empty_resp);
     assert!(empty_bytes.is_empty());
 
@@ -1615,7 +1616,8 @@ fn test_get_adjusted_stations_binary_empty_and_matches_json_coords() {
         .get_adjusted_stations()
         .expect("adjusted stations");
     let resp =
-        tauri::async_runtime::block_on(project::get_adjusted_stations_binary(app.handle().clone()));
+        tauri::async_runtime::block_on(project::get_adjusted_stations_binary(app.handle().clone()))
+            .expect("adjusted binary with open project");
     let bytes = unwrap_raw_response(resp);
     assert_eq!(bytes.len(), json_adjusted.len() * 3 * 8);
     for (i, station) in json_adjusted.iter().enumerate() {

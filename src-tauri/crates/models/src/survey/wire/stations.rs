@@ -443,12 +443,11 @@ impl Project {
         let mut out = Vec::with_capacity(self.slot_count() * 24);
         for line in self.lines() {
             for station in line.stations() {
-                let [x, y, z] = adjusted.xyz(station).unwrap_or([0.0, 0.0, 0.0]);
-                let z = line.hand_moves.get(&station).map_or(z, |hand| z + hand[2]);
+                let coords = slot_coordinates(Some(line), adjusted, station);
                 let mut buf = [0u8; 24];
-                buf[0..8].copy_from_slice(&x.to_le_bytes());
-                buf[8..16].copy_from_slice(&y.to_le_bytes());
-                buf[16..24].copy_from_slice(&z.to_le_bytes());
+                buf[0..8].copy_from_slice(&coords.x.to_le_bytes());
+                buf[8..16].copy_from_slice(&coords.y.to_le_bytes());
+                buf[16..24].copy_from_slice(&coords.z.to_le_bytes());
                 out.extend_from_slice(&buf);
             }
         }

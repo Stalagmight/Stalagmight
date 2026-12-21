@@ -1459,6 +1459,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         if (!projectSwitched(issued.projectKey, state.project.created_at ?? null)) {
           useUIStore.getState().pruneHiddenSections(state.project.cave_sections);
         }
+      } else {
+        set({ warnings: [] });
       }
       const afterInstall = captureCommandSession(get());
       debugLog('[projectStore] refreshProjectState: calling refreshUndoState...');

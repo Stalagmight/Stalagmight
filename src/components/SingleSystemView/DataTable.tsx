@@ -282,7 +282,9 @@ function ProjectDataTable({ lines }: DataTableProps) {
   const [selectedLineId, setSelectedLineId] = useState<number | null>(
     lines[0]?.id ?? null
   );
-  const [tableView, setTableView] = useState<'shots' | 'stations'>('shots');
+  const [tableView, setTableView] = useState<'shots' | 'stations'>(() =>
+    useUIStore.getState().selection?.type === 'station' ? 'stations' : 'shots'
+  );
   // Track key for scrolling to a row (set when external selection changes)
   const [scrollToKey, setScrollToKey] = useState<number | null>(null);
   const [stationScrollToKey, setStationScrollToKey] = useState<number | null>(null);
@@ -746,7 +748,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
   }, [selectedLineId]);
   // Drop drafts whose anchor shot was deleted (the end draft always survives).
   // Skip reading `selectedLine.shots` when only the end draft is present so
-  // station edits on the Stations tab never materialize lazy `line.shots` (#844 P1).
+  // station edits on the Stations tab never materialize lazy `line.shots`.
   useEffect(() => {
     if (!selectedLine) return;
     setDrafts((prev) =>
@@ -757,7 +759,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
   // The grid's row list: shots interleaved with draft rows (drafts hidden in
   // the read-only closure-adjusted view). Only build shot rows while the Shots
   // tab is active so viewing/editing the Stations tab never materializes lazy
-  // `selectedLine.shots` (#844 P1).
+  // `selectedLine.shots`.
   const rowEntries = useMemo(
     (): RowEntry[] =>
       selectedLine && tableView === 'shots'

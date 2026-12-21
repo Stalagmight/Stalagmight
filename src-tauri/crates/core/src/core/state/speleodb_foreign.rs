@@ -1066,8 +1066,16 @@ mod tests {
             &body[..body.find("\n    }\n").expect("fn body terminates")]
         };
         assert!(
-            fn_body("fn do_load_project_full").contains("self.load_full("),
+            fn_body("fn do_load_project_full(").contains("self.load_full("),
             "the production load runs `load_full`"
+        );
+        assert!(
+            fn_body("fn do_load_project_full_binary(").contains("self.load_full("),
+            "the binary production load runs `load_full`"
+        );
+        assert!(
+            fn_body("fn do_reload_project_full_binary(").contains("self.load_full("),
+            "the binary reload runs `load_full`"
         );
         let body = fn_body("fn load_full(");
         let probe = body

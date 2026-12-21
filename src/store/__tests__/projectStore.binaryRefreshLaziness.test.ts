@@ -1,5 +1,5 @@
 /**
- * Issue #844 P1 regression suite:
+ * Binary refresh and lazy object preservation regression suite:
  * - `refreshProjectState` uses `get_project_state_binary` (never legacy
  *   `get_project_state` or a separate `get_project_warnings` round-trip)
  * - `project.lines` keep lazy `shots` getters and `stations` stays a lazy proxy
@@ -214,7 +214,19 @@ describe('P1 binary refresh and lazy object preservation (#844)', () => {
     expect(calledCmds).not.toContain('get_project_warnings');
   });
 
-  it('handles an empty (0-byte) get_project_state_binary reply when no project is open', async () => {
+  it('handles an empty (0-byte) get_project_state_binary reply and clears stale warnings', async () => {
+    useProjectStore.setState({
+      warnings: [
+        {
+          lineId: 1,
+          shotId: 100001,
+          code: 'SHORT_SHOT',
+          severity: 'warning',
+          message: 'Stale warning',
+          isResolved: false,
+        },
+      ],
+    } as never);
     invokeIpcMock.mockImplementation(async (cmd: string) => {
       if (cmd === 'get_project_state_binary') return new Uint8Array(0);
       return null;
@@ -222,6 +234,7 @@ describe('P1 binary refresh and lazy object preservation (#844)', () => {
 
     await useProjectStore.getState().refreshProjectState();
     expect(useProjectStore.getState().project).toBeNull();
+    expect(useProjectStore.getState().warnings).toEqual([]);
     expect(shotMaterialization.count).toBe(0);
   });
 

@@ -255,12 +255,17 @@ pub async fn speleodb_discard_cached_copy(
 pub async fn get_project_state<R: tauri::Runtime>(
     app_handle: tauri::AppHandle<R>,
 ) -> Option<ProjectState> {
-    tauri::async_runtime::spawn_blocking(move || {
+    match tauri::async_runtime::spawn_blocking(move || {
         get_project_state_impl(app_handle.state::<AppState>().inner())
     })
     .await
-    .ok()
-    .flatten()
+    {
+        Ok(state) => state,
+        Err(e) => {
+            tracing::error!(error = %e, "get_project_state blocking task failed");
+            None
+        }
+    }
 }
 
 pub(crate) fn get_project_state_impl(state: &AppState) -> Option<ProjectState> {
@@ -358,7 +363,7 @@ pub async fn get_adjusted_stations(app_handle: tauri::AppHandle) -> Vec<Station>
 #[tauri::command]
 pub async fn get_adjusted_stations_binary<R: tauri::Runtime>(
     app_handle: tauri::AppHandle<R>,
-) -> tauri::ipc::Response {
+) -> Result<tauri::ipc::Response, String> {
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         app_handle
             .state::<AppState>()
@@ -366,8 +371,11 @@ pub async fn get_adjusted_stations_binary<R: tauri::Runtime>(
             .unwrap_or_default()
     })
     .await
-    .unwrap_or_default();
-    tauri::ipc::Response::new(bytes)
+    .map_err(|e| {
+        tracing::error!(error = %e, "get_adjusted_stations_binary blocking task failed");
+        format!("get_adjusted_stations_binary task failed: {e}")
+    })?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// What the Closures Computed View left out (#737): the loop closures it skips

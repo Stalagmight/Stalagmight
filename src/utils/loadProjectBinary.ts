@@ -424,6 +424,20 @@ export function buildResult(env: BinaryEnvelope, totalBytes: number): LoadProjec
   if (stationsU32.length !== env.station_count * STATION_UINT_FIELDS) {
     throw new Error(`stations_uints length mismatch: ${stationsU32.length} vs ${env.station_count * STATION_UINT_FIELDS}`);
   }
+  if (stationsFlags.length !== env.station_count) {
+    throw new Error(`stations_flags length mismatch: ${stationsFlags.length} vs ${env.station_count}`);
+  }
+  for (const sh of env.project_header.lines) {
+    if (
+      sh.shot_offset < 0 ||
+      sh.shot_count < 0 ||
+      sh.shot_offset + sh.shot_count > env.shot_count
+    ) {
+      throw new Error(
+        `line ${sh.id} shot range [${sh.shot_offset}, ${sh.shot_offset + sh.shot_count}) exceeds shot_count ${env.shot_count}`,
+      );
+    }
+  }
 
   // Index sparse extras by station index for O(1) lookup.
   const gpsByIdx = new Map<number, GpsCoordinates>();
@@ -741,6 +755,9 @@ function decodeCredit(credit: CreditBinary, people: readonly Person[]): SurveyCr
 /** Convert a flat byte buffer to a Float32Array view. Aligns the buffer
  *  if needed (msgpack delivers Uint8Array with arbitrary byteOffset). */
 function bytesToFloat32(bytes: Uint8Array): Float32Array {
+  if ((bytes.byteLength & 3) !== 0) {
+    throw new Error(`float32 buffer byteLength ${bytes.byteLength} is not a multiple of 4`);
+  }
   if ((bytes.byteOffset & 3) === 0) {
     return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
   }
@@ -751,6 +768,9 @@ function bytesToFloat32(bytes: Uint8Array): Float32Array {
 }
 
 function bytesToFloat64(bytes: Uint8Array): Float64Array {
+  if ((bytes.byteLength & 7) !== 0) {
+    throw new Error(`float64 buffer byteLength ${bytes.byteLength} is not a multiple of 8`);
+  }
   if ((bytes.byteOffset & 7) === 0) {
     return new Float64Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 8);
   }
@@ -760,6 +780,9 @@ function bytesToFloat64(bytes: Uint8Array): Float64Array {
 }
 
 function bytesToUint32(bytes: Uint8Array): Uint32Array {
+  if ((bytes.byteLength & 3) !== 0) {
+    throw new Error(`uint32 buffer byteLength ${bytes.byteLength} is not a multiple of 4`);
+  }
   if ((bytes.byteOffset & 3) === 0) {
     return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
   }

@@ -667,7 +667,7 @@ function StationDetail({ station }: { station: Station }) {
   const stationIndex = station.station_ref.station_index;
   // Read shot count and adjacent shot IDs from `surveyData` when available so
   // selecting a station never triggers the lazy `line.shots` materializer on
-  // large lines (#844 P1, P6).
+  // large lines.
   const lineMeta = findLineById(surveyData?.lines, lineId);
   const line = lineMeta ? undefined : findLineById(project?.lines, lineId);
   const lineShotCount = lineMeta ? lineMeta.shotCount : (line?.shots.length ?? 0);
