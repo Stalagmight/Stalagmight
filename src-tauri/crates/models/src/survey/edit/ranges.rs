@@ -152,24 +152,41 @@ impl Project {
     /// What Delete Shot + Split of shot `index` of `line` would weld
     /// ([`SplitWeld`]), from the split run on a copy; `None` for an edge shot
     /// or a split the edit refuses.
-    pub(super) fn split_delete_weld(&self, line: LineId, index: usize) -> Option<SplitWeld> {
+    pub(super) fn split_delete_weld_with(
+        &self,
+        line: LineId,
+        index: usize,
+        raw: Option<&super::super::RawPositions>,
+    ) -> Option<SplitWeld> {
         let shots = &self.line(line)?.shots;
         if index == 0 || index + 1 >= shots.len() {
             return None;
         }
         let shot = shots[index].id;
         let range = self.range_of(line, shot, shot).ok()?;
-        self.split_range_weld(line, range)
+        self.split_range_weld_with(line, range, raw)
     }
 
     /// What Delete + Split of the interior `range` of `line` would weld and
     /// do to identities ([`SplitWeld`]), from the split run on a copy; `None`
     /// for a split the edit refuses.
-    fn split_range_weld(&self, line: LineId, range: Range) -> Option<SplitWeld> {
+    fn split_range_weld_with(
+        &self,
+        line: LineId,
+        range: Range,
+        raw: Option<&super::super::RawPositions>,
+    ) -> Option<SplitWeld> {
         if range.kind != RangeDeleteKind::Interior {
             return None;
         }
-        let before = self.raw_positions();
+        let owned_before;
+        let before = match raw {
+            Some(cached) => cached,
+            None => {
+                owned_before = self.raw_positions();
+                &owned_before
+            }
+        };
         let mut copy = self.clone();
         let edited = copy
             .run_edit(self, |p| p.split_out_range(line, range, None))
@@ -497,6 +514,17 @@ impl Project {
         first: ShotId,
         last: ShotId,
     ) -> Result<DeleteRangePreview, EditError> {
+        self.preview_delete_shot_range_with(line, first, last, None)
+    }
+
+    /// [`Self::preview_delete_shot_range`] reusing a cached raw layout when given.
+    pub fn preview_delete_shot_range_with(
+        &self,
+        line: LineId,
+        first: ShotId,
+        last: ShotId,
+        raw: Option<&super::super::RawPositions>,
+    ) -> Result<DeleteRangePreview, EditError> {
         let range = self.range_of(line, first, last)?;
         let reasons = self.shift_blocked_reasons(line, range);
         let shift_blocked = !reasons.is_empty();
@@ -538,12 +566,13 @@ impl Project {
             .collect();
 
         let gap_close_offered = !shift_blocked && range.kind != RangeDeleteKind::WholeLine;
-        let mut copy = self.clone();
         let edited = if range.kind == RangeDeleteKind::WholeLine {
             None
         } else if split_only {
+            let mut copy = self.clone();
             Some(copy.run_edit(self, |p| p.split_out_range(line, range, None))?)
         } else {
+            let mut copy = self.clone();
             Some(copy.run_edit(self, |p| p.gap_close(line, range))?)
         };
         let mut identities = super::super::IdentityReport::default();
@@ -589,7 +618,7 @@ impl Project {
             split_weld: if split_only {
                 None
             } else {
-                self.split_range_weld(line, range)
+                self.split_range_weld_with(line, range, raw)
             },
         })
     }

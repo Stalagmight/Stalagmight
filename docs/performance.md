@@ -209,6 +209,72 @@ On a project with ~500 lines, undo operations that previously stalled due to
 `compute_frozen_shots()` dominating CPU no longer show the function in profiling
 hotspots.
 
+## Closure Processing, Identity Indexes, and Tree-Path Metrics (#844 P5)
+
+Several derived views, epilogues, and wire serializers scale with the number of
+loop closures `C`, components/anchors `A`, archived records `R`, and tree path
+depth `D`. To keep closure-heavy and deeply branching surveys linear (or
+near-linear) in their input and output sizes:
+
+- **Zero-allocation closure alignment (`survey/positions.rs`, `survey/closures.rs`)**:
+  `is_aligned` queries `RawPositions::anchors()` directly at the closure's two
+  component indices in O(1) instead of allocating and scanning a `Vec<bool>` of
+  all `A` anchors per closure (`O(C * A)` -> `O(C)` with zero allocations).
+  `Project::depth_readings_of` builds a local adjacency map over aligned closures
+  once with a `HashSet` visited set instead of scanning rigid closures per
+  visited station.
+- **Pass-scoped wire identity & prose formatting (`survey/wire/identity.rs`, `survey/wire/refs.rs`, `survey/slot_text.rs`, `persistence/kept.rs`)**:
+  `IdentityIndex` builds `ShownIndex` and archived-record lookups lazily (only
+  when queried) and memoizes `Project::home_line` per station.
+  `Project::loop_closures_wire`, `collisions_wire`, `identity_notice`,
+  `merge_keep_wire`, and `detach_preview_wire` share one `IdentityIndex` per
+  call (and `loop_closures_wire` constructs it only when a closure actually
+  archives an end), eliminating `O(C^2 log C)` `ShownIndex` rebuilds.
+  `SlotTexts` threads its single pass-scoped `ShownIndex` into slot/shot name
+  and prose-part formatting so warning passes and `closures_keep_both` never
+  rebuild `ShownIndex` per slot. `zero_datums_wire_with` matches GPS fix gaps
+  by binary search on sorted datum indices (`O(F log F)`). Similarly,
+  `lines_shown_differently` (`ops_closures.rs`), `renamed_lines`
+  (`ops_merge.rs`), and `name_repeats_on` (`sweep.rs`) build `ShownIndex` once
+  per pass instead of per station.
+- **Linear hidden-comment diff (`survey/archive.rs`)**:
+  `Project::hidden_comments` short-circuits when no shown comment changed and
+  otherwise builds archived-comment maps, lazy byte-level prefix/suffix tries
+  for Combine `"Both"` newline parts, and moved-comment holder vectors
+  (recording up to two distinct station IDs per text in encounter order) in a
+  single pass, replacing `O(K * (S + R)^2)` scans with strictly linear time in
+  `stations + archived records + total comment bytes` even on newline-dense
+  comments.
+- **Batched identity restoration (`survey/archive.rs`)**:
+  `Project::restore_archived_identities` computes `Project::measured_lengths()`
+  once (`rule_k_measured`) and batches all disjoint `(old, new)` station rekeys
+  into one `Project::rekey_nodes` call (falling back to sequential `rekey_node`
+  only if a broken file has an A1 ID collision during salvage). `rekey_nodes`
+  scopes shot rewrites to lines carrying a rekeyed station via `Topology`.
+- **Heavy-light decomposition for tree path lengths (`survey/metrics.rs`)**:
+  `Project::closures_metrics` returns immediately when there are no closures.
+  Otherwise `ShotForest` builds an iterative HLD + bottom-up segment tree in
+  `O(V + E)` time and `O(V)` space, answering `path_length(a, b)` in `O(log V)`
+  on cave chains (`O(log^2 V)` worst-case) with zero per-query heap allocations
+  and pure non-negative addition (avoiding prefix-sum cancellation when a short
+  loop hangs off a long trunk).
+- **Junction and closure-chain serialization (`survey/wire/stations.rs`, `survey/topology.rs`, `src/utils/closureTies.ts`)**:
+  `Topology::slot_on` binary-searches `slots_of(station)` by line list position
+  above 16 slots on valid unique-line-id models; `SlotRelations::stations`
+  caches `record_wire` per junction station; `attach_closure_chains` promotes
+  duplicate checks from L1 linear scan to a `HashSet` once a slot list exceeds
+  128 entries (preventing `O(K^3)` on closure-chain hubs while keeping output
+  inherently `O(K^2)` and `O(J^2)` for wire `closures_with` / `merged_with` /
+  `archived`); and frontend `alignedClosureTargets` indexes own slots and direct
+  ends once when `closuresWith.length > 8`.
+
+**Reproducible benchmark (`p5_bench`):**
+
+```bash
+cargo test --release --manifest-path src-tauri/Cargo.toml -p stalagmight-models --lib \
+  p5_bench -- --ignored --nocapture --test-threads=1
+```
+
 ## The edit pipeline, and the benchmark against 0.6.0
 
 **Where one edit's time goes.** Every recorded edit runs one pipeline
@@ -242,7 +308,53 @@ revision's cached layout and a per-revision copy of the project, outside the
 project lock, and the last field per revision is kept; Combine Lines judges its
 refusal without the dialog's two dry-run plans and reads the pipeline's snapshot
 instead of cloning again; a SpeleoDB-linked project rewrites its file when the
-dirty bit flips, not on every edit.
+dirty bit flips, not on every edit; history stepping reads reversed lines
+directly via `Changeset::reversed_lines()` without building a full `Digest`,
+and history previews derive bounded rows through targeted span-aware queries
+(`changeset/preview.rs`, avoiding per-shot repeat-span expansion) cached in a
+`OnceLock<Option<PreviewData>>` on each immutable `UndoEntry` (benchmarked by
+`core/state/history_preview_bench_tests.rs`, ignored).
+
+**History recording, read-only previews, and file opens (#844 P9):**
+- **History recording and snapshots:** `UndoEntry::new` encodes directly into
+  canonical `RawJson` via `RawJson::encode_history_entry` (no redundant
+  `RawJson::parse` pass over freshly serialized JSON), and `RawJson` is backed
+  by `Arc<String>` so `UndoStack::persisted_window` and `UndoEntry::decode`
+  share entry buffers in O(1) without cloning megabytes of JSON on every save.
+  Count-bounded local/Disabled stacks also enforce a 32 MiB byte ceiling
+  (`LOCAL_UNDO_BYTE_BUDGET_BYTES`) while always preserving the newest undo and
+  redo entry.
+- **Read-only previews:** `get_line_relationships`, `preview_delete_shot`,
+  `preview_delete_shot_range`, `has_open_project`, and placement suggestions
+  borrow `&Project` under `AppState::with_project` and reuse the revision's
+  cached `RawPositions` instead of cloning the full `Project` via
+  `get_project_state()`. `Project::line_relationships_with` also scans only
+  junctions on the target line and closures exclusive to it.
+- **Streaming fingerprints and header-first opens:** `stalx_v2::open_sniffed`
+  and `stalx_v2::read_v2_or_sniff` sniff the 4 KiB header prefix before reading
+  the rest of the file, rejecting unknown files immediately and streaming
+  legacy SQLite fingerprints in fixed 16 KiB chunks with zero full-file buffer
+  allocation. Save-guard and open-commit checks (`check_unchanged`,
+  `Fingerprint::hash_file`, `Fingerprint::matches_path`) also stream SHA-256 in
+  16 KiB stack chunks instead of buffering the whole file. Reproducible
+  allocation and timing benchmarks live in `crates/core/tests/p9_bench.rs`
+  (`cargo test --release -p stalagmight-core --test p9_bench -- --ignored --nocapture --test-threads=1`).
+
+**Explicit undo entry origin and faster changeset apply (#844 P4).**
+`UndoEntry` (`core/undo.rs`) tracks `EntryOrigin` (`Session` vs `Decoded`)
+explicitly at creation and decode (backed by `Changeset::is_from_session()`,
+which is `#[serde(skip)]` so deserialized entries always fail closed as
+`Decoded`), instead of inferring file origin from `!changes.has_session_ids()`.
+In-session edits that touch no line's shot list (station renames, comments,
+floating moves/placements, line metadata, settings, datums, closures, Sections,
+and `line.start`-only merges/detaches) were previously misclassified as
+file-decoded and paid a full `Project::clone()` + `Project::validate()` on
+every undo and redo step. In addition, `changeset::apply` skips building the
+all-lines `HashMap` in `prepare` when `order.is_none() && lines.is_empty()` and
+updates touched lines in place in `commit` when `order.is_none() &&
+removed.is_empty()`. File-decoded entries still take a rollback snapshot and
+run post-step validation on every step. Reproducible benchmark:
+`cargo test --release --manifest-path src-tauri/Cargo.toml -p stalagmight-core --lib perf_p4_undo_origin -- --ignored --nocapture`.
 
 **Running the comparison.** `perf_bench_5k` / `perf_bench_20k`
 (`core/state/perf_bench_tests.rs`, ignored) time the `AppState` entry points the
@@ -473,6 +585,83 @@ interactive layers (`'circle-opacity-transition': { duration: 0, delay: 0 }`) -
 MapLibre's 300 ms default transition reads as lag on hover feedback. And pointer
 moves are rAF-batched, so only the latest event is processed per frame.
 
+### Section visibility mask over shared geometry
+
+**Files:** `src/store/sectionVisibility.ts`,
+`src/components/Map/surveyLayer/customRender/visibilityMask.ts`,
+`controller.ts`, `surveyCustomLayer.ts`, `labelController.ts`,
+`labelTessellate.ts`, `labelMergeGroups.ts`, `geometryIndex.ts`
+
+Hiding a Section (or clicking a line inside a hidden Section to reveal it
+temporarily) previously compacted all 16 shot typed arrays, 4 station arrays,
+coordinates, and 8 sparse Maps into a new `SurveyData` copy and cached up to 4
+variants per source (measured and closure-adjusted separately). At 100,000 shots
+(9.38 MiB source), 4 cached visibility variants retained 37.49 MiB of extra
+arrays, and every toggle broke `sameSurveyLayout` so `SurveyCustomController`
+ran a full GPU rebuild (~40 MiB `gl.bufferData`), `SurveyGeometryIndex` rebuilt
+its line AABBs, and `SurveyLabelController` rebuilt labels even for off-screen
+Sections.
+
+The map now keeps one shared, uncompacted `SurveyData` (`selectMapSurveyView`)
+and evaluates `hiddenLineIds` as a visibility mask:
+
+- **Geometry (`SurveyCustomController`):** composes `sectionHiddenLines` with
+  `dragHide` on the existing per-vertex `a_hide` attribute. A visibility-only
+  sync skips O(N) layout/anchor scans, patches only the changed lines' `hide`
+  slices in place, coalesces contiguous ranges, and uploads them via
+  `gl.bufferSubData` (`uploadLineHideRange` / `uploadCircleHideRange`) - ~3.1 KiB
+  for a 100-shot line instead of ~40 MiB full rebuild.
+- **Hit index (`SurveyGeometryIndex`):** `SurveyGeometryIndex.sync` reuses the
+  index in place with an O(1) `setHiddenLines` swap when `(surveyData,
+  gpsOrigin)` are unchanged, preserving station lookups and projected AABBs
+  while keeping hidden lines out of picking, overlays, loop closures, measured
+  path tinting, drag previews, and geometry enumeration.
+- **Labels (`SurveyLabelController` / `labelTessellate.ts`):** reuses the
+  geometry controller's cached projection, station lookup, `allReference` mask,
+  and per-line mercator AABBs (`CachedCustomGeometry`), skips hidden lines (and
+  re-elects merged junction representatives onto visible slots), and skips
+  label rebuilds altogether when no changed line intersects `builtViewport`.
+
+### Survey Lookup Indexes and Narrow Store Subscriptions
+
+**Files:** `src/types/survey-index.ts`, `src/utils/findStation.ts`, `src/types/survey-data.ts`, `src/utils/stationIdentity.ts`
+
+Binary-loaded projects keep bulk geometry in flat typed arrays (`SurveyData`)
+and expose `stations` through a read-only `lazyStationArray` `Proxy` that
+materializes a fresh `Station` object on every indexed read. A linear
+`stations.find(...)` or `stations.filter(...)` therefore materializes up to
+every station in the survey on a single lookup; similarly, linear
+`project.lines.find(...)` scans every line on projects with 10,000+ lines.
+
+To keep point lookups O(1) without introducing stale-cache hazards:
+
+- **WeakMap-scoped indexes (`src/types/survey-index.ts`):** station
+  `(line_id, station_index) -> globalIndex`, line `line_id -> Line/LineMetadata`,
+  per-line `(line_id, shot_id) -> globalIndex` (lazy for lines over 32 shots),
+  and `frozenShots` lookups are attached to their immutable backing typed array
+  or array via `WeakMap`. Switching projects, refreshing state, or toggling
+  between measured and closure-adjusted geometry replaces the backing arrays so
+  old indexes are garbage-collected automatically.
+- **Contiguous-range fast path:** each line's stations are stored as a compact
+  `{ kind: 'range', start, count }` entry whenever they appear contiguously in
+  `0..count-1` order (the standard layout), avoiding per-station `Map` entries.
+  Any non-contiguous, gapped, out-of-order, or duplicate-index line promotes
+  transparently to a `Map` while preserving first-match and array-order parity.
+- **Zero-materialization helpers (`src/utils/findStation.ts`):**
+  `lazyStationArray` registers its backing `SurveyData` in a `WeakMap`, so
+  `findStation` materializes only the single matched station, `hasStation`,
+  `getStationDepthRange`, and `getLineDepthRange` materialize zero `Station`
+  objects, `getStationsForLine` / `getStationsForLines` materialize only the
+  requested line(s), and `getZeroDatumStations` scans `stationFlags` and
+  materializes only zero datums. Plain `Station[]` arrays (such as
+  `stationsAdjusted`) share the same O(1) index pattern.
+- **Narrow Zustand selectors:** components and hooks subscribe with explicit
+  field selectors or `useShallow` rather than no-argument `useProjectStore()` /
+  `useUIStore()` calls, preventing unrelated store updates (`isDirty`,
+  `isSaving`, `canUndo`, etc.) from re-rendering inspection panels and
+  re-running lookups. `DetailPanel.perf.test.tsx` pins both zero extra renders
+  and bounded materialization counts.
+
 ### How to profile the frontend
 
 **Dev/Map/Zoom Stats overlays** (`src/components/Map/useMapDevStats.ts` plus
@@ -524,3 +713,61 @@ so a production build stays diagnosable.
 `requestAnimationFrame` average with hysteresis thresholds, but it has no
 consumer; the live FPS readout is `useMapDevStats`' own loop. Do not wire
 adaptive work to it without wiring the hook up first.
+
+## Project Persistence & Display-Toggle I/O
+
+**Files:** `src-tauri/crates/persistence/src/persistence/stalx_v2/{atomic.rs,encode.rs,cached.rs,ignores.rs}`,
+`src-tauri/crates/core/src/core/state/{display_persist.rs,open_file.rs,project_io.rs}`,
+`src-tauri/src/commands/{config.rs,project.rs,recovery.rs}`
+
+Every `.stalx` v2 save and local-only rewrite shares an atomic writer with an
+external-modification guard. On large surveys (12,000-100,000+ shots), four
+sources of redundant work were eliminated:
+
+1. **Bounded streaming guard hashing (`atomic.rs`):** `check_unchanged` (and
+   other fingerprint-only checks in `project_create.rs` and `project_load.rs`)
+   stream-hashes the destination via `Fingerprint::hash_file` using a fixed
+   16 KiB stack buffer instead of allocating a full-file `Vec<u8>`.
+   `write_atomic_slices` also pre-checks destination metadata before staging
+   `<file>.tmp` and computes the output SHA-256 in the same write pass.
+   Bytes-only readers that discard the fingerprint use `read_capped`.
+2. **Single-buffer encoding, single-pass validation, and O(ignores) heap reachability (`encode.rs`, `ignores.rs`, `project_io.rs`):**
+   - `ValidatedProject::validate` proves invariants once so `save_with` and
+     project creation do not run `Project::validate()` a second time inside
+     `encode`.
+   - `encode_validated_with_layout` writes header, body, and history into one
+     pre-sized `Vec<u8>` (removing the old `head` + `body` double-buffer copy),
+     checks ignore reachability with O(ignores) heap and an early-exit scan
+     (O(0) when `ignored_warnings` is empty), and avoids per-line credit maps
+     on creditless lines.
+3. **Zero-copy `CachedV2` local rewrites (`cached.rs`, `open_file.rs`):**
+   `FileState::saved_bytes` holds pre-indexed `CachedV2` slices (built in O(1)
+   from `EncodedLayout` on save, or lazily on the first local rewrite after
+   open). Rewriting `local`, `speleodb`, `history`, or renaming an open project
+   updates only the ~500-byte header/metadata slices and streams the immutable
+   survey body directly via `write_atomic_slices` without re-validating UTF-8,
+   re-tokenizing JSON, or copying the body in RAM.
+4. **Off-UI-thread I/O and coalesced display persistence (`display_persist.rs`, `commands/`):**
+   - `save_project`, `save_project_overwriting`, `set_project_name_for_path`,
+     `merge_projects`, and recovery commands run as `async fn` via
+     `spawn_blocking` off the UI thread.
+   - `save_display_setting` applies the in-memory `FileState.extras.local.display`
+     update synchronously in strict IPC arrival order (guaranteeing
+     last-toggle-wins with ~1-5 us latency and zero disk I/O), and coalesces
+     rapid bursts (120 ms debounce, 400 ms max wait) onto a dedicated background
+     writer that holds only `file_io_lock` across disk I/O (never
+     `AppState::project` or `file`). All other open-file writers serialize on
+     `file_io_lock` and drop `file` across CPU encoding and disk I/O.
+     Toggles that return to the already-on-disk values before flush do zero
+     disk I/O; full saves subsume pending display changes; project close,
+     project switch, and app exit flush durably before teardown.
+
+Regression tests in `crates/persistence/tests/p2_perf_bench.rs` (with a
+counting `GlobalAlloc`) pin bounded heap allocations for `check_unchanged`,
+`CachedV2::with_local` / `write_atomic`, and `encode_validated_with_layout`.
+Run the ignored benchmarks in release with:
+
+```text
+cargo test --manifest-path src-tauri/Cargo.toml --release -p stalagmight-persistence --test p2_perf_bench -- --ignored --nocapture
+cargo test --manifest-path src-tauri/Cargo.toml --release -p stalagmight-core --lib display_persist_tests::p2_appstate_bench -- --ignored --nocapture
+```

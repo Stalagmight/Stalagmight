@@ -3,13 +3,18 @@ import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
-import { useEditingBlocked } from '../../hooks/useEditingBlocked';
+import {
+  useEditingBlocked,
+  useEditingBlockedNotice,
+  notifyIfEditingBlocked,
+} from '../../hooks/useEditingBlocked';
 import { Button } from '../common/Button';
 import { ChevronLeftIcon, CenterMapIcon } from '../common/icons';
 import { BackendProse } from '../common/Prose';
 import { formatFixed } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useActiveStations } from '../../hooks/useActiveStations';
+import { findStation } from '../../utils/findStation';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { normalizeAzimuth, averageAzimuth } from '../../utils/azimuth';
 import {
@@ -25,6 +30,7 @@ import type { Line, Shot, ShotUpdates } from '../../types/project';
 import type { GeometryPreview } from '../../store/uiStore';
 import type { ProjectWarning } from '../../types/commands';
 import { TOAST_KEYS } from '../../utils/toastKeys';
+import { sameClosureId } from '../../utils/closures';
 import { removeClosureAsking } from '../../utils/keptStationActions';
 
 /** Color for the on-map resolution preview ghost (issue #57). */
@@ -291,19 +297,19 @@ export function WarningResolution({
   const { t } = useTranslation();
   const identity = useIdentityLabels();
   const precision = useDecimalPrecision();
-  const { updateShot, deleteShot, resolveWarning, isShotFrozen } = useProjectStore(
+  const { updateShot, deleteShot, resolveWarning } = useProjectStore(
     useShallow((s) => ({
       updateShot: s.updateShot,
       deleteShot: s.deleteShot,
       resolveWarning: s.resolveWarning,
-      isShotFrozen: s.isShotFrozen,
     })),
   );
+  const frozen = useProjectStore((s) => s.isShotFrozen(warning.lineId, warning.shotIndex));
   // The closure a CLOSURE_ACROSS_ONE_SHOT warning is about (#737), looked up by
   // the id the warning carries; its first station is where "Go to" lands.
   const closureStation = useProjectStore((s) => {
     if (warning.closureId === undefined) return undefined;
-    const closure = s.project?.loop_closures.find((lc) => Number(lc.id) === warning.closureId);
+    const closure = s.project?.loop_closures.find((lc) => sameClosureId(lc.id, warning.closureId));
     return closure?.station_a;
   });
   const { setSelection, setDetailPanelTab, triggerCenterOnStation, showToast, setGeometryPreview, triggerZoomToShot, openDialog } = useUIStore(
@@ -318,6 +324,7 @@ export function WarningResolution({
     })),
   );
   const editingBlocked = useEditingBlocked();
+  const editingBlockedNotice = useEditingBlockedNotice();
   // "Ignore" persists to the project database immediately; a never-saved project
   // (deferred initial save) reserves file_path but has no open database yet, so the
   // suppression can't be stored. Gate Ignore on the database actually being open,
@@ -325,7 +332,6 @@ export function WarningResolution({
   const projectSaved = useProjectStore((s) => s.databaseOpen);
   const activeStations = useActiveStations();
 
-  const frozen = isShotFrozen(warning.lineId, warning.shotIndex);
   const geometryDisabled = editingBlocked || frozen;
 
   const [selected, setSelected] = useState<string>('');
@@ -349,8 +355,9 @@ export function WarningResolution({
       id: 'ignore',
       label: t('detailPanel.warnings.resolveOptions.ignore'),
       ignore: true,
-      // Can't persist a suppression with no database yet (unsaved new project).
-      disabled: !projectSaved,
+      // An ignore is persisted survey content: it requires both an open
+      // database (saved project) and an editable state.
+      disabled: !projectSaved || editingBlocked,
     };
     // Errors are never ignorable (issue #57): offer Ignore only for advisory
     // (warning-severity) issues. Spread this where Ignore used to be hardcoded so
@@ -557,13 +564,17 @@ export function WarningResolution({
 
   // Default selection: prefer "Average" (the safe azimuth fix) when offered, and
   // for an inclination in/out warning `pitchDeviationDefault` (average, unless
-  // one leg is a stored 0°), else the first enabled option (falls back to Ignore
-  // when every fix is locked, e.g. a frozen shot in the closure-adjusted view).
-  useEffect(() => {
+  // one leg is a stored 0°), else the first enabled option. Never select a
+  // disabled option (e.g. when read-only disables every fix and Ignore).
+  const preferredEnabledId = () => {
     const enabled = options.filter((o) => !o.disabled);
     const wanted = shot && warning.code === 'PITCH_DEVIATION' ? pitchDeviationDefault(shot) : 'average';
-    const preferred = enabled.find((o) => o.id === wanted) ?? enabled[0] ?? options[options.length - 1];
-    setSelected(preferred?.id ?? '');
+    const preferred = enabled.find((o) => o.id === wanted) ?? enabled[0];
+    return preferred?.id ?? '';
+  };
+
+  useEffect(() => {
+    setSelected(preferredEnabledId());
     if (shot) {
       const rp = recordedPitch(shot);
       setManual({
@@ -587,6 +598,17 @@ export function WarningResolution({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [warning.lineId, warning.shotId, warning.code, warning.closureId]);
 
+  // Keep selection valid across read-only / mode transitions without touching
+  // in-progress manual edits when the selected option remains enabled.
+  useEffect(() => {
+    const current = options.find((o) => o.id === selected);
+    if (!current || current.disabled) {
+      const next = preferredEnabledId();
+      if (next !== selected) setSelected(next);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingBlocked, frozen, projectSaved, options, selected]);
+
   // Strict parse of a manual field (NaN when empty/non-numeric/garbage). Used
   // only by the proposedCreatesError advisory; the proposal math lives in
   // computeProposedRaw (which also uses strictNum), so the advisory and the apply
@@ -601,13 +623,11 @@ export function WarningResolution({
   const preview = useMemo<GeometryPreview | null>(() => {
     if (!shot) return null;
     const opt = options.find((o) => o.id === selected);
-    if (!opt || opt.ignore || opt.navigate || opt.id === 'remove-closure') return null;
+    if (!opt || opt.disabled || opt.ignore || opt.navigate || opt.id === 'remove-closure') return null;
     if (opt.id === 'lrud-abs' || opt.id === 'lrud-clear' || opt.manual === 'lrud') return null;
 
     const stationAt = (stationIndex: number) =>
-      activeStations.find(
-        (s) => s.station_ref.line_id === warning.lineId && s.station_ref.station_index === stationIndex,
-      )?.coordinates;
+      findStation(activeStations, warning.lineId, stationIndex)?.coordinates;
     const start = stationAt(warning.shotIndex);
     const end = stationAt(warning.shotIndex + 1);
     if (!start || !end) return null;
@@ -708,15 +728,22 @@ export function WarningResolution({
     const opt = options.find((o) => o.id === selected);
     if (!opt) return 'failed';
 
+    // Pure navigation (`go-to-station`) is read-only safe; every other option
+    // mutates survey data, persists an ignore, or opens an editing dialog, so
+    // re-check the live edit gate at commit time (e.g. after a mode switch).
+    const isReadOnlyNavigate = Boolean(opt.navigate && opt.id !== 'edit-datum');
+    if (!isReadOnlyNavigate && notifyIfEditingBlocked()) {
+      return 'failed';
+    }
+    if (opt.disabled) return 'failed';
+
     if (opt.ignore) {
-      // The backend can refuse (e.g. the shot no longer exists, or the code is
-      // an error): only count it resolved if it actually persisted (#57 #1).
+      // The backend can refuse (for example, the shot no longer exists, lock
+      // was lost, or the file is read-only): only count it resolved if it
+      // actually persisted. Failure and read-only refusal notices are owned by
+      // `resolveWarning` so a denied ignore never double-toasts.
       const ok = await resolveWarning(warning.lineId, warning.shotId, warning.code);
-      if (!ok) {
-        showToast(t('detailPanel.warnings.resolveFailed'), TOAST_KEYS.WARNING_RESOLVE, 'error');
-        return 'failed';
-      }
-      return 'resolved';
+      return ok ? 'resolved' : 'failed';
     }
 
     if (opt.navigate) {
@@ -899,28 +926,38 @@ export function WarningResolution({
       {!shot ? (
         <div className="px-1 text-sm text-text-secondary">{t('detailPanel.selectionNotFound')}</div>
       ) : (
-        <div className="border-t border-border pt-2 space-y-1" role="radiogroup" aria-label={t('detailPanel.warnings.resolveTitle')}>
-          {options.map((opt) => (
-            <div key={opt.id}>
-              <label
-                className={`flex items-center gap-2 px-1 py-1 rounded text-sm cursor-pointer hover:bg-background-50 ${opt.disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
-              >
-                <input
-                  type="radio"
-                  name="warning-resolution-option"
-                  value={opt.id}
-                  checked={selected === opt.id}
-                  disabled={opt.disabled}
-                  onChange={() => setSelected(opt.id)}
-                  data-testid={`warning-resolution-option-${opt.id}`}
-                />
-                <span className={opt.danger ? 'text-error font-medium' : undefined}>
-                  {opt.label}
-                  {opt.detail && <span className="text-text-secondary"> ({opt.detail})</span>}
-                </span>
-              </label>
-              {/* Inline manual editors, shown when their option is selected. */}
-              {selected === opt.id && opt.manual && (
+        <>
+          {editingBlockedNotice && (
+            <div
+              className="mx-1 mb-2 px-2 py-1.5 rounded bg-background-50 text-xs text-text-secondary"
+              role="status"
+              data-testid="warning-resolution-readonly-notice"
+            >
+              {editingBlockedNotice}
+            </div>
+          )}
+          <div className="border-t border-border pt-2 space-y-1" role="radiogroup" aria-label={t('detailPanel.warnings.resolveTitle')}>
+            {options.map((opt) => (
+              <div key={opt.id}>
+                <label
+                  className={`flex items-center gap-2 px-1 py-1 rounded text-sm ${opt.disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:bg-background-50'}`}
+                >
+                  <input
+                    type="radio"
+                    name="warning-resolution-option"
+                    value={opt.id}
+                    checked={selected === opt.id}
+                    disabled={opt.disabled}
+                    onChange={() => setSelected(opt.id)}
+                    data-testid={`warning-resolution-option-${opt.id}`}
+                  />
+                  <span className={opt.danger ? 'text-error font-medium' : undefined}>
+                    {opt.label}
+                    {opt.detail && <span className="text-text-secondary"> ({opt.detail})</span>}
+                  </span>
+                </label>
+                {/* Inline manual editors, shown when their option is selected and enabled. */}
+                {selected === opt.id && !opt.disabled && opt.manual && (
                 <div className="pl-6 pr-1 pb-1">
                   {opt.manual === 'azimuth' && (
                     <ManualField value={manual.azimuth ?? ''} onChange={(v) => setManual((m) => ({ ...m, azimuth: v }))} unit="°" placeholder={t('detailPanel.warnings.azimuthLabel')} testId={`manual-${opt.id}-azimuth`} />
@@ -980,6 +1017,7 @@ export function WarningResolution({
             </div>
           ))}
         </div>
+        </>
       )}
 
       {/* Footer actions */}

@@ -74,10 +74,10 @@ impl Topology {
         let mut has_duplicate_line_ids = false;
         let mut chains = Vec::with_capacity(lines.len());
         for (position, line) in lines.iter().enumerate() {
-            if line_positions.contains_key(&line.id) {
-                has_duplicate_line_ids = true;
+            if let std::collections::btree_map::Entry::Vacant(e) = line_positions.entry(line.id) {
+                e.insert(position);
             } else {
-                line_positions.insert(line.id, position);
+                has_duplicate_line_ids = true;
             }
             chains.push(line.stations().collect::<Vec<_>>());
         }
@@ -246,6 +246,11 @@ impl Topology {
     /// The first slot of `station` (its address on the wire).
     pub fn first_slot(&self, station: StationId) -> Option<StationRef> {
         self.slots_of(station).first().copied()
+    }
+
+    /// Whether two lines in the model share a `LineId` (only on invalid models).
+    pub(super) fn has_duplicate_line_ids(&self) -> bool {
+        self.dup_slots.is_some()
     }
 
     /// The slot of `station` on line `line` (the first, if an invalid chain

@@ -150,7 +150,7 @@ fn run_model(
         |p, _| f(p),
     );
     match recorded {
-        Ok(()) => CommandResult::success(),
+        Ok(r) => r.into_result(|()| CommandResult::success()),
         Err(failure) => failure,
     }
 }
@@ -703,6 +703,7 @@ fn import_config(index: u32, name: &str, section: Option<String>) -> ImportLineC
         station_external: Vec::new(),
         reverse: false,
         azimuth_reference: None,
+        landed_warnings: Vec::new(),
     }
 }
 

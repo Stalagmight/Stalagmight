@@ -57,7 +57,8 @@ use crate::models::survey::changeset::EntryLimits;
 use crate::models::survey::Project;
 use crate::persistence::migrate::{LegacyError, MigrateError};
 use crate::persistence::stalx_v2::{
-    decode, sniff, DecodeError, DecodeOptions, Fingerprint, Format, History, MAX_PROJECT_FILE_BYTES,
+    decode, open_sniffed, DecodeError, DecodeOptions, Fingerprint, History, OpenedFile,
+    MAX_PROJECT_FILE_BYTES,
 };
 use crate::speleodb::SpeleoDbError;
 
@@ -86,7 +87,7 @@ impl Opened {
     /// read from. Exact only under the `project` guard (every write of ours
     /// to the open file holds it); a file that grew, shrank, changed or went
     /// away does not.
-    fn still_on_disk(&self) -> bool {
+    pub(super) fn still_on_disk(&self) -> bool {
         let (Some(path), Some(expected)) = (
             self.project.file_path.as_deref(),
             self.file.fingerprint.as_ref(),
@@ -95,7 +96,7 @@ impl Opened {
         };
         // Stream SHA-256 directly without allocating a full-file buffer under
         // the `project` mutex (H13 / OPT-02).
-        Fingerprint::hash_file(path, expected.len).is_ok_and(|found| found.same_content(expected))
+        Fingerprint::matches_path(path, expected).unwrap_or(false)
     }
 }
 
@@ -138,6 +139,35 @@ pub(crate) enum NotCommitted {
     /// A reload's session ([`Opened::replacing`]) is no longer the open one:
     /// nothing is replaced, and the open does not read again.
     SessionMoved,
+}
+
+/// How [`AppState::commit_opened_locked`] coordinates `file_io_lock` and
+/// outgoing coalesced display toggles with its caller.
+pub(super) struct CommitOpenIo<'a> {
+    held_io: Option<&'a std::sync::MutexGuard<'a, ()>>,
+    flush_outgoing_display: bool,
+    carry_newer_display_since: Option<u64>,
+}
+
+impl<'a> CommitOpenIo<'a> {
+    fn flush_outgoing() -> Self {
+        Self {
+            held_io: None,
+            flush_outgoing_display: true,
+            carry_newer_display_since: None,
+        }
+    }
+
+    fn in_place_replacement(
+        io_guard: &'a std::sync::MutexGuard<'a, ()>,
+        snapshotted_display_seq: u64,
+    ) -> Self {
+        Self {
+            held_io: Some(io_guard),
+            flush_outgoing_display: false,
+            carry_newer_display_since: Some(snapshotted_display_seq),
+        }
+    }
 }
 
 fn path_text(path: &Path) -> String {
@@ -231,16 +261,15 @@ impl AppState {
     /// Read the project file at `path` into memory (no state changes).
     pub(crate) fn read_project_file(&self, path: &Path) -> Result<Opened, LoadError> {
         let options = DecodeOptions::default();
-        let (bytes, fingerprint) =
-            Fingerprint::read(path, MAX_PROJECT_FILE_BYTES).map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => LoadError::not_found(&path_text(path)),
-                std::io::ErrorKind::PermissionDenied => {
-                    LoadError::permission(e.to_string(), &path_text(path))
-                }
-                _ => LoadError::new("IO", e.to_string()),
-            })?;
-        match sniff(&bytes) {
-            Format::V2 => {
+        let opened = open_sniffed(path, MAX_PROJECT_FILE_BYTES).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => LoadError::not_found(&path_text(path)),
+            std::io::ErrorKind::PermissionDenied => {
+                LoadError::permission(e.to_string(), &path_text(path))
+            }
+            _ => LoadError::new("IO", e.to_string()),
+        })?;
+        match opened {
+            OpenedFile::V2 { bytes, fingerprint } => {
                 let mut decoded = decode(&bytes, &options).map_err(|e| decode_error(path, &e))?;
                 let upgrade = decoded.upgrade();
                 for note in &decoded.notes {
@@ -321,8 +350,7 @@ impl AppState {
                     replacing: None,
                 })
             }
-            Format::Legacy => {
-                drop(bytes);
+            OpenedFile::Legacy { fingerprint } => {
                 let config = self.get_config();
                 let migrated = crate::persistence::migrate::migrate_path_for_app(
                     path,
@@ -356,7 +384,7 @@ impl AppState {
                     replacing: None,
                 })
             }
-            Format::Unknown => Err(LoadError::corrupt(
+            OpenedFile::Unknown { .. } => Err(LoadError::corrupt(
                 "This is not a Stalagmight project file.",
                 &path_text(path),
             )),
@@ -412,7 +440,8 @@ impl AppState {
                 "The project file kept changing while it was opened; opened as last read"
             );
         }
-        self.commit_opened_locked(&mut proj_guard, opened, None);
+        let io = CommitOpenIo::flush_outgoing();
+        self.commit_opened_locked(&mut proj_guard, opened, None, io);
         let revision = self.current_revision();
         drop(proj_guard);
         self.persist_pending_local_state();
@@ -431,6 +460,7 @@ impl AppState {
         proj_guard: &mut Option<Project>,
         opened: Opened,
         carry_from: Option<u64>,
+        io: CommitOpenIo<'_>,
     ) {
         let Opened {
             project,
@@ -438,7 +468,7 @@ impl AppState {
             history,
             history_dropped,
             unrecognised_shot_kinds: _,
-            replacing: _,
+            replacing,
         } = opened;
         // A pull that migrated a legacy revision into this cache path left its
         // conversion notice for the open of the copy it installed
@@ -498,7 +528,65 @@ impl AppState {
         let watermark = file.extras.local.speleodb.inherited_through;
         let read_only = file.extras.read_only.is_some();
         let history_unreadable = history_dropped.is_some();
-        *proj_guard = Some(project);
+        file.path = project.file_path.clone();
+        file.session_id = super::open_file::next_file_session_id();
+        file.persisted_display = file.extras.local.display.clone();
+        let mut follow_up_display = false;
+        {
+            let owned_io;
+            let io_ref = match io.held_io {
+                Some(guard) => guard,
+                None => {
+                    owned_io = self
+                        .file_io_lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    &owned_io
+                }
+            };
+            let same_as_outgoing = {
+                let current = self
+                    .file
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                current
+                    .path
+                    .as_deref()
+                    .zip(project.file_path.as_deref())
+                    .is_some_and(|(a, b)| super::project_io::same_file(a, b))
+            };
+            if io.flush_outgoing_display && replacing.is_none() && !same_as_outgoing {
+                if let Err(error) = self.display_persist.flush_under_io_lock(io_ref) {
+                    tracing::warn!(
+                        error = %error,
+                        purpose = "flush pending display settings before switching projects",
+                        "Could not flush pending display settings before opening next project"
+                    );
+                }
+            } else {
+                self.display_persist.clear_scheduled_work();
+            }
+            if let Some(since_seq) = io.carry_newer_display_since {
+                let current = self
+                    .file
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if current.display_seq > since_seq {
+                    file.extras.local.display = current.extras.local.display.clone();
+                    file.display_seq = 1;
+                    file.local_pending = true;
+                    follow_up_display = true;
+                }
+            }
+            *proj_guard = Some(project);
+            *self
+                .file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = file;
+        }
+        if follow_up_display {
+            let _ = self.display_persist.schedule();
+        }
         {
             let mut session = self
                 .speleodb
@@ -518,10 +606,6 @@ impl AppState {
             .derived
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        *self
-            .file
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = file;
         self.set_history_discarded(false);
         self.note_history_dropped(history_dropped);
         self.sync_undo_depth_limit_for(link.as_ref());
@@ -558,6 +642,13 @@ impl AppState {
     /// Open a project (the executor's `Command::OpenProject` and tests): no
     /// progress events, no canonical-storage guard.
     pub(super) fn open_project(&self, path: PathBuf) -> CommandResult {
+        if self
+            .open_file_path()
+            .as_deref()
+            .is_some_and(|open| super::project_io::same_file(open, &path))
+        {
+            self.flush_display_settings_best_effort();
+        }
         let mut attempt = 1;
         loop {
             let opened = match self.read_project_file(&path) {
@@ -640,11 +731,18 @@ impl AppState {
         {
             return Err(SpeleoDbError::SessionMoved);
         }
+        let io_guard = self
+            .file_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let snapshotted_display_seq = self.with_file(|file| file.display_seq);
         let display = self.outgoing_display(proj_guard.as_ref(), &dest);
         let fingerprint = self.install_prepared(&mut prepared, &dest, display)?;
         let opened = prepared.into_opened(dest.clone(), fingerprint);
         let carry_from = editing.then_some(consent.generation);
-        self.commit_opened_locked(&mut proj_guard, opened, carry_from);
+        let io = CommitOpenIo::in_place_replacement(&io_guard, snapshotted_display_seq);
+        self.commit_opened_locked(&mut proj_guard, opened, carry_from, io);
+        drop(io_guard);
         drop(proj_guard);
         self.persist_pending_local_state();
         self.note_recent_project(&dest);
@@ -664,7 +762,11 @@ impl AppState {
             .get_event_sink()
             .ok_or_else(|| LoadError::internal("EventSink not initialized"))?;
         tracing::info!(path = ?path, purpose = "load project for workspace", "Starting full project load");
-        if self.open_file_path().as_ref() == Some(&path) {
+        if self
+            .open_file_path()
+            .as_deref()
+            .is_some_and(|open| super::project_io::same_file(open, &path))
+        {
             return Err(LoadError::already_open());
         }
         let cancel_token = self.start_new_load();

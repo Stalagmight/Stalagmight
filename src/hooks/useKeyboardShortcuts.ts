@@ -7,7 +7,13 @@ import { useUIStore } from '../store/uiStore';
 import { useProjectStore } from '../store/projectStore';
 import { useGasPlanStore } from '../store/gasPlanStore';
 import { useShallow } from 'zustand/react/shallow';
-import { isEditingBlockedNow, notifyIfFileReadOnly } from './useEditingBlocked';
+import {
+  isEditingBlockedNow,
+  notifyIfFileReadOnly,
+  projectEditRestrictionNow,
+  projectRestrictionReason,
+} from './useEditingBlocked';
+import { showBlockedNotice } from '../utils/blockedNotice';
 import { isNonInteractiveTool, navigationToolsEnabled } from '../utils/toolUtils';
 import { normalizeShortcut, parseKeyEvent } from '../utils/shortcuts';
 import { runFileShortcutAction } from '../utils/fileShortcutActions';
@@ -17,6 +23,7 @@ import { setSource, trackNav } from '../utils/telemetry';
 import type { ShortcutsConfig, ShortcutFeedback } from '../types/config';
 import { defaultConfig } from '../types/config';
 import { TOAST_KEYS, shortcutToastKey } from '../utils/toastKeys';
+import { surveyDataOfStationArray } from '../types/survey-index';
 
 /**
  * Action types that can be triggered by keyboard shortcuts.
@@ -333,7 +340,15 @@ export function useKeyboardShortcuts() {
     showStations: s.showStations,
     showToast: s.showToast,
   })));
-  const { undo, redo, project, stations, config } = useProjectStore();
+  const { undo, redo, project, stations, config } = useProjectStore(
+    useShallow((s) => ({
+      undo: s.undo,
+      redo: s.redo,
+      project: s.project,
+      stations: s.stations,
+      config: s.config,
+    })),
+  );
 
   // Ref for shortcut map - uses ref to avoid stale closures in event handlers
   // Initialize with defaults to handle first render before useEffect runs
@@ -510,10 +525,19 @@ export function useKeyboardShortcuts() {
           return;
         }
         if (stations.length > 0) {
-          const allStations: Selection[] = stations.map((station) => ({
-            type: 'station' as const,
-            stationRef: station.station_ref,
-          }));
+          const data = surveyDataOfStationArray(stations);
+          const allStations: Selection[] = data
+            ? Array.from({ length: data.stationCount }, (_, g) => ({
+                type: 'station' as const,
+                stationRef: {
+                  line_id: data.stationLineIds[g]!,
+                  station_index: data.stationIndices[g]!,
+                },
+              }))
+            : stations.map((station) => ({
+                type: 'station' as const,
+                stationRef: station.station_ref,
+              }));
           selectAll(allStations);
         }
         return;
@@ -623,18 +647,22 @@ export function useKeyboardShortcuts() {
         // the buttons stay available in the closure-adjusted survey view, so the
         // shortcuts do too.
         case 'undo':
+        case 'redo': {
           event.preventDefault();
           if (useUIStore.getState().appMode !== 'survey') break;
-          undo();
+          const restriction = projectEditRestrictionNow();
+          if (restriction !== null) {
+            const reason = projectRestrictionReason(restriction, t);
+            if (reason !== undefined) showBlockedNotice(reason);
+            break;
+          }
+          const { canUndo, canRedo } = useProjectStore.getState();
+          if (action === 'undo' ? !canUndo : !canRedo) break;
+          if (action === 'undo') undo();
+          else redo();
           maybeShowToast(action);
           break;
-
-        case 'redo':
-          event.preventDefault();
-          if (useUIStore.getState().appMode !== 'survey') break;
-          redo();
-          maybeShowToast(action);
-          break;
+        }
 
         // View toggle actions
         case 'toggle_depth_gradient':
@@ -775,6 +803,7 @@ export function useKeyboardShortcuts() {
       toggleSectionsPanel,
       toggleDetailPanel,
       toggleDataTable,
+      t,
     ]
   );
 

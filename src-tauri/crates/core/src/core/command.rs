@@ -386,7 +386,7 @@ pub const EDIT_DISABLED_CODE: &str = "EDIT_DISABLED";
 /// the plain read-only notice. NOT a correctness guard - the release-time fence + a
 /// 403 on push are - so a transient re-verify failure never emits this (it lets the
 /// edit through and the fence catches any real conflict).
-pub(crate) const EDIT_REVERIFY_DIVERGED_CODE: &str = "EDIT_REVERIFY_DIVERGED";
+pub const EDIT_REVERIFY_DIVERGED_CODE: &str = "EDIT_REVERIFY_DIVERGED";
 
 /// One line whose station numbering an operation reversed, together with the
 /// shot count `N` that was IN FORCE at that reverse - the divisor the mirror
@@ -664,6 +664,14 @@ pub struct CommandResult {
     /// above.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub identities: Option<crate::models::IdentityNotice>,
+    /// Set when the command succeeded without changing the open project (e.g.,
+    /// reapplying an unchanged colour, unchanged settings, empty import, or
+    /// renaming a closed file), so the frontend skips dirty/autosave/refresh.
+    ///
+    /// `Option<bool>`, only ever `Some(true)`, so `skip_serializing_if` keeps
+    /// the key absent on real edits and ts-rs emits `no_change?: boolean`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub no_change: Option<bool>,
 }
 
 /// What one holder-checked release of the open project's lock came to (see
@@ -760,6 +768,7 @@ impl CommandResult {
             legacy_converted: None,
             speleodb_unpushed_cleared: None,
             identities: None,
+            no_change: None,
         }
     }
 
@@ -782,6 +791,7 @@ impl CommandResult {
             legacy_converted: None,
             speleodb_unpushed_cleared: None,
             identities: None,
+            no_change: None,
         }
     }
 
@@ -796,6 +806,26 @@ impl CommandResult {
     pub fn with_identities(mut self, notice: crate::models::IdentityNotice) -> Self {
         self.identities = (!notice.is_empty()).then_some(notice);
         self
+    }
+
+    /// Record that this command succeeded without changing the open project.
+    /// `Some(false)` is never produced; use [`Self::with_changed`] when the
+    /// verdict is a boolean.
+    #[must_use]
+    pub fn with_no_change(mut self) -> Self {
+        self.no_change = Some(true);
+        self
+    }
+
+    /// Keep `no_change` absent when `changed` is `true`, or stamp `Some(true)`
+    /// when `changed` is `false`.
+    #[must_use]
+    pub fn with_changed(self, changed: bool) -> Self {
+        if changed {
+            self
+        } else {
+            self.with_no_change()
+        }
     }
 
     /// Attach a created line ID to this result.
@@ -1773,6 +1803,7 @@ mod tests {
             "unlinked_copy_path",
             "reversed_lines",
             "import_receipt",
+            "no_change",
         ] {
             assert!(
                 !empty.contains_key(absent),
@@ -1801,6 +1832,23 @@ mod tests {
         assert!(
             decl.contains("line_ids: Array<number>"),
             "line_ids must stay a required array to match the wire above: {decl}"
+        );
+        assert!(
+            decl.contains("no_change?: boolean"),
+            "no_change must generate as an optional boolean: {decl}"
+        );
+        let unchanged = CommandResult::success().with_no_change();
+        let unchanged_json = serde_json::to_string(&unchanged).unwrap();
+        assert!(
+            unchanged_json.contains("\"no_change\":true"),
+            "no_change: Some(true) must serialize on the wire: {unchanged_json}"
+        );
+        let back_unchanged: CommandResult = serde_json::from_str(&unchanged_json).unwrap();
+        assert_eq!(back_unchanged.no_change, Some(true));
+        assert_eq!(CommandResult::success().with_changed(true).no_change, None);
+        assert_eq!(
+            CommandResult::success().with_changed(false).no_change,
+            Some(true)
         );
         assert!(
             decl.contains("reversed_lines?:"),
@@ -2230,5 +2278,38 @@ mod tests {
         receipt.cap_warnings();
 
         assert_eq!(receipt.warnings, vec!["short warning".to_string()]);
+    }
+
+    #[test]
+    fn cap_warnings_preserves_overflow_total_across_double_cap_and_sanitizes() {
+        let mut receipt = blank_receipt();
+        receipt.warnings = (0..100).map(|i| format!("exec warning {i}")).collect();
+        // First cap (as `receipt_of` does): 50 entries + "... and 50 more warnings".
+        receipt.cap_warnings();
+        assert_eq!(receipt.warnings.len(), 51);
+        assert_eq!(receipt.warnings[50], "... and 50 more warnings");
+
+        // Second cap (as `decorate_receipt` does after prepending 2 converter
+        // warnings, including bidi override / control characters).
+        let mut result = CommandResult::success().with_import_receipt(receipt);
+        decorate_receipt(
+            &mut result,
+            "Compass",
+            std::path::Path::new("test.dat"),
+            1,
+            None,
+            vec![
+                "conv\u{202E}bidi\x00warn 0".to_string(),
+                "conv warn 1".to_string(),
+            ],
+        );
+        let final_receipt = result.import_receipt.unwrap();
+        assert_eq!(final_receipt.warnings.len(), 51);
+        assert_eq!(final_receipt.warnings[0], "convbidiwarn 0");
+        assert_eq!(final_receipt.warnings[1], "conv warn 1");
+        assert_eq!(
+            final_receipt.warnings[50], "... and 52 more warnings",
+            "second cap must accumulate the prior 50 omitted warnings plus the 2 newly truncated"
+        );
     }
 }

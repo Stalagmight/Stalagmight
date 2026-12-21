@@ -29,8 +29,9 @@ use crate::models::survey::Project;
 use crate::models::SpeleoLink;
 use crate::persistence::migrate::{LegacyError, LegacyParity, MigrateError};
 use crate::persistence::stalx_v2::{
-    decode, encode, rewrite_local, rewrite_local_keeping_history, sniff, DecodeError, DecodeNote,
-    DecodeOptions, EncodeError, Extras, Fingerprint, Format, History, LocalState, Mode,
+    decode, encode, read_v2_or_sniff, rewrite_local, rewrite_local_keeping_history, DecodeError,
+    DecodeNote, DecodeOptions, EncodeError, Extras, Fingerprint, History, LocalState, Mode,
+    SniffedRead,
 };
 use crate::speleodb::SpeleoDbError;
 
@@ -265,8 +266,8 @@ impl AppState {
         undo: InheritedUndo,
         options: &DecodeOptions,
     ) -> Result<PreparedDownload, SpeleoDbError> {
-        let (bytes, _) =
-            Fingerprint::read(source, options.max_file_bytes).map_err(|e| match e.kind() {
+        let read =
+            read_v2_or_sniff(source, options.max_file_bytes).map_err(|e| match e.kind() {
                 std::io::ErrorKind::InvalidData => {
                     SpeleoDbError::Parse(format!("the downloaded project file was refused: {e}"))
                 }
@@ -274,8 +275,8 @@ impl AppState {
             })?;
         let mut conversion = None;
         let mut upgrade_pending = false;
-        let (project, mut extras, original, unreadable, legacy_parity) = match sniff(&bytes) {
-            Format::V2 => {
+        let (project, mut extras, original, unreadable, legacy_parity) = match read {
+            SniffedRead::V2 { bytes, .. } => {
                 let mut decoded = decode(&bytes, options).map_err(|e| decode_refusal(&e))?;
                 let mut unreadable = decoded
                     .notes
@@ -322,8 +323,7 @@ impl AppState {
                 }
                 (decoded.project, decoded.extras, original, unreadable, None)
             }
-            Format::Legacy => {
-                drop(bytes);
+            SniffedRead::Legacy => {
                 let config = self.get_config();
                 let migrated = crate::persistence::migrate::migrate_untrusted_path_for_app(
                     source,
@@ -362,7 +362,7 @@ impl AppState {
                     Some(migrated.extras.legacy_parity),
                 )
             }
-            Format::Unknown => {
+            SniffedRead::Unknown { .. } => {
                 return Err(SpeleoDbError::Parse(
                     "the downloaded project file was refused: it is not a Stalagmight project"
                         .to_owned(),
@@ -486,6 +486,12 @@ impl AppState {
                 });
             }
         }
+        // Serialize against background display-settings writes to `dest` and
+        // `<dest>.tmp` across the whole install + close span.
+        let io_guard = self
+            .file_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // The open copy's toggles in memory are the authority for its own file.
         let display = if replaces_open {
             self.with_file(|file| file.display_settings().clone())
@@ -510,11 +516,12 @@ impl AppState {
                     notice,
                 });
         if replaces_open {
-            self.close_open_project_locked(&mut project);
+            self.close_open_project_under_io_lock(&mut project, &io_guard, false);
         } else {
             // Installing a cache is itself a completed mutation, even from home.
             self.bump_speleodb_session();
         }
+        drop(io_guard);
         Ok(())
     }
 }

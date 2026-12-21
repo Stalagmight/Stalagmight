@@ -127,7 +127,7 @@ impl AppState {
             },
         );
         match result {
-            Ok(head) => {
+            Ok(recorded) => recorded.into_result(|head| {
                 tracing::info!(
                     line_id,
                     shot_id,
@@ -136,7 +136,7 @@ impl AppState {
                     "Split shot at distance completed"
                 );
                 CommandResult::success().with_shot_id(head)
-            }
+            }),
             Err(failure) => failure,
         }
     }

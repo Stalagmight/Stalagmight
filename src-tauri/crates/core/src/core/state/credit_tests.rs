@@ -121,7 +121,7 @@ fn run_model(
         |p, _| f(p),
     );
     match recorded {
-        Ok(()) => CommandResult::success(),
+        Ok(r) => r.into_result(|()| CommandResult::success()),
         Err(failure) => failure,
     }
 }
@@ -590,6 +590,7 @@ fn import_config(shots: Vec<ShotData>, surveyors: Option<Vec<Person>>) -> Import
         station_external: Vec::new(),
         reverse: false,
         azimuth_reference: None,
+        landed_warnings: Vec::new(),
     }
 }
 

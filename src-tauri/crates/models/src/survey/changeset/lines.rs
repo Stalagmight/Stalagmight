@@ -58,6 +58,16 @@ impl LineChange {
         };
         this.is_some() || other.as_ref().is_none_or(|side| side.line.is_none())
     }
+
+    /// `(line_id, shot_count)` if this change reverses the line end to end.
+    pub(crate) fn reversed_line(&self) -> Option<(LineId, u32)> {
+        let after = self.after.as_ref()?;
+        let [super::shots::Seg::Copy(run)] = after.s.as_slice() else {
+            return None;
+        };
+        (run.line == self.id && run.mode.reversed() && run.n == after.n)
+            .then_some((self.id, after.n))
+    }
 }
 
 /// A whole line's metadata (a created or deleted line).

@@ -232,18 +232,26 @@ impl IdentityReport {
     /// Fill [`Self::hidden`] from the comments `after` hides that `before`
     /// showed, leaving out those `restored` already names.
     pub(super) fn with_hidden(mut self, before: &Project, after: &Project) -> Self {
-        for restored in &mut self.restored {
-            if restored.old_home_line.is_none() {
-                restored.old_home_line = before.home_line(restored.old);
+        if self.restored.iter().any(|r| r.old_home_line.is_none()) {
+            let before_records = RecordIndex::of(before);
+            for restored in &mut self.restored {
+                if restored.old_home_line.is_none() {
+                    restored.old_home_line = before_records.home_line(before, restored.old);
+                }
             }
         }
         let mut hidden = after.hidden_comments(before);
-        hidden.retain(|h| {
-            !self
+        if !self.restored.is_empty() && !hidden.is_empty() {
+            let restored_hidden: HashSet<StationId> = self
                 .restored
                 .iter()
-                .any(|r| r.old == h.station && r.comment_hidden.is_some())
-        });
+                .filter(|r| r.comment_hidden.is_some())
+                .map(|r| r.old)
+                .collect();
+            if !restored_hidden.is_empty() {
+                hidden.retain(|h| !restored_hidden.contains(&h.station));
+            }
+        }
         self.hidden = hidden;
         self
     }
@@ -334,6 +342,17 @@ impl RecordIndex {
             .into_iter()
             .filter(|&line| !self.names(node, line))
             .collect()
+    }
+
+    /// The home line of `node` (its first native line in the model's line
+    /// order, [`Project::home_line`]), without allocating the native-line list.
+    pub fn home_line(&self, project: &Project, node: StationId) -> Option<LineId> {
+        project
+            .topology()
+            .slots_of(node)
+            .iter()
+            .map(|slot| slot.line_id)
+            .find(|&line| !self.names(node, line))
     }
 }
 
@@ -447,7 +466,22 @@ impl Project {
     /// The home line of the identity `identity` holds (RS 2): its first
     /// native line in the model's line order. Only picks a dot's colour.
     pub fn home_line(&self, identity: StationId) -> Option<LineId> {
-        self.native_lines(identity).into_iter().next()
+        let topology = self.topology();
+        match self
+            .stations
+            .get(&identity)
+            .filter(|s| !s.archived.is_empty())
+        {
+            Some(station) => {
+                let named = named_lines(station);
+                topology
+                    .slots_of(identity)
+                    .iter()
+                    .map(|slot| slot.line_id)
+                    .find(|line| !named.contains(line))
+            }
+            None => topology.first_slot(identity).map(|slot| slot.line_id),
+        }
     }
 
     /// Whether a slot is foreign (RS 2): its line is not a native line of
@@ -497,19 +531,6 @@ impl Project {
         out
     }
 
-    /// The comment the identity `id` holds, a node's or a record's.
-    fn stored_comment(&self, id: StationId) -> Option<&str> {
-        match self.stations.get(&id) {
-            Some(s) => s.comment.as_deref(),
-            None => self
-                .stations
-                .values()
-                .flat_map(|s| &s.archived)
-                .find(|r| r.id == id)
-                .and_then(|r| r.comment.as_deref()),
-        }
-    }
-
     /// The comments this state (after an op) hides that `before` showed
     /// (RS 12): each identity that showed a comment on some slot in
     /// `before` and is shown with it on none now, while the comment is kept
@@ -528,38 +549,140 @@ impl Project {
             return Vec::new();
         }
         let shown_after = self.shown_comments();
-        let mut out = Vec::new();
-        for (&id, &text) in &shown_before {
-            if shown_after.get(&id) == Some(&text) {
-                continue;
+        let changed: Vec<(StationId, &str)> = shown_before
+            .iter()
+            .filter(|&(&id, &text)| shown_after.get(&id) != Some(&text))
+            .map(|(&id, &text)| (id, text))
+            .collect();
+        if changed.is_empty() {
+            return Vec::new();
+        }
+
+        // Build pass indexes once so many changed comments stay strictly
+        // linear in total comment bytes + stations + archived records, even
+        // when surviving comments contain many newlines.
+        let mut changed_index: HashMap<&str, usize> = HashMap::new();
+        let mut unique_texts: Vec<&str> = Vec::new();
+        for &(_, text) in &changed {
+            if let std::collections::hash_map::Entry::Vacant(slot) = changed_index.entry(text) {
+                slot.insert(unique_texts.len());
+                unique_texts.push(text);
             }
-            let shown_elsewhere = shown_after.iter().any(|(&other, &now)| {
-                other != id
-                    && holds_text(now, text)
-                    && before
-                        .stored_comment(other)
-                        .is_none_or(|was| !holds_text(was, text))
-            });
+        }
+        let before_archived = archived_comment_index(before);
+        let after_archived = archived_comment_index(self);
+        let before_stored = |id: StationId| stored_comment_in(before, &before_archived, id);
+        let after_stored = |id: StationId| stored_comment_in(self, &after_archived, id);
+
+        // Index identities in `shown_after` that newly hold any changed text
+        // (verbatim, or as a Combine "Both" newline prefix/suffix via linear
+        // byte tries so newline-dense comments never trigger quadratic hashing).
+        let mut shown_elsewhere_holders: Vec<Option<(StationId, Option<StationId>)>> =
+            vec![None; unique_texts.len()];
+        let has_newline_surviving = shown_after.values().any(|s| s.as_bytes().contains(&b'\n'));
+        let tries = has_newline_surviving.then(|| {
+            let mut prefix = ByteTrie::new();
+            let mut suffix = ByteTrie::new();
+            for (idx, &text) in unique_texts.iter().enumerate() {
+                prefix.insert(text.as_bytes().iter().copied(), idx);
+                suffix.insert(text.as_bytes().iter().rev().copied(), idx);
+            }
+            (prefix, suffix)
+        });
+        let mut record_elsewhere = |text_idx: usize, other: StationId| {
+            let text = unique_texts[text_idx];
+            if before_stored(other).is_some_and(|was| holds_text(was, text)) {
+                return;
+            }
+            record_two_slot(&mut shown_elsewhere_holders[text_idx], other);
+        };
+        for (&other, &now) in &shown_after {
+            if let Some(&text_idx) = changed_index.get(now) {
+                record_elsewhere(text_idx, other);
+            }
+            if let Some((prefix, suffix)) = &tries {
+                let bytes = now.as_bytes();
+                if bytes.contains(&b'\n') {
+                    // Prefix matches where the byte immediately after is '\n'.
+                    let mut node = 0usize;
+                    if let Some(text_idx) = prefix.terminal(node) {
+                        if bytes.first() == Some(&b'\n') {
+                            record_elsewhere(text_idx, other);
+                        }
+                    }
+                    for (i, &b) in bytes.iter().enumerate() {
+                        let Some(next) = prefix.step(node, b) else {
+                            break;
+                        };
+                        node = next;
+                        if let Some(text_idx) = prefix.terminal(node) {
+                            if bytes.get(i + 1) == Some(&b'\n') {
+                                record_elsewhere(text_idx, other);
+                            }
+                        }
+                    }
+                    // Suffix matches where the byte immediately before is '\n'.
+                    let mut node = 0usize;
+                    if let Some(text_idx) = suffix.terminal(node) {
+                        if bytes.last() == Some(&b'\n') {
+                            record_elsewhere(text_idx, other);
+                        }
+                    }
+                    for (i, &b) in bytes.iter().enumerate().rev() {
+                        let Some(next) = suffix.step(node, b) else {
+                            break;
+                        };
+                        node = next;
+                        if let Some(text_idx) = suffix.terminal(node) {
+                            if i > 0 && bytes[i - 1] == b'\n' {
+                                record_elsewhere(text_idx, other);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // One pass over every live and archived identity in `self` (in
+        // `stations.values()` then `archived` order) to find comments moved to
+        // another identity by a restore.
+        let mut moved_holders: Vec<Option<(StationId, Option<StationId>)>> =
+            vec![None; unique_texts.len()];
+        for station in self.stations.values() {
+            let entries = std::iter::once((station.id, station.comment.as_deref())).chain(
+                station
+                    .archived
+                    .iter()
+                    .map(|r| (r.id, r.comment.as_deref())),
+            );
+            for (other, comment) in entries {
+                let Some(comment) = comment else {
+                    continue;
+                };
+                let Some(&text_idx) = changed_index.get(comment) else {
+                    continue;
+                };
+                let text = unique_texts[text_idx];
+                if before_stored(other) != Some(text) {
+                    record_two_slot(&mut moved_holders[text_idx], other);
+                }
+            }
+        }
+
+        let mut before_homes: HashMap<StationId, Option<LineId>> = HashMap::new();
+        let mut out = Vec::new();
+        for (id, text) in changed {
+            let text_idx = changed_index[text];
+            let shown_elsewhere = shown_elsewhere_holders[text_idx]
+                .is_some_and(|(first, second)| first != id || second.is_some());
             if shown_elsewhere {
                 continue;
             }
-            let held_by = if self.stored_comment(id) == Some(text) {
+            let held_by = if after_stored(id) == Some(text) {
                 Some(id)
             } else {
-                // Moved by a restore: the identity that holds it now and did
-                // not before.
-                self.stations
-                    .values()
-                    .flat_map(|s| {
-                        std::iter::once((s.id, s.comment.as_deref()))
-                            .chain(s.archived.iter().map(|r| (r.id, r.comment.as_deref())))
-                    })
-                    .find(|&(other, comment)| {
-                        other != id
-                            && comment == Some(text)
-                            && before.stored_comment(other) != Some(text)
-                    })
-                    .map(|(other, _)| other)
+                moved_holders[text_idx]
+                    .and_then(|(first, second)| if first == id { second } else { Some(first) })
             };
             let Some(held_by) = held_by else { continue };
             if shown_after.get(&held_by) == Some(&text) {
@@ -568,10 +691,13 @@ impl Project {
             let Some(station) = before.stations.get(&id) else {
                 continue;
             };
+            let home_line = *before_homes
+                .entry(id)
+                .or_insert_with(|| before.home_line(id));
             out.push(HiddenComment {
                 station: id,
                 name: station.name.clone(),
-                home_line: before.home_line(id),
+                home_line,
                 comment: text.to_string(),
                 held_by,
             });
@@ -761,6 +887,27 @@ impl Project {
         if map.is_empty() {
             return;
         }
+        // Scope shot rewrites to the lines that actually carry a rekeyed
+        // station (falling back to all lines only on invalid duplicate-id
+        // models where `line_position` sees only the first line).
+        let touched_lines: Option<Vec<usize>> = {
+            let topology = self.topology();
+            if topology.has_duplicate_line_ids() {
+                None
+            } else {
+                let mut positions: Vec<usize> = Vec::new();
+                for &old in map.keys() {
+                    for line_id in topology.lines_of(old) {
+                        if let Some(pos) = topology.line_position(line_id) {
+                            positions.push(pos);
+                        }
+                    }
+                }
+                positions.sort_unstable();
+                positions.dedup();
+                Some(positions)
+            }
+        };
         let rekey = |id: &mut StationId| {
             if let Some(&new) = map.get(id) {
                 *id = new;
@@ -775,12 +922,29 @@ impl Project {
             self.stations.insert(station.id, station);
         }
         self.drop_caches();
-        for line in &mut self.lines {
-            rekey(&mut line.start);
-            for shot in &mut line.shots {
-                rekey(&mut shot.to);
+        match touched_lines {
+            Some(positions) => {
+                for pos in positions {
+                    if let Some(line) = self.lines.get_mut(pos) {
+                        rekey(&mut line.start);
+                        for shot in &mut line.shots {
+                            rekey(&mut shot.to);
+                        }
+                    }
+                }
             }
-            if line.hand_moves.keys().any(|id| map.contains_key(id)) {
+            None => {
+                for line in &mut self.lines {
+                    rekey(&mut line.start);
+                    for shot in &mut line.shots {
+                        rekey(&mut shot.to);
+                    }
+                }
+            }
+        }
+        for line in &mut self.lines {
+            if !line.hand_moves.is_empty() && line.hand_moves.keys().any(|id| map.contains_key(id))
+            {
                 let hands = std::mem::take(&mut line.hand_moves);
                 line.hand_moves = hands
                     .into_iter()
@@ -833,15 +997,39 @@ impl Project {
             })
             .map(|(&id, _)| id)
             .collect();
+        if lacking.is_empty() {
+            return Vec::new();
+        }
+        // Measure lines once and batch disjoint rekeys in one walk instead of
+        // re-summing shots and rebuilding topology per restored node.
+        let lengths = self.measured_lengths();
         let mut out = Vec::with_capacity(lacking.len());
+        let mut rekeys: Vec<(StationId, StationId)> = Vec::with_capacity(lacking.len());
+        let mut pending_old: HashSet<StationId> = HashSet::with_capacity(lacking.len());
+        let mut pending_new: HashSet<StationId> = HashSet::with_capacity(lacking.len());
         for node in lacking {
             let Some(station) = self.stations.get(&node) else {
                 continue;
             };
             let candidates = station.top_records_with_lines();
-            let Some(chosen) = self.rule_k(candidates) else {
+            let Some(chosen) = Self::rule_k_measured(&lengths, candidates) else {
                 continue;
             };
+            // On any valid model (invariant A1), every restored record id is
+            // unique and unused. On a broken file with an A1 id collision,
+            // flush pending rekeys and fall back to sequential `rekey_node` so
+            // salvage behaviour stays identical.
+            let collides = chosen != node
+                && (self.stations.contains_key(&chosen)
+                    || pending_new.contains(&chosen)
+                    || pending_new.contains(&node)
+                    || pending_old.contains(&chosen));
+            if collides && !rekeys.is_empty() {
+                self.rekey_nodes(&rekeys);
+                rekeys.clear();
+                pending_old.clear();
+                pending_new.clear();
+            }
             let Some(station) = self.stations.get_mut(&node) else {
                 continue;
             };
@@ -862,7 +1050,13 @@ impl Project {
             }
             let comment_hidden = old.comment.clone().filter(|c| !c.is_empty());
             let old_name = old.name.clone();
-            self.rekey_node(node, record.id);
+            if collides {
+                self.rekey_node(node, record.id);
+            } else if node != record.id {
+                rekeys.push((node, record.id));
+                pending_old.insert(node);
+                pending_new.insert(record.id);
+            }
             out.push(RestoredIdentity {
                 old: node,
                 old_name,
@@ -871,6 +1065,9 @@ impl Project {
                 comment_moved,
                 comment_hidden,
             });
+        }
+        if !rekeys.is_empty() {
+            self.rekey_nodes(&rekeys);
         }
         out
     }
@@ -905,6 +1102,97 @@ impl Project {
             }
         }
         dropped
+    }
+}
+
+/// First archived record's comment for each archived record id, in
+/// `stations.values()` then `archived` order (matches the per-id fallback scan).
+fn archived_comment_index(project: &Project) -> HashMap<StationId, Option<&str>> {
+    let mut map = HashMap::new();
+    for station in project.stations.values() {
+        for record in &station.archived {
+            map.entry(record.id).or_insert(record.comment.as_deref());
+        }
+    }
+    map
+}
+
+/// The comment the identity `id` holds, a live node's or an archived record's.
+fn stored_comment_in<'a>(
+    project: &'a Project,
+    archived: &HashMap<StationId, Option<&'a str>>,
+    id: StationId,
+) -> Option<&'a str> {
+    match project.stations.get(&id) {
+        Some(s) => s.comment.as_deref(),
+        None => archived.get(&id).copied().flatten(),
+    }
+}
+
+/// Compact byte trie for linear-time prefix/suffix matching of comment parts
+/// bounded by `'\n'`. Each node keeps sorted `(byte, child)` edges so step is
+/// `O(log 256) = O(1)` and total build/scan cost is strictly linear in bytes.
+struct ByteTrie {
+    nodes: Vec<ByteTrieNode>,
+}
+
+#[derive(Default)]
+struct ByteTrieNode {
+    children: Vec<(u8, usize)>,
+    terminal: Option<usize>,
+}
+
+impl ByteTrie {
+    fn new() -> Self {
+        Self {
+            nodes: vec![ByteTrieNode::default()],
+        }
+    }
+
+    fn insert(&mut self, bytes: impl IntoIterator<Item = u8>, value: usize) {
+        let mut node = 0usize;
+        for b in bytes {
+            let next = match self.nodes[node]
+                .children
+                .binary_search_by_key(&b, |&(edge, _)| edge)
+            {
+                Ok(idx) => self.nodes[node].children[idx].1,
+                Err(idx) => {
+                    let child = self.nodes.len();
+                    self.nodes.push(ByteTrieNode::default());
+                    self.nodes[node].children.insert(idx, (b, child));
+                    child
+                }
+            };
+            node = next;
+        }
+        self.nodes[node].terminal = Some(value);
+    }
+
+    fn step(&self, node: usize, byte: u8) -> Option<usize> {
+        let children = &self.nodes[node].children;
+        children
+            .binary_search_by_key(&byte, |&(edge, _)| edge)
+            .ok()
+            .map(|idx| children[idx].1)
+    }
+
+    fn terminal(&self, node: usize) -> Option<usize> {
+        self.nodes[node].terminal
+    }
+}
+
+/// Record up to two distinct station ids per text index in encounter order.
+/// Two distinct ids suffice to answer "does any `other != id` hold this text?"
+/// and "what is the first `other != id` holding this text?" in O(1).
+fn record_two_slot(slot: &mut Option<(StationId, Option<StationId>)>, id: StationId) {
+    match slot {
+        Some((first, second)) => {
+            if *first != id && second.is_none() {
+                *second = Some(id);
+            }
+        }
+        None => *slot = Some((id, None)),
     }
 }
 

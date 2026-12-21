@@ -116,6 +116,9 @@ type E2EWindow = {
     uiStore: {
       getState: () => { appMode: string; activeTool: string; setActiveTool: (t: string) => void };
     };
+    projectStore?: {
+      getState: () => { refreshUndoState: () => Promise<void> };
+    };
     gasPlanStore: {
       getState: () => {
         origin: StationRefLite | null;
@@ -1405,6 +1408,23 @@ test.describe('Gas planning', () => {
             window as unknown as { __MOCK_GET_UNDO_REDO_CALLS__: () => string[] }
           ).__MOCK_GET_UNDO_REDO_CALLS__(),
       );
+
+    // Make both stacks available (and keep them available across refreshUndoState)
+    // so the Plan and Export checks prove the appMode guard (not the empty-stack
+    // guard) blocks Ctrl+Z/Ctrl+Y, and the Survey positive control dispatches both.
+    await page.evaluate(async () => {
+      const internals = (
+        window as unknown as {
+          __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+        }
+      ).__TAURI_INTERNALS__;
+      const originalInvoke = internals.invoke;
+      internals.invoke = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'can_undo' || cmd === 'can_redo') return true;
+        return originalInvoke(cmd, args);
+      };
+      await (window as unknown as E2EWindow).__E2E_TEST__?.projectStore?.getState().refreshUndoState();
+    });
 
     await enterPlanMode(page);
     await page.evaluate(() =>

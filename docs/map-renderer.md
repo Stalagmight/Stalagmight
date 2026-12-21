@@ -62,35 +62,47 @@ state, no errors, blank layer. That failure has already been paid for once.
 ## From store state to GPU
 
 `SurveyLayer.flushUpdate` picks the active geometry (measured or
-closure-adjusted, via `store/geometrySelectors.selectActiveSurveyData`) without
-the lines of hidden Sections (`store/sectionVisibility.selectMapSurveyData`: a
-compacted copy, cached per source, the source itself when nothing is hidden, so
-geometry, labels, picking and closures all leave those lines out), rebuilds
-the hit index, and calls `syncCustomRender`, which assembles a
-`DisplayColorContext` and syncs the geometry and label controllers. All of it is
-synchronous - no worker, no tile cut - which is why an edit repaints in the same
-frame. `SurveyCustomController.sync` then picks one of three tiers, cheapest
+closure-adjusted) and the hidden-line set via
+`store/sectionVisibility.selectMapSurveyView` - one shared, uncompacted
+`SurveyData` plus the memoized `MapHiddenLines` mask (zero filtered copies or
+LRU variants). `resolveIssueRender` stays on the full uncompacted `SurveyData`
+so warnings at physical merged junctions remain stable and hit its `WeakMap`
+cache across Section toggles. `SurveyGeometryIndex.sync` reuses the hit index in
+place with an O(1) mask swap when `(surveyData, gpsOrigin)` are unchanged, and
+`syncCustomRender` assembles a `DisplayColorContext` and syncs the geometry and
+label controllers with `hiddenLineIds`. All of it is synchronous - no worker,
+no tile cut - which is why an edit or Section toggle repaints in the same
+frame. `SurveyCustomController.sync` then picks one of four tiers, cheapest
 first:
 
-1. **Incremental** (`incremental.ts::planIncrementalUpdate`): the SoA layout is
+1. **Visibility-only** (`controller.tryVisibilityOnly`): `SurveyData` identity,
+   GPS origin, and color globals are unchanged (hiding/showing a Section,
+   temporary reveal on click, or a style-size update). Skips O(N) layout/anchor
+   scans, flips only the changed lines' `a_hide` vertices in place via
+   `visibilityMask.applyHiddenLinesToBuffers`, and sub-uploads the coalesced
+   ranges via `gl.bufferSubData` (`uploadLineHideRange` /
+   `uploadCircleHideRange`).
+2. **Incremental** (`incremental.ts::planIncrementalUpdate`): the SoA layout is
    unchanged (same line sequence, same shot ids per slot, same station
    mapping), color globals are unchanged, and the anchor and GPS origin held, so
    only the dirty lines' vertex ranges are re-emitted and `bufferSubData`'d.
    Bails if more than half the lines are dirty.
-2. **Color-only** (`planColorOnlyUpdate`): geometry byte-stable but the color
+3. **Color-only** (`planColorOnlyUpdate`): geometry byte-stable but the color
    globals changed - overlay enter/exit, theme swap, depth or severity toggle.
    Recomputes the four color arrays through the same resolvers, re-uploads only
    those buffers.
-3. **Full build** (`controller.build`): reproject, tessellate, pack, swap.
+4. **Full build** (`controller.build`): reproject, tessellate, pack, swap.
 
-Both fast paths refuse to run when a build-time exclusion is active, because
+The fast paths refuse to run when a build-time exclusion is active, because
 compaction breaks the global-station-index to vertex-slot mapping they rely on.
 Beside them, three side channels rewrite only a per-vertex **flag** array and
 re-upload it, never touching positions or colors:
 
 - `setDimming` - anchored lines and immovable features during move tools.
-- `setDragHide` - the moving features during a drag; they stay in the buffers
-  and the shader collapses the marked vertices to a clipped point.
+- `setDragHide` - the moving features during a drag; composed with the hidden
+  Section mask onto the same `a_hide` attribute so ending a drag never unhides
+  hidden Sections, and both stay in the buffers while the shader collapses the
+  marked vertices to a clipped point.
 - `setHighlight` / `setLineHover` / `setLineSelect` - three setters over one
   array, merged into one emphasis level per line (hover beats selection) that
   the shader turns into a width or radius bump.
@@ -482,7 +494,7 @@ the Zustand write.
 | Wrong color in one mode only | `colorResolvers.ts` precedence, then `displayColor.ts`; for a one-byte overlay drift, `overlayColor.ts` (floor vs round) |
 | Hover / selection emphasis stuck or missing | `controller.refreshHighlight` and the highlight flag in `tessellate.ts` |
 | Originals still visible under a drag preview | `controller.setDragHide` and `CustomRenderExclusion` |
-| A line missing from the map, or a hidden Section still drawn | `store/sectionVisibility.ts` (hidden Sections minus the selected lines) and `utils/surveyDataLineFilter.ts` |
+| A line missing from the map, or a hidden Section still drawn | `store/sectionVisibility.ts` (hidden Sections minus the selected lines), `customRender/visibilityMask.ts` (`a_hide` range sub-uploads), and `geometryIndex.ts` (`hiddenLines` mask) |
 | Click or hover misses a feature | `hitProbe.ts` padding, then `geometryIndex.linesIntersectingBox`, then the camera snapshot key |
 | Labels missing entirely | font readiness in `labelController` (the `label-font-unavailable` path) |
 | Labels vanish or flash while zooming | `labelReveal.ts` / `labelDecimation.ts` |

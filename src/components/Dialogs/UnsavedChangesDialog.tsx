@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useSpeleoStore } from '../../store/speleoStore';
@@ -9,8 +10,17 @@ import { DialogWrapper } from './DialogWrapper';
 import { trackDialogComplete } from '../../utils/telemetry';
 
 export default function UnsavedChangesDialog() {
-  const { closeDialog, setView, openDialog, dialogData } = useUIStore();
-  const { closeProject, loadProject } = useProjectStore();
+  const { closeDialog, setView, openDialog, dialogData } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      setView: s.setView,
+      openDialog: s.openDialog,
+      dialogData: s.dialogData,
+    })),
+  );
+  const { closeProject, loadProject } = useProjectStore(
+    useShallow((s) => ({ closeProject: s.closeProject, loadProject: s.loadProject })),
+  );
   const { handleSaveProject } = useProject();
   // A SpeleoDB project reaches this dialog only when we are NOT holding its lock
   // over the work (that case gets the SpeleoDB exit prompt), so uploading is not

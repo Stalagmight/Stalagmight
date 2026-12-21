@@ -592,8 +592,7 @@ fn closure_end_text(
     homes: &mut HomeLines,
     texts: &mut SlotTexts<'_>,
 ) -> (String, Vec<ProsePart>) {
-    let shown = texts.shown_index().shown(node);
-    if shown == node {
+    if !texts.shown_index().is_archived(node) {
         let (text, parts) = prose::split(&texts.station_marked(node, via));
         return (text, prose::without_slots(parts));
     }
@@ -619,6 +618,7 @@ fn closure_end_text(
             slot: None,
         }))
     };
+    let shown = texts.shown_index().shown(node);
     let marked = format!(
         "{} (now shown as {})",
         identity(node, via),

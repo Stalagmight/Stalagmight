@@ -43,6 +43,7 @@ fn config(reverse: bool, names: &[(u32, &str)], comments: &[(u32, &str)]) -> Imp
         explorers: None,
         override_date: None,
         surveyors: None,
+        landed_warnings: Vec::new(),
     }
 }
 

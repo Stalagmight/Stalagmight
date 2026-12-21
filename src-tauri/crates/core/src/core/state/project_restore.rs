@@ -71,7 +71,7 @@ use super::AppState;
 use crate::models::NewerSchema;
 use crate::persistence::migrate::{LegacyError, MigrateError};
 use crate::persistence::stalx_v2::{
-    self, DecodeError, DecodeOptions, Fingerprint, Format, MAX_PROJECT_FILE_BYTES,
+    self, DecodeError, DecodeOptions, Format, MAX_PROJECT_FILE_BYTES,
 };
 use crate::persistence::{same_file_on_disk, BackupInfo, BackupKind};
 
@@ -177,23 +177,25 @@ impl AppState {
     /// build cannot open in the project's place (#649).
     pub(super) fn check_opens(&self, staged: &Path, backup: &Path) -> Result<(), String> {
         // Bounded as an open is: the staging already refused a larger backup,
-        // and nothing larger is read into memory here either.
-        let (bytes, _) = Fingerprint::read(staged, MAX_PROJECT_FILE_BYTES).map_err(|e| {
+        // and nothing larger is read into memory here either. Sniff the header
+        // first so legacy and unknown backups never buffer the whole file.
+        let read = stalx_v2::read_v2_or_sniff(staged, MAX_PROJECT_FILE_BYTES).map_err(|e| {
             format!(
                 "Not restored: could not read {} ({e}). Nothing was changed.",
                 name(backup)
             )
         })?;
-        match stalx_v2::sniff(&bytes) {
-            Format::V2 => match stalx_v2::decode(&bytes, &DecodeOptions::default()) {
-                Ok(_) => Ok(()),
-                Err(DecodeError::NewerVersion { found, supported }) => {
-                    Err(newer_refusal(backup, found, supported))
+        match read {
+            stalx_v2::SniffedRead::V2 { bytes, .. } => {
+                match stalx_v2::decode(&bytes, &DecodeOptions::default()) {
+                    Ok(_) => Ok(()),
+                    Err(DecodeError::NewerVersion { found, supported }) => {
+                        Err(newer_refusal(backup, found, supported))
+                    }
+                    Err(e) => Err(unopenable_backup(backup, &Unopenable::of_v2(&e, &bytes))),
                 }
-                Err(e) => Err(unopenable_backup(backup, &Unopenable::of_v2(&e, &bytes))),
-            },
-            Format::Legacy => {
-                drop(bytes);
+            }
+            stalx_v2::SniffedRead::Legacy => {
                 let adjustment = self.get_config().closure_adjustment;
                 match crate::persistence::migrate::migrate_path_for_app(staged, &adjustment) {
                     Ok(_) => Ok(()),
@@ -210,10 +212,12 @@ impl AppState {
                     Err(e) => Err(unopenable_backup(backup, &Unopenable::of_legacy(&e))),
                 }
             }
-            Format::Unknown if bytes.is_empty() => {
+            stalx_v2::SniffedRead::Unknown { len: 0 } => {
                 Err(unopenable_backup(backup, &Unopenable::Empty))
             }
-            Format::Unknown => Err(unopenable_backup(backup, &Unopenable::NotStalagmight)),
+            stalx_v2::SniffedRead::Unknown { .. } => {
+                Err(unopenable_backup(backup, &Unopenable::NotStalagmight))
+            }
         }
     }
 
@@ -1035,8 +1039,8 @@ fn stage_settled(
     dir: &Path,
     project: &Path,
 ) -> Result<StagedCopy, String> {
-    let read = Fingerprint::read(backup, MAX_PROJECT_FILE_BYTES)
-        .and_then(|(bytes, _)| std::fs::metadata(backup).map(|meta| (bytes, meta.permissions())));
+    let read = stalx_v2::read_capped(backup, MAX_PROJECT_FILE_BYTES)
+        .and_then(|bytes| std::fs::metadata(backup).map(|meta| (bytes, meta.permissions())));
     let (bytes, permissions) = read.map_err(|e| {
         format!(
             "Not restored: could not read {} ({e}). Nothing was changed.",

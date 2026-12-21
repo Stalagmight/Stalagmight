@@ -4,9 +4,13 @@ use std::path::{Path, PathBuf};
 
 use super::conversion_notice::ConversionFile;
 use super::legacy_upgrade::{self, UpgradeError};
-use super::open_file::{guard_refusal, FileOrigin, FileState, READ_ONLY_FILE_CODE};
+use super::open_file::{
+    guard_refusal, next_file_session_id, FileOrigin, FileState, SavedV2, READ_ONLY_FILE_CODE,
+};
 use crate::models::survey::Project;
-use crate::persistence::stalx_v2::{write_atomic, Guard, History, Mode, WriteError};
+use crate::persistence::stalx_v2::{
+    write_atomic, CachedV2, Guard, History, Mode, ValidatedProject, WriteError,
+};
 
 /// What a failed save actually was, once the error chain and the destination
 /// have both been consulted. Each variant except `Other` carries a marker the
@@ -383,16 +387,23 @@ impl AppState {
             return CommandResult::failure("The project has no file to save to".to_string());
         };
         let to_open_file = open_path.as_ref().is_some_and(|p| same_file(p, &target));
-        let violations = project.validate();
-        if let Some(first) = violations.first() {
-            tracing::error!(
-                count = violations.len(),
-                purpose = "never write an invalid survey",
-                "Refused to save a project that breaks an invariant"
-            );
-            return CommandResult::failure(format!("Can't save: {first}"));
-        }
-        let mut file = self
+        let validated = match ValidatedProject::validate(project) {
+            Ok(validated) => validated,
+            Err(violations) => {
+                let first = &violations[0];
+                tracing::error!(
+                    count = violations.len(),
+                    purpose = "never write an invalid survey",
+                    "Refused to save a project that breaks an invariant"
+                );
+                return CommandResult::failure(format!("Can't save: {first}"));
+            }
+        };
+        let _io_guard = self
+            .file_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file = self
             .file
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -449,36 +460,45 @@ impl AppState {
             }
         }
         let detached = file.extras.speleodb.is_some() && path.is_some() && !to_open_file;
+        let encoded_display_seq = file.display_seq;
+        let encoded_dirty_seq = file.dirty_seq;
         let mut extras = file.extras.clone();
         extras.generator = generator();
         extras.history = self.history_to_persist(&file);
+        let expected_fp = file.fingerprint.clone();
+        let older = file.origin == FileOrigin::Legacy || file.upgrade_pending;
+        // Release `file` before encoding and disk I/O (while still holding
+        // `file_io_lock`) so mid-save display toggles never wait on CPU-bound
+        // serialization or fsync and follow up cleanly after the save.
+        drop(file);
         let mode = if detached {
             Mode::DetachedCopy
         } else {
             Mode::Normal
         };
-        // `project.validate()` already passed above under the same `project`
-        // lock with no intervening mutation, so skip the duplicate validation
-        // inside `encode` (OPT-03).
-        let mut bytes =
-            match crate::persistence::stalx_v2::encode_prevalidated(project, &extras, mode) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    tracing::error!(error = %e, "Encoding the project failed");
-                    return CommandResult::failure(format!("Can't save: {e}"));
-                }
-            };
+        let (mut bytes, layout) = match crate::persistence::stalx_v2::encode_validated_with_layout(
+            validated, &extras, mode,
+        ) {
+            Ok((bytes, _, layout)) => (bytes, Some(layout)),
+            Err(e) => {
+                tracing::error!(error = %e, "Encoding the project failed");
+                return CommandResult::failure(format!("Can't save: {e}"));
+            }
+        };
         // A SpeleoDB copy whose survey is BASE's again (an edit taken back) holds
         // no un-uploaded work: its mark goes with this write (S2).
-        let mark_cleared = !detached
-            && match super::speleodb_base_survey::clear_stale_mark(&bytes, &mut extras) {
+        let (mark_cleared, layout) = if !detached {
+            match super::speleodb_base_survey::clear_stale_mark(&bytes, &mut extras) {
                 Some(cleared) => {
                     bytes = cleared;
-                    true
+                    (true, None)
                 }
-                None => false,
-            };
-        let guard = match (on_disk, to_open_file, file.fingerprint.as_ref()) {
+                None => (false, layout),
+            }
+        } else {
+            (false, layout)
+        };
+        let guard = match (on_disk, to_open_file, expected_fp.as_ref()) {
             (OnDisk::Overwrite, _, _) => Guard::Overwrite,
             (OnDisk::Checked, true, Some(fp)) => Guard::Expect(fp),
             (OnDisk::Checked, true, None) if empty_placeholder => Guard::Overwrite,
@@ -496,7 +516,6 @@ impl AppState {
         // the 0.6.0 file it replaces is kept in Recovery like any upgraded one.
         // The first write over a version 2 file an earlier build wrote keeps
         // that original in Recovery the same way (plan 2026-11-23 RS 8.2).
-        let older = file.origin == FileOrigin::Legacy || file.upgrade_pending;
         let upgrade = !detached && to_open_file && older;
         // A Save As elsewhere of a project opened from an older file writes its
         // first file in this build's format too, leaving the older file as it
@@ -513,6 +532,10 @@ impl AppState {
         } else {
             write_atomic(&target, &bytes, guard).map_err(|e| (UpgradeError::Write(e), None))
         };
+        let mut file = self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fingerprint = match written {
             Ok(fp) => fp,
             Err((error, settled)) => {
@@ -546,27 +569,50 @@ impl AppState {
         };
         if detached {
             drop(file);
+            drop(_io_guard);
             drop(proj_guard);
             self.note_recent_project(&target);
             tracing::info!(path = ?target, "Saved an unlinked copy of a SpeleoDB-managed project");
             return CommandResult::success().with_unlinked_copy_path(target.display().to_string());
         }
         project.file_path = Some(target.clone());
-        if mark_cleared {
+        let mutated_mid_save = file.dirty_seq != encoded_dirty_seq;
+        if mark_cleared && !mutated_mid_save {
             file.extras.local.speleodb.unpushed_edits = false;
         }
         let written = bytes.len();
-        file.saved_bytes = Some((fingerprint.clone(), std::sync::Arc::from(bytes)));
+        let saved_v2 = match layout {
+            Some(layout) => {
+                SavedV2::Indexed(CachedV2::from_encoded(std::sync::Arc::from(bytes), layout))
+            }
+            None => SavedV2::Raw(std::sync::Arc::from(bytes)),
+        };
+        if !to_open_file {
+            file.session_id = next_file_session_id();
+        }
+        file.path = Some(target.clone());
+        file.saved_bytes = Some((fingerprint.clone(), saved_v2));
         file.fingerprint = Some(fingerprint);
         file.origin = FileOrigin::V2;
         file.upgrade_pending = false;
-        file.dirty = false;
-        file.local_pending = false;
+        file.dirty = mutated_mid_save;
+        file.persisted_display = extras.local.display;
+        file.display_persisted_seq = file.display_persisted_seq.max(encoded_display_seq);
+        file.display_attempted_seq = file.display_attempted_seq.max(encoded_display_seq);
+        let follow_up_display = file.display_seq > file.display_persisted_seq;
+        file.local_pending = follow_up_display;
         file.local_pending_asks = false;
         file.saved_history = extras.history;
         file.history_unread = false;
+        if !follow_up_display {
+            self.display_persist.clear_scheduled_work();
+        }
         drop(file);
+        drop(_io_guard);
         drop(proj_guard);
+        if follow_up_display {
+            let _ = self.display_persist.schedule();
+        }
         self.initial_save_deferred
             .store(false, std::sync::atomic::Ordering::Relaxed);
         self.note_recent_project(&target);
@@ -643,16 +689,44 @@ impl AppState {
     /// holds the `project` guard (passed in). Unsaved changes are the
     /// caller's to have asked about.
     pub(super) fn close_open_project_locked(&self, project: &mut Option<Project>) -> CommandResult {
+        let io_guard = self
+            .file_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.close_open_project_under_io_lock(project, &io_guard, true)
+    }
+
+    /// [`Self::close_open_project_locked`] when the caller already holds
+    /// `file_io_lock`. Pass `flush_outgoing_display = false` when the caller
+    /// already folded live in-memory display settings into replacement bytes on
+    /// disk under `io_guard`.
+    pub(super) fn close_open_project_under_io_lock(
+        &self,
+        project: &mut Option<Project>,
+        io_guard: &std::sync::MutexGuard<'_, ()>,
+        flush_outgoing_display: bool,
+    ) -> CommandResult {
+        if flush_outgoing_display {
+            if let Err(error) = self.display_persist.flush_under_io_lock(io_guard) {
+                tracing::warn!(
+                    error = %error,
+                    purpose = "flush pending display settings before closing project",
+                    "Could not flush pending display settings on project close"
+                );
+            }
+        } else {
+            self.display_persist.clear_scheduled_work();
+        }
+        *self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = FileState::default();
         *project = None;
         // A session boundary: the caller holds the `project` guard, which is the
         // bump rule (`speleodb_session`).
         self.bump_speleodb_session();
         self.bump_revision();
         self.set_history_discarded(false);
-        *self
-            .file
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = FileState::default();
         {
             let mut undo_stack = self
                 .undo_stack

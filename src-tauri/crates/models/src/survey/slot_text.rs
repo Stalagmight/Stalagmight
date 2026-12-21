@@ -61,7 +61,7 @@ impl Project {
     /// (Main)`, a loop end `12 (loop end on Branch)` (module docs). A slot
     /// that does not exist reads as its chain index.
     pub fn slot_name_text(&self, slot: StationRef) -> String {
-        name_text(self, slot, self.shows(slot))
+        name_text(self, None, slot, self.shows(slot))
     }
 
     /// `slot` with its line, as plain text: `Branch / 12`, a foreign slot
@@ -69,7 +69,7 @@ impl Project {
     /// line, `Main / 12 (loop end on Branch)` (module docs). `None` for a
     /// slot that does not exist.
     pub fn slot_text(&self, slot: StationRef) -> Option<String> {
-        full_text(self, slot, self.shows(slot)?)
+        full_text(self, None, slot, self.shows(slot)?)
     }
 
     /// The shot from chain index `index` of `line` as plain text: `Branch:
@@ -84,7 +84,7 @@ impl Project {
     /// for a slot that does not exist.
     pub fn slot_part(&self, slot: StationRef, with_line: bool) -> Option<ProsePart> {
         let shows = self.shows(slot)?;
-        slot_part_of(self, slot, shows, with_line, None)
+        slot_part_of(self, None, slot, shows, with_line)
     }
 
     /// [`Self::slot_part`] marked for a `format!` (`prose::mark`); the
@@ -103,7 +103,7 @@ impl Project {
     /// ([`Self::shot_text`]'s words).
     pub fn shot_part(&self, line: LineId, index: usize) -> ProsePart {
         let text = self.shot_text(line, index);
-        shot_part_by(self, line, index, text, |slot| self.shows(slot))
+        shot_part_by(self, None, line, index, text, |slot| self.shows(slot))
     }
 
     /// [`Self::shot_part`] marked for a `format!`.
@@ -135,28 +135,41 @@ impl Project {
     }
 }
 
-/// The part of `slot`, which `shows` says how it shows. When `shown` is
-/// supplied (e.g. from [`SlotTexts`]), reuses that prebuilt [`ShownIndex`]
-/// instead of rebuilding it per call (H8 / DOS-02).
+fn shown_of(project: &Project, shown: Option<&ShownIndex>, node: StationId) -> StationId {
+    shown.map_or_else(|| project.shown(node), |idx| idx.shown(node))
+}
+
+fn slot_name_with<'a>(
+    project: &'a Project,
+    shown: Option<&ShownIndex>,
+    slot: StationRef,
+) -> Option<&'a str> {
+    let station = project.station_at(slot)?;
+    project
+        .stations
+        .get(&shown_of(project, shown, station))
+        .map(|s| s.name.as_str())
+}
+
+/// The part of `slot`, which `shows` says how it shows.
 fn slot_part_of(
     project: &Project,
+    shown: Option<&ShownIndex>,
     slot: StationRef,
     shows: Shows,
     with_line: bool,
-    shown: Option<&ShownIndex>,
 ) -> Option<ProsePart> {
     let node = project.station_at(slot)?;
-    let shown_id = shown.map_or_else(|| project.shown(node), |idx| idx.shown(node));
-    let name = project.stations.get(&shown_id)?.name.clone();
+    let name = slot_name_with(project, shown, slot)?.to_string();
     let (home_line, loop_end) = match shows {
         Shows::Native => (None, false),
         Shows::Foreign(home) => (Some(home), false),
         Shows::LoopEnd(home) => (home.filter(|&h| h != slot.line_id), true),
     };
     let text = if with_line {
-        full_text_with(project, slot, shows, &name)
+        full_text(project, shown, slot, shows)?
     } else {
-        name_text_with(project, slot, Some(shows), &name)
+        name_text(project, shown, slot, Some(shows))
     };
     Some(ProsePart::Station(ProseStation {
         text,
@@ -166,7 +179,7 @@ fn slot_part_of(
         name,
         home_line,
         loop_end: loop_flag(loop_end),
-        station_id: Some(shown_id),
+        station_id: Some(shown_of(project, shown, node)),
         slot: Some(slot),
     }))
 }
@@ -175,6 +188,7 @@ fn slot_part_of(
 /// marks by `shows`.
 fn shot_part_by(
     project: &Project,
+    shown: Option<&ShownIndex>,
     line: LineId,
     index: usize,
     text: String,
@@ -189,9 +203,8 @@ fn shot_part_by(
             };
         };
         let slot = StationRef::new(line, i);
-        let name = project
-            .slot_name(slot)
-            .map_or_else(|| i.to_string(), str::to_string);
+        let name =
+            slot_name_with(project, shown, slot).map_or_else(|| i.to_string(), str::to_string);
         let (home_line, loop_end) = match shows(slot) {
             Some(Shows::Foreign(home)) => (Some(home), false),
             Some(Shows::LoopEnd(home)) => (home.filter(|&h| h != line), true),
@@ -214,14 +227,15 @@ fn shot_part_by(
 }
 
 /// [`Project::slot_name_text`] of `slot`, which `shows` says how it shows.
-fn name_text(project: &Project, slot: StationRef, shows: Option<Shows>) -> String {
-    let Some(name) = project.slot_name(slot) else {
+fn name_text(
+    project: &Project,
+    shown: Option<&ShownIndex>,
+    slot: StationRef,
+    shows: Option<Shows>,
+) -> String {
+    let Some(name) = slot_name_with(project, shown, slot) else {
         return slot.station_index.to_string();
     };
-    name_text_with(project, slot, shows, name)
-}
-
-fn name_text_with(project: &Project, slot: StationRef, shows: Option<Shows>, name: &str) -> String {
     match shows {
         Some(Shows::Foreign(home)) => format!("{name} ({})", project.line_label_of(home)),
         Some(Shows::LoopEnd(_)) => {
@@ -235,21 +249,22 @@ fn name_text_with(project: &Project, slot: StationRef, shows: Option<Shows>, nam
 }
 
 /// [`Project::slot_text`] of `slot`, which `shows` says how it shows.
-fn full_text(project: &Project, slot: StationRef, shows: Shows) -> Option<String> {
-    let name = project.slot_name(slot)?;
-    Some(full_text_with(project, slot, shows, name))
-}
-
-fn full_text_with(project: &Project, slot: StationRef, shows: Shows, name: &str) -> String {
+fn full_text(
+    project: &Project,
+    shown: Option<&ShownIndex>,
+    slot: StationRef,
+    shows: Shows,
+) -> Option<String> {
+    let name = slot_name_with(project, shown, slot)?;
     let line = project.line_label_of(slot.line_id);
-    match shows {
+    Some(match shows {
         Shows::Native => format!("{line} / {name}"),
         Shows::Foreign(home) => format!("{line} / {name} ({})", project.line_label_of(home)),
         Shows::LoopEnd(home) => format!(
             "{} / {name} (loop end on {line})",
             project.line_label_of(home.unwrap_or(slot.line_id))
         ),
-    }
+    })
 }
 
 /// [`Project::shot_text`], each end named by `end`.
@@ -291,12 +306,18 @@ impl<'p> SlotTexts<'p> {
         }
     }
 
+    /// The pass-scoped closure-archive index shared by this formatter.
+    #[must_use]
+    pub fn shown_index(&self) -> &ShownIndex {
+        &self.shown
+    }
+
     fn home_line(&mut self, identity: StationId) -> Option<LineId> {
         let (project, records) = (self.project, &self.records);
         *self
             .homes
             .entry(identity)
-            .or_insert_with(|| records.native_lines(project, identity).first().copied())
+            .or_insert_with(|| records.home_line(project, identity))
     }
 
     fn shows(&mut self, slot: StationRef) -> Option<Shows> {
@@ -316,21 +337,13 @@ impl<'p> SlotTexts<'p> {
     /// [`Project::slot_name_text`].
     pub fn slot_name_text(&mut self, slot: StationRef) -> String {
         let shows = self.shows(slot);
-        let Some(node) = self.project.station_at(slot) else {
-            return slot.station_index.to_string();
-        };
-        let Some(station) = self.project.stations.get(&self.shown.shown(node)) else {
-            return slot.station_index.to_string();
-        };
-        name_text_with(self.project, slot, shows, &station.name)
+        name_text(self.project, Some(&self.shown), slot, shows)
     }
 
     /// [`Project::slot_text`].
     pub fn slot_text(&mut self, slot: StationRef) -> Option<String> {
         let shows = self.shows(slot)?;
-        let node = self.project.station_at(slot)?;
-        let station = self.project.stations.get(&self.shown.shown(node))?;
-        Some(full_text_with(self.project, slot, shows, &station.name))
+        full_text(self.project, Some(&self.shown), slot, shows)
     }
 
     /// [`Project::shot_text`].
@@ -342,21 +355,42 @@ impl<'p> SlotTexts<'p> {
     /// [`Project::slot_part`].
     pub fn slot_part(&mut self, slot: StationRef, with_line: bool) -> Option<ProsePart> {
         let shows = self.shows(slot)?;
-        slot_part_of(self.project, slot, shows, with_line, Some(&self.shown))
-    }
-
-    /// The prebuilt [`ShownIndex`] held by this pass.
-    pub fn shown_index(&self) -> &ShownIndex {
-        &self.shown
+        slot_part_of(self.project, Some(&self.shown), slot, shows, with_line)
     }
 
     /// [`Project::shot_marked`].
     pub fn shot_marked(&mut self, line: LineId, index: usize) -> String {
         let text = self.shot_text(line, index);
         let project = self.project;
-        prose::mark(&shot_part_by(project, line, index, text, |slot| {
-            self.shows(slot)
-        }))
+        let shown = &self.shown;
+        let records = &self.records;
+        let homes = &mut self.homes;
+        prose::mark(&shot_part_by(
+            project,
+            Some(shown),
+            line,
+            index,
+            text,
+            |slot| {
+                let node = project.station_at(slot)?;
+                if shown.is_archived(node) {
+                    let target = shown.shown(node);
+                    let home = *homes
+                        .entry(target)
+                        .or_insert_with(|| records.home_line(project, target));
+                    return Some(Shows::LoopEnd(home));
+                }
+                if records.names(node, slot.line_id) {
+                    let home = *homes
+                        .entry(node)
+                        .or_insert_with(|| records.home_line(project, node));
+                    if let Some(home) = home.filter(|&h| h != slot.line_id) {
+                        return Some(Shows::Foreign(home));
+                    }
+                }
+                Some(Shows::Native)
+            },
+        ))
     }
 
     /// [`Project::station_marked`].

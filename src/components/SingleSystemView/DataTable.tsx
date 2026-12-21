@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { type Line, type Shot, type ShotData, type Station, type StationRef } from '../../types/project';
 import { useProjectStore } from '../../store/projectStore';
 import { useActiveStations } from '../../hooks/useActiveStations';
+import { findLineById, findStation, getStationsForLine } from '../../utils/findStation';
 import { useUIStore, type Selection } from '../../store/uiStore';
 import { notifyIfFileReadOnly, useEditingBlocked } from '../../hooks/useEditingBlocked';
 import { useShallow } from 'zustand/react/shallow';
@@ -290,7 +291,29 @@ function ProjectDataTable({ lines }: DataTableProps) {
   // Flag to skip scroll when selection originated from within the table
   const internalSelectionRef = useRef(false);
 
-  const { updateShot, setShotKind, warnings, isShotFrozen, updateStationComment, setStationName, executeBatch, createShot, isDirty } = useProjectStore();
+  const { updateShot, setShotKind, warnings, frozenShots, isShotFrozen, updateStationComment, setStationName, executeBatch, createShot, isDirty } = useProjectStore(
+    useShallow((s) => ({
+      updateShot: s.updateShot,
+      setShotKind: s.setShotKind,
+      warnings: s.warnings,
+      frozenShots: s.frozenShots,
+      isShotFrozen: s.isShotFrozen,
+      updateStationComment: s.updateStationComment,
+      setStationName: s.setStationName,
+      executeBatch: s.executeBatch,
+      createShot: s.createShot,
+      isDirty: s.isDirty,
+    })),
+  );
+  // Subscribe to frozenShots so row classes and column cells recompute when
+  // shots are frozen or unfrozen (isShotFrozen is a stable store closure).
+  const checkShotFrozen = useCallback(
+    (lineId: number, shotIndex: number) => {
+      void frozenShots;
+      return isShotFrozen(lineId, shotIndex);
+    },
+    [frozenShots, isShotFrozen],
+  );
   const labels = useIdentityLabels();
   // Coordinate columns follow the active geometry (adjusted in the read-only
   // closure-adjusted view); row refs/comments stay measured for editing.
@@ -430,7 +453,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
       setScrollToKey(selection.shotId);
     } else if (selection.type === 'station' && selection.stationRef) {
       const { line_id, station_index } = selection.stationRef;
-      const line = lines.find((s) => s.id === line_id);
+      const line = findLineById(lines, line_id);
       if (line) {
         // Switch line if needed
         if (line_id !== selectedLineId) {
@@ -462,7 +485,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
     return () => clearTimeout(timer);
   }, [stationScrollToKey]);
 
-  const selectedLine = lines.find((s) => s.id === selectedLineId);
+  const selectedLine = findLineById(lines, selectedLineId ?? undefined);
 
   // Handle shot deletion - clear selection if selected shot no longer exists
   useEffect(() => {
@@ -496,7 +519,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
     }
 
     // Find the line for the selection (may differ from selectedLine during transitions)
-    const line = lines.find((s) => s.id === selection.lineId);
+    const line = findLineById(lines, selection.lineId);
     if (!line) return;
 
     // The shot's position names it by its stations for the announcement.
@@ -557,7 +580,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
     if (tableView !== 'stations' || selectedLineId === null) return [];
     // X/Y/Z columns follow the active geometry so they match the map; the row
     // refs/comments are unchanged, so comment editing still targets measured data.
-    return activeStations.filter((s) => s.station_ref.line_id === selectedLineId);
+    return getStationsForLine(activeStations, selectedLineId);
   }, [activeStations, selectedLineId, tableView]);
 
   const handleViewChange = useCallback((value: 'shots' | 'stations') => {
@@ -976,11 +999,11 @@ function ProjectDataTable({ lines }: DataTableProps) {
     (shot: Shot, rowIndex: number) => {
       if (shot.id < 0) return 'sg-row-draft';
       const shotIndex = shotIndexAt(rowIndex);
-      return selectedLineId !== null && shotIndex !== null && isShotFrozen(selectedLineId, shotIndex)
+      return selectedLineId !== null && shotIndex !== null && checkShotFrozen(selectedLineId, shotIndex)
         ? 'sg-row-frozen'
         : undefined;
     },
-    [selectedLineId, isShotFrozen, shotIndexAt]
+    [selectedLineId, checkShotFrozen, shotIndexAt]
   );
 
   // "Insert N shots above/below" → blank draft rows anchored at the boundary;
@@ -1169,7 +1192,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
         precision,
         lineId: selectedLineId,
         geometryReadOnly: editingBlocked,
-        isShotFrozen,
+        isShotFrozen: checkShotFrozen,
         getShotWarnings,
         shotIndexAt,
         onCycleShotKind: handleCycleShotKind,
@@ -1184,7 +1207,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
     // getShotWarnings reads shotWarningsMap (derived from `warnings`); rebuild when
     // warnings change so frozen/warning icons stay current.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t, precision, selectedLineId, editingBlocked, isShotFrozen, warnings, shotIndexAt, handleCycleShotKind, triggerResolveWarning, labels]
+    [t, precision, selectedLineId, editingBlocked, checkShotFrozen, warnings, shotIndexAt, handleCycleShotKind, triggerResolveWarning, labels]
   );
   // The credit columns sit just before the comment, which absorbs the leftover width.
   const shotColumns = useMemo(() => {
@@ -1304,13 +1327,8 @@ function ProjectDataTable({ lines }: DataTableProps) {
   const handleGpsCellClick = useCallback(
     (station: Station) => {
       setSource('data-table');
-      const mergedWithDatum = station.merged_with.some((ref) =>
-        activeStations.some(
-          (s) =>
-            s.station_ref.line_id === ref.line_id &&
-            s.station_ref.station_index === ref.station_index &&
-            s.is_zero_datum
-        )
+      const mergedWithDatum = station.merged_with.some(
+        (ref) => findStation(activeStations, ref.line_id, ref.station_index)?.is_zero_datum === true
       );
       if (station.is_zero_datum || mergedWithDatum) {
         openDialog('edit-station', { stationRef: station.station_ref });

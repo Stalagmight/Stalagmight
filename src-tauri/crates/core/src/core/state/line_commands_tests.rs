@@ -104,7 +104,7 @@ fn run_model(
         |p, _| f(p),
     );
     match recorded {
-        Ok(()) => CommandResult::success(),
+        Ok(r) => r.into_result(|()| CommandResult::success()),
         Err(failure) => failure,
     }
 }
@@ -1376,6 +1376,7 @@ fn kb5_import_overlap_interpolation_integration() {
         explorers: None,
         override_date: None,
         surveyors: None,
+        landed_warnings: Vec::new(),
     };
 
     let dmp_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../e2e/fixtures/kb5.dmp");

@@ -145,6 +145,57 @@ describe('the Station details entry points (RS 7)', () => {
     );
     expect(removeLoopClosure).not.toHaveBeenCalled();
   });
+
+  it('matches loop closures across mixed number/bigint IDs in ClosuresSection and StationNameRows', async () => {
+    // Store has numeric id 5 (from JSON IPC) while station refs and shown.loop_closure use bigint 5n.
+    const state = useProjectStore.getState();
+    const numericClosure = { ...state.project!.loop_closures[0]!, id: 5 as unknown as bigint };
+    const archivedEnd: Station = {
+      station_ref: ref(MAIN, 2),
+      coordinates: { x: 2, y: 0, z: 0 },
+      is_zero_datum: false,
+      gps_coordinates: null,
+      merged_with: [],
+      id: 11,
+      name: '3a',
+      shown: { id: 11, home_line: MAIN, foreign: false, loop_end: true, loop_closure: 5n },
+      closures_with: [{ closure_id: 5n, station_ref: ref(MAIN, 1), via_station: null, is_transitive: false }],
+    };
+    const updatedStations = state.stations.map((s) =>
+      s.station_ref.line_id === MAIN && s.station_ref.station_index === 2 ? archivedEnd : s,
+    );
+    useProjectStore.setState({
+      project: { ...state.project!, loop_closures: [numericClosure] },
+      stations: updatedStations,
+      surveyData: surveyDataFromLegacy(state.project!.lines, updatedStations),
+    } as never);
+    useUIStore.getState().setSelection({ type: 'station', stationRef: ref(MAIN, 2) });
+    invokeIpc.mockResolvedValue({
+      closure_id: 5,
+      archived_slot: ref(MAIN, 2),
+      comes_back: { id: 12, name: '4', home_line: MAIN },
+      renamed_lines: [MAIN],
+      collisions: [],
+    });
+
+    render(<DetailPanel />);
+    // StationNameRows resolves the archived own station despite number vs bigint mismatch.
+    expect(screen.getByTestId('station-detail-loop-end-own').textContent).toContain('4');
+    // ClosuresSection finds closure metrics & archive and enables the remove button.
+    expect(screen.getByTestId('closure-archive-5')).toBeInTheDocument();
+    const removeBtn = screen.getByTestId('detail-remove-closure-5');
+    expect(removeBtn).not.toBeDisabled();
+
+    await act(async () => {
+      fireEvent.click(removeBtn);
+    });
+    await waitFor(() =>
+      expect(openDialog).toHaveBeenCalledWith('remove-closure', {
+        anchorStation: ref(MAIN, 2),
+        closures: [{ closureId: 5n, stationRef: ref(MAIN, 1) }],
+      }),
+    );
+  });
 });
 
 describe('the stations stat (RS 6, U-P3-11)', () => {

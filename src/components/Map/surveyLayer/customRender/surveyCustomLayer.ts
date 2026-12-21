@@ -446,6 +446,24 @@ export class SurveyCustomLayer implements CustomLayerInterface {
   }
 
   /**
+   * Re-upload ONLY the `[vStart, vStart+vCount)` slice of the per-vertex line
+   * hide buffer after a section-visibility toggle mutated those vertices in
+   * place. Zero allocations and O(changed vertices) GPU bandwidth.
+   */
+  uploadLineHideRange(vStart: number, vCount: number): void {
+    const gl = this.gl;
+    if (!gl || this.disabled || !this.lineGpu || !this.data || vCount <= 0) return;
+    this.subUpload(this.lineGpu.hide, this.data.line.hide, 1, vStart, vCount);
+  }
+
+  /** Circle counterpart of {@link uploadLineHideRange}. */
+  uploadCircleHideRange(vStart: number, vCount: number): void {
+    const gl = this.gl;
+    if (!gl || this.disabled || !this.circleGpu || !this.data || vCount <= 0) return;
+    this.subUpload(this.circleGpu.hide, this.data.circle.hide, 1, vStart, vCount);
+  }
+
+  /**
    * Re-upload the line / circle index buffer (same length) after the incremental
    * edit path rewrote its draw order in `this.data` - a kind edit moved shots or
    * a station between ranks (`writeLineDrawOrder` / `writeCircleDrawOrder`).

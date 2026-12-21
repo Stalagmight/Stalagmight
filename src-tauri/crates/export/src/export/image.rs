@@ -56,6 +56,7 @@ use super::color_scale::{depth_color, distance_color, ExportColorScale, Resolved
 use super::image_labels::STATION_NAME_LABEL_MAX_CHARS;
 use super::image_labels::{point_representatives, station_name_label};
 use super::image_sketch::{Measure, Sketch, SketchLine};
+use super::xml::escape_xml_text;
 use crate::models::{LineId, StationRef};
 
 /// Output image format.
@@ -88,40 +89,6 @@ fn sanitize_hex_color(color: &str) -> &str {
     } else {
         "#000000"
     }
-}
-
-/// Escapes the five XML metacharacters so user free-text (line names,
-/// station/shot comments) is safe to write into SVG `<text>` content. Without
-/// this, a comment containing `&`, `<`, or `>` (all legal, common free text)
-/// produces invalid XML that fails resvg/svg2pdf parsing on the PNG/PDF paths,
-/// or injects sibling markup into the raw `.svg` (which has no parse gate). The
-/// numeric labels (penetration, station index, shot data) need no escaping.
-/// A char that the XML 1.0 `Char` production forbids, so it cannot appear in an
-/// SVG (not even as a numeric char ref) and would make resvg/svg2pdf reject the
-/// whole document (and corrupt a raw `.svg`). For a Rust `char` this is exactly:
-/// the C0 controls `0x00-0x1F` except tab/LF/CR, plus `U+FFFE`/`U+FFFF` (both
-/// excluded from `[#xE000-#xFFFD]`). Surrogates and `> U+10FFFF` cannot occur in
-/// a `char`. Note the Unicode noncharacters `U+FDD0..=U+FDEF` are NOT dropped:
-/// XML 1.0 permits them (they sit inside `[#xE000-#xFFFD]`).
-pub(super) fn is_xml_illegal_char(c: char) -> bool {
-    let u = c as u32;
-    (u < 0x20 && c != '\t' && c != '\n' && c != '\r') || u == 0xFFFE || u == 0xFFFF
-}
-
-fn escape_xml_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            c if is_xml_illegal_char(c) => {}
-            _ => out.push(c),
-        }
-    }
-    out
 }
 
 // --- Shot color gradients (mirror the live survey map) ----------------------

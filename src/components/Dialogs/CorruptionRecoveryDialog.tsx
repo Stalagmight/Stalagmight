@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { saveDialog } from '../../utils/fileDialogs';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
@@ -24,8 +25,12 @@ interface ResultInfo {
 }
 
 export default function CorruptionRecoveryDialog() {
-  const { closeDialog, dialogData } = useUIStore();
-  const { loadProject, loadRecentProjects } = useProjectStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
+  const { loadProject, loadRecentProjects } = useProjectStore(
+    useShallow((s) => ({ loadProject: s.loadProject, loadRecentProjects: s.loadRecentProjects })),
+  );
 
   const filePath = dialogData.corruptPath as string;
   const errorMessage = (dialogData.errorMessage as string) ?? 'The project file is damaged and cannot be opened normally.';

@@ -76,16 +76,10 @@ pub const ENTRY_OVERHEAD_BYTES: usize = 512;
 /// Reading past this row therefore CANNOT change the loaded stack: the extra rows are
 /// gunzipped, deserialized and then immediately evicted.
 ///
-/// So the cap is lossless by construction EXCEPT for one shape: a count window
-/// configured above this ceiling. `AppState::history_load_row_cap` applies
-/// `.min(MAX_PERSISTED_HISTORY_ROWS)`, and `undo_history_limit` is an unclamped `usize`
-/// in `config.toml` - the settings UI validates it to 10..1000, but a hand-edited
-/// config is not validated at all. Such a project is NOT byte-bounded, so the rows past
-/// the ceiling are ones its restore would have kept: that load is genuinely lossy. It is
-/// accepted rather than fixed because the ceiling is 65536 entries (32 MiB / 512 B),
-/// sixty-five times the deepest window the settings UI will accept, so only a config
-/// edited by hand past 65536 reaches it - and the alternative is letting that same edit
-/// hand an unbounded row count to a hostile file.
+/// Config normalization (`normalize_general`) clamps `undo_history_limit` to 1000
+/// on both IPC writes and disk loads, well below this 65536-row ceiling, so this
+/// bound remains lossless for every normalized count window while still capping
+/// hostile legacy or SQLite row counts independently.
 ///
 /// A byte ceiling on the load was considered and rejected: the in-memory accounting is
 /// an estimate (see `UndoStack::estimated_size`), and a count-window project is not

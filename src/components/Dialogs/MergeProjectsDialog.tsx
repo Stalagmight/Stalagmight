@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { saveDialog } from '../../utils/fileDialogs';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
@@ -20,8 +21,12 @@ import { backendProse } from '../../utils/prose';
  */
 export default function MergeProjectsDialog() {
   const { t } = useTranslation();
-  const { closeDialog, dialogData, showToast } = useUIStore();
-  const { mergeProjects, loadProject } = useProjectStore();
+  const { closeDialog, dialogData, showToast } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData, showToast: s.showToast })),
+  );
+  const { mergeProjects, loadProject } = useProjectStore(
+    useShallow((s) => ({ mergeProjects: s.mergeProjects, loadProject: s.loadProject })),
+  );
   const precision = useDecimalPrecision();
 
   const selectedProjects = dialogData.selectedProjects as ProjectMetadata[] | undefined;

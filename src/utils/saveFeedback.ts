@@ -1,4 +1,5 @@
 import { useUIStore } from '../store/uiStore';
+import { syncEditDisabled } from '../store/speleoStore';
 import {
   classifySaveError,
   isFileExistsError,
@@ -125,6 +126,7 @@ export function surfaceCommandFailure(
 ): void {
   const ui = useUIStore.getState();
   if (isEditDisabledError(error)) {
+    if (!context.projectSwitched) syncEditDisabled();
     ui.showToast(READ_ONLY_EDIT_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
     return;
   }
@@ -300,13 +302,11 @@ export function presentImportReceipt(
     ui.openDialog('import-receipt', { receipt });
     return;
   }
-  // Toast path: skip the full `info` sentence(s) (`includeInfo: false`) and
-  // append the short "N lines unanchored" scale instead - the toast's
-  // one-line budget has no room for the full sentence (the same reasoning
-  // that already routes `unit_conversion` to the modal above). The modal
-  // path (`ImportReceiptDialog`) calls `importReceiptSummaryParts` directly
-  // with the default `includeInfo: true` and shows the full sentence.
-  const parts = importReceiptSummaryParts(receipt, i18n.t, false);
+  // Toast path: counts only from `importReceiptSummaryParts`, plus the short
+  // "N lines unanchored" scale when present - the toast's one-line budget has
+  // no room for full `receipt.info` sentences (which the modal renders in its
+  // collapsible Notes section below warnings).
+  const parts = importReceiptSummaryParts(receipt, i18n.t);
   if (receipt.unanchoredCount) {
     parts.push(i18n.t('dialogs.importReceipt.unanchoredInfoShort', { count: receipt.unanchoredCount }));
   }
@@ -354,11 +354,14 @@ export async function finishImportWithoutOrphanSuggestions(
         { purpose: 'check for unanchored lines after import' },
       );
       if (unanchoredCount > 0) {
+        // Prepend the file-wide unanchored notice ahead of per-station notes
+        // so it stays at the top of the Notes list and never lands after a
+        // trailing backend truncation sentinel.
         finalReceipt = {
           ...receipt,
           info: [
-            ...receipt.info,
             i18n.t('dialogs.importReceipt.unanchoredInfo', { count: unanchoredCount }),
+            ...(receipt.info ?? []),
           ],
           unanchoredCount,
         };

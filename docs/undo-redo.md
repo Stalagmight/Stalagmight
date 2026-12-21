@@ -55,12 +55,14 @@ epilogue (sweep, anchor settle, validate).
   counters may stand higher. Pinned by the property tests, the size gates
   and the undo fuzzer.
 
-**How an entry is held** (C0 decision): an `UndoEntry` (`core/undo.rs`) keeps
-the decoded `HistoryEntry` (time, kind, record-time label, refs, recorded
-preview rows, changeset; session shot ids exact for an in-session capture) AND
-its canonical text (`encode_entry`, once at push or as read from the file).
-The byte budget counts the text, which is what a save writes and a push
-carries; a save copies it rather than re-encoding the history.
+- **How an entry is held** (C0 decision): an `UndoEntry` (`core/undo.rs`) keeps
+  the decoded `HistoryEntry` (time, kind, record-time label, refs, recorded
+  preview rows, changeset; session shot ids exact for an in-session capture),
+  its canonical text (`encode_entry`, once at push or as read from the file),
+  and its explicit `EntryOrigin` (`Session` vs `Decoded`, tracked at creation
+  and decode rather than inferred from shot-id hints).
+  The byte budget counts the text, which is what a save writes and a push
+  carries; a save copies it rather than re-encoding the history.
 
 ### The execute pipeline
 
@@ -122,11 +124,16 @@ gates (a read-only SpeleoDB session or a read-only file refuses), pop the
 entry and step it (`changeset::step`):
 
 - on a refusal the entry goes back where it was and the refusal is the error;
-- an entry decoded from a file (no session ids) is stepped on a project kept
-  aside first and validated after its step; on a violation the project is put
-  back from that copy and the step is refused. Not the inverse step: a step
-  checks only the side it reads, so a crafted entry's other side (its runs,
-  edits or hash) can be refused, and the survey must never be left invalid;
+- an entry decoded from a file (`UndoEntry::is_decoded()`, `EntryOrigin::Decoded`)
+  is stepped on a project kept aside first and validated after its step; on a
+  violation the project is put back from that copy and the step is refused. Not
+  the inverse step: a step checks only the side it reads, so a crafted entry's
+  other side (its runs, edits or hash) can be refused, and the survey must
+  never be left invalid. An entry captured in the current session
+  (`EntryOrigin::Session`) was already validated when recorded, so it skips
+  the backup clone and full validation even when it touches no line's shot
+  list (station renames, comments, moves, line metadata, settings, datums,
+  closures, Sections);
 - on success it moves to the other stack, `modified_at` is stamped, the
   revision is bumped, the file is marked dirty and, on a linked project, the
   SpeleoDB dirty bit is set (an undo is not a forward edit: the Unwind
@@ -136,8 +143,9 @@ entry and step it (`changeset::step`):
 refusal mid-jump stops there: the steps already applied stay, the failing entry
 goes back, and the error says how far it got (`Undo failed at step 3 of 5:
 ...`). `reversed_lines` (the lines a step renumbered, for the frontend's pin
-mirroring) comes from each applied entry's digest. With no project open the
-answer is "No project open"; with an empty stack "Nothing to undo" / "Nothing
+mirroring) is read directly from each applied entry's changeset via
+`Changeset::reversed_lines` without building a full digest. With no project open
+the answer is "No project open"; with an empty stack "Nothing to undo" / "Nothing
 to redo".
 
 ### Labels and previews
@@ -147,17 +155,22 @@ the names before the edit (`core/state/labels.rs`): the label (0.6.0's
 `describe` rules), the refs, and the preview rows the changeset cannot say
 (a batch's first 8 sub-commands with `more`, a move's offset and affected
 lines, merge, closure and datum rows worded by slot). Everything else the
-hover shows is read off the changeset's digest when the history is listed
-(`core/undo/history_item.rs`): a shot edit's cells, a kind change, a created
-shot, a created or deleted line, a line metadata edit, a credit edit, a
-station comment. An entry therefore never changes after later edits: a
-reverse, an insert or a rename does not make an older entry name another
-station, and a deleted line stays named. Batch rows name lines and stations
-as they were before the batch. K's characterisation dump was the oracle for
-the wording when it was ported (compared with 0.6.0's once, plan C18); in
-CI the wording is pinned by `core/state/history_labels_tests.rs` and
-`batch_label_tests.rs` (the dump, `characterization_dump_tests.rs`, runs on
-demand).
+hover shows is derived from targeted, span-aware queries on the entry's
+changeset (`models/survey/changeset/preview.rs`, `core/undo/history_item.rs`)
+on the first history list and cached as bounded `PreviewData` on the immutable
+`UndoEntry` (`OnceLock<Option<PreviewData>>`): a shot edit's cells, a kind
+change, a created shot, a created or deleted line, a line metadata edit, a
+credit edit, a station comment. Because `UndoEntry` is immutable and moves
+intact between the undo and redo stacks, repeated history lists and stack moves
+reuse the cached preview without re-summarizing the changeset, while entries
+with recorded preview rows or plain `Action` fallbacks retain zero extra cache
+bytes. An entry therefore never changes after later edits: a reverse, an insert
+or a rename does not make an older entry name another station, and a deleted
+line stays named. Batch rows name lines and stations as they were before the
+batch. K's characterisation dump was the oracle for the wording when it was
+ported (compared with 0.6.0's once, plan C18); in CI the wording is pinned by
+`core/state/history_labels_tests.rs` and `batch_label_tests.rs` (the dump,
+`characterization_dump_tests.rs`, runs on demand).
 
 ### Persisted entries
 
@@ -176,9 +189,11 @@ lines a label names as prose pills (`UndoHistoryItem.descriptionParts`); the
 row's tooltip and the plain `label` stay as they were. A version 2 entry has
 none and reads plain. See [survey-model.md](survey-model.md#history-entries-plan-83).
 
-`encode_entry` writes it (already in the format's canonical form;
-`RawJson::parse` leaves it unchanged); `decode_entry` reads it as untrusted
-input (size, version, strict layout, `EntryLimits`, then the structural rules
+`RawJson::encode_history_entry` writes it directly from `encode_entry` (which
+already emits the format's canonical form with a fixed, bounded-depth wire
+schema, so no redundant `RawJson::parse` re-parse is needed; `RawJson` is
+backed by `Arc<String>` so snapshots copied on save and load share buffers in
+O(1)); `decode_entry` reads it as untrusted input (size, version, strict layout, `EntryLimits`, then the structural rules
 that also run before every step: ids in their spaces, runs inside what they
 read, each source shot copied at most once, columns and hunks in order and in
 range). The `Command` is never persisted: its payload holds session shot ids
@@ -270,19 +285,26 @@ no longer offers a policy editor:
 
 | | `Full` (default) | `Disabled` | Local project |
 |---|---|---|---|
-| In-memory depth | byte budget | `undo_history_limit` | `undo_history_limit` |
+| In-memory depth | 4 MiB byte budget | `undo_history_limit` + 32 MiB byte ceiling | `undo_history_limit` + 32 MiB byte ceiling |
 | Persisted (save) | both stacks whole | newest `undo_persist_limit` per stack (8 MiB combined cap) | newest `undo_persist_limit` per stack (8 MiB combined cap) |
 | Rides the push | undo only, cut (below) | no | n/a |
 
-**The byte budget** (`UNDO_BYTE_BUDGET_BYTES` in `core/undo.rs`, 4 MiB of
-persisted JSON, both stacks together; plan 8.3 lowered it from 32 MiB, which
-was sized for gzip in SQLite) replaces the entry-count window rather than
-joining it. Count is the wrong unit here: an entry is as large as what its
-command changed - a few hundred bytes for most, the deleted data for a delete,
-the whole added file for an Add or an import. Past the budget the oldest undo
-entries go first, then the furthest redo entries.
-`AppState::sync_undo_depth_limit` re-arms the bound wherever the policy can
-change (an open, a close, a mode change, a config reload).
+**The byte budgets.** Full mode uses `UNDO_BYTE_BUDGET_BYTES` (`core/undo.rs`,
+4 MiB of persisted JSON across both stacks, sized for the 5 MiB SpeleoDB push
+cap; plan 8.3 lowered it from 32 MiB, which was sized for gzip in SQLite) in
+place of the entry-count window. Count-bounded projects (local projects and
+Disabled-mode SpeleoDB projects) enforce both `undo_history_limit` per stack
+and a 32 MiB secondary safety ceiling (`LOCAL_UNDO_BYTE_BUDGET_BYTES`) across
+both stacks so 100 huge entries (large imports or Add `.stalx` steps) cannot
+retain unbounded memory, while ordinary small edits keep the full configured
+count window. Under both budgets, oldest undo entries go first, then the
+furthest redo entries, and whenever the count limit is non-zero the newest
+entry of each non-empty stack is always kept even if a single operation alone
+exceeds the ceiling (so the most recent operation always remains undoable).
+`AppState::sync_undo_depth_limit_for` (on open), `UndoStack::use_count_limit`
+(on close and create), and `AppState::sync_undo_limits_from_config` (on config
+writes and reloads) re-arm the bound wherever the policy or configured count
+limit can change.
 
 **What a push carries** (`push_snapshot`, `Mode::ForPush` in the encoder): no
 `local` and no redo, ever; in Full mode the undo entries newer than the

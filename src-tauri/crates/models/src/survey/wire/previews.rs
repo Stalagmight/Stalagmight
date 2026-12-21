@@ -7,17 +7,19 @@
 //! skipped" flags (plan 9.3), and the split preview reports no promotion
 //! that moves a half.
 
+use std::collections::BTreeSet;
+
 use crate::config::ClosureAdjustmentConfig;
 use crate::{
     AdjustmentReport, AlongLineResult, ClosurePair, ClosurePreview, ConnectivityResult,
     DeleteShotImpact, DeleteShotRangeImpact, DistanceField, GpsCoordinates, LineId,
-    LineRelationships, RulerEndpoint, SplitPreview, StationId, StationPair, StationRef,
-    ZeroDatumPreview,
+    LineRelationships, RulerEndpoint, SplitPreview, StationId, StationMergeWire, StationPair,
+    StationRef, ZeroDatumPreview,
 };
 
 use super::super::{
     DeleteRangePreview, DeleteShotPreview, LoopClosure, MergeCheck, MergeDatumShift, OpError,
-    Project, RulerPoint, SplitLinePreview, StationPositions,
+    Project, RawPositions, RulerPoint, SplitLinePreview, StationPositions,
 };
 
 impl Project {
@@ -340,29 +342,64 @@ impl Project {
     /// - `station_offset_count`: the line's hand moves;
     /// - `zero_datum_count`: datums on stations only this line passes.
     pub fn line_relationships(&self, line: LineId) -> LineRelationships {
+        self.line_relationships_with(line, &self.raw_positions())
+    }
+
+    /// [`Self::line_relationships`] reusing a caller-provided raw layout `raw`
+    /// and scanning only junctions on `line` and closures exclusive to `line`.
+    pub fn line_relationships_with(&self, line: LineId, raw: &RawPositions) -> LineRelationships {
         let topology = self.topology();
         let only_here = |station: StationId| {
             let lines = topology.lines_of(station);
             lines.len() == 1 && lines.first() == Some(&line)
         };
-        let raw = self.raw_positions();
-        let aligned = self.closure_alignment(&raw);
-        let closures = self
-            .loop_closures_wire(&raw, &aligned)
-            .into_iter()
-            .filter(|wire| {
-                self.closures
-                    .iter()
-                    .find(|c| c.id == wire.id)
-                    .is_some_and(|c| only_here(c.a) || only_here(c.b))
-            })
+        let matching_closures: Vec<usize> = self
+            .closures
+            .iter()
+            .enumerate()
+            .filter_map(|(index, c)| (only_here(c.a) || only_here(c.b)).then_some(index))
             .collect();
-        LineRelationships {
-            merges: self
-                .station_merges_wire()
+        let closures = if matching_closures.is_empty() {
+            Vec::new()
+        } else {
+            let aligned = self.closure_alignment(raw);
+            let forest = super::super::metrics::ShotForest::build(self);
+            let mut identities = None;
+            matching_closures
                 .into_iter()
-                .filter(|m| m.station_a.line_id == line || m.station_b.line_id == line)
-                .collect(),
+                .filter_map(|index| {
+                    self.closure_wire_in(
+                        index,
+                        &self.closures[index],
+                        raw,
+                        &aligned,
+                        &forest,
+                        &mut identities,
+                    )
+                })
+                .collect()
+        };
+        let mut merges = Vec::new();
+        if let Some(target_line) = self.line(line) {
+            // Ascending station-id order matches `station_merges_wire()`.
+            let stations: BTreeSet<StationId> = target_line.stations().collect();
+            for station in stations {
+                let slots = topology.slots_of(station);
+                if let Some((&first, rest)) = slots.split_first() {
+                    for &other in rest {
+                        if first.line_id == line || other.line_id == line {
+                            merges.push(StationMergeWire {
+                                station_a: first,
+                                station_b: other,
+                                merged_at: self.created_at,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        LineRelationships {
+            merges,
             closures,
             has_line_offset: self
                 .placements

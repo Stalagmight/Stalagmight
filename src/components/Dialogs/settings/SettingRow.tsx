@@ -7,6 +7,8 @@ interface SettingRowProps {
   label: string;
   /** Optional help text shown below the label */
   helpText?: string;
+  /** Optional inline validation error shown below helpText */
+  error?: string | undefined;
   /** Whether this setting requires app restart to take effect */
   requiresRestart?: boolean;
   /** Whether the setting value has been changed from saved state */
@@ -19,6 +21,10 @@ interface SettingRowProps {
   onReset?: () => void;
   /** Whether the setting is currently at its default value (disables reset button) */
   isDefault?: boolean;
+  /** Externally disables the reset button (e.g. read-only project settings) */
+  resetDisabled?: boolean | undefined;
+  /** Tooltip / aria-label override when reset is externally disabled */
+  resetDisabledTitle?: string | undefined;
 }
 
 /**
@@ -28,12 +34,15 @@ interface SettingRowProps {
 export function SettingRow({
   label,
   helpText,
+  error,
   requiresRestart = false,
   isChanged = false,
   children,
   'data-testid': dataTestId,
   onReset,
   isDefault = true,
+  resetDisabled = false,
+  resetDisabledTitle,
 }: SettingRowProps) {
   const { t } = useTranslation();
   const labelId = useId();
@@ -62,6 +71,15 @@ export function SettingRow({
           {helpText && (
             <p className="text-xs text-text-secondary mt-0.5">{helpText}</p>
           )}
+          {error && (
+            <p
+              role="alert"
+              className="text-xs text-error mt-1"
+              data-testid={dataTestId ? `${dataTestId}-error` : undefined}
+            >
+              {error}
+            </p>
+          )}
         </div>
 
         {/* Control + Reset button */}
@@ -71,6 +89,8 @@ export function SettingRow({
             <ResetButton
               onReset={onReset}
               isDefault={isDefault}
+              disabled={resetDisabled}
+              title={resetDisabled && resetDisabledTitle ? resetDisabledTitle : undefined}
               data-testid={dataTestId ? `${dataTestId}-reset` : undefined}
             />
           )}

@@ -232,47 +232,49 @@ fn write_header(
     Ok(())
 }
 
+pub(super) const BODY_KEYS: [&str; 8] = [
+    "sections",
+    "stations",
+    "lines",
+    "datums",
+    "placements",
+    "closures",
+    "ignored_warnings",
+    "imports",
+];
+
+pub(super) const KNOWN_TOP_KEYS: [&str; 22] = [
+    "format",
+    "version",
+    "solver",
+    "requires",
+    "conventions",
+    "generator",
+    "summary",
+    "project",
+    "settings",
+    "counters",
+    "speleodb",
+    "local",
+    "sections",
+    "stations",
+    "lines",
+    "datums",
+    "placements",
+    "closures",
+    "ignored_warnings",
+    "imports",
+    "history",
+    "end",
+];
+
 /// The survey members, then unknown top-level members in file order.
 fn write_body(out: &mut Vec<u8>, top: &[Member<'_>]) {
-    const BODY: [&str; 8] = [
-        "sections",
-        "stations",
-        "lines",
-        "datums",
-        "placements",
-        "closures",
-        "ignored_warnings",
-        "imports",
-    ];
-    for key in BODY {
+    for key in BODY_KEYS {
         copy(out, top, key);
     }
-    const KNOWN: [&str; 22] = [
-        "format",
-        "version",
-        "solver",
-        "requires",
-        "conventions",
-        "generator",
-        "summary",
-        "project",
-        "settings",
-        "counters",
-        "speleodb",
-        "local",
-        "sections",
-        "stations",
-        "lines",
-        "datums",
-        "placements",
-        "closures",
-        "ignored_warnings",
-        "imports",
-        "history",
-        "end",
-    ];
     for (key, raw) in top {
-        if !KNOWN.contains(&key.as_ref()) {
+        if !KNOWN_TOP_KEYS.contains(&key.as_ref()) {
             string(out, key);
             out.push(b':');
             out.extend_from_slice(raw.get().as_bytes());

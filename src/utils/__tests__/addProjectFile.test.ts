@@ -70,6 +70,14 @@ describe('runAddProjectFile', () => {
     expect(finish).toHaveBeenCalledWith('add-or-open-project', expect.anything(), [], receipt, expect.any(Function));
   });
 
+  it('skips saveAfterImport when addProjectFile reports no_change so a clean project stays clean', async () => {
+    addProjectFile.mockResolvedValue({ success: true, no_change: true, line_ids: [], import_receipt: receipt });
+    await runAddProjectFile('/cave/empty.stalx');
+    expect(saveAfterImport).not.toHaveBeenCalled();
+    expect(invokeIpc).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledWith('add-or-open-project', expect.anything(), [], receipt, expect.any(Function));
+  });
+
   it('a failed orphan lookup is non-fatal and still finishes', async () => {
     addProjectFile.mockResolvedValue({ success: true, line_ids: [7], import_receipt: receipt });
     invokeIpc.mockRejectedValue(new Error('boom'));

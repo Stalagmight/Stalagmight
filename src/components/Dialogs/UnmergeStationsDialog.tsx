@@ -1,19 +1,24 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findStation } from '../../utils/findStation';
 import { getErrorMessage, invokeIpc } from '../../utils/ipc';
+import { projectIdentityKey } from '../../utils/projectIdentity';
 import type { StationRef } from '../../types/project';
 import type { DetachLinePreview, DetachLineResult } from '../../types/ipc.generated';
 import type { ArchivedStation } from '../../types/ipc/ArchivedStation';
 import type { NameCollision } from '../../types/ipc/NameCollision';
+import type { ShownElsewhere as ShownElsewhereEntry } from '../../types/ipc/ShownElsewhere';
+import type { StationIdentity } from '../../types/ipc/StationIdentity';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { useEditingBlocked, isEditingBlockedNow } from '../../hooks/useEditingBlocked';
 import { listNames } from '../../utils/listNames';
 import { EntityBlob } from '../common/EntityBlob';
 import { Prose } from '../common/Prose';
-import { proseToPlain } from '../../utils/prose';
+import { proseToPlain, proseValue } from '../../utils/prose';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
 import { trackDialogComplete } from '../../utils/telemetry';
@@ -179,16 +184,96 @@ export interface SameDetachResult {
   preview: DetachLinePreview;
 }
 
+function sameLineResults(
+  a: readonly DetachLineResult[] | undefined,
+  b: readonly DetachLineResult[] | undefined,
+): boolean {
+  const la = a ?? [];
+  const lb = b ?? [];
+  if (la.length !== lb.length) return false;
+  const byLine = new Map(lb.map((r) => [r.line_id, r] as const));
+  return la.every((ra) => {
+    const rb = byLine.get(ra.line_id);
+    if (!rb) return false;
+    return (
+      ra.station_id === rb.station_id &&
+      ra.name === rb.name &&
+      ra.comes_off === rb.comes_off &&
+      ra.joined_with.length === rb.joined_with.length &&
+      ra.joined_with.every((id, i) => id === rb.joined_with[i])
+    );
+  });
+}
+
+function sameShownElsewhere(
+  a: readonly ShownElsewhereEntry[] | undefined,
+  b: readonly ShownElsewhereEntry[] | undefined,
+): boolean {
+  const la = a ?? [];
+  const lb = b ?? [];
+  if (la.length !== lb.length) return false;
+  return la.every((ea, i) => {
+    const eb = lb[i]!;
+    return (
+      ea.station.line_id === eb.station.line_id &&
+      ea.station.station_index === eb.station.station_index &&
+      ea.before.id === eb.before.id &&
+      ea.before.name === eb.before.name &&
+      ea.before.home_line === eb.before.home_line &&
+      ea.after.id === eb.after.id &&
+      ea.after.name === eb.after.name &&
+      ea.after.home_line === eb.after.home_line
+    );
+  });
+}
+
+function sameHiddenComments(
+  a: readonly StationIdentity[] | undefined,
+  b: readonly StationIdentity[] | undefined,
+): boolean {
+  const la = a ?? [];
+  const lb = b ?? [];
+  if (la.length !== lb.length) return false;
+  return la.every((ha, i) => {
+    const hb = lb[i]!;
+    return (
+      ha.id === hb.id &&
+      ha.name === hb.name &&
+      ha.home_line === hb.home_line &&
+      (ha.comment ?? '') === (hb.comment ?? '')
+    );
+  });
+}
+
+function sameCollisions(
+  a: readonly NameCollision[] | undefined,
+  b: readonly NameCollision[] | undefined,
+): boolean {
+  const la = a ?? [];
+  const lb = b ?? [];
+  if (la.length !== lb.length) return false;
+  return la.every((ca, i) => {
+    const cb = lb[i]!;
+    return (
+      ca.line_id === cb.line_id &&
+      ca.name === cb.name &&
+      ca.letter.station.id === cb.letter.station.id &&
+      ca.letter.to === cb.letter.to &&
+      ca.alternative.station.id === cb.alternative.station.id &&
+      ca.alternative.to === cb.alternative.to
+    );
+  });
+}
+
 /**
- * Demo finding N-2: on a junction of two lines where one line keeps the
- * station when detached (`kept`: an archived station names every other line) and
- * the other gets back exactly the station the keeper's preview names, both
- * choices give the same result: the keeper stays on the junction and the
- * other line comes off with its own station back. Then there is nothing to
- * choose, and two radio rows that read as different actions mislead ("Main
- * Line (the line you clicked)" preselected, while North Passage is the line
- * that comes off). `null` while a preview is out, or when the choice changes
- * the result.
+ * On a junction of two lines where one line keeps the station when detached
+ * (`kept`: an archived station names every other line) and the other gets back
+ * exactly the station the keeper's preview names (with the same per-line
+ * outcomes, remote identity changes, hidden comments, and collisions), both
+ * choices give the same result: the keeper stays on the junction and the other
+ * line comes off with its own station back. Then there is nothing to choose,
+ * and two radio rows that read as different actions mislead. `null` while a
+ * preview is out, or when the choice changes the result.
  */
 export function sameDetachResult(
   slots: StationRef[],
@@ -201,6 +286,17 @@ export function sameDetachResult(
     const back = previews.get(off.line_id);
     if (!kept?.kept || !back || back.kept || !back.restored) return null;
     if (back.name !== kept.name || back.station_id !== kept.station_id) return null;
+    if (!sameLineResults(kept.lines, back.lines)) return null;
+    if (!sameShownElsewhere(kept.shown_elsewhere, back.shown_elsewhere)) return null;
+    if (!sameHiddenComments(kept.comments_hidden, back.comments_hidden)) return null;
+    if (!sameCollisions(kept.collisions, back.collisions)) return null;
+    // Without a sweep promotion joining or redirecting a line, a single loop
+    // closure can only make BOTH choices report `shown_before` when `via` is
+    // absent and the two choices move the closure to opposite lines.
+    const promoted = (back.lines ?? []).some(
+      (r) => r.joined_with.length > 0 || (r.comes_off && r.station_id !== back.station_id),
+    );
+    if (kept.shown_before !== undefined && back.shown_before !== undefined && !promoted) return null;
     return { off, keeper, preview: back };
   };
   return either(a, b) ?? either(b, a);
@@ -240,14 +336,29 @@ export function sameDetachResult(
  * the result ({@link sameDetachResult}: two lines, one keeps the junction and
  * the other gets its own station back) the dialog offers no choice: one
  * sentence says which line comes off and what it gets back, and Detach
- * detaches that line, so the history names it too (demo finding N-2). For a
- * two-line junction the body waits for both previews, so the list never
- * flashes before the sentence replaces it.
+ * detaches that line, so the history names it too (demo finding N-2). For any
+ * junction the dialog waits for the previews before showing options or enabling
+ * Detach, so a two-line junction never flashes a choice and a three-or-more
+ * line junction never preselects the wrong line or commits before collisions
+ * and consequences arrive. If a line's preview fails, the dialog explains why,
+ * offers Retry, and keeps Detach disabled for that line.
  */
+const EMPTY_PREVIEWS: ReadonlyMap<number, DetachLinePreview> = new Map();
+const EMPTY_PREVIEW_ERRORS: ReadonlyMap<number, string> = new Map();
+
 export default function UnmergeStationsDialog() {
   const { t } = useTranslation();
-  const { closeDialog, dialogData } = useUIStore();
-  const { stations, unmergeStations, unmergeStationPair } = useProjectStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
+  const { stations, unmergeStations, unmergeStationPair } = useProjectStore(
+    useShallow((s) => ({
+      stations: s.stations,
+      unmergeStations: s.unmergeStations,
+      unmergeStationPair: s.unmergeStationPair,
+    })),
+  );
+  const projectKey = useProjectStore((s) => projectIdentityKey(s.project));
   const labels = useIdentityLabels();
   const prose = useKeptProse();
   const editingBlocked = useEditingBlocked();
@@ -265,7 +376,7 @@ export default function UnmergeStationsDialog() {
     const others =
       fromDialog.length > 0
         ? fromDialog
-        : stations.find((station) => sameStationRef(station.station_ref, stationRef))?.merged_with ?? [];
+        : findStation(stations, stationRef.line_id, stationRef.station_index)?.merged_with ?? [];
     const deduped = new Map<string, StationRef>([[stationRefKey(stationRef), stationRef]]);
     for (const ref of others) deduped.set(stationRefKey(ref), ref);
     return Array.from(deduped.values());
@@ -274,58 +385,131 @@ export default function UnmergeStationsDialog() {
   const [selectedKey, setSelectedKey] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // What each line would get, by line id. A failed preview only hides that
-  // line's sentence; the detach reports its own refusal.
-  const [previews, setPreviews] = useState<ReadonlyMap<number, DetachLinePreview>>(new Map());
-  // Every preview has answered (or failed).
-  const [previewsSettled, setPreviewsSettled] = useState(false);
+  // Settled preview batch keyed by `requestKey` so scope/project/Retry changes
+  // immediately mark previews loading during render with no stale frame.
+  const [previewState, setPreviewState] = useState<{
+    key: string;
+    previews: ReadonlyMap<number, DetachLinePreview>;
+    errors: ReadonlyMap<number, string>;
+  } | null>(null);
+  // Incremented when the user clicks Retry after a preview failure.
+  const [previewRetryCount, setPreviewRetryCount] = useState(0);
   // Once the user picks a line, the default stops following the previews.
   const pickedRef = useRef(false);
+  // Tracks whether the junction or pre-chosen line changed vs. a Retry/refresh.
+  const prevScopeKeyRef = useRef<string | null>(null);
+  // Tracks the last Retry count that triggered a fetch, so only target changes
+  // and explicit Retries clear an existing submit error.
+  const prevRetryCountRef = useRef(0);
+  const prevTargetKeyRef = useRef<string | null>(null);
+  // Prevents re-running completed preview fetches when `isLoading` toggles back
+  // to false after a backend detach refusal on an unchanged project state.
+  const fetchedRequestKeyRef = useRef<string | null>(null);
+  // Synchronous double-submit guard and close latch so detach cannot dispatch
+  // twice or flash loading state while `closeDialog()` unmounts.
+  const submittingRef = useRef(false);
+  const closingRef = useRef(false);
+  const slotsRef = useRef(slots);
+  slotsRef.current = slots;
+  const stationRefRef = useRef(stationRef);
+  stationRefRef.current = stationRef;
   // The record the remaining junction shows (RS 4.2 case 2), when the user
   // picked one; the selected line's preview is asked again with it. The
   // pick's preview is kept apart from the line's default one (`previews`),
   // so clearing the pick shows the default again (review finding ui-1).
   const [restKeep, setRestKeep] = useState<number | undefined>(undefined);
   const [pickPreview, setPickPreview] = useState<{
+    requestKey: string;
     line: number;
     restKeep: number;
     preview: DetachLinePreview;
   } | null>(null);
   const [pickFailed, setPickFailed] = useState(false);
 
+  const targetKey = `${stationRef ? stationRefKey(stationRef) : ''}|${chosenLine ?? ''}`;
+  const scopeKey = `${stationRef ? stationRefKey(stationRef) : ''}|${slots.map(stationRefKey).join(',')}|${chosenLine ?? ''}`;
+  const requestKey = `${projectKey}|${scopeKey}|${previewRetryCount}`;
+
   useEffect(() => {
-    const chosen = chosenLine === undefined ? undefined : slots.find((ref) => ref.line_id === chosenLine);
-    pickedRef.current = chosen !== undefined;
-    setPreviews(new Map());
-    setPreviewsSettled(false);
+    if (isLoading || closingRef.current) return;
+    if (fetchedRequestKeyRef.current === requestKey) return;
+    fetchedRequestKeyRef.current = requestKey;
+
+    const currentSlots = slotsRef.current;
+    const currentStationRef = stationRefRef.current;
+    const scopeChanged = prevScopeKeyRef.current !== scopeKey;
+    const targetChanged = prevTargetKeyRef.current !== targetKey;
+    const retryClicked = prevRetryCountRef.current !== previewRetryCount;
+    prevScopeKeyRef.current = scopeKey;
+    prevTargetKeyRef.current = targetKey;
+    prevRetryCountRef.current = previewRetryCount;
+    const chosen = chosenLine === undefined ? undefined : currentSlots.find((ref) => ref.line_id === chosenLine);
+    if (scopeChanged) {
+      pickedRef.current = chosen !== undefined;
+      setSelectedKey(chosen ? stationRefKey(chosen) : '');
+    }
+    if (targetChanged || retryClicked) {
+      setError(null);
+    }
     setRestKeep(undefined);
     setPickPreview(null);
     setPickFailed(false);
-    setSelectedKey(chosen ? stationRefKey(chosen) : slots.length > 0 ? stationRefKey(slots[0]!) : '');
-    if (!stationRef || slots.length === 0) return;
+    if (!currentStationRef || currentSlots.length === 0) return;
+    const uniqueLineIds = Array.from(new Set(currentSlots.map((ref) => ref.line_id)));
+    const requestProjectKey = projectIdentityKey(useProjectStore.getState().project);
     let live = true;
+    let completed = false;
+    type PreviewOutcome =
+      | { ok: true; lineId: number; preview: DetachLinePreview }
+      | { ok: false; lineId: number; error: string };
     void Promise.all(
-      slots.map((ref) =>
-        invokeIpc<DetachLinePreview>(
-          'preview_detach_line',
-          { stationRef, lineId: ref.line_id },
-          { purpose: 'preview detach line' },
-        )
-          .then((preview): [number, DetachLinePreview] | null => [ref.line_id, preview])
-          .catch(() => null),
+      uniqueLineIds.map((lineId): Promise<PreviewOutcome> =>
+        Promise.resolve()
+          .then(() =>
+            invokeIpc<DetachLinePreview>(
+              'preview_detach_line',
+              { stationRef: currentStationRef, lineId },
+              { purpose: 'preview detach line' },
+            ),
+          )
+          .then((preview): PreviewOutcome => {
+            if (!preview) return { ok: false, lineId, error: '' };
+            return { ok: true, lineId, preview };
+          })
+          .catch((e): PreviewOutcome => ({ ok: false, lineId, error: getErrorMessage(e, '') })),
       ),
     ).then((answers) => {
       if (!live) return;
-      const byLine = new Map(answers.filter((a): a is [number, DetachLinePreview] => a !== null));
-      setPreviews(byLine);
-      setPreviewsSettled(true);
-      const preferred = defaultDetachSlot(slots, byLine);
-      if (!pickedRef.current && preferred) setSelectedKey(stationRefKey(preferred));
+      if (projectIdentityKey(useProjectStore.getState().project) !== requestProjectKey) return;
+      completed = true;
+      const byLine = new Map<number, DetachLinePreview>();
+      const errorsByLine = new Map<number, string>();
+      for (const answer of answers) {
+        if (answer.ok) {
+          byLine.set(answer.lineId, answer.preview);
+        } else {
+          errorsByLine.set(answer.lineId, answer.error);
+        }
+      }
+      setPreviewState({ key: requestKey, previews: byLine, errors: errorsByLine });
+      const preferred = defaultDetachSlot(currentSlots, byLine);
+      if (!pickedRef.current) {
+        setSelectedKey(preferred ? stationRefKey(preferred) : '');
+      }
     });
     return () => {
       live = false;
+      if (!completed) {
+        fetchedRequestKeyRef.current = null;
+      }
     };
-  }, [slots, stationRef, chosenLine]);
+  }, [requestKey, scopeKey, targetKey, chosenLine, previewRetryCount, isLoading]);
+
+  // While submitting or closing, keep the settled batch rendered so
+  // `refreshProjectState()` mid-command does not flash a loading state.
+  const settledForCurrent = previewState !== null && (previewState.key === requestKey || isLoading);
+  const previews = settledForCurrent ? previewState.previews : EMPTY_PREVIEWS;
+  const previewErrors = settledForCurrent ? previewState.errors : EMPTY_PREVIEW_ERRORS;
 
   const selected = useMemo(
     () => slots.find((ref) => stationRefKey(ref) === selectedKey) ?? null,
@@ -335,24 +519,51 @@ export default function UnmergeStationsDialog() {
 
   // A remaining-junction pick asks the chosen line's preview again with it.
   const restLine = same ? same.off.line_id : selected?.line_id;
+  // The pick's preview has not answered yet: what is on screen is not what
+  // Detach would send. Frozen while submitting so `refreshProjectState()`
+  // mid-command does not flash back to the un-picked default preview.
+  const pickPending =
+    restKeep !== undefined &&
+    !(
+      pickPreview !== null &&
+      (pickPreview.requestKey === requestKey || isLoading) &&
+      pickPreview.line === restLine &&
+      pickPreview.restKeep === restKeep
+    );
+  const previewBatchKey = previewState?.key ?? null;
   useEffect(() => {
-    if (restKeep === undefined || !stationRef || restLine === undefined) return;
+    if (
+      isLoading ||
+      closingRef.current ||
+      previewBatchKey !== requestKey ||
+      !pickPending ||
+      restKeep === undefined ||
+      !stationRef ||
+      restLine === undefined
+    ) {
+      return;
+    }
+    const requestProjectKey = projectIdentityKey(useProjectStore.getState().project);
+    const pickRequestKey = requestKey;
     let live = true;
     Promise.resolve()
-      .then(() =>
-        invokeIpc<DetachLinePreview>(
+      .then(() => {
+        if (!live) return null;
+        return invokeIpc<DetachLinePreview>(
           'preview_detach_line',
           { stationRef, lineId: restLine, restKeep },
           { purpose: 'preview detach line' },
-        ),
-      )
+        );
+      })
       .then((preview) => {
         if (!live) return;
+        if (projectIdentityKey(useProjectStore.getState().project) !== requestProjectKey) return;
         if (!preview) throw new Error('no preview');
-        setPickPreview({ line: restLine, restKeep, preview });
+        setPickPreview({ requestKey: pickRequestKey, line: restLine, restKeep, preview });
       })
       .catch(() => {
         if (!live) return;
+        if (projectIdentityKey(useProjectStore.getState().project) !== requestProjectKey) return;
         // Back to the station chosen for them: the preview on screen.
         setRestKeep(undefined);
         setPickFailed(true);
@@ -360,12 +571,7 @@ export default function UnmergeStationsDialog() {
     return () => {
       live = false;
     };
-  }, [restKeep, restLine, stationRef]);
-  // The pick's preview has not answered yet: what is on screen is not what
-  // Detach would send.
-  const pickPending =
-    restKeep !== undefined &&
-    !(pickPreview !== null && pickPreview.line === restLine && pickPreview.restKeep === restKeep);
+  }, [restKeep, restLine, stationRef, requestKey, previewBatchKey, pickPending, isLoading]);
   /** The preview on screen for `line`: the pick's once it answered, else the
    *  line's default. */
   const previewOf = (line: number): DetachLinePreview | null =>
@@ -373,10 +579,15 @@ export default function UnmergeStationsDialog() {
       ? pickPreview.preview
       : previews.get(line) ?? null;
   const naming = selected ? previewOf(selected.line_id) : null;
-  // A two-line junction waits for its previews: they decide whether there is
-  // a choice to show at all.
-  const waiting = slots.length === 2 && !previewsSettled;
+  // Preview completion is tracked independently of how options are displayed:
+  // confirmation always waits until previews settle and the selected line has
+  // a loaded preview. Options also wait for previews so neither 2-line nor
+  // 3+-line junctions flash tentative choices or jump selection on arrival.
+  const previewsLoading = !settledForCurrent;
+  const showOptions = !previewsLoading;
   const target = same ? same.off : selected;
+  const selectedPreviewError = !same && selected ? previewErrors.get(selected.line_id) : undefined;
+  const selectedPreviewReason = selectedPreviewError !== undefined ? proseValue(selectedPreviewError).trim() : '';
   // The other lines as prose tokens, for the sentences that name them.
   const otherLines = selected
     ? slots.filter((ref) => ref.line_id !== selected.line_id).map((ref) => prose.line(ref.line_id))
@@ -417,7 +628,7 @@ export default function UnmergeStationsDialog() {
   const nameOf: NameOf = (id, fallback) => answeredName(id, fallback, targetPreview?.collisions, answers);
   // The junction's records: the ones under the station that comes back stay
   // inside it (RS-FX6, P3-12).
-  const junctionRecords = stations.find((station) => stationRef && sameStationRef(station.station_ref, stationRef))?.archived;
+  const junctionRecords = findStation(stations, stationRef?.line_id, stationRef?.station_index)?.archived;
   // The note on earlier letters only when one exists (RS-FX6, P3-13).
   const lettersStay =
     targetPreview?.restored === true &&
@@ -429,44 +640,53 @@ export default function UnmergeStationsDialog() {
 
   // A name the command would refuse is never sent (RS-FX9).
   const renameProblem = targetPreview ? renamesProblem(renamesFromAnswers(targetPreview.collisions, answers)) : null;
+  const canConfirm =
+    !isLoading &&
+    target !== null &&
+    !previewsLoading &&
+    !pickPending &&
+    targetPreview !== null &&
+    !editingBlocked &&
+    renameProblem === null;
 
   const handleConfirm = async () => {
-    if (!stationRef || !target) return;
+    if (submittingRef.current || closingRef.current || !stationRef || !target || previewsLoading || pickPending || !targetPreview) {
+      return;
+    }
     if (isEditingBlockedNow()) {
       setError(t('dialogs.keptStations.editingDisabled'));
       return;
     }
     if (renameProblem !== null) return;
 
+    submittingRef.current = true;
     setIsLoading(true);
     setError(null);
     try {
       // The dialog's answers (RS 4.2): every collision answered, and the
       // record the remaining junction shows when the user picked one.
-      const answered = targetPreview
-        ? {
-            renames: renamesFromAnswers(targetPreview.collisions, answers),
-            ...(restKeep !== undefined ? { restKeep } : {}),
-          }
-        : undefined;
+      const answered = {
+        renames: renamesFromAnswers(targetPreview.collisions, answers),
+        ...(restKeep !== undefined ? { restKeep } : {}),
+      };
       const own = sameStationRef(target, stationRef);
-      const result = answered
-        ? own
-          ? await unmergeStations(stationRef, answered)
-          : await unmergeStationPair(stationRef, target, answered)
-        : own
-          ? await unmergeStations(stationRef)
-          : await unmergeStationPair(stationRef, target);
+      const result = own
+        ? await unmergeStations(stationRef, answered)
+        : await unmergeStationPair(stationRef, target, answered);
       if (!result.success) {
         setError(result.error ?? t('dialogs.detachLine.failed'));
         return;
       }
+      closingRef.current = true;
       trackDialogComplete('unmerge-stations');
       closeDialog();
     } catch (e) {
       setError(getErrorMessage(e, t('dialogs.detachLine.failed')));
     } finally {
-      setIsLoading(false);
+      if (!closingRef.current) {
+        submittingRef.current = false;
+        setIsLoading(false);
+      }
     }
   };
 
@@ -493,23 +713,44 @@ export default function UnmergeStationsDialog() {
         )}
 
         {same ? (
-          <SameResultBody same={same} nameOf={nameOf} />
+          <SameResultBody
+            same={same}
+            keeperPreview={previews.get(same.keeper.line_id)}
+            nameOf={nameOf}
+          />
         ) : (
           <>
             <p className="text-sm text-text-secondary" data-testid="unmerge-stations-lead">
               <Prose
-                text={t(waiting ? 'dialogs.detachLine.leadWaiting' : 'dialogs.detachLine.lead', {
+                text={t(previewsLoading ? 'dialogs.detachLine.leadWaiting' : 'dialogs.detachLine.lead', {
                   station: prose.station(stationRef),
                   count: slots.length,
                 })}
               />
             </p>
 
-            {!waiting && (
+            {previewsLoading && (
+              <div
+                className="flex items-center gap-2 text-sm text-text-secondary"
+                role="status"
+                aria-live="polite"
+                aria-busy="true"
+                data-testid="unmerge-stations-loading"
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-4 w-4 shrink-0 border-2 border-accent border-t-transparent rounded-full animate-spin"
+                />
+                <span>{t('dialogs.detachLine.checkingPreviews')}</span>
+              </div>
+            )}
+
+            {showOptions && (
               <div className="space-y-2 max-h-56 overflow-y-auto border border-border rounded p-2">
                 {slots.map((ref, i) => {
                   const key = stationRefKey(ref);
                   const sentence = rowSentence(ref, i === 0);
+                  const lineFailed = previewErrors.has(ref.line_id);
                   return (
                     <label key={key} className="flex items-center gap-2 text-sm p-1 rounded hover:bg-background-50">
                       <input
@@ -523,15 +764,58 @@ export default function UnmergeStationsDialog() {
                           // A remaining-junction pick belongs to the line it
                           // was made for.
                           setRestKeep(undefined);
+                          setPickPreview(null);
                           setPickFailed(false);
                         }}
                         {...(sentence !== null ? { 'aria-label': proseToPlain(sentence) } : {})}
                         data-testid={`unmerge-station-option-${ref.line_id}-${ref.station_index}`}
                       />
                       {rowLabel(ref, i === 0, sentence)}
+                      {lineFailed && (
+                        <span
+                          className="text-xs text-error"
+                          data-testid={`unmerge-station-option-failed-${ref.line_id}-${ref.station_index}`}
+                        >
+                          {t('dialogs.detachLine.previewUnavailable')}
+                        </span>
+                      )}
                     </label>
                   );
                 })}
+              </div>
+            )}
+
+            {showOptions && selected && selectedPreviewError !== undefined && (
+              <div
+                className="p-3 bg-error-10 border border-error-20 rounded text-error text-sm space-y-2"
+                role="alert"
+                data-testid="unmerge-stations-preview-error"
+              >
+                <p>
+                  <Prose
+                    text={
+                      selectedPreviewReason !== ''
+                        ? t('dialogs.detachLine.previewFailedReason', {
+                            line: prose.line(selected.line_id),
+                            error: selectedPreviewReason,
+                          })
+                        : t('dialogs.detachLine.previewFailed', {
+                            line: prose.line(selected.line_id),
+                          })
+                    }
+                  />
+                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-text-secondary">{t('dialogs.detachLine.previewFailedHint')}</p>
+                  <Button
+                    size="sm"
+                    onClick={() => setPreviewRetryCount((count) => count + 1)}
+                    disabled={isLoading}
+                    data-testid="unmerge-stations-preview-retry"
+                  >
+                    {t('common.actions.retry')}
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -576,6 +860,7 @@ export default function UnmergeStationsDialog() {
             {naming && selected && (
               <ComesBack
                 preview={naming}
+                slot={selected}
                 line={selected.line_id}
                 lines={naming.kept ? otherLines.length : 1}
                 nameOf={nameOf}
@@ -584,26 +869,28 @@ export default function UnmergeStationsDialog() {
             )}
 
             {naming && naming.lines.length > 0 && <DetachResults preview={naming} nameOf={nameOf} />}
-
-            {naming && <ShownElsewhere preview={naming} />}
-
-            {naming && <HiddenComments hidden={naming.comments_hidden} testId="unmerge-stations-comments-hidden" />}
-
-            {!waiting && (
-              <p className="text-xs text-text-secondary" data-testid="unmerge-stations-explain">
-                <Prose
-                  text={
-                    naming?.kept && selected
-                      ? t('dialogs.detachLine.explainKeeps', {
-                          line: prose.line(selected.line_id),
-                          others: listNames(otherLines, t),
-                        })
-                      : t('dialogs.detachLine.explain')
-                  }
-                />
-              </p>
-            )}
           </>
+        )}
+
+        {targetPreview && <ShownElsewhere preview={targetPreview} nameOf={nameOf} />}
+
+        {targetPreview && <HiddenComments hidden={targetPreview.comments_hidden} testId="unmerge-stations-comments-hidden" />}
+
+        {targetPreview && (
+          <p className="text-xs text-text-secondary" data-testid="unmerge-stations-explain">
+            <Prose
+              text={
+                same
+                  ? t('dialogs.detachLine.explainComesOff', { line: prose.line(same.off.line_id) })
+                  : naming?.kept && selected
+                    ? t('dialogs.detachLine.explainKeeps', {
+                        line: prose.line(selected.line_id),
+                        others: listNames(otherLines, t),
+                      })
+                    : t('dialogs.detachLine.explain')
+              }
+            />
+          </p>
         )}
 
         {targetPreview && (
@@ -630,7 +917,7 @@ export default function UnmergeStationsDialog() {
           <Button
             variant="primary"
             onClick={handleConfirm}
-            disabled={isLoading || !target || waiting || pickPending || editingBlocked || renameProblem !== null}
+            disabled={!canConfirm}
             data-testid="unmerge-stations-confirm"
           >
             {isLoading ? t('dialogs.detachLine.working') : t('dialogs.detachLine.confirm')}
@@ -686,7 +973,7 @@ function DetachResults({ preview, nameOf }: { preview: DetachLinePreview; nameOf
  * the lines, or a station a promotion the detach makes merges. Nothing when
  * there are none.
  */
-function ShownElsewhere({ preview }: { preview: DetachLinePreview }) {
+function ShownElsewhere({ preview, nameOf }: { preview: DetachLinePreview; nameOf: NameOf }) {
   const { t } = useTranslation();
   const prose = useKeptProse();
   const entries = preview.shown_elsewhere ?? [];
@@ -704,12 +991,70 @@ function ShownElsewhere({ preview }: { preview: DetachLinePreview }) {
               text={t('dialogs.detachLine.shownElsewhere', {
                 line: prose.line(e.station.line_id),
                 before: prose.identity(e.before),
-                after: prose.identity(e.after),
+                after: prose.identity({ ...e.after, name: nameOf(e.after.id, e.after.name) }),
               })}
             />
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/** One line's displayed identity change at the junction when a loop closure
+ *  made it show another station before the detach. */
+interface ShownBeforeNotice {
+  line: number;
+  before: StationIdentity;
+  after: string;
+}
+
+/** The name `line` shows at the junction after the detach (following collision
+ *  answers), from `preview.lines` when present or `fallback` otherwise. */
+function shownAfterName(
+  preview: DetachLinePreview | undefined,
+  line: number,
+  nameOf: NameOf,
+  fallback: string,
+): string {
+  const lineResult = preview?.lines.find((r) => r.line_id === line);
+  return lineResult ? nameOf(lineResult.station_id, lineResult.name) : fallback;
+}
+
+/** Shared across both the full and simplified Detach layouts: explains which
+ *  loop-closure identity a line showed at the junction before the detach and
+ *  which name it will show afterwards. */
+function ShownBeforeNotices({ notices }: { notices: readonly ShownBeforeNotice[] }) {
+  const { t } = useTranslation();
+  const prose = useKeptProse();
+  if (notices.length === 0) return null;
+  if (notices.length === 1) {
+    const only = notices[0]!;
+    return (
+      <p className="text-sm text-text-secondary" data-testid="unmerge-stations-shown-before">
+        <Prose
+          text={t('dialogs.detachLine.shownBefore', {
+            line: prose.line(only.line),
+            station: prose.identity(only.before),
+            name: displayStationName(only.after),
+          })}
+        />
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-1 text-sm text-text-secondary" data-testid="unmerge-stations-shown-before">
+      {notices.map((notice) => (
+        <p key={notice.line} data-testid={`unmerge-stations-shown-before-${notice.line}`}>
+          <Prose
+            text={t('dialogs.detachLine.shownBefore', {
+              line: prose.line(notice.line),
+              station: prose.identity(notice.before),
+              name: displayStationName(notice.after),
+            })}
+          />
+        </p>
+      ))}
     </div>
   );
 }
@@ -732,6 +1077,17 @@ function insideText(t: TFunction, prose: KeptProse, record: ArchivedStation, inn
   });
 }
 
+/** Whether the station `preview` restores does not survive visibly on any
+ *  detached line (a promoted closure re-archived it, a moved loop closure
+ *  still hides it, or its comment is explicitly listed as hidden). */
+function restoredCommentHidden(preview: DetachLinePreview, junctionLoopEnd: boolean): boolean {
+  if ((preview.comments_hidden ?? []).some((h) => h.id === preview.station_id)) return true;
+  if (preview.lines.length > 0 && !preview.lines.some((r) => r.comes_off && r.station_id === preview.station_id)) {
+    return true;
+  }
+  return junctionLoopEnd && !preview.kept && preview.shown_before === undefined;
+}
+
 /**
  * What comes back on the detached line (RS 4.2, 7): the station's name (as
  * the chosen answers leave it, RS-FX6 P2-2), its comment when it has one, and
@@ -744,12 +1100,14 @@ function insideText(t: TFunction, prose: KeptProse, record: ArchivedStation, inn
  */
 function ComesBack({
   preview,
+  slot,
   line,
   lines,
   nameOf,
   inside,
 }: {
   preview: DetachLinePreview;
+  slot: StationRef;
   line: number;
   /** How many lines get the station back. */
   lines: number;
@@ -757,10 +1115,19 @@ function ComesBack({
   inside: readonly InsideRow[];
 }) {
   const { t } = useTranslation();
+  const labels = useIdentityLabels();
   const prose = useKeptProse();
   const comment = (preview.comment ?? '').trim();
-  const lineResult = preview.lines.find((r) => r.line_id === line);
-  const shownAfter = lineResult ? nameOf(lineResult.station_id, lineResult.name) : nameOf(preview.station_id, preview.name);
+  const commentHidden = restoredCommentHidden(preview, Boolean(labels.shown(slot)?.loop_end));
+  const shownBeforeNotices: ShownBeforeNotice[] = preview.shown_before
+    ? [
+        {
+          line,
+          before: preview.shown_before,
+          after: shownAfterName(preview, line, nameOf, nameOf(preview.station_id, preview.name)),
+        },
+      ]
+    : [];
   return (
     <>
       {preview.restored && (
@@ -773,7 +1140,7 @@ function ComesBack({
               count: lines,
             })}
           </p>
-          {comment !== '' && (
+          {comment !== '' && !commentHidden && (
             <p className="text-text-secondary" data-testid="unmerge-stations-comes-back-comment">
               {t('dialogs.detachLine.comesBackComment', { comment })}
             </p>
@@ -796,17 +1163,7 @@ function ComesBack({
           />
         </p>
       )}
-      {preview.shown_before && (
-        <p className="text-sm text-text-secondary" data-testid="unmerge-stations-shown-before">
-          <Prose
-            text={t('dialogs.detachLine.shownBefore', {
-              line: prose.line(line),
-              station: prose.identity(preview.shown_before),
-              name: displayStationName(shownAfter),
-            })}
-          />
-        </p>
-      )}
+      <ShownBeforeNotices notices={shownBeforeNotices} />
     </>
   );
 }
@@ -847,14 +1204,88 @@ function RestPicker({
   );
 }
 
-/** The whole body when the choice does not change the result (N-2): which
- *  line comes off and what it gets back (its comment too), and which line
- *  keeps the station. */
-function SameResultBody({ same: { off, keeper, preview }, nameOf }: { same: SameDetachResult; nameOf: NameOf }) {
+/** The summary when the choice does not change the result: which line comes
+ *  off and what it gets back (its comment when still visible), which line
+ *  keeps the station, any loop-closure identity that stops showing at the
+ *  junction, and per-line post-detach results when a promoted closure places
+ *  either line on a different station. Remote identity changes, hidden
+ *  comments, and collisions are rendered by the shared notice blocks below. */
+function SameResultBody({
+  same: { off, keeper, preview },
+  keeperPreview,
+  nameOf,
+}: {
+  same: SameDetachResult;
+  keeperPreview: DetachLinePreview | undefined;
+  nameOf: NameOf;
+}) {
   const { t } = useTranslation();
+  const labels = useIdentityLabels();
   const prose = useKeptProse();
+  const currentKeeperNodeId = labels.stationId(keeper);
+  const currentKeeperShown = labels.shown(keeper);
+  const currentKeeperShownId = labels.shownStationId(keeper);
+  const currentKeeperName = labels.stationName(keeper);
   const line = prose.line(off.line_id);
   const comment = (preview.comment ?? '').trim();
+  const commentHidden = restoredCommentHidden(preview, Boolean(labels.shown(off)?.loop_end));
+  const shownBeforeNotices: ShownBeforeNotice[] = [];
+  if (preview.shown_before) {
+    shownBeforeNotices.push({
+      line: off.line_id,
+      before: preview.shown_before,
+      after: shownAfterName(preview, off.line_id, nameOf, nameOf(preview.station_id, preview.name)),
+    });
+  }
+  const offLineResult = preview.lines.find((r) => r.line_id === off.line_id);
+  const keeperLineResult =
+    preview.lines.find((r) => r.line_id === keeper.line_id) ??
+    keeperPreview?.lines.find((r) => r.line_id === keeper.line_id);
+  const keeperStaysLoopEnd =
+    keeperPreview?.shown_before === undefined &&
+    keeperLineResult !== undefined &&
+    currentKeeperNodeId !== null &&
+    keeperLineResult.station_id === currentKeeperNodeId &&
+    currentKeeperShown?.loop_end === true;
+  const keeperNameLookupId =
+    keeperStaysLoopEnd && currentKeeperShownId !== null ? currentKeeperShownId : keeperLineResult?.station_id;
+  const keeperAfterName =
+    keeperLineResult && keeperNameLookupId !== undefined
+      ? nameOf(keeperNameLookupId, keeperLineResult.name)
+      : currentKeeperName;
+  if (keeperPreview?.shown_before) {
+    shownBeforeNotices.push({
+      line: keeper.line_id,
+      before: keeperPreview.shown_before,
+      after: keeperAfterName,
+    });
+  }
+  const keeperChanged =
+    keeperLineResult !== undefined &&
+    (keeperPreview?.shown_before !== undefined ||
+      (currentKeeperNodeId !== null &&
+        (keeperLineResult.station_id !== currentKeeperNodeId || keeperAfterName !== currentKeeperName)));
+  const keeperStation =
+    keeperChanged && keeperLineResult
+      ? keeperStaysLoopEnd
+        ? prose.slotName(keeper, keeperAfterName)
+        : prose.identity(
+            {
+              id: keeperLineResult.station_id,
+              name: keeperAfterName,
+              ...(keeperLineResult.joined_with.length === 0 ? { home_line: keeper.line_id } : {}),
+            },
+            false,
+          )
+      : prose.station(keeper);
+  const offRedirected =
+    offLineResult !== undefined &&
+    (offLineResult.station_id !== preview.station_id || offLineResult.joined_with.length > 0);
+  const keeperRedirected =
+    keeperLineResult !== undefined &&
+    (keeperLineResult.joined_with.length > 0 ||
+      (currentKeeperNodeId !== null && keeperLineResult.station_id !== currentKeeperNodeId));
+  const showResults = preview.lines.length > 0 && (offRedirected || keeperRedirected);
   return (
     <>
       <p className="text-sm text-text-primary" data-testid="unmerge-stations-naming">
@@ -864,18 +1295,17 @@ function SameResultBody({ same: { off, keeper, preview }, nameOf }: { same: Same
             name: displayStationName(nameOf(preview.station_id, preview.name)),
             id: preview.station_id,
             keeper: prose.line(keeper.line_id),
-            station: prose.station(keeper),
+            station: keeperStation,
           })}
         />
       </p>
-      {comment !== '' && (
+      {comment !== '' && !commentHidden && (
         <p className="text-sm text-text-secondary" data-testid="unmerge-stations-comes-back-comment">
           {t('dialogs.detachLine.comesBackComment', { comment })}
         </p>
       )}
-      <p className="text-xs text-text-secondary" data-testid="unmerge-stations-explain">
-        <Prose text={t('dialogs.detachLine.explainComesOff', { line })} />
-      </p>
+      <ShownBeforeNotices notices={shownBeforeNotices} />
+      {showResults && <DetachResults preview={preview} nameOf={nameOf} />}
     </>
   );
 }

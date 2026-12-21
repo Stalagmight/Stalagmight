@@ -44,6 +44,7 @@ const DIALOG_FILES = [
   'CompassImportDialog.tsx',
   'WallsImportDialog.tsx',
   'GpxSelectionDialog.tsx',
+  'GpxPlacementDialog.tsx',
   'DmpSelectionDialog.tsx',
   'OrphanPlacementDialog.tsx',
 ];

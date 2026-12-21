@@ -26,6 +26,22 @@ use crate::core::{Command, CommandResult, ReversedLine, ValidationWarning};
 use crate::models::survey::changeset::{capture, HistoryRefs, RecordedPreview};
 use crate::models::survey::{HistoryEntry, Project};
 
+/// Outcome of [`AppState::run_recorded`] / [`AppState::run_recorded_from`]:
+/// the mutation's return value paired with whether the captured changeset was
+/// non-empty. Callers convert it via [`Self::into_result`] so every empty-diff
+/// no-op propagates `no_change: Some(true)` onto the wire `CommandResult`.
+#[derive(Debug)]
+pub(crate) struct Recorded<T> {
+    pub(crate) value: T,
+    pub(crate) changed: bool,
+}
+
+impl<T> Recorded<T> {
+    pub(crate) fn into_result(self, build: impl FnOnce(T) -> CommandResult) -> CommandResult {
+        build(self.value).with_changed(self.changed)
+    }
+}
+
 /// What a recorded edit says about itself (plan 8.3's entry minus the time
 /// and the changeset).
 #[derive(Debug, Clone, Default)]
@@ -292,7 +308,7 @@ impl AppState {
         &self,
         record: impl FnOnce(&Project) -> Record,
         mutate: impl FnOnce(&mut Project, &mut Record) -> Result<T, String>,
-    ) -> Result<T, CommandResult> {
+    ) -> Result<Recorded<T>, CommandResult> {
         self.run_recorded_from(record, |project, record, _before| mutate(project, record))
     }
 
@@ -304,7 +320,7 @@ impl AppState {
         &self,
         record: impl FnOnce(&Project) -> Record,
         mutate: impl FnOnce(&mut Project, &mut Record, &Project) -> Result<T, String>,
-    ) -> Result<T, CommandResult> {
+    ) -> Result<Recorded<T>, CommandResult> {
         self.guard_file_writable()?;
         let mut guard = self
             .project
@@ -336,7 +352,10 @@ impl AppState {
         }
         let changes = capture(&before, project);
         if changes.is_empty() {
-            return Ok(value);
+            return Ok(Recorded {
+                value,
+                changed: false,
+            });
         }
         project.touch();
         self.bump_revision();
@@ -349,7 +368,7 @@ impl AppState {
             preview: record.preview,
             changes,
         };
-        self.with_file(|file| file.dirty = true);
+        self.with_file(super::open_file::FileState::mark_dirty);
         let pushed = self
             .undo_stack
             .lock()
@@ -367,7 +386,10 @@ impl AppState {
         }
         drop(guard);
         self.mark_remote_forward_edit();
-        Ok(value)
+        Ok(Recorded {
+            value,
+            changed: true,
+        })
     }
 
     /// Execute a command and return the result.
@@ -413,7 +435,7 @@ impl AppState {
             "Executing command to update project state"
         );
         match self.run_recorded(|p| Record::of(p, &cmd), |p, r| apply_command(p, r, &cmd)) {
-            Ok(applied) => applied.into_result(),
+            Ok(recorded) => recorded.into_result(Applied::into_result),
             Err(failure) => failure,
         }
     }

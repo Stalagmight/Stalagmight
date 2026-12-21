@@ -23,10 +23,11 @@
 //! ceiling (plan 8.3) and the 5 MiB push cap are about.
 
 use std::collections::VecDeque;
+use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 
-use crate::models::survey::changeset::{decode_entry, encode_entry, EntryError, EntryLimits};
+use crate::models::survey::changeset::{decode_entry, EntryError, EntryLimits};
 use crate::models::survey::HistoryEntry;
 use crate::persistence::stalx_v2::{History, RawJson};
 
@@ -45,11 +46,21 @@ pub const UNDO_BYTE_BUDGET_BYTES: usize = 4 * 1024 * 1024;
 /// 1 entry of each eligible non-empty stack (soft-cap exception, SIZE-03/H11).
 pub const COUNT_MODE_PERSIST_BYTE_CAP: usize = 8 * 1024 * 1024;
 
+/// Secondary byte ceiling for local and Disabled-mode count-bounded stacks
+/// (`DepthLimit::Count`): prevents 100 huge entries (e.g. large imports or
+/// Add `.stalx` steps) from retaining unbounded memory while still keeping
+/// the newest undo entry and newest redo entry even if a single entry alone
+/// exceeds the ceiling.
+pub const LOCAL_UNDO_BYTE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
+
 /// The active depth bound of the stacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DepthLimit {
-    /// At most N undo entries (and N redo entries), oldest evicted first.
-    /// Local projects and Disabled mode.
+    /// At most N undo entries (and N redo entries), oldest evicted first,
+    /// also bounded by the stack's local byte ceiling
+    /// ([`LOCAL_UNDO_BYTE_BUDGET_BYTES`] by default) while always keeping the
+    /// newest entry of each non-empty stack when N >= 1. Local projects and
+    /// Disabled mode.
     Count(usize),
     /// At most N bytes of persisted entries over both stacks, oldest undo
     /// entries evicted first, then the furthest redo entries. Full mode on a
@@ -83,28 +94,67 @@ impl HistoryDropped {
     }
 }
 
+/// Where an [`UndoEntry`] originated.
+///
+/// Entries created from a validated in-session edit (`Session`) were captured
+/// between two validated states in `AppState`'s execute pipeline and do not
+/// need a whole-project backup clone or post-step `Project::validate()` on
+/// undo/redo. Entries decoded from persisted bytes (`Decoded`) are untrusted
+/// input and always step against a rollback snapshot with post-step
+/// validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryOrigin {
+    /// Captured from a validated edit in the current session.
+    Session,
+    /// Decoded from persisted file data (`.stalx`, SpeleoDB download, restore).
+    Decoded,
+}
+
 /// One step of the history.
 #[derive(Debug, Clone)]
 pub struct UndoEntry {
     entry: HistoryEntry,
     raw: RawJson,
+    origin: EntryOrigin,
+    /// Lazily cached bounded preview for changeset-backed entries without
+    /// recorded preview rows. Carried with the entry across undo/redo steps.
+    preview_cache: OnceLock<Option<PreviewData>>,
 }
 
 impl UndoEntry {
-    /// Encode `entry` (the text a save writes).
+    /// Encode `entry` directly into canonical `RawJson` (the text a save
+    /// writes), without re-parsing the freshly serialized JSON.
+    ///
+    /// Tracks origin explicitly from the entry's changeset: a changeset
+    /// captured in this session (`Changeset::is_from_session`) gets
+    /// [`EntryOrigin::Session`]; one decoded from persisted data (or stripped
+    /// via `forget_session_ids`) stays [`EntryOrigin::Decoded`]. Callers
+    /// constructing a session entry must have already validated both states
+    /// the changeset bridges.
     pub fn new(mut entry: HistoryEntry) -> Result<Self, EntryError> {
         entry.fit_limits(&EntryLimits::default());
-        let text = encode_entry(&entry)?;
-        let raw = RawJson::parse(&text).map_err(EntryError::Syntax)?;
-        Ok(Self { entry, raw })
+        let raw = RawJson::encode_history_entry(&entry)?;
+        let origin = if entry.changes.is_from_session() {
+            EntryOrigin::Session
+        } else {
+            EntryOrigin::Decoded
+        };
+        Ok(Self {
+            entry,
+            raw,
+            origin,
+            preview_cache: OnceLock::new(),
+        })
     }
 
-    /// Decode an entry a file holds.
+    /// Decode an entry a file holds. Always marked [`EntryOrigin::Decoded`].
     pub fn decode(raw: &RawJson, limits: &EntryLimits) -> Result<Self, EntryError> {
         let entry = decode_entry(raw.as_str(), limits)?;
         Ok(Self {
             entry,
             raw: raw.clone(),
+            origin: EntryOrigin::Decoded,
+            preview_cache: OnceLock::new(),
         })
     }
 
@@ -114,6 +164,44 @@ impl UndoEntry {
 
     pub fn raw(&self) -> &RawJson {
         &self.raw
+    }
+
+    /// Where this entry came from (captured in this session vs decoded from
+    /// persisted file bytes).
+    pub fn origin(&self) -> EntryOrigin {
+        self.origin
+    }
+
+    /// Whether this entry was decoded from persisted input and therefore
+    /// requires the rollback clone and post-step validation guard.
+    pub fn is_decoded(&self) -> bool {
+        self.origin == EntryOrigin::Decoded
+    }
+
+    /// The bounded preview of this entry, computed once and cached for
+    /// changeset-backed entries.
+    pub fn preview_data(&self) -> PreviewData {
+        history_item::preview_cached(&self.entry, &self.preview_cache)
+    }
+
+    /// The history item of this entry at `index` of its stack, reusing its
+    /// cached preview.
+    pub fn history_item(&self, index: usize) -> UndoHistoryItem {
+        history_item::history_item_with_preview(index, &self.entry, self.preview_data())
+    }
+
+    /// Whether this entry's preview cache has been populated.
+    pub fn has_cached_preview(&self) -> bool {
+        self.preview_cache.get().is_some()
+    }
+
+    /// Approximate heap bytes retained by this entry's cached preview (`0`
+    /// before the first lookup or for entries that do not cache one).
+    pub fn cached_preview_bytes(&self) -> usize {
+        self.preview_cache
+            .get()
+            .and_then(Option::as_ref)
+            .map_or(0, PreviewData::heap_bytes)
     }
 
     /// The persisted size, what the byte budget counts.
@@ -136,6 +224,8 @@ pub struct UndoStack {
     redo_bytes: usize,
     /// The configured entry-count window (`general.undo_history_limit`).
     history_limit: usize,
+    /// Secondary byte ceiling applied under [`DepthLimit::Count`].
+    count_byte_budget: usize,
     depth_limit: DepthLimit,
     /// The inherited-history watermark (#303): a new entry is stamped after
     /// it, so the push's cut of inherited entries never takes it.
@@ -160,6 +250,7 @@ impl UndoStack {
             undo_bytes: 0,
             redo_bytes: 0,
             history_limit,
+            count_byte_budget: LOCAL_UNDO_BYTE_BUDGET_BYTES,
             depth_limit: DepthLimit::Count(history_limit),
             inherited_through: None,
         }
@@ -167,6 +258,15 @@ impl UndoStack {
 
     pub fn history_limit(&self) -> usize {
         self.history_limit
+    }
+
+    pub fn count_byte_budget(&self) -> usize {
+        self.count_byte_budget
+    }
+
+    pub fn set_count_byte_budget(&mut self, budget: usize) {
+        self.count_byte_budget = budget;
+        self.enforce_depth_limit();
     }
 
     pub fn set_history_limit(&mut self, limit: usize) {
@@ -312,6 +412,15 @@ impl UndoStack {
         self.undo_bytes.saturating_add(self.redo_bytes)
     }
 
+    /// Total heap bytes retained by cached previews across both stacks.
+    pub fn cached_preview_bytes(&self) -> usize {
+        self.undo
+            .iter()
+            .chain(self.redo.iter())
+            .map(UndoEntry::cached_preview_bytes)
+            .sum()
+    }
+
     /// Undo entries, most recent first (index 0 is the next undo).
     pub fn undo_entries(&self) -> impl Iterator<Item = &UndoEntry> {
         self.undo.iter().rev()
@@ -324,11 +433,12 @@ impl UndoStack {
 
     /// Evict the oldest entries past the active bound.
     ///
-    /// Under `Bytes`, the newest entry of each stack is always kept even if
-    /// it alone exceeds the budget, as 0.6.0 did: dropping it would silently
-    /// discard the operation the user just did (and, with it, every older
-    /// entry), and a single entry over the budget is a very large import, not
-    /// runaway growth.
+    /// Both `Bytes` and the secondary byte ceiling under `Count` always keep
+    /// the newest entry of each non-empty stack (when the count limit is
+    /// non-zero) even if it alone exceeds the budget: dropping it would
+    /// silently discard the operation the user just did (and, with it, every
+    /// older entry), and a single entry over the budget is a very large
+    /// import, not runaway growth.
     pub fn enforce_depth_limit(&mut self) {
         match self.depth_limit {
             DepthLimit::Count(limit) => {
@@ -342,38 +452,51 @@ impl UndoStack {
                         self.redo_bytes = self.redo_bytes.saturating_sub(e.bytes());
                     }
                 }
-            }
-            DepthLimit::Bytes(budget) => {
-                let mut dropped = 0_usize;
-                while self.bytes() > budget {
-                    let popped = if self.undo.len() > 1 {
-                        self.undo.pop_front().inspect(|e| {
-                            self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes());
-                        })
-                    } else if self.redo.len() > 1 {
-                        self.redo.pop_front().inspect(|e| {
-                            self.redo_bytes = self.redo_bytes.saturating_sub(e.bytes());
-                        })
-                    } else {
-                        None
-                    };
-                    if popped.is_none() {
-                        break;
-                    }
-                    dropped += 1;
-                }
-                if dropped > 0 {
-                    tracing::info!(
-                        dropped,
-                        undo_remaining = self.undo.len(),
-                        redo_remaining = self.redo.len(),
-                        bytes = self.bytes(),
-                        budget,
-                        purpose = "bound a Full-mode SpeleoDB project's undo history",
-                        "Trimmed the oldest undo entries to stay within the undo byte budget"
+                if limit > 0 {
+                    self.evict_to_byte_budget(
+                        self.count_byte_budget,
+                        "bound a local or Disabled-mode project's undo history",
                     );
                 }
             }
+            DepthLimit::Bytes(budget) => {
+                self.evict_to_byte_budget(
+                    budget,
+                    "bound a Full-mode SpeleoDB project's undo history",
+                );
+            }
+        }
+    }
+
+    fn evict_to_byte_budget(&mut self, budget: usize, purpose: &'static str) {
+        let mut dropped = 0_usize;
+        while self.bytes() > budget {
+            let popped = if self.undo.len() > 1 {
+                self.undo.pop_front().inspect(|e| {
+                    self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes());
+                })
+            } else if self.redo.len() > 1 {
+                self.redo.pop_front().inspect(|e| {
+                    self.redo_bytes = self.redo_bytes.saturating_sub(e.bytes());
+                })
+            } else {
+                None
+            };
+            if popped.is_none() {
+                break;
+            }
+            dropped += 1;
+        }
+        if dropped > 0 {
+            tracing::info!(
+                dropped,
+                undo_remaining = self.undo.len(),
+                redo_remaining = self.redo.len(),
+                bytes = self.bytes(),
+                budget,
+                purpose,
+                "Trimmed the oldest undo entries to stay within the undo byte budget"
+            );
         }
     }
 
@@ -505,7 +628,12 @@ mod persisted_window_tests {
             preview: RecordedPreview::default(),
             changes: Changeset::default(),
         };
-        UndoEntry { entry, raw }
+        UndoEntry {
+            entry,
+            raw,
+            origin: EntryOrigin::Session,
+            preview_cache: OnceLock::new(),
+        }
     }
 
     /// H11 / SIZE-03: `persisted_window(Some(limit))` enforces a single

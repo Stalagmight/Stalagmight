@@ -164,9 +164,10 @@ fn review_suite() {
         let warm_enc_ms = time(reps, || {
             let _ = std::hint::black_box(encode(&base_p, &extras, Mode::Normal).unwrap());
         });
+        let validated = super::ValidatedProject::validate(&base_p).unwrap();
         let prevalidated_enc_ms = time(reps, || {
             let _ = std::hint::black_box(
-                super::encode_prevalidated(&base_p, &extras, Mode::Normal).unwrap(),
+                super::encode_validated(validated, &extras, Mode::Normal).unwrap(),
             );
         });
         let decode_ms = time(reps, || {

@@ -758,11 +758,22 @@ test.describe('Error Handling', () => {
       await createProjectViaApp(page, 'Undo Error Test');
 
       await setIpcOverrides(page, {
+        can_undo: true,
+        can_redo: true,
         undo: { __throw: 'Undo failed: command stack corrupted' },
       });
+      await page.evaluate(async () => {
+        const store = (
+          window as unknown as {
+            __E2E_TEST__?: { projectStore: { getState: () => { refreshUndoState: () => Promise<void> } } };
+          }
+        ).__E2E_TEST__?.projectStore;
+        await store?.getState().refreshUndoState();
+      });
 
-      // Try undo - should handle error gracefully
+      // Try undo - should surface the failure and remain functional
       await page.keyboard.press('Control+z');
+      await expect(page.getByTestId('toast').filter({ hasText: /command stack corrupted/i })).toBeVisible({ timeout: 2000 });
 
       // App should remain functional
       await expect(page.getByTestId('map-canvas')).toBeVisible();
@@ -771,14 +782,15 @@ test.describe('Error Handling', () => {
         redo: { __throw: 'Redo failed: no commands to redo' },
       });
 
-      // Try redo - should handle error gracefully
+      // Try redo - should surface the failure and remain functional
       await page.keyboard.press('Control+y');
+      await expect(page.getByTestId('toast').filter({ hasText: /no commands to redo/i })).toBeVisible({ timeout: 2000 });
 
       // App should still be functional
       await expect(page.getByTestId('map-canvas')).toBeVisible();
 
       // Disable overrides and verify normal operations work.
-      await clearIpcOverrideKeys(page, ['undo', 'redo']);
+      await clearIpcOverrideKeys(page, ['undo', 'redo', 'can_undo', 'can_redo']);
 
       // Undo/redo should work normally now
       await page.keyboard.press('Control+z');

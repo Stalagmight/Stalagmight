@@ -1204,6 +1204,11 @@
       "title": "Detach a Line from This Station",
       "lead": "{{station}} is where {{count}} lines meet. Choose what comes off:",
       "leadWaiting": "{{station}} is where {{count}} lines meet.",
+      "checkingPreviews": "Checking what changes for each line...",
+      "previewFailed": "Could not check what detaching {{line}} would change.",
+      "previewFailedReason": "Could not check what detaching {{line}} would change: {{error}}",
+      "previewFailedHint": "Detach stays disabled until the preview loads.",
+      "previewUnavailable": "(preview unavailable)",
       "comesOff": "{{line}} comes off: it gets back {{name}} (Station ID {{id}}); {{keeper}} keeps station {{station}}.",
       "explainComesOff": "{{line}} keeps its shots, and a datum or loop closure set on it goes with it. Undo puts it back.",
       "explain": "The line you detach keeps its shots and gets its own station here. A datum or loop closure set on that line goes with it. The other lines stay joined, and Undo puts it back.",
@@ -1297,6 +1302,10 @@
       "unanchoredInfoShort_other": "{{count}} lines unanchored",
       "zeroDatumCreated": "Zero datum created on \"{{section}}\"",
       "toast": "{{source}} import: {{summary}}",
+      "notesToggle_one": "Notes ({{count}})",
+      "notesToggle_other": "Notes ({{count}})",
+      "notesOverflow_one": "... and {{count}} more note",
+      "notesOverflow_other": "... and {{count}} more notes",
       "viewDetails": "View details",
       "hideDetails": "Hide details",
       "continue": "Continue to map"
@@ -1672,6 +1681,29 @@
       "stationFirst": "{{station}} (first)",
       "stationLast": "{{station}} (last)"
     },
+    "gpxPlacement": {
+      "title": "GPX Import - Placement",
+      "description": "Review line names and choose which station geo-references each track or route using its GPS coordinates.",
+      "table": {
+        "lineName": "Line Name",
+        "type": "Type",
+        "points": "Points",
+        "zeroDatumStation": "Zero Datum Station"
+      },
+      "types": {
+        "track": "Track",
+        "route": "Route"
+      },
+      "autoNamePlaceholder": "Auto-generated",
+      "nameTooLong": "A line name cannot exceed {{max}} characters",
+      "lineNameAria": "Line name for {{name}}",
+      "zeroDatumAria": "Zero datum station for {{name}}",
+      "empty": "No track or route lines to configure.",
+      "back": "Back",
+      "cancel": "Cancel",
+      "import": "Import",
+      "importing": "Importing..."
+    },
     "dmpSelection": {
       "title": "Import DMP File (Step 1)",
       "fileLine": "File: {{fileName}} (v{{version}})",
@@ -1811,7 +1843,8 @@
         "azimuth-rotated-to-true": "Bearings rotated to true north for Ariane",
         "azimuth-mixed-unresolved": "Some lines have no declination - Ariane will re-correct all",
         "gps-anchors-not-written": "Some zero datums could not be written to the file",
-        "station-comments-not-written": "Comments on entrance stations were left out - Ariane has no place for them"
+        "station-comments-not-written": "Comments on entrance stations were left out - Ariane has no place for them",
+        "invalid-xml-chars-removed": "Unsupported characters were removed so Ariane can open the file"
       }
     },
     "tmlUnanchoredWarning": {
@@ -1905,7 +1938,9 @@
       "replacedWhy_one": "Two loop closures on the same two stations would count one loop twice, so the combine keeps the one the Closures Computed View adjusts. Undo brings this one back.",
       "replacedWhy_other": "Two loop closures on the same two stations would count one loop twice, so the combine keeps the one the Closures Computed View adjusts. Undo brings these back.",
       "joinArchived_one": "{{station}} stays the own station of {{lines}}, which shows {{kept}} from now on; {{station}} and its comment come back with Detach Line from Station, so the comment choice does not apply to it.",
-      "joinArchived_other": "{{station}} stays the own station of {{lines}}, which show {{kept}} from now on; {{station}} and its comment come back with Detach Line from Station, so the comment choice does not apply to it."
+      "joinArchived_other": "{{station}} stays the own station of {{lines}}, which show {{kept}} from now on; {{station}} and its comment come back with Detach Line from Station, so the comment choice does not apply to it.",
+      "readOnlyView": "Editing is disabled in the current view.",
+      "readOnlyProject": "This project is open read-only, so lines cannot be combined."
     },
     "keptStations": {
       "collisionsLead_one": "One name would then repeat on a line. Choose which station takes a new name:",
@@ -2203,6 +2238,7 @@
       "resolveRemaining": "Resolve remaining",
       "resolveSummary": "Resolved {{resolved}}, skipped {{skipped}} - {{remaining}} remaining.",
       "resolveFailed": "Could not apply the fix.",
+      "unresolveFailed": "Could not reopen the warning.",
       "resolveInvalid": "Enter a valid number.",
       "resolveInvalidLength": "Length must be greater than 0.",
       "resolveInvalidAzimuth": "Azimuth must be between -360° and 360°.",
@@ -2788,6 +2824,7 @@
       "pinLimit": "You can pin up to {{count}} palettes. Unpin one to pin another.",
       "noValues": {
         "depth": "This survey has no depths to color.",
+        "depthAllHidden": "All lines are hidden, so there are no depths to color.",
         "distance": "No station is reachable from an entrance, so nothing is colored by distance. Set a zero datum to use this."
       },
       "issuesDefaultPalette": "Default",
@@ -3032,6 +3069,8 @@
   "editGate": {
     "readOnlyNotice": "This project is open read-only - click Start editing to take the write lock.",
     "readOnlyFileNotice": "This project was made with a newer version of Stalagmight, so it is open read-only. Update Stalagmight to change it.",
+    "readOnlyViewNotice": "Closures Computed View is read-only - switch to Raw Data View to edit.",
+    "readOnlyModeNotice": "This mode is read-only - switch to Survey mode to edit.",
     "commandFailed": "The change could not be applied."
   },
   "importGate": {
