@@ -432,17 +432,54 @@ fn unrecognised_shot_kinds(
         .collect()
 }
 
+/// Default per-value SQLite cap when reading a legacy header for Recents.
+pub const DEFAULT_LEGACY_HEADER_MAX_VALUE_BYTES: i32 = 16 * 1024 * 1024;
+
+/// Default time budget for reading a legacy SQLite header for Recents.
+pub const DEFAULT_LEGACY_HEADER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Default cap on scanned `zero_datums` rows when reading a legacy header for
+/// Recents (bounds memory and sort work on the listing hot path).
+pub const DEFAULT_LEGACY_HEADER_MAX_DATUMS: usize = 100_000;
+
+/// Resource caps for [`legacy_header_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LegacyHeaderOptions {
+    /// Combined byte cap on the `.stalx` file and any `-wal`/`-journal`
+    /// sidecars before SQLite opens it.
+    pub max_file_bytes: u64,
+    /// Caps any single string or blob value SQLite produces (`SQLITE_LIMIT_LENGTH`).
+    pub max_value_bytes: i32,
+    /// Interrupts SQLite queries if the header read exceeds this budget.
+    pub sqlite_deadline: std::time::Duration,
+    /// Caps how many `zero_datums` rows (valid or invalid) the listing scans.
+    pub max_datums: usize,
+}
+
+impl Default for LegacyHeaderOptions {
+    fn default() -> Self {
+        Self {
+            max_file_bytes: stalagmight_legacy::DEFAULT_MAX_FILE_BYTES,
+            max_value_bytes: DEFAULT_LEGACY_HEADER_MAX_VALUE_BYTES,
+            sqlite_deadline: DEFAULT_LEGACY_HEADER_DEADLINE,
+            max_datums: DEFAULT_LEGACY_HEADER_MAX_DATUMS,
+        }
+    }
+}
+
 /// The cheap header of a legacy (SQLite) `.stalx` at `path`, in the shape
 /// [`super::stalx_v2::probe_path`] gives a version 2 file (plan 6.1, F13):
 /// the `project` member, a `summary` and the SpeleoDB link identity, so
 /// Recents and the other header readers treat both formats alike.
 ///
-/// Read-only and cheap: one read-only connection, the frozen reader's schema
-/// guard (a file whose schema would run its own SQL is refused, as every
-/// legacy open refuses it), then aggregate queries only. No migration, no
-/// integrity check, no project load: a newer schema still lists (the full
-/// open refuses it), and a file with a hot journal fails the read-only open
-/// (its first read would have to roll the journal back).
+/// Read-only and bounded: one hardened read-only connection (defensive mode,
+/// `trusted_schema` off, no mmap, cell-size checks, file-backed temp store,
+/// per-value cap, and a SQLite deadline), the frozen reader's schema guard (a
+/// file whose schema would run its own SQL is refused, as every legacy open
+/// refuses it), then aggregate queries only. No migration, no integrity check,
+/// no project load: a newer schema still lists (the full open refuses it), and
+/// a file with a hot journal fails the read-only open (its first read would
+/// have to roll the journal back).
 ///
 /// `summary.stations` counts slots (shots plus one start per line), as 0.6.0
 /// listed a file; once the file is converted it counts station entities (a
@@ -450,35 +487,65 @@ fn unrecognised_shot_kinds(
 /// an upper bound for a file not yet opened since the shot-kind backfill.
 /// `version` is the SQLite `user_version` stamp.
 pub fn legacy_header(path: &Path) -> Result<super::stalx_v2::Header, LegacyError> {
-    use std::io::Read as _;
+    legacy_header_with(path, &LegacyHeaderOptions::default())
+}
 
-    use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
+/// [`legacy_header`] with explicit file-size, SQLite-value, and deadline bounds.
+pub fn legacy_header_with(
+    path: &Path,
+    opts: &LegacyHeaderOptions,
+) -> Result<super::stalx_v2::Header, LegacyError> {
+    use std::io::Read as _;
+    use std::time::Instant;
+
+    use rusqlite::OptionalExtension as _;
 
     use super::stalx_v2::{Format, Header, ProjectInfo, SpeleoDbLink, Summary, SQLITE_MAGIC};
-    use crate::models::survey::ZeroDatum;
     use crate::models::{GpsCoordinates, UndoMode};
 
+    let mut file = std::fs::File::open(path)?;
+    let mut total_bytes = file.metadata()?.len();
+    for suffix in ["-wal", "-journal"] {
+        let sidecar = sidecar_path(path, suffix);
+        if let Ok(meta) = std::fs::metadata(&sidecar) {
+            if meta.is_file() {
+                total_bytes = total_bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    if total_bytes > opts.max_file_bytes {
+        return Err(LegacyError::TooLarge {
+            max: opts.max_file_bytes,
+        });
+    }
     let mut magic = [0u8; 16];
-    std::fs::File::open(path)?
-        .read_exact(&mut magic)
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::UnexpectedEof => LegacyError::NotSqlite,
-            _ => LegacyError::Io(e),
-        })?;
+    file.read_exact(&mut magic).map_err(|e| match e.kind() {
+        std::io::ErrorKind::UnexpectedEof => LegacyError::NotSqlite,
+        _ => LegacyError::Io(e),
+    })?;
     if magic.as_slice() != SQLITE_MAGIC {
         return Err(LegacyError::NotSqlite);
     }
-    let sql = |e: rusqlite::Error| match e.sqlite_error_code() {
-        Some(rusqlite::ErrorCode::NotADatabase) => LegacyError::NotSqlite,
-        _ => LegacyError::Corrupt(e.to_string()),
+
+    let expires = Instant::now().checked_add(opts.sqlite_deadline);
+    let check_deadline = || -> Result<(), LegacyError> {
+        if expires.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(LegacyError::Corrupt(
+                "interrupted: SQLite deadline exceeded".to_string(),
+            ));
+        }
+        Ok(())
     };
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(sql)?;
-    stalagmight_legacy::persistence::check_schema(&conn)
-        .map_err(|e| LegacyError::Corrupt(format!("{e:#}")))?;
+    let sql = legacy_header_sql_error;
+
+    let conn = open_legacy_header_connection(path, opts, expires)?;
+    if let Some(refused) =
+        stalagmight_legacy::persistence::refused_schema_object(&conn).map_err(sql)?
+    {
+        return Err(LegacyError::RefusedSchema(refused));
+    }
+    check_deadline()?;
+
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(sql)?;
@@ -494,55 +561,79 @@ pub fn legacy_header(path: &Path) -> Result<super::stalx_v2::Header, LegacyError
             .ok()
             .map(|t| t.with_timezone(&chrono::Utc))
     };
-    let count = |table: &str| -> u64 {
-        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+    let count = |table: &str| -> Result<u64, LegacyError> {
+        match conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
             row.get::<_, i64>(0)
-        })
-        .map_or(0, |n| u64::try_from(n).unwrap_or(0))
+        }) {
+            Ok(n) => Ok(u64::try_from(n).unwrap_or(0)),
+            Err(e) if is_missing_schema_error(&e) => Ok(0),
+            Err(e) => Err(sql(e)),
+        }
     };
-    let lines = count("sections");
-    let shots = count("shots");
+    let lines = count("sections")?;
+    let shots = count("shots")?;
     // The 0.6.0 listing's rule (#689): only an INTEGER-stored Normal (0) or
     // Jump (1) counts; a file without the column predates the shot kinds.
-    let length_sql = if conn.prepare("SELECT kind FROM shots LIMIT 0").is_ok() {
-        "SELECT COALESCE(SUM(length), 0.0) FROM shots \
-         WHERE typeof(kind) = 'integer' AND kind IN (0, 1)"
-    } else {
-        "SELECT COALESCE(SUM(length), 0.0) FROM shots"
+    let length_sql = match conn.prepare("SELECT kind FROM shots LIMIT 0") {
+        Ok(_) => {
+            "SELECT COALESCE(SUM(length), 0.0) FROM shots \
+             WHERE typeof(kind) = 'integer' AND kind IN (0, 1)"
+        }
+        Err(e) if is_missing_schema_error(&e) => "SELECT COALESCE(SUM(length), 0.0) FROM shots",
+        Err(e) => return Err(sql(e)),
     };
-    let length: f64 = conn
-        .query_row(length_sql, [], |row| row.get(0))
-        .unwrap_or(0.0);
+    let length: f64 = match conn.query_row(length_sql, [], |row| row.get(0)) {
+        Ok(total) => total,
+        Err(e) if is_missing_schema_error(&e) => 0.0,
+        Err(e) => return Err(sql(e)),
+    };
     // The datums' GPS only, for the summary's center and bounds (list order:
-    // the first row is the center, as 0.6.0 listed it).
-    let mut datums = Project::new(name.clone(), None);
-    if let Ok(mut stmt) =
-        conn.prepare("SELECT latitude, longitude, depth_reference FROM zero_datums")
-    {
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, f64>(0)?,
-                row.get::<_, f64>(1)?,
-                row.get::<_, f64>(2)?,
-            ))
-        });
-        if let Ok(rows) = rows {
-            for (latitude, longitude, depth) in rows.flatten() {
+    // the first valid row is the center, as 0.6.0 listed it). Count every
+    // scanned row (valid or invalid) and check the deadline inside the loop so
+    // a crafted table of NULL rows cannot stall or bypass the cap.
+    let mut center: Option<[f64; 2]> = None;
+    let mut south = f64::INFINITY;
+    let mut north = f64::NEG_INFINITY;
+    let mut longitudes: Vec<f64> = Vec::new();
+    match conn.prepare("SELECT latitude, longitude, depth_reference FROM zero_datums") {
+        Ok(mut stmt) => {
+            let mut rows = stmt.query([]).map_err(sql)?;
+            let mut scanned_rows: usize = 0;
+            while let Some(row) = rows.next().map_err(sql)? {
+                scanned_rows = scanned_rows.saturating_add(1);
+                if scanned_rows > opts.max_datums {
+                    return Err(LegacyError::Corrupt(format!(
+                        "zero_datums exceeds the {}-row listing cap",
+                        opts.max_datums
+                    )));
+                }
+                if scanned_rows.is_multiple_of(256) {
+                    check_deadline()?;
+                }
+                let Ok(latitude) = row.get::<_, f64>(0) else {
+                    continue;
+                };
+                let Ok(longitude) = row.get::<_, f64>(1) else {
+                    continue;
+                };
+                let Ok(depth) = row.get::<_, f64>(2) else {
+                    continue;
+                };
                 if let Ok(gps) = GpsCoordinates::new(latitude, longitude, depth) {
-                    datums.datums.push(ZeroDatum {
-                        station: 0,
-                        via: None,
-                        gps,
-                        accuracy_m: None,
-                        entrance: None,
-                        correction: None,
-                    });
+                    if center.is_none() {
+                        center = Some([gps.longitude, gps.latitude]);
+                    }
+                    south = south.min(gps.latitude);
+                    north = north.max(gps.latitude);
+                    longitudes.push(gps.longitude);
                 }
             }
         }
+        Err(e) if is_missing_schema_error(&e) => {}
+        Err(e) => return Err(sql(e)),
     }
     // A pre-v9 file has no link table: no link.
-    let speleodb = conn
+    let speleodb = match conn
         .query_row(
             "SELECT endpoint, project_id, project_name, undo_mode FROM speleo_link WHERE id = 1",
             [],
@@ -558,18 +649,25 @@ pub fn legacy_header(path: &Path) -> Result<super::stalx_v2::Header, LegacyError
             },
         )
         .optional()
-        .ok()
-        .flatten();
-    let geo = Summary::of(&datums, speleodb.as_ref());
+    {
+        Ok(link) => link,
+        Err(e) if is_missing_schema_error(&e) => None,
+        Err(e) => return Err(sql(e)),
+    };
+    let bounds = (!longitudes.is_empty()).then(|| {
+        let (west, east) = super::stalx_v2::longitude_bounds(&longitudes);
+        [west, south, east, north]
+    });
+    check_deadline()?;
     let summary = Summary {
         name: name.clone(),
         lines,
         stations: shots.saturating_add(lines),
         shots,
         length: length.is_finite().then_some(length),
-        center: geo.center,
-        bounds: geo.bounds,
-        speleodb: geo.speleodb,
+        center,
+        bounds,
+        speleodb: speleodb.as_ref().map(|link| link.project_id.clone()),
     };
     Ok(Header {
         format: Format::Legacy,
@@ -587,4 +685,74 @@ pub fn legacy_header(path: &Path) -> Result<super::stalx_v2::Header, LegacyError
         local: None,
         complete: true,
     })
+}
+
+fn sidecar_path(path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    std::path::PathBuf::from(name)
+}
+
+fn legacy_header_sql_error(e: rusqlite::Error) -> LegacyError {
+    match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::NotADatabase) => LegacyError::NotSqlite,
+        _ => LegacyError::Corrupt(e.to_string()),
+    }
+}
+
+fn is_missing_schema_error(e: &rusqlite::Error) -> bool {
+    match e {
+        rusqlite::Error::SqliteFailure(err, Some(msg))
+            if err.code == rusqlite::ErrorCode::Unknown =>
+        {
+            msg.contains("no such table") || msg.contains("no such column")
+        }
+        rusqlite::Error::SqlInputError { error, msg, .. }
+            if error.code == rusqlite::ErrorCode::Unknown =>
+        {
+            msg.contains("no such table") || msg.contains("no such column")
+        }
+        _ => false,
+    }
+}
+
+fn open_legacy_header_connection(
+    path: &Path,
+    opts: &LegacyHeaderOptions,
+    expires: Option<std::time::Instant>,
+) -> Result<rusqlite::Connection, LegacyError> {
+    use rusqlite::config::DbConfig;
+    use rusqlite::limits::Limit;
+    use rusqlite::{Connection, OpenFlags};
+
+    if expires.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+        return Err(LegacyError::Corrupt(
+            "interrupted: SQLite deadline exceeded".to_string(),
+        ));
+    }
+    let sql = legacy_header_sql_error;
+    let mut conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(sql)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(sql)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
+        .map_err(sql)?;
+    let max_value_bytes = opts
+        .max_value_bytes
+        .min(i32::try_from(opts.max_file_bytes).unwrap_or(i32::MAX))
+        .max(0);
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, max_value_bytes)
+        .map_err(sql)?;
+    if let Some(deadline) = expires {
+        conn.progress_handler(1_000, Some(move || std::time::Instant::now() >= deadline))
+            .map_err(sql)?;
+    }
+    conn.execute_batch(
+        "PRAGMA mmap_size = 0; PRAGMA cell_size_check = ON; PRAGMA temp_store = FILE;",
+    )
+    .map_err(sql)?;
+    Ok(conn)
 }

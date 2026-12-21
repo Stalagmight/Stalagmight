@@ -297,6 +297,15 @@ impl Run {
                     name_pick: CombinePick::Kept,
                     join: Some(join),
                 };
+                let pre_names: std::collections::BTreeMap<StationId, String> = self
+                    .p
+                    .stations
+                    .values()
+                    .flat_map(|s| {
+                        std::iter::once((s.id, s.name.clone()))
+                            .chain(s.archived.iter().map(|r| (r.id, r.name.clone())))
+                    })
+                    .collect();
                 let r = self.p.combine_lines(kept, other, &options);
                 if let Ok(edited) = &r {
                     let plan = if keep_a {
@@ -304,12 +313,53 @@ impl Run {
                     } else {
                         &candidate.plan_keeping_b
                     };
-                    let mut said = plan.clone();
-                    let mut did = edited.value.clone();
-                    // The preview ran without the dialog's name and picks.
-                    said.station_renames = None;
-                    did.station_renames = None;
-                    assert_eq!(did, said, "seed {} step {n}: preview != combine", self.seed);
+                    assert_eq!(
+                        edited.value, *plan,
+                        "seed {} step {n}: preview != combine",
+                        self.seed
+                    );
+                    if plan.station_renames.is_none() {
+                        let lettered: std::collections::BTreeSet<StationId> = edited
+                            .value
+                            .identities
+                            .lettered
+                            .iter()
+                            .map(|l| l.station)
+                            .collect();
+                        for s in self.p.stations.values() {
+                            if lettered.contains(&s.id) {
+                                continue;
+                            }
+                            if let Some(before) = pre_names.get(&s.id) {
+                                assert_eq!(
+                                    &s.name, before,
+                                    "seed {} step {n}: station {} renamed without station_renames",
+                                    self.seed, s.id
+                                );
+                            }
+                        }
+                        for tie in &edited.value.torn_ties {
+                            let Some(cid) = tie.closure else {
+                                continue;
+                            };
+                            let Some(before) = pre_names.get(&tie.station) else {
+                                continue;
+                            };
+                            if let Some(c) = self.p.closures.iter().find(|c| c.id == cid) {
+                                for end in [c.a, c.b] {
+                                    if !pre_names.contains_key(&end) && !lettered.contains(&end) {
+                                        if let Some(st) = self.p.stations.get(&end) {
+                                            assert_eq!(
+                                                &st.name, before,
+                                                "seed {} step {n}: torn copy {} renamed without station_renames",
+                                                self.seed, end
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 ("combine", r.map(|_| ()))
             }

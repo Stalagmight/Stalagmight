@@ -511,3 +511,123 @@ fn deleting_the_open_project_closes_it_then_trashes_it() {
     assert!(!path.exists());
     assert!(state.get_recent_projects().is_empty());
 }
+
+/// Strip the `"summary":{...},` member from an encoded v2 file so Recents must
+/// take the full-decode fallback path.
+fn write_headerless_v2(path: &Path, name: &str) -> u64 {
+    let text = String::from_utf8(
+        stalx_v2::encode(&survey(name), &Extras::default(), Mode::Normal).unwrap(),
+    )
+    .unwrap();
+    let at = text.find("\"summary\":{").unwrap();
+    let end = at + text[at..].find("},\n").unwrap() + 3;
+    let body = format!("{}{}", &text[..at], &text[end..]);
+    std::fs::write(path, &body).unwrap();
+    assert!(stalx_v2::probe_path(path).unwrap().summary.is_none());
+    body.len() as u64
+}
+
+/// The headerless v2 fallback enforces the exact byte cap: a file at the limit
+/// decodes, and a file one byte above the limit is refused before decode.
+#[test]
+fn a_headerless_version_2_fallback_enforces_the_exact_byte_boundary() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("bare.stalx");
+    let exact_len = write_headerless_v2(&path, "Bare");
+
+    let ok = super::recent_projects::recent_metadata_with_max_v2_bytes(&path, exact_len).unwrap();
+    assert_eq!(ok.name, "Bare");
+    assert_eq!(
+        (ok.line_count, ok.station_count, ok.total_length),
+        (2, 5, 17.5)
+    );
+
+    let err = super::recent_projects::recent_metadata_with_max_v2_bytes(&path, exact_len - 1)
+        .unwrap_err();
+    assert!(
+        err.contains("larger than"),
+        "expected size-cap refusal, got: {err}"
+    );
+}
+
+/// A headerless v2 file larger than the v2 byte limit (256 MiB) is rejected
+/// before reading into memory and skipped, while valid projects still list.
+#[test]
+fn an_oversized_headerless_version_2_file_is_skipped_and_valid_entries_still_list() {
+    let dir = TempDir::new().unwrap();
+    let good = dir.path().join("good.stalx");
+    write_v2(&good, &survey("Good"), &Extras::default());
+    let oversized = dir.path().join("oversized.stalx");
+    write_headerless_v2(&oversized, "Oversized");
+    // Extend sparsely to 1 byte past MAX_V2_FILE_BYTES (256 MiB + 1): the
+    // metadata check must reject it immediately without allocating 256 MiB.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&oversized)
+        .unwrap()
+        .set_len(stalx_v2::MAX_V2_FILE_BYTES + 1)
+        .unwrap();
+    // Also cover a >256 MiB v2 file with no body key in its first 64 KiB.
+    let padded_oversized = dir.path().join("padded-oversized.stalx");
+    std::fs::write(
+        &padded_oversized,
+        b"{\"format\":\"stalx\",\"version\":2,\"pad\":\"",
+    )
+    .unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&padded_oversized)
+        .unwrap()
+        .set_len(stalx_v2::MAX_V2_FILE_BYTES + 1)
+        .unwrap();
+    let legacy = dir.path().join("legacy.stalx");
+    legacy_file(&legacy, "Legacy");
+    let state = AppState::new().unwrap();
+
+    // Direct check pins read_capped's pre-decode refusal message (distinct
+    // from DecodeError::TooLarge's "over the ...-byte limit"), so reverting to
+    // std::fs::read fails deterministically.
+    for path in [&oversized, &padded_oversized] {
+        let err = super::recent_projects::recent_metadata_with_max_v2_bytes(
+            path,
+            stalx_v2::MAX_V2_FILE_BYTES,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("larger than 256 MiB"),
+            "expected pre-decode 256 MiB cap refusal for {path:?}, got: {err}"
+        );
+    }
+
+    let names: Vec<String> = recents_of(&state, &[&good, &oversized, &padded_oversized, &legacy])
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+
+    assert_eq!(names, ["Good", "Legacy"]);
+}
+
+/// An oversized legacy SQLite file (> 1 GiB) is rejected before SQLite opens
+/// it and skipped, while valid entries still list.
+#[test]
+fn an_oversized_legacy_file_is_skipped_and_valid_entries_still_list() {
+    let dir = TempDir::new().unwrap();
+    let good = dir.path().join("good.stalx");
+    write_v2(&good, &survey("Good"), &Extras::default());
+    let oversized_legacy = dir.path().join("oversized-legacy.stalx");
+    legacy_file(&oversized_legacy, "TooBigLegacy");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&oversized_legacy)
+        .unwrap()
+        .set_len(stalx_v2::MAX_PROJECT_FILE_BYTES + 1)
+        .unwrap();
+    let state = AppState::new().unwrap();
+
+    let names: Vec<String> = recents_of(&state, &[&good, &oversized_legacy])
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+
+    assert_eq!(names, ["Good"]);
+}

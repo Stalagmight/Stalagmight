@@ -1,6 +1,6 @@
 import { confirmWorkspaceDrafts } from '../utils/workspaceDrafts';
 import { autoAcquireSpeleoLock, useSpeleoReadOnlyNotice } from '../utils/autoAcquireSpeleoLock';
-import { createSaveProjectAction } from './projectSaveActions';
+import { AUTOSAVE_FAILURE_CLEARED, createSaveProjectAction } from './projectSaveActions';
 import { runDeduplicatedProjectLoad } from '../utils/projectLoadRequests';
 import { create } from 'zustand';
 import i18n from '../i18n';
@@ -156,7 +156,7 @@ function nextProjectTreeGeneration(): number {
 
 let projectOpenGenerationCounter = 0;
 
-function nextProjectOpenGeneration(): number {
+export function nextProjectOpenGeneration(): number {
   projectOpenGenerationCounter += 1;
   return projectOpenGenerationCounter;
 }
@@ -651,8 +651,7 @@ function clearOpenProjectState(set: (partial: Partial<ProjectStore>) => void): v
     stats: null,
     frozenShots: [],
     isDirty: false,
-    autosaveFailure: null,
-    autosaveFailureKind: null,
+    ...AUTOSAVE_FAILURE_CLEARED,
     ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
   });
   // Losing a project bypasses the setView() cleanup funnel, so drop the gas
@@ -906,8 +905,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
   config: null,
   loading: { ...initialLoadingState },
-  autosaveFailure: null,
-  autosaveFailureKind: null,
+  ...AUTOSAVE_FAILURE_CLEARED,
   canUndo: false,
   canRedo: false,
   isDirty: false,
@@ -939,8 +937,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         phase: 'opening_file',
         lastEventTime: Date.now(),
       },
-      autosaveFailure: null, // A new project's autosave state starts clean
-      autosaveFailureKind: null,
+      // Do not clear autosaveFailure/autosaveFailureKind here: if this load,
+      // reload, or create fails, the previous dirty project stays open and its
+      // warning banner and paused autosave must stay intact.
     });
     return newClientOpId;
   },
@@ -1094,7 +1093,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
           // A loaded project is backed by its on-disk database.
           databaseOpen: true,
           isDirty: false,
-          ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
+          ...AUTOSAVE_FAILURE_CLEARED, ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
         });
         const tSetDone = performance.now();
         recordPerfTiming('store set(project+stations)', tSetDone - tSetStart);
@@ -1297,6 +1296,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     await get().cancelLoading();
     if (!current()) return emptyCommandResult(false, 'Superseded');
 
+    const priorAutosaveFailure = get().autosaveFailure;
+    const priorAutosaveFailureKind = get().autosaveFailureKind;
     const clientOpId = get().startLoading(name, '');
     // A deferred initial save reserves file_path but leaves the backend database
     // unopened, so DB-backed actions (e.g. ignoring a warning) can't run yet.
@@ -1341,7 +1342,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         frozenShots: [],
         warnings: [],
         isDirty: false,
-        ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
+        ...AUTOSAVE_FAILURE_CLEARED, ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
       });
 
       // #270: a freshly created project is local by construction - it has no
@@ -1367,8 +1368,37 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
       // Create failed - drop the entry-point source (no auto-reset) so it can't
       // mis-attribute a later, unrelated project command. Mirrors loadProject.
       clearProjectActionSource();
+      // Restore the open project's ongoing autosave warning that startLoading
+      // cleared optimistically before the IPC failed.
+      if (get().project !== null && priorAutosaveFailure !== null) {
+        set({
+          autosaveFailure: priorAutosaveFailure,
+          autosaveFailureKind: priorAutosaveFailureKind,
+        });
+      }
       const error = parseLoadError(e);
-      get().setLoadingError(error.message, error.details);
+      // Handle PERMISSION identically to loadProject: open folder-access
+      // guidance instead of leaving a stuck loading error behind. Clear any
+      // pending import context because replacing the active dialog unmounts
+      // NewProjectForImportDialog without invoking its cancel handler.
+      if (error.code === 'PERMISSION') {
+        get().resetLoading();
+        const ui = useUIStore.getState();
+        ui.setImportContext(null);
+        ui.openDialog('save-permission', {
+          detail: error.message,
+          context: 'create',
+        });
+        return emptyCommandResult(false, error.message);
+      }
+      // When a project is already open (SingleSystemView has no GlobalView
+      // loading overlay) or a dialog is open to render the error inline, reset
+      // loading instead of leaving loading.isLoading wedged true.
+      if (get().project !== null || useUIStore.getState().activeDialog !== null) {
+        get().resetLoading();
+      } else {
+        get().setLoadingError(error.message, error.details);
+      }
       return emptyCommandResult(false, error.message);
     }
     }),
@@ -1378,7 +1408,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
 
   markDirty: () => set({ isDirty: true }),
 
-  clearAutosaveFailure: () => set({ autosaveFailure: null, autosaveFailureKind: null }),
+  clearAutosaveFailure: () => set({ ...AUTOSAVE_FAILURE_CLEARED }),
 
   saveAfterImport: async (): Promise<boolean> => {
     // Import into an existing project: just mark dirty so we don't silently

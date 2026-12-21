@@ -174,4 +174,42 @@ describe('applySpeleoTreeReplacement', () => {
       historyDiscardedDismissed: true,
     });
   });
+
+  it('clears autosave failure and advances projectOpenGeneration when a tree is replaced', async () => {
+    const beforeGen = useProjectStore.getState().projectOpenGeneration;
+    useProjectStore.setState({
+      isDirty: true,
+      autosaveFailure: 'The project file was changed by another program.',
+      autosaveFailureKind: 'externally-modified',
+    });
+
+    const applied = await applySpeleoTreeReplacement(speleoProjectSessionIssuedFor('p1'), true);
+
+    expect(applied).toBe(true);
+    expect(useProjectStore.getState()).toMatchObject({
+      isDirty: false,
+      autosaveFailure: null,
+      autosaveFailureKind: null,
+    });
+    expect(useProjectStore.getState().projectOpenGeneration).toBeGreaterThan(beforeGen);
+  });
+
+  it('clears autosave failure alongside isDirty even when no tree was replaced', async () => {
+    const beforeGen = useProjectStore.getState().projectOpenGeneration;
+    useProjectStore.setState({
+      isDirty: true,
+      autosaveFailure: 'Disk full',
+      autosaveFailureKind: 'other',
+    });
+
+    const applied = await applySpeleoTreeReplacement(speleoProjectSessionIssuedFor('p1'), false);
+
+    expect(applied).toBe(true);
+    expect(useProjectStore.getState()).toMatchObject({
+      isDirty: false,
+      autosaveFailure: null,
+      autosaveFailureKind: null,
+    });
+    expect(useProjectStore.getState().projectOpenGeneration).toBe(beforeGen);
+  });
 });

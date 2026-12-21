@@ -76,6 +76,11 @@ impl TieGroups {
         }
     }
 
+    /// Every group, by lowest member (including single-station groups).
+    pub fn groups(&self) -> impl Iterator<Item = &[StationId]> {
+        self.members.iter().map(Vec::as_slice)
+    }
+
     /// Every group of two or more stations, by lowest member.
     pub fn nontrivial(&self) -> impl Iterator<Item = &[StationId]> {
         self.members
@@ -203,13 +208,15 @@ impl Project {
         }
         let mut group_of = vec![0; n];
         let mut members: Vec<Vec<StationId>> = Vec::new();
-        let mut index_of_root: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut index_of_root: Vec<usize> = vec![usize::MAX; n];
         for (d, slot) in group_of.iter_mut().enumerate() {
             let root = find(&mut parent, d);
-            let g = *index_of_root.entry(root).or_insert_with(|| {
+            let mut g = index_of_root[root];
+            if g == usize::MAX {
+                g = members.len();
+                index_of_root[root] = g;
                 members.push(Vec::new());
-                members.len() - 1
-            });
+            }
             *slot = g;
             members[g].push(topology.stations()[d]);
         }

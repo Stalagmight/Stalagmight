@@ -11,6 +11,18 @@ import { classifySaveError, isPermissionError } from '../utils/saveErrors';
 import { noticeOlderVersionsDropFixes } from '../utils/gpsFixSaveNotice';
 
 /**
+ * The cleared autosave-failure state, as ONE spreadable value (mirroring
+ * `HISTORY_BANNER_CLEARED` and `FILE_STATUS_CLEARED`). Reset only when a
+ * replacement session commits (load, reload, create, close, delete, or remote
+ * tree swap), when a save lands, or when the user dismisses the banner - never
+ * when a load/reload merely starts.
+ */
+export const AUTOSAVE_FAILURE_CLEARED = {
+  autosaveFailure: null,
+  autosaveFailureKind: null,
+} as const;
+
+/**
  * Local-save completion belongs to the project and edits that issued it.
  *
  * `command` is `save_project`, or `save_project_overwriting` for the save
@@ -30,6 +42,7 @@ export function createSaveProjectAction(
     let ownerPath = issued.project?.file_path;
     const current = () => get().project?.file_path === ownerPath &&
       get().project?.created_at === issued.project?.created_at &&
+      get().projectOpenGeneration === issued.projectOpenGeneration &&
       get().loading.clientOpId === issued.loading.clientOpId;
     const result = await invokeIpc<CommandResult>(
       command,
@@ -80,8 +93,7 @@ export function createSaveProjectAction(
       set({
         isDirty: editedSince,
         databaseOpen: !dbNotReopened,
-        autosaveFailure: null,
-        autosaveFailureKind: null,
+        ...AUTOSAVE_FAILURE_CLEARED,
       });
       // The SpeleoDB copy holds its BASE revision's survey again, so the backend
       // cleared its un-uploaded mark with this save. An edit made since then has

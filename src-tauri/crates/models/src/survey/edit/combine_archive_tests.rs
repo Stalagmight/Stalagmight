@@ -133,8 +133,13 @@ fn a_tear_of_a_shared_native_junction_hides_its_copy() {
     assert_valid(&p);
     let mut options = opts(CombinePick::Kept, LineEnd::End, LineEnd::End);
     options.name = "AB".to_string();
-    ok(p.combine_lines(a, b, &options));
+    let report = ok(p.combine_lines(a, b, &options));
     assert_valid(&p);
+    assert!(
+        report.station_renames.is_none(),
+        "tearing the shared start leaves disjoint native names: {:?}",
+        report.station_renames
+    );
     let fresh = *p.line_stations(a).unwrap().last().unwrap();
     assert_ne!(fresh, s0);
     let tear = closure_between(&p, s0, fresh);
@@ -142,14 +147,18 @@ fn a_tear_of_a_shared_native_junction_hides_its_copy() {
     let combined = shown(&p, a);
     assert_eq!(combined.first(), combined.last(), "B's end still shows A0");
     assert_eq!(p.shown(fresh), s0);
-    // The copy's own name is the prefix plan's (it ran before the tear
-    // closure archived it); Remove Closure shows it.
+    // Archiving `fresh` before prefix planning keeps the junction's original
+    // name ("A0") on the hidden copy; Remove Closure detects the collision
+    // with `s0` and suffixes it ("A0a").
     let removal = p.closure_removal(tear.id).unwrap();
-    let own = p.stations[&fresh].name.clone();
-    assert_eq!(removal.identity, Some((fresh, own, None)));
+    assert_eq!(p.stations[&fresh].name, "A0");
+    assert_eq!(removal.collisions.len(), 1);
+    assert_eq!(removal.collisions[0].station, fresh);
+    assert_eq!(removal.collisions[0].from, "A0");
+    assert_eq!(removal.identity, Some((fresh, "A0a".to_string(), None)));
     ok_op(p.remove_closure_auto(tear.id));
     assert_eq!(p.shown(fresh), fresh);
-    assert_eq!(shown(&p, a).last(), Some(&p.stations[&fresh].name));
+    assert_eq!(shown(&p, a).last(), Some(&"A0a".to_string()));
     assert_valid(&p);
 }
 
@@ -502,4 +511,478 @@ fn a_dotted_name_causes_no_combine_prefix() {
     let names = shown(&q, k);
     assert_eq!(names[0], "12", "the dotted join keeps its name");
     assert_ne!(names[1], names[3], "{names:?}");
+}
+
+/// Main (0, 1, 2) and Side (1, 3, 4) with starts merged keeping Main's 0 and
+/// co-located ends: combining tears the shared start, restores Side's archived
+/// 1 and hides it behind the tear closure before prefix planning, so preview
+/// and execution both report no renames and the hidden end keeps "1".
+#[test]
+fn combine_tear_does_not_prefix_hidden_end_or_disagree_with_preview() {
+    let mut p = empty();
+    // Main runs 20 m east: (0,0) -> (10,0) -> (20,0), named 0, 1, 2.
+    let main = line_at(&mut p, "Main", [0.0, 0.0], run("m", 90.0, 10.0, 2));
+    // Side starts at (0,0), goes north 10 m, then SE to (20,0), named 1, 3, 4.
+    let side = line_at(
+        &mut p,
+        "Side",
+        [0.0, 0.0],
+        vec![
+            flat_u(0.0, 10.0, "s0"),
+            flat_u(
+                (20.0_f64).atan2(-10.0).to_degrees().rem_euclid(360.0),
+                20.0_f64.hypot(10.0),
+                "s1",
+            ),
+        ],
+    );
+    for (idx, name) in ["0", "1", "2"].into_iter().enumerate() {
+        let s = st(&p, main, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    for (idx, name) in ["1", "3", "4"].into_iter().enumerate() {
+        let s = st(&p, side, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    let (m0, s0) = (st(&p, main, 0), st(&p, side, 0));
+    merge(&mut p, s0, m0);
+    assert_valid(&p);
+
+    let candidate = p
+        .combine_candidate_joining(
+            main,
+            side,
+            Some(CombineJoinEnds {
+                kept: LineEnd::End,
+                other: LineEnd::End,
+            }),
+        )
+        .unwrap();
+    assert_eq!(candidate.blocked_reason, None);
+    assert!(
+        candidate.plan_keeping_a.station_renames.is_none(),
+        "preview promises no renames: {:?}",
+        candidate.plan_keeping_a.station_renames
+    );
+
+    let before = p.clone();
+    let report = ok(p.combine_lines(
+        main,
+        side,
+        &opts(CombinePick::Kept, LineEnd::End, LineEnd::End),
+    ));
+    assert_valid(&p);
+    assert_eq!(report.station_renames, None);
+    assert_eq!(shown(&p, main), ["0", "1", "2", "3", "0"]);
+
+    let hidden_end = *p.line_stations(main).unwrap().last().unwrap();
+    assert_eq!(hidden_end, s0, "Side's archived start station was restored");
+    assert_eq!(
+        p.stations[&hidden_end].name, "1",
+        "hidden loop end keeps its original name instead of B1"
+    );
+    let tear = closure_between(&p, m0, hidden_end);
+    assert_eq!(tear.archive(), Some((hidden_end, m0)));
+    let removal = p.closure_removal(tear.id).unwrap();
+    assert_eq!(removal.collisions.len(), 1);
+    assert_eq!(removal.collisions[0].station, hidden_end);
+    assert_eq!(removal.collisions[0].from, "1");
+    assert_eq!(removal.identity, Some((hidden_end, "1a".to_string(), None)));
+    undo_is_exact(&before, &p);
+
+    // When the remaining native names do not include "1", removing the tear
+    // closure directly restores "1" with no conflicts.
+    let mut disjoint = before;
+    let m1 = st(&disjoint, main, 1);
+    disjoint.station_mut(m1).unwrap().name = "5".to_string();
+    let report = ok(disjoint.combine_lines(
+        main,
+        side,
+        &opts(CombinePick::Kept, LineEnd::End, LineEnd::End),
+    ));
+    assert_valid(&disjoint);
+    assert_eq!(report.station_renames, None);
+    assert_eq!(shown(&disjoint, main), ["0", "5", "2", "3", "0"]);
+    let tear = closure_between(&disjoint, m0, s0);
+    let disjoint_removal = disjoint.closure_removal(tear.id).unwrap();
+    assert!(disjoint_removal.collisions.is_empty());
+    assert_eq!(disjoint_removal.identity, Some((s0, "1".to_string(), None)));
+    ok_op(disjoint.remove_closure(tear.id, &[]));
+    assert_valid(&disjoint);
+    assert_eq!(shown(&disjoint, main), ["0", "5", "2", "3", "1"]);
+}
+
+/// Main (0, 1, 2) and Side (1, 2, 4) with starts merged keeping Main's 0:
+/// Side's visible native "2" collides with Main's "2", so preview and
+/// execution prefix only the visible native stations (Main 0..2 -> A0..A2,
+/// Side 2 -> B2) while the hidden loop end keeps "1" for Remove Closure.
+#[test]
+fn real_collision_prefixes_visible_only_and_preserves_hidden_name() {
+    let mut p = empty();
+    let main = line_at(&mut p, "Main", [0.0, 0.0], run("m", 90.0, 10.0, 2));
+    let side = line_at(
+        &mut p,
+        "Side",
+        [0.0, 0.0],
+        vec![
+            flat_u(0.0, 10.0, "s0"),
+            flat_u(
+                (20.0_f64).atan2(-10.0).to_degrees().rem_euclid(360.0),
+                20.0_f64.hypot(10.0),
+                "s1",
+            ),
+        ],
+    );
+    for (idx, name) in ["0", "1", "2"].into_iter().enumerate() {
+        let s = st(&p, main, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    for (idx, name) in ["1", "2", "4"].into_iter().enumerate() {
+        let s = st(&p, side, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    let (m0, s0) = (st(&p, main, 0), st(&p, side, 0));
+    merge(&mut p, s0, m0);
+    assert_valid(&p);
+
+    let candidate = p
+        .combine_candidate_joining(
+            main,
+            side,
+            Some(CombineJoinEnds {
+                kept: LineEnd::End,
+                other: LineEnd::End,
+            }),
+        )
+        .unwrap();
+    let preview = candidate.plan_keeping_a.station_renames.clone().unwrap();
+    let other_preview = preview.other.as_ref().unwrap();
+    assert_eq!(other_preview.count, 1);
+    assert_eq!(other_preview.first_from, "2");
+    assert_eq!(other_preview.first_to, "B2");
+
+    let report = ok(p.combine_lines(
+        main,
+        side,
+        &opts(CombinePick::Kept, LineEnd::End, LineEnd::End),
+    ));
+    assert_valid(&p);
+    assert_eq!(
+        report.station_renames,
+        candidate.plan_keeping_a.station_renames
+    );
+    assert_eq!(shown(&p, main), ["A0", "A1", "A2", "B2", "A0"]);
+    assert_eq!(
+        p.stations[&s0].name, "1",
+        "archived loop end keeps original name 1"
+    );
+
+    let tear = closure_between(&p, m0, s0);
+    ok_op(p.remove_closure(tear.id, &[]));
+    assert_valid(&p);
+    assert_eq!(shown(&p, main), ["A0", "A1", "A2", "B2", "1"]);
+}
+
+/// When the torn line is the junction's only native line, tearing keeps S0 on
+/// Side and restores Main's archived "0" behind the tear closure. Archiving
+/// Main's "0" before prefix planning stops it from colliding with Side's
+/// native "0", so preview and execution leave names unprefixed and Remove
+/// Closure sees "0" colliding with Side's "0" ("0a").
+#[test]
+fn case2_tear_hides_kept_lines_restored_end_before_prefixing() {
+    let mut p = empty();
+    let main = line_at(&mut p, "Main", [0.0, 0.0], run("m", 90.0, 10.0, 2));
+    let side = line_at(
+        &mut p,
+        "Side",
+        [0.0, 0.0],
+        vec![
+            flat_u(0.0, 10.0, "s0"),
+            flat_u(
+                (20.0_f64).atan2(-10.0).to_degrees().rem_euclid(360.0),
+                20.0_f64.hypot(10.0),
+                "s1",
+            ),
+        ],
+    );
+    for (idx, name) in ["0", "1", "2"].into_iter().enumerate() {
+        let s = st(&p, main, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    for (idx, name) in ["S0", "0", "4"].into_iter().enumerate() {
+        let s = st(&p, side, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    let (m0, s0) = (st(&p, main, 0), st(&p, side, 0));
+    merge(&mut p, m0, s0);
+    assert_valid(&p);
+
+    let candidate = p
+        .combine_candidate_joining(
+            main,
+            side,
+            Some(CombineJoinEnds {
+                kept: LineEnd::End,
+                other: LineEnd::End,
+            }),
+        )
+        .unwrap();
+    assert_eq!(candidate.plan_keeping_a.station_renames, None);
+
+    let report = ok(p.combine_lines(
+        main,
+        side,
+        &opts(CombinePick::Kept, LineEnd::End, LineEnd::End),
+    ));
+    assert_valid(&p);
+    assert_eq!(report.station_renames, None);
+    assert_eq!(shown(&p, main), ["S0", "1", "2", "0", "S0"]);
+    assert_eq!(p.stations[&m0].name, "0");
+    let tear = closure_between(&p, m0, s0);
+    assert_eq!(tear.archive(), Some((m0, s0)));
+    let removal = p.closure_removal(tear.id).unwrap();
+    assert_eq!(removal.collisions.len(), 1);
+    assert_eq!(removal.collisions[0].station, m0);
+    assert_eq!(removal.collisions[0].from, "0");
+    assert_eq!(removal.identity, Some((m0, "0a".to_string(), None)));
+}
+
+/// Reversing the other line on an end-to-end combine reports its rename span
+/// in the line's pre-combine chain order.
+#[test]
+fn reversed_other_line_reports_pre_reversal_order() {
+    let mut p = empty();
+    let main = line_at(&mut p, "Main", [0.0, 0.0], run("m", 90.0, 10.0, 2));
+    let side = line_at(&mut p, "Side", [20.0, 20.0], run("s", 180.0, 10.0, 2));
+    for (idx, name) in ["0", "1", "2"].into_iter().enumerate() {
+        let s = st(&p, main, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    for (idx, name) in ["0", "3", "4"].into_iter().enumerate() {
+        let s = st(&p, side, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    assert_valid(&p);
+
+    let candidate = p
+        .combine_candidate_joining(
+            main,
+            side,
+            Some(CombineJoinEnds {
+                kept: LineEnd::End,
+                other: LineEnd::End,
+            }),
+        )
+        .unwrap();
+    let other = candidate
+        .plan_keeping_a
+        .station_renames
+        .as_ref()
+        .and_then(|r| r.other.as_ref())
+        .unwrap();
+    assert_eq!(
+        (
+            other.first_from.as_str(),
+            other.first_to.as_str(),
+            other.last_from.as_str(),
+            other.last_to.as_str(),
+        ),
+        ("0", "B0", "3", "B3")
+    );
+
+    let report = ok(p.combine_lines(
+        main,
+        side,
+        &opts(CombinePick::Kept, LineEnd::End, LineEnd::End),
+    ));
+    assert_valid(&p);
+    assert_eq!(
+        report.station_renames,
+        candidate.plan_keeping_a.station_renames
+    );
+    assert_eq!(shown(&p, main), ["A0", "A1", "A2", "B3", "B0"]);
+}
+
+/// Shared native junction (branched line): Main (0, 1, 2) and Side branched
+/// from Main's 0 with stations (0, 3, 4) and co-located ends. Archiving the
+/// fresh tear copy before prefix planning avoids false A/B prefixes and keeps
+/// "0" on the hidden copy.
+#[test]
+fn case3_shared_native_start_keeps_disjoint_names() {
+    let mut p = empty();
+    let main = line_at(&mut p, "Main", [0.0, 0.0], run("m", 90.0, 10.0, 2));
+    let m0 = st(&p, main, 0);
+    let side = line_from(
+        &mut p,
+        "Side",
+        m0,
+        vec![
+            flat_u(0.0, 10.0, "s0"),
+            flat_u(
+                (20.0_f64).atan2(-10.0).to_degrees().rem_euclid(360.0),
+                20.0_f64.hypot(10.0),
+                "s1",
+            ),
+        ],
+    );
+    for (idx, name) in ["0", "1", "2"].into_iter().enumerate() {
+        let s = st(&p, main, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    for (idx, name) in [(1, "3"), (2, "4")] {
+        let s = st(&p, side, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    assert_valid(&p);
+
+    let candidate = p
+        .combine_candidate_joining(
+            main,
+            side,
+            Some(CombineJoinEnds {
+                kept: LineEnd::End,
+                other: LineEnd::End,
+            }),
+        )
+        .unwrap();
+    assert_eq!(candidate.plan_keeping_a.station_renames, None);
+
+    let report = ok(p.combine_lines(
+        main,
+        side,
+        &opts(CombinePick::Kept, LineEnd::End, LineEnd::End),
+    ));
+    assert_valid(&p);
+    assert_eq!(report.station_renames, None);
+    assert_eq!(shown(&p, main), ["0", "1", "2", "3", "0"]);
+
+    let fresh = *p.line_stations(main).unwrap().last().unwrap();
+    assert_ne!(fresh, m0);
+    assert_eq!(
+        p.stations[&fresh].name, "0",
+        "hidden copy keeps original name 0 instead of B0"
+    );
+    let tear = closure_between(&p, m0, fresh);
+    assert_eq!(tear.archive(), Some((fresh, m0)));
+}
+
+/// A torn foreign join station restores an archived station `jo` whose name
+/// ("3") matches a surviving native station on `other`. Because `jo` is
+/// excluded by station id (not by name string), both the prefix plan and the
+/// rename report still include the surviving "3" and prefix it to "B3".
+#[test]
+fn torn_foreign_join_name_does_not_mask_surviving_station_with_same_name() {
+    let mut p = empty();
+    // Main runs east (0,0) -> (10,0) -> (20,0), named 0, 1, 3.
+    let main = line_at(&mut p, "Main", [0.0, 0.0], run("m", 90.0, 10.0, 2));
+    let m0 = st(&p, main, 0);
+    // Bridge connects Main's start north to (0,10) -> east to (20,10) -> south
+    // to (20,0), so its end X is co-located with Main's end (20,0).
+    let bridge = line_from(
+        &mut p,
+        "Bridge",
+        m0,
+        vec![
+            flat_u(0.0, 10.0, "br0"),
+            flat_u(90.0, 20.0, "br1"),
+            flat_u(180.0, 10.0, "br2"),
+        ],
+    );
+    name_line(&mut p, bridge, "X", 1);
+    let x = st(&p, bridge, 3);
+    // Side starts at (20,0) and runs east to (30,0), with start "3" and end "5".
+    let side = line_at(&mut p, "Side", [20.0, 0.0], run("s", 90.0, 10.0, 1));
+    let (s0, s1) = (st(&p, side, 0), st(&p, side, 1));
+    p.station_mut(s0).unwrap().name = "3".to_string();
+    // Merge Side's start onto Bridge's X keeping X: Side's archived start is "3".
+    merge(&mut p, s0, x);
+    // Now Side's slot 0 is foreign (shows X3), so naming slot 1 "3" is valid.
+    p.station_mut(s1).unwrap().name = "3".to_string();
+    for (idx, name) in ["0", "1", "3"].into_iter().enumerate() {
+        let s = st(&p, main, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    assert_valid(&p);
+
+    // Combining Main::End and Side::Start tears Side off X (restoring s0 "3"
+    // as Side's join station `jo`). Surviving s1 ("3") collides with Main's "3".
+    let candidate = p
+        .combine_candidate_joining(
+            main,
+            side,
+            Some(CombineJoinEnds {
+                kept: LineEnd::End,
+                other: LineEnd::Start,
+            }),
+        )
+        .unwrap();
+    let preview = candidate.plan_keeping_a.station_renames.clone().unwrap();
+    let other_preview = preview.other.as_ref().unwrap();
+    assert_eq!(other_preview.count, 1);
+    assert_eq!(other_preview.first_from, "3");
+    assert_eq!(other_preview.first_to, "B3");
+
+    let report = ok(p.combine_lines(
+        main,
+        side,
+        &opts(CombinePick::Kept, LineEnd::End, LineEnd::Start),
+    ));
+    assert_valid(&p);
+    assert_eq!(
+        report.station_renames,
+        candidate.plan_keeping_a.station_renames
+    );
+    assert_eq!(shown(&p, main), ["A0", "A1", "A3", "B3"]);
+}
+
+/// When a one-shot side line's tear closure is later dropped because another
+/// closure puts it across one shot, preview and execution still match: the
+/// dropped closure is reported and the newly visible station is suffixed so
+/// the combined line stays valid.
+#[test]
+fn tear_closure_removed_across_one_shot_matches_preview_and_stays_valid() {
+    let mut p = empty();
+    let main = line_at(&mut p, "Main", [0.0, 0.0], run("m", 90.0, 10.0, 2));
+    let side = line_at(&mut p, "Side", [0.0, 0.0], run("s", 90.0, 20.0, 1));
+    for (idx, name) in ["0", "1", "2"].into_iter().enumerate() {
+        let s = st(&p, main, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    for (idx, name) in ["1", "4"].into_iter().enumerate() {
+        let s = st(&p, side, idx);
+        p.station_mut(s).unwrap().name = name.to_string();
+    }
+    let (m0, m2) = (st(&p, main, 0), st(&p, main, 2));
+    let s0 = st(&p, side, 0);
+    merge(&mut p, s0, m0);
+    p.push_closure(m0, Some(main), m2, Some(main), ClosureStrategy::Batch);
+    assert_valid(&p);
+
+    let candidate = p
+        .combine_candidate_joining(
+            main,
+            side,
+            Some(CombineJoinEnds {
+                kept: LineEnd::End,
+                other: LineEnd::End,
+            }),
+        )
+        .unwrap();
+    assert_eq!(candidate.plan_keeping_a.station_renames, None);
+    assert_eq!(
+        candidate
+            .plan_keeping_a
+            .closures_removed_across_one_shot
+            .len(),
+        1
+    );
+
+    let report = ok(p.combine_lines(
+        main,
+        side,
+        &opts(CombinePick::Kept, LineEnd::End, LineEnd::End),
+    ));
+    assert_valid(&p);
+    assert_eq!(report, candidate.plan_keeping_a);
+    assert_eq!(shown(&p, main), ["0", "1", "2", "1a"]);
 }

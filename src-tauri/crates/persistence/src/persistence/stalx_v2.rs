@@ -186,7 +186,9 @@ mod format_v2_forward_tests;
 )]
 mod decode_fuzz_tests;
 
-pub use atomic::{check_unchanged, temp_path, write_atomic, Fingerprint, Guard, Stage, WriteError};
+pub use atomic::{
+    check_unchanged, read_capped, temp_path, write_atomic, Fingerprint, Guard, Stage, WriteError,
+};
 pub use decode::{decode, decode_salvage};
 pub use digest::survey_digest;
 pub use encode::{encode, encode_with_report, EncodeReport, HistoryCut};
@@ -194,6 +196,7 @@ pub use error::{DecodeError, EncodeError};
 pub use local::{rename_project, rewrite_local, rewrite_local_keeping_history};
 pub use probe::{probe_bytes, probe_path, probe_path_listing, sniff, Format, Header, ProjectInfo};
 pub use salvage::{Repair, SalvageReport};
+pub(crate) use summary::longitude_bounds;
 pub use summary::Summary;
 pub use types::{
     CountLimits, DecodeNote, DecodeOptions, Decoded, Earlier, Extras, History, IgnoredWarning,
