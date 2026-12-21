@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::cache::TileCache;
 use crate::config::{ClosureAdjustmentConfig, Config, GasConfig};
-use crate::models::survey::{AdjustedPositions, Project, RawPositions};
+use crate::models::survey::{AdjustedPositions, DerivedImpact, Project, RawPositions};
 use crate::models::{
     AdjustmentReport, AlongLineResult, Cylinder, DistanceField, Diver, GasReachField, PlanSegment,
     RulerEndpoint, Station, StationRef,
@@ -41,30 +41,33 @@ impl<T> FromProjectLockError for Result<T, String> {
     }
 }
 
-/// The derived views of one project revision, memoised (C0 item 5): the raw
-/// layout (solver v1) and, per closure-adjustment config, the Closures
-/// Computed View. Nothing derived is stored in the model, so a revision is a
-/// complete key; [`AppState::bump_revision`] runs on every change of the
-/// project slot. Never persisted.
+/// The derived views of the open project, each memoised under its own
+/// revision counter so purely descriptive edits (comments, names, colors,
+/// sections, credits, validation thresholds) preserve geometry and reachability
+/// caches while geometry, quality, closure, datum, and shot-kind edits
+/// invalidate exactly the views they affect. Never persisted.
+#[derive(Default)]
 pub(super) struct DerivedCache {
-    pub(super) revision: u64,
-    pub(super) raw: Arc<RawPositions>,
-    pub(super) adjusted: Option<(u64, Arc<AdjustedPositions>)>,
-    /// A copy of this revision's project, for derived views computed
-    /// without the project lock (the gas engine, C9): taken once per
-    /// revision, on the first such view.
-    pub(super) snapshot: Option<Arc<Project>>,
-    /// The gas reach field last computed on this revision, keyed by its
-    /// inputs (C9: the planner asks again on every gas-input keystroke).
-    pub(super) gas: Option<(String, GasReachField)>,
+    /// Raw (measured) layout, keyed on `raw_revision`.
+    pub(super) raw: Option<(u64, Arc<RawPositions>)>,
+    /// Closures Computed View, keyed on `(adjusted_revision, config_hash)`.
+    pub(super) adjusted: Option<(u64, u64, Arc<AdjustedPositions>)>,
+    /// A copy of the project for lock-free derived solves (`adjusted_positions`
+    /// on miss and `gas_reach_field`), tagged with `(derived_revs, full_rev)`.
+    /// `gas_reach_field` matches on `derived_revs` alone (it reads no
+    /// descriptive fields), while `with_adjusted_positions` also requires
+    /// `full_rev` to match so a concurrent-edit fallback never exposes
+    /// pre-edit descriptive fields.
+    pub(super) snapshot: Option<((u64, u64, u64), u64, Arc<Project>)>,
+    /// The gas reach field last computed, keyed on `(gas_revision, inputs_key)`.
+    pub(super) gas: Option<(u64, String, GasReachField)>,
 }
 
 impl DerivedCache {
-    /// A revision's cache holding only its raw layout.
-    pub(super) fn new(revision: u64, raw: Arc<RawPositions>) -> Self {
+    /// A cache seeded only with a raw layout for `raw_revision`.
+    pub(super) fn with_raw(raw_revision: u64, raw: Arc<RawPositions>) -> Self {
         Self {
-            revision,
-            raw,
+            raw: Some((raw_revision, raw)),
             adjusted: None,
             snapshot: None,
             gas: None,
@@ -99,10 +102,20 @@ pub struct AppState {
     /// Coalesced background persistence for display-setting toggles.
     pub(super) display_persist: super::display_persist::DisplayPersistHandle,
     /// Bumped on every change of the project slot (an edit, an undo or redo,
-    /// a load, a close): the revision the derived-view cache is keyed on.
+    /// a load, a close): the whole-project revision used for session consent
+    /// tokens (`OpenProjectToken`).
     pub(super) revision: AtomicU64,
-    /// Raw and adjusted positions of the current revision (see
-    /// [`DerivedCache`]). A leaf lock.
+    /// Bumped only when a mutation can affect [`RawPositions`] (topology,
+    /// line order, datums, placements, closures, shot geometry, hand moves,
+    /// azimuth references, or a session load/create/close).
+    pub(super) raw_revision: AtomicU64,
+    /// Bumped only when a mutation can affect [`AdjustedPositions`] (everything
+    /// in `raw_revision` plus per-line `quality`).
+    pub(super) adjusted_revision: AtomicU64,
+    /// Bumped only when a mutation can affect [`GasReachField`] (everything in
+    /// `raw_revision` plus `shot.kind`).
+    pub(super) gas_revision: AtomicU64,
+    /// Raw, adjusted, and gas derived views (see [`DerivedCache`]). A leaf lock.
     pub(super) derived: Mutex<Option<DerivedCache>>,
     /// True while the open project's initial save is still deferred - created with
     /// no save path and never written to disk, so it has no `.stalx` and no Recent
@@ -312,6 +325,9 @@ impl AppState {
             file,
             display_persist,
             revision: AtomicU64::new(0),
+            raw_revision: AtomicU64::new(0),
+            adjusted_revision: AtomicU64::new(0),
+            gas_revision: AtomicU64::new(0),
             derived: Mutex::new(None),
             initial_save_deferred: AtomicBool::new(false),
             undo_stack: Mutex::new(UndoStack::new_with_limit(undo_limit)),
@@ -548,78 +564,253 @@ impl AppState {
         f(project)
     }
 
-    // === Derived views, memoised per revision (C0 item 5) ===
+    // === Derived views, memoised per granular revision ===
 
-    /// A new revision of the project slot: every cached derived view is stale.
-    /// Called under the `project` lock by everything that changes the slot.
+    /// A full revision bump of the project slot (load, create, close, or
+    /// unclassified mutation): every cached derived view is stale. Called
+    /// under the `project` lock.
     pub(super) fn bump_revision(&self) {
         self.revision.fetch_add(1, Ordering::SeqCst);
+        self.raw_revision.fetch_add(1, Ordering::SeqCst);
+        self.adjusted_revision.fetch_add(1, Ordering::SeqCst);
+        self.gas_revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A purely descriptive change of the project slot (e.g. renaming the
+    /// project): advances `revision` for session-consent checks without
+    /// invalidating any geometry or gas cache. Called under the `project` lock.
+    pub(super) fn bump_metadata_revision(&self) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Advance `revision` and only those derived-view revisions that `impact`
+    /// proves can be affected. Called under the `project` lock.
+    pub(super) fn bump_revision_for(&self, impact: DerivedImpact) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        if impact.raw {
+            self.raw_revision.fetch_add(1, Ordering::SeqCst);
+        }
+        if impact.adjusted {
+            self.adjusted_revision.fetch_add(1, Ordering::SeqCst);
+        }
+        if impact.gas {
+            self.gas_revision.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     pub(super) fn current_revision(&self) -> u64 {
         self.revision.load(Ordering::SeqCst)
     }
 
+    pub(super) fn current_raw_revision(&self) -> u64 {
+        self.raw_revision.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn current_adjusted_revision(&self) -> u64 {
+        self.adjusted_revision.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn current_gas_revision(&self) -> u64 {
+        self.gas_revision.load(Ordering::SeqCst)
+    }
+
+    fn current_derived_revisions(&self) -> (u64, u64, u64) {
+        (
+            self.current_raw_revision(),
+            self.current_adjusted_revision(),
+            self.current_gas_revision(),
+        )
+    }
+
+    /// Return the memoised raw layout if it is already warm for the current
+    /// `raw_revision`, without computing anything on a miss.
+    pub(super) fn cached_raw_positions(&self) -> Option<Arc<RawPositions>> {
+        let raw_rev = self.current_raw_revision();
+        let cache = self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache
+            .as_ref()
+            .and_then(|entry| entry.raw.as_ref())
+            .filter(|(rev, _)| *rev == raw_rev)
+            .map(|(_, raw)| Arc::clone(raw))
+    }
+
     /// The raw layout of `project` (the project in the slot, read under its
-    /// lock), from the cache when this revision has one.
+    /// lock), from the cache when this `raw_revision` has one.
     pub(super) fn raw_positions_of(&self, project: &Project) -> Arc<RawPositions> {
-        let revision = self.current_revision();
+        let raw_rev = self.current_raw_revision();
         let mut cache = self
             .derived
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = cache.as_ref().filter(|e| e.revision == revision) {
-            return Arc::clone(&entry.raw);
+        if let Some((_, raw)) = cache
+            .as_ref()
+            .and_then(|e| e.raw.as_ref())
+            .filter(|(rev, _)| *rev == raw_rev)
+        {
+            return Arc::clone(raw);
         }
         let raw = Arc::new(project.raw_positions());
-        *cache = Some(DerivedCache::new(revision, Arc::clone(&raw)));
+        let entry = cache.get_or_insert_with(DerivedCache::default);
+        entry.raw = Some((raw_rev, Arc::clone(&raw)));
         raw
     }
 
-    /// The Closures Computed View of the open project under the current
-    /// closure-adjustment config, memoised per revision. On a miss the
-    /// project is cloned under its lock and solved without it (the solve is
-    /// CPU-heavy); the result is stored only if no edit landed meanwhile.
-    pub(super) fn adjusted_positions(&self) -> Option<(Project, Arc<AdjustedPositions>)> {
+    /// Run `f` against the live project and its Closures Computed View
+    /// (`AdjustedPositions`, memoised per `(adjusted_revision, config_hash)`).
+    ///
+    /// - **Cache hit**: borrows `&Project` directly under the project lock with
+    ///   zero `Project::clone()` while still seeing the latest descriptive
+    ///   fields (names, comments, colors, archived records).
+    /// - **Cache miss**: solves outside the project lock on a memoised
+    ///   `Arc<Project>` snapshot, caches the result if `adjusted_revision` did
+    ///   not move, and then runs `f` against the live project (or the solved
+    ///   snapshot if a geometry/quality edit landed during the solve).
+    pub(super) fn with_adjusted_positions<R>(
+        &self,
+        f: impl FnOnce(&Project, &RawPositions, &AdjustedPositions) -> R,
+    ) -> Option<R> {
         let config = self.get_config().closure_adjustment;
         let key = adjusted_config_hash(&config);
-        let (project, revision, raw) = {
+        let (snapshot, adj_rev, raw) = {
             let guard = self.project.lock().ok()?;
             let project = guard.as_ref()?;
-            let revision = self.current_revision();
+            let adj_rev = self.current_adjusted_revision();
+            let raw_rev = self.current_raw_revision();
+            let (hit_adj, hit_raw) = {
+                let cache = self
+                    .derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let adj = cache
+                    .as_ref()
+                    .and_then(|e| e.adjusted.as_ref())
+                    .filter(|(rev, hash, _)| *rev == adj_rev && *hash == key)
+                    .map(|(_, _, adjusted)| Arc::clone(adjusted));
+                let raw = cache
+                    .as_ref()
+                    .and_then(|e| e.raw.as_ref())
+                    .filter(|(rev, _)| *rev == raw_rev)
+                    .map(|(_, raw)| Arc::clone(raw));
+                (adj, raw)
+            };
+            if let Some(adjusted) = hit_adj {
+                let raw = hit_raw.unwrap_or_else(|| self.raw_positions_of(project));
+                return Some(f(project, &raw, &adjusted));
+            }
+            let raw = hit_raw.unwrap_or_else(|| self.raw_positions_of(project));
+            let revs = self.current_derived_revisions();
+            let full_rev = self.current_revision();
+            let snapshot = {
+                let mut cache = self
+                    .derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let entry = cache.get_or_insert_with(DerivedCache::default);
+                match entry
+                    .snapshot
+                    .as_ref()
+                    .filter(|(r, fr, _)| *r == revs && *fr == full_rev)
+                {
+                    Some((_, _, snap)) => Arc::clone(snap),
+                    None => {
+                        let snap = Arc::new(project.clone());
+                        entry.snapshot = Some((revs, full_rev, Arc::clone(&snap)));
+                        snap
+                    }
+                }
+            };
+            (snapshot, adj_rev, raw)
+        };
+        let adjusted = Arc::new(snapshot.adjusted_positions_from(&raw, &config));
+        let guard = self.project.lock().ok()?;
+        let live = guard.as_ref()?;
+        if self.current_adjusted_revision() == adj_rev {
+            {
+                let mut cache = self
+                    .derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let entry = cache.get_or_insert_with(DerivedCache::default);
+                entry.adjusted = Some((adj_rev, key, Arc::clone(&adjusted)));
+            }
+            return Some(f(live, &raw, &adjusted));
+        }
+        drop(guard);
+        Some(f(&snapshot, &raw, &adjusted))
+    }
+
+    /// Return the memoised `Arc<AdjustedPositions>` for the current project
+    /// under the current closure-adjustment config, without cloning `Project`
+    /// on a cache hit.
+    #[cfg(test)]
+    pub(super) fn adjusted_positions_arc(&self) -> Option<Arc<AdjustedPositions>> {
+        let config = self.get_config().closure_adjustment;
+        let key = adjusted_config_hash(&config);
+        let (snapshot, adj_rev, raw) = {
+            let guard = self.project.lock().ok()?;
+            let project = guard.as_ref()?;
+            let adj_rev = self.current_adjusted_revision();
+            let hit = {
+                let cache = self
+                    .derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                cache
+                    .as_ref()
+                    .and_then(|e| e.adjusted.as_ref())
+                    .filter(|(rev, hash, _)| *rev == adj_rev && *hash == key)
+                    .map(|(_, _, adjusted)| Arc::clone(adjusted))
+            };
+            if let Some(adjusted) = hit {
+                return Some(adjusted);
+            }
             let raw = self.raw_positions_of(project);
-            let cache = self
+            let revs = self.current_derived_revisions();
+            let full_rev = self.current_revision();
+            let snapshot = {
+                let mut cache = self
+                    .derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let entry = cache.get_or_insert_with(DerivedCache::default);
+                match entry
+                    .snapshot
+                    .as_ref()
+                    .filter(|(r, fr, _)| *r == revs && *fr == full_rev)
+                {
+                    Some((_, _, snap)) => Arc::clone(snap),
+                    None => {
+                        let snap = Arc::new(project.clone());
+                        entry.snapshot = Some((revs, full_rev, Arc::clone(&snap)));
+                        snap
+                    }
+                }
+            };
+            (snapshot, adj_rev, raw)
+        };
+        let adjusted = Arc::new(snapshot.adjusted_positions_from(&raw, &config));
+        let _guard = self.project.lock().ok()?;
+        if self.current_adjusted_revision() == adj_rev {
+            let mut cache = self
                 .derived
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some((hash, adjusted)) = cache
-                .as_ref()
-                .filter(|e| e.revision == revision)
-                .and_then(|e| e.adjusted.as_ref())
-            {
-                if *hash == key {
-                    return Some((project.clone(), Arc::clone(adjusted)));
-                }
-            }
-            (project.clone(), revision, raw)
-        };
-        let adjusted = Arc::new(project.adjusted_positions_from(&raw, &config));
-        let mut cache = self
-            .derived
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = cache.as_mut().filter(|e| e.revision == revision) {
-            entry.adjusted = Some((key, Arc::clone(&adjusted)));
+            let entry = cache.get_or_insert_with(DerivedCache::default);
+            entry.adjusted = Some((adj_rev, key, Arc::clone(&adjusted)));
         }
-        Some((project, adjusted))
+        Some(adjusted)
     }
 
     /// The closure-adjusted station coordinates (per slot) for the
-    /// display-mode toggle. Non-destructive and memoised per revision.
+    /// display-mode toggle. Non-destructive and memoised per `adjusted_revision`.
     /// Returns `None` if no project is open.
     pub fn get_adjusted_stations(&self) -> Option<Vec<Station>> {
-        let (project, adjusted) = self.adjusted_positions()?;
-        Some(project.adjusted_stations_wire(&adjusted))
+        self.with_adjusted_positions(|project, _raw, adjusted| {
+            project.adjusted_stations_wire(adjusted)
+        })
     }
 
     /// Packed little-endian `[x, y, z]` (`f64`, 24 bytes/slot) adjusted
@@ -634,8 +825,9 @@ impl AppState {
     /// The adjustment report (skipped closures, failed components, far GPS
     /// fixes) of the Computed View under the current config.
     pub fn get_adjustment_report(&self) -> Option<AdjustmentReport> {
-        let (project, adjusted) = self.adjusted_positions()?;
-        Some(project.adjustment_report(Some(&adjusted)))
+        self.with_adjusted_positions(|project, raw, adjusted| {
+            project.adjustment_report_from(raw, Some(adjusted))
+        })
     }
 
     /// Per-slot along-cave distance from `from` (or from the entrances when
@@ -651,10 +843,10 @@ impl AppState {
 
     /// The gas reach field of a dive plan (`compute_gas_reach_field`, which
     /// the planner calls on every gas-input keystroke). The engine runs on
-    /// the raw layout cached for this revision and on a copy of the project
-    /// taken once per revision, without the project lock (C9); the last
-    /// field per revision is kept, so asking again with the same inputs
-    /// costs nothing.
+    /// the raw layout cached for `raw_revision` and on a copy of the project
+    /// taken once per derived revision tuple, without holding the project lock;
+    /// the last field per `gas_revision` is kept, so asking again with the
+    /// same inputs costs nothing, and purely descriptive edits keep it warm.
     pub fn gas_reach_field(
         &self,
         origin: Option<&StationRef>,
@@ -680,32 +872,34 @@ impl AppState {
                 stage_drop_overrides,
             )
         );
-        let (project, raw, revision) = {
+        let (project, raw, gas_rev) = {
             let guard = self.project.lock().ok()?;
             let project = guard.as_ref()?;
-            let revision = self.current_revision();
+            let gas_rev = self.current_gas_revision();
             let raw = self.raw_positions_of(project);
+            let revs = self.current_derived_revisions();
             let mut cache = self
                 .derived
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let snapshot = match cache.as_mut().filter(|e| e.revision == revision) {
-                Some(entry) => {
-                    if let Some((_, field)) =
-                        entry.gas.as_ref().filter(|(cached, _)| *cached == key)
-                    {
-                        return Some(field.clone());
-                    }
-                    Arc::clone(
-                        entry
-                            .snapshot
-                            .get_or_insert_with(|| Arc::new(project.clone())),
-                    )
+            let entry = cache.get_or_insert_with(DerivedCache::default);
+            if let Some((_, _, field)) = entry
+                .gas
+                .as_ref()
+                .filter(|(rev, cached, _)| *rev == gas_rev && *cached == key)
+            {
+                return Some(field.clone());
+            }
+            let full_rev = self.current_revision();
+            let snapshot = match entry.snapshot.as_ref().filter(|(r, _, _)| *r == revs) {
+                Some((_, _, snap)) => Arc::clone(snap),
+                None => {
+                    let snap = Arc::new(project.clone());
+                    entry.snapshot = Some((revs, full_rev, Arc::clone(&snap)));
+                    snap
                 }
-                // A load seeded the cache for another revision meanwhile.
-                None => Arc::new(project.clone()),
             };
-            (snapshot, raw, revision)
+            (snapshot, raw, gas_rev)
         };
         let field = project.gas_reach_field_wire_with(
             &raw,
@@ -722,8 +916,9 @@ impl AppState {
             .derived
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = cache.as_mut().filter(|e| e.revision == revision) {
-            entry.gas = Some((key, field.clone()));
+        if self.current_gas_revision() == gas_rev {
+            let entry = cache.get_or_insert_with(DerivedCache::default);
+            entry.gas = Some((gas_rev, key, field.clone()));
         }
         Some(field)
     }
@@ -736,8 +931,9 @@ impl AppState {
         b: RulerEndpoint,
     ) -> Option<AlongLineResult> {
         let include_reference = self.get_config().gas.include_reference_legs;
-        let (project, adjusted) = self.adjusted_positions()?;
-        Some(project.along_line_wire(adjusted.as_ref(), &a, &b, include_reference))
+        self.with_adjusted_positions(|project, _raw, adjusted| {
+            project.along_line_wire(adjusted, &a, &b, include_reference)
+        })
     }
 }
 

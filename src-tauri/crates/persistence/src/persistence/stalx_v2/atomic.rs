@@ -27,9 +27,15 @@ use std::time::SystemTime;
 
 use sha2::{Digest as _, Sha256};
 
-/// Fixed streaming buffer size for guard verification and chunked writes.
-/// Keeps guard-hash memory O(1) regardless of project file size.
+use super::decode::{sniff_detail, Sniffed};
+
+/// Stack buffer size for streaming SHA-256 fingerprint checks (fits in L1
+/// cache and stays within clippy's 16 KiB stack-array limit with zero heap
+/// allocations).
 const STREAM_BUF_BYTES: usize = 16 * 1024;
+
+/// Initial prefix chunk size for header-first format sniffing.
+const SNIFF_CHUNK_BYTES: usize = 4 * 1024;
 
 /// What the guard knows about a file's content.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,44 +65,140 @@ impl Fingerprint {
         Ok((bytes, fingerprint))
     }
 
-    /// Stream-hash a file of at most `max_bytes` with bounded constant memory
-    /// (never buffers the file in heap memory). A larger file - or one that
-    /// grows past `max_bytes` mid-read - is refused with `InvalidData`.
+    /// Fingerprint a file of at most `max_bytes` by streaming in fixed-size
+    /// chunks, without buffering the whole file in memory. A larger file is
+    /// refused before it is read, and a file growing past `max_bytes` mid-read
+    /// is refused with `InvalidData`.
     pub fn hash_file(path: &Path, max_bytes: u64) -> std::io::Result<Self> {
-        let mut file = File::open(path)?;
+        let file = File::open(path)?;
         let metadata = file.metadata()?;
         if metadata.len() > max_bytes {
             return Err(too_large_error(max_bytes));
         }
-        let mut hasher = Sha256::new();
-        let mut buf = [0u8; STREAM_BUF_BYTES];
-        let mut total: u64 = 0;
-        loop {
-            let n = match file.read(&mut buf) {
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            };
-            if n == 0 {
-                break;
-            }
-            total = total.saturating_add(n as u64);
-            if total > max_bytes {
-                return Err(too_large_error(max_bytes));
-            }
-            hasher.update(&buf[..n]);
+        let modified = metadata.modified().ok();
+        fingerprint_stream(file, &[], modified, max_bytes)
+    }
+
+    /// Whether `path` still holds the exact bytes `expected` describes, checked
+    /// without buffering the file in memory. Returns `Ok(false)` immediately
+    /// without reading when the file's length differs from `expected.len` or
+    /// when the file grows past `expected.len` mid-read.
+    pub fn matches_path(path: &Path, expected: &Self) -> std::io::Result<bool> {
+        let file = File::open(path)?;
+        let metadata = file.metadata()?;
+        if metadata.len() != expected.len {
+            return Ok(false);
         }
-        Ok(Self {
-            len: total,
-            modified: metadata.modified().ok(),
-            sha256: hasher.finalize().into(),
-        })
+        let modified = metadata.modified().ok();
+        match fingerprint_stream(file, &[], modified, expected.len) {
+            Ok(found) => Ok(found.same_content(expected)),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Same content (length and hash), whatever the modification time says.
     pub fn same_content(&self, other: &Self) -> bool {
         self.len == other.len && self.sha256 == other.sha256
     }
+}
+
+/// Result of header-first sniffing a project file with fingerprinting:
+/// version 2 files are read into memory and fingerprinted from one open
+/// handle, legacy SQLite files are fingerprinted by streaming without
+/// full-file buffering, and unknown files are rejected from their prefix.
+#[derive(Debug)]
+pub enum OpenedFile {
+    V2 {
+        bytes: Vec<u8>,
+        fingerprint: Fingerprint,
+    },
+    Legacy {
+        fingerprint: Fingerprint,
+    },
+    Unknown {
+        len: u64,
+    },
+}
+
+/// Result of header-first sniffing a project file when only version 2 files
+/// need their full bytes loaded (skipping both buffering and hashing for
+/// legacy and unknown files).
+#[derive(Debug)]
+pub enum SniffedRead {
+    V2 {
+        bytes: Vec<u8>,
+        modified: Option<SystemTime>,
+    },
+    Legacy,
+    Unknown {
+        len: u64,
+    },
+}
+
+/// Open `path`, enforce `max_bytes`, sniff its header prefix, and then:
+/// - for version 2: finish reading the same handle into `Vec<u8>` + fingerprint;
+/// - for legacy SQLite: stream-hash the same handle into a `Fingerprint`
+///   without buffering the file in memory;
+/// - for unknown files: stop after the prefix without reading the rest.
+pub fn open_sniffed(path: &Path, max_bytes: u64) -> std::io::Result<OpenedFile> {
+    match sniff_open_file(path, max_bytes)? {
+        SniffedOpen::V2 {
+            file,
+            prefix,
+            metadata_len,
+            modified,
+        } => {
+            let bytes = finish_read_capped(file, prefix, metadata_len, max_bytes)?;
+            let fingerprint = Fingerprint::of(&bytes, modified);
+            Ok(OpenedFile::V2 { bytes, fingerprint })
+        }
+        SniffedOpen::Legacy {
+            file,
+            prefix,
+            modified,
+        } => {
+            let fingerprint = fingerprint_stream(file, &prefix, modified, max_bytes)?;
+            Ok(OpenedFile::Legacy { fingerprint })
+        }
+        SniffedOpen::Unknown { len } => Ok(OpenedFile::Unknown { len }),
+    }
+}
+
+/// Open `path`, enforce `max_bytes`, sniff its header prefix, and finish
+/// reading into memory ONLY for version 2 files. Legacy and unknown files
+/// return after reading only the header prefix (no whole-file buffer or hash).
+pub fn read_v2_or_sniff(path: &Path, max_bytes: u64) -> std::io::Result<SniffedRead> {
+    match sniff_open_file(path, max_bytes)? {
+        SniffedOpen::V2 {
+            file,
+            prefix,
+            metadata_len,
+            modified,
+        } => {
+            let bytes = finish_read_capped(file, prefix, metadata_len, max_bytes)?;
+            Ok(SniffedRead::V2 { bytes, modified })
+        }
+        SniffedOpen::Legacy { .. } => Ok(SniffedRead::Legacy),
+        SniffedOpen::Unknown { len } => Ok(SniffedRead::Unknown { len }),
+    }
+}
+
+enum SniffedOpen {
+    V2 {
+        file: File,
+        prefix: Vec<u8>,
+        metadata_len: u64,
+        modified: Option<SystemTime>,
+    },
+    Legacy {
+        file: File,
+        prefix: Vec<u8>,
+        modified: Option<SystemTime>,
+    },
+    Unknown {
+        len: u64,
+    },
 }
 
 fn too_large_error(max_bytes: u64) -> std::io::Error {
@@ -112,6 +214,178 @@ fn too_large_error(max_bytes: u64) -> std::io::Error {
     )
 }
 
+fn sniff_open_file(path: &Path, max_bytes: u64) -> std::io::Result<SniffedOpen> {
+    let incomplete_cap = max_bytes.min(super::MAX_V2_FILE_BYTES);
+    sniff_open_file_with_cap(path, max_bytes, incomplete_cap).map(|(opened, _)| opened)
+}
+
+#[cfg(test)]
+pub(super) struct SniffStats {
+    pub(super) iterations: usize,
+    pub(super) bytes_read: u64,
+}
+
+#[cfg(not(test))]
+struct SniffStats;
+
+fn sniff_open_file_with_cap(
+    path: &Path,
+    max_bytes: u64,
+    incomplete_cap: u64,
+) -> std::io::Result<(SniffedOpen, SniffStats)> {
+    let mut file = File::open(path)?;
+    let metadata = file.metadata()?;
+    let metadata_len = metadata.len();
+    if metadata_len > max_bytes {
+        return Err(too_large_error(max_bytes));
+    }
+    let modified = metadata.modified().ok();
+    let mut prefix = Vec::with_capacity(
+        usize::try_from(metadata_len)
+            .unwrap_or(SNIFF_CHUNK_BYTES)
+            .min(SNIFF_CHUNK_BYTES),
+    );
+    // Double the read chunk on `Incomplete` so a hostile whitespace-padded
+    // file is scanned in O(N) total work rather than O(N^2), and bound the
+    // prefix read at `incomplete_cap` (for `max_bytes > MAX_V2_FILE_BYTES`)
+    // so an `Incomplete` file never overshoots `MAX_V2_FILE_BYTES`.
+    let read_limit = if max_bytes <= incomplete_cap {
+        max_bytes.saturating_add(1)
+    } else {
+        incomplete_cap
+    };
+    let mut chunk = SNIFF_CHUNK_BYTES as u64;
+    let mut iterations = 0usize;
+    loop {
+        iterations += 1;
+        let remaining = read_limit.saturating_sub(prefix.len() as u64);
+        let want = chunk.min(remaining);
+        let read = (&mut file).take(want).read_to_end(&mut prefix)?;
+        if prefix.len() as u64 > max_bytes {
+            return Err(too_large_error(max_bytes));
+        }
+        let at_eof = (read as u64) < want;
+        let known_len = if at_eof {
+            prefix.len() as u64
+        } else {
+            metadata_len.max(prefix.len() as u64)
+        };
+        #[cfg(test)]
+        let stats = SniffStats {
+            iterations,
+            bytes_read: prefix.len() as u64,
+        };
+        #[cfg(not(test))]
+        let stats = {
+            let _ = iterations;
+            SniffStats
+        };
+        match sniff_detail(&prefix) {
+            Sniffed::Legacy => {
+                return Ok((
+                    SniffedOpen::Legacy {
+                        file,
+                        prefix,
+                        modified,
+                    },
+                    stats,
+                ));
+            }
+            Sniffed::V2(_) => {
+                return Ok((
+                    SniffedOpen::V2 {
+                        file,
+                        prefix,
+                        metadata_len,
+                        modified,
+                    },
+                    stats,
+                ));
+            }
+            Sniffed::ByteOrderMark | Sniffed::NotStalx => {
+                return Ok((SniffedOpen::Unknown { len: known_len }, stats));
+            }
+            Sniffed::Incomplete(_) if at_eof || prefix.len() as u64 >= incomplete_cap => {
+                return Ok((SniffedOpen::Unknown { len: known_len }, stats));
+            }
+            Sniffed::Incomplete(_) => {
+                chunk = chunk.saturating_mul(2);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn sniff_with_cap_for_test(
+    path: &Path,
+    max_bytes: u64,
+    incomplete_cap: u64,
+) -> std::io::Result<(super::Format, u64, SniffStats)> {
+    let (opened, stats) = sniff_open_file_with_cap(path, max_bytes, incomplete_cap)?;
+    let (format, len) = match opened {
+        SniffedOpen::V2 { metadata_len, .. } => (super::Format::V2, metadata_len),
+        SniffedOpen::Legacy { prefix, .. } => (super::Format::Legacy, prefix.len() as u64),
+        SniffedOpen::Unknown { len } => (super::Format::Unknown, len),
+    };
+    Ok((format, len, stats))
+}
+
+fn finish_read_capped(
+    mut file: File,
+    mut bytes: Vec<u8>,
+    metadata_len: u64,
+    max_bytes: u64,
+) -> std::io::Result<Vec<u8>> {
+    let extra = usize::try_from(metadata_len)
+        .unwrap_or(0)
+        .saturating_sub(bytes.len());
+    bytes.reserve(extra);
+    let remaining = max_bytes
+        .saturating_add(1)
+        .saturating_sub(bytes.len() as u64);
+    (&mut file).take(remaining).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(too_large_error(max_bytes));
+    }
+    Ok(bytes)
+}
+
+fn fingerprint_stream(
+    file: File,
+    prefix: &[u8],
+    modified: Option<SystemTime>,
+    max_bytes: u64,
+) -> std::io::Result<Fingerprint> {
+    let mut hasher = Sha256::new();
+    hasher.update(prefix);
+    let mut total = prefix.len() as u64;
+    if total > max_bytes {
+        return Err(too_large_error(max_bytes));
+    }
+    let remaining = max_bytes.saturating_add(1).saturating_sub(total);
+    let mut reader = file.take(remaining);
+    let mut buf = [0u8; STREAM_BUF_BYTES];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                total = total.saturating_add(n as u64);
+                if total > max_bytes {
+                    return Err(too_large_error(max_bytes));
+                }
+                hasher.update(&buf[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Fingerprint {
+        len: total,
+        modified,
+        sha256: hasher.finalize().into(),
+    })
+}
+
 /// Read a file of at most `max_bytes` into memory without hashing it. A file
 /// whose size exceeds `max_bytes` is refused before allocating or reading, and
 /// the stream itself is capped at `max_bytes + 1` bytes so a file growing
@@ -124,18 +398,15 @@ fn read_capped_with_modified(
     path: &Path,
     max_bytes: u64,
 ) -> std::io::Result<(Vec<u8>, Option<SystemTime>)> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
     let metadata = file.metadata()?;
-    if metadata.len() > max_bytes {
+    let metadata_len = metadata.len();
+    if metadata_len > max_bytes {
         return Err(too_large_error(max_bytes));
     }
-    let initial_cap = usize::try_from(metadata.len()).unwrap_or(0);
-    let mut bytes = Vec::with_capacity(initial_cap);
-    std::io::Read::take(&mut file, max_bytes.saturating_add(1)).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(too_large_error(max_bytes));
-    }
-    Ok((bytes, metadata.modified().ok()))
+    let modified = metadata.modified().ok();
+    let bytes = finish_read_capped(file, Vec::new(), metadata_len, max_bytes)?;
+    Ok((bytes, modified))
 }
 
 /// What the destination must hold just before the rename.

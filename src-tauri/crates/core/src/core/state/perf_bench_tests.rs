@@ -1094,3 +1094,342 @@ fn perf_bench_p1_refresh() {
     }
     report.write();
 }
+
+/// Build a single-line synthetic survey of `shots` shots, saved as v2 and
+/// opened cleanly.
+fn open_single_line_survey(shots: usize) -> (AppState, TempDir, PathBuf, LineId) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join(format!("line-{shots}.stalx"));
+    let state = fresh_state();
+    assert!(
+        state
+            .execute(Command::CreateProject {
+                name: format!("Synthetic {shots}"),
+                location: None,
+            })
+            .success
+    );
+    let shot_data: Vec<crate::models::ShotData> =
+        (0..shots).map(|i| frozen(&gate_shot(0, i))).collect();
+    let created = state.execute(Command::CreateLine {
+        name: Some("Main".to_string()),
+        surveyor: None,
+        date: None,
+        color: "#4ecdc4".to_string(),
+        direction: Some(crate::models::SurveyDirection::In),
+        shots: shot_data,
+        cave_section_id: None,
+    });
+    assert!(created.success, "create line: {:?}", created.error);
+    let line_id = created.line_id.expect("line id");
+    let saved = state.execute(Command::SaveProject {
+        path: Some(path.clone()),
+    });
+    assert!(saved.success, "save: {:?}", saved.error);
+    let state = fresh_state();
+    state.do_load_project_full(path.clone()).unwrap();
+    (state, dir, path, line_id)
+}
+
+/// Undo/redo origin benchmark: live in-session entries (especially edits
+/// without shot-list changes) vs reopened file-decoded entries at 500, 3,000,
+/// and 12,000 single-line shots and the 20,000-shot multi-line gate survey.
+///
+/// Run release:
+///   cargo test --release --manifest-path src-tauri/Cargo.toml -p stalagmight-core --lib perf_p4_undo_origin -- --ignored --nocapture
+/// Run debug:
+///   cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-core --lib perf_p4_undo_origin -- --ignored --nocapture
+#[test]
+#[ignore = "a release/debug undo-origin benchmark: run with --ignored --nocapture"]
+fn perf_p4_undo_origin() {
+    let trials = runs();
+    println!(
+        "\n=== P4 Undo/Redo Benchmark (median of {trials} runs; columns: do / undo / redo ms) ==="
+    );
+    let mut report = Report::default();
+
+    for shots in [500usize, 3_000, 12_000] {
+        let (state, _dir, path, line_id) = open_single_line_survey(shots);
+        let st1 = StationRef::new(line_id, 1);
+        let shot0 = state
+            .get_project_state()
+            .unwrap()
+            .line(line_id)
+            .unwrap()
+            .shots[0]
+            .id;
+
+        let cases: Vec<(&str, Box<dyn Fn(usize) -> CommandResult>)> = vec![
+            (
+                "station rename (live)",
+                Box::new(|k| {
+                    state.execute(Command::SetStationName {
+                        station_ref: st1,
+                        name: format!("R{k}"),
+                    })
+                }),
+            ),
+            (
+                "station comment (live)",
+                Box::new(|k| {
+                    state.execute(Command::SetStationComment {
+                        station_ref: st1,
+                        comment: Some(format!("note {k}")),
+                    })
+                }),
+            ),
+            (
+                "move floating line (live)",
+                Box::new(|k| {
+                    state.execute(Command::MoveLine {
+                        line_id,
+                        offset: Coordinates::new(1.0 + k as f64 * 0.1, 0.5, 0.0),
+                    })
+                }),
+            ),
+            (
+                "line metadata (live)",
+                Box::new(|k| {
+                    state.execute(Command::UpdateLineMetadata {
+                        line_id,
+                        updates: crate::models::LineUpdates {
+                            name: Some(Some(format!("Main {k}"))),
+                            ..Default::default()
+                        },
+                    })
+                }),
+            ),
+            (
+                "surface elevation setting (live)",
+                Box::new(|k| state.set_surface_elevation(Some(10.0 + k as f64))),
+            ),
+            (
+                "shot comment control (live)",
+                Box::new(|k| {
+                    state.execute(Command::UpdateShot {
+                        line_id,
+                        shot_id: shot0,
+                        updates: ShotUpdates {
+                            comment: Some(Some(format!("shot {k}"))),
+                            ..Default::default()
+                        },
+                    })
+                }),
+            ),
+        ];
+
+        for (label, run) in cases {
+            let mut times = [Vec::new(), Vec::new(), Vec::new()];
+            // Warmup once
+            assert!(run(999).success);
+            assert!(state.undo().success);
+            for k in 0..trials {
+                let (r, d) = millis(|| run(k));
+                assert!(r.success, "{shots} {label}: {:?}", r.error);
+                let (u_res, u) = millis(|| state.undo());
+                assert!(u_res.success, "{shots} {label} undo: {:?}", u_res.error);
+                let (re_res, re) = millis(|| state.redo());
+                assert!(re_res.success, "{shots} {label} redo: {:?}", re_res.error);
+                assert!(state.undo().success);
+                times[0].push(d);
+                times[1].push(u);
+                times[2].push(re);
+            }
+            let [a, u, r] = times;
+            report.add(
+                &format!("{shots} {label}"),
+                [median(a), median(u), median(r)],
+            );
+        }
+
+        // 20x station rename: 20 sequential Undos + 20 sequential Redos
+        let mut u20 = Vec::new();
+        let mut r20 = Vec::new();
+        for _ in 0..trials {
+            for k in 0..20 {
+                assert!(
+                    state
+                        .execute(Command::SetStationName {
+                            station_ref: st1,
+                            name: format!("Step{k}"),
+                        })
+                        .success
+                );
+            }
+            let ((), tu) = millis(|| {
+                for _ in 0..20 {
+                    assert!(state.undo().success);
+                }
+            });
+            let ((), tr) = millis(|| {
+                for _ in 0..20 {
+                    assert!(state.redo().success);
+                }
+            });
+            assert!(state.undo_to(19).success);
+            u20.push(tu);
+            r20.push(tr);
+        }
+        report.add(
+            &format!("{shots} 20x rename undo + 20x redo"),
+            [0.0, median(u20), median(r20)],
+        );
+
+        // Reopened (file-decoded) station rename: save with rename on undo stack,
+        // reopen fresh, time undo & redo (must still validate & safeguard).
+        assert!(
+            state
+                .execute(Command::SetStationName {
+                    station_ref: st1,
+                    name: "PersistedRename".to_string(),
+                })
+                .success
+        );
+        assert!(
+            state
+                .execute(Command::SaveProject {
+                    path: Some(path.clone()),
+                })
+                .success
+        );
+        let mut du = Vec::new();
+        let mut dr = Vec::new();
+        for _ in 0..trials {
+            let reopened = fresh_state();
+            reopened.do_load_project_full(path.clone()).unwrap();
+            let (u_res, tu) = millis(|| reopened.undo());
+            assert!(u_res.success, "reopened undo: {:?}", u_res.error);
+            let (re_res, tr) = millis(|| reopened.redo());
+            assert!(re_res.success, "reopened redo: {:?}", re_res.error);
+            du.push(tu);
+            dr.push(tr);
+        }
+        report.add(
+            &format!("{shots} station rename (reopened/decoded)"),
+            [0.0, median(du), median(dr)],
+        );
+    }
+
+    // Multi-line branching 20k gate survey (400 lines x 50 shots + closures/datum/section)
+    let b = Bench::open(400);
+    let mid_st = StationRef::new(b.mid(), 10);
+    let multi_cases: Vec<(&str, Prepare)> = vec![
+        ("20k multi: station rename (live)", |b| {
+            command(Command::SetStationName {
+                station_ref: StationRef::new(b.mid(), 10),
+                name: "Renamed20k".to_string(),
+            })
+        }),
+        ("20k multi: station comment (live)", |b| {
+            command(Command::SetStationComment {
+                station_ref: StationRef::new(b.mid(), 10),
+                comment: Some("Comment 20k".to_string()),
+            })
+        }),
+        ("20k multi: move floating island (live)", |b| {
+            command(Command::MoveLine {
+                line_id: b.island,
+                offset: Coordinates::new(2.5, -1.5, 0.0),
+            })
+        }),
+        ("20k multi: line metadata (live)", |b| {
+            command(Command::UpdateLineMetadata {
+                line_id: b.mid(),
+                updates: crate::models::LineUpdates {
+                    color: Some("#ff00ff".to_string()),
+                    ..Default::default()
+                },
+            })
+        }),
+        ("20k multi: surface elevation (live)", |_| {
+            Box::new(|state| state.set_surface_elevation(Some(42.0)))
+        }),
+        ("20k multi: datum edit (live)", |b| {
+            command(Command::SetZeroDatum {
+                station_ref: StationRef::new(b.lines[0], 0),
+                coordinates: GpsCoordinates {
+                    latitude: 20.5001,
+                    longitude: -87.2501,
+                    depth_reference: 0.0,
+                },
+                accuracy_m: None,
+                entrance: None,
+            })
+        }),
+        ("20k multi: create cave section (live)", |b| {
+            command(Command::CreateCaveSection {
+                name: "Bench Section".to_string(),
+                color: "#abcdef".to_string(),
+                line_ids: vec![b.island],
+            })
+        }),
+        ("20k multi: merge at line.start (live)", |b| {
+            command(Command::MergeStations {
+                station_a: StationRef::new(b.island, 0),
+                station_b: StationRef::new(b.mid(), 10),
+                keep: None,
+                renames: None,
+            })
+        }),
+        ("20k multi: detach at line.start (live)", |b| {
+            command(Command::UnmergeStations {
+                station_ref: StationRef::new(b.mid(), 0),
+                renames: None,
+                rest_keep: None,
+            })
+        }),
+    ];
+    for (label, prepare) in multi_cases {
+        let mut times = [Vec::new(), Vec::new(), Vec::new()];
+        for _ in 0..trials {
+            let run = prepare(&b);
+            let (r, d) = millis(|| run(&b.state));
+            assert!(r.success, "{label}: {:?}", r.error);
+            let (u_res, u) = millis(|| b.state.undo());
+            assert!(u_res.success, "{label} undo: {:?}", u_res.error);
+            let (re_res, re) = millis(|| b.state.redo());
+            assert!(re_res.success, "{label} redo: {:?}", re_res.error);
+            assert!(b.state.undo().success);
+            times[0].push(d);
+            times[1].push(u);
+            times[2].push(re);
+        }
+        let [a, u, r] = times;
+        report.add(label, [median(a), median(u), median(r)]);
+    }
+
+    // 20k multi: reopened station rename (decoded)
+    assert!(
+        b.state
+            .execute(Command::SetStationName {
+                station_ref: mid_st,
+                name: "Persisted20k".to_string(),
+            })
+            .success
+    );
+    assert!(
+        b.state
+            .execute(Command::SaveProject {
+                path: Some(b.path.clone()),
+            })
+            .success
+    );
+    let mut du = Vec::new();
+    let mut dr = Vec::new();
+    for _ in 0..trials {
+        let reopened = fresh_state();
+        reopened.do_load_project_full(b.path.clone()).unwrap();
+        let (u_res, tu) = millis(|| reopened.undo());
+        assert!(u_res.success);
+        let (re_res, tr) = millis(|| reopened.redo());
+        assert!(re_res.success);
+        du.push(tu);
+        dr.push(tr);
+    }
+    report.add(
+        "20k multi: station rename (reopened/decoded)",
+        [0.0, median(du), median(dr)],
+    );
+
+    report.write();
+}

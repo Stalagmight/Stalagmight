@@ -21,6 +21,7 @@ pub(super) fn capture(before: &Project, after: &Project) -> Changeset {
     let mut out = Changeset {
         project: project_changes(before, after),
         stations: StationChanges::between(&before.stations, &after.stations),
+        from_session: true,
         ..Changeset::default()
     };
     let order = |p: &Project| -> Vec<LineId> { p.lines().iter().map(|l| l.id).collect() };

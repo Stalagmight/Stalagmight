@@ -104,7 +104,7 @@ impl Project {
                 datum.accuracy_m = accuracy_m;
                 (index, DatumChange::AccuracyOnly)
             })?,
-            Some(index) => self.run_op(Sweep::Skip, |p| {
+            Some(index) => self.run_op_geometry(|p| {
                 let previous = p.datums[index].gps;
                 let datum = &mut p.datums[index];
                 datum.gps = gps;
@@ -114,7 +114,7 @@ impl Project {
                     EditContext::none().with_gps_edit(index, previous),
                 ))
             })?,
-            None => self.run_op(Sweep::Skip, |p| {
+            None => self.run_op_geometry(|p| {
                 let index = p.push_datum(ZeroDatum {
                     via,
                     accuracy_m,
@@ -237,6 +237,11 @@ impl Project {
         &mut self,
         op: impl FnOnce(&mut Project) -> T,
     ) -> Result<OpOutcome<T>, OpError> {
+        if self.has_outer_tx() {
+            let value = op(self);
+            self.note_outer_tx_step();
+            return Ok(OpOutcome::unchanged(value));
+        }
         let backup = self.clone();
         let value = op(self);
         let violations = self.validate();

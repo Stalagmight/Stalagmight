@@ -37,8 +37,8 @@ use super::project_restore::name;
 use super::AppState;
 use crate::models::survey::Project;
 use crate::persistence::stalx_v2::{
-    self, decode_salvage, encode, write_atomic, Extras, Fingerprint, Format, Guard, History, Mode,
-    SalvageReport, MAX_PROJECT_FILE_BYTES,
+    self, decode_salvage, encode, read_v2_or_sniff, write_atomic, Extras, Fingerprint, Guard,
+    History, Mode, SalvageReport, SniffedRead, MAX_PROJECT_FILE_BYTES,
 };
 use crate::persistence::{recovery, RepairResult, SalvagedData};
 
@@ -60,10 +60,11 @@ impl AppState {
                 name(path)
             ));
         }
-        let (bytes, fingerprint) = Fingerprint::read(path, MAX_PROJECT_FILE_BYTES)
-            .map_err(|e| format!("Repair failed: {e}"))?;
-        match stalx_v2::sniff(&bytes) {
-            Format::V2 => {
+        match read_v2_or_sniff(path, MAX_PROJECT_FILE_BYTES)
+            .map_err(|e| format!("Repair failed: {e}"))?
+        {
+            SniffedRead::V2 { bytes, modified } => {
+                let fingerprint = Fingerprint::of(&bytes, modified);
                 let _proj = self
                     .project
                     .lock()
@@ -85,11 +86,8 @@ impl AppState {
                 }
                 repair_v2(path, &bytes, &fingerprint)
             }
-            Format::Legacy => {
-                drop(bytes);
-                repair_legacy(path, &self.get_config().closure_adjustment)
-            }
-            Format::Unknown => {
+            SniffedRead::Legacy => repair_legacy(path, &self.get_config().closure_adjustment),
+            SniffedRead::Unknown { .. } => {
                 Err("Repair failed: this is not a Stalagmight project file".to_string())
             }
         }
@@ -99,16 +97,16 @@ impl AppState {
     /// whatever can be read, never written back.
     pub fn salvage_project_file(path: &Path) -> Result<SalvagedData, String> {
         // Bounded like every other read of a project: a larger file is refused
-        // before it is read into memory.
-        let bytes = stalx_v2::read_capped(path, MAX_PROJECT_FILE_BYTES)
-            .map_err(|e| format!("Salvage failed: {e}"))?;
-        match stalx_v2::sniff(&bytes) {
-            Format::V2 => Ok(salvage_v2(&bytes)),
-            Format::Legacy => {
-                drop(bytes);
+        // before it is read into memory, and legacy/unknown files never buffer
+        // the whole file.
+        match read_v2_or_sniff(path, MAX_PROJECT_FILE_BYTES)
+            .map_err(|e| format!("Salvage failed: {e}"))?
+        {
+            SniffedRead::V2 { bytes, .. } => Ok(salvage_v2(&bytes)),
+            SniffedRead::Legacy => {
                 recovery::export_salvageable(path).map_err(|e| format!("Salvage failed: {e}"))
             }
-            Format::Unknown => {
+            SniffedRead::Unknown { .. } => {
                 Err("Salvage failed: this is not a Stalagmight project file".to_string())
             }
         }

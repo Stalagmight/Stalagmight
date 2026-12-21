@@ -356,6 +356,8 @@ impl Project {
 
     /// Raw positions and depths of every station (plan 3.3-3.5).
     pub fn raw_positions(&self) -> RawPositions {
+        #[cfg(any(test, feature = "test-support"))]
+        super::perf_counters::bump_raw_positions();
         let topology = self.topology();
         let anchors = self.component_anchors();
         let mut layout = Layout::new(topology, self.lines.len());

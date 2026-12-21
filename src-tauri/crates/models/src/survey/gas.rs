@@ -232,6 +232,8 @@ impl Project {
         gas_config: &GasConfig,
         stage_drop_overrides: &[Option<StationId>],
     ) -> GasReach {
+        #[cfg(any(test, feature = "test-support"))]
+        super::perf_counters::bump_gas_reach();
         // Disabled tanks (#245) are excluded from EVERY gas computation - budget, gauges, stage
         // drops. Filter once here so no downstream helper has to know about `enabled`; rig (vec)
         // order is preserved, so "stage 1/2" still means the first/second enabled Stage cylinder.

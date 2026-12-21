@@ -73,18 +73,12 @@ pub(crate) fn suggest_import_placement(
     suggest_placements(shots, reference, &existing_lines(project), config)
 }
 
-/// Suggest placements for every import line against the survey and each
-/// other. Each line is scored in its own declared reference (re-imposed:
-/// it comes straight off the wire), the project default being the fallback.
-pub(crate) fn suggest_all_import_placements(
-    project: Option<&Project>,
+fn suggest_all_import_placements_with(
+    existing: &[ExistingLine],
+    fallback: AzimuthReference,
     import_lines: Vec<ImportLineForSuggestion>,
     config: &PlacementSuggestionConfig,
 ) -> Vec<CrossLineSuggestion> {
-    let existing = project.map(existing_lines).unwrap_or_default();
-    let fallback = project
-        .and_then(|p| p.settings.default_azimuth_reference)
-        .unwrap_or_default();
     let import_lines: Vec<ImportLineForSuggestion> = import_lines
         .into_iter()
         .map(|mut line| {
@@ -92,7 +86,7 @@ pub(crate) fn suggest_all_import_placements(
             line
         })
         .collect();
-    suggest_all_placements(&import_lines, fallback, &existing, config)
+    suggest_all_placements(&import_lines, fallback, existing, config)
 }
 
 /// The pieces of the survey: for each, its lines and whether it holds a
@@ -113,15 +107,36 @@ fn pieces(project: &Project) -> Vec<(Vec<LineId>, bool)> {
         .collect()
 }
 
-/// Suggest placements for the leaf ends of orphaned pieces (module docs),
-/// best first.
-pub(crate) fn suggest_orphan_placements(
+/// Prepared inputs for [`match_orphan_placements`], extracted while borrowing
+/// the open project so matching runs outside the project lock without cloning
+/// the full `Project`.
+struct OrphanMatchInputs {
+    all_targets: Vec<ExistingLine>,
+    new_targets: Vec<ExistingLine>,
+    leaves: Vec<OrphanLeaf>,
+}
+
+struct OrphanLeaf {
+    line_id: LineId,
+    name: String,
+    terminal: usize,
+    shots: Vec<ShotData>,
+    reference: AzimuthReference,
+    use_all_targets: bool,
+}
+
+fn extract_orphan_match_inputs(
     project: &Project,
+    raw: &crate::models::survey::RawPositions,
     newly_imported: &[LineId],
-    config: &PlacementSuggestionConfig,
-) -> Vec<OrphanPlacementSuggestion> {
+) -> OrphanMatchInputs {
+    let empty = || OrphanMatchInputs {
+        all_targets: Vec::new(),
+        new_targets: Vec::new(),
+        leaves: Vec::new(),
+    };
     if newly_imported.is_empty() || project.datums.is_empty() {
-        return Vec::new();
+        return empty();
     }
     let pieces = pieces(project);
     let anchored: HashSet<LineId> = pieces
@@ -135,7 +150,7 @@ pub(crate) fn suggest_orphan_placements(
         .map(|(lines, _)| lines)
         .collect();
     if orphans.is_empty() || anchored.is_empty() {
-        return Vec::new();
+        return empty();
     }
     let new: HashSet<LineId> = newly_imported.iter().copied().collect();
     let target = |id: &LineId| project.line(*id).map(|line| existing_line(project, line));
@@ -157,8 +172,7 @@ pub(crate) fn suggest_orphan_placements(
     };
 
     let topology = project.topology();
-    let raw = project.raw_positions();
-    let aligned = project.closure_alignment(&raw);
+    let aligned = project.closure_alignment(raw);
     let snapped: BTreeSet<StationId> = project
         .closures
         .iter()
@@ -168,14 +182,15 @@ pub(crate) fn suggest_orphan_placements(
         .collect();
     let constrained = |s: StationId| topology.is_junction(s) || snapped.contains(&s);
 
-    let mut out = Vec::new();
+    let mut leaves = Vec::new();
     for lines in orphans {
-        let targets = if touched(lines) {
-            &all_targets
+        let use_all_targets = touched(lines);
+        let targets_empty = if use_all_targets {
+            all_targets.is_empty()
         } else {
-            &new_targets
+            new_targets.is_empty()
         };
-        if targets.is_empty() {
+        if targets_empty {
             continue;
         }
         for &line_id in lines {
@@ -190,6 +205,7 @@ pub(crate) fn suggest_orphan_placements(
                 .name
                 .clone()
                 .unwrap_or_else(|| format!("Line {line_id}"));
+            let reference = project.azimuth_reference_for(line);
             for (terminal, from_start) in [(0usize, true), (n, false)] {
                 if chain
                     .get(terminal)
@@ -213,7 +229,7 @@ pub(crate) fn suggest_orphan_placements(
                     continue;
                 }
                 let take = (free - 1).min(MAX_LEAF_SHOTS);
-                let leaf: Vec<ShotData> = if from_start {
+                let shots: Vec<ShotData> = if from_start {
                     line.shots
                         .iter()
                         .take(take)
@@ -233,29 +249,55 @@ pub(crate) fn suggest_orphan_placements(
                         })
                         .collect()
                 };
-                let reference = project.azimuth_reference_for(line);
-                for ps in suggest_placements(&leaf, reference, targets, config) {
-                    // Only the terminal end of the leaf is a meaningful match.
-                    if ps.import_station_index != 0 {
-                        continue;
-                    }
-                    out.push(OrphanPlacementSuggestion {
-                        orphan_line_id: line_id,
-                        orphan_line_name: name.clone(),
-                        orphan_station_index: terminal,
-                        target_line_id: ps.existing_line_id,
-                        target_line_name: ps.existing_line_name,
-                        target_station_index: ps.existing_station_index,
-                        score: ps.score,
-                        matched_shots: ps.matched_shots,
-                        existing_matched_shots: ps.existing_matched_shots,
-                        preferred_merge_offset: ps.preferred_merge_offset,
-                        direction: ps.direction,
-                        is_partial: ps.is_partial,
-                        confidence: ps.confidence,
-                    });
-                }
+                leaves.push(OrphanLeaf {
+                    line_id,
+                    name: name.clone(),
+                    terminal,
+                    shots,
+                    reference,
+                    use_all_targets,
+                });
             }
+        }
+    }
+    OrphanMatchInputs {
+        all_targets,
+        new_targets,
+        leaves,
+    }
+}
+
+fn match_orphan_placements(
+    inputs: &OrphanMatchInputs,
+    config: &PlacementSuggestionConfig,
+) -> Vec<OrphanPlacementSuggestion> {
+    let mut out = Vec::new();
+    for leaf in &inputs.leaves {
+        let targets = if leaf.use_all_targets {
+            &inputs.all_targets
+        } else {
+            &inputs.new_targets
+        };
+        for ps in suggest_placements(&leaf.shots, leaf.reference, targets, config) {
+            // Only the terminal end of the leaf is a meaningful match.
+            if ps.import_station_index != 0 {
+                continue;
+            }
+            out.push(OrphanPlacementSuggestion {
+                orphan_line_id: leaf.line_id,
+                orphan_line_name: leaf.name.clone(),
+                orphan_station_index: leaf.terminal,
+                target_line_id: ps.existing_line_id,
+                target_line_name: ps.existing_line_name,
+                target_station_index: ps.existing_station_index,
+                score: ps.score,
+                matched_shots: ps.matched_shots,
+                existing_matched_shots: ps.existing_matched_shots,
+                preferred_merge_offset: ps.preferred_merge_offset,
+                direction: ps.direction,
+                is_partial: ps.is_partial,
+                confidence: ps.confidence,
+            });
         }
     }
     out.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -287,26 +329,43 @@ impl AppState {
         })
     }
 
-    /// [`suggest_all_import_placements`] on the open project (none open:
-    /// import-to-import only, as 0.6.0).
+    /// Suggest placements for every import line against the open project and
+    /// each other (none open: import-to-import only, as 0.6.0). Extracts only
+    /// the matcher inputs under the project lock and runs scoring outside it.
     pub fn suggest_all_import_placements(
         &self,
         import_lines: Vec<ImportLineForSuggestion>,
     ) -> Vec<CrossLineSuggestion> {
         let config = self.get_config().placement_suggestion;
-        let project = self.get_project_state();
-        suggest_all_import_placements(project.as_ref(), import_lines, &config)
+        let (existing, fallback) = {
+            let guard = self
+                .project
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let project = guard.as_ref();
+            (
+                project.map(existing_lines).unwrap_or_default(),
+                project
+                    .and_then(|p| p.settings.default_azimuth_reference)
+                    .unwrap_or_default(),
+            )
+        };
+        suggest_all_import_placements_with(&existing, fallback, import_lines, &config)
     }
 
-    /// [`suggest_orphan_placements`] on a copy of the open project (the
-    /// matching runs outside the lock).
+    /// Suggest placements for the leaf ends of orphaned pieces. Extracts only
+    /// the matcher inputs under the project lock (reusing the cached raw
+    /// layout) and runs scoring outside it, without cloning the full project.
     pub fn suggest_orphan_placements(
         &self,
         newly_imported: &[LineId],
     ) -> Result<Vec<OrphanPlacementSuggestion>, String> {
         let config = self.get_config().placement_suggestion;
-        let project = self.get_project_state().ok_or("No project open")?;
-        Ok(suggest_orphan_placements(&project, newly_imported, &config))
+        let inputs = self.with_project(|project| {
+            let raw = self.raw_positions_of(project);
+            Ok(extract_orphan_match_inputs(project, &raw, newly_imported))
+        })?;
+        Ok(match_orphan_placements(&inputs, &config))
     }
 
     /// [`count_unanchored_lines`] on the open project.

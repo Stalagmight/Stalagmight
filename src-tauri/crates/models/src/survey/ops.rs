@@ -269,7 +269,18 @@ impl Project {
         sweep: Sweep,
         op: impl FnOnce(&mut Project) -> Result<(T, EditContext), OpError>,
     ) -> Result<OpOutcome<T>, OpError> {
-        self.run_op_answered(sweep, super::ops_merge::Answers::RuleL, op)
+        self.run_op_answered_mode(sweep, super::ops_merge::Answers::RuleL, true, op)
+    }
+
+    /// [`Self::run_op`] for geometry-only operations (`Sweep::Skip`) that
+    /// cannot create station-name collisions or hide comments (Move Line,
+    /// Move Segment, Move Station, Set Zero Datum, Append Project): on step 2+
+    /// of a batched outer transaction, avoids cloning a step-level backup.
+    pub(super) fn run_op_geometry<T>(
+        &mut self,
+        op: impl FnOnce(&mut Project) -> Result<(T, EditContext), OpError>,
+    ) -> Result<OpOutcome<T>, OpError> {
+        self.run_op_answered_mode(Sweep::Skip, super::ops_merge::Answers::RuleL, false, op)
     }
 
     /// [`Self::run_op`] for a command that carries a dialog's `answers`: the
@@ -285,6 +296,57 @@ impl Project {
         answers: super::ops_merge::Answers<'_>,
         op: impl FnOnce(&mut Project) -> Result<(T, EditContext), OpError>,
     ) -> Result<OpOutcome<T>, OpError> {
+        self.run_op_answered_mode(sweep, answers, true, op)
+    }
+
+    fn run_op_answered_mode<T>(
+        &mut self,
+        sweep: Sweep,
+        answers: super::ops_merge::Answers<'_>,
+        may_affect_identities: bool,
+        op: impl FnOnce(&mut Project) -> Result<(T, EditContext), OpError>,
+    ) -> Result<OpOutcome<T>, OpError> {
+        if self.has_outer_tx() {
+            // Outer transaction owns rollback and final validation. Reuse the
+            // outer `before` snapshot on step 0 (zero clone), and skip any
+            // step snapshot on step 2+ for geometry-only ops.
+            let backup = self
+                .outer_tx_before()
+                .or_else(|| may_affect_identities.then(|| std::sync::Arc::new(self.clone())));
+            let before = self.anchor_snapshot();
+            // Drop the pre-edit cached raw layout before `op(self)` mutates
+            // datums, placements, closures, or lines so any internal
+            // post-mutation `anchor_snapshot()` (e.g. inside
+            // `sweep_orphan_closures`) computes fresh positions.
+            self.clear_outer_tx_raw();
+            let (value, ctx) = op(self)?;
+            let own_collisions = answers.apply(self, |p| {
+                let mut probe = p.clone();
+                probe
+                    .epilogue(sweep, &before, ctx.clone(), backup.as_deref(), &[])
+                    .map(|e| probe.offered_letters(&e.lettered))
+                    .unwrap_or_default()
+            })?;
+            let done = self.epilogue(sweep, &before, ctx, backup.as_deref(), &own_collisions)?;
+            let identities = IdentityReport {
+                restored: done.restored,
+                unarchived: done.unarchived,
+                lettered: done.lettered,
+                hidden: Vec::new(),
+            };
+            let identities = match backup.as_deref() {
+                Some(b) => identities.with_hidden(b, self),
+                None => identities,
+            };
+            self.note_outer_tx_step();
+            return Ok(OpOutcome {
+                value,
+                anchors: done.anchors,
+                sweep: done.sweep,
+                reidentified: done.ctx.reidentified,
+                identities,
+            });
+        }
         let backup = self.clone();
         let before = self.anchor_snapshot();
         let result = op(self).and_then(|(value, ctx)| {
@@ -296,11 +358,11 @@ impl Project {
             let own_collisions = answers.apply(self, |p| {
                 let mut probe = p.clone();
                 probe
-                    .epilogue(sweep, &before, ctx.clone(), &backup, &[])
+                    .epilogue(sweep, &before, ctx.clone(), Some(&backup), &[])
                     .map(|e| probe.offered_letters(&e.lettered))
                     .unwrap_or_default()
             })?;
-            let done = self.epilogue(sweep, &before, ctx, &backup, &own_collisions)?;
+            let done = self.epilogue(sweep, &before, ctx, Some(&backup), &own_collisions)?;
             let violations = self.validate();
             if violations.is_empty() {
                 let identities = IdentityReport {
@@ -338,7 +400,7 @@ impl Project {
         sweep: Sweep,
         before: &AnchorSnapshot,
         ctx: EditContext,
-        backup: &Project,
+        backup: Option<&Project>,
         own: &[(LineId, String)],
     ) -> Result<Epilogue, OpError> {
         self.drop_stale_attachments();
@@ -358,7 +420,11 @@ impl Project {
         // included) and the final pass's, so a preview lists them all and
         // the notice names each.
         let mut lettered = sweep.lettered.clone();
-        lettered.extend(self.letter_collisions(backup));
+        if let Some(backup) = backup {
+            lettered.extend(self.letter_collisions(backup));
+        } else {
+            lettered.extend(self.letter_collisions_with(std::collections::BTreeSet::new));
+        }
         Ok(Epilogue {
             restored,
             ctx,

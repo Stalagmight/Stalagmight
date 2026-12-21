@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 use crate::{LineId, Section, StationId, SurveyCredit};
 
 use super::{Counters, LoopClosure, Placement, Project, ProjectSettings, ZeroDatum};
+use bits::Same;
+use shots::{RunMode, Seg};
 
 mod apply;
 mod bits;
@@ -180,6 +182,58 @@ pub struct Changeset {
     /// The credits the shot rows and edits name, each once (plan 8.1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) credits: Vec<Arc<SurveyCredit>>,
+    /// In-memory only: whether this changeset was produced by [`capture`] in
+    /// the current session and has not had its session state dropped.
+    /// Deserialized (`decode_entry`) and `Default` changesets are `false` so
+    /// untrusted inputs fail closed. Never persisted.
+    #[serde(skip)]
+    pub(crate) from_session: bool,
+}
+
+/// Which derived views a [`Changeset`] can invalidate, proved directly from
+/// the recorded state delta rather than guessed from a command name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DerivedImpact {
+    /// Raw (measured) station layout (`Project::raw_positions`): topology,
+    /// line order, datums, placements, closures, shot geometry, hand moves,
+    /// and azimuth references.
+    pub raw: bool,
+    /// Closures Computed View (`Project::adjusted_positions_from`): everything
+    /// in `raw`, plus per-line `quality` weights.
+    pub adjusted: bool,
+    /// Plan-mode gas reach field (`Project::gas_reach_field_wire_with`):
+    /// everything in `raw`, plus `shot.kind`.
+    pub gas: bool,
+}
+
+impl DerivedImpact {
+    /// No derived geometry or reachability view is affected (pure descriptive,
+    /// naming, comment, color, section, credit, validation-threshold, or
+    /// surface-elevation changes).
+    pub const NONE: Self = Self {
+        raw: false,
+        adjusted: false,
+        gas: false,
+    };
+
+    /// Every derived geometry and reachability view is affected.
+    pub const ALL: Self = Self {
+        raw: true,
+        adjusted: true,
+        gas: true,
+    };
+
+    /// Fold another step's impact into this one.
+    pub fn merge(&mut self, other: Self) {
+        self.raw |= other.raw;
+        self.adjusted |= other.adjusted;
+        self.gas |= other.gas;
+    }
+
+    /// Whether any derived view is affected.
+    pub fn any(self) -> bool {
+        self.raw || self.adjusted || self.gas
+    }
 }
 
 impl Changeset {
@@ -198,8 +252,26 @@ impl Changeset {
             && self.counters.is_none()
     }
 
-    /// Whether the changeset carries session shot ids (it was captured in
-    /// this session, not decoded from a file).
+    /// Whether this changeset was captured from an in-session transition
+    /// ([`capture`]) rather than decoded from persisted data (or stripped via
+    /// [`Self::forget_session_ids`]).
+    ///
+    /// Unlike [`Self::has_session_ids`], this is `true` for every in-session
+    /// edit, including edits that do not touch any line's shot list (station
+    /// renames, comments, placements/moves, line metadata, project settings,
+    /// datums, closures, Sections).
+    pub fn is_from_session(&self) -> bool {
+        self.from_session
+    }
+
+    /// Whether any line side in this changeset carries in-memory session shot
+    /// ids (`ShotSide.hint`).
+    ///
+    /// Test-only: in-session edits that do not change any line's shot list
+    /// have no shot sides and therefore return `false`. Production code must
+    /// use [`Self::is_from_session`] (or `UndoEntry::origin`) to distinguish
+    /// in-session entries from file-decoded ones.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_session_ids(&self) -> bool {
         self.lines.iter().any(|l| {
             l.before.as_ref().is_some_and(|s| s.hint.is_some())
@@ -207,13 +279,109 @@ impl Changeset {
         })
     }
 
-    /// Drop the session shot ids, as a persisted round trip does.
+    /// Drop in-memory session state (shot id hints and session origin), as a
+    /// persisted round trip does.
     pub fn forget_session_ids(&mut self) {
+        self.from_session = false;
         for line in &mut self.lines {
             for side in [&mut line.before, &mut line.after].into_iter().flatten() {
                 side.hint = None;
             }
         }
+    }
+
+    /// Which derived views (`RawPositions`, `AdjustedPositions`, `GasReachField`)
+    /// this changeset can affect, proved directly from the recorded state delta.
+    ///
+    /// Conservative on any structural, topological, ordering, closure, datum,
+    /// placement, azimuth-reference, hand-move, or shot-measurement change.
+    /// Purely descriptive edits (station names/comments/external/archived,
+    /// line names/colors/directions/sections/legacy surveyor & date, cave
+    /// sections, shot comments/walls/markers/temperature/credits, project
+    /// name/location/validation thresholds/surface elevation, import hashes,
+    /// and counters alone) return [`DerivedImpact::NONE`].
+    pub fn derived_impact(&self) -> DerivedImpact {
+        if self.order.is_some()
+            || self.datums.is_some()
+            || self.placements.is_some()
+            || self.closures.is_some()
+            || !self.stations.add.is_empty()
+            || !self.stations.del.is_empty()
+        {
+            return DerivedImpact::ALL;
+        }
+        if let Some(settings) = &self.project.settings {
+            if !settings
+                .0
+                .default_azimuth_reference
+                .same(&settings.1.default_azimuth_reference)
+            {
+                return DerivedImpact::ALL;
+            }
+        }
+        let mut impact = DerivedImpact::NONE;
+        for line in &self.lines {
+            if line.meta.az.is_some() || line.meta.start.is_some() || line.meta.hand.is_some() {
+                return DerivedImpact::ALL;
+            }
+            if line.meta.q.is_some() {
+                impact.adjusted = true;
+            }
+            if line.before.is_some() || line.after.is_some() {
+                let (Some(before), Some(after)) = (&line.before, &line.after) else {
+                    return DerivedImpact::ALL;
+                };
+                if before.line.is_some() || after.line.is_some() || before.n != after.n {
+                    return DerivedImpact::ALL;
+                }
+                fn in_place_run(
+                    side: &shots::ShotSide,
+                    line_id: LineId,
+                ) -> Option<&shots::CopyRun> {
+                    if side.s.len() != 1 {
+                        return None;
+                    }
+                    match side.s.first()? {
+                        Seg::Copy(run)
+                            if run.line == line_id
+                                && run.mode == RunMode::Forward
+                                && run.at == 0
+                                && run.n == side.n =>
+                        {
+                            Some(run)
+                        }
+                        _ => None,
+                    }
+                }
+                let (Some(before_run), Some(after_run)) =
+                    (in_place_run(before, line.id), in_place_run(after, line.id))
+                else {
+                    return DerivedImpact::ALL;
+                };
+                for field in before_run.edits.fields().chain(after_run.edits.fields()) {
+                    match field {
+                        ShotField::To
+                        | ShotField::Length
+                        | ShotField::AzimuthIn
+                        | ShotField::AzimuthOut
+                        | ShotField::DepthIn
+                        | ShotField::DepthOut
+                        | ShotField::PitchIn
+                        | ShotField::PitchOut => return DerivedImpact::ALL,
+                        ShotField::Kind => impact.gas = true,
+                        ShotField::Left
+                        | ShotField::Right
+                        | ShotField::Up
+                        | ShotField::Down
+                        | ShotField::Comment
+                        | ShotField::Marker
+                        | ShotField::Temperature
+                        | ShotField::Credit => {}
+                    }
+                }
+            }
+        }
+        impact
     }
 
     /// Every number finite (the encoder refuses a non-finite one; a valid
@@ -243,10 +411,16 @@ impl Changeset {
     }
 }
 
-/// Capture the changes from `before` to `after` (plan 8.1): diff after the
-/// command's full epilogue, field-level images for the touched entities
-/// only. Generic: no per-command code. Lines are compared by cheap bitwise
-/// equality first; only the lines that differ are diffed shot by shot.
+/// Capture the changes from `before` to `after`: diff after the command's
+/// full epilogue, field-level images for the touched entities only. Generic:
+/// no per-command code. Lines are compared by cheap bitwise equality first;
+/// only the lines that differ are diffed shot by shot.
+///
+/// The returned changeset is marked as captured in the current session
+/// (`is_from_session() == true`). Callers that record it into an undo stack
+/// must validate both endpoints first (e.g. via `Project::validate()`), because
+/// in-session undo/redo steps rely on that precondition rather than cloning
+/// and re-validating the full survey on every step.
 pub fn capture(before: &Project, after: &Project) -> Changeset {
     capture::capture(before, after)
 }

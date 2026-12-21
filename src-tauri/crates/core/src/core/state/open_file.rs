@@ -422,6 +422,27 @@ pub(super) fn read_unchanged(
     path: &Path,
     expected: &Fingerprint,
 ) -> Result<Vec<u8>, LocalSaveError> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() != expected.len => {
+            return Err(LocalSaveError::ExternallyModified(format!(
+                "{} was changed by another program since it was opened",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(LocalSaveError::Missing(format!(
+                "{} was moved or deleted by another program since it was opened",
+                path.display()
+            )));
+        }
+        Err(e) => {
+            return Err(LocalSaveError::Io(format!(
+                "could not read {}: {e}",
+                path.display()
+            )));
+        }
+    }
     match Fingerprint::read(path, expected.len) {
         Ok((bytes, found)) if found.same_content(expected) => Ok(bytes),
         Ok(_) => Err(LocalSaveError::ExternallyModified(format!(

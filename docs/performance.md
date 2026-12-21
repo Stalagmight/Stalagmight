@@ -278,16 +278,44 @@ cargo test --release --manifest-path src-tauri/Cargo.toml -p stalagmight-models 
 ## The edit pipeline, and the benchmark against 0.6.0
 
 **Where one edit's time goes.** Every recorded edit runs one pipeline
-(`AppState::run_recorded`, `core/state/commands.rs`): the survey is cloned (the
-rollback and the undo capture read it), the command's model operation runs its
-own protocol (a working copy, the anchor pass, validation; `survey/edit.rs`),
-the result is validated, and the changeset is captured by a diff. Each step is
-O(survey): on the 20,000-shot gate survey a clone is about 3 ms, `validate`
-about 2.5 ms (12 ms before its fast paths) and the capture under 1 ms
-(`perf_parts_20k`). That floor is why a
-one-cell edit costs milliseconds where 0.6.0 took a tenth of one; the refresh
-that follows every edit (`get_project_state`) costs more on both sides, and an
-undo or redo (a changeset step) costs a fraction of 0.6.0's.
+(`AppState::run_recorded` / `run_recorded_from`, `core/state/commands.rs`):
+the survey is cloned once into an `Arc<Project>` (`before`, which both rollback
+and the undo capture read), the mutation runs inside `Project::with_outer_tx`
+so nested transactional model operations (`apply_edit`, `run_op`, `combine_lines`,
+`run_plain`, and `import_lines`) reuse `before` (and the cached pre-edit
+`RawPositions`) and skip redundant inner rollback clones and redundant inner
+validations, the final state is validated once, and the changeset is captured
+by a diff. Each step is O(survey): on the 20,000-shot gate survey a clone is
+about 3 ms, `validate` about 2.5 ms (12 ms before its fast paths) and the
+capture under 1 ms (`perf_parts_20k`). Standalone callers of `Project` methods
+outside `with_outer_tx` still take their own rollback clone and validate.
+
+**Granular derived-view revisions and zero-clone cache hits.** `AppState`
+tracks four revision counters: `revision` (bumped on every project-slot change
+for session-consent tokens such as SpeleoDB `OpenProjectToken`), plus
+`raw_revision`, `adjusted_revision`, and `gas_revision`. After every recorded
+edit (`run_recorded_from`) and every history step (`undo`/`redo`/`undo_to`/
+`redo_to`), `Changeset::derived_impact()` proves directly from the state delta
+which derived views are affected:
+- Purely descriptive edits (station comments/names/external/archived, line
+  names/colors/directions/sections/credits, shot comments/LRUD walls/markers/
+  temperature/credits, cave sections, project name/location/validation
+  thresholds/surface elevation, import hashes, and counters) bump `revision`
+  only, keeping `RawPositions`, `AdjustedPositions`, `GasReachField`, the
+  lock-free `Project` snapshot, `memoised_adjustment_failures`, and `Project`'s
+  cached `Topology`/`ShotUuidIndex` warm while live reads immediately reflect
+  updated labels, comments, colors, and warnings.
+- Line `quality` edits bump `adjusted_revision` only (`RawPositions` and
+  `GasReachField` stay warm).
+- `ShotKind` edits bump `gas_revision` only (`RawPositions` and
+  `AdjustedPositions` stay warm).
+- Geometry, topology, line-order, closure, datum, placement, hand-move, and
+  azimuth-reference edits bump all derived revisions.
+- `AppState::with_adjusted_positions` borrows `&Project` directly under the
+  project lock on cache hits (`get_adjusted_stations`, `get_adjustment_report`,
+  `along_line_between`) with zero `Project::clone()`, and `get_adjustment_report`
+  reuses the cached `RawPositions` for `far_gps_fixes_from` instead of
+  recomputing the raw layout.
 
 **Shot edits are one pass per command.** `UpdateShot`, alone or as a batch's
 run of them (a data-table paste), goes through one `ShotEditRun`
@@ -314,6 +342,47 @@ and history previews derive bounded rows through targeted span-aware queries
 (`changeset/preview.rs`, avoiding per-shot repeat-span expansion) cached in a
 `OnceLock<Option<PreviewData>>` on each immutable `UndoEntry` (benchmarked by
 `core/state/history_preview_bench_tests.rs`, ignored).
+
+**History recording, read-only previews, and file opens (#844 P9):**
+- **History recording and snapshots:** `UndoEntry::new` encodes directly into
+  canonical `RawJson` via `RawJson::encode_history_entry` (no redundant
+  `RawJson::parse` pass over freshly serialized JSON), and `RawJson` is backed
+  by `Arc<String>` so `UndoStack::persisted_window` and `UndoEntry::decode`
+  share entry buffers in O(1) without cloning megabytes of JSON on every save.
+  Count-bounded local/Disabled stacks also enforce a 32 MiB byte ceiling
+  (`LOCAL_UNDO_BYTE_BUDGET_BYTES`) while always preserving the newest undo and
+  redo entry.
+- **Read-only previews:** `get_line_relationships`, `preview_delete_shot`,
+  `preview_delete_shot_range`, `has_open_project`, and placement suggestions
+  borrow `&Project` under `AppState::with_project` and reuse the revision's
+  cached `RawPositions` instead of cloning the full `Project` via
+  `get_project_state()`. `Project::line_relationships_with` also scans only
+  junctions on the target line and closures exclusive to it.
+- **Streaming fingerprints and header-first opens:** `stalx_v2::open_sniffed`
+  and `stalx_v2::read_v2_or_sniff` sniff the 4 KiB header prefix before reading
+  the rest of the file, rejecting unknown files immediately and streaming
+  legacy SQLite fingerprints in fixed 16 KiB chunks with zero full-file buffer
+  allocation. Save-guard and open-commit checks (`check_unchanged`,
+  `Fingerprint::hash_file`, `Fingerprint::matches_path`) also stream SHA-256 in
+  16 KiB stack chunks instead of buffering the whole file. Reproducible
+  allocation and timing benchmarks live in `crates/core/tests/p9_bench.rs`
+  (`cargo test --release -p stalagmight-core --test p9_bench -- --ignored --nocapture --test-threads=1`).
+
+**Explicit undo entry origin and faster changeset apply (#844 P4).**
+`UndoEntry` (`core/undo.rs`) tracks `EntryOrigin` (`Session` vs `Decoded`)
+explicitly at creation and decode (backed by `Changeset::is_from_session()`,
+which is `#[serde(skip)]` so deserialized entries always fail closed as
+`Decoded`), instead of inferring file origin from `!changes.has_session_ids()`.
+In-session edits that touch no line's shot list (station renames, comments,
+floating moves/placements, line metadata, settings, datums, closures, Sections,
+and `line.start`-only merges/detaches) were previously misclassified as
+file-decoded and paid a full `Project::clone()` + `Project::validate()` on
+every undo and redo step. In addition, `changeset::apply` skips building the
+all-lines `HashMap` in `prepare` when `order.is_none() && lines.is_empty()` and
+updates touched lines in place in `commit` when `order.is_none() &&
+removed.is_empty()`. File-decoded entries still take a rollback snapshot and
+run post-step validation on every step. Reproducible benchmark:
+`cargo test --release --manifest-path src-tauri/Cargo.toml -p stalagmight-core --lib perf_p4_undo_origin -- --ignored --nocapture`.
 
 **Running the comparison.** `perf_bench_5k` / `perf_bench_20k`
 (`core/state/perf_bench_tests.rs`, ignored) time the `AppState` entry points the
@@ -543,6 +612,43 @@ Two stock-layer patterns also still hold. Paint transitions must be zeroed on
 interactive layers (`'circle-opacity-transition': { duration: 0, delay: 0 }`) -
 MapLibre's 300 ms default transition reads as lag on hover feedback. And pointer
 moves are rAF-batched, so only the latest event is processed per frame.
+
+### Section visibility mask over shared geometry
+
+**Files:** `src/store/sectionVisibility.ts`,
+`src/components/Map/surveyLayer/customRender/visibilityMask.ts`,
+`controller.ts`, `surveyCustomLayer.ts`, `labelController.ts`,
+`labelTessellate.ts`, `labelMergeGroups.ts`, `geometryIndex.ts`
+
+Hiding a Section (or clicking a line inside a hidden Section to reveal it
+temporarily) previously compacted all 16 shot typed arrays, 4 station arrays,
+coordinates, and 8 sparse Maps into a new `SurveyData` copy and cached up to 4
+variants per source (measured and closure-adjusted separately). At 100,000 shots
+(9.38 MiB source), 4 cached visibility variants retained 37.49 MiB of extra
+arrays, and every toggle broke `sameSurveyLayout` so `SurveyCustomController`
+ran a full GPU rebuild (~40 MiB `gl.bufferData`), `SurveyGeometryIndex` rebuilt
+its line AABBs, and `SurveyLabelController` rebuilt labels even for off-screen
+Sections.
+
+The map now keeps one shared, uncompacted `SurveyData` (`selectMapSurveyView`)
+and evaluates `hiddenLineIds` as a visibility mask:
+
+- **Geometry (`SurveyCustomController`):** composes `sectionHiddenLines` with
+  `dragHide` on the existing per-vertex `a_hide` attribute. A visibility-only
+  sync skips O(N) layout/anchor scans, patches only the changed lines' `hide`
+  slices in place, coalesces contiguous ranges, and uploads them via
+  `gl.bufferSubData` (`uploadLineHideRange` / `uploadCircleHideRange`) - ~3.1 KiB
+  for a 100-shot line instead of ~40 MiB full rebuild.
+- **Hit index (`SurveyGeometryIndex`):** `SurveyGeometryIndex.sync` reuses the
+  index in place with an O(1) `setHiddenLines` swap when `(surveyData,
+  gpsOrigin)` are unchanged, preserving station lookups and projected AABBs
+  while keeping hidden lines out of picking, overlays, loop closures, measured
+  path tinting, drag previews, and geometry enumeration.
+- **Labels (`SurveyLabelController` / `labelTessellate.ts`):** reuses the
+  geometry controller's cached projection, station lookup, `allReference` mask,
+  and per-line mercator AABBs (`CachedCustomGeometry`), skips hidden lines (and
+  re-elects merged junction representatives onto visible slots), and skips
+  label rebuilds altogether when no changed line intersects `builtViewport`.
 
 ### Survey Lookup Indexes and Narrow Store Subscriptions
 

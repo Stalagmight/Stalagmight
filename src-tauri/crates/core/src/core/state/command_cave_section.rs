@@ -87,17 +87,10 @@ fn require_section(project: &Project, id: SectionId) -> Result<(), String> {
 }
 
 /// Put every line of `lines` into `section` (`None`: ungroup them). One
-/// pass over the line list, however many lines move.
+/// pass over the line list, however many lines move, without dropping
+/// `Topology` or `ShotUuidIndex`.
 fn set_lines_section(project: &mut Project, lines: &[LineId], section: Option<SectionId>) {
-    if lines.is_empty() {
-        return;
-    }
-    let moving: HashSet<LineId> = lines.iter().copied().collect();
-    for line in project.lines_mut() {
-        if moving.contains(&line.id) {
-            line.section_id = section;
-        }
-    }
+    project.set_lines_section(lines, section);
 }
 
 /// The execute pipeline's mutation for the cave section family
@@ -187,17 +180,7 @@ pub(super) fn apply(
                 .ok_or_else(|| missing_section(*section_id))?
                 .color
                 .clone();
-            if project
-                .lines()
-                .iter()
-                .any(|l| l.section_id == Some(*section_id) && l.color != color)
-            {
-                for line in project.lines_mut() {
-                    if line.section_id == Some(*section_id) {
-                        line.color.clone_from(&color);
-                    }
-                }
-            }
+            project.set_section_lines_color(*section_id, &color);
             push_ref(&mut record.refs.sections, *section_id);
             Ok(Applied::default())
         }

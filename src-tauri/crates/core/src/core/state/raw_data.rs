@@ -27,7 +27,7 @@ use serde_json::{Map, Value};
 
 use super::open_file::FileOrigin;
 use super::AppState;
-use crate::persistence::stalx_v2::{self, DecodeOptions, Format};
+use crate::persistence::stalx_v2::{read_v2_or_sniff, DecodeOptions, SniffedRead};
 use crate::persistence::RawTableData;
 
 /// Longest cell text shown; longer values end in an ellipsis and their size.
@@ -260,13 +260,18 @@ fn parsed_file(path: &Path) -> Result<Arc<Map<String, Value>>> {
             }
         }
     }
-    if len > DecodeOptions::default().max_file_bytes {
+    let max_bytes = DecodeOptions::default().max_file_bytes;
+    if len > max_bytes {
         bail!("The project file is too large to browse ({len} bytes)");
     }
-    let bytes = std::fs::read(path).map_err(|e| anyhow!("Could not read the project file: {e}"))?;
-    if stalx_v2::sniff(&bytes) != Format::V2 {
-        bail!("The project file on disk is not a version 2 .stalx file");
-    }
+    let bytes = match read_v2_or_sniff(path, max_bytes)
+        .map_err(|e| anyhow!("Could not read the project file: {e}"))?
+    {
+        SniffedRead::V2 { bytes, .. } => bytes,
+        SniffedRead::Legacy | SniffedRead::Unknown { .. } => {
+            bail!("The project file on disk is not a version 2 .stalx file");
+        }
+    };
     let parsed: Map<String, Value> = serde_json::from_slice(&bytes)
         .map_err(|e| anyhow!("The project file is not readable JSON: {e}"))?;
     let parsed = Arc::new(parsed);

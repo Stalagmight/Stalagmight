@@ -4,9 +4,9 @@ use crate::core::{CommandResult, ValidationWarning, WarningSeverity};
 use crate::models::{GpsBounds, ProjectMetadata};
 use crate::persistence::migrate::legacy_header;
 use crate::persistence::stalx_v2::{
-    self, decode, encode, probe_path_listing, read_capped, rename_project, sniff, write_atomic,
-    DecodeOptions, Fingerprint, Format, Guard, Header, History, Mode, Summary, WriteError,
-    MAX_PROJECT_FILE_BYTES, MAX_V2_FILE_BYTES,
+    self, decode, encode, probe_path_listing, read_capped, read_v2_or_sniff, rename_project,
+    write_atomic, DecodeOptions, Fingerprint, Format, Guard, Header, History, Mode, SniffedRead,
+    Summary, WriteError, MAX_PROJECT_FILE_BYTES, MAX_V2_FILE_BYTES,
 };
 
 use super::legacy_upgrade::{self, UpgradeError};
@@ -15,6 +15,14 @@ use super::project_io::{generator, same_file};
 use super::AppState;
 
 impl AppState {
+    /// Whether a project is currently open, without cloning it.
+    pub fn has_open_project(&self) -> bool {
+        self.project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
     /// A clone of the open project (the station-graph survey), for the
     /// callers that compute on it outside the lock (exports, the IPC).
     pub fn get_project_state(&self) -> Option<crate::models::survey::Project> {
@@ -750,7 +758,7 @@ impl AppState {
                 }
             }
             name.clone_into(&mut project.name);
-            self.bump_revision();
+            self.bump_metadata_revision();
         }
         // Dirty-bit flip (#191, D-B16): the gated open project was mutated.
         // Set-only; no-op for local-only (no SpeleoDB link).
@@ -760,7 +768,7 @@ impl AppState {
 
     /// The closed file's half of [`Self::set_project_name_for_path`].
     fn rename_closed_project(&self, path: &Path, name: &str) -> CommandResult {
-        let (bytes, fingerprint) = match Fingerprint::read(path, MAX_PROJECT_FILE_BYTES) {
+        let read = match read_v2_or_sniff(path, MAX_PROJECT_FILE_BYTES) {
             Ok(read) => read,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return rename_local_save_failure(&LocalSaveError::Missing(format!(
@@ -770,8 +778,9 @@ impl AppState {
             }
             Err(e) => return CommandResult::failure(format!("Failed to open project: {e}")),
         };
-        match sniff(&bytes) {
-            Format::V2 => {
+        match read {
+            SniffedRead::V2 { bytes, modified } => {
+                let fingerprint = Fingerprint::of(&bytes, modified);
                 let renamed = match rename_project(&bytes, name) {
                     Ok(renamed) => renamed,
                     Err(e) => {
@@ -801,11 +810,8 @@ impl AppState {
                     Err(e) => rename_write_failure(&e),
                 }
             }
-            Format::Legacy => {
-                drop(bytes);
-                self.upgrade_and_rename(path, name)
-            }
-            Format::Unknown => CommandResult::failure(
+            SniffedRead::Legacy => self.upgrade_and_rename(path, name),
+            SniffedRead::Unknown { .. } => CommandResult::failure(
                 "Failed to open project: this is not a Stalagmight project file".to_string(),
             ),
         }
