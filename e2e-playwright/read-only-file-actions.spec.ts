@@ -110,12 +110,48 @@ test.describe('a file made with a newer Stalagmight', () => {
     await page.getByTestId('toolbar-import-button').click({ force: true });
     await expectNoticeOnce(page);
 
-    // Every shortcut that would save or add gets the same notice.
-    for (const keys of ['Control+s', 'Control+Shift+s', 'Control+i']) {
+    // Every shortcut that would save, add, or mutate history gets the same notice.
+    for (const keys of ['Control+s', 'Control+Shift+s', 'Control+i', 'Control+z', 'Control+y']) {
       await page.keyboard.press(keys);
       await expectNoticeOnce(page);
     }
     expect(await saveCalls(page)).toBe(savesBefore);
+
+    // Local settings disables name, elevation, validation inputs, and Save with
+    // clear read-only reasons (#841 C5).
+    await page.getByTestId('app-menu-trigger').click();
+    await page.getByTestId('project-menu-project-settings').click();
+    await expect(page.getByTestId('project-settings-dialog')).toBeVisible();
+    await expect(page.getByTestId('project-settings-readonly-notice')).toContainText(NOTICE);
+    await expect(page.getByTestId('project-settings-name')).toBeDisabled();
+    await expect(page.getByTestId('project-settings-elevation')).toBeDisabled();
+    const settingsSave = page.getByTestId('project-settings-save');
+    await expect(settingsSave).toHaveAttribute('aria-disabled', 'true');
+    await settingsSave.hover();
+    await expect(page.getByTestId('project-settings-save-reason')).toContainText(NOTICE);
+    await settingsSave.click({ force: true });
+    await expect(page.getByTestId('project-settings-dialog')).toBeVisible();
+    await expect(notice(page)).toHaveCount(1);
+    await expect(notice(page)).toContainText(NOTICE);
+    await expect(page.getByTestId('error-dialog')).toHaveCount(0);
+
+    await page.getByTestId('project-settings-tab-validation').click();
+    for (const id of [
+      'input-shot-length-min',
+      'input-shot-length-max',
+      'input-depth-change-max',
+      'input-azimuth-diff',
+      'input-pitch-diff',
+      'input-inclination-depth-diff',
+    ]) {
+      await expect(page.getByTestId(id), id).toBeDisabled();
+    }
+    await page.getByTestId('project-settings-cancel').click();
+    await expect(page.getByTestId('project-settings-dialog')).toHaveCount(0);
+    if ((await notice(page).count()) > 0) {
+      await notice(page).getByRole('button').click();
+      await expect(notice(page)).toHaveCount(0);
+    }
 
     // Close Project closes, with nothing to save and nothing asked.
     await page.getByTestId('app-menu-trigger').click();

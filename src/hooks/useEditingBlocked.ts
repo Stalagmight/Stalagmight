@@ -110,3 +110,47 @@ export function editingBlockedReasonNow(): EditingBlockedReason {
     selectSpeleoReadOnly(useSpeleoStore.getState()) || selectFileReadOnly(useProjectStore.getState()),
   );
 }
+
+/**
+ * Project-level read-only restriction that blocks all mutations (settings,
+ * undo/redo, survey edits), regardless of the current view/mode:
+ * - `'file'` - `.stalx` created by a newer Stalagmight (`READ_ONLY_FILE`).
+ * - `'speleodb'` - remote SpeleoDB project without the write lock (or link
+ *   kind not yet established, failing closed).
+ * - `null` - project-level mutations are allowed (view-level read-only may
+ *   still apply to map geometry).
+ *
+ * File wins when both hold, because acquiring a SpeleoDB write lock would not
+ * make a newer-format file writable.
+ */
+export type ProjectEditRestriction = 'file' | 'speleodb' | null;
+
+function projectRestriction(fileReadOnly: boolean, speleoReadOnly: boolean): ProjectEditRestriction {
+  if (fileReadOnly) return 'file';
+  return speleoReadOnly ? 'speleodb' : null;
+}
+
+/** React-hook form; calls both store hooks unconditionally. */
+export function useProjectEditRestriction(): ProjectEditRestriction {
+  const fileReadOnly = useProjectStore(selectFileReadOnly);
+  const speleoReadOnly = useSpeleoStore(selectSpeleoReadOnly);
+  return projectRestriction(fileReadOnly, speleoReadOnly);
+}
+
+/** Imperative twin for callbacks and raw keydown handlers. */
+export function projectEditRestrictionNow(): ProjectEditRestriction {
+  return projectRestriction(
+    selectFileReadOnly(useProjectStore.getState()),
+    selectSpeleoReadOnly(useSpeleoStore.getState()),
+  );
+}
+
+/** User-facing reason string for a project-level edit restriction, or undefined when unrestricted. */
+export function projectRestrictionReason(
+  restriction: ProjectEditRestriction,
+  t: (key: string) => string,
+): string | undefined {
+  if (restriction === 'file') return t('editGate.readOnlyFileNotice');
+  if (restriction === 'speleodb') return t('editGate.readOnlyNotice');
+  return undefined;
+}

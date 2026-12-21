@@ -7,6 +7,7 @@ import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { getErrorMessage } from '../../utils/ipc';
 import { setSource } from '../../utils/telemetry';
 import { showBlockedNotice } from '../../utils/blockedNotice';
+import { isEditRefusalError } from '../../utils/editErrors';
 import { DisabledReason } from '../common/DisabledReason';
 import { BackendProse } from '../common/Prose';
 import { formatDate, formatRelativeTime, formatNumber } from '../../i18n/format';
@@ -445,15 +446,25 @@ export default function UndoHistoryDropdown({
       // Primary error path: check CommandResult.success (fail closed: treat missing result as error)
       if (!result?.success) {
         console.error(`${mode} action failed:`, result?.error);
+        // Clear loading state and queued actions before handling the failure
+        isActionInProgressRef.current = false;
+        setIsActionInProgress(false);
+        actionQueueRef.current = [];
+
+        // Refusals already explained by projectStore (newer-version read-only file,
+        // missing SpeleoDB write lock, or re-verify divergence) already surfaced
+        // their single notice or prompt - close the panel instead of opening the
+        // generic error dialog on top (#841 C5).
+        if (isEditRefusalError(result?.error)) {
+          hardClose();
+          return;
+        }
+
         const errorReason = result?.error ?? t('undo.errors.unknownError');
 
         // Refresh stack so dropdown reflects actual backend state even after error
         await fetchStack();
 
-        // Clear loading state, keep dropdown open, show error dialog
-        isActionInProgressRef.current = false;
-        setIsActionInProgress(false);
-        actionQueueRef.current = [];
         openDialog('error', {
           title: t('undo.errors.failedTitle', { mode: modeLabel }),
           message: buildErrorMessage(errorReason, context),
@@ -628,6 +639,11 @@ export default function UndoHistoryDropdown({
 
   // Handle item click with index validation - closes dropdown after action
   const handleItemClick = useCallback(async (index: number) => {
+    if (disabledRef.current) {
+      if (reason !== undefined) showBlockedNotice(reason);
+      hardClose();
+      return;
+    }
     setSource('toolbar');
     // Validate index before sending to backend
     if (!Number.isInteger(index) || index < 0) {
@@ -644,7 +660,7 @@ export default function UndoHistoryDropdown({
     enqueueAction(() => action(index), context);
     // Close dropdown immediately after clicking an item
     hardClose();
-  }, [mode, undoTo, redoTo, enqueueAction, hardClose, items, t]);
+  }, [mode, undoTo, redoTo, enqueueAction, hardClose, items, t, reason]);
 
   // Handle keyboard navigation on trigger button
   const handleButtonKeyDown = useCallback(async (event: React.KeyboardEvent) => {
@@ -887,6 +903,12 @@ export default function UndoHistoryDropdown({
         event.stopPropagation();
         event.preventDefault();
 
+        if (disabledRef.current) {
+          if (reason !== undefined) showBlockedNotice(reason);
+          hardClose();
+          return;
+        }
+
         // A chain-only panel has no local action for these shortcuts. Crossing a server
         // commit boundary remains an explicit click/Enter plus confirmation.
         if (items.length === 0) return;
@@ -908,7 +930,15 @@ export default function UndoHistoryDropdown({
     return () => {
       document.removeEventListener('keydown', handleShortcut, true);
     };
-  }, [isOpen, undo, redo, enqueueAction, items, t]);
+  }, [isOpen, undo, redo, enqueueAction, items, t, reason, hardClose]);
+
+  // Close the dropdown immediately if the trigger becomes disabled while open
+  // (e.g. a late loss of SpeleoDB editing rights via background status refresh).
+  useEffect(() => {
+    if (disabled && isOpen) {
+      hardClose();
+    }
+  }, [disabled, isOpen, hardClose]);
 
   // Close on outside mousedown / external scroll / resize via the shared hook.
   // The whole layer (trigger + absolutely-positioned dropdown) lives inside

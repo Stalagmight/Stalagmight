@@ -101,4 +101,54 @@ describe('toolbar Import, Undo and Redo in a read-only file (V-5)', () => {
     expect(screen.getByTestId('toolbar-redo-button').hasAttribute('disabled')).toBe(true);
     expect(screen.queryByTestId('toolbar-redo-button-reason')).toBeNull();
   });
+
+  it('gate Import, Undo and Redo with the SpeleoDB reason on a read-only linked project (#841 C5)', () => {
+    vi.useFakeTimers();
+    try {
+      useSpeleoStore.setState({
+        link: { editState: 'read-only' } as never,
+        projectLinkKind: 'remote',
+        session: null,
+      } as never);
+      renderToolbar();
+      const reason = i18n.t('editGate.readOnlyNotice');
+      for (const id of ['toolbar-import-button', 'toolbar-undo-button', 'toolbar-redo-button']) {
+        const button = screen.getByTestId(id);
+        expect(button.getAttribute('aria-disabled'), id).toBe('true');
+        expect(button.hasAttribute('disabled'), id).toBe(false);
+        fireEvent.mouseEnter(button.parentElement!);
+        act(() => {
+          vi.advanceTimersByTime(DISABLED_REASON_DELAY_MS + 50);
+        });
+        expect(screen.getByTestId(`${id}-reason`), id).toHaveTextContent(reason);
+        fireEvent.mouseLeave(button.parentElement!);
+        act(() => {
+          vi.advanceTimersByTime(50);
+        });
+        fireEvent.click(button);
+      }
+      expect(onImport).not.toHaveBeenCalled();
+      expect(onUndo).not.toHaveBeenCalled();
+      expect(onRedo).not.toHaveBeenCalled();
+      const notices = useUIStore.getState().toasts.filter((toast) => toast.key === 'edit-disabled');
+      expect(notices).toHaveLength(1);
+      expect(notices[0]?.message).toBe(reason);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enable Import and Undo when a linked SpeleoDB project holds the write lock', () => {
+    useSpeleoStore.setState({
+      link: { editState: 'editing' } as never,
+      projectLinkKind: 'remote',
+      session: null,
+    } as never);
+    renderToolbar();
+    const undoButton = screen.getByTestId('toolbar-undo-button');
+    expect(undoButton.hasAttribute('aria-disabled')).toBe(false);
+    expect(undoButton.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(undoButton);
+    expect(onUndo).toHaveBeenCalledOnce();
+  });
 });
