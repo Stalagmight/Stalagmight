@@ -293,26 +293,40 @@ fn depth_histogram_excludes_hidden_lines_while_distance_uses_full_graph() {
     assert_eq!((shallow_only.min, shallow_only.max), (5.0, 15.0));
     assert_eq!(shallow_only.counts.iter().sum::<u32>(), 3);
 
-    // Confirm parity with the rendered SVG under a linear black->white palette:
-    // with Deep & Beyond hidden, the 15 m end of Shallow reaches #ffffff (100%).
-    let svg_hidden = generate_svg_string(
-        &p,
-        &ExportImageOptions {
-            format: ImageFormat::Png,
-            color_mode: ColorMode::Depth,
-            depth_scale: Some(ExportColorScale {
-                palette: Some(vec!["#000000".into(), "#ffffff".into()]),
-                levels: None,
-            }),
-            hidden_line_ids: Some(hidden_deep.to_vec()),
-            ..ExportImageOptions::default()
-        },
-    )
-    .unwrap();
-    assert!(
-        svg_hidden.contains("stroke=\"#ffffff\""),
-        "15 m should reach the top of the palette when deep lines are hidden"
-    );
+    // Confirm byte-exact parity with the rendered SVG under a linear palette:
+    // rendering with Auto levels produces the exact same SVG as passing the
+    // histogram's (min, max) explicitly (whereas the unfixed 5..55 m histogram
+    // would produce much darker strokes for Shallow's 5..15 m passage).
+    use crate::export::color_scale::ExportLevels;
+    let render_with = |levels: Option<ExportLevels>| {
+        generate_svg_string(
+            &p,
+            &ExportImageOptions {
+                format: ImageFormat::Png,
+                color_mode: ColorMode::Depth,
+                depth_scale: Some(ExportColorScale {
+                    palette: Some(vec!["#000000".into(), "#ffffff".into()]),
+                    levels,
+                }),
+                hidden_line_ids: Some(hidden_deep.to_vec()),
+                ..ExportImageOptions::default()
+            },
+        )
+        .unwrap()
+    };
+    let svg_auto = render_with(None);
+    let svg_from_histogram = render_with(Some(ExportLevels {
+        min: shallow_only.min,
+        max: shallow_only.max,
+        gamma: 1.0,
+    }));
+    let svg_full_range = render_with(Some(ExportLevels {
+        min: all_depth.min,
+        max: all_depth.max,
+        gamma: 1.0,
+    }));
+    assert_eq!(svg_auto, svg_from_histogram);
+    assert_ne!(svg_auto, svg_full_range);
 
     // 3. All hidden: counts are all zero.
     let all_hidden = [shallow, deep, beyond];
