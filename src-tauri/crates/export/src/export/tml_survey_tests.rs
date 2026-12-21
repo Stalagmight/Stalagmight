@@ -735,19 +735,24 @@ fn dropped_entrance_comment_with_illegal_char_does_not_emit_xml_strip_note() {
 }
 
 /// Hostile shot UUIDs containing XML 1.0 illegal characters must be sanitized
-/// before empty-UUID and duplicate-UUID checks so an all-illegal UUID never
-/// writes `<UUID></UUID>` and two UUIDs that collide after stripping never
-/// emit duplicate `<UUID>` elements in one document.
-/// Injection: remove `sanitize_xml_text` inside `remint_duplicate_uuids` and
-/// both the non-empty and uniqueness assertions fail.
+/// before empty-UUID and duplicate-UUID checks so an all-illegal or
+/// whitespace-after-strip UUID never writes empty/blank `<UUID>`, and a dirty
+/// UUID that collides with a clean UUID never steals the clean owner's id
+/// regardless of row order.
+/// Injection: collapse `remint_duplicate_uuids` to a single pass or skip
+/// `sanitize_xml_text` and either the clean-owner preservation or uniqueness
+/// assertions fail.
 #[test]
 fn hostile_shot_uuids_with_xml_illegal_chars_never_emit_empty_or_duplicate() {
     let mut cave = cave();
     cave.project.station_mut(cave.t[0]).unwrap().comment = None;
     let trunk_shots = &mut cave.project.line_mut(cave.trunk).unwrap().shots;
-    trunk_shots[0].uuid = "\u{000B}\u{FFFE}".to_string();
-    trunk_shots[1].uuid = "shared-id".to_string();
-    trunk_shots[2].uuid = "shared-id\u{000B}".to_string();
+    // Whitespace-only after stripping must remint, not emit `<UU>  </UU>`.
+    trunk_shots[0].uuid = " \u{000B}\u{FFFE} ".to_string();
+    // Dirty row appears BEFORE the clean owner: clean row (t[3]) must keep
+    // "shared-id" and the dirty row (t[2]) must be the one reminted.
+    trunk_shots[1].uuid = "shared-id\u{000B}".to_string();
+    trunk_shots[2].uuid = "shared-id".to_string();
 
     let (xml_bytes, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
     let xml = String::from_utf8(xml_bytes).unwrap();
@@ -758,14 +763,27 @@ fn hostile_shot_uuids_with_xml_illegal_chars_never_emit_empty_or_duplicate() {
     );
 
     let doc = usvg::roxmltree::Document::parse(&xml).unwrap();
+    let uuid_for = |station_id: StationId| -> String {
+        let want = i64::from(station_id).to_string();
+        doc.descendants()
+            .find(|n| {
+                n.has_tag_name("SRVD")
+                    && n.children()
+                        .any(|c| c.has_tag_name("ID") && c.text() == Some(want.as_str()))
+            })
+            .and_then(|srvd| srvd.children().find(|c| c.has_tag_name("UU")))
+            .and_then(|uu| uu.text())
+            .unwrap_or("")
+            .to_string()
+    };
     let uuids: Vec<&str> = doc
         .descendants()
         .filter(|n| n.has_tag_name("UU"))
         .map(|n| n.text().unwrap_or(""))
         .collect();
     assert!(
-        uuids.iter().all(|u| !u.is_empty()),
-        "no empty <UU> allowed: {uuids:?}"
+        uuids.iter().all(|u| !u.trim().is_empty()),
+        "no empty or whitespace-only <UU> allowed: {uuids:?}"
     );
     let unique: HashSet<&str> = uuids.iter().copied().collect();
     assert_eq!(
@@ -773,9 +791,98 @@ fn hostile_shot_uuids_with_xml_illegal_chars_never_emit_empty_or_duplicate() {
         uuids.len(),
         "every exported <UU> must be unique after sanitization: {uuids:?}"
     );
+    assert_eq!(
+        uuid_for(cave.t[3]),
+        "shared-id",
+        "clean owner must keep its identity even when a dirty copy precedes it"
+    );
+    assert_ne!(
+        uuid_for(cave.t[2]),
+        "shared-id",
+        "dirty copy preceding clean owner must be reminted"
+    );
+}
+
+/// Explorer/surveyor names holding only XML-illegal chars drop before `<Explorer>`
+/// wrapper assembly (falling back to `unknown` with no dangling comma), and
+/// leading/trailing VT/FF controls still count toward `invalid-xml-chars-removed`
+/// instead of being silently trimmed away first.
+/// Injection: move `sanitize_xml_text` out of `role_text` and both the
+/// `unknown` fallback and leading-VT note assertions fail.
+#[test]
+fn illegal_explorer_names_fall_back_to_unknown_and_report_note() {
+    let mut cave = cave();
+    cave.project.station_mut(cave.t[0]).unwrap().comment = None;
+    let trunk_shots = &mut cave.project.line_mut(cave.trunk).unwrap().shots;
+    // Shot 0: illegal-only explorer falls back to Ariane's "unknown".
+    trunk_shots[0].credit = Some(std::sync::Arc::new(crate::models::SurveyCredit {
+        explorers: vec![crate::models::Person {
+            name: "\u{0007}\u{FFFE}".to_string(),
+            email: None,
+        }],
+        surveyors: Vec::new(),
+        date: None,
+    }));
+    // Shot 1: mixed valid + illegal-only explorer must not leave a trailing comma.
+    trunk_shots[1].credit = Some(std::sync::Arc::new(crate::models::SurveyCredit {
+        explorers: vec![
+            crate::models::Person {
+                name: "Alice".to_string(),
+                email: None,
+            },
+            crate::models::Person {
+                name: "\u{0007}".to_string(),
+                email: None,
+            },
+        ],
+        surveyors: Vec::new(),
+        date: None,
+    }));
+    // Shot 2: leading vertical tab on an otherwise clean explorer must still
+    // trigger `invalid-xml-chars-removed`.
+    let mut vt_only_cave = cave.project.clone();
+    for shot in &mut vt_only_cave.line_mut(cave.trunk).unwrap().shots {
+        shot.credit = None;
+    }
+    vt_only_cave.line_mut(cave.trunk).unwrap().shots[2].credit =
+        Some(std::sync::Arc::new(crate::models::SurveyCredit {
+            explorers: vec![crate::models::Person {
+                name: "\u{000B}Bob".to_string(),
+                email: None,
+            }],
+            surveyors: Vec::new(),
+            date: None,
+        }));
+
+    let (xml_bytes, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
+    let xml = String::from_utf8(xml_bytes).unwrap();
+    assert_strict_xml_1_0(&xml, "illegal-explorers");
+    assert!(notes.iter().any(|n| n == "invalid-xml-chars-removed"));
+    let doc = usvg::roxmltree::Document::parse(&xml).unwrap();
+    let ex_for = |station_id: StationId| -> String {
+        let want = i64::from(station_id).to_string();
+        doc.descendants()
+            .find(|n| {
+                n.has_tag_name("SRVD")
+                    && n.children()
+                        .any(|c| c.has_tag_name("ID") && c.text() == Some(want.as_str()))
+            })
+            .and_then(|srvd| srvd.children().find(|c| c.has_tag_name("EX")))
+            .and_then(|ex| ex.text())
+            .unwrap_or("")
+            .to_string()
+    };
+    assert_eq!(ex_for(cave.t[1]), "unknown");
+    assert_eq!(
+        ex_for(cave.t[2]),
+        "<Explorer>Alice</Explorer><Surveyor></Surveyor>"
+    );
+
+    let (vt_xml, vt_notes) = build_xml(&vt_only_cave, &SHORT, TmlProfile::User).unwrap();
+    assert_strict_xml_1_0(&String::from_utf8(vt_xml).unwrap(), "leading-vt-explorer");
     assert!(
-        unique.contains("shared-id"),
-        "first clean copy keeps its identity: {uuids:?}"
+        vt_notes.iter().any(|n| n == "invalid-xml-chars-removed"),
+        "leading vertical tab in explorer name must still report note: {vt_notes:?}"
     );
 }
 

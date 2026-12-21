@@ -141,6 +141,7 @@ pub(super) fn build_rows(
     let entries = entry_stations(project, topology, root_line, &entrance_datums);
 
     let mut rows: Vec<ExportShot> = Vec::new();
+    let mut xml_illegal_chars = 0usize;
     for line in project.lines() {
         let entrance_datum = if line.id == root_line {
             frame.filter(|&datum| datum_line(project, topology, datum) == Some(line.id))
@@ -158,10 +159,11 @@ pub(super) fn build_rows(
             ),
         };
         let emit = azimuth_export.emit(project.azimuth_reference_for(line));
-        line_rows(line, entry, emit, &mut rows);
+        line_rows(line, entry, emit, &mut rows, &mut xml_illegal_chars);
     }
 
-    let (station_comments, mut xml_illegal_chars) = fold_station_comments(project, &mut rows);
+    let (station_comments, comment_stripped) = fold_station_comments(project, &mut rows);
+    xml_illegal_chars += comment_stripped;
 
     // CLOSURE rows (then the GPS-fix pairs) are numbered above every station.
     let mut next_id = project
@@ -359,6 +361,7 @@ fn line_rows(
     entry: Entry,
     emit: crate::models::AzimuthReference,
     rows: &mut Vec<ExportShot>,
+    xml_illegal_chars: &mut usize,
 ) {
     let name = line
         .name
@@ -382,7 +385,7 @@ fn line_rows(
             i64::from(chain[at]),
             name.clone(),
             entry_depth,
-            row_explorer(credit),
+            row_explorer(credit, xml_illegal_chars),
             row_date(credit),
             color.clone(),
         ));
@@ -391,7 +394,14 @@ fn line_rows(
     let mut previous = entry_depth;
     for index in at..line.shots.len() {
         let shot = &line.shots[index];
-        let mut row = shot_row(shot, &name, &color, chain[index], chain[index + 1]);
+        let mut row = shot_row(
+            shot,
+            &name,
+            &color,
+            chain[index],
+            chain[index + 1],
+            xml_illegal_chars,
+        );
         row.azimuth = emit.to_true(shot.azimuth_in);
         row.depth = shot.depth_out;
         row.depth_in = shot.depth_in;
@@ -411,7 +421,14 @@ fn line_rows(
     let mut previous = entry_depth;
     for index in (0..at).rev() {
         let shot = &line.shots[index];
-        let mut row = shot_row(shot, &reversed_name, &color, chain[index + 1], chain[index]);
+        let mut row = shot_row(
+            shot,
+            &reversed_name,
+            &color,
+            chain[index + 1],
+            chain[index],
+            xml_illegal_chars,
+        );
         // Ariane carries one forward azimuth per shot: a reversed leg is the
         // reciprocal heading, its depths swapped, its pitch negated and its
         // left and right exchanged.
@@ -430,7 +447,14 @@ fn line_rows(
 /// The row of `shot` walked from station `from` to station `to`, with the
 /// direction-dependent fields (azimuth, depths, pitch, left/right) left for
 /// the caller.
-fn shot_row(shot: &Shot, line: &str, color: &str, from: StationId, to: StationId) -> ExportShot {
+fn shot_row(
+    shot: &Shot,
+    line: &str,
+    color: &str,
+    from: StationId,
+    to: StationId,
+    xml_illegal_chars: &mut usize,
+) -> ExportShot {
     let credit = shot_credit(shot);
     ExportShot {
         id: i64::from(to),
@@ -453,7 +477,7 @@ fn shot_row(shot: &Shot, line: &str, color: &str, from: StationId, to: StationId
         up: shot.up.unwrap_or(0.0),
         down: shot.down.unwrap_or(0.0),
         comment: shot.comment.clone(),
-        explorer: row_explorer(credit),
+        explorer: row_explorer(credit, xml_illegal_chars),
         date: row_date(credit),
         color: color.to_string(),
         latitude: 0.0,

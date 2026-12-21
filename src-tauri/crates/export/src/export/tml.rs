@@ -34,7 +34,7 @@ use crate::models::normalize_azimuth;
 
 use super::atomic_write::write_atomic;
 use super::tml_azimuth::AzimuthExport;
-use super::xml::{sanitize_xml_text, write_sanitized_text_element};
+use super::xml::{is_xml_illegal_char, sanitize_xml_text, write_sanitized_text_element};
 
 #[path = "tml_datums.rs"]
 mod datums;
@@ -497,9 +497,12 @@ fn write_shot<W: std::io::Write>(
 /// `</Explorer><Surveyor>` would move people between roles on re-import. A `,`
 /// or `;` inside ONE name cannot round-trip: Ariane itself separates the
 /// people of a role with commas, so the importer splits there.
-fn row_explorer(credit: &crate::models::SurveyCredit) -> Option<String> {
-    let explorers = role_text(&credit.explorers);
-    let surveyors = role_text(&credit.surveyors);
+fn row_explorer(
+    credit: &crate::models::SurveyCredit,
+    stripped_xml_chars: &mut usize,
+) -> Option<String> {
+    let explorers = role_text(&credit.explorers, stripped_xml_chars);
+    let surveyors = role_text(&credit.surveyors, stripped_xml_chars);
     if explorers.is_none() && surveyors.is_none() {
         return None;
     }
@@ -513,10 +516,14 @@ fn row_explorer(credit: &crate::models::SurveyCredit) -> Option<String> {
 /// One role's names for [`row_explorer`], joined with `", "`: the importer
 /// reads every TML role as a name list ([`crate::models::NameSource`]), with
 /// no `Last, First` rule, so two one-word names come back as two people.
-fn role_text(people: &[crate::models::Person]) -> Option<String> {
+fn role_text(people: &[crate::models::Person], stripped_xml_chars: &mut usize) -> Option<String> {
     let names: Vec<String> = people
         .iter()
-        .map(|p| p.name.replace(['<', '>'], "").trim().to_string())
+        .map(|p| {
+            let (clean, stripped) = sanitize_xml_text(&p.name);
+            *stripped_xml_chars += stripped;
+            clean.replace(['<', '>'], "").trim().to_string()
+        })
         .filter(|n| !n.is_empty())
         .collect();
     (!names.is_empty()).then(|| names.join(", "))
@@ -754,24 +761,40 @@ fn export_uuid(stored: Option<&str>) -> String {
 /// Strips XML 1.0 illegal characters from each row's UUID before enforcing
 /// non-emptiness and document-level uniqueness, returning the count of removed
 /// characters so the caller can surface `invalid-xml-chars-removed`.
+///
+/// Clean UUIDs reserve their identities in a first pass so a dirty UUID that
+/// collapses to an existing clean UUID never steals the clean owner's id.
 fn remint_duplicate_uuids(shots: &mut [ExportShot]) -> usize {
     let mut seen: HashSet<String> = HashSet::new();
     let mut stripped_total = 0usize;
-    for shot in shots.iter_mut() {
-        if let Some(uuid) = shot.uuid.as_mut() {
-            let (clean, stripped) = sanitize_xml_text(uuid);
-            if stripped > 0 {
-                stripped_total += stripped;
-                if clean.is_empty() {
-                    *uuid = uuid::Uuid::new_v4().to_string();
-                } else {
-                    *uuid = clean.into_owned();
-                }
-            }
-            if !seen.insert(uuid.clone()) {
-                *uuid = uuid::Uuid::new_v4().to_string();
-                seen.insert(uuid.clone());
-            }
+    let mut dirty_indices: Vec<usize> = Vec::new();
+
+    for (idx, shot) in shots.iter_mut().enumerate() {
+        let Some(uuid) = shot.uuid.as_mut() else {
+            continue;
+        };
+        if uuid.chars().any(is_xml_illegal_char) {
+            dirty_indices.push(idx);
+            continue;
+        }
+        if uuid.trim().is_empty() || !seen.insert(uuid.clone()) {
+            *uuid = uuid::Uuid::new_v4().to_string();
+            seen.insert(uuid.clone());
+        }
+    }
+
+    for idx in dirty_indices {
+        let Some(uuid) = shots[idx].uuid.as_mut() else {
+            continue;
+        };
+        let (clean, stripped) = sanitize_xml_text(uuid);
+        stripped_total += stripped;
+        let candidate = clean.into_owned();
+        if candidate.trim().is_empty() || !seen.insert(candidate.clone()) {
+            *uuid = uuid::Uuid::new_v4().to_string();
+            seen.insert(uuid.clone());
+        } else {
+            *uuid = candidate;
         }
     }
     stripped_total
