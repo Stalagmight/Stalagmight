@@ -1686,6 +1686,7 @@
         "route": "Route"
       },
       "autoNamePlaceholder": "Auto-generated",
+      "nameTooLong": "A line name cannot exceed {{max}} characters",
       "lineNameAria": "Line name for {{name}}",
       "zeroDatumAria": "Zero datum station for {{name}}",
       "empty": "No track or route lines to configure.",

@@ -21,6 +21,36 @@ export type NameProblem = 'empty' | 'invalidChars' | 'duplicate';
  */
 const FORBIDDEN_NAME_CHARS = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
 
+/** Matches Rust `MAX_SECTION_NAME_CHARS`. */
+export const MAX_LINE_NAME_CHARS = 200;
+
+/**
+ * Matches Rust `clamp_section_name`: control chars become spaces, invisible
+ * formatting/bidi/BOM chars are stripped, then trimmed and capped to
+ * `MAX_LINE_NAME_CHARS`.
+ */
+export function sanitizeGpxSourceName(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, ' ')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .trim();
+  if (!cleaned) return null;
+  return Array.from(cleaned).slice(0, MAX_LINE_NAME_CHARS).join('').trimEnd() || null;
+}
+
+/**
+ * Format a multi-segment GPX track name (`<base> seg <n>`), clamping `<base>`
+ * first so the ` seg <n>` suffix is never truncated off near `MAX_LINE_NAME_CHARS`.
+ */
+export function formatMultiSegmentTrackName(baseName: string | null, segmentIndex: number): string {
+  const suffix = ` seg ${segmentIndex + 1}`;
+  const base = baseName ?? 'Track';
+  const maxBaseChars = Math.max(0, MAX_LINE_NAME_CHARS - suffix.length);
+  const clampedBase = Array.from(base).slice(0, maxBaseChars).join('').trimEnd();
+  return `${clampedBase || 'Track'}${suffix}`;
+}
+
 /**
  * Whether `name` holds a character no name may hold, once trimmed (a pasted
  * trailing newline is trimmed away, not refused). A BOM counts anywhere: the

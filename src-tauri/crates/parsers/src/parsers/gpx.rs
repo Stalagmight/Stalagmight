@@ -894,12 +894,28 @@ fn sanitized_source_name(raw: Option<&str>) -> Option<String> {
     raw.map(clamp_section_name).filter(|s| !s.is_empty())
 }
 
+/// Format a multi-segment GPX track name (`<base> seg <n>`), clamping `<base>`
+/// before appending the suffix so ` seg <n>` is never truncated off near
+/// `MAX_SECTION_NAME_CHARS`.
+fn multi_segment_track_name(base: &str, seg_i: usize) -> String {
+    let suffix = format!(" seg {}", seg_i + 1);
+    let max_base_chars = MAX_SECTION_NAME_CHARS.saturating_sub(suffix.chars().count());
+    let clamped_base: String = base.chars().take(max_base_chars).collect();
+    let clamped_base = clamped_base.trim_end();
+    let final_base = if clamped_base.is_empty() {
+        "Track"
+    } else {
+        clamped_base
+    };
+    format!("{final_base}{suffix}")
+}
+
 /// Validate an explicit placement name override from IPC.
 ///
-/// Returns `Ok(None)` when absent or ASCII-whitespace-only (so resolution falls
-/// back to the GPX source name), `Err` if it contains forbidden control,
-/// zero-width, bidi, or BOM characters or exceeds `MAX_SECTION_NAME_CHARS`, or
-/// `Ok(Some(trimmed))`.
+/// Returns `Ok(None)` when absent or whitespace-only after trimming (so
+/// resolution falls back to the GPX source name), `Err` if the trimmed name
+/// contains forbidden control, zero-width, bidi, or BOM characters or exceeds
+/// `MAX_SECTION_NAME_CHARS`, or `Ok(Some(trimmed))`.
 fn validated_override_name(raw: Option<&str>) -> Result<Option<String>> {
     let Some(text) = raw else {
         return Ok(None);
@@ -1003,12 +1019,10 @@ pub fn convert_gpx_to_import_configs(
                         if trk.segments.len() == 1 {
                             source_name
                         } else {
-                            let seg_name = format!(
-                                "{} seg {}",
+                            Some(multi_segment_track_name(
                                 source_name.as_deref().unwrap_or("Track"),
-                                seg_i + 1
-                            );
-                            sanitized_source_name(Some(&seg_name))
+                                seg_i,
+                            ))
                         }
                     })?;
 
@@ -1683,6 +1697,10 @@ mod tests {
     </trkseg>
   </trk>
   <rte>
+    <name>Short Route</name>
+    <rtept lat="45.5" lon="-90.5"/>
+  </rte>
+  <rte>
     <name>Old Route</name>
     <rtept lat="45.5" lon="-90.5"/>
     <rtept lat="45.502" lon="-90.498"/>
@@ -1690,7 +1708,9 @@ mod tests {
 </gpx>"#;
 
         let gpx = parse_gpx_str(xml).unwrap();
-        // line_index 0 = waypoint, 1 = skipped 1-pt track, 2 = Surface Path, 3 = Old Route
+        // line_index 0 = waypoint, 1 = skipped 1-pt track, 2 = Surface Path,
+        // 3 = skipped 1-pt route, 4 = Old Route. Duplicate entries for index 4
+        // must follow first-wins semantics.
         let placements = vec![
             GpxLinePlacement {
                 line_index: 2,
@@ -1699,10 +1719,16 @@ mod tests {
                 color: "not-a-hex-color".to_string(),
             },
             GpxLinePlacement {
-                line_index: 3,
+                line_index: 4,
                 placement: ImportPlacement::Origin,
                 name: Some("North".to_string()),
                 color: "#123456".to_string(),
+            },
+            GpxLinePlacement {
+                line_index: 4,
+                placement: ImportPlacement::Origin,
+                name: Some("Second Entry Ignored".to_string()),
+                color: "#654321".to_string(),
             },
         ];
 
@@ -1774,6 +1800,40 @@ Path</name>
                 "unexpected error for {bad:?}: {err}"
             );
         }
+
+        // Exact MAX_SECTION_NAME_CHARS multi-byte UTF-8 override is accepted
+        // (counted in Unicode scalar values, not UTF-8 bytes).
+        let exact_cap = "é".repeat(MAX_SECTION_NAME_CHARS);
+        let placements = vec![GpxLinePlacement {
+            line_index: 1,
+            placement: ImportPlacement::Origin,
+            name: Some(exact_cap.clone()),
+            color: "#2ecc71".to_string(),
+        }];
+        let ok_configs =
+            convert_gpx_to_import_configs(&gpx, true, true, true, &placements, false).unwrap();
+        assert_eq!(ok_configs[1].name.as_deref(), Some(exact_cap.as_str()));
+
+        // Multi-segment track near MAX_SECTION_NAME_CHARS preserves its " seg N" suffix.
+        let multi_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1">
+  <trk>
+    <name>{long_name}</name>
+    <trkseg><trkpt lat="45.5" lon="-90.5"/><trkpt lat="45.501" lon="-90.499"/></trkseg>
+    <trkseg><trkpt lat="45.502" lon="-90.498"/><trkpt lat="45.503" lon="-90.497"/></trkseg>
+  </trk>
+</gpx>"#
+        );
+        let multi_gpx = parse_gpx_str(&multi_xml).unwrap();
+        let multi_cfgs =
+            convert_gpx_to_import_configs(&multi_gpx, false, true, false, &[], false).unwrap();
+        let seg1 = multi_cfgs[0].name.as_deref().unwrap();
+        let seg2 = multi_cfgs[1].name.as_deref().unwrap();
+        assert!(seg1.ends_with(" seg 1"), "got {seg1:?}");
+        assert!(seg2.ends_with(" seg 2"), "got {seg2:?}");
+        assert!(seg1.chars().count() <= MAX_SECTION_NAME_CHARS);
+        assert!(seg2.chars().count() <= MAX_SECTION_NAME_CHARS);
     }
 
     /// A GPX exported by a Windows tool can carry a UTF-8 BOM ahead of its XML

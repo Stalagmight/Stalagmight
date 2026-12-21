@@ -324,4 +324,52 @@ describe('GpxPlacementDialog inline line naming', () => {
     expect(screen.queryByTestId('gpx-placement-name-error-0')).not.toBeInTheDocument();
     expect(screen.getByTestId('gpx-import-confirm')).toBeEnabled();
   });
+
+  it('omits single-point segments and routes while preserving backend line indices for valid lines', async () => {
+    executeGpxImport.mockResolvedValue(ok([]));
+    const gpx: GpxFile = {
+      name: 'sparse.gpx',
+      waypoints: [{ ...ptA, name: 'Entry', comment: null }],
+      tracks: [
+        { name: 'Short Seg', comment: null, segments: [{ points: [ptA] }] },
+        { name: 'Surface Path', comment: null, segments: [{ points: [ptA, ptB] }] },
+      ],
+      routes: [
+        { name: 'Short Route', comment: null, points: [{ ...ptA, name: null }] },
+        { name: 'Old Route', comment: null, points: [{ ...ptA, name: null }, { ...ptB, name: null }] },
+      ],
+    };
+
+    useUIStore.setState({
+      dialogData: {
+        gpxFile: gpx,
+        filePath: '/tmp/sparse.gpx',
+        fileHash: 'hash',
+        importWaypoints: true,
+        importTracks: true,
+        importRoutes: true,
+      },
+    });
+
+    render(<GpxPlacementDialog />);
+
+    // Only the two valid lines (Surface Path and Old Route) render.
+    expect(screen.getByTestId('gpx-placement-name-0')).toHaveValue('Surface Path');
+    expect(screen.getByTestId('gpx-placement-name-1')).toHaveValue('Old Route');
+    expect(screen.queryByTestId('gpx-placement-name-2')).not.toBeInTheDocument();
+
+    const routeInput = screen.getByTestId('gpx-placement-name-1');
+    await userEvent.clear(routeInput);
+    await userEvent.type(routeInput, 'North');
+    await userEvent.click(screen.getByTestId('gpx-import-confirm'));
+
+    await waitFor(() => expect(executeGpxImport).toHaveBeenCalledTimes(1));
+    // backend indices: 0 = Entry waypoint, 1 = skipped Short Seg, 2 = Surface Path,
+    // 3 = skipped Short Route, 4 = Old Route.
+    const placements = executeGpxImport.mock.calls[0]?.[5] as Array<{ line_index: number; name: string | null }>;
+    expect(placements.map((p) => ({ line_index: p.line_index, name: p.name }))).toEqual([
+      { line_index: 2, name: null },
+      { line_index: 4, name: 'North' },
+    ]);
+  });
 });

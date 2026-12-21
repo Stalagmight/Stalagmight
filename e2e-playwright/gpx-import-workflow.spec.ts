@@ -81,6 +81,7 @@ test.describe('GPX Import Workflow', () => {
     expect(projectSummary.lineCount).toBeGreaterThan(0);
     expect(projectSummary.lineNames).toContain('Main Line');
     expect(projectSummary.lineNames).toContain('North');
+    expect(projectSummary.lineNames).not.toContain('Exit Route');
     expect(projectSummary.datumCount).toBeGreaterThan(0);
   });
 

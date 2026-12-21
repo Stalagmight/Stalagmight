@@ -12,26 +12,14 @@ import { Select } from '../common/Select';
 import { DialogWrapper } from './DialogWrapper';
 import type { GpxFile, GpxLinePlacement } from '../../types/commands';
 import { lineColorPalette } from '../../utils/colors';
-import { hasForbiddenNameChars, lineNameProblemMessage } from '../../utils/nameValidation';
+import {
+  formatMultiSegmentTrackName,
+  hasForbiddenNameChars,
+  lineNameProblemMessage,
+  MAX_LINE_NAME_CHARS,
+  sanitizeGpxSourceName,
+} from '../../utils/nameValidation';
 import { setSource } from '../../utils/telemetry';
-
-/** Matches Rust `MAX_SECTION_NAME_CHARS`. */
-const MAX_LINE_NAME_CHARS = 200;
-
-/**
- * Matches Rust `clamp_section_name`: control chars become spaces, invisible
- * formatting/bidi/BOM chars are stripped, then trimmed and capped to
- * `MAX_LINE_NAME_CHARS`.
- */
-function sanitizeGpxSourceName(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const cleaned = raw
-    .replace(/[\u0000-\u001F\u007F-\u009F]/g, ' ')
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
-    .trim();
-  if (!cleaned) return null;
-  return Array.from(cleaned).slice(0, MAX_LINE_NAME_CHARS).join('').trimEnd() || null;
-}
 
 /**
  * Step 2 dialog for GPX import.
@@ -80,10 +68,14 @@ export default function GpxPlacementDialog() {
       gpxFile.tracks.forEach((trk, ti) => {
         const sanitizedTrackName = sanitizeGpxSourceName(trk.name);
         trk.segments.forEach((seg, si) => {
+          if (seg.points.length < 2) {
+            idx++;
+            return;
+          }
           const defaultName =
             trk.segments.length === 1
               ? sanitizedTrackName
-              : sanitizeGpxSourceName(`${sanitizedTrackName ?? 'Track'} seg ${si + 1}`);
+              : formatMultiSegmentTrackName(sanitizedTrackName, si);
           const ariaLabel = defaultName ?? t('dialogs.gpxSelection.trackFallbackName', { index: ti + 1 });
           result.push({
             type: 'track',
@@ -100,6 +92,10 @@ export default function GpxPlacementDialog() {
 
     if (importRoutes) {
       gpxFile.routes.forEach((rte, ri) => {
+        if (rte.points.length < 2) {
+          idx++;
+          return;
+        }
         const defaultName = sanitizeGpxSourceName(rte.name);
         const ariaLabel = defaultName ?? t('dialogs.gpxSelection.routeFallbackName', { index: ri + 1 });
         result.push({
@@ -141,9 +137,15 @@ export default function GpxPlacementDialog() {
     () =>
       lines.map((sec, i) => {
         const val = nameInputs[i] ?? sec.defaultName ?? '';
-        return hasForbiddenNameChars(val) ? lineNameProblemMessage('invalidChars', val) : null;
+        if (hasForbiddenNameChars(val)) {
+          return lineNameProblemMessage('invalidChars', val);
+        }
+        if (Array.from(val.trim()).length > MAX_LINE_NAME_CHARS) {
+          return t('dialogs.gpxPlacement.nameTooLong', { max: MAX_LINE_NAME_CHARS });
+        }
+        return null;
       }),
-    [lines, nameInputs],
+    [lines, nameInputs, t],
   );
   const hasInvalidName = nameErrors.some((err) => err !== null);
 
@@ -156,6 +158,7 @@ export default function GpxPlacementDialog() {
   };
 
   const handleImport = async () => {
+    if (hasInvalidName) return;
     setIsImporting(true);
 
     // Build GpxLinePlacement objects with proper ImportPlacement zero_datum
