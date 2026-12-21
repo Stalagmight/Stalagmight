@@ -219,7 +219,8 @@ fn cached_local_rewrite_does_not_copy_survey_body() {
         "CachedV2::with_local must be O(header), not O(body) (file={file_len}, stats={prep_stats:?})"
     );
 
-    let (fp2, write_stats) = measure_alloc(|| next.write_atomic(&path, Guard::Expect(&fp)).unwrap());
+    let (fp2, write_stats) =
+        measure_alloc(|| next.write_atomic(&path, Guard::Expect(&fp)).unwrap());
     assert!(!fp2.same_content(&fp));
     // BufWriter allocates at most 32 KiB + small path/slice Vec overhead.
     assert!(
@@ -264,8 +265,9 @@ fn p2_persistence_bench() {
             .insert("showGrid".to_string(), "false".to_string());
 
         let validated = ValidatedProject::validate(&project).unwrap();
-        let ((bytes, _, layout), encode_val_alloc) =
-            measure_alloc(|| encode_validated_with_layout(validated, &extras, Mode::Normal).unwrap());
+        let ((bytes, _, layout), encode_val_alloc) = measure_alloc(|| {
+            encode_validated_with_layout(validated, &extras, Mode::Normal).unwrap()
+        });
         let encode_ms = median_ms(
             (0..reps)
                 .map(|_| {
@@ -279,8 +281,7 @@ fn p2_persistence_bench() {
             (0..reps)
                 .map(|_| {
                     let t = Instant::now();
-                    let _ =
-                        encode_validated_with_layout(validated, &extras, Mode::Normal).unwrap();
+                    let _ = encode_validated_with_layout(validated, &extras, Mode::Normal).unwrap();
                     t.elapsed()
                 })
                 .collect(),

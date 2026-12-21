@@ -88,15 +88,6 @@ mod batch_label_tests;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::cast_precision_loss,
-    clippy::print_stdout,
-    reason = "test module: panics on a failed assumption and benchmark stdout"
-)]
-mod display_persist_tests;
-#[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
     clippy::float_cmp,
     reason = "test module: panics on a failed assumption are the point"
 )]
@@ -176,6 +167,15 @@ mod datum_entrance_tests;
     reason = "test module: panics on a failed assumption are the point"
 )]
 mod datum_ui_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::cast_precision_loss,
+    clippy::print_stdout,
+    reason = "test module: panics on a failed assumption and benchmark stdout"
+)]
+mod display_persist_tests;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,

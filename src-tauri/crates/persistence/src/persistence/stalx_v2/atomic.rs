@@ -399,11 +399,7 @@ fn place(temp: &Path, dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
     })
 }
 
-fn fill_slices(
-    file: File,
-    parts: &[&[u8]],
-    temp: &Path,
-) -> Result<(u64, [u8; 32]), WriteError> {
+fn fill_slices(file: File, parts: &[&[u8]], temp: &Path) -> Result<(u64, [u8; 32]), WriteError> {
     let write_err = |error: std::io::Error| WriteError::Io {
         stage: Stage::WriteTemp,
         path: temp.to_path_buf(),

@@ -249,11 +249,7 @@ impl Drop for DisplayPersistHandle {
     }
 }
 
-fn worker_loop(
-    coord: &DisplayPersistCoord,
-    file_io_lock: &Mutex<()>,
-    file: &Mutex<FileState>,
-) {
+fn worker_loop(coord: &DisplayPersistCoord, file_io_lock: &Mutex<()>, file: &Mutex<FileState>) {
     loop {
         let should_flush = {
             let mut state = coord
@@ -372,8 +368,7 @@ fn flush_pending_display_locked(
                 .into_indexed()
                 .map_err(|e| LocalSaveError::Encode(e.to_string())),
             None => read_unchanged(&path, &expected).and_then(|bytes| {
-                CachedV2::parse(Arc::from(bytes))
-                    .map_err(|e| LocalSaveError::Encode(e.to_string()))
+                CachedV2::parse(Arc::from(bytes)).map_err(|e| LocalSaveError::Encode(e.to_string()))
             }),
         };
         let written = cached.and_then(|cached| {

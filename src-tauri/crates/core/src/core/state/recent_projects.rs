@@ -10,9 +10,7 @@ use crate::persistence::stalx_v2::{
 };
 
 use super::legacy_upgrade::{self, UpgradeError};
-use super::open_file::{
-    guard_refusal, FileOrigin, LocalSaveError, SavedV2, READ_ONLY_FILE_CODE,
-};
+use super::open_file::{guard_refusal, FileOrigin, LocalSaveError, SavedV2, READ_ONLY_FILE_CODE};
 use super::project_io::{generator, same_file};
 use super::AppState;
 

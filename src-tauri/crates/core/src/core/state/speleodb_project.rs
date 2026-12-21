@@ -436,8 +436,7 @@ fn rename_on_disk(path: Option<&Path>, file: &mut FileState, name: &str) -> Resu
         Some(saved) => saved.into_indexed().map_err(|e| e.to_string())?,
         None => {
             let original = read_unchanged(path, &expected).map_err(String::from)?;
-            stalx_v2::CachedV2::parse(std::sync::Arc::from(original))
-                .map_err(|e| e.to_string())?
+            stalx_v2::CachedV2::parse(std::sync::Arc::from(original)).map_err(|e| e.to_string())?
         }
     };
     let (fingerprint, next_cached) = cached

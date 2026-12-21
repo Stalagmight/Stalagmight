@@ -1273,7 +1273,8 @@ fn test_update_panel_layout_rejects_invalid_mode() {
 #[test]
 fn test_save_display_setting_then_get() {
     let app = app_with_state();
-    config::save_display_setting_impl(state(&app).inner(), "k1".to_string(), "v1".to_string()).unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k1".to_string(), "v1".to_string())
+        .unwrap();
     let value = state(&app).get_display_setting("k1").unwrap();
     assert_eq!(value, Some("v1".to_string()));
 }
@@ -1281,8 +1282,10 @@ fn test_save_display_setting_then_get() {
 #[test]
 fn test_save_display_setting_overwrites() {
     let app = app_with_state();
-    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v1".to_string()).unwrap();
-    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v2".to_string()).unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v1".to_string())
+        .unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v2".to_string())
+        .unwrap();
     let value = state(&app).get_display_setting("k2").unwrap();
     assert_eq!(value, Some("v2".to_string()));
 }
@@ -1304,8 +1307,10 @@ fn test_load_display_settings_empty_default() {
 #[test]
 fn test_load_display_settings_returns_all() {
     let app = app_with_state();
-    config::save_display_setting_impl(state(&app).inner(), "k1".to_string(), "v1".to_string()).unwrap();
-    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v2".to_string()).unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k1".to_string(), "v1".to_string())
+        .unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v2".to_string())
+        .unwrap();
     let values = config::load_display_settings(state(&app)).unwrap();
     assert_eq!(values.len(), 2);
     assert_eq!(values.get("k1").cloned(), Some("v1".to_string()));
@@ -1571,7 +1576,8 @@ fn test_close_project_clears_state() {
 #[test]
 fn test_save_project_fails_when_no_project() {
     let app = app_with_state();
-    let result = project::save_project_impl(state(&app).inner(), Some(PathBuf::from("/tmp/nope.stalx")));
+    let result =
+        project::save_project_impl(state(&app).inner(), Some(PathBuf::from("/tmp/nope.stalx")));
     assert_failure_contains(&result, "No project open");
 }
 

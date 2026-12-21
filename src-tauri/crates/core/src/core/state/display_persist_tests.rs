@@ -74,7 +74,12 @@ fn read_display(path: &Path) -> std::collections::BTreeMap<String, String> {
 #[test]
 fn rapid_display_toggles_coalesce_into_one_write_with_last_toggle_wins() {
     let dir = TempDir::new().unwrap();
-    let path = write_v2(dir.path(), "coalesce.stalx", &simple_survey("Coalesce"), &Extras::default());
+    let path = write_v2(
+        dir.path(),
+        "coalesce.stalx",
+        &simple_survey("Coalesce"),
+        &Extras::default(),
+    );
     let state = open(&path);
     state
         .display_persist
@@ -103,15 +108,26 @@ fn rapid_display_toggles_coalesce_into_one_write_with_last_toggle_wins() {
         .unwrap();
 
     // In-memory readback sees every final value immediately.
-    assert_eq!(state.get_display_setting("showGrid").unwrap().as_deref(), Some("true"));
     assert_eq!(
-        state.get_display_setting("showDepthGradient").unwrap().as_deref(),
+        state.get_display_setting("showGrid").unwrap().as_deref(),
+        Some("true")
+    );
+    assert_eq!(
+        state
+            .get_display_setting("showDepthGradient")
+            .unwrap()
+            .as_deref(),
         Some("false")
     );
-    assert_eq!(state.get_display_setting("gridSpacing").unwrap().as_deref(), Some("25"));
+    assert_eq!(
+        state.get_display_setting("gridSpacing").unwrap().as_deref(),
+        Some("25")
+    );
 
     assert!(
-        state.display_persist.wait_idle_for_test(Duration::from_secs(3)),
+        state
+            .display_persist
+            .wait_idle_for_test(Duration::from_secs(3)),
         "background writer should flush within timeout"
     );
     let (writes, _skipped) = state.display_persist.stats();
@@ -152,27 +168,43 @@ fn toggling_back_to_on_disk_value_skips_disk_write() {
         .display_persist
         .set_timings_for_test(Duration::from_millis(40), Duration::from_millis(200));
 
-    state.save_display_setting_coalesced("showGrid", "true").unwrap();
-    state.save_display_setting_coalesced("showGrid", "false").unwrap();
+    state
+        .save_display_setting_coalesced("showGrid", "true")
+        .unwrap();
+    state
+        .save_display_setting_coalesced("showGrid", "false")
+        .unwrap();
 
-    assert!(state.display_persist.wait_idle_for_test(Duration::from_secs(3)));
+    assert!(state
+        .display_persist
+        .wait_idle_for_test(Duration::from_secs(3)));
     let (writes, skipped) = state.display_persist.stats();
     assert_eq!(writes, 0, "returning to on-disk value must skip disk write");
-    assert!(skipped >= 1, "expected skipped_unchanged counter to increment");
+    assert!(
+        skipped >= 1,
+        "expected skipped_unchanged counter to increment"
+    );
     assert_eq!(std::fs::read(&path).unwrap(), before_bytes);
 }
 
 #[test]
 fn close_project_flushes_pending_coalesced_display_setting() {
     let dir = TempDir::new().unwrap();
-    let path = write_v2(dir.path(), "close.stalx", &simple_survey("Close"), &Extras::default());
+    let path = write_v2(
+        dir.path(),
+        "close.stalx",
+        &simple_survey("Close"),
+        &Extras::default(),
+    );
     let state = open(&path);
     // Long debounce ensures the timer has NOT elapsed before close.
     state
         .display_persist
         .set_timings_for_test(Duration::from_secs(30), Duration::from_secs(30));
 
-    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    state
+        .save_display_setting_coalesced("showGrid", "true")
+        .unwrap();
     assert!(state.close_project().success);
 
     let on_disk = read_display(&path);
@@ -186,14 +218,26 @@ fn close_project_flushes_pending_coalesced_display_setting() {
 #[test]
 fn switching_projects_flushes_previous_and_never_clobbers_next() {
     let dir = TempDir::new().unwrap();
-    let path_a = write_v2(dir.path(), "a.stalx", &simple_survey("Project A"), &Extras::default());
-    let path_b = write_v2(dir.path(), "b.stalx", &simple_survey("Project B"), &Extras::default());
+    let path_a = write_v2(
+        dir.path(),
+        "a.stalx",
+        &simple_survey("Project A"),
+        &Extras::default(),
+    );
+    let path_b = write_v2(
+        dir.path(),
+        "b.stalx",
+        &simple_survey("Project B"),
+        &Extras::default(),
+    );
     let state = open(&path_a);
     state
         .display_persist
         .set_timings_for_test(Duration::from_secs(30), Duration::from_secs(30));
 
-    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    state
+        .save_display_setting_coalesced("showGrid", "true")
+        .unwrap();
     // Switch directly to B without an explicit close first.
     let opened_b = state.execute(Command::OpenProject {
         path: path_b.clone(),
@@ -215,19 +259,28 @@ fn switching_projects_flushes_previous_and_never_clobbers_next() {
 #[test]
 fn full_save_subsumes_pending_display_toggle_without_extra_write() {
     let dir = TempDir::new().unwrap();
-    let path = write_v2(dir.path(), "save.stalx", &simple_survey("Save"), &Extras::default());
+    let path = write_v2(
+        dir.path(),
+        "save.stalx",
+        &simple_survey("Save"),
+        &Extras::default(),
+    );
     let state = open(&path);
     state
         .display_persist
         .set_timings_for_test(Duration::from_millis(60), Duration::from_millis(200));
 
-    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    state
+        .save_display_setting_coalesced("showGrid", "true")
+        .unwrap();
     let saved = state.execute(Command::SaveProject { path: None });
     assert!(saved.success, "{:?}", saved.error);
 
     // Wait past the debounce window to verify no redundant follow-up write fires.
     std::thread::sleep(Duration::from_millis(100));
-    assert!(state.display_persist.wait_idle_for_test(Duration::from_secs(2)));
+    assert!(state
+        .display_persist
+        .wait_idle_for_test(Duration::from_secs(2)));
     let (writes, _) = state.display_persist.stats();
     assert_eq!(
         writes, 0,
@@ -242,7 +295,12 @@ fn full_save_subsumes_pending_display_toggle_without_extra_write() {
 #[test]
 fn external_modification_refuses_coalesced_display_write_and_preserves_disk() {
     let dir = TempDir::new().unwrap();
-    let path = write_v2(dir.path(), "ext.stalx", &simple_survey("Ext"), &Extras::default());
+    let path = write_v2(
+        dir.path(),
+        "ext.stalx",
+        &simple_survey("Ext"),
+        &Extras::default(),
+    );
     let state = open(&path);
     state
         .display_persist
@@ -251,8 +309,12 @@ fn external_modification_refuses_coalesced_display_write_and_preserves_disk() {
     let external_bytes = b"externally edited content".to_vec();
     std::fs::write(&path, &external_bytes).unwrap();
 
-    state.save_display_setting_coalesced("showGrid", "true").unwrap();
-    assert!(state.display_persist.wait_idle_for_test(Duration::from_secs(3)));
+    state
+        .save_display_setting_coalesced("showGrid", "true")
+        .unwrap();
+    assert!(state
+        .display_persist
+        .wait_idle_for_test(Duration::from_secs(3)));
 
     assert_eq!(
         std::fs::read(&path).unwrap(),
@@ -279,7 +341,12 @@ fn external_modification_refuses_coalesced_display_write_and_preserves_disk() {
 #[test]
 fn coalesced_display_toggle_on_read_only_v2_keeps_history_and_body_verbatim() {
     let dir = TempDir::new().unwrap();
-    let path = write_v2(dir.path(), "ro.stalx", &simple_survey("RO"), &Extras::default());
+    let path = write_v2(
+        dir.path(),
+        "ro.stalx",
+        &simple_survey("RO"),
+        &Extras::default(),
+    );
     let text = std::fs::read_to_string(&path).unwrap();
     let patched = text
         .replacen(
@@ -296,19 +363,29 @@ fn coalesced_display_toggle_on_read_only_v2_keeps_history_and_body_verbatim() {
 
     let state = open(&path);
     assert!(state.read_only_reason().is_some());
-    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    state
+        .save_display_setting_coalesced("showGrid", "true")
+        .unwrap();
     state.flush_display_settings().unwrap();
 
     let after = std::fs::read_to_string(&path).unwrap();
     assert!(after.contains("\"showGrid\":true"), "{after}");
-    assert!(after.contains("\"history\":{\"undo\":[{\"future\":1}]}"), "{after}");
+    assert!(
+        after.contains("\"history\":{\"undo\":[{\"future\":1}]}"),
+        "{after}"
+    );
     assert!(after.contains("x-future-readonly"), "{after}");
 }
 
 #[test]
 fn coalesced_display_toggle_with_unsaved_edits_keeps_dirty_and_old_body_on_disk() {
     let dir = TempDir::new().unwrap();
-    let path = write_v2(dir.path(), "dirty.stalx", &simple_survey("Dirty"), &Extras::default());
+    let path = write_v2(
+        dir.path(),
+        "dirty.stalx",
+        &simple_survey("Dirty"),
+        &Extras::default(),
+    );
     let state = open(&path);
     let (line_id, shot_id) = {
         let p = state.get_project_state().unwrap();
@@ -325,16 +402,24 @@ fn coalesced_display_toggle_with_unsaved_edits_keeps_dirty_and_old_body_on_disk(
     assert!(edited.success);
     assert!(state.has_unsaved_changes());
 
-    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    state
+        .save_display_setting_coalesced("showGrid", "true")
+        .unwrap();
     state.flush_display_settings().unwrap();
 
     assert!(
         state.has_unsaved_changes(),
         "display flush must not clear unsaved survey dirty flag"
     );
-    let decoded = stalx_v2::decode(&std::fs::read(&path).unwrap(), &DecodeOptions::default()).unwrap();
+    let decoded =
+        stalx_v2::decode(&std::fs::read(&path).unwrap(), &DecodeOptions::default()).unwrap();
     assert_eq!(
-        decoded.extras.local.display.get("showGrid").map(String::as_str),
+        decoded
+            .extras
+            .local
+            .display
+            .get("showGrid")
+            .map(String::as_str),
         Some("true")
     );
     assert!(
@@ -346,7 +431,12 @@ fn coalesced_display_toggle_with_unsaved_edits_keeps_dirty_and_old_body_on_disk(
 #[test]
 fn coalesced_display_write_does_not_block_on_project_lock() {
     let dir = TempDir::new().unwrap();
-    let path = write_v2(dir.path(), "lock.stalx", &simple_survey("LockFree"), &Extras::default());
+    let path = write_v2(
+        dir.path(),
+        "lock.stalx",
+        &simple_survey("LockFree"),
+        &Extras::default(),
+    );
     let state = open(&path);
     state
         .display_persist
@@ -359,9 +449,13 @@ fn coalesced_display_write_does_not_block_on_project_lock() {
         .project
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    state.save_display_setting_coalesced("showGrid", "true").unwrap();
+    state
+        .save_display_setting_coalesced("showGrid", "true")
+        .unwrap();
     assert!(
-        state.display_persist.wait_idle_for_test(Duration::from_secs(3)),
+        state
+            .display_persist
+            .wait_idle_for_test(Duration::from_secs(3)),
         "background display writer must complete disk I/O without locking `project`"
     );
     drop(_held_project_guard);
@@ -375,7 +469,12 @@ fn coalesced_display_write_does_not_block_on_project_lock() {
 #[test]
 fn concurrent_edits_saves_and_coalesced_toggles_never_deadlock_or_lose_final_state() {
     let dir = TempDir::new().unwrap();
-    let path = write_v2(dir.path(), "race.stalx", &simple_survey("Race"), &Extras::default());
+    let path = write_v2(
+        dir.path(),
+        "race.stalx",
+        &simple_survey("Race"),
+        &Extras::default(),
+    );
     let state = Arc::new(open(&path));
     state
         .display_persist
@@ -417,8 +516,10 @@ fn concurrent_edits_saves_and_coalesced_toggles_never_deadlock_or_lose_final_sta
                 .unwrap();
         }
         // Final deterministic values: last-toggle-wins.
-        s2.save_display_setting_coalesced("showGrid", "true").unwrap();
-        s2.save_display_setting_coalesced("gridSpacing", "50").unwrap();
+        s2.save_display_setting_coalesced("showGrid", "true")
+            .unwrap();
+        s2.save_display_setting_coalesced("gridSpacing", "50")
+            .unwrap();
     });
 
     t_edits.join().unwrap();
@@ -483,7 +584,12 @@ fn p2_appstate_bench() {
         let first = p.lines()[0].start;
         p.set_placement(first, 0.0, 0.0).unwrap();
 
-        let path = write_v2(dir.path(), &format!("bench-{shots}.stalx"), &p, &Extras::default());
+        let path = write_v2(
+            dir.path(),
+            &format!("bench-{shots}.stalx"),
+            &p,
+            &Extras::default(),
+        );
         let file_bytes = std::fs::metadata(&path).unwrap().len();
         let state = open(&path);
         state
@@ -522,7 +628,9 @@ fn p2_appstate_bench() {
                 .unwrap();
         }
         let coal_caller_us = t_coal.elapsed().as_secs_f64() * 1e6;
-        assert!(state.display_persist.wait_idle_for_test(Duration::from_secs(5)));
+        assert!(state
+            .display_persist
+            .wait_idle_for_test(Duration::from_secs(5)));
         let (writes_after, _) = state.display_persist.stats();
         let coal_writes = writes_after - writes_before;
         let coal_io = coal_writes * file_bytes * 2;

@@ -181,9 +181,8 @@ impl CachedV2 {
     /// Prepare the updated [`CachedV2`] for a local-only rewrite without
     /// touching or copying the survey body.
     pub fn with_local(&self, extras: &Extras, keep_history: bool) -> Result<Self, EncodeError> {
-        let (header, summary_value, project_value) = self.header_with_speleodb(
-            extras.speleodb.as_ref().map(|l| l.project_id.as_str()),
-        )?;
+        let (header, summary_value, project_value) =
+            self.header_with_speleodb(extras.speleodb.as_ref().map(|l| l.project_id.as_str()))?;
 
         let mut sl = Vec::with_capacity(256);
         if let Some(link) = &extras.speleodb {
@@ -337,14 +336,9 @@ impl CachedV2 {
             &[("speleodb", speleodb_id)],
         )?;
         if replaced.as_slice() == &header_bytes[range.clone()] {
-            return Ok((
-                self.header.clone(),
-                Some(range),
-                self.project_value.clone(),
-            ));
+            return Ok((self.header.clone(), Some(range), self.project_value.clone()));
         }
-        let mut new_header =
-            Vec::with_capacity(header_bytes.len() - range.len() + replaced.len());
+        let mut new_header = Vec::with_capacity(header_bytes.len() - range.len() + replaced.len());
         new_header.extend_from_slice(&header_bytes[..range.start]);
         let new_summary_start = new_header.len();
         new_header.extend_from_slice(&replaced);
@@ -673,10 +667,7 @@ mod tests {
             rewrite_local_keeping_history(&original, &extras).unwrap()
         );
         assert_eq!(
-            parsed
-                .with_renamed_project("New Name")
-                .unwrap()
-                .to_bytes(),
+            parsed.with_renamed_project("New Name").unwrap().to_bytes(),
             rename_project(&original, "New Name").unwrap()
         );
     }
@@ -702,7 +693,14 @@ mod tests {
     #[test]
     fn hash_file_matches_read_across_chunk_boundaries_and_enforces_cap() {
         let dir = tempfile::tempdir().unwrap();
-        for size in [0usize, 17, 32 * 1024 - 1, 32 * 1024, 32 * 1024 + 1, 100 * 1024] {
+        for size in [
+            0usize,
+            17,
+            32 * 1024 - 1,
+            32 * 1024,
+            32 * 1024 + 1,
+            100 * 1024,
+        ] {
             let path = dir.path().join(format!("blob-{size}.bin"));
             let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
             std::fs::write(&path, &data).unwrap();

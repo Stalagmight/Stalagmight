@@ -469,16 +469,15 @@ impl AppState {
         } else {
             Mode::Normal
         };
-        let (mut bytes, layout) =
-            match crate::persistence::stalx_v2::encode_validated_with_layout(
-                validated, &extras, mode,
-            ) {
-                Ok((bytes, _, layout)) => (bytes, Some(layout)),
-                Err(e) => {
-                    tracing::error!(error = %e, "Encoding the project failed");
-                    return CommandResult::failure(format!("Can't save: {e}"));
-                }
-            };
+        let (mut bytes, layout) = match crate::persistence::stalx_v2::encode_validated_with_layout(
+            validated, &extras, mode,
+        ) {
+            Ok((bytes, _, layout)) => (bytes, Some(layout)),
+            Err(e) => {
+                tracing::error!(error = %e, "Encoding the project failed");
+                return CommandResult::failure(format!("Can't save: {e}"));
+            }
+        };
         // A SpeleoDB copy whose survey is BASE's again (an edit taken back) holds
         // no un-uploaded work: its mark goes with this write (S2).
         let (mark_cleared, layout) = if !detached {
@@ -580,7 +579,9 @@ impl AppState {
         }
         let written = bytes.len();
         let saved_v2 = match layout {
-            Some(layout) => SavedV2::Indexed(CachedV2::from_encoded(std::sync::Arc::from(bytes), layout)),
+            Some(layout) => {
+                SavedV2::Indexed(CachedV2::from_encoded(std::sync::Arc::from(bytes), layout))
+            }
             None => SavedV2::Raw(std::sync::Arc::from(bytes)),
         };
         if !to_open_file {

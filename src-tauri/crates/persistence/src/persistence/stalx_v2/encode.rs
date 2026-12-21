@@ -456,10 +456,15 @@ fn write_body(
         o.close();
         Ok(())
     })?;
-    records_iter(out, "stations", project.stations.values(), |out, station| {
-        write_station(out, station);
-        Ok(())
-    })?;
+    records_iter(
+        out,
+        "stations",
+        project.stations.values(),
+        |out, station| {
+            write_station(out, station);
+            Ok(())
+        },
+    )?;
     write_lines(out, project)?;
     records(out, "datums", &project.datums, |out, datum| {
         let at = |what: &str| format!("datum at station {} {what}", datum.station);
@@ -901,8 +906,8 @@ pub(super) fn line_credit(line: &Line) -> LineCredits<'_> {
         .enumerate()
         .max_by(|(_, (_, ca, ia)), (_, (_, cb, ib))| ca.cmp(cb).then(ib.cmp(ia)))
         .map(|(g, _)| g);
-    let differs = (groups.len() > 1)
-        .then(|| shot_group.iter().map(|&g| Some(g) != header).collect());
+    let differs =
+        (groups.len() > 1).then(|| shot_group.iter().map(|&g| Some(g) != header).collect());
     LineCredits {
         shared: header.and_then(|g| groups.swap_remove(g).0),
         differs,
