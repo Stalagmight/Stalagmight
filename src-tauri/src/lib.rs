@@ -2037,6 +2037,7 @@ pub fn run() {
             commands::recovery::list_backups,
             commands::recovery::restore_from_backup,
             commands::recovery::export_salvageable_data,
+            commands::recovery::save_salvaged_data,
             // Logging
             commands::logging::get_recent_logs,
             commands::logging::get_recent_logs_since,

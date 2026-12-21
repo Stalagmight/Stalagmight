@@ -58,6 +58,7 @@ function setupRecoveryMocks(page: Page): Promise<void> {
 
     overrides.restore_from_backup = 'File restored successfully from backup.';
 
+    overrides.save_salvaged_data = null;
     overrides.export_salvageable_data = {
       lineCount: 3,
       shotCount: 42,
@@ -78,6 +79,8 @@ function clearRecoveryMocks(page: Page): Promise<void> {
     delete overrides.list_backups;
     delete overrides.restore_from_backup;
     delete overrides.export_salvageable_data;
+    delete overrides.save_salvaged_data;
+    delete overrides['plugin:dialog|save'];
     (window as any).__MOCK_IPC_OVERRIDES__ = overrides;
   });
 }
@@ -370,5 +373,16 @@ test.describe('Corruption Recovery Dialog', () => {
     expect(stateAfter.otherState).toBe('loaded');
     expect(stateAfter.otherHasData).toBe(true);
     expect(stateAfter.repairedEntry?.line_count).toBe(2);
+  });
+
+  test('exports recovered JSON and shows the chosen destination', async ({ page }) => {
+    await page.evaluate(() => {
+      (window as any).__MOCK_IPC_OVERRIDES__['plugin:dialog|save'] = '/mock/recovered.json';
+    });
+    await openRecoveryDialog(page);
+    await page.getByTestId('recovery-export-salvage').click();
+    const dialog = page.getByTestId('corruption-recovery-dialog');
+    await expect(dialog).toContainText('Data Exported');
+    await expect(dialog).toContainText('/mock/recovered.json');
   });
 });

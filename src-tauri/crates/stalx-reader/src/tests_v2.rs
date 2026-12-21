@@ -650,3 +650,121 @@ fn a_sections_own_12_reads_apart_from_its_dotted_junction() {
             || [m.a, m.b] == [at(branch, 0), at(main, 12)]));
     super::tests::assert_names_unique_per_section(&survey);
 }
+
+/// MECI-01: `georeference()` treats the frame datum's GPS as local `(0, 0)`
+/// (solver v1) so a non-zero correction on the frame datum places the frame
+/// datum station at its corrected offset `local_to_gps(cx, cy, frame_gps)`
+/// (with `residual_m == hypot(cx, cy)`) and does NOT shift other datums by
+/// `-frame.correction`.
+#[test]
+fn georeference_does_not_shift_frame_datum_by_its_own_correction() {
+    use stalagmight_models::GpsCoordinates;
+    let mut p = Project::new("Geo", None);
+    let l1 = p
+        .add_line(meta("Main"), StartAt::New, vec![leg(90.0)])
+        .unwrap();
+    let s0 = p.line(l1).unwrap().start;
+    let frame_gps = GpsCoordinates::new(20.5, -87.25, 0.0).unwrap();
+    p.set_datum(s0, None, frame_gps, None).unwrap();
+    p.datums[0].correction = Some([10.0, -5.0]);
+
+    // Second disconnected component anchored by an uncorrected datum: its
+    // station must land on its own GPS without any `-frame.correction` shift.
+    let l2 = p
+        .add_line(meta("Other"), StartAt::New, vec![leg(0.0)])
+        .unwrap();
+    let s1 = p.line(l2).unwrap().start;
+    let other_gps = GpsCoordinates::new(20.501, -87.249, 0.0).unwrap();
+    p.set_datum(s1, None, other_gps, None).unwrap();
+
+    let bytes = encoded(&p);
+    let survey = read_bytes(&bytes, &with_stations()).unwrap();
+    let stations = survey.stations.as_ref().unwrap();
+
+    let pos0 = stations.iter().find(|st| st.station == at(l1, 0)).unwrap();
+    let (exp_lat0, exp_lon0) =
+        stalagmight_models::geo::local_to_gps(10.0, -5.0, &frame_gps).unwrap();
+    assert!(
+        (pos0.latitude.unwrap() - exp_lat0).abs() < 1e-9,
+        "frame datum lat mismatch: got {:?}, expected {exp_lat0}",
+        pos0.latitude
+    );
+    assert!(
+        (pos0.longitude.unwrap() - exp_lon0).abs() < 1e-9,
+        "frame datum lon mismatch: got {:?}, expected {exp_lon0}",
+        pos0.longitude
+    );
+    let frame_datum = survey
+        .zero_datums
+        .iter()
+        .find(|d| d.station == at(l1, 0))
+        .unwrap();
+    assert!(
+        (frame_datum.residual_m.unwrap() - 10.0_f64.hypot(-5.0)).abs() < 1e-6,
+        "frame datum residual should reflect its correction: {:?}",
+        frame_datum.residual_m
+    );
+
+    let pos1 = stations.iter().find(|st| st.station == at(l2, 0)).unwrap();
+    assert!(
+        (pos1.latitude.unwrap() - other_gps.latitude).abs() < 1e-6,
+        "other datum lat shifted by -frame.correction: {:?}",
+        pos1.latitude
+    );
+    assert!(
+        (pos1.longitude.unwrap() - other_gps.longitude).abs() < 1e-6,
+        "other datum lon shifted by -frame.correction: {:?}",
+        pos1.longitude
+    );
+}
+
+/// C1: a hub station with a large name referenced across many lines is refused
+/// with `ReadError::TooComplex { what: Limit::StationNames, .. }` before
+/// cloning strings.
+#[test]
+fn hub_station_name_amplification_is_refused_before_allocating() {
+    let mut p = Project::new("Amp", None);
+    let first = p
+        .add_line(meta("L0"), StartAt::New, vec![leg(0.0)])
+        .unwrap();
+    let hub = p.line(first).unwrap().start;
+    p.station_mut(hub).unwrap().name = "N".repeat(20 * 1024);
+    for i in 1..100 {
+        p.add_line(meta(&format!("L{i}")), StartAt::Station(hub), Vec::new())
+            .unwrap();
+    }
+    p.set_placement(hub, 0.0, 0.0).unwrap();
+    let bytes = encoded(&p);
+    // 100 lines * 20 KiB = 2 MiB > 1 MiB cap when max_file_bytes = 256 KiB.
+    let opts = ReadOptions::default().max_file_bytes(256 * 1024);
+    let err = read_bytes(&bytes, &opts).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ReadError::TooComplex {
+                what: Limit::StationNames,
+                ..
+            }
+        ),
+        "expected TooComplex(StationNames), got {err:?}"
+    );
+}
+
+/// M7: non-stalx binaries and UTF-8-BOM CSVs return `InvalidKind::NotSqlite`,
+/// while BOM-prefixed v2 `.stalx` files still return `InvalidKind::Corrupt`.
+#[test]
+fn bom_csv_and_non_stalx_return_not_sqlite_while_bom_stalx_is_corrupt() {
+    let bom_csv = b"\xef\xbb\xbfa,b,c\n1,2,3\n";
+    let err_csv = read_bytes(bom_csv, &ReadOptions::default()).unwrap_err();
+    assert_eq!(invalid_kind(&err_csv), Some(InvalidKind::NotSqlite));
+
+    let random_bin = b"\x89PNG\r\n\x1a\nnot a stalx";
+    let err_bin = read_bytes(random_bin, &ReadOptions::default()).unwrap_err();
+    assert_eq!(invalid_kind(&err_bin), Some(InvalidKind::NotSqlite));
+
+    let (p, _) = hub_project();
+    let mut bom_stalx = vec![0xef, 0xbb, 0xbf];
+    bom_stalx.extend_from_slice(&encoded(&p));
+    let err_bom = read_bytes(&bom_stalx, &ReadOptions::default()).unwrap_err();
+    assert_eq!(invalid_kind(&err_bom), Some(InvalidKind::Corrupt));
+}

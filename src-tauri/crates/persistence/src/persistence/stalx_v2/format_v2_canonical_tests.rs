@@ -105,9 +105,31 @@ impl Respeller {
                         keys.swap(i, j);
                     }
                     if top {
+                        const HEADER: [&str; 12] = [
+                            "format",
+                            "version",
+                            "solver",
+                            "requires",
+                            "conventions",
+                            "generator",
+                            "summary",
+                            "project",
+                            "settings",
+                            "counters",
+                            "speleodb",
+                            "local",
+                        ];
+                        // Keep `format`, `version` first, then all other header
+                        // keys (shuffled among themselves) before body keys
+                        // (shuffled among themselves), matching the header-before-body
+                        // contract (docs/file-format.md section 4).
                         keys.retain(|k| *k != "format" && *k != "version");
-                        keys.insert(0, map.keys().find(|k| *k == "version").unwrap());
-                        keys.insert(0, map.keys().find(|k| *k == "format").unwrap());
+                        let (mut header, body): (Vec<_>, Vec<_>) =
+                            keys.into_iter().partition(|k| HEADER.contains(&k.as_str()));
+                        header.insert(0, map.keys().find(|k| *k == "version").unwrap());
+                        header.insert(0, map.keys().find(|k| *k == "format").unwrap());
+                        header.extend(body);
+                        keys = header;
                     }
                 }
                 out.push('{');

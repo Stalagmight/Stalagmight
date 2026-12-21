@@ -374,11 +374,12 @@ pub struct StationName {
 /// - Every position of a junction has the same `x` and `y`. Legacy per-section
 ///   manual moves of an old file are applied (`z` can then differ per
 ///   section).
-/// - Horizontal georeference: the [`Survey::frame_datum`] station is the origin.
-///   Another station's latitude/longitude is the frame datum's, moved by
-///   `(x - frame.x)` metres east and `(y - frame.y)` metres north on the WGS84
-///   ellipsoid's local east/north plane at the frame datum, which is how the app
-///   placed every other datum relative to it.
+/// - Horizontal georeference: the [`Survey::frame_datum`]'s GPS is the local
+///   frame origin `(0, 0)` (solver v1). Every anchored station's
+///   latitude/longitude is the frame datum's GPS moved by `x` metres east and
+///   `y` metres north on the WGS84 ellipsoid's local east/north plane at the
+///   frame datum, preserving any non-zero correction recorded on the frame
+///   datum itself and matching the app's own geometry.
 /// - Only a station whose [`StationPosition::anchor`] is `Some` sits in a
 ///   component tied to a datum. A floating component (`anchor: None`) is placed
 ///   wherever the user put it, so its georeference is not meaningful.
@@ -662,14 +663,15 @@ impl Section {
 }
 
 /// Fill each anchored station's latitude/longitude and each datum's residual,
-/// both relative to the frame datum. Positions must be sorted by station.
+/// both relative to the frame datum's GPS origin `(0, 0)` (solver v1, MECI-01).
+/// Positions must be sorted by station.
 fn georeference(
     positions: &mut [StationPosition],
     datums: &mut [ZeroDatum],
     frame_datum: Option<StationId>,
     frame_gps: Option<&GpsCoordinates>,
 ) {
-    let (Some(frame), Some(frame_gps)) = (frame_datum, frame_gps) else {
+    let (Some(_frame), Some(frame_gps)) = (frame_datum, frame_gps) else {
         return;
     };
     let at = |positions: &[StationPosition], station: StationId| {
@@ -678,16 +680,11 @@ fn georeference(
             .ok()
             .map(|i| (positions[i].x, positions[i].y))
     };
-    let Some((fx, fy)) = at(positions, frame) else {
-        return;
-    };
     for p in positions.iter_mut() {
         if p.anchor.is_none() {
             continue;
         }
-        if let Some((lat, lon)) =
-            stalagmight_models::geo::local_to_gps(p.x - fx, p.y - fy, frame_gps)
-        {
+        if let Some((lat, lon)) = stalagmight_models::geo::local_to_gps(p.x, p.y, frame_gps) {
             p.latitude = Some(lat);
             p.longitude = Some(lon);
         }
@@ -700,7 +697,7 @@ fn georeference(
             continue;
         };
         let (east, north) = stalagmight_models::geo::gps_to_local(&gps, frame_gps);
-        d.residual_m = Some((x - fx - east).hypot(y - fy - north));
+        d.residual_m = Some((x - east).hypot(y - north));
     }
 }
 
@@ -780,4 +777,40 @@ impl Shot {
                 .map(|d| d.format("%Y-%m-%d").to_string()),
         }
     }
+}
+
+/// Cap cumulative bytes that `Survey::from_model` will clone into
+/// `Survey::station_names` before allocating any strings (C1): a valid ~13 MiB
+/// v2 file with one hub station holding a 10 MiB name on 100k zero-shot lines
+/// would otherwise amplify to ~1 TiB and abort the process.
+pub(crate) fn check_station_name_bytes(
+    project: &Project,
+    max_file_bytes: u64,
+) -> Result<(), crate::ReadError> {
+    const HARD_CAP: u64 = 64 * 1024 * 1024;
+    let cap = max_file_bytes
+        .saturating_mul(4)
+        .min(HARD_CAP)
+        .max(1024 * 1024);
+    let shown = project.shown_index();
+    let mut total: u64 = 0;
+    for line in project.lines() {
+        for id in line.stations() {
+            let Some(station) = project.station(shown.shown(id)) else {
+                continue;
+            };
+            if station.name.is_empty() {
+                continue;
+            }
+            total = total.saturating_add(station.name.len() as u64);
+            if total > cap {
+                return Err(crate::ReadError::TooComplex {
+                    what: crate::Limit::StationNames,
+                    count: usize::try_from(total).unwrap_or(usize::MAX),
+                    max: usize::try_from(cap).unwrap_or(usize::MAX),
+                });
+            }
+        }
+    }
+    Ok(())
 }

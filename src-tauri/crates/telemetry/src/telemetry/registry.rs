@@ -159,6 +159,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.save_display_setting",
     "command.save_dive_plan",
     "command.save_project",
+    "command.save_salvaged_data",
     // Recent-projects rename-by-path command (recent-projects metadata panel;
     // project need not be open).
     "command.set_project_name_for_path",
@@ -1262,7 +1263,8 @@ mod tests {
         //   + 2 binary refresh and adjusted coords IPC:
         //       command.get_project_state_binary,
         //       command.get_adjusted_stations_binary = 762.
-        assert_eq!(EVENT_NAMES.len(), 762);
+        //   + 1 atomic recovery export: command.save_salvaged_data = 763.
+        assert_eq!(EVENT_NAMES.len(), 763);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

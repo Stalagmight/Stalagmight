@@ -29,34 +29,46 @@ pub(super) fn reachable<'a, I>(
 where
     I: IntoIterator<Item = &'a IgnoredWarning>,
 {
-    let all: Vec<&'a IgnoredWarning> = ignores.into_iter().collect();
-    if all.is_empty() {
-        return all;
+    let items: Vec<&'a IgnoredWarning> = ignores.into_iter().collect();
+    if items.is_empty() {
+        return Vec::new();
     }
-    // Check only the UUIDs actually named by `ignores` instead of cloning every
-    // shot UUID in the project into a HashSet<String>.
-    let mut missing: HashSet<&str> = all.iter().map(|w| w.shot.as_str()).collect();
-    let mut live_uuids: HashSet<&str> = HashSet::with_capacity(missing.len());
+    // Scan lines once against a transient `HashSet<&str>` with early exit
+    // instead of building and permanently pinning `Project::shot_uuids()`
+    // (~20 MB BTreeMap at 100k shots; outperforms ShotUuidIndex::build up to
+    // 100k ignores with zero steady-state RAM, OPT-01 / H9).
+    let mut wanted: HashSet<&str> = items.iter().map(|w| w.shot.as_str()).collect();
+    let mut live_set: HashSet<&str> = HashSet::with_capacity(wanted.len());
     'scan: for line in project.lines() {
         for shot in &line.shots {
-            if let Some(found) = missing.take(shot.uuid.as_str()) {
-                live_uuids.insert(found);
-                if missing.is_empty() {
+            if let Some(found) = wanted.take(shot.uuid.as_str()) {
+                live_set.insert(found);
+                if wanted.is_empty() {
                     break 'scan;
                 }
             }
         }
     }
-    if missing.is_empty() {
-        return all;
+    let live: Vec<bool> = items
+        .iter()
+        .map(|w| live_set.contains(w.shot.as_str()))
+        .collect();
+    let mut missing_shots: Vec<&'a str> = Vec::new();
+    for (w, &is_live) in items.iter().zip(&live) {
+        if !is_live {
+            missing_shots.push(w.shot.as_str());
+        }
     }
-    let (live, gone): (Vec<&IgnoredWarning>, Vec<&IgnoredWarning>) = all
+    if missing_shots.is_empty() {
+        return items;
+    }
+    let named = named_in_history(missing_shots.into_iter(), history);
+    // Preserve exact input/file order (COR-2).
+    items
         .into_iter()
-        .partition(|w| live_uuids.contains(w.shot.as_str()));
-    let named = named_in_history(gone.iter().map(|w| w.shot.as_str()), history);
-    let mut kept = live;
-    kept.extend(gone.into_iter().filter(|w| named.contains(w.shot.as_str())));
-    kept
+        .zip(live)
+        .filter_map(|(w, is_live)| (is_live || named.contains(w.shot.as_str())).then_some(w))
+        .collect()
 }
 
 /// Which of `wanted` some entry of `history` holds as a JSON string. One
@@ -66,19 +78,29 @@ fn named_in_history<'a>(
     wanted: impl Iterator<Item = &'a str>,
     history: &[&[RawJson]],
 ) -> HashSet<&'a str> {
-    let escaped: HashMap<Vec<u8>, &'a str> = wanted
-        .map(|uuid| {
-            let mut quoted = Vec::with_capacity(uuid.len() + 2);
-            string(&mut quoted, uuid);
-            (quoted[1..quoted.len() - 1].to_vec(), uuid)
-        })
-        .collect();
+    let mut escaped: HashMap<Vec<u8>, &'a str> = HashMap::new();
+    let mut min_len = usize::MAX;
+    let mut max_len = 0usize;
+    for uuid in wanted {
+        let mut quoted = Vec::with_capacity(uuid.len() + 2);
+        string(&mut quoted, uuid);
+        let inner = quoted[1..quoted.len() - 1].to_vec();
+        min_len = min_len.min(inner.len());
+        max_len = max_len.max(inner.len());
+        escaped.insert(inner, uuid);
+    }
     let mut found = HashSet::new();
+    if escaped.is_empty() {
+        return found;
+    }
     for entry in history.iter().flat_map(|entries| entries.iter()) {
         if found.len() == escaped.len() {
             break;
         }
         for token in string_tokens(entry.as_str().as_bytes()) {
+            if token.len() < min_len || token.len() > max_len {
+                continue;
+            }
             if let Some(uuid) = escaped.get(token) {
                 found.insert(*uuid);
             }
@@ -88,23 +110,24 @@ fn named_in_history<'a>(
 }
 
 /// The raw (still escaped) contents of every string in the JSON text `bytes`,
-/// keys included. `bytes` is well formed, so a quote outside a string opens
-/// one and the first unescaped quote after it closes it.
+/// keys included (OPT-01: SIMD-accelerated quote/escape scanning via `memchr`).
 fn string_tokens(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut at = 0;
     std::iter::from_fn(move || {
-        let open = at + bytes.get(at..)?.iter().position(|&b| b == b'"')?;
+        let open = at + memchr::memchr(b'"', bytes.get(at..)?)?;
         let mut i = open + 1;
-        while let Some(&b) = bytes.get(i) {
-            match b {
-                b'\\' => i += 2,
-                b'"' => break,
-                _ => i += 1,
+        while i < bytes.len() {
+            let off = memchr::memchr2(b'"', b'\\', &bytes[i..])?;
+            i += off;
+            if bytes[i] == b'\\' {
+                i += 2;
+            } else {
+                let token = &bytes[open + 1..i];
+                at = i + 1;
+                return Some(token);
             }
         }
-        let token = bytes.get(open + 1..i)?;
-        at = i + 1;
-        Some(token)
+        None
     })
 }
 

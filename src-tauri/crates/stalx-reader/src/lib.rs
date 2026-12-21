@@ -465,6 +465,10 @@ pub fn read_file_with(path: &Path, options: &ReadOptions) -> Result<Survey, Read
 }
 
 /// Read a `.stalx` file held in memory (e.g. an upload).
+///
+/// JSON v2 inputs (and non-SQLite error paths like BOM/truncated JSON) are
+/// decoded directly from `bytes` with zero disk I/O (OPT-03 / U-02); only
+/// legacy SQLite files stage a private temp copy for `rusqlite`.
 pub fn read_bytes(bytes: &[u8], options: &ReadOptions) -> Result<Survey, ReadError> {
     contain_panics(|| {
         if bytes.len() as u64 > options.max_file_bytes {
@@ -472,11 +476,47 @@ pub fn read_bytes(bytes: &[u8], options: &ReadOptions) -> Result<Survey, ReadErr
                 max: options.max_file_bytes,
             });
         }
-        let dir = private_dir(options)?;
-        let copy = dir.path().join("project.stalx");
-        std::fs::File::create(&copy)?.write_all(bytes)?;
-        read_copy(&copy, options)
+        let expires = deadline_instant(options.deadline);
+        match sniff(bytes) {
+            Format::Legacy => {
+                let dir = private_dir(options)?;
+                let copy = dir.path().join("project.stalx");
+                std::fs::File::create(&copy)?.write_all(bytes)?;
+                sqlite::read(&copy, options, expires)
+            }
+            Format::V2 => json::read_bytes(bytes, options, expires),
+            Format::Unknown => {
+                if looks_like_v2_or_bom_stalx(bytes) {
+                    json::read_bytes(bytes, options, expires)
+                } else {
+                    Err(ReadError::invalid(
+                        InvalidKind::NotSqlite,
+                        "not a Stalagmight project",
+                    ))
+                }
+            }
+        }
     })
+}
+
+fn deadline_instant(deadline: Duration) -> Instant {
+    Instant::now()
+        .checked_add(deadline)
+        .unwrap_or_else(|| Instant::now() + Duration::from_secs(365 * 86_400))
+}
+
+/// True when an `Unknown`-sniffed prefix may still be a damaged/BOM-prefixed
+/// v2 `.stalx` (so the JSON decoder can emit its specific `Corrupt` reason),
+/// false for arbitrary non-stalx binaries or BOM-prefixed CSV/text files (M7).
+fn looks_like_v2_or_bom_stalx(head: &[u8]) -> bool {
+    if let Some(after_bom) = head.strip_prefix(&[0xef, 0xbb, 0xbf]) {
+        return sniff(after_bom) == Format::V2;
+    }
+    let first = head
+        .iter()
+        .copied()
+        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
+    first == Some(b'{')
 }
 
 /// A panic anywhere in the read becomes [`ReadError::Internal`] instead of
@@ -510,7 +550,7 @@ const SNIFF_BYTES: u64 = 4096;
 fn read_copy(copy: &Path, options: &ReadOptions) -> Result<Survey, ReadError> {
     // ONE clock for the whole read: each SQLite connection gets only what is left,
     // and every later phase checks it before starting.
-    let expires = Instant::now() + options.deadline;
+    let expires = deadline_instant(options.deadline);
     let mut head = Vec::new();
     std::fs::File::open(copy)?
         .take(SNIFF_BYTES)
@@ -518,10 +558,18 @@ fn read_copy(copy: &Path, options: &ReadOptions) -> Result<Survey, ReadError> {
     match sniff(&head) {
         Format::Legacy => sqlite::read(copy, options, expires),
         Format::V2 => json::read(copy, options, expires),
-        Format::Unknown => Err(ReadError::invalid(
-            InvalidKind::NotSqlite,
-            "neither an SQLite database nor a JSON .stalx",
-        )),
+        Format::Unknown => {
+            // Avoid reading up to 64 MiB of arbitrary non-stalx binaries or
+            // BOM-prefixed CSVs before rejecting at byte 0 (M7).
+            if looks_like_v2_or_bom_stalx(&head) {
+                json::read(copy, options, expires)
+            } else {
+                Err(ReadError::invalid(
+                    InvalidKind::NotSqlite,
+                    "not a Stalagmight project",
+                ))
+            }
+        }
     }
 }
 

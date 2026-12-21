@@ -4770,6 +4770,8 @@ dependencies = [
  "anyhow",
  "chrono",
  "flate2",
+ "itoa",
+ "memchr",
  "rusqlite",
  "ryu",
  "serde",

@@ -190,6 +190,17 @@ fn repair_v2(path: &Path, bytes: &[u8], fingerprint: &Fingerprint) -> Result<Rep
             }
         ));
     }
+    if report
+        .extras
+        .as_ref()
+        .is_some_and(|extras| extras.read_only.is_some())
+    {
+        return Err(
+            "Repair failed: the file was made with a newer Stalagmight, which can repair it \
+             without losing what this version does not understand"
+                .to_string(),
+        );
+    }
     let Some(mut project) = project else {
         tracing::warn!(
             repairs = report.repairs.len(),
@@ -206,17 +217,6 @@ fn repair_v2(path: &Path, bytes: &[u8], fingerprint: &Fingerprint) -> Result<Rep
             ),
         });
     };
-    if report
-        .extras
-        .as_ref()
-        .is_some_and(|extras| extras.read_only.is_some())
-    {
-        return Err(
-            "Repair failed: the file was made with a newer Stalagmight, which can repair it \
-             without losing what this version does not understand"
-                .to_string(),
-        );
-    }
     if report.repairs.is_empty() {
         return Ok(RepairResult {
             success: true,

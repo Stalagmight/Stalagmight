@@ -14,27 +14,53 @@ use crate::{
     LoadedCounts, ReadError, ReadOptions, Survey,
 };
 
-/// Read a JSON `.stalx` copy (already sniffed as one).
+/// Read a JSON `.stalx` copy from disk.
 pub(crate) fn read(
     copy: &Path,
     options: &ReadOptions,
     expires: Instant,
 ) -> Result<Survey, ReadError> {
     remaining(expires)?;
-    // The copy is already capped at `max_file_bytes`.
-    let bytes = std::fs::read(copy)?;
+    // The copy is already capped at `max_file_bytes`. Drop the raw bytes
+    // immediately after decode so up to `max_file_bytes` (64 MiB) is not held
+    // resident across upgrade and solver passes (M7).
+    let decoded = {
+        let bytes = std::fs::read(copy)?;
+        decode_v2(&bytes, options, expires)?
+    };
+    finish_decoded(decoded, options, expires)
+}
+
+/// Read a JSON `.stalx` directly from in-memory bytes (zero disk I/O).
+pub(crate) fn read_bytes(
+    bytes: &[u8],
+    options: &ReadOptions,
+    expires: Instant,
+) -> Result<Survey, ReadError> {
+    remaining(expires)?;
+    let decoded = decode_v2(bytes, options, expires)?;
+    finish_decoded(decoded, options, expires)
+}
+
+fn decode_v2(bytes: &[u8], options: &ReadOptions, expires: Instant) -> Result<Decoded, ReadError> {
     // The deadline reaches into the decode: an earlier file's upgrade runs
     // there, between whose steps it is checked.
-    let mut decoded = decode(
-        &bytes,
+    decode(
+        bytes,
         &DecodeOptions {
             max_file_bytes: options.max_file_bytes,
             limits: decoder_limits(options.count_limits),
             deadline: Some(expires),
         },
     )
-    .map_err(decode_error)?;
-    drop(bytes);
+    .map_err(decode_error)
+}
+
+fn finish_decoded(
+    mut decoded: Decoded,
+    options: &ReadOptions,
+    expires: Instant,
+) -> Result<Survey, ReadError> {
     // A file an earlier build of version 2 wrote reads as the app shows it
     // (plan 2026-11-23 RS 8.2): its junctions and closures by the kept
     // stations rules, not as written.
@@ -59,6 +85,7 @@ fn survey_of(
         },
         options.count_limits,
     )?;
+    crate::survey::check_station_name_bytes(project, options.max_file_bytes)?;
     validate_datums(project.datums.iter().map(|d| {
         (
             d.gps.latitude,

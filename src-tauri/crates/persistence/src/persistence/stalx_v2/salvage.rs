@@ -276,6 +276,26 @@ pub(super) fn run(bytes: &[u8]) -> (Option<Project>, SalvageReport) {
             return (None, report);
         }
     };
+    // Newer-version / read-only files must never be mutated by salvage: a
+    // newer required feature or tier-1 record field may explain any violation
+    // and salvage would silently strip data this build does not understand
+    // (ROBUST-08).
+    if let Some(reason) = &doc.extras.read_only {
+        report.error = Some(if !reason.unknown_features.is_empty() {
+            DecodeError::NewerFeatures {
+                features: reason.unknown_features.clone(),
+                violations: Vec::new(),
+            }
+        } else {
+            DecodeError::BadValue {
+                at: "the file".to_string(),
+                message: reason.to_string(),
+            }
+        });
+        report.extras = Some(doc.extras);
+        report.notes = doc.notes;
+        return (None, report);
+    }
     let mut earlier = doc.earlier;
     let (mut project, extras, notes) = match doc.assemble(Some(&mut report.repairs)) {
         Ok(parts) => parts,

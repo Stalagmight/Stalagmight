@@ -367,14 +367,6 @@ impl Crafted<'_> {
         let sides = self.sides.len() as u64;
         let side_station = |k: u64| self.shots + 1 + k;
         let mut next = self.shots + 1 + sides;
-        let mut t = format!(
-            "{{\"format\":\"stalx\",\"version\":2,\"solver\":1,{requires},\n\
-             \"conventions\":{{\"length\":\"m\",\"angles\":\"deg\",\"azimuth\":\"cw-from-north\",\
-             \"inclination\":\"+down\",\"depth\":\"+down\",\"local\":\"enu-m\",\"gps\":\"wgs84-deg\",\
-             \"temperature\":\"degC\"}},\n\
-             \"project\":{{\"name\":\"x\",\"created\":\"2025-01-01T00:00:00Z\",\
-             \"modified\":\"2025-01-01T00:00:00Z\"}},\n\"stations\":["
-        );
         let mut rows = Vec::new();
         let stations = next;
         for id in 0..stations {
@@ -390,13 +382,19 @@ impl Crafted<'_> {
                 None => rows.push(format!("[{id},{name}]")),
             }
         }
-        t.push_str(&rows.join(",\n"));
-        let _ = write!(
-            t,
-            "\n],\n\"counters\":{{\"station\":{next},\"closure\":{},\"section\":0}},\n\"lines\":[\n\
-             {{\"id\":0,\"color\":\"#000\",\"start\":0}}",
+        let mut t = format!(
+            "{{\"format\":\"stalx\",\"version\":2,\"solver\":1,{requires},\n\
+             \"conventions\":{{\"length\":\"m\",\"angles\":\"deg\",\"azimuth\":\"cw-from-north\",\
+             \"inclination\":\"+down\",\"depth\":\"+down\",\"local\":\"enu-m\",\"gps\":\"wgs84-deg\",\
+             \"temperature\":\"degC\"}},\n\
+             \"project\":{{\"name\":\"x\",\"created\":\"2025-01-01T00:00:00Z\",\
+             \"modified\":\"2025-01-01T00:00:00Z\"}},\n\
+             \"counters\":{{\"station\":{next},\"closure\":{},\"section\":0}},\n\
+             \"stations\":[",
             self.closures.len() + 1
         );
+        t.push_str(&rows.join(",\n"));
+        t.push_str("\n],\n\"lines\":[\n{\"id\":0,\"color\":\"#000\",\"start\":0}");
         for i in 0..self.shots {
             let _ = write!(t, ",\n[\"u{i}\",{},1.0,0.0,0.0,0.0,0.0]", i + 1);
         }
@@ -640,13 +638,16 @@ fn record_lines_are_counted_as_they_arrive() {
 /// alias of its own (`a{k}`, naming line k); after those the hub holds
 /// `history` aliases naming no line (history records once read).
 fn hub_text(sides: u64, history: u64) -> String {
+    let total_next = sides + 2 + sides + history;
     let mut t = format!(
         "{{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[],\n\
          \"conventions\":{{\"length\":\"m\",\"angles\":\"deg\",\"azimuth\":\"cw-from-north\",\
          \"inclination\":\"+down\",\"depth\":\"+down\",\"local\":\"enu-m\",\"gps\":\"wgs84-deg\",\
          \"temperature\":\"degC\"}},\n\
          \"project\":{{\"name\":\"x\",\"created\":\"2025-01-01T00:00:00Z\",\
-         \"modified\":\"2025-01-01T00:00:00Z\"}},\n\"stations\":[\n[0,\"0\",{{\"aliases\":["
+         \"modified\":\"2025-01-01T00:00:00Z\"}},\n\
+         \"counters\":{{\"station\":{total_next},\"closure\":0,\"section\":0}},\n\
+         \"stations\":[\n[0,\"0\",{{\"aliases\":["
     );
     let mut next = sides + 2;
     for k in 1..=sides {
@@ -662,11 +663,7 @@ fn hub_text(sides: u64, history: u64) -> String {
     for k in 1..=sides {
         let _ = write!(t, ",\n[{},\"s{k}\"]", k + 1);
     }
-    let _ = write!(
-        t,
-        "\n],\n\"counters\":{{\"station\":{next},\"closure\":0,\"section\":0}},\n\"lines\":[\n\
-         {{\"id\":0,\"color\":\"#000\",\"start\":0}},\n[\"u0\",1,1.0,0.0,0.0,0.0,0.0]"
-    );
+    t.push_str("\n],\n\"lines\":[\n{\"id\":0,\"color\":\"#000\",\"start\":0},\n[\"u0\",1,1.0,0.0,0.0,0.0,0.0]");
     for k in 1..=sides {
         let _ = write!(
             t,
@@ -814,7 +811,10 @@ fn records_naming_one_line(records: u64) -> String {
          \"inclination\":\"+down\",\"depth\":\"+down\",\"local\":\"enu-m\",\"gps\":\"wgs84-deg\",\
          \"temperature\":\"degC\"}},\n\
          \"project\":{{\"name\":\"x\",\"created\":\"2025-01-01T00:00:00Z\",\
-         \"modified\":\"2025-01-01T00:00:00Z\"}},\n\"stations\":[\n[0,\"0\",{{\"archived\":["
+         \"modified\":\"2025-01-01T00:00:00Z\"}},\n\
+         \"counters\":{{\"station\":{},\"closure\":0,\"section\":0}},\n\
+         \"stations\":[\n[0,\"0\",{{\"archived\":[",
+        10 + records
     );
     for i in 0..records {
         let sep = if i == 0 { "" } else { "," };
@@ -824,14 +824,12 @@ fn records_naming_one_line(records: u64) -> String {
             10 + i
         );
     }
-    let _ = write!(
-        t,
-        "]}}],\n[1,\"1\"],\n[2,\"2\"]\n],\n\
-         \"counters\":{{\"station\":{},\"closure\":0,\"section\":0}},\n\"lines\":[\n\
-         {{\"id\":0,\"color\":\"#000\",\"start\":0}},\n[\"u0\",1,1.0,0.0,0.0,0.0,0.0],\n\
-         {{\"id\":1,\"color\":\"#000\",\"start\":0}},\n[\"u1\",2,1.0,90.0,0.0,0.0,0.0]\n],\n\
-         \"placements\":[{{\"station\":0,\"x\":0.0,\"y\":0.0}}],\n\"end\":true}}\n",
-        10 + records
+    t.push_str(
+        "]}],\n[1,\"1\"],\n[2,\"2\"]\n],\n\
+         \"lines\":[\n\
+         {\"id\":0,\"color\":\"#000\",\"start\":0},\n[\"u0\",1,1.0,0.0,0.0,0.0,0.0],\n\
+         {\"id\":1,\"color\":\"#000\",\"start\":0},\n[\"u1\",2,1.0,90.0,0.0,0.0,0.0]\n],\n\
+         \"placements\":[{\"station\":0,\"x\":0.0,\"y\":0.0}],\n\"end\":true}\n",
     );
     t
 }

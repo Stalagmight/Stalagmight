@@ -101,6 +101,17 @@ impl Fingerprint {
     pub fn same_content(&self, other: &Self) -> bool {
         self.len == other.len && self.sha256 == other.sha256
     }
+
+    /// Stream SHA-256 directly from an already-open `File` without buffering
+    /// the whole file in memory (OPT-02 / H6).
+    fn hash_open_file(file: File, max_bytes: u64) -> std::io::Result<Self> {
+        let metadata = file.metadata()?;
+        if metadata.len() > max_bytes {
+            return Err(too_large_error(max_bytes));
+        }
+        let modified = metadata.modified().ok();
+        fingerprint_stream(file, &[], modified, max_bytes)
+    }
 }
 
 /// Result of header-first sniffing a project file with fingerprinting:
@@ -482,8 +493,7 @@ impl fmt::Display for WriteError {
 
 impl std::error::Error for WriteError {}
 
-/// `<dest>.tmp` (`cave.stalx` saves through `cave.stalx.tmp`, the name the
-/// recovery listing looks for).
+/// `<dest>.tmp` (`cave.stalx` legacy recovery name).
 pub fn temp_path(dest: &Path) -> PathBuf {
     let mut name = dest
         .file_name()
@@ -493,16 +503,127 @@ pub fn temp_path(dest: &Path) -> PathBuf {
     dest.with_file_name(name)
 }
 
-/// Whether `path` still holds the content `expected` describes: the size
-/// first (no read when it differs), then the hash of a file of the same size.
+/// Length-bounded unique sibling temp path (`<prefix>.<pid>.<seq>.<rand>.tmp`
+/// <= 255 bytes) so concurrent writers never clobber each other's in-flight
+/// temp file, long UTF-8 filenames never overflow Linux/Windows `NAME_MAX = 255`
+/// (H6), and shared directories resist predictable-name pre-creation DoS.
+fn unique_temp_path(dest: &Path, seq: u64) -> (PathBuf, String) {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher as _, Hasher as _};
+
+    const MAX_COMPONENT_BYTES: usize = 255;
+    let pid = std::process::id();
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(seq);
+    hasher.write_u32(pid);
+    let rand_tag = (hasher.finish() as u32) & 0xffff_ffff;
+    let suffix = format!(".{pid}.{seq}.{rand_tag:08x}.tmp");
+    let max_prefix = MAX_COMPONENT_BYTES.saturating_sub(suffix.len());
+    let raw = dest
+        .file_name()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let prefix = if raw.len() <= max_prefix {
+        raw.as_ref()
+    } else {
+        let mut cut = max_prefix;
+        while cut > 0 && !raw.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        &raw[..cut]
+    };
+    (
+        dest.with_file_name(format!("{prefix}{suffix}")),
+        prefix.to_owned(),
+    )
+}
+
+/// Remove superseded temp siblings for `dest` after `place()` succeeds:
+/// - legacy `<dest>.tmp` (if not a directory);
+/// - `<prefix>.<pid>.<seq>.<rand>.tmp` from our own PID (safe because
+///   `PathWriteLock` serializes all in-process writers to `dest`), or on Linux
+///   from a dead PID (checked via `/proc/<pid>`), or on Unix any sibling hard
+///   link sharing `dest`'s exact `(dev, ino)` left behind after a crashed
+///   `Guard::Absent` hard-link.
+fn sweep_stale_temps(dest: &Path, legacy_temp: &Path, prefix: &str) {
+    if std::fs::symlink_metadata(legacy_temp).is_ok_and(|m| !m.is_dir()) {
+        let _ = std::fs::remove_file(legacy_temp);
+    }
+    let dir = match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    #[cfg(unix)]
+    let dest_id = {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::symlink_metadata(dest)
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    };
+    let my_pid = std::process::id();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let Some(rest) = name_str
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_prefix('.'))
+            .and_then(|s| s.strip_suffix(".tmp"))
+        else {
+            continue;
+        };
+        // A numeric prefix alone can belong to another program's backup.
+        // Match exactly the decimal PID, decimal sequence and eight hex digits
+        // emitted by unique_temp_path before considering any unlink.
+        let mut parts = rest.split('.');
+        let (Some(pid), Some(seq), Some(tag)) = (
+            parts.next().and_then(|s| s.parse::<u32>().ok()),
+            parts.next().and_then(|s| s.parse::<u64>().ok()),
+            parts.next().and_then(|s| u32::from_str_radix(s, 16).ok()),
+        ) else {
+            continue;
+        };
+        if rest != format!("{pid}.{seq}.{tag:08x}") {
+            continue;
+        }
+        let candidate = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        if meta.is_dir() {
+            continue;
+        }
+        #[cfg(unix)]
+        let same_inode = {
+            use std::os::unix::fs::MetadataExt as _;
+            dest_id.is_some_and(|(dev, ino)| meta.dev() == dev && meta.ino() == ino)
+        };
+        #[cfg(not(unix))]
+        let same_inode = false;
+        #[cfg(target_os = "linux")]
+        let dead_pid = pid != my_pid && !Path::new(&format!("/proc/{pid}")).exists();
+        #[cfg(not(target_os = "linux"))]
+        let dead_pid = false;
+        if pid == my_pid || same_inode || dead_pid {
+            let _ = std::fs::remove_file(&candidate);
+        }
+    }
+}
+
+/// Whether `path` still holds the content `expected` describes: opens `path`
+/// once so a concurrent delete cannot misclassify as `WriteError::Io`, checks
+/// size first (no read when it differs), then streams SHA-256 directly from
+/// the open handle (zero full-file heap allocation, OPT-02 / H6).
 pub fn check_unchanged(path: &Path, expected: &Fingerprint) -> Result<(), WriteError> {
     let guard_error = |error: std::io::Error| WriteError::Io {
         stage: Stage::Guard,
         path: path.to_path_buf(),
         error,
     };
-    let len = match std::fs::metadata(path) {
-        Ok(metadata) => metadata.len(),
+    let file = match File::open(path) {
+        Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(WriteError::ExternallyModified {
                 path: path.to_path_buf(),
@@ -511,6 +632,7 @@ pub fn check_unchanged(path: &Path, expected: &Fingerprint) -> Result<(), WriteE
         }
         Err(error) => return Err(guard_error(error)),
     };
+    let len = file.metadata().map_err(guard_error)?.len();
     let changed = || WriteError::ExternallyModified {
         path: path.to_path_buf(),
         found_len: Some(len),
@@ -518,7 +640,7 @@ pub fn check_unchanged(path: &Path, expected: &Fingerprint) -> Result<(), WriteE
     if len != expected.len {
         return Err(changed());
     }
-    match Fingerprint::hash_file(path, expected.len) {
+    match Fingerprint::hash_open_file(file, expected.len) {
         Ok(found) if found.same_content(expected) => Ok(()),
         Ok(_) => Err(changed()),
         // Grew between the size check and the read.
@@ -579,8 +701,8 @@ pub fn write_atomic(
 }
 
 /// Leaf per-path lock serializing concurrent in-process `write_atomic` calls
-/// targeting the same `<dest>.tmp` sibling file without restricting concurrent
-/// writes to different destinations.
+/// targeting the same destination without restricting concurrent writes to
+/// different destinations.
 struct PathWriteLock {
     key: PathBuf,
     lock: Arc<Mutex<()>>,
@@ -642,28 +764,52 @@ pub fn write_atomic_slices(
     parts: &[&[u8]],
     guard: Guard<'_>,
 ) -> Result<Fingerprint, WriteError> {
+    static NEXT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path_lock = acquire_path_write_lock(dest);
     let _path_guard = path_lock
         .lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     precheck_guard_metadata(dest, guard)?;
-    let temp = temp_path(dest);
+    let legacy_temp = temp_path(dest);
     let io = |stage: Stage, path: &Path| {
         let path = path.to_path_buf();
         move |error: std::io::Error| WriteError::Io { stage, path, error }
     };
-    // A leftover from an interrupted save (or anything planted there): the
-    // name is ours. `remove_file` removes a symlink itself, never its target.
-    if std::fs::symlink_metadata(&temp).is_ok() {
-        std::fs::remove_file(&temp).map_err(io(Stage::CreateTemp, &temp))?;
+    // Respect an obstacle directory planted at `<dest>.tmp` (recovery / crash
+    // tests) without unlinking any preexisting file there.
+    if std::fs::symlink_metadata(&legacy_temp).is_ok_and(|m| m.is_dir()) {
+        return Err(WriteError::Io {
+            stage: Stage::CreateTemp,
+            path: legacy_temp,
+            error: std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "temporary path is blocked by a directory",
+            ),
+        });
     }
-    failpoint(Stage::CreateTemp).map_err(io(Stage::CreateTemp, &temp))?;
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(io(Stage::CreateTemp, &temp))?;
+    failpoint(Stage::CreateTemp).map_err(io(Stage::CreateTemp, &legacy_temp))?;
+    let (temp, prefix, file) = {
+        let mut attempt = 0u32;
+        loop {
+            let seq = NEXT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let (candidate, prefix) = unique_temp_path(dest, seq);
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
+            }
+            match opts.open(&candidate) {
+                Ok(file) => break (candidate, prefix, file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
+                    attempt += 1;
+                }
+                Err(e) => return Err(io(Stage::CreateTemp, &candidate)(e)),
+            }
+        }
+    };
     #[cfg(unix)]
     inherit_mode(&file, dest);
     let staged = fill_slices(file, parts, &temp).and_then(|(len, sha256)| {
@@ -690,6 +836,9 @@ pub fn write_atomic_slices(
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }
+    // Now that `dest` holds the new save, sweep any leftover legacy `<dest>.tmp`
+    // and any stale same-PID, dead-PID, or same-inode temp siblings.
+    sweep_stale_temps(dest, &legacy_temp, &prefix);
     sync_parent(dest);
     let modified = std::fs::metadata(dest).and_then(|m| m.modified()).ok();
     Ok(Fingerprint {
@@ -731,6 +880,38 @@ fn place(temp: &Path, dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
     }
     #[cfg(not(unix))]
     let _ = guard;
+    #[cfg(windows)]
+    {
+        // Retry briefly on transient Windows antivirus/indexer sharing locks (H6).
+        let mut last_err = None;
+        for attempt in 0..5u64 {
+            match std::fs::rename(temp, dest) {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(error.raw_os_error(), Some(5 | 32)) =>
+                {
+                    last_err = Some(error);
+                    std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
+                }
+                Err(error) => {
+                    return Err(WriteError::Io {
+                        stage: Stage::Rename,
+                        path: dest.to_path_buf(),
+                        error,
+                    });
+                }
+            }
+        }
+        return Err(WriteError::Io {
+            stage: Stage::Rename,
+            path: dest.to_path_buf(),
+            error: last_err.unwrap_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, "rename failed")
+            }),
+        });
+    }
+    #[cfg(not(windows))]
     std::fs::rename(temp, dest).map_err(|error| WriteError::Io {
         stage: Stage::Rename,
         path: dest.to_path_buf(),
@@ -827,9 +1008,13 @@ fn sync_parent(dest: &Path) {
 #[cfg(unix)]
 fn inherit_mode(temp: &File, dest: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
-    let Ok(metadata) = std::fs::metadata(dest) else {
+    // Use `symlink_metadata` so we never follow a symlink planted at `dest` (H6).
+    let Ok(metadata) = std::fs::symlink_metadata(dest) else {
         return;
     };
+    if !metadata.file_type().is_file() {
+        return;
+    }
     let mode = metadata.permissions().mode() & 0o777;
     if let Err(error) = temp.set_permissions(std::fs::Permissions::from_mode(mode)) {
         tracing::warn!(error = %error, "Could not carry the project file's permissions onto its replacement");

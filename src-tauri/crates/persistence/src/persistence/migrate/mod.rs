@@ -632,22 +632,33 @@ pub fn legacy_header_with(
         Err(e) if is_missing_schema_error(&e) => {}
         Err(e) => return Err(sql(e)),
     }
-    // A pre-v9 file has no link table: no link.
+    // A pre-v9 file has no link table: no link. Pre-v16 (v9-v15) files have
+    // `speleo_link` without the `undo_mode` column (MECI-04).
+    let has_undo_mode = conn
+        .prepare("PRAGMA table_info('speleo_link')")
+        .and_then(|mut stmt| {
+            let cols = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(cols.iter().any(|c| c == "undo_mode"))
+        })
+        .unwrap_or(false);
+    let link_sql = if has_undo_mode {
+        "SELECT endpoint, project_id, project_name, undo_mode FROM speleo_link WHERE id = 1"
+    } else {
+        "SELECT endpoint, project_id, project_name, NULL FROM speleo_link WHERE id = 1"
+    };
     let speleodb = match conn
-        .query_row(
-            "SELECT endpoint, project_id, project_name, undo_mode FROM speleo_link WHERE id = 1",
-            [],
-            |row| {
-                Ok(SpeleoDbLink {
-                    endpoint: row.get(0)?,
-                    project_id: row.get(1)?,
-                    project_name: row.get(2)?,
-                    undo_mode: row
-                        .get::<_, Option<String>>(3)?
-                        .map(|mode| UndoMode::from_db_str(&mode)),
-                })
-            },
-        )
+        .query_row(link_sql, [], |row| {
+            Ok(SpeleoDbLink {
+                endpoint: row.get(0)?,
+                project_id: row.get(1)?,
+                project_name: row.get(2)?,
+                undo_mode: row
+                    .get::<_, Option<String>>(3)?
+                    .map(|mode| UndoMode::from_db_str(&mode)),
+            })
+        })
         .optional()
     {
         Ok(link) => link,

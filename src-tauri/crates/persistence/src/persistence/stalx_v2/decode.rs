@@ -7,7 +7,11 @@
 //! never mutates the model: no heals, no re-minting, no re-sorting of
 //! semantic lists.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::fmt;
+
+use serde::de::{Deserializer as _, MapAccess, Visitor};
+use serde_json::value::RawValue;
 
 use crate::models::survey::{
     Counters, Line, LoopClosure, Placement, Project, ProjectSettings, Station, Violation, ZeroDatum,
@@ -18,12 +22,12 @@ use super::canon::{canonical_checked, CanonError};
 use super::decode_meta::{
     preserve, read_closure, read_conventions, read_counters, read_datum, read_history, read_ignore,
     read_imports, read_local, read_placement, read_project, read_section, read_settings,
-    read_speleodb, read_strings, records, run, typed, ProjectMeta, RawCounters,
+    read_speleodb, read_strings, records, typed, ProjectMeta, RawCounters,
 };
 use super::decode_records::{Ctx, LineBuild, LinesSeed, Loc, StationsSeed};
 use super::error::DecodeError;
 use super::salvage::{self, SalvageReport};
-use super::scan::{json_error, members, ScanError, MAX_SMALL_MEMBERS};
+use super::scan::{json_error, members, Key, ScanError, MAX_SMALL_MEMBERS};
 use super::summary::SUMMARY_KEYS;
 use super::types::{
     DecodeNote, DecodeOptions, Decoded, Earlier, Extras, IgnoredWarning, Limit, RawJson, ReadOnly,
@@ -49,7 +53,22 @@ use super::{ARCHIVED_STATIONS, KNOWN_FEATURES, SOLVER, SQLITE_MAGIC, VERSION};
 pub fn decode(bytes: &[u8], options: &DecodeOptions) -> Result<Decoded, DecodeError> {
     let doc = parse(bytes, options)?;
     let is_earlier = doc.earlier;
-    let (project, extras, notes) = doc.assemble(None)?;
+    let unknown_features = doc
+        .extras
+        .read_only
+        .as_ref()
+        .map(|r| r.unknown_features.clone())
+        .unwrap_or_default();
+    let (project, extras, notes) = doc.assemble(None).map_err(|err| {
+        if !unknown_features.is_empty() && matches!(err, DecodeError::DuplicateStation { .. }) {
+            DecodeError::NewerFeatures {
+                features: unknown_features,
+                violations: Vec::new(),
+            }
+        } else {
+            err
+        }
+    })?;
     options.in_time()?;
     let earlier = if is_earlier {
         let damaged: Vec<_> = project
@@ -168,9 +187,11 @@ pub(super) fn sniff_detail(bytes: &[u8]) -> Sniffed {
     }
     ws(&mut i);
     let start = i;
-    while bytes
-        .get(i)
-        .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E'))
+    // Cap numeric version token scan to 32 bytes (DOS-09).
+    while i - start < 32
+        && bytes
+            .get(i)
+            .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E'))
     {
         i += 1;
     }
@@ -247,290 +268,600 @@ pub(super) struct RawDoc {
     pub(super) earlier: bool,
 }
 
-/// Parse every member (nothing assembled, nothing validated yet).
+/// Parse every member in a single streaming pass over the top-level JSON
+/// object (OPT-06), avoiding double-lexing of bulk `stations` and `lines`
+/// arrays. Nothing is assembled or validated yet.
 pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, DecodeError> {
     preflight(bytes, options)?;
-    let whole = std::str::from_utf8(bytes).map_err(|e| {
-        let before = &bytes[..e.valid_up_to()];
-        let line = before.split(|&b| b == b'\n').count();
-        let column = before.len()
-            - before
-                .iter()
-                .rposition(|&b| b == b'\n')
-                .map_or(0, |i| i + 1)
-            + 1;
-        if e.error_len().is_none() {
-            // The bytes end inside a character: a cut, not bad text.
-            return DecodeError::Truncated { line, column };
-        }
-        DecodeError::Syntax {
-            at: "the file".to_string(),
-            line,
-            column,
-            message: "the file is not UTF-8 text".to_string(),
-        }
-    })?;
-    let top =
-        members(whole, MAX_SMALL_MEMBERS).map_err(|e| e.into_decode("the file", whole, whole))?;
-
-    let mut ctx = Ctx::new(&options.limits);
-    let mut notes = Vec::new();
-    let mut extras = Extras {
-        generator: String::new(),
-        ..Extras::default()
-    };
-    let mut meta = None;
-    let mut settings = ProjectSettings::default();
-    let mut counters = RawCounters::default();
-    let mut sections = Vec::new();
-    let mut stations = Vec::new();
-    let mut lines: Vec<LineBuild> = Vec::new();
-    let mut datums = Vec::new();
-    let mut placements = Vec::new();
-    let mut closures = Vec::new();
-    let mut file_hashes = Vec::new();
-    let mut line_hashes = Vec::new();
-    let (mut solver, mut conventions, mut end) = (false, false, false);
-
-    for (index, (key, raw)) in top.into_iter().enumerate() {
-        let text = raw.get();
-        let at = |what: &str| format!("the {what} member");
-        let simple = |e: serde_json::Error, what: &str| json_error(e, &at(what), whole, text);
-        match key.as_ref() {
-            "format" | "version" => {
-                // The sniff checked both, in this order, at the start.
-                if index > 1 {
-                    return Err(DecodeError::DuplicateKey {
-                        at: "the file".to_string(),
-                        key: key.into_owned(),
-                    });
-                }
+    let whole = match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            let before = &bytes[..e.valid_up_to()];
+            let line = before.split(|&b| b == b'\n').count();
+            let column = before.len()
+                - before
+                    .iter()
+                    .rposition(|&b| b == b'\n')
+                    .map_or(0, |i| i + 1)
+                + 1;
+            if e.error_len().is_none() {
+                // The bytes end inside a character: a cut, not bad text.
+                return Err(DecodeError::Truncated { line, column });
             }
-            "solver" => {
-                let found: u64 = serde_json::from_str(text).map_err(|e| simple(e, "solver"))?;
-                if found != SOLVER {
-                    notes.push(DecodeNote::OtherSolver { found });
-                }
-                solver = true;
-            }
-            "requires" => {
-                extras.requires = read_strings(raw, "requires", Limit::Preserved, &mut ctx, whole)?;
-            }
-            "conventions" => {
-                read_conventions(raw, whole)?;
-                conventions = true;
-            }
-            "generator" => {
-                extras.generator =
-                    serde_json::from_str(text).map_err(|e| simple(e, "generator"))?;
-            }
-            "summary" => {
-                // A cache: the values are never read here, but unknown keys
-                // are kept. Not an object: nothing to keep.
-                match members(text, MAX_SMALL_MEMBERS) {
-                    Ok(pairs) => {
-                        let rest = pairs
-                            .into_iter()
-                            .filter(|(k, _)| !SUMMARY_KEYS.contains(&k.as_ref()))
-                            .collect();
-                        extras.preserved.summary = preserve(rest, &at("summary"), &mut ctx)?;
-                    }
-                    Err(ScanError::DuplicateKey(key)) => {
-                        return Err(DecodeError::DuplicateKey {
-                            at: at("summary"),
-                            key,
-                        })
-                    }
-                    Err(_) => {}
-                }
-            }
-            "project" => {
-                let (read, preserved) = read_project(raw, whole, &mut ctx)?;
-                meta = Some(read);
-                extras.preserved.project = preserved;
-            }
-            "settings" => {
-                let read = read_settings(raw, whole, &mut ctx)?;
-                settings = read.settings;
-                extras.preserved.settings = read.preserved;
-                extras.preserved.validation = read.validation;
-            }
-            "counters" => counters = read_counters(raw, whole, &mut ctx)?,
-            "speleodb" => {
-                let (link, preserved) = read_speleodb(raw, whole, &mut ctx)?;
-                extras.speleodb = Some(link);
-                extras.preserved.speleodb = preserved;
-            }
-            "local" => {
-                let (local, dropped) = read_local(raw, &options.limits);
-                extras.local = local;
-                notes.extend(dropped);
-            }
-            "sections" => {
-                for (i, record) in records(raw, "sections", Limit::Sections, &mut ctx, whole)?
-                    .into_iter()
-                    .enumerate()
-                {
-                    sections.push(read_section(
-                        record,
-                        format!("sections[{i}]"),
-                        whole,
-                        &mut ctx,
-                    )?);
-                }
-            }
-            "stations" => {
-                ctx.loc = Loc::Member("stations");
-                run(
-                    text,
-                    StationsSeed {
-                        ctx: &mut ctx,
-                        out: &mut stations,
-                    },
-                )
-                .map_err(|e| typed(e, &mut ctx, whole, text))?;
-            }
-            "lines" => {
-                ctx.loc = Loc::Member("lines");
-                run(
-                    text,
-                    LinesSeed {
-                        ctx: &mut ctx,
-                        out: &mut lines,
-                    },
-                )
-                .map_err(|e| typed(e, &mut ctx, whole, text))?;
-            }
-            "datums" => {
-                for (i, record) in records(raw, "datums", Limit::Datums, &mut ctx, whole)?
-                    .into_iter()
-                    .enumerate()
-                {
-                    datums.push(read_datum(record, format!("datums[{i}]"), whole, &mut ctx)?);
-                }
-            }
-            "placements" => {
-                for (i, record) in records(raw, "placements", Limit::Placements, &mut ctx, whole)?
-                    .into_iter()
-                    .enumerate()
-                {
-                    placements.push(read_placement(
-                        record,
-                        format!("placements[{i}]"),
-                        whole,
-                        &mut ctx,
-                    )?);
-                }
-            }
-            "closures" => {
-                for (i, record) in records(raw, "closures", Limit::Closures, &mut ctx, whole)?
-                    .into_iter()
-                    .enumerate()
-                {
-                    closures.push(read_closure(
-                        record,
-                        format!("closures[{i}]"),
-                        whole,
-                        &mut ctx,
-                    )?);
-                }
-            }
-            "ignored_warnings" => {
-                for (i, record) in records(
-                    raw,
-                    "ignored_warnings",
-                    Limit::IgnoredWarnings,
-                    &mut ctx,
-                    whole,
-                )?
-                .into_iter()
-                .enumerate()
-                {
-                    extras.ignored_warnings.push(read_ignore(
-                        record,
-                        format!("ignored_warnings[{i}]"),
-                        whole,
-                        &mut ctx,
-                    )?);
-                }
-            }
-            "imports" => (file_hashes, line_hashes) = read_imports(raw, whole, &mut ctx)?,
-            "history" => match read_history(raw, &options.limits) {
-                Ok(history) => extras.history = history,
-                Err(reason) => {
-                    tracing::warn!(reason = %reason, "Dropped an unreadable undo history from a .stalx file");
-                    notes.push(DecodeNote::HistoryDropped { reason });
-                }
-            },
-            "end" => {
-                end = serde_json::from_str::<bool>(text).map_err(|e| simple(e, "end"))?;
-                if !end {
-                    return Err(DecodeError::MissingEnd);
-                }
-            }
-            _ => {
-                ctx.count_typed(Limit::Preserved, 1)?;
-                let canonical = canonical_checked(text).map_err(|e| match e {
-                    CanonError::TooDeep => DecodeError::TooDeep {
-                        at: format!("the member {key:?}"),
-                    },
-                    CanonError::Invalid(message) => DecodeError::BadValue {
-                        at: format!("the member {key:?}"),
-                        message,
-                    },
-                })?;
-                extras
-                    .preserved
-                    .top
-                    .push((key.into_owned(), RawJson::from_canonical(canonical)));
-            }
-        }
-    }
-    if !end {
-        return Err(DecodeError::MissingEnd);
-    }
-    for (present, field) in [(solver, "solver"), (conventions, "conventions")] {
-        if !present {
-            return Err(DecodeError::Missing {
+            return Err(DecodeError::Syntax {
                 at: "the file".to_string(),
-                field: field.to_string(),
+                line,
+                column,
+                message: "the file is not UTF-8 text".to_string(),
             });
         }
+    };
+
+    const KNOWN_TOP: [&str; 22] = [
+        "format",
+        "version",
+        "solver",
+        "requires",
+        "conventions",
+        "generator",
+        "summary",
+        "project",
+        "settings",
+        "counters",
+        "speleodb",
+        "local",
+        "sections",
+        "stations",
+        "lines",
+        "datums",
+        "placements",
+        "closures",
+        "ignored_warnings",
+        "imports",
+        "history",
+        "end",
+    ];
+    /// First body member index in `KNOWN_TOP` (`sections` onwards). Known
+    /// header members (`0..HEADER_KEY_COUNT`) must appear before any body
+    /// member (`H7`), allowing prefix-only probes without smuggling risk.
+    const HEADER_KEY_COUNT: usize = 12;
+    /// Maximum length in bytes of a single feature slug in `requires` (H4).
+    const MAX_FEATURE_NAME_BYTES: usize = 256;
+
+    struct TopState<'o, 'w> {
+        whole: &'w str,
+        options: &'o DecodeOptions,
+        ctx: Ctx<'o>,
+        notes: Vec<DecodeNote>,
+        extras: Extras,
+        meta: Option<ProjectMeta>,
+        settings: ProjectSettings,
+        counters: RawCounters,
+        sections: Vec<Section>,
+        stations: Vec<Station>,
+        lines: Vec<LineBuild>,
+        datums: Vec<ZeroDatum>,
+        placements: Vec<Placement>,
+        closures: Vec<LoopClosure>,
+        file_hashes: Vec<String>,
+        line_hashes: Vec<String>,
+        solver: bool,
+        conventions: bool,
+        end: bool,
+        seen_body: bool,
+        seen_requires: bool,
+        known_mask: u32,
+        unknown_keys: BTreeSet<String>,
+        member_count: usize,
+        early_unknown_features: Vec<String>,
+        early_unknown_set: HashSet<String>,
     }
-    let meta = meta.ok_or_else(|| DecodeError::Missing {
-        at: "the file".to_string(),
-        field: "project".to_string(),
+
+    impl TopState<'_, '_> {
+        fn map_newer(&self, err: DecodeError) -> DecodeError {
+            if !matches!(
+                err,
+                DecodeError::Conventions { .. }
+                    | DecodeError::BadValue { .. }
+                    | DecodeError::Missing { .. }
+                    | DecodeError::DuplicateStation { .. }
+            ) {
+                return err;
+            }
+            if !self.early_unknown_features.is_empty() {
+                return DecodeError::NewerFeatures {
+                    features: self.early_unknown_features.clone(),
+                    violations: Vec::new(),
+                };
+            }
+            // FC-4 / H3: if an error occurred before `"requires"` was visited
+            // (e.g. a non-canonical header placing `conventions` before
+            // `requires`), probe the header once on the cold error path.
+            if !self.seen_requires {
+                let probed = super::probe::probe_bytes(self.whole.as_bytes());
+                let mut unknown = Vec::new();
+                let mut seen = HashSet::new();
+                for name in probed.requires {
+                    if !KNOWN_FEATURES.contains(&name.as_str()) && seen.insert(name.clone()) {
+                        unknown.push(name);
+                    }
+                }
+                if !unknown.is_empty() {
+                    return DecodeError::NewerFeatures {
+                        features: unknown,
+                        violations: Vec::new(),
+                    };
+                }
+            }
+            err
+        }
+    }
+
+    struct TopVisitor<'s, 'o, 'w>(&'s mut TopState<'o, 'w>);
+
+    impl<'de> Visitor<'de> for TopVisitor<'_, '_, 'de> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a stalx project object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            let st = self.0;
+            let whole = st.whole;
+            while let Some(key) = map.next_key::<Key<'de>>()? {
+                // M9: reset location context before each top-level member so
+                // syntax errors never blame a previously visited member.
+                st.ctx.loc = Loc::Member("file");
+                st.ctx.field = "";
+                let key = key.0;
+                if st.member_count >= MAX_SMALL_MEMBERS {
+                    return Err(st.ctx.fail(DecodeError::TooComplex {
+                        limit: Limit::Preserved,
+                        max: MAX_SMALL_MEMBERS,
+                    }));
+                }
+                let index = st.member_count;
+                st.member_count += 1;
+
+                if let Some(ki) = KNOWN_TOP.iter().position(|&k| k == key.as_ref()) {
+                    let bit = 1u32 << ki;
+                    if st.known_mask & bit != 0 {
+                        return Err(st.ctx.fail(DecodeError::DuplicateKey {
+                            at: "the file".to_string(),
+                            key: key.into_owned(),
+                        }));
+                    }
+                    st.known_mask |= bit;
+                    if ki >= HEADER_KEY_COUNT {
+                        st.seen_body = true;
+                    } else if st.seen_body {
+                        // H7: reject known header members placed after survey
+                        // body members so prefix-only probes cannot disagree
+                        // with full decode.
+                        return Err(st.ctx.fail(DecodeError::BadValue {
+                            at: "the file".to_string(),
+                            message: format!(
+                                "header member {:?} must appear before survey body members",
+                                key.as_ref()
+                            ),
+                        }));
+                    }
+                } else if !st.unknown_keys.insert(key.clone().into_owned()) {
+                    return Err(st.ctx.fail(DecodeError::DuplicateKey {
+                        at: "the file".to_string(),
+                        key: key.into_owned(),
+                    }));
+                }
+
+                let at = |what: &str| format!("the {what} member");
+                let simple = |e: serde_json::Error, what: &str, text: &str| {
+                    json_error(e, &at(what), whole, text)
+                };
+
+                match key.as_ref() {
+                    "format" | "version" => {
+                        let _: &'de RawValue = map.next_value()?;
+                        if index > 1 {
+                            return Err(st.ctx.fail(DecodeError::DuplicateKey {
+                                at: "the file".to_string(),
+                                key: key.into_owned(),
+                            }));
+                        }
+                    }
+                    "solver" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        let text = raw.get();
+                        let found: u64 = match serde_json::from_str(text) {
+                            Ok(v) => v,
+                            Err(e) => return Err(st.ctx.fail(simple(e, "solver", text))),
+                        };
+                        if found != SOLVER {
+                            st.notes.push(DecodeNote::OtherSolver { found });
+                        }
+                        st.solver = true;
+                    }
+                    "requires" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        st.seen_requires = true;
+                        match read_strings(raw, "requires", Limit::Preserved, &mut st.ctx, whole) {
+                            Ok(list) => {
+                                for name in &list {
+                                    if name.len() > MAX_FEATURE_NAME_BYTES {
+                                        return Err(st.ctx.fail(DecodeError::BadValue {
+                                            at: "the requires member".to_string(),
+                                            message: format!(
+                                                "feature name exceeds {MAX_FEATURE_NAME_BYTES} bytes"
+                                            ),
+                                        }));
+                                    }
+                                    if !KNOWN_FEATURES.contains(&name.as_str())
+                                        && st.early_unknown_set.insert(name.clone())
+                                    {
+                                        st.early_unknown_features.push(name.clone());
+                                    }
+                                }
+                                st.extras.requires = list;
+                            }
+                            Err(e) => return Err(st.ctx.fail(e)),
+                        }
+                    }
+                    "conventions" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        if let Err(e) = read_conventions(raw, whole) {
+                            let mapped = st.map_newer(e);
+                            return Err(st.ctx.fail(mapped));
+                        }
+                        st.conventions = true;
+                    }
+                    "generator" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        let text = raw.get();
+                        st.extras.generator = match serde_json::from_str(text) {
+                            Ok(v) => v,
+                            Err(e) => return Err(st.ctx.fail(simple(e, "generator", text))),
+                        };
+                    }
+                    "summary" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        let text = raw.get();
+                        match members(text, MAX_SMALL_MEMBERS) {
+                            Ok(pairs) => {
+                                let rest = pairs
+                                    .into_iter()
+                                    .filter(|(k, _)| !SUMMARY_KEYS.contains(&k.as_ref()))
+                                    .collect();
+                                match preserve(rest, &at("summary"), &mut st.ctx) {
+                                    Ok(p) => st.extras.preserved.summary = p,
+                                    Err(e) => return Err(st.ctx.fail(e)),
+                                }
+                            }
+                            Err(ScanError::DuplicateKey(dup)) => {
+                                return Err(st.ctx.fail(DecodeError::DuplicateKey {
+                                    at: at("summary"),
+                                    key: dup,
+                                }));
+                            }
+                            Err(ScanError::TooMany(max)) => {
+                                return Err(st.ctx.fail(DecodeError::TooComplex {
+                                    limit: Limit::Preserved,
+                                    max,
+                                }));
+                            }
+                            Err(ScanError::Json(_)) => {}
+                        }
+                    }
+                    "project" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        match read_project(raw, whole, &mut st.ctx) {
+                            Ok((read, preserved)) => {
+                                st.meta = Some(read);
+                                st.extras.preserved.project = preserved;
+                            }
+                            Err(e) => return Err(st.ctx.fail(e)),
+                        }
+                    }
+                    "settings" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        match read_settings(raw, whole, &mut st.ctx) {
+                            Ok(read) => {
+                                st.settings = read.settings;
+                                st.extras.preserved.settings = read.preserved;
+                                st.extras.preserved.validation = read.validation;
+                            }
+                            Err(e) => return Err(st.ctx.fail(e)),
+                        }
+                    }
+                    "counters" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        match read_counters(raw, whole, &mut st.ctx) {
+                            Ok(c) => st.counters = c,
+                            Err(e) => return Err(st.ctx.fail(e)),
+                        }
+                    }
+                    "speleodb" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        match read_speleodb(raw, whole, &mut st.ctx) {
+                            Ok((link, preserved)) => {
+                                st.extras.speleodb = Some(link);
+                                st.extras.preserved.speleodb = preserved;
+                            }
+                            Err(e) => return Err(st.ctx.fail(e)),
+                        }
+                    }
+                    "local" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        let (local, dropped) = read_local(raw, &st.options.limits);
+                        st.extras.local = local;
+                        st.notes.extend(dropped);
+                    }
+                    "sections" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        let list =
+                            match records(raw, "sections", Limit::Sections, &mut st.ctx, whole) {
+                                Ok(l) => l,
+                                Err(e) => return Err(st.ctx.fail(e)),
+                            };
+                        st.sections.reserve(list.len());
+                        for (i, record) in list.into_iter().enumerate() {
+                            match read_section(record, format!("sections[{i}]"), whole, &mut st.ctx)
+                            {
+                                Ok(v) => st.sections.push(v),
+                                Err(e) => return Err(st.ctx.fail(e)),
+                            }
+                        }
+                    }
+                    "stations" => {
+                        // Stream directly on the first pass (no RawValue pre-lex)!
+                        st.ctx.loc = Loc::Member("stations");
+                        st.ctx.field = "";
+                        map.next_value_seed(StationsSeed {
+                            ctx: &mut st.ctx,
+                            out: &mut st.stations,
+                        })?;
+                        st.ctx.loc = Loc::Member("file");
+                        st.ctx.field = "";
+                        if let Err(e) = st.options.in_time() {
+                            return Err(st.ctx.fail(e));
+                        }
+                    }
+                    "lines" => {
+                        // Stream directly on the first pass (no RawValue pre-lex)!
+                        st.ctx.loc = Loc::Member("lines");
+                        st.ctx.field = "";
+                        map.next_value_seed(LinesSeed {
+                            ctx: &mut st.ctx,
+                            out: &mut st.lines,
+                        })?;
+                        st.ctx.loc = Loc::Member("file");
+                        st.ctx.field = "";
+                        if let Err(e) = st.options.in_time() {
+                            return Err(st.ctx.fail(e));
+                        }
+                    }
+                    "datums" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        let list = match records(raw, "datums", Limit::Datums, &mut st.ctx, whole) {
+                            Ok(l) => l,
+                            Err(e) => return Err(st.ctx.fail(e)),
+                        };
+                        st.datums.reserve(list.len());
+                        for (i, record) in list.into_iter().enumerate() {
+                            match read_datum(record, format!("datums[{i}]"), whole, &mut st.ctx) {
+                                Ok(v) => st.datums.push(v),
+                                Err(e) => return Err(st.ctx.fail(e)),
+                            }
+                        }
+                    }
+                    "placements" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        let list =
+                            match records(raw, "placements", Limit::Placements, &mut st.ctx, whole)
+                            {
+                                Ok(l) => l,
+                                Err(e) => return Err(st.ctx.fail(e)),
+                            };
+                        st.placements.reserve(list.len());
+                        for (i, record) in list.into_iter().enumerate() {
+                            match read_placement(
+                                record,
+                                format!("placements[{i}]"),
+                                whole,
+                                &mut st.ctx,
+                            ) {
+                                Ok(v) => st.placements.push(v),
+                                Err(e) => return Err(st.ctx.fail(e)),
+                            }
+                        }
+                    }
+                    "closures" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        let list =
+                            match records(raw, "closures", Limit::Closures, &mut st.ctx, whole) {
+                                Ok(l) => l,
+                                Err(e) => return Err(st.ctx.fail(e)),
+                            };
+                        st.closures.reserve(list.len());
+                        for (i, record) in list.into_iter().enumerate() {
+                            match read_closure(record, format!("closures[{i}]"), whole, &mut st.ctx)
+                            {
+                                Ok(v) => st.closures.push(v),
+                                Err(e) => return Err(st.ctx.fail(e)),
+                            }
+                        }
+                    }
+                    "ignored_warnings" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        let list = match records(
+                            raw,
+                            "ignored_warnings",
+                            Limit::IgnoredWarnings,
+                            &mut st.ctx,
+                            whole,
+                        ) {
+                            Ok(l) => l,
+                            Err(e) => return Err(st.ctx.fail(e)),
+                        };
+                        st.extras.ignored_warnings.reserve(list.len());
+                        for (i, record) in list.into_iter().enumerate() {
+                            match read_ignore(
+                                record,
+                                format!("ignored_warnings[{i}]"),
+                                whole,
+                                &mut st.ctx,
+                            ) {
+                                Ok(v) => st.extras.ignored_warnings.push(v),
+                                Err(e) => return Err(st.ctx.fail(e)),
+                            }
+                        }
+                    }
+                    "imports" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        match read_imports(raw, whole, &mut st.ctx) {
+                            Ok((fh, lh)) => {
+                                st.file_hashes = fh;
+                                st.line_hashes = lh;
+                            }
+                            Err(e) => return Err(st.ctx.fail(e)),
+                        }
+                    }
+                    "history" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        match read_history(raw, &st.options.limits) {
+                            Ok(history) => st.extras.history = history,
+                            Err(reason) => {
+                                tracing::warn!(
+                                    reason = %reason,
+                                    "Dropped an unreadable undo history from a .stalx file"
+                                );
+                                st.notes.push(DecodeNote::HistoryDropped { reason });
+                            }
+                        }
+                    }
+                    "end" => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        let text = raw.get();
+                        st.end = match serde_json::from_str::<bool>(text) {
+                            Ok(v) => v,
+                            Err(e) => return Err(st.ctx.fail(simple(e, "end", text))),
+                        };
+                        if !st.end {
+                            return Err(st.ctx.fail(DecodeError::MissingEnd));
+                        }
+                    }
+                    _ => {
+                        let raw: &'de RawValue = map.next_value()?;
+                        if let Err(e) = st.ctx.count_typed(Limit::Preserved, 1) {
+                            return Err(st.ctx.fail(e));
+                        }
+                        let canonical = match canonical_checked(raw.get()) {
+                            Ok(c) => c,
+                            Err(CanonError::TooDeep) => {
+                                return Err(st.ctx.fail(DecodeError::TooDeep {
+                                    at: format!("the member {key:?}"),
+                                }));
+                            }
+                            Err(CanonError::Invalid(message)) => {
+                                return Err(st.ctx.fail(DecodeError::BadValue {
+                                    at: format!("the member {key:?}"),
+                                    message,
+                                }));
+                            }
+                        };
+                        st.extras
+                            .preserved
+                            .top
+                            .push((key.into_owned(), RawJson::from_canonical(canonical)));
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut state = TopState {
+        whole,
+        options,
+        ctx: Ctx::new(&options.limits, options.max_file_bytes),
+        notes: Vec::new(),
+        extras: Extras {
+            generator: String::new(),
+            ..Extras::default()
+        },
+        meta: None,
+        settings: ProjectSettings::default(),
+        counters: RawCounters::default(),
+        sections: Vec::new(),
+        stations: Vec::new(),
+        lines: Vec::new(),
+        datums: Vec::new(),
+        placements: Vec::new(),
+        closures: Vec::new(),
+        file_hashes: Vec::new(),
+        line_hashes: Vec::new(),
+        solver: false,
+        conventions: false,
+        end: false,
+        seen_body: false,
+        seen_requires: false,
+        known_mask: 0,
+        unknown_keys: BTreeSet::new(),
+        member_count: 0,
+        early_unknown_features: Vec::new(),
+        early_unknown_set: HashSet::new(),
+    };
+
+    let mut de = serde_json::Deserializer::from_str(whole);
+    let parse_res = de.deserialize_map(TopVisitor(&mut state));
+    if let Err(e) = parse_res {
+        let err = typed(e, &mut state.ctx, whole, whole);
+        return Err(state.map_newer(err));
+    }
+    de.end()
+        .map_err(|e| json_error(e, "the file", whole, whole))?;
+
+    if !state.end {
+        return Err(DecodeError::MissingEnd);
+    }
+    for (present, field) in [(state.solver, "solver"), (state.conventions, "conventions")] {
+        if !present {
+            return Err(state.map_newer(DecodeError::Missing {
+                at: "the file".to_string(),
+                field: field.to_string(),
+            }));
+        }
+    }
+    let meta = state.meta.take().ok_or_else(|| {
+        state.map_newer(DecodeError::Missing {
+            at: "the file".to_string(),
+            field: "project".to_string(),
+        })
     })?;
 
-    let earlier = !extras.requires.iter().any(|f| f == ARCHIVED_STATIONS);
-    extras.requires.retain(|f| f != ARCHIVED_STATIONS);
-    let unknown_features: Vec<String> = extras
-        .requires
-        .iter()
-        .filter(|name| !KNOWN_FEATURES.contains(&name.as_str()))
-        .cloned()
-        .collect();
-    if !unknown_features.is_empty() || ctx.unknown_total > 0 {
-        extras.read_only = Some(ReadOnly {
+    let earlier = !state.extras.requires.iter().any(|f| f == ARCHIVED_STATIONS);
+    state.extras.requires.retain(|f| f != ARCHIVED_STATIONS);
+    let unknown_features = std::mem::take(&mut state.early_unknown_features);
+    if !unknown_features.is_empty() || state.ctx.unknown_total > 0 {
+        state.extras.read_only = Some(ReadOnly {
             unknown_features,
-            unknown_content: std::mem::take(&mut ctx.unknown),
-            unknown_content_total: ctx.unknown_total,
+            unknown_content: std::mem::take(&mut state.ctx.unknown),
+            unknown_content_total: state.ctx.unknown_total,
         });
     }
     Ok(RawDoc {
         meta,
-        settings,
-        counters,
-        sections,
-        stations,
-        lines: lines.into_iter().map(|b| b.line).collect(),
-        datums,
-        placements,
-        closures,
-        file_hashes,
-        line_hashes,
-        extras,
-        notes,
+        settings: state.settings,
+        counters: state.counters,
+        sections: state.sections,
+        stations: state.stations,
+        lines: state.lines.into_iter().map(|b| b.line).collect(),
+        datums: state.datums,
+        placements: state.placements,
+        closures: state.closures,
+        file_hashes: state.file_hashes,
+        line_hashes: state.line_hashes,
+        extras: state.extras,
+        notes: state.notes,
         earlier,
     })
 }
@@ -563,16 +894,19 @@ impl RawDoc {
         project.modified_at = meta.modified;
         for station in stations {
             let id = station.id;
-            if project.stations.contains_key(&id) {
-                match repairs.as_deref_mut() {
+            match project.stations.entry(id) {
+                std::collections::btree_map::Entry::Occupied(_) => match repairs.as_deref_mut() {
                     Some(list) => list.push(super::Repair::DroppedDuplicateStation { id }),
                     None => return Err(DecodeError::DuplicateStation { id }),
+                },
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(station);
                 }
-                continue;
             }
-            project.stations.insert(id, station);
         }
-        project.lines_mut().extend(lines);
+        let target_lines = project.lines_mut();
+        target_lines.reserve(lines.len());
+        target_lines.extend(lines);
         project.assign_session_shot_ids();
         project.datums = datums;
         project.placements = placements;
@@ -600,47 +934,67 @@ impl RawDoc {
     }
 }
 
-/// The counters as written, or derived (one above every id in use) where the
-/// file leaves one out.
+/// The counters as written, or lazily derived (one above every id in use) only
+/// where the file leaves one out (OPT-10).
 fn counters_of(project: &Project, raw: &RawCounters) -> Counters {
     let defaults = Counters::default();
-    let next_station = project
-        .stations
-        .values()
-        .flat_map(|s| std::iter::once(s.id).chain(s.archived.iter().map(|r| r.id)))
-        .max()
-        .map_or(defaults.next_station_id, |m| m.saturating_add(1));
-    let next_closure = project
-        .closures
-        .iter()
-        .map(|c| c.id)
-        .max()
-        .map_or(defaults.next_closure_id, |m| m.saturating_add(1));
-    let next_section = project
-        .sections
-        .iter()
-        .map(|s| s.id)
-        .max()
-        .map_or(defaults.next_section_id, |m| m.saturating_add(1));
+    let next_station_id = raw.station.unwrap_or_else(|| {
+        project
+            .stations
+            .values()
+            .flat_map(|s| std::iter::once(s.id).chain(s.archived.iter().map(|r| r.id)))
+            .max()
+            .map_or(defaults.next_station_id, |m| m.saturating_add(1))
+    });
+    let next_closure_id = raw.closure.unwrap_or_else(|| {
+        project
+            .closures
+            .iter()
+            .map(|c| c.id)
+            .max()
+            .map_or(defaults.next_closure_id, |m| m.saturating_add(1))
+    });
+    let next_section_id = raw.section.unwrap_or_else(|| {
+        project
+            .sections
+            .iter()
+            .map(|s| s.id)
+            .max()
+            .map_or(defaults.next_section_id, |m| m.saturating_add(1))
+    });
     Counters {
-        next_station_id: raw.station.unwrap_or(next_station),
-        next_closure_id: raw.closure.unwrap_or(next_closure),
-        next_section_id: raw.section.unwrap_or(next_section),
+        next_station_id,
+        next_closure_id,
+        next_section_id,
     }
 }
 
 /// The ignores that name a shot of the project or one the file's history can
 /// bring back ([`super::ignores`]), the first of each (shot, code) pair, in
-/// file order.
+/// file order (OPT-01: fast-path when empty, no per-item cloning).
 fn kept_ignores(
     project: &Project,
     ignores: Vec<IgnoredWarning>,
     history: &[&[RawJson]],
 ) -> Vec<IgnoredWarning> {
-    let mut seen = BTreeSet::new();
-    super::ignores::reachable(project, &ignores, history)
+    if ignores.is_empty() {
+        return ignores;
+    }
+    let keep_ptrs: HashSet<*const IgnoredWarning> =
+        super::ignores::reachable(project, &ignores, history)
+            .into_iter()
+            .map(std::ptr::from_ref)
+            .collect();
+    let keep_flags: Vec<bool> = ignores
+        .iter()
+        .map(|w| keep_ptrs.contains(&std::ptr::from_ref(w)))
+        .collect();
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    ignores
         .into_iter()
-        .filter(|w| seen.insert((w.shot.clone(), w.code.clone())))
-        .cloned()
+        .zip(keep_flags)
+        .filter_map(|(w, keep)| {
+            (keep && seen.insert((w.shot.clone(), w.code.clone()))).then_some(w)
+        })
         .collect()
 }

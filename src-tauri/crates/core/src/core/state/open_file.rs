@@ -530,7 +530,7 @@ impl AppState {
     /// next save as any local state does, but it alone does not make the
     /// project unsaved ([`Self::has_unsaved_changes`], demo issue I-6).
     /// Copies the on-disk `history` member verbatim so a display toggle never
-    /// touches or locks the undo stack.
+    /// touches or locks the undo stack (OPT-07).
     pub(crate) fn persist_display_state(&self) -> Result<(), LocalSaveError> {
         self.persist_local_state_guarded(true, false)
     }
@@ -580,7 +580,7 @@ impl AppState {
         &self,
         path: Option<PathBuf>,
     ) -> Result<(), LocalSaveError> {
-        self.persist_local_state_with(path, false, false)
+        self.persist_local_state_with(path, true, false)
     }
 
     /// `asks`: a change deferred on a legacy file makes the project unsaved
@@ -642,12 +642,18 @@ impl AppState {
             };
             let saved = file.saved_for(&expected);
             let mut extras = file.extras.clone();
-            let keep_file_history = keep_history || !file.dirty && file.history_unread;
-            extras.history = if file.dirty || keep_file_history {
-                file.saved_history.clone()
-            } else {
-                self.history_to_persist(&file)
-            };
+            // FC-3: always preserve unread future-format history verbatim on
+            // disk until a real save replaces it, even if `file.dirty` is set.
+            // IO-04: when keeping file history verbatim, `write_local_atomic`
+            // ignores `extras.history`, so skip cloning `saved_history`.
+            let keep_file_history = keep_history || file.history_unread;
+            if !keep_file_history {
+                extras.history = if file.dirty {
+                    file.saved_history.clone()
+                } else {
+                    self.history_to_persist(&file)
+                };
+            }
             let written_display_seq = file.display_seq;
             (
                 path,
@@ -681,7 +687,9 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         file.saved_bytes = Some((fingerprint.clone(), SavedV2::Indexed(next_cached)));
         file.fingerprint = Some(fingerprint);
-        file.saved_history = std::mem::take(&mut extras.history);
+        if !keep_file_history {
+            file.saved_history = std::mem::take(&mut extras.history);
+        }
         file.persisted_display = extras.local.display;
         file.display_persisted_seq = file.display_persisted_seq.max(written_display_seq);
         file.display_attempted_seq = file.display_attempted_seq.max(written_display_seq);

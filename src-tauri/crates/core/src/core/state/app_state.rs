@@ -148,6 +148,9 @@ pub struct AppState {
     pub(super) config_write_lock: Mutex<()>,
     /// Recent projects list
     pub(super) recent_projects: Mutex<Vec<PathBuf>>,
+    /// Accessed under the recents and config locks. Retry a failed config write
+    /// even if the in-memory list already matches on the next save.
+    pub(super) recents_save_pending: AtomicBool,
     /// SpeleoDB per-session connection state (endpoint, email, token store).
     /// Read-only spike (#183); the token never crosses into the webview.
     pub(super) speleodb: Mutex<super::speleodb::SpeleoDbSession>,
@@ -334,6 +337,7 @@ impl AppState {
             config: Mutex::new(config),
             config_write_lock: Mutex::new(()),
             recent_projects: Mutex::new(recent),
+            recents_save_pending: AtomicBool::new(false),
             speleodb: Mutex::new(super::speleodb::SpeleoDbSession::default()),
             // Nothing open: unmanaged, so editing never waits on a lock (#191).
             speleodb_open_gate: Mutex::default(),
