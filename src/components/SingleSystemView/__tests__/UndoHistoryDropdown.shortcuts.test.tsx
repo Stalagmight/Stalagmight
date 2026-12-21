@@ -549,4 +549,120 @@ describe('UndoHistoryDropdown shortcut direction handling', () => {
     });
     expect(redo).not.toHaveBeenCalled();
   });
+
+  it('aborts cleanly if getRedoStack rejects after projectOpenGeneration advances', async () => {
+    let rejectRedoStack!: (err: Error) => void;
+    const getUndoStack = vi.fn(async () => [UNDO_ITEM]);
+    const getRedoStack = vi.fn(
+      () => new Promise<UndoHistoryItem[]>((_resolve, reject) => {
+        rejectRedoStack = reject;
+      }),
+    );
+    const redo = vi.fn(async () => okResult());
+
+    useProjectStore.setState({
+      projectOpenGeneration: 1,
+      canUndo: true,
+      canRedo: true,
+      getUndoStack,
+      getRedoStack,
+      redo,
+    });
+    renderDropdown('undo');
+    await openMenu('undo');
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    await waitFor(() => {
+      expect(getRedoStack).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      useProjectStore.setState({ projectOpenGeneration: 2 });
+      rejectRedoStack(new Error('Project closed'));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('toolbar-undo-button-dropdown')).toBeNull();
+    });
+    expect(redo).not.toHaveBeenCalled();
+    expect(useUIStore.getState().activeDialog).toBeNull();
+  });
+
+  it('does not show an error dialog when projectOpenGeneration advances while redo is in flight', async () => {
+    let resolveRedo!: (res: CommandResult) => void;
+    const getUndoStack = vi.fn(async () => [UNDO_ITEM]);
+    const getRedoStack = vi.fn(async () => [REDO_ITEM]);
+    const redo = vi.fn(
+      () => new Promise<CommandResult>((resolve) => {
+        resolveRedo = resolve;
+      }),
+    );
+
+    useProjectStore.setState({
+      projectOpenGeneration: 1,
+      canUndo: true,
+      canRedo: true,
+      getUndoStack,
+      getRedoStack,
+      redo,
+    });
+    renderDropdown('undo');
+    await openMenu('undo');
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    await waitFor(() => {
+      expect(redo).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      useProjectStore.setState({ projectOpenGeneration: 2 });
+      resolveRedo(failResult('Project changed'));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('toolbar-undo-button-dropdown')).toBeNull();
+    });
+    expect(useUIStore.getState().activeDialog).toBeNull();
+  });
+
+  it('dispatches only once when both Undo and Redo dropdowns are open simultaneously', async () => {
+    const getUndoStack = vi.fn(async () => [UNDO_ITEM]);
+    const getRedoStack = vi.fn(async () => [REDO_ITEM]);
+    const undo = vi.fn(async () => okResult());
+    const redo = vi.fn(async () => okResult());
+
+    useProjectStore.setState({ canUndo: true, canRedo: true, getUndoStack, getRedoStack, undo, redo });
+    render(
+      <>
+        <UndoHistoryDropdown mode="undo" disabled={false} onSingleAction={vi.fn()} testId="toolbar-undo-button" ariaLabel="Undo">
+          <span>
+            <span data-testid="undo-label">Undo</span>
+            <span data-testid="undo-chevron" {...{ [HISTORY_TOGGLE_ATTR]: '' }}>v</span>
+          </span>
+        </UndoHistoryDropdown>
+        <UndoHistoryDropdown mode="redo" disabled={false} onSingleAction={vi.fn()} testId="toolbar-redo-button" ariaLabel="Redo">
+          <span>
+            <span data-testid="redo-label">Redo</span>
+            <span data-testid="redo-chevron" {...{ [HISTORY_TOGGLE_ATTR]: '' }}>v</span>
+          </span>
+        </UndoHistoryDropdown>
+      </>,
+    );
+
+    await openMenu('undo');
+    await openMenu('redo');
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+
+    await waitFor(() => {
+      expect(redo).toHaveBeenCalledTimes(1);
+    });
+    expect(undo).not.toHaveBeenCalled();
+  });
 });

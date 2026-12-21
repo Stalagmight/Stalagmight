@@ -148,10 +148,14 @@ describe('useKeyboardShortcuts undo/redo empty-stack guard', () => {
 
     renderHook(() => useKeyboardShortcuts());
     dispatchKey({ key: 'z', ctrlKey: true });
-    dispatchKey({ key: 'y', ctrlKey: true });
-
     expect(undo).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith(READ_ONLY_FILE_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
+
+    showToast.mockClear();
+    dispatchKey({ key: 'y', ctrlKey: true });
     expect(redo).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledTimes(1);
     expect(showToast).toHaveBeenCalledWith(READ_ONLY_FILE_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
   });
 });
