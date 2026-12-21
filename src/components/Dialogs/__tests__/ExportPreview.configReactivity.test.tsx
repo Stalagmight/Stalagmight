@@ -132,6 +132,33 @@ describe('ExportPreview config reactivity (#839 I5)', () => {
     expect(screen.queryByTestId('export-preview-loading')).toBeNull();
   });
 
+  it('does NOT redraw when palettePreview is re-emitted with the same kind/id/reversed', async () => {
+    render(<ExportPreview options={{ ...DEFAULT_IMAGE_OPTIONS, format: 'png', color_mode: 'distance' }} />);
+    await settlePreview();
+    expect(previewCalls()).toHaveLength(1);
+
+    act(() => {
+      useColorScaleStore.getState().setPalettePreview({
+        kind: 'distance',
+        choice: { id: 'mpl.viridis', reversed: false },
+      });
+    });
+    await settlePreview();
+    expect(previewCalls()).toHaveLength(2);
+
+    // Re-emitting the identical preview (e.g. list shifts under cursor during pin)
+    // must not flash the loading overlay or re-invoke preview_svg_export.
+    act(() => {
+      useColorScaleStore.getState().setPalettePreview({
+        kind: 'distance',
+        choice: { id: 'mpl.viridis', reversed: false },
+      });
+    });
+    await settlePreview();
+    expect(previewCalls()).toHaveLength(2);
+    expect(screen.queryByTestId('export-preview-loading')).toBeNull();
+  });
+
   it('discards out-of-order responses during rapid config changes and renders the latest reply', async () => {
     const resolvers: Array<(svg: string) => void> = [];
     invokeIpcMock.mockImplementation(

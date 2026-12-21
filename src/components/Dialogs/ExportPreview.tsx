@@ -69,11 +69,21 @@ export default function ExportPreview({ options, fill = false }: ExportPreviewPr
   // moved rather than removed.
   const resolvedTheme = useUIStore((state) => state.resolvedTheme);
   // The user's colour scales are inputs too: the export's own Levels range and
-  // any live picker preview. A change re-runs the debounced preview, which is
-  // what makes the export panel's controls live.
-  const exportScale = useColorScaleStore((s) => s.exportScale);
+  // any live picker preview. Select `palettePreview` by primitive fields via
+  // `useShallow` so re-emitting the same preview (e.g. list shift while pinning
+  // a palette) does not flash the loading spinner or re-render identically.
   // A Survey Issues palette preview never reaches the export: ignore it here.
-  const palettePreview = useColorScaleStore((s) => (s.palettePreview?.kind === 'issues' ? null : s.palettePreview));
+  const { exportScale, previewKind, previewPaletteId, previewPaletteReversed } = useColorScaleStore(
+    useShallow((s) => {
+      const p = s.palettePreview?.kind === 'issues' ? null : s.palettePreview;
+      return {
+        exportScale: s.exportScale,
+        previewKind: p?.kind,
+        previewPaletteId: p?.choice.id,
+        previewPaletteReversed: p?.choice.reversed,
+      };
+    }),
+  );
   // Hiding a Section leaves its lines out of the export, so the preview too.
   const hiddenSections = useUIStore((state) => state.hiddenSections);
 
@@ -115,6 +125,10 @@ export default function ExportPreview({ options, fill = false }: ExportPreviewPr
       distancePaletteId !== undefined && distancePaletteReversed !== undefined
         ? { id: distancePaletteId, reversed: distancePaletteReversed }
         : DEFAULT_PALETTE_CHOICE;
+    const palettePreview =
+      previewKind !== undefined && previewPaletteId !== undefined && previewPaletteReversed !== undefined
+        ? { kind: previewKind, choice: { id: previewPaletteId, reversed: previewPaletteReversed } }
+        : null;
 
     const seq = ++requestSeqRef.current;
     timeoutRef.current = setTimeout(() => {
@@ -175,7 +189,9 @@ export default function ExportPreview({ options, fill = false }: ExportPreviewPr
     closureSigmaAzimuth,
     closureSigmaDepth,
     exportScale,
-    palettePreview,
+    previewKind,
+    previewPaletteId,
+    previewPaletteReversed,
     hiddenSections,
   ]);
 
