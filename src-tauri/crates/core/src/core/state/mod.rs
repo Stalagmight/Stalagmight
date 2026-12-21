@@ -366,6 +366,12 @@ mod p3_bench_tests;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod p3_regression_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
     reason = "test module: panics on a failed assumption are the point"

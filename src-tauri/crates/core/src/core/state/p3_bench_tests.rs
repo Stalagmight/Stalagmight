@@ -453,3 +453,231 @@ fn p3_benchmark_suite() {
         println!("  CreateShot + DeleteShot (nested edit)    : {t_create_delete_shot:>8.2} ms");
     }
 }
+
+#[test]
+#[ignore = "deterministic P3 work-count breakdown: cargo test ... p3_work_counts_table -- --ignored --nocapture"]
+fn p3_work_counts_table() {
+    use crate::models::survey::perf_counters::measure_perf_counts;
+
+    let s = BenchSurvey::build(3_000);
+    s.warm_all_caches();
+
+    println!("\n=== P3 Deterministic Work Counts (3,000-shot branching survey with closures) ===");
+    println!(
+        "  {:<44} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}",
+        "Operation", "clones", "valid", "raw", "adj", "topo", "gas"
+    );
+
+    let report = |label: &str, f: &mut dyn FnMut()| {
+        let (_, c) = measure_perf_counts(f);
+        println!(
+            "  {:<44} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}",
+            label,
+            c.project_clones,
+            c.project_validates,
+            c.raw_positions,
+            c.adjusted_positions,
+            c.topology_builds,
+            c.gas_reach,
+        );
+    };
+
+    report("SetStationComment + all derived views", &mut || {
+        assert!(
+            s.state
+                .execute(Command::SetStationComment {
+                    station_ref: StationRef::new(s.mid_line, 5),
+                    comment: Some("count-note".to_string()),
+                })
+                .success
+        );
+        let _ = s.state.project_state_wire().unwrap();
+        let _ = s.state.get_adjusted_stations().unwrap();
+        let _ = s.state.get_adjustment_report().unwrap();
+        let _ = s
+            .state
+            .gas_reach_field(
+                None,
+                None,
+                &[],
+                &[],
+                &s.diver,
+                &s.cylinders,
+                &s.gas_config,
+                &[],
+            )
+            .unwrap();
+    });
+    report("Undo comment + all derived views", &mut || {
+        assert!(s.state.undo().success);
+        let _ = s.state.project_state_wire().unwrap();
+        let _ = s.state.get_adjusted_stations().unwrap();
+        let _ = s.state.get_adjustment_report().unwrap();
+    });
+    report("Redo comment + all derived views", &mut || {
+        assert!(s.state.redo().success);
+        let _ = s.state.project_state_wire().unwrap();
+        let _ = s.state.get_adjusted_stations().unwrap();
+        let _ = s.state.get_adjustment_report().unwrap();
+    });
+    report("UpdateLineMetadata (color) + adjusted", &mut || {
+        assert!(
+            s.state
+                .execute(Command::UpdateLineMetadata {
+                    line_id: s.mid_line,
+                    updates: LineUpdates {
+                        color: Some("#ff6b6b".to_string()),
+                        ..Default::default()
+                    },
+                })
+                .success
+        );
+        let _ = s.state.get_adjusted_stations().unwrap();
+    });
+    report("UpdateLineMetadata (quality) + raw+adj+gas", &mut || {
+        assert!(
+            s.state
+                .execute(Command::UpdateLineMetadata {
+                    line_id: s.mid_line,
+                    updates: LineUpdates {
+                        quality: Some(2.0),
+                        ..Default::default()
+                    },
+                })
+                .success
+        );
+        let _ = s.state.project_state_wire().unwrap();
+        let _ = s.state.get_adjusted_stations().unwrap();
+        let _ = s
+            .state
+            .gas_reach_field(
+                None,
+                None,
+                &[],
+                &[],
+                &s.diver,
+                &s.cylinders,
+                &s.gas_config,
+                &[],
+            )
+            .unwrap();
+    });
+    report("SetShotKind (Jump) + raw+adj+gas", &mut || {
+        assert!(
+            s.state
+                .execute(Command::SetShotKind {
+                    line_id: s.mid_line,
+                    shot_id: s.mid_shot_id,
+                    kind: ShotKind::Jump,
+                })
+                .success
+        );
+        let _ = s.state.project_state_wire().unwrap();
+        let _ = s.state.get_adjusted_stations().unwrap();
+        let _ = s
+            .state
+            .gas_reach_field(
+                None,
+                None,
+                &[],
+                &[],
+                &s.diver,
+                &s.cylinders,
+                &s.gas_config,
+                &[],
+            )
+            .unwrap();
+    });
+    report("get_adjusted_stations (cache hit)", &mut || {
+        let _ = s.state.get_adjusted_stations().unwrap();
+    });
+    report("get_adjustment_report (cache hit)", &mut || {
+        let _ = s.state.get_adjustment_report().unwrap();
+    });
+    report("along_line_between (cache hit)", &mut || {
+        let _ = s
+            .state
+            .along_line_between(
+                RulerEndpoint {
+                    line_id: s.lines[0],
+                    station_index: Some(0),
+                    shot_id: None,
+                    t: None,
+                },
+                RulerEndpoint {
+                    line_id: s.leaf_line,
+                    station_index: Some(10),
+                    shot_id: None,
+                    t: None,
+                },
+            )
+            .unwrap();
+    });
+    report("MoveStation (nested run_op)", &mut || {
+        assert!(
+            s.state
+                .execute(Command::MoveStation {
+                    station_ref: StationRef::new(s.leaf_line, SHOTS_PER_LINE as u32),
+                    offset: Coordinates::new(0.2, 0.0, 0.0),
+                })
+                .success
+        );
+    });
+    report("MoveLine (nested run_op)", &mut || {
+        assert!(
+            s.state
+                .execute(Command::MoveLine {
+                    line_id: s.free_line,
+                    offset: Coordinates::new(1.0, 0.0, 0.0),
+                })
+                .success
+        );
+    });
+    report("Batch 5x MoveStation", &mut || {
+        let cmds: Vec<Command> = (1..=5)
+            .map(|k| Command::MoveStation {
+                station_ref: StationRef::new(s.leaf_line, (SHOTS_PER_LINE - k) as u32),
+                offset: Coordinates::new(0.05, 0.0, 0.0),
+            })
+            .collect();
+        assert!(
+            s.state
+                .execute(Command::Batch {
+                    label: Some("Move 5".to_string()),
+                    commands: cmds,
+                })
+                .success
+        );
+    });
+    report("ReverseLine (nested apply_edit)", &mut || {
+        assert!(
+            s.state
+                .execute(Command::ReverseLine {
+                    line_id: s.leaf_line,
+                    swap_left_right: false,
+                })
+                .success
+        );
+    });
+    let mut created_id = 0u32;
+    report("CreateShot (nested apply_edit)", &mut || {
+        let r = s.state.execute(Command::CreateShot {
+            line_id: s.leaf_line,
+            shot: synthetic_shot(999, 1),
+            after_shot_id: None,
+            before_shot_id: None,
+        });
+        assert!(r.success);
+        created_id = r.shot_id.unwrap();
+    });
+    report("DeleteShot (nested apply_edit)", &mut || {
+        assert!(
+            s.state
+                .execute(Command::DeleteShot {
+                    line_id: s.leaf_line,
+                    shot_id: created_id,
+                })
+                .success
+        );
+    });
+}

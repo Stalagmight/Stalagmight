@@ -113,8 +113,9 @@ sibling `<stem>.plnx` file.
 |---|---|
 | `project: Mutex<Option<survey::Project>>` | the survey in memory, the authority |
 | `file: Mutex<FileState>` | everything else the file holds (`core/state/open_file.rs`) |
-| `revision: AtomicU64` | bumped on every change of the project slot: an edit, an undo or redo, a load, a close |
-| `derived: Mutex<Option<DerivedCache>>` | the derived views of the current revision |
+| `revision: AtomicU64` | bumped on every change of the project slot (session-consent tokens, SpeleoDB `OpenProjectToken`) |
+| `raw_revision`, `adjusted_revision`, `gas_revision: AtomicU64` | granular derived-view revisions bumped only when `Changeset::derived_impact()` proves that view can change |
+| `derived: Mutex<Option<DerivedCache>>` | memoised raw layout, Closures Computed View, gas reach field, and lock-free snapshot, each keyed by its own revision |
 | `undo_stack: Mutex<UndoStack>` | both history stacks (`core/undo.rs`) |
 | `command_lock: Mutex<()>` | serializes execute, undo, redo and the recipes |
 
@@ -145,16 +146,19 @@ calls `run_recorded`:
 1. refuse a file opened read-only (`READ_ONLY_FILE`);
 2. build the `Record`: kind, label worded now with the names before the edit,
    stable refs, preview rows (`core/state/labels.rs`);
-3. `before = project.clone()`;
-4. run the mutation: `apply_command` -> the family's `apply`, which calls the
-   survey operations (they resolve slots, settle anchors and run the
-   orphan-closure sweep themselves); a refusal restores `before`;
+3. `before = Arc::new(project.clone())`;
+4. run the mutation inside `project.with_outer_tx(Arc::clone(&before), cached_raw, ..)`:
+   `apply_command` -> the family's `apply`, which calls the survey operations
+   (reusing `before` and `cached_raw` and deferring rollback and validation to
+   the outer pipeline so each recorded edit clones and validates once); a
+   refusal restores `before`;
 5. `validate()`: a violation restores `before` and refuses;
 6. `capture(&before, &project)`: an empty changeset is a provable no-op (no
    entry, the redo branch kept, nothing dirtied);
-7. stamp `modified_at`, bump the revision, push the entry (redo cleared), mark
-   the file dirty, then set the SpeleoDB dirty bit and drop the Unwind
-   position (`mark_remote_forward_edit`).
+7. stamp `modified_at`, bump `revision` and only the derived revisions named by
+   `changes.derived_impact()`, push the entry (redo cleared), mark the file
+   dirty, then set the SpeleoDB dirty bit and drop the Unwind position
+   (`mark_remote_forward_edit`).
 
 **Recipes.** One user action that is several survey steps is an `AppState`
 method rather than a `Command` variant: Split Line Here
@@ -166,13 +170,19 @@ surface elevation (`project_create.rs`). Each takes `command_lock`, calls
 `guard_mutation(..)`, and runs `run_recorded` with its own `Record`, so it gets
 the same rollback, validation, capture and one undo step.
 
-**Derived views.** Nothing derived is stored in the model, so the revision is a
-complete cache key. `AppState::raw_positions_of(project)` memoises the raw
-layout (solver v1) per revision; `adjusted_positions()` memoises the Closures
-Computed View per revision and closure-adjustment config, solving a clone
-outside the project lock and storing the result only if no edit landed
-meanwhile. The adjustment report and the ruler read the Computed View, the
-distance field and `get_project_state` the raw layout.
+**Derived views.** Nothing derived is stored in the model, so granular
+revisions are complete cache keys. `AppState::raw_positions_of(project)`
+memoises the raw layout (solver v1) per `raw_revision`;
+`with_adjusted_positions` memoises the Closures Computed View per
+`(adjusted_revision, config_hash)` - borrowing `&Project` directly on a cache
+hit with zero `Project::clone()` and solving a cached `Arc<Project>` snapshot
+outside the project lock on a miss, storing the result only if
+`adjusted_revision` did not move. `gas_reach_field` keys on `gas_revision`.
+Descriptive edits (comments, names, colors, sections, credits, validation
+thresholds) leave all three derived revisions unchanged while live wire reads
+continue reading the current `&Project`. The adjustment report (passing the
+cached raw layout for `far_gps_fixes_from`) and the ruler read the Computed
+View; the distance field and `get_project_state` read the raw layout.
 
 **Lock order:** `project` -> `file` -> `undo_stack` -> `derived` (`file` took the
 place the database handle had). `command_lock` is outermost and
