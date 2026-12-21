@@ -1,5 +1,5 @@
 /**
- * Regression coverage for #841 U5:
+ * Regression coverage for Undo/Redo history dropdown shortcut direction handling:
  * - Pressing the opposite direction's shortcut while an Undo/Redo history menu
  *   is open (e.g. Ctrl+Y in an open Undo menu with an empty redo stack, or
  *   Ctrl+Z in an open Redo menu with an empty undo stack) must be a silent
@@ -18,6 +18,7 @@ import '../../../i18n';
 import UndoHistoryDropdown, { HISTORY_TOGGLE_ATTR } from '../UndoHistoryDropdown';
 import { useProjectStore } from '../../../store/projectStore';
 import { useUIStore } from '../../../store/uiStore';
+import { consumeSource } from '../../../utils/telemetry';
 import { defaultConfig } from '../../../types/config';
 import type { CommandResult, UndoHistoryItem } from '../../../types/ipc.generated';
 
@@ -51,6 +52,7 @@ const REDO_ITEM: UndoHistoryItem = {
 const initialProjectState = useProjectStore.getState();
 
 beforeEach(() => {
+  consumeSource();
   useUIStore.setState({
     activeDialog: null,
     dialogData: {},
@@ -94,7 +96,7 @@ async function openMenu(mode: 'undo' | 'redo') {
   expect(await screen.findByTestId(`toolbar-${mode}-button-dropdown`)).toBeInTheDocument();
 }
 
-describe('UndoHistoryDropdown shortcut direction handling (#841 U5)', () => {
+describe('UndoHistoryDropdown shortcut direction handling', () => {
   it('does nothing and reports no error on Ctrl+Y or Ctrl+Shift+Z in an open Undo menu when redo stack is empty', async () => {
     const undo = vi.fn(async () => okResult());
     const redo = vi.fn(async () => failResult('Nothing to redo'));
@@ -410,5 +412,141 @@ describe('UndoHistoryDropdown shortcut direction handling (#841 U5)', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('toolbar-undo-button-dropdown')).toBeNull();
     });
+  });
+
+  it('drops data-dropdown-open while a modal dialog is open so Escape is not deadlocked', async () => {
+    const getUndoStack = vi.fn(async () => [UNDO_ITEM]);
+    useProjectStore.setState({ canUndo: true, canRedo: false, getUndoStack });
+    renderDropdown('undo');
+    await openMenu('undo');
+
+    const dropdown = screen.getByTestId('toolbar-undo-button-dropdown');
+    expect(dropdown).toHaveAttribute('data-dropdown-open');
+
+    // Open a modal dialog above the open dropdown (e.g. ErrorDialog on failure).
+    await act(async () => {
+      useUIStore.setState({ activeDialog: 'error' });
+    });
+    expect(dropdown).not.toHaveAttribute('data-dropdown-open');
+
+    // Escape while modal is open must leave the dropdown alone so DialogWrapper handles it.
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(screen.getByTestId('toolbar-undo-button-dropdown')).toBeInTheDocument();
+
+    // Once the modal closes, data-dropdown-open returns and Escape closes the dropdown.
+    await act(async () => {
+      useUIStore.setState({ activeDialog: null });
+    });
+    expect(dropdown).toHaveAttribute('data-dropdown-open');
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(screen.queryByTestId('toolbar-undo-button-dropdown')).toBeNull();
+  });
+
+  it('stamps keyboard telemetry source on redo rather than letting getRedoStack consume it', async () => {
+    let sourceAtGetRedoStack = 'unset';
+    let sourceAtRedo = 'unset';
+    const getUndoStack = vi.fn(async () => [UNDO_ITEM]);
+    const getRedoStack = vi.fn(async () => {
+      sourceAtGetRedoStack = consumeSource();
+      return [REDO_ITEM];
+    });
+    const redo = vi.fn(async () => {
+      sourceAtRedo = consumeSource();
+      return okResult();
+    });
+
+    useProjectStore.setState({ canUndo: true, canRedo: true, getUndoStack, getRedoStack, redo });
+    renderDropdown('undo');
+    await openMenu('undo');
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+
+    await waitFor(() => {
+      expect(redo).toHaveBeenCalledTimes(1);
+    });
+    expect(sourceAtGetRedoStack).toBe('unknown');
+    expect(sourceAtRedo).toBe('keyboard');
+  });
+
+  it('aborts opposite-direction dispatch if the open project switches while fetching the opposite stack', async () => {
+    let resolveRedoStack!: (items: UndoHistoryItem[]) => void;
+    const getUndoStack = vi.fn(async () => [UNDO_ITEM]);
+    const getRedoStack = vi.fn(
+      () => new Promise<UndoHistoryItem[]>((resolve) => {
+        resolveRedoStack = resolve;
+      }),
+    );
+    const redo = vi.fn(async () => okResult());
+
+    useProjectStore.setState({
+      project: { ...(initialProjectState.project ?? {}), created_at: '2026-06-01T00:00:00Z' } as typeof initialProjectState.project,
+      canUndo: true,
+      canRedo: true,
+      getUndoStack,
+      getRedoStack,
+      redo,
+    });
+    renderDropdown('undo');
+    await openMenu('undo');
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    await waitFor(() => {
+      expect(getRedoStack).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch project before getRedoStack resolves.
+    await act(async () => {
+      useProjectStore.setState({
+        project: { ...(initialProjectState.project ?? {}), created_at: '2026-06-02T00:00:00Z' } as typeof initialProjectState.project,
+      });
+      resolveRedoStack([REDO_ITEM]);
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('toolbar-undo-button-dropdown')).toBeNull();
+    });
+    expect(redo).not.toHaveBeenCalled();
+  });
+
+  it('closes the Undo menu if canUndo flips false during an in-flight empty opposite-stack read', async () => {
+    let resolveRedoStack!: (items: UndoHistoryItem[]) => void;
+    const getUndoStack = vi.fn(async () => [UNDO_ITEM]);
+    const getRedoStack = vi.fn(
+      () => new Promise<UndoHistoryItem[]>((resolve) => {
+        resolveRedoStack = resolve;
+      }),
+    );
+    const redo = vi.fn(async () => okResult());
+
+    useProjectStore.setState({ canUndo: true, canRedo: true, getUndoStack, getRedoStack, redo });
+    renderDropdown('undo');
+    await openMenu('undo');
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    await waitFor(() => {
+      expect(getRedoStack).toHaveBeenCalledTimes(1);
+    });
+
+    // Drain undo availability while processQueue holds isActionInProgressRef.
+    await act(async () => {
+      useProjectStore.setState({ canUndo: false });
+      resolveRedoStack([]);
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('toolbar-undo-button-dropdown')).toBeNull();
+    });
+    expect(redo).not.toHaveBeenCalled();
   });
 });

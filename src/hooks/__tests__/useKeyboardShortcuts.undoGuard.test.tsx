@@ -1,8 +1,10 @@
 /**
- * Global Undo/Redo empty-stack guard (#841 U5):
+ * Global Undo/Redo empty-stack guard:
  * Pressing Ctrl+Z when `canUndo` is false or Ctrl+Y / Ctrl+Shift+Z when
- * `canRedo` is false must be a silent no-op (preventing native browser undo,
- * dispatching no command, and showing no error or feedback toast).
+ * `canRedo` is false must be a silent no-op on editable projects (preventing
+ * native browser undo, dispatching no command, and showing no error or feedback
+ * toast), while preserving the read-only file notice when the open file is
+ * read-only.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
@@ -10,6 +12,8 @@ import { useKeyboardShortcuts } from '../useKeyboardShortcuts';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { defaultConfig } from '../../types/config';
+import { READ_ONLY_FILE_NOTICE } from '../../utils/editErrors';
+import { TOAST_KEYS } from '../../utils/toastKeys';
 import type { CommandResult } from '../../types/ipc.generated';
 
 const okResult = (): CommandResult => ({ success: true, warnings: [], error: null, line_ids: [] });
@@ -49,6 +53,7 @@ beforeEach(() => {
     },
     canUndo: false,
     canRedo: false,
+    fileReadOnlyReason: null,
   });
 });
 
@@ -57,7 +62,7 @@ afterEach(() => {
   useUIStore.setState(initialUIState);
 });
 
-describe('useKeyboardShortcuts undo/redo empty-stack guard (#841 U5)', () => {
+describe('useKeyboardShortcuts undo/redo empty-stack guard', () => {
   it('is a silent no-op on Ctrl+Z when canUndo is false', () => {
     const undo = vi.fn(async () => failResult('Nothing to undo'));
     const redo = vi.fn(async () => failResult('Nothing to redo'));
@@ -125,5 +130,28 @@ describe('useKeyboardShortcuts undo/redo empty-stack guard (#841 U5)', () => {
 
     expect(undo).not.toHaveBeenCalled();
     expect(redo).not.toHaveBeenCalled();
+  });
+
+  it('still shows the read-only file notice on Ctrl+Z and Ctrl+Y when stacks are empty', () => {
+    const undo = vi.fn(async () => failResult('READ_ONLY_FILE'));
+    const redo = vi.fn(async () => failResult('READ_ONLY_FILE'));
+    const showToast = vi.fn();
+
+    useProjectStore.setState({
+      canUndo: false,
+      canRedo: false,
+      fileReadOnlyReason: 'Created by a newer Stalagmight',
+      undo,
+      redo,
+    });
+    useUIStore.setState({ showToast });
+
+    renderHook(() => useKeyboardShortcuts());
+    dispatchKey({ key: 'z', ctrlKey: true });
+    dispatchKey({ key: 'y', ctrlKey: true });
+
+    expect(undo).not.toHaveBeenCalled();
+    expect(redo).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith(READ_ONLY_FILE_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
   });
 });

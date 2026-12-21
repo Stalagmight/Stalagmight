@@ -1243,7 +1243,7 @@ test.describe('Opposite-Direction Shortcuts (#841 U5)', () => {
 
     await page.keyboard.press('Control+Y');
     await page.keyboard.press('Control+Shift+Z');
-    await page.waitForTimeout(200);
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
 
     expect(await getUndoRedoCalls(page)).toEqual([]);
     await expect(page.getByTestId('error-dialog')).not.toBeVisible();
@@ -1270,7 +1270,7 @@ test.describe('Opposite-Direction Shortcuts (#841 U5)', () => {
     await redoButton.focus();
 
     await page.keyboard.press('Control+Z');
-    await page.waitForTimeout(200);
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
 
     expect(await getUndoRedoCalls(page)).toEqual([]);
     await expect(page.getByTestId('error-dialog')).not.toBeVisible();
@@ -1326,12 +1326,13 @@ test.describe('Opposite-Direction Shortcuts (#841 U5)', () => {
       };
     });
 
-    const undoButton = page.getByTestId('toolbar-undo-button');
+    const undoChevron = page.getByTestId('undo-chevron');
     const dropdown = page.getByTestId('toolbar-undo-button-dropdown');
 
-    await undoButton.hover();
+    // Open via chevron click (not hover) so the ErrorDialog backdrop does not
+    // dismiss the dropdown via mouseleave, exercising Escape precedence with both open.
+    await undoChevron.click();
     await expect(dropdown).toBeVisible({ timeout: 1000 });
-    await undoButton.focus();
 
     await page.keyboard.press('Control+Y');
 
@@ -1343,5 +1344,13 @@ test.describe('Opposite-Direction Shortcuts (#841 U5)', () => {
     await expect(errorDialog).toContainText('delete_line');
     await expect(errorDialog).not.toContainText('Undo failed');
     await expect(errorDialog).not.toContainText('Update shot length to 15.5m');
+
+    // First Escape closes the error dialog cleanly (no deadlock with the open dropdown underneath);
+    // second Escape closes the dropdown itself.
+    await page.keyboard.press('Escape');
+    await expect(errorDialog).not.toBeVisible({ timeout: 2000 });
+    await expect(dropdown).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dropdown).not.toBeVisible({ timeout: 2000 });
   });
 });

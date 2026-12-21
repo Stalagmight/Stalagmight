@@ -5,7 +5,7 @@ import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { getErrorMessage } from '../../utils/ipc';
-import { setSource } from '../../utils/telemetry';
+import { setSource, type SourceName } from '../../utils/telemetry';
 import { showBlockedNotice } from '../../utils/blockedNotice';
 import { normalizeShortcut, parseKeyEvent } from '../../utils/shortcuts';
 import { defaultConfig } from '../../types/config';
@@ -317,6 +317,8 @@ export default function UndoHistoryDropdown({
     context?: ActionContext;
     resolveLatest?: boolean;
     fallbackDescription?: string;
+    source?: SourceName;
+    projectKey: string | null;
   }
   const actionQueueRef = useRef<QueuedAction[]>([]);
   // aria-live announcement for remaining action count
@@ -338,11 +340,15 @@ export default function UndoHistoryDropdown({
   // Track isOpen in a ref for use in async callbacks / event listeners
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
+  // Track previous isOpen value so the availability sync effect does not
+  // duplicate the initial fetch that every open path just completed.
+  const wasOpenRef = useRef(false);
   // Unique ID for ARIA attributes
   const menuId = useId();
 
   const { getUndoStack, getRedoStack, undoTo, redoTo, undo, redo, canUndo, canRedo } = useProjectStore();
   const { openDialog } = useUIStore();
+  const hasModalOverlay = useUIStore((s) => s.activeDialog !== null || s.screenOccupants > 0);
 
   // Clear preview/hover state without closing the dropdown (reusable helper)
   const clearPreviewState = useCallback(() => {
@@ -436,8 +442,15 @@ export default function UndoHistoryDropdown({
     try {
       while (actionQueueRef.current.length > 0) {
         const queued = actionQueueRef.current.shift()!;
-        const { direction, action: nextAction, resolveLatest, fallbackDescription } = queued;
+        const { direction, action: nextAction, resolveLatest, fallbackDescription, source, projectKey } = queued;
         const actionLabel = direction === 'undo' ? t('undo.actions.undo') : t('undo.actions.redo');
+
+        // Abort stale queued actions if the active project changed before dispatch.
+        if ((useProjectStore.getState().project?.created_at ?? null) !== projectKey) {
+          actionQueueRef.current = [];
+          hardClose();
+          return;
+        }
 
         let context: ActionContext = queued.context ?? {
           description: fallbackDescription ?? t('undo.singleAction'),
@@ -462,6 +475,12 @@ export default function UndoHistoryDropdown({
           } else {
             try {
               const targetStack = await fetchDirectionStack(direction);
+              // Re-check project identity after the async stack read before mutating.
+              if ((useProjectStore.getState().project?.created_at ?? null) !== projectKey) {
+                actionQueueRef.current = [];
+                hardClose();
+                return;
+              }
               if (Array.isArray(targetStack)) {
                 if (targetStack.length === 0) {
                   // Backend confirms the target stack is empty - skip cleanly without error.
@@ -481,6 +500,10 @@ export default function UndoHistoryDropdown({
         }
 
         setIsActionInProgress(true);
+        // Stamp telemetry source right before the undo/redo command itself so
+        // preceding stack reads (get_redo_stack / get_undo_stack) or queue wait
+        // time do not consume or expire it.
+        if (source) setSource(source);
 
         let result: CommandResult | undefined;
         try {
@@ -554,15 +577,25 @@ export default function UndoHistoryDropdown({
     } finally {
       isActionInProgressRef.current = false;
       setIsActionInProgress(false);
+      // If external state drained this dropdown's stack while the queue was running
+      // (when the availability effect was paused), close cleanly now.
+      if (isOpenRef.current) {
+        const state = useProjectStore.getState();
+        const ownAvailable = mode === 'undo' ? state.canUndo : state.canRedo;
+        if (!ownAvailable) {
+          hardClose();
+        }
+      }
     }
   }, [mode, fetchStack, fetchDirectionStack, hardClose, openDialog, t, buildErrorMessage]);
 
   // Enqueue an action and start processing if idle
-  const enqueueAction = useCallback((queued: QueuedAction) => {
+  const enqueueAction = useCallback((queued: Omit<QueuedAction, 'projectKey'>) => {
     // Immediately dismiss detail preview popup
     clearPreviewState();
 
-    actionQueueRef.current.push(queued);
+    const projectKey = useProjectStore.getState().project?.created_at ?? null;
+    actionQueueRef.current.push({ ...queued, projectKey });
     void processQueue();
   }, [clearPreviewState, processQueue]);
 
@@ -688,7 +721,6 @@ export default function UndoHistoryDropdown({
 
   // Handle item click with index validation - closes dropdown after action
   const handleItemClick = useCallback(async (index: number) => {
-    setSource('toolbar');
     // Validate index before sending to backend
     if (!Number.isInteger(index) || index < 0) {
       console.error('Invalid undo/redo index:', index);
@@ -705,6 +737,7 @@ export default function UndoHistoryDropdown({
       direction: mode,
       action: () => action(index),
       context,
+      source: 'toolbar',
     });
     // Close dropdown immediately after clicking an item
     hardClose();
@@ -887,8 +920,6 @@ export default function UndoHistoryDropdown({
       });
       return;
     }
-    setSource('toolbar');
-
     if (isOpenRef.current) {
       // Dropdown is open: perform single undo/redo and refresh (stay open)
       const action = mode === 'undo' ? undo : redo;
@@ -897,9 +928,11 @@ export default function UndoHistoryDropdown({
         action: () => action(),
         resolveLatest: true,
         fallbackDescription: t('undo.singleAction'),
+        source: 'toolbar',
       });
     } else {
       // Dropdown is not open: delegate to parent via onSingleAction (closed-only path)
+      setSource('toolbar');
       hardClose();
       onSingleAction();
     }
@@ -973,24 +1006,23 @@ export default function UndoHistoryDropdown({
 
         if (appMode !== 'survey' || placementMode !== null) return;
 
-        // Check availability in the requested direction before dispatch (#841 U5).
+        // Check availability in the requested direction before dispatch.
         // When the requested stack is empty (e.g. Ctrl+Y while the Undo menu is
         // open with nothing to redo), stay open and do nothing - no command, no error.
         const { canUndo: canUndoNow, canRedo: canRedoNow } = useProjectStore.getState();
         const canPerform = actionDirection === 'undo' ? canUndoNow : canRedoNow;
         if (!canPerform) return;
 
-        // A chain-only panel has no local action for its own direction. Crossing a
-        // server commit boundary remains an explicit click/Enter plus confirmation.
+        // If the open panel has no loaded items for its own direction, do not dispatch.
         if (actionDirection === mode && itemsRef.current.length === 0) return;
 
-        setSource('keyboard');
         const action = actionDirection === 'undo' ? undo : redo;
         enqueueAction({
           direction: actionDirection,
           action: () => action(),
           resolveLatest: true,
           fallbackDescription: t('undo.keyboardAction'),
+          source: 'keyboard',
         });
       }
     };
@@ -1049,22 +1081,37 @@ export default function UndoHistoryDropdown({
   // panel beneath a disabled trigger button.
   const canUndoOrRedo = mode === 'undo' ? canUndo : canRedo;
   useEffect(() => {
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+
     if (!isOpen || isActionInProgressRef.current) return;
     if (!canUndoOrRedo) {
       hardClose();
       return;
     }
+    // Every open path (hover, chevron click, ArrowDown) fetched the stack right
+    // before setting isOpen=true, so avoid a redundant immediate second fetch.
+    if (justOpened) return;
+
     let cancelled = false;
-    // Refetch to sync with current backend state
-    void fetchStack().then((stack) => {
-      if (!cancelled && !isActionInProgressRef.current && stack.length === 0) {
-        hardClose();
-      }
-    });
+    void fetchDirectionStack(mode)
+      .then((stack) => {
+        if (cancelled || isActionInProgressRef.current) return;
+        itemsRef.current = stack;
+        setItems(stack);
+        if (stack.length === 0) {
+          hardClose();
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          console.error(`Failed to fetch ${mode} stack:`, error);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [isOpen, canUndoOrRedo, fetchStack, hardClose]);
+  }, [isOpen, canUndoOrRedo, mode, fetchDirectionStack, hardClose]);
 
   // Get the active item ID for aria-activedescendant
   const activeItemId = activeIndex >= 0 && items[activeIndex]
@@ -1133,7 +1180,7 @@ export default function UndoHistoryDropdown({
           className="absolute left-0 top-full mt-1 w-72 bg-panel border border-border rounded-lg shadow-lg z-50"
           role="menu"
           aria-activedescendant={activeItemId}
-          data-dropdown-open
+          data-dropdown-open={hasModalOverlay ? undefined : ''}
           data-testid={`${testId}-dropdown`}
           onMouseEnter={cancelClose}
           onKeyDown={handleDropdownKeyDown}
