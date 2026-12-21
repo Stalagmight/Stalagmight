@@ -216,6 +216,7 @@ pub fn on_exit_requested(app: &AppHandle, code: Option<i32>, api: &tauri::ExitRe
     match wait.step(code) {
         ExitStep::Proceed => {}
         ExitStep::ReleaseAndExit => {
+            state.flush_display_settings_best_effort();
             state.speleodb_release_held_lock_bounded(crate::EXIT_LOCK_RELEASE_TIMEOUT);
         }
         ExitStep::KeepWaiting => api.prevent_exit(),
@@ -230,8 +231,9 @@ pub fn on_exit_requested(app: &AppHandle, code: Option<i32>, api: &tauri::ExitRe
             std::thread::spawn(move || {
                 let wait = app.state::<ExitWait>();
                 wait.wait_for_transfers();
-                app.state::<AppState>()
-                    .speleodb_release_held_lock_bounded(crate::EXIT_LOCK_RELEASE_TIMEOUT);
+                let state = app.state::<AppState>();
+                state.flush_display_settings_best_effort();
+                state.speleodb_release_held_lock_bounded(crate::EXIT_LOCK_RELEASE_TIMEOUT);
                 wait.drained.store(true, Ordering::SeqCst);
                 app.exit(0);
             });

@@ -22,12 +22,13 @@
 //!   re-verification time; only a SpeleoDB unlink upgrades a legacy file at
 //!   once ([`AppState::persist_local_state_upgrading`]).
 //!
-//! Lock order: `project` -> `file` -> `undo_stack` (`file` takes the place
-//! `database` had). Nothing is taken while `file` is held except
-//! `undo_stack`.
+//! Lock order: `project` -> `file_io_lock` -> `file` -> `undo_stack` (`file`
+//! takes the place `database` had). Nothing is taken while `file` is held
+//! except `undo_stack` (and the leaf `display_persist` coordinator lock).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -140,9 +141,32 @@ impl SavedV2 {
     }
 }
 
+/// Monotonic session id for [`FileState::session_id`], bumped whenever an open
+/// file session starts, closes, or moves to a new path via Save As.
+static NEXT_FILE_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(super) fn next_file_session_id() -> u64 {
+    NEXT_FILE_SESSION_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The open project's per-file state (see the module docs).
 #[derive(Debug, Default)]
 pub(crate) struct FileState {
+    /// Open file path mirrored from `Project::file_path` so coalesced
+    /// background display writes never need to lock `AppState::project`.
+    pub(crate) path: Option<PathBuf>,
+    /// Session identity for the open file, checked before committing a
+    /// background display write.
+    pub(crate) session_id: u64,
+    /// Monotonic sequence bumped on every in-memory display setting mutation.
+    pub(crate) display_seq: u64,
+    /// Highest `display_seq` durably reflected on disk.
+    pub(crate) display_persisted_seq: u64,
+    /// Highest `display_seq` attempted by the background display writer.
+    pub(crate) display_attempted_seq: u64,
+    /// Display settings last known to be written on disk, so rapid toggles
+    /// that return to the on-disk state before flush perform zero disk I/O.
+    pub(crate) persisted_display: BTreeMap<String, String>,
     /// Every member of the file but the survey and the history: SpeleoDB
     /// link identity, per-machine state (display settings, sync state, unwind
     /// chain, watermark), ignored warnings, preserved unknown members,
@@ -234,7 +258,10 @@ impl FileState {
     ) -> Self {
         let mut extras = extras;
         let saved_history = std::mem::take(&mut extras.history);
+        let persisted_display = extras.local.display.clone();
         Self {
+            session_id: next_file_session_id(),
+            persisted_display,
             extras,
             saved_history,
             saved_bytes: bytes.map(|b| (fingerprint.clone(), SavedV2::Raw(b))),
@@ -262,6 +289,7 @@ impl FileState {
         report: &MigrationReport,
     ) -> Self {
         let mut state = Self {
+            session_id: next_file_session_id(),
             fingerprint,
             origin: FileOrigin::Legacy,
             conversion: ConversionNotice::of_migration(report, &migrated.changes),
@@ -269,6 +297,7 @@ impl FileState {
             ..Self::default()
         };
         state.extras.local.display = migrated.display_settings;
+        state.persisted_display = state.extras.local.display.clone();
         state.extras.ignored_warnings = migrated.ignored_warnings;
         state.set_speleo_link(migrated.speleo_link.as_ref());
         state.extras.local.speleodb.unwound_from = migrated.speleo_undo_chain;
@@ -338,7 +367,7 @@ impl FileState {
     }
 
     /// Whether the file can take a local-only durable save now.
-    fn can_save_locally(&self) -> bool {
+    pub(super) fn can_save_locally(&self) -> bool {
         self.origin == FileOrigin::V2 && self.fingerprint.is_some()
     }
 }
@@ -467,8 +496,30 @@ impl AppState {
     /// state): on a legacy or never-saved project the change waits for the
     /// next save as any local state does, but it alone does not make the
     /// project unsaved ([`Self::has_unsaved_changes`], demo issue I-6).
+    /// Copies the on-disk `history` member verbatim so a display toggle never
+    /// touches or locks the undo stack.
     pub(crate) fn persist_display_state(&self) -> Result<(), LocalSaveError> {
-        self.persist_local_state_guarded(false, false)
+        self.persist_local_state_guarded(true, false)
+    }
+
+    /// Flush any pending coalesced display-setting writes synchronously to
+    /// disk. Returns an error if the underlying write was refused (for example
+    /// an external modification).
+    pub fn flush_display_settings(&self) -> Result<(), String> {
+        self.display_persist.flush_now().map_err(String::from)
+    }
+
+    /// Best-effort flush of pending coalesced display-setting writes (for app
+    /// exit, project close, and project switch). Logs on failure without
+    /// blocking shutdown.
+    pub fn flush_display_settings_best_effort(&self) {
+        if let Err(error) = self.display_persist.flush_now() {
+            tracing::warn!(
+                error = %error,
+                purpose = "flush pending display settings before closing or exiting",
+                "Could not flush pending display settings"
+            );
+        }
     }
 
     /// [`Self::persist_local_state`] for the write an OPEN makes (a
@@ -533,34 +584,50 @@ impl AppState {
         keep_history: bool,
         asks: bool,
     ) -> Result<(), LocalSaveError> {
-        let mut file = self
-            .file
+        let _io_guard = self
+            .file_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (Some(path), true, Some(expected)) =
-            (path, file.can_save_locally(), file.fingerprint.clone())
-        else {
-            file.local_pending = true;
-            file.local_pending_asks |= asks;
-            return Ok(());
+        let (path, expected, saved, mut extras, keep_file_history, written_display_seq) = {
+            let mut file = self
+                .file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (Some(path), true, Some(expected)) =
+                (path, file.can_save_locally(), file.fingerprint.clone())
+            else {
+                file.local_pending = true;
+                file.local_pending_asks |= asks;
+                return Ok(());
+            };
+            let saved = file.saved_for(&expected);
+            let mut extras = file.extras.clone();
+            let keep_file_history = keep_history || !file.dirty && file.history_unread;
+            extras.history = if file.dirty || keep_file_history {
+                file.saved_history.clone()
+            } else {
+                self.history_to_persist(&file)
+            };
+            let written_display_seq = file.display_seq;
+            (
+                path,
+                expected,
+                saved,
+                extras,
+                keep_file_history,
+                written_display_seq,
+            )
         };
         // Read once: the cached view this state last read or wrote, when it
         // kept it, else the file (checked against the guard). Either way the
         // write below checks the file on disk against the guard before its
         // rename, so a file another program changed is never overwritten.
-        let cached = match file.saved_for(&expected) {
+        let cached = match saved {
             Some(saved) => saved
                 .into_indexed()
                 .map_err(|e| LocalSaveError::Encode(e.to_string()))?,
             None => CachedV2::parse(Arc::from(read_unchanged(&path, &expected)?))
                 .map_err(|e| LocalSaveError::Encode(e.to_string()))?,
-        };
-        let mut extras = file.extras.clone();
-        let keep_file_history = keep_history || !file.dirty && file.history_unread;
-        extras.history = if file.dirty || keep_file_history {
-            file.saved_history.clone()
-        } else {
-            self.history_to_persist(&file)
         };
         let (fingerprint, next_cached) = cached
             .write_local_atomic(&path, &extras, keep_file_history, Guard::Expect(&expected))
@@ -568,10 +635,17 @@ impl AppState {
                 CachedWriteError::Encode(err) => LocalSaveError::Encode(err.to_string()),
                 CachedWriteError::Write(err) => write_error(&err),
             })?;
+        let mut file = self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         file.saved_bytes = Some((fingerprint.clone(), SavedV2::Indexed(next_cached)));
         file.fingerprint = Some(fingerprint);
-        file.saved_history = extras.history;
-        file.local_pending = false;
+        file.saved_history = std::mem::take(&mut extras.history);
+        file.persisted_display = extras.local.display;
+        file.display_persisted_seq = file.display_persisted_seq.max(written_display_seq);
+        file.display_attempted_seq = file.display_attempted_seq.max(written_display_seq);
+        file.local_pending = file.display_seq > file.display_persisted_seq;
         file.local_pending_asks = false;
         Ok(())
     }
@@ -769,6 +843,10 @@ impl AppState {
         }
         let parity = migrated.extras.legacy_parity.clone();
         let on_disk = FileState::from_migrated(migrated.extras, None, &migrated.report);
+        let _io_guard = self
+            .file_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut file = self
             .file
             .lock()
@@ -777,19 +855,34 @@ impl AppState {
         extras.speleodb.clone_from(&file.extras.speleodb);
         extras.local = file.extras.local.clone();
         extras.generator = super::project_io::generator();
-        let bytes = crate::persistence::stalx_v2::encode(
-            &project,
+        let written_display_seq = file.display_seq;
+        let validated = crate::persistence::stalx_v2::ValidatedProject::validate(&project)
+            .map_err(|violations| {
+                LocalSaveError::Encode(
+                    crate::persistence::stalx_v2::EncodeError::Invalid { violations }.to_string(),
+                )
+            })?;
+        let (bytes, _, layout) = crate::persistence::stalx_v2::encode_validated_with_layout(
+            validated,
             &extras,
             crate::persistence::stalx_v2::Mode::Normal,
         )
         .map_err(|e| LocalSaveError::Encode(e.to_string()))?;
         match super::legacy_upgrade::upgrade(path, &bytes, Guard::Expect(expected)) {
             Ok(fingerprint) => {
+                file.path = Some(path.to_path_buf());
+                file.saved_bytes = Some((
+                    fingerprint.clone(),
+                    SavedV2::Indexed(CachedV2::from_encoded(Arc::from(bytes), layout)),
+                ));
                 file.fingerprint = Some(fingerprint);
                 file.origin = FileOrigin::V2;
                 file.saved_history = History::default();
                 file.history_unread = false;
-                file.local_pending = false;
+                file.persisted_display = extras.local.display;
+                file.display_persisted_seq = file.display_persisted_seq.max(written_display_seq);
+                file.display_attempted_seq = file.display_attempted_seq.max(written_display_seq);
+                file.local_pending = file.display_seq > file.display_persisted_seq;
                 file.local_pending_asks = false;
             }
             Err(failure) => {

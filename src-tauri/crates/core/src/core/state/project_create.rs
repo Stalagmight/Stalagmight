@@ -486,23 +486,37 @@ impl AppState {
     fn commit_new_project(
         &self,
         project: Project,
-        file_state: FileState,
+        mut file_state: FileState,
         initial_save_deferred: bool,
     ) {
         let mut proj = self
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *proj = Some(project);
-        self.bump_speleodb_session();
-        self.bump_revision();
+        file_state.path = project.file_path.clone();
+        file_state.session_id = super::open_file::next_file_session_id();
+        file_state.persisted_display = file_state.extras.local.display.clone();
         {
+            let io_guard = self
+                .file_io_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(error) = self.display_persist.flush_under_io_lock(&io_guard) {
+                tracing::warn!(
+                    error = %error,
+                    purpose = "flush pending display settings before creating new project",
+                    "Could not flush pending display settings before switching to new project"
+                );
+            }
             let mut file = self
                 .file
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             *file = file_state;
         }
+        *proj = Some(project);
+        self.bump_speleodb_session();
+        self.bump_revision();
         {
             let mut undo_stack = self
                 .undo_stack

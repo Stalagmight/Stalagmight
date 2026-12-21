@@ -652,6 +652,10 @@ impl AppState {
             if project.name == name {
                 return CommandResult::success().with_no_change();
             }
+            let _io_guard = self
+                .file_io_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut file = self
                 .file
                 .lock()

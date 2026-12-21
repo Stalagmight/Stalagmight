@@ -436,7 +436,7 @@ impl AppState {
             history,
             history_dropped,
             unrecognised_shot_kinds: _,
-            replacing: _,
+            replacing,
         } = opened;
         // A pull that migrated a legacy revision into this cache path left its
         // conversion notice for the open of the copy it installed
@@ -496,6 +496,28 @@ impl AppState {
         let watermark = file.extras.local.speleodb.inherited_through;
         let read_only = file.extras.read_only.is_some();
         let history_unreadable = history_dropped.is_some();
+        file.path = project.file_path.clone();
+        file.session_id = super::open_file::next_file_session_id();
+        file.persisted_display = file.extras.local.display.clone();
+        {
+            let io_guard = self
+                .file_io_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if replacing.is_none() {
+                if let Err(error) = self.display_persist.flush_under_io_lock(&io_guard) {
+                    tracing::warn!(
+                        error = %error,
+                        purpose = "flush pending display settings before switching projects",
+                        "Could not flush pending display settings before opening next project"
+                    );
+                }
+            }
+            *self
+                .file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = file;
+        }
         *proj_guard = Some(project);
         {
             let mut session = self
@@ -510,10 +532,6 @@ impl AppState {
             .derived
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        *self
-            .file
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = file;
         self.set_history_discarded(false);
         self.note_history_dropped(history_dropped);
         self.sync_undo_depth_limit_for(link.as_ref());

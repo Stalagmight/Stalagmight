@@ -16,6 +16,7 @@ mod command_station_name;
 mod commands;
 mod config;
 mod conversion_notice;
+mod display_persist;
 mod display_settings;
 pub mod dive_plan;
 pub mod export_views;

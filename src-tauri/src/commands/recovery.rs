@@ -1,12 +1,15 @@
 use std::path::PathBuf;
 
-use tauri::State;
+use tauri::{AppHandle, Manager};
 
 use crate::core::AppState;
 use crate::persistence::{BackupInfo, RepairResult, SalvagedData};
 
 /// Attempt to repair a project file the load refused (the recovery dialog's
 /// "Attempt Repair").
+///
+/// Async + `spawn_blocking`: file I/O, salvage, and atomic replacement run off
+/// the UI thread.
 ///
 /// A version 2 file is salvaged: the damaged file is kept as a numbered
 /// `.backup` and the repaired project (`stalx_v2::decode_salvage`, every
@@ -15,8 +18,12 @@ use crate::persistence::{BackupInfo, RepairResult, SalvagedData};
 /// `AppState::repair_project_file`. Refused while the file is the open
 /// project.
 #[tauri::command]
-pub fn attempt_repair(state: State<'_, AppState>, path: PathBuf) -> Result<RepairResult, String> {
-    attempt_repair_impl(state.inner(), path)
+pub async fn attempt_repair(app: AppHandle, path: PathBuf) -> Result<RepairResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        attempt_repair_impl(app.state::<AppState>().inner(), path)
+    })
+    .await
+    .map_err(|e| format!("Repair task failed: {e}"))?
 }
 
 /// [`attempt_repair`] without the Tauri state wrapper.
@@ -39,17 +46,24 @@ pub fn list_backups(path: PathBuf) -> Vec<BackupInfo> {
 /// Restore a project from a backup file (the recovery dialog's "Restore from
 /// Backup").
 ///
+/// Async + `spawn_blocking`: backup verification and atomic replacement run off
+/// the UI thread.
+///
 /// Keeps a copy of the replaced file as `<project>.stalx.pre-restore`, never
 /// writes into a file in place, and refuses (changing nothing) while the
 /// project, that copy or the backup is open. See
 /// `AppState::restore_project_from_backup` (#720).
 #[tauri::command]
-pub fn restore_from_backup(
-    state: State<'_, AppState>,
+pub async fn restore_from_backup(
+    app: AppHandle,
     project_path: PathBuf,
     backup_path: PathBuf,
 ) -> Result<String, String> {
-    restore_from_backup_impl(state.inner(), project_path, backup_path)
+    tauri::async_runtime::spawn_blocking(move || {
+        restore_from_backup_impl(app.state::<AppState>().inner(), project_path, backup_path)
+    })
+    .await
+    .map_err(|e| format!("Restore task failed: {e}"))?
 }
 
 /// [`restore_from_backup`] without the Tauri state wrapper.
@@ -64,11 +78,21 @@ pub fn restore_from_backup_impl(
 
 /// Export whatever data can be salvaged from a damaged project file.
 ///
+/// Async + `spawn_blocking`: reading and salvaging a large file runs off the UI
+/// thread.
+///
 /// A version 2 file: the salvaged project as version 2 JSON, the repairs as
 /// warnings. A legacy SQLite file: each table read independently, as 0.6.0.
 /// Nothing is written. See `AppState::salvage_project_file`.
 #[tauri::command]
-pub fn export_salvageable_data(path: PathBuf) -> Result<SalvagedData, String> {
+pub async fn export_salvageable_data(path: PathBuf) -> Result<SalvagedData, String> {
+    tauri::async_runtime::spawn_blocking(move || export_salvageable_data_impl(path))
+        .await
+        .map_err(|e| format!("Salvage task failed: {e}"))?
+}
+
+/// [`export_salvageable_data`] without the async wrapper.
+pub fn export_salvageable_data_impl(path: PathBuf) -> Result<SalvagedData, String> {
     tracing::info!(path = ?path, "IPC: export_salvageable_data");
     AppState::salvage_project_file(&path)
 }

@@ -128,6 +128,10 @@ impl AppState {
         };
         let path = open.file_path.clone();
         let renamed = {
+            let _io_guard = self
+                .file_io_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut file = self
                 .file
                 .lock()
