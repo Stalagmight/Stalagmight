@@ -102,7 +102,8 @@ pub fn encode_with_report(
     // shot it can bring back is kept (5.13).
     let (undo, redo) = history_for(mode, extras, &mut report.history)?;
     let mut body = Vec::with_capacity(estimate(project));
-    report.ignores_dropped = write_body(&mut body, project, extras, &[undo, redo])?;
+    let tail_start = write_body_records(&mut body, project)?;
+    report.ignores_dropped = write_body_tail(&mut body, project, extras, &[undo, &redo])?;
     const END: &[u8] = b"\"end\":true}\n";
 
     let undo = match mode {
@@ -116,6 +117,14 @@ pub fn encode_with_report(
             }
             let kept = fit_newest(undo, byte_cap - base);
             report.history.size_cut = undo.len() - kept.len();
+            // COR-1 / SIZE-09 / SDB-SYN-5: if byte-cap trimming dropped undo
+            // entries, re-filter `ignored_warnings` against the kept undo slice
+            // so dead ignores never leak into the pushed file or break fixpoint.
+            if report.history.size_cut > 0 && !extras.ignored_warnings.is_empty() {
+                body.truncate(tail_start);
+                report.ignores_dropped =
+                    write_body_tail(&mut body, project, extras, &[kept, &[]])?;
+            }
             kept
         }
         Mode::Normal | Mode::DetachedCopy => undo,
@@ -124,7 +133,7 @@ pub fn encode_with_report(
 
     let mut out = head;
     out.extend_from_slice(&body);
-    write_history(&mut out, undo, redo);
+    write_history(&mut out, undo, &redo);
     out.extend_from_slice(END);
     report.size = out.len();
     Ok((out, report))
@@ -341,14 +350,9 @@ pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState) {
 // Survey records
 // ---------------------------------------------------------------------------
 
-/// Write the survey members (sections through imports) and the preserved
-/// unknown top-level members. Returns how many ignores were left out.
-fn write_body(
-    out: &mut Vec<u8>,
-    project: &Project,
-    extras: &Extras,
-    history: &[&[RawJson]],
-) -> Result<usize, EncodeError> {
+/// Write the survey members (`sections` through `closures`), returning the
+/// offset where `ignored_warnings` and trailing members begin.
+fn write_body_records(out: &mut Vec<u8>, project: &Project) -> Result<usize, EncodeError> {
     records(out, "sections", &project.sections, |out, section| {
         let mut o = Obj::open(out);
         small(o.key("id"), u64::from(section.id));
@@ -420,6 +424,17 @@ fn write_body(
         o.close();
         Ok(())
     })?;
+    Ok(out.len())
+}
+
+/// Write `ignored_warnings`, `imports`, and preserved unknown top-level
+/// members. Returns how many ignores were left out.
+fn write_body_tail(
+    out: &mut Vec<u8>,
+    project: &Project,
+    extras: &Extras,
+    history: &[&[RawJson]],
+) -> Result<usize, EncodeError> {
     let (ignores, dropped) = canonical_ignores(project, &extras.ignored_warnings, history);
     records(out, "ignored_warnings", &ignores, |out, warning| {
         let mut o = Obj::open(out);
@@ -854,11 +869,11 @@ fn history_for<'a>(
     mode: Mode,
     extras: &'a Extras,
     cut: &mut HistoryCut,
-) -> Result<(&'a [RawJson], &'a [RawJson]), EncodeError> {
+) -> Result<(&'a [RawJson], Cow<'a, [RawJson]>), EncodeError> {
     let History { undo, redo } = &extras.history;
     let sync = &extras.local.speleodb;
     match mode {
-        Mode::Normal => Ok((undo, redo)),
+        Mode::Normal => Ok((undo, Cow::Borrowed(redo))),
         Mode::ForPush(options) => {
             cut.redo_dropped = redo.len();
             // The stored link state backs the options up: the watermark the
@@ -877,7 +892,7 @@ fn history_for<'a>(
                 // inherited extent unknown: ship no history rather than
                 // duplicate a loaded revision's operations (#303).
                 cut.undo_dropped = !undo.is_empty();
-                return Ok((&[], &[]));
+                return Ok((&[], Cow::Borrowed(&[])));
             }
             let inherited = match watermark {
                 Some(watermark) => inherited_prefix(undo, watermark)
@@ -885,7 +900,7 @@ fn history_for<'a>(
                 None => 0,
             };
             cut.inherited_cut = inherited;
-            Ok((&undo[inherited..], &[]))
+            Ok((&undo[inherited..], Cow::Borrowed(&[])))
         }
         Mode::DetachedCopy => {
             let inherited = match (sync.inherited_through, &sync.unwound_from) {
@@ -895,14 +910,64 @@ fn history_for<'a>(
             };
             if let Some(n) = inherited {
                 cut.inherited_cut = n;
-                Ok((&undo[n..], redo))
+                // PRIV-01: filter redo entries against `inherited_through` too
+                // so inherited collaborator edits stepped onto the redo stack
+                // never leak into a detached copy.
+                let kept_redo = match sync.inherited_through {
+                    Some(watermark) => {
+                        let filtered: Vec<RawJson> = redo
+                            .iter()
+                            .filter(|entry| entry_after_watermark(entry, watermark))
+                            .cloned()
+                            .collect();
+                        cut.redo_dropped = redo.len() - filtered.len();
+                        Cow::Owned(filtered)
+                    }
+                    None => Cow::Borrowed(redo.as_slice()),
+                };
+                Ok((&undo[n..], kept_redo))
             } else {
-                // An ambiguous extent: the copy keeps no undo (fail closed).
+                // An ambiguous extent: the copy keeps no undo or redo (fail closed, PRIV-01).
                 cut.undo_dropped = !undo.is_empty();
-                Ok((&[], redo))
+                cut.redo_dropped = redo.len();
+                Ok((&[], Cow::Borrowed(&[])))
             }
         }
     }
+}
+
+/// True when `entry` carries a valid `"t"` timestamp strictly after `watermark`.
+fn entry_after_watermark(entry: &RawJson, watermark: DateTime<Utc>) -> bool {
+    extract_top_level_time(entry.as_str())
+        .and_then(|text| super::write::parse_time(&text))
+        .is_some_and(|at| at > watermark)
+}
+
+/// Fast O(1) top-level `"t"` string extraction from a canonical history entry
+/// without parsing its entire ops payload (OPT-12).
+fn extract_top_level_time(text: &str) -> Option<String> {
+    // Canonical history entries start with `{"t":"...` when timed.
+    let bytes = text.as_bytes();
+    if bytes.starts_with(b"{\"t\":\"") {
+        let rest = &bytes[6..];
+        let mut i = 0;
+        while let Some(&b) = rest.get(i) {
+            match b {
+                b'\\' => i += 2,
+                b'"' => {
+                    let slice = &text[5..6 + i + 1];
+                    return serde_json::from_str::<String>(slice).ok();
+                }
+                _ => i += 1,
+            }
+        }
+    }
+    #[derive(serde::Deserialize)]
+    struct Stamp {
+        #[serde(default)]
+        t: Option<String>,
+    }
+    serde_json::from_str::<Stamp>(text).ok().and_then(|s| s.t)
 }
 
 /// How many of the oldest undo entries are inherited: at or before
@@ -912,17 +977,10 @@ pub(super) fn inherited_prefix(
     undo: &[RawJson],
     watermark: DateTime<Utc>,
 ) -> Result<usize, String> {
-    #[derive(serde::Deserialize)]
-    struct Stamp {
-        #[serde(default)]
-        t: Option<String>,
-    }
     let mut previous: Option<DateTime<Utc>> = None;
     let mut inherited = 0;
     for (index, entry) in undo.iter().enumerate() {
-        let stamp = serde_json::from_str::<Stamp>(entry.as_str())
-            .ok()
-            .and_then(|s| s.t);
+        let stamp = extract_top_level_time(entry.as_str());
         let is_inherited = match stamp {
             None if previous.is_some() => {
                 return Err(format!(

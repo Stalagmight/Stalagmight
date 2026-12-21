@@ -273,7 +273,39 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
     let top =
         members(whole, MAX_SMALL_MEMBERS).map_err(|e| e.into_decode("the file", whole, whole))?;
 
+    // Check `requires` first (FC-4): if the file declares unknown required
+    // features, any parse-time structural/conventions refusal below is a
+    // newer-feature refusal rather than file corruption.
     let mut ctx = Ctx::new(&options.limits);
+    let mut early_unknown_features: Vec<String> = Vec::new();
+    if let Some((_, raw)) = top.iter().find(|(k, _)| k == "requires") {
+        if let Ok(list) = read_strings(raw, "requires", Limit::Preserved, &mut Ctx::new(&options.limits), whole) {
+            for name in list {
+                if !KNOWN_FEATURES.contains(&name.as_str())
+                    && !early_unknown_features.contains(&name)
+                {
+                    early_unknown_features.push(name);
+                }
+            }
+        }
+    }
+    let map_newer = |err: DecodeError| -> DecodeError {
+        if !early_unknown_features.is_empty()
+            && matches!(
+                err,
+                DecodeError::Conventions { .. }
+                    | DecodeError::BadValue { .. }
+                    | DecodeError::Missing { .. }
+                    | DecodeError::DuplicateStation { .. }
+            )
+        {
+            return DecodeError::NewerFeatures {
+                features: early_unknown_features.clone(),
+                violations: Vec::new(),
+            };
+        }
+        err
+    };
     let mut notes = Vec::new();
     let mut extras = Extras {
         generator: String::new(),
@@ -317,7 +349,7 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                 extras.requires = read_strings(raw, "requires", Limit::Preserved, &mut ctx, whole)?;
             }
             "conventions" => {
-                read_conventions(raw, whole)?;
+                read_conventions(raw, whole).map_err(&map_newer)?;
                 conventions = true;
             }
             "generator" => {
@@ -326,7 +358,8 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
             }
             "summary" => {
                 // A cache: the values are never read here, but unknown keys
-                // are kept. Not an object: nothing to keep.
+                // are kept. Not an object: nothing to keep. Limit breaches
+                // and duplicate keys still refuse (COR-3 / ROBUST-17).
                 match members(text, MAX_SMALL_MEMBERS) {
                     Ok(pairs) => {
                         let rest = pairs
@@ -341,7 +374,13 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                             key,
                         })
                     }
-                    Err(_) => {}
+                    Err(ScanError::TooMany(max)) => {
+                        return Err(DecodeError::TooComplex {
+                            limit: Limit::Preserved,
+                            max,
+                        })
+                    }
+                    Err(ScanError::Json(_)) => {}
                 }
             }
             "project" => {
@@ -388,7 +427,8 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         out: &mut stations,
                     },
                 )
-                .map_err(|e| typed(e, &mut ctx, whole, text))?;
+                .map_err(|e| map_newer(typed(e, &mut ctx, whole, text)))?;
+                options.in_time()?;
             }
             "lines" => {
                 ctx.loc = Loc::Member("lines");
@@ -399,7 +439,8 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         out: &mut lines,
                     },
                 )
-                .map_err(|e| typed(e, &mut ctx, whole, text))?;
+                .map_err(|e| map_newer(typed(e, &mut ctx, whole, text)))?;
+                options.in_time()?;
             }
             "datums" => {
                 for (i, record) in records(raw, "datums", Limit::Datums, &mut ctx, whole)?

@@ -29,16 +29,50 @@ pub(super) fn reachable<'a, I>(
 where
     I: IntoIterator<Item = &'a IgnoredWarning>,
 {
-    let uuids = project.shot_uuids();
-    let (live, gone): (Vec<&IgnoredWarning>, Vec<&IgnoredWarning>) =
-        ignores.into_iter().partition(|w| uuids.contains(&w.shot));
-    if gone.is_empty() {
-        return live;
+    let items: Vec<&'a IgnoredWarning> = ignores.into_iter().collect();
+    if items.is_empty() {
+        return Vec::new();
     }
-    let named = named_in_history(gone.iter().map(|w| w.shot.as_str()), history);
-    let mut kept = live;
-    kept.extend(gone.into_iter().filter(|w| named.contains(w.shot.as_str())));
-    kept
+    // For small ignore lists (the common case), avoid building and caching
+    // `Project::shot_uuids()` (which allocates a full BTreeMap over every shot
+    // in the project). Scan lines once with early exit instead (OPT-01).
+    let live: Vec<bool> = if items.len() <= 256 {
+        let mut wanted: HashSet<&str> = items.iter().map(|w| w.shot.as_str()).collect();
+        let mut live_set: HashSet<&str> = HashSet::with_capacity(wanted.len());
+        'scan: for line in project.lines() {
+            for shot in &line.shots {
+                if let Some(found) = wanted.take(shot.uuid.as_str()) {
+                    live_set.insert(found);
+                    if wanted.is_empty() {
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        items
+            .iter()
+            .map(|w| live_set.contains(w.shot.as_str()))
+            .collect()
+    } else {
+        let uuids = project.shot_uuids();
+        items.iter().map(|w| uuids.contains(&w.shot)).collect()
+    };
+    let mut missing_shots: Vec<&'a str> = Vec::new();
+    for (w, &is_live) in items.iter().zip(&live) {
+        if !is_live {
+            missing_shots.push(w.shot.as_str());
+        }
+    }
+    if missing_shots.is_empty() {
+        return items;
+    }
+    let named = named_in_history(missing_shots.into_iter(), history);
+    // Preserve exact input/file order (COR-2).
+    items
+        .into_iter()
+        .zip(live)
+        .filter_map(|(w, is_live)| (is_live || named.contains(w.shot.as_str())).then_some(w))
+        .collect()
 }
 
 /// Which of `wanted` some entry of `history` holds as a JSON string. One
@@ -48,19 +82,29 @@ fn named_in_history<'a>(
     wanted: impl Iterator<Item = &'a str>,
     history: &[&[RawJson]],
 ) -> HashSet<&'a str> {
-    let escaped: HashMap<Vec<u8>, &'a str> = wanted
-        .map(|uuid| {
-            let mut quoted = Vec::with_capacity(uuid.len() + 2);
-            string(&mut quoted, uuid);
-            (quoted[1..quoted.len() - 1].to_vec(), uuid)
-        })
-        .collect();
+    let mut escaped: HashMap<Vec<u8>, &'a str> = HashMap::new();
+    let mut min_len = usize::MAX;
+    let mut max_len = 0usize;
+    for uuid in wanted {
+        let mut quoted = Vec::with_capacity(uuid.len() + 2);
+        string(&mut quoted, uuid);
+        let inner = quoted[1..quoted.len() - 1].to_vec();
+        min_len = min_len.min(inner.len());
+        max_len = max_len.max(inner.len());
+        escaped.insert(inner, uuid);
+    }
     let mut found = HashSet::new();
+    if escaped.is_empty() {
+        return found;
+    }
     for entry in history.iter().flat_map(|entries| entries.iter()) {
         if found.len() == escaped.len() {
             break;
         }
         for token in string_tokens(entry.as_str().as_bytes()) {
+            if token.len() < min_len || token.len() > max_len {
+                continue;
+            }
             if let Some(uuid) = escaped.get(token) {
                 found.insert(*uuid);
             }

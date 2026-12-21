@@ -662,14 +662,15 @@ impl Section {
 }
 
 /// Fill each anchored station's latitude/longitude and each datum's residual,
-/// both relative to the frame datum. Positions must be sorted by station.
+/// both relative to the frame datum's GPS origin `(0, 0)` (solver v1, MECI-01).
+/// Positions must be sorted by station.
 fn georeference(
     positions: &mut [StationPosition],
     datums: &mut [ZeroDatum],
     frame_datum: Option<StationId>,
     frame_gps: Option<&GpsCoordinates>,
 ) {
-    let (Some(frame), Some(frame_gps)) = (frame_datum, frame_gps) else {
+    let (Some(_frame), Some(frame_gps)) = (frame_datum, frame_gps) else {
         return;
     };
     let at = |positions: &[StationPosition], station: StationId| {
@@ -678,16 +679,11 @@ fn georeference(
             .ok()
             .map(|i| (positions[i].x, positions[i].y))
     };
-    let Some((fx, fy)) = at(positions, frame) else {
-        return;
-    };
     for p in positions.iter_mut() {
         if p.anchor.is_none() {
             continue;
         }
-        if let Some((lat, lon)) =
-            stalagmight_models::geo::local_to_gps(p.x - fx, p.y - fy, frame_gps)
-        {
+        if let Some((lat, lon)) = stalagmight_models::geo::local_to_gps(p.x, p.y, frame_gps) {
             p.latitude = Some(lat);
             p.longitude = Some(lon);
         }
@@ -700,7 +696,7 @@ fn georeference(
             continue;
         };
         let (east, north) = stalagmight_models::geo::gps_to_local(&gps, frame_gps);
-        d.residual_m = Some((x - fx - east).hypot(y - fy - north));
+        d.residual_m = Some((x - east).hypot(y - north));
     }
 }
 

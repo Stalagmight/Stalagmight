@@ -74,19 +74,28 @@ pub fn rename_project(original: &[u8], name: &str) -> Result<Vec<u8>, EncodeErro
     let text = complete_v2(original)?;
     let top = top_members(text)?;
     if let Some((_, raw)) = top.iter().find(|(k, _)| k == "requires") {
-        // Strict: a malformed list must not read as "requires nothing".
-        let requires: Vec<String> = serde_json::from_str(raw.get()).map_err(|e| {
-            EncodeError::Original(DecodeError::BadValue {
-                at: "the requires member".to_string(),
-                message: e.to_string(),
-            })
-        })?;
+        // Strict and capped: a malformed or oversized list must not allocate
+        // unbounded strings or read as "requires nothing" (ROBUST-07).
+        let requires =
+            super::probe::capped_strings(raw.get(), super::CountLimits::default().preserved)
+                .map_err(|message| {
+                    EncodeError::Original(DecodeError::BadValue {
+                        at: "the requires member".to_string(),
+                        message,
+                    })
+                })?;
         if let Some(unknown) = requires
             .into_iter()
             .find(|f| !KNOWN_FEATURES.contains(&f.as_str()))
         {
             return Err(EncodeError::UnknownFeature { name: unknown });
         }
+    }
+    if find(&top, "project").is_none() {
+        return Err(EncodeError::Original(DecodeError::Missing {
+            at: "the file".to_string(),
+            field: "project".to_string(),
+        }));
     }
     let mut out = Vec::with_capacity(original.len() + 256);
     write_header(&mut out, &top, |key, raw, out| match key {

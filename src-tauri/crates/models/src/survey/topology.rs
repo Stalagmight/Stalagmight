@@ -43,6 +43,9 @@ impl Component {
 pub struct Topology {
     /// Line id -> list position (the first line with that id).
     line_positions: BTreeMap<LineId, usize>,
+    /// True when two lines share one `LineId` (an invalid model): disables the
+    /// monotonic line-position binary search in [`Self::slot_on`].
+    has_duplicate_line_ids: bool,
     /// Per line, in list order: the chain `[start, shots[0].to, ...]`.
     chains: Vec<Vec<StationId>>,
     /// Every station on some chain, ascending (the dense index space).
@@ -53,6 +56,9 @@ pub struct Topology {
     /// Every slot, grouped by station; within a station sorted by (line list
     /// order, index).
     slots: Vec<StationRef>,
+    /// Parallel to `slots`: list position of each slot's line, ascending within
+    /// each station's slice so [`Self::slot_on`] binary-searches in O(log deg).
+    slot_line_pos: Vec<u32>,
     /// Component of each dense station.
     component_of: Vec<usize>,
     /// Components, ordered by their lowest station id.
@@ -63,9 +69,14 @@ impl Topology {
     /// Index `lines` (in list order).
     pub fn build(lines: &[Line]) -> Self {
         let mut line_positions = BTreeMap::new();
+        let mut has_duplicate_line_ids = false;
         let mut chains = Vec::with_capacity(lines.len());
         for (position, line) in lines.iter().enumerate() {
-            line_positions.entry(line.id).or_insert(position);
+            if line_positions.contains_key(&line.id) {
+                has_duplicate_line_ids = true;
+            } else {
+                line_positions.insert(line.id, position);
+            }
             chains.push(line.stations().collect::<Vec<_>>());
         }
 
@@ -74,23 +85,29 @@ impl Topology {
         stations.dedup();
         let dense = |station: StationId| stations.binary_search(&station).unwrap_or(0);
 
-        // Slots: (dense station, line position, index), stably grouped by
+        // Slots: (dense station, line position, StationRef), stably grouped by
         // station so each group keeps (line order, index).
-        let mut keyed: Vec<(usize, StationRef)> = Vec::with_capacity(stations.len());
-        for (line, chain) in lines.iter().zip(&chains) {
+        let mut keyed: Vec<(usize, u32, StationRef)> = Vec::with_capacity(stations.len());
+        for (position, (line, chain)) in lines.iter().zip(&chains).enumerate() {
+            let pos = u32::try_from(position).unwrap_or(u32::MAX);
             for (index, &station) in chain.iter().enumerate() {
-                keyed.push((dense(station), StationRef::new(line.id, index as u32)));
+                keyed.push((dense(station), pos, StationRef::new(line.id, index as u32)));
             }
         }
-        keyed.sort_by_key(|(d, _)| *d);
+        keyed.sort_by_key(|(d, _, _)| *d);
         let mut slot_offsets = vec![0; stations.len() + 1];
-        for (d, _) in &keyed {
+        for (d, _, _) in &keyed {
             slot_offsets[d + 1] += 1;
         }
         for d in 0..stations.len() {
             slot_offsets[d + 1] += slot_offsets[d];
         }
-        let slots = keyed.into_iter().map(|(_, slot)| slot).collect();
+        let mut slots = Vec::with_capacity(keyed.len());
+        let mut slot_line_pos = Vec::with_capacity(keyed.len());
+        for (_, pos, slot) in keyed {
+            slots.push(slot);
+            slot_line_pos.push(pos);
+        }
 
         // Components: union-find over consecutive chain stations.
         let mut parent: Vec<usize> = (0..stations.len()).collect();
@@ -121,10 +138,12 @@ impl Topology {
 
         Self {
             line_positions,
+            has_duplicate_line_ids,
             chains,
             stations,
             slot_offsets,
             slots,
+            slot_line_pos,
             component_of,
             components,
         }
@@ -218,12 +237,20 @@ impl Topology {
     }
 
     /// The slot of `station` on line `line` (the first, if an invalid chain
-    /// repeats it).
+    /// repeats it). Binary-searches by line list position in O(log deg) on
+    /// hubs, preventing quadratic validation/lookup blowups.
     pub fn slot_on(&self, station: StationId, line: LineId) -> Option<StationRef> {
-        self.slots_of(station)
-            .iter()
-            .find(|slot| slot.line_id == line)
-            .copied()
+        let dense = self.dense(station)?;
+        let start = self.slot_offsets[dense];
+        let end = self.slot_offsets[dense + 1];
+        let slots = &self.slots[start..end];
+        if slots.len() <= LINES_OF_SCAN || self.has_duplicate_line_ids {
+            return slots.iter().find(|slot| slot.line_id == line).copied();
+        }
+        let target = u32::try_from(self.line_position(line)?).ok()?;
+        let positions = &self.slot_line_pos[start..end];
+        let idx = positions.partition_point(|&pos| pos < target);
+        slots.get(idx).copied().filter(|slot| slot.line_id == line)
     }
 
     /// The component index of `station`.

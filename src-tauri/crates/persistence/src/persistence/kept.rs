@@ -330,7 +330,7 @@ pub(crate) fn settle<E>(
     in_time()?;
     let mut homes = HomeLines::default();
     let (names, comments_hidden, lines) = slot_changes(project, before, &mut homes, in_time)?;
-    let closures_keep_both = closures_keep_both(project, &refused, &mut homes);
+    let closures_keep_both = closures_keep_both(project, &refused, &mut homes, in_time)?;
     Ok(Settled {
         closures_archived,
         lettered,
@@ -489,27 +489,30 @@ fn slot_changes<E>(
 /// which is named by its own identity and what it is shown as now (RS-FX6:
 /// "Main / M4 (now shown as Side / S4)", not "Side / S4 (loop end on
 /// Main)", which reads like a closure across one Side shot).
-fn closures_keep_both(
+fn closures_keep_both<E>(
     project: &Project,
     ids: &[ClosureId],
     homes: &mut HomeLines,
-) -> Vec<ClosureKeepsBoth> {
+    in_time: InTime<'_, E>,
+) -> Result<Vec<ClosureKeepsBoth>, E> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let ids: BTreeSet<ClosureId> = ids.iter().copied().collect();
-    project
-        .closures
-        .iter()
-        .filter(|c| ids.contains(&c.id))
-        .map(|c| {
-            let (a, a_parts) = closure_end_text(project, c.a, c.a_via, homes);
-            let (b, b_parts) = closure_end_text(project, c.b, c.b_via, homes);
-            ClosureKeepsBoth {
-                a,
-                b,
-                a_parts,
-                b_parts,
-            }
-        })
-        .collect()
+    let shown = project.shown_index();
+    let mut out = Vec::with_capacity(ids.len());
+    for c in project.closures.iter().filter(|c| ids.contains(&c.id)) {
+        in_time()?;
+        let (a, a_parts) = closure_end_text(project, c.a, c.a_via, homes, &shown);
+        let (b, b_parts) = closure_end_text(project, c.b, c.b_via, homes, &shown);
+        out.push(ClosureKeepsBoth {
+            a,
+            b,
+            a_parts,
+            b_parts,
+        });
+    }
+    Ok(out)
 }
 
 /// One closure end for [`closures_keep_both`]: `Main / M4 (now shown as
@@ -520,8 +523,10 @@ fn closure_end_text(
     node: StationId,
     via: Option<LineId>,
     homes: &mut HomeLines,
+    shown_index: &crate::models::survey::ShownIndex,
 ) -> (String, Vec<ProsePart>) {
-    if !project.is_closure_archived(node) {
+    let shown = shown_index.shown(node);
+    if shown == node {
         let (text, parts) = prose::split(&project.station_marked(node, via));
         return (text, prose::without_slots(parts));
     }
@@ -547,7 +552,6 @@ fn closure_end_text(
             slot: None,
         }))
     };
-    let shown = project.shown(node);
     let marked = format!(
         "{} (now shown as {})",
         identity(node, via),

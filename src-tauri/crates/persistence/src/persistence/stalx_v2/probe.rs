@@ -126,16 +126,19 @@ fn probe_bytes_with(bytes: &[u8], scan: Scan) -> Header {
     }
     let mut de = serde_json::Deserializer::from_slice(bytes);
     let mut complete = false;
+    let mut duplicate = false;
     let result = de.deserialize_map(HeaderVisitor {
         header: &mut header,
         complete: &mut complete,
+        duplicate: &mut duplicate,
         scan,
         seen: 0,
+        seen_keys: std::collections::HashSet::new(),
         bytes,
         canonical: true,
         last: None,
     });
-    header.complete = complete || result.is_ok();
+    header.complete = !duplicate && (complete || result.is_ok());
     header
 }
 
@@ -171,7 +174,8 @@ fn probe_path_with(path: &Path, scan: Scan) -> std::io::Result<(Header, usize)> 
     const MOST: usize = super::MAX_V2_FILE_BYTES as usize;
     let mut file = std::fs::File::open(path)?;
     let file_len = file.metadata()?.len();
-    let mut bytes = Vec::new();
+    let initial_cap = usize::try_from(file_len).unwrap_or(FIRST).min(FIRST);
+    let mut bytes = Vec::with_capacity(initial_cap);
     let mut want = FIRST;
     loop {
         let have = bytes.len();
@@ -244,9 +248,12 @@ const FIRST_LINE: usize = 4;
 struct HeaderVisitor<'h, 'b> {
     header: &'h mut Header,
     complete: &'h mut bool,
+    duplicate: &'h mut bool,
     scan: Scan,
     /// Which of [`READ`] the read has met.
     seen: u8,
+    /// Every top-level key met so far, to fail closed on duplicate keys (SEC-01).
+    seen_keys: std::collections::HashSet<std::borrow::Cow<'b, str>>,
     /// The bytes read, for where each key sits.
     bytes: &'b [u8],
     /// Whether the members met so far are a canonical header: none out of
@@ -310,7 +317,7 @@ fn key_follows(bytes: &[u8], key: &str, before: &[u8]) -> bool {
         .is_some_and(|prefix| prefix.ends_with(b"\"") && prefix.starts_with(before))
 }
 
-impl<'de> Visitor<'de> for HeaderVisitor<'_, '_> {
+impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
     type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -321,6 +328,11 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, '_> {
         const ALL: u8 = (1 << READ.len()) - 1;
         while let Some(key) = map.next_key::<Key<'de>>()? {
             let key = key.0;
+            if self.seen_keys.len() >= MAX_SMALL_MEMBERS || !self.seen_keys.insert(key.clone()) {
+                self.canonical = false;
+                *self.duplicate = true;
+                return Err(de::Error::custom("duplicate or excessive top-level keys"));
+            }
             if BODY.contains(&key.as_ref()) {
                 if self.scan == Scan::UntilBody
                     || self.seen == ALL
@@ -341,10 +353,15 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, '_> {
                 self.seen |= 1 << bit;
             }
             match key.as_ref() {
-                "version" => self.header.version = map.next_value::<u64>().ok(),
+                "version" => {
+                    let raw: &RawValue = map.next_value()?;
+                    self.header.version = serde_json::from_str(raw.get()).ok();
+                }
                 "requires" => {
                     let raw: &RawValue = map.next_value()?;
-                    self.header.requires = serde_json::from_str(raw.get()).unwrap_or_default();
+                    self.header.requires =
+                        capped_strings(raw.get(), CountLimits::default().preserved)
+                            .unwrap_or_default();
                 }
                 "generator" => {
                     let raw: &RawValue = map.next_value()?;
@@ -375,12 +392,41 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, '_> {
     }
 }
 
-impl<'de> DeserializeSeed<'de> for HeaderVisitor<'_, '_> {
+impl<'de> DeserializeSeed<'de> for HeaderVisitor<'_, 'de> {
     type Value = ();
 
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
         d.deserialize_map(self)
     }
+}
+
+/// Parse a JSON string array with an element cap, stopping before allocating
+/// unbounded `Vec<String>` on crafted `requires` lists (ROBUST-07 / SEC-04).
+pub(super) fn capped_strings(text: &str, max: usize) -> Result<Vec<String>, String> {
+    struct Capped(usize);
+    impl<'de> Visitor<'de> for Capped {
+        type Value = Vec<String>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a string array")
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(s) = seq.next_element::<String>()? {
+                if out.len() >= self.0 {
+                    return Err(de::Error::custom(format!("more than {} entries", self.0)));
+                }
+                out.push(s);
+            }
+            Ok(out)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(text);
+    let out = de.deserialize_seq(Capped(max)).map_err(|e| e.to_string())?;
+    de.end().map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 fn project_info(text: &str) -> Option<ProjectInfo> {

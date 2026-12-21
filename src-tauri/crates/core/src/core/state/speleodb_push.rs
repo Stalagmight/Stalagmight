@@ -981,8 +981,9 @@ impl AppState {
         // policy and the history cutoff describe one instant. The policy is the open
         // link's (the project's own undo mode, #303); the encoder backs it up with the
         // link it writes.
-        let (snapshot, snapshot_newest) = {
+        let (snapshot, snapshot_newest, snapshot_revision) = {
             let project = self.speleodb_push_project_guard(generation)?;
+            let snapshot_revision = self.current_revision();
             let mut extras = self.with_file(|file| file.extras.clone());
             let keep_undo = self
                 .undo_policy_for(self.speleo_link().as_ref())
@@ -1005,7 +1006,7 @@ impl AppState {
                 client::SERVER_UPLOAD_LIMIT_BYTES,
             )
             .map_err(|e| dto_for_error(Endpoint::UploadStalx, &e))?;
-            (snapshot, newest)
+            (snapshot, newest, snapshot_revision)
         };
         let undo_history_omitted = snapshot.undo_history_omitted;
         // Plan 12.1: only a version 2 body can be refused for being one.
@@ -1116,7 +1117,15 @@ impl AppState {
                              rather than resetting it to the empty-repo sentinel"
                         );
                     }
-                    if sync::edits_captured_by_push(l.last_edit_at.as_deref(), Some(&push_start)) {
+                    // SDB-SYN-2: require BOTH monotonic revision equality and
+                    // push-start wall-clock fence so backwards NTP/VM clock
+                    // jumps during an in-flight upload never clear unpushed edits.
+                    if self.current_revision() == snapshot_revision
+                        && sync::edits_captured_by_push(
+                            l.last_edit_at.as_deref(),
+                            Some(&push_start),
+                        )
+                    {
                         l.has_unpushed_edits = false;
                         l.last_edit_at = None;
                     } else {
@@ -1172,10 +1181,12 @@ impl AppState {
                         project.as_ref(),
                         Some(snapshot.bytes.as_slice()),
                         |l| {
-                            if sync::edits_captured_by_push(
-                                l.last_edit_at.as_deref(),
-                                Some(&push_start),
-                            ) {
+                            if self.current_revision() == snapshot_revision
+                                && sync::edits_captured_by_push(
+                                    l.last_edit_at.as_deref(),
+                                    Some(&push_start),
+                                )
+                            {
                                 l.has_unpushed_edits = false;
                                 l.last_edit_at = None;
                             } else {

@@ -58,10 +58,16 @@ impl fmt::Display for Loc {
     }
 }
 
+/// Maximum total string bytes cloned by legacy U1 nameless alias expansion
+/// (`u1_aliases_to_records`) in one decode: stops a ~1 MiB file with one huge
+/// station name and 100k `[id]` aliases from allocating tens of GiB (ROBUST-01).
+const MAX_EXPANDED_ALIAS_BYTES: usize = 64 * 1024 * 1024;
+
 /// State shared by every reader of one decode.
 pub(super) struct Ctx<'l> {
     limits: &'l CountLimits,
     counts: [usize; Limit::ALL.len()],
+    expanded_alias_bytes: usize,
     pub(super) loc: Loc,
     /// The field being read, for error messages ("" between fields).
     pub(super) field: &'static str,
@@ -78,6 +84,7 @@ impl<'l> Ctx<'l> {
         Self {
             limits,
             counts: [0; Limit::ALL.len()],
+            expanded_alias_bytes: 0,
             loc: Loc::Member("file"),
             field: "",
             fail: None,
@@ -385,7 +392,7 @@ impl<'de> Visitor<'de> for StationExtrasSeed<'_, '_> {
                         out: &mut aliases,
                     })?;
                     ctx.field = "";
-                    u1_aliases_to_records(self.station, aliases);
+                    u1_aliases_to_records(ctx, self.station, aliases)?;
                 }
                 2 => self.station.external = Some(value(&mut map, ctx, "external")?),
                 _ => {
@@ -415,7 +422,11 @@ struct U1Alias {
 /// names it and the earlier ones are history (A3). No comment and no
 /// external id: U1 joined comments into the station and kept no external
 /// id on an alias.
-fn u1_aliases_to_records(station: &mut Station, aliases: Vec<U1Alias>) {
+fn u1_aliases_to_records<E: de::Error>(
+    ctx: &mut Ctx<'_>,
+    station: &mut Station,
+    aliases: Vec<U1Alias>,
+) -> Result<(), E> {
     let mut named: BTreeSet<LineId> = BTreeSet::new();
     let mut records: Vec<ArchivedStation> = Vec::with_capacity(aliases.len());
     for alias in aliases.into_iter().rev() {
@@ -423,9 +434,24 @@ fn u1_aliases_to_records(station: &mut Station, aliases: Vec<U1Alias>) {
             Some(line) if named.insert(line) => vec![line],
             _ => Vec::new(),
         };
+        let name = match alias.name {
+            Some(name) => name,
+            None => {
+                ctx.expanded_alias_bytes = ctx
+                    .expanded_alias_bytes
+                    .saturating_add(station.name.len());
+                if ctx.expanded_alias_bytes > MAX_EXPANDED_ALIAS_BYTES {
+                    return Err(ctx.fail(DecodeError::TooComplex {
+                        limit: Limit::Archived,
+                        max: ctx.limits.archived,
+                    }));
+                }
+                station.name.clone()
+            }
+        };
         records.push(ArchivedStation {
             id: alias.id,
-            name: alias.name.unwrap_or_else(|| station.name.clone()),
+            name,
             comment: None,
             external: None,
             into: None,
@@ -434,6 +460,7 @@ fn u1_aliases_to_records(station: &mut Station, aliases: Vec<U1Alias>) {
     }
     records.reverse();
     station.archived.extend(records);
+    Ok(())
 }
 
 /// A station's `archived` array (RS 8.1): records `{id, name, comment?,

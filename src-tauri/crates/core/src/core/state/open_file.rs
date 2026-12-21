@@ -514,7 +514,9 @@ impl AppState {
             None => Arc::from(read_unchanged(&path, &expected)?),
         };
         let mut extras = file.extras.clone();
-        let keep_file_history = keep_history || !file.dirty && file.history_unread;
+        // FC-3: always preserve unread future-format history verbatim on disk
+        // until a real save replaces it, even if `file.dirty` is set.
+        let keep_file_history = keep_history || file.history_unread;
         extras.history = if file.dirty || keep_file_history {
             file.saved_history.clone()
         } else {

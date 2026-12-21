@@ -465,6 +465,10 @@ pub fn read_file_with(path: &Path, options: &ReadOptions) -> Result<Survey, Read
 }
 
 /// Read a `.stalx` file held in memory (e.g. an upload).
+///
+/// JSON v2 inputs (and non-SQLite error paths like BOM/truncated JSON) are
+/// decoded directly from `bytes` with zero disk I/O (OPT-03 / U-02); only
+/// legacy SQLite files stage a private temp copy for `rusqlite`.
 pub fn read_bytes(bytes: &[u8], options: &ReadOptions) -> Result<Survey, ReadError> {
     contain_panics(|| {
         if bytes.len() as u64 > options.max_file_bytes {
@@ -472,10 +476,15 @@ pub fn read_bytes(bytes: &[u8], options: &ReadOptions) -> Result<Survey, ReadErr
                 max: options.max_file_bytes,
             });
         }
-        let dir = private_dir(options)?;
-        let copy = dir.path().join("project.stalx");
-        std::fs::File::create(&copy)?.write_all(bytes)?;
-        read_copy(&copy, options)
+        let expires = Instant::now() + options.deadline;
+        if sniff(bytes) == Format::Legacy {
+            let dir = private_dir(options)?;
+            let copy = dir.path().join("project.stalx");
+            std::fs::File::create(&copy)?.write_all(bytes)?;
+            sqlite::read(&copy, options, expires)
+        } else {
+            json::read_bytes(bytes, options, expires)
+        }
     })
 }
 
@@ -517,11 +526,11 @@ fn read_copy(copy: &Path, options: &ReadOptions) -> Result<Survey, ReadError> {
         .read_to_end(&mut head)?;
     match sniff(&head) {
         Format::Legacy => sqlite::read(copy, options, expires),
-        Format::V2 => json::read(copy, options, expires),
-        Format::Unknown => Err(ReadError::invalid(
-            InvalidKind::NotSqlite,
-            "neither an SQLite database nor a JSON .stalx",
-        )),
+        // Route both V2 and Unknown through the JSON decoder so BOM-prefixed
+        // and early-truncated v2 files surface `InvalidKind::Corrupt` with
+        // their specific diagnostic while non-stalx files still return
+        // `InvalidKind::NotSqlite` (U-02 / COR-9).
+        Format::V2 | Format::Unknown => json::read(copy, options, expires),
     }
 }
 
