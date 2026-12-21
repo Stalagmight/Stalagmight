@@ -125,7 +125,6 @@ impl Project {
             .map(|c| c.id)
             .collect();
         let rotation = self.azimuth_rotation(k, o);
-        let renames = self.combine_rename_report(k, o, join.kept_station, join.other_station);
         let hand_k = self.line(k).map(|l| l.hand(join.kept_station));
         let hand_o = self.line(o).map(|l| l.hand(join.other_station));
         let merged = join.kept_station == join.other_station;
@@ -216,6 +215,12 @@ impl Project {
             });
         }
 
+        // Archive tear closures once the join stations are settled, before
+        // prefix planning decides which slots are native.
+        for tear in &tears {
+            self.archive_tear(tear, (jo != jk).then_some(jo));
+        }
+
         // The two sides, after the tears (step 5's snaps read them). At a
         // merged join each side is its line without the join station and
         // what hangs off it; the lines at the join station are on neither
@@ -300,14 +305,18 @@ impl Project {
             }
         }
 
+        // Letter the two lines' station names when they collide, on the
+        // post-tear, post-archive identities and in the lines' pre-reversal
+        // order so the dialog report and the mutation use the same plan.
+        let prefix_plan = self.combine_prefix_plan(k, o, jo);
+        let renames = self.combine_rename_report_for(k, o, jk, jo, &prefix_plan);
+        self.apply_combine_prefix_plan(k, o, jk, jo, &prefix_plan);
+
         // The other line lines up start to end with the kept one.
         if join.kept_end == join.other_end {
             self.reverse_line_in_place(o, options.swap_lr)?;
         }
         let append = join.kept_end == LineEnd::End;
-
-        // Letter the two lines' station names when they collide.
-        self.prefix_combined_names(k, o, jk, jo);
 
         // The fixed side's hand move wins at the join.
         let hand_jo = self.line(o).and_then(|l| l.hand_moves.get(&jo).copied());
@@ -321,11 +330,6 @@ impl Project {
                     None => line.hand_moves.remove(&jk),
                 };
             }
-        }
-
-        // The tear closures' archives (RS 4.4), now that the joins are known.
-        for tear in &tears {
-            self.archive_tear(tear, (jo != jk).then_some(jo));
         }
 
         // Step 4: the two join stations become one node, `jk`'s (RS 4.4
@@ -855,39 +859,33 @@ impl Project {
             .collect()
     }
 
-    /// The prefix plan (`station_naming::plan_combine_prefixes`) on the names
-    /// the native slots of the two lines show (RS-FX5), `jo` being the other
-    /// line's join station (its name is retired). At a merged join `jo` is a
-    /// station of the kept line too, and the combined line shows it by the
-    /// kept line's name: it is left out of the other line's names, as
-    /// 0.6.0's retired member name was the other line's own, so a lettered
-    /// kept name there does not count as a letter family of the other line
-    /// (which would stop the kept line continuing its scheme).
+    /// Prefix plan on the native slots of `kept` and the surviving native
+    /// slots of `other` (`jo` is retired into `jk`, so it is excluded by
+    /// station id rather than by name string).
     fn combine_prefix_plan(
         &self,
         kept: LineId,
         other: LineId,
         jo: StationId,
     ) -> crate::station_naming::CombinePrefixes {
-        let shared_join = self.line_stations(kept).unwrap_or(&[]).contains(&jo);
         let kept_names = self.native_line_names(kept, None);
-        let other_names = self.native_line_names(other, shared_join.then_some(jo));
-        // The retired join name only when the other line shows `jo` by its
-        // own name; a dotted join is no name of the other line's.
-        let join_name = self
-            .is_native_slot_of(jo, other)
-            .then(|| self.stations.get(&jo).map(|s| s.name.clone()))
-            .flatten();
+        let other_names = self.native_line_names(other, Some(jo));
         plan_combine_prefixes(
             &kept_names.iter().map(String::as_str).collect::<Vec<_>>(),
             &other_names.iter().map(String::as_str).collect::<Vec<_>>(),
-            join_name.as_deref(),
+            None,
         )
     }
 
-    /// Rename the two lines' stations by the prefix plan (before the join).
-    fn prefix_combined_names(&mut self, kept: LineId, other: LineId, jk: StationId, jo: StationId) {
-        let plan = self.combine_prefix_plan(kept, other, jo);
+    /// Rename the two lines' stations by `plan` (before the join).
+    fn apply_combine_prefix_plan(
+        &mut self,
+        kept: LineId,
+        other: LineId,
+        jk: StationId,
+        jo: StationId,
+        plan: &crate::station_naming::CombinePrefixes,
+    ) {
         if plan.is_empty() {
             return;
         }
@@ -927,28 +925,30 @@ impl Project {
         jk: StationId,
         jo: StationId,
     ) -> Option<crate::CombineStationRenames> {
-        use crate::station_naming::CombinePrefixReason;
         let plan = self.combine_prefix_plan(kept, other, jo);
+        self.combine_rename_report_for(kept, other, jk, jo, &plan)
+    }
+
+    /// Format a precomputed prefix `plan` for the Combine dialog.
+    fn combine_rename_report_for(
+        &self,
+        kept: LineId,
+        other: LineId,
+        jk: StationId,
+        jo: StationId,
+        plan: &crate::station_naming::CombinePrefixes,
+    ) -> Option<crate::CombineStationRenames> {
+        use crate::station_naming::CombinePrefixReason;
         let reason = match plan.reason? {
             CombinePrefixReason::Collision => crate::CombineRenameReason::Collision,
             CombinePrefixReason::Lettered => crate::CombineRenameReason::Lettered,
         };
-        let names = |line: LineId| -> Vec<String> { self.native_line_names(line, None) };
-        let retired = self
-            .is_native_slot_of(jo, other)
-            .then(|| self.stations.get(&jo).map(|s| s.name.clone()))
-            .flatten();
         let no_suffixes = BTreeSet::new();
         let suffixed_set: BTreeSet<String> = plan.other_suffixed.iter().cloned().collect();
-        let summarize = |line: LineId,
+        let summarize = |names: &[String],
                          renames: &std::collections::HashMap<String, String>,
-                         suffixed: &BTreeSet<String>,
-                         skip: Option<&str>|
+                         suffixed: &BTreeSet<String>|
          -> Option<crate::CombineLineRenames> {
-            let names: Vec<String> = names(line)
-                .into_iter()
-                .filter(|name| Some(name.as_str()) != skip)
-                .collect();
             let lettered: Vec<(&String, &String)> = names
                 .iter()
                 .filter(|old| !suffixed.contains(*old))
@@ -965,9 +965,11 @@ impl Project {
                 last_to: last.1.clone(),
             })
         };
-        let kept_renames = summarize(kept, &plan.kept, &no_suffixes, None);
-        let other_renames = summarize(other, &plan.other, &suffixed_set, retired.as_deref());
-        let suffixed: Vec<crate::CombineStationRename> = names(other)
+        let kept_names = self.native_line_names(kept, None);
+        let other_names = self.native_line_names(other, Some(jo));
+        let kept_renames = summarize(&kept_names, &plan.kept, &no_suffixes);
+        let other_renames = summarize(&other_names, &plan.other, &suffixed_set);
+        let suffixed: Vec<crate::CombineStationRename> = other_names
             .into_iter()
             .filter(|old| plan.other_suffixed.contains(old))
             .filter_map(|old| {
