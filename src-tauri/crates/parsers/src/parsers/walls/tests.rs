@@ -2760,3 +2760,168 @@ fn surveys_in_a_segment_are_grouped_into_a_section() {
     assert_eq!(section_of("U2").as_deref(), Some("West/Upper"));
     assert_eq!(section_of("Loose"), None);
 }
+
+/// When Walls placement roots at an anchored later line (or joins a 3-way
+/// junction), station slots unified by placement must emit 0 closures.
+#[test]
+fn i2_anchored_junction_emits_zero_closures_in_both_orders_and_three_way() {
+    let parse_named = |name: &str, srv: &str| {
+        let mut warnings = Vec::new();
+        parse_srv_contents(
+            srv,
+            name,
+            name,
+            "",
+            &WallsUnits::default(),
+            &HashMap::new(),
+            None,
+            true,
+            false,
+            &mut warnings,
+        )
+    };
+    let left = || parse_named("Left", "#UNITS meters order=DAV\nA B 20 90 0\n");
+    let right_fixed = || {
+        parse_named(
+            "Right",
+            "#UNITS meters order=DAV\n#FIX C W87:18:44 N20:25:42 0\nB C 20 90 0\n",
+        )
+    };
+    let right_plain = || parse_named("Right", "#UNITS meters order=DAV\nB C 20 90 0\n");
+    let branch_plain = || parse_named("Branch", "#UNITS meters order=DAV\nB D 15 0 0\n");
+    let branch_fixed = || {
+        parse_named(
+            "Branch",
+            "#UNITS meters order=DAV\n#FIX D W87:18:44 N20:25:42 0\nB D 15 0 0\n",
+        )
+    };
+
+    for (tag, surveys, expected_lines) in [
+        ("left_then_right", vec![left(), right_fixed()], 2usize),
+        ("right_then_left", vec![right_fixed(), left()], 2usize),
+        (
+            "three_way_fix_c",
+            vec![left(), right_fixed(), branch_plain()],
+            3usize,
+        ),
+        (
+            "three_way_fix_d",
+            vec![left(), right_plain(), branch_fixed()],
+            3usize,
+        ),
+    ] {
+        let parsed = ParsedWalls {
+            project_name: tag.to_string(),
+            book_count: 0,
+            surveys,
+            georef: None,
+            missing_files: Vec::new(),
+            skipped_attachments: 0,
+            warnings: Vec::new(),
+        };
+        let (configs, closures, warnings) =
+            convert_walls_to_import_configs(&parsed, &WallsImportOptions::default()).unwrap();
+        assert_eq!(configs.len(), expected_lines, "{tag}: line count");
+        assert!(
+            closures.is_empty(),
+            "{tag}: already-joined junction must emit 0 closures, got {closures:?}"
+        );
+        assert!(
+            warnings.is_empty(),
+            "{tag}: unexpected warnings {warnings:?}"
+        );
+    }
+}
+
+/// A genuine cross-line loop or intra-line loop joined to an anchored line in
+/// Walls still emits 1 closure, keeping intra-line endpoints on the loop line.
+#[test]
+fn i1_and_i2_real_loops_with_anchored_second_line_emit_single_closure() {
+    let parse_named = |name: &str, srv: &str| {
+        let mut warnings = Vec::new();
+        parse_srv_contents(
+            srv,
+            name,
+            name,
+            "",
+            &WallsUnits::default(),
+            &HashMap::new(),
+            None,
+            true,
+            false,
+            &mut warnings,
+        )
+    };
+
+    // Cross-line loop: Left (A -> B), Right (B -> C -> A) with #FIX C on Right.
+    let cross = ParsedWalls {
+        project_name: "Cross".to_string(),
+        book_count: 0,
+        surveys: vec![
+            parse_named("Left", "#UNITS meters order=DAV\nA B 20 90 0\n"),
+            parse_named(
+                "Right",
+                "#UNITS meters order=DAV\n#FIX C W87:18:44 N20:25:42 0\nB C 20 180 0\nC A 28 315 0\n",
+            ),
+        ],
+        georef: None,
+        missing_files: Vec::new(),
+        skipped_attachments: 0,
+        warnings: Vec::new(),
+    };
+    let (configs, closures, warnings) =
+        convert_walls_to_import_configs(&cross, &WallsImportOptions::default()).unwrap();
+    assert_eq!(configs.len(), 2);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // `shared_station(Left, Right)` merges Left's first shared station `A`
+    // (`(0, 0)` -> `(1, 2)`), leaving `B` (`(0, 1)` and `(1, 0)`) as the one
+    // unmerged loop closure.
+    assert_eq!(closures.len(), 1, "expected 1 closure, got {closures:?}");
+    assert_eq!(
+        (
+            closures[0].from_line_index,
+            closures[0].from_station_index,
+            closures[0].to_line_index,
+            closures[0].to_station_index,
+        ),
+        (1, 0, 0, 1)
+    );
+
+    // Intra-line loop attached to an anchored line: Loop (B -> X -> Y -> B), Right (B -> C) fixed at C.
+    let combo = ParsedWalls {
+        project_name: "Combo".to_string(),
+        book_count: 0,
+        surveys: vec![
+            parse_named(
+                "Loop",
+                "#UNITS meters order=DAV\nB X 20 30 0\nX Y 20 150 0\nY B 19 270 0\n",
+            ),
+            parse_named(
+                "Right",
+                "#UNITS meters order=DAV\n#FIX C W87:18:44 N20:25:42 0\nB C 15 0 0\n",
+            ),
+        ],
+        georef: None,
+        missing_files: Vec::new(),
+        skipped_attachments: 0,
+        warnings: Vec::new(),
+    };
+    let (combo_configs, combo_closures, combo_warnings) =
+        convert_walls_to_import_configs(&combo, &WallsImportOptions::default()).unwrap();
+    assert_eq!(combo_configs.len(), 2);
+    assert!(combo_warnings.is_empty(), "{combo_warnings:?}");
+    assert_eq!(
+        combo_closures.len(),
+        1,
+        "expected 1 closure, got {combo_closures:?}"
+    );
+    assert_eq!(
+        (
+            combo_closures[0].from_line_index,
+            combo_closures[0].from_station_index,
+            combo_closures[0].to_line_index,
+            combo_closures[0].to_station_index,
+        ),
+        (0, 3, 0, 0)
+    );
+}

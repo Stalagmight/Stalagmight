@@ -1297,6 +1297,10 @@
       "unanchoredInfoShort_other": "{{count}} lines unanchored",
       "zeroDatumCreated": "Zero datum created on \"{{section}}\"",
       "toast": "{{source}} import: {{summary}}",
+      "notesToggle_one": "Notes ({{count}})",
+      "notesToggle_other": "Notes ({{count}})",
+      "notesOverflow_one": "... and {{count}} more note",
+      "notesOverflow_other": "... and {{count}} more notes",
       "viewDetails": "View details",
       "hideDetails": "Hide details",
       "continue": "Continue to map"
@@ -1672,6 +1676,29 @@
       "stationFirst": "{{station}} (first)",
       "stationLast": "{{station}} (last)"
     },
+    "gpxPlacement": {
+      "title": "GPX Import - Placement",
+      "description": "Review line names and choose which station geo-references each track or route using its GPS coordinates.",
+      "table": {
+        "lineName": "Line Name",
+        "type": "Type",
+        "points": "Points",
+        "zeroDatumStation": "Zero Datum Station"
+      },
+      "types": {
+        "track": "Track",
+        "route": "Route"
+      },
+      "autoNamePlaceholder": "Auto-generated",
+      "nameTooLong": "A line name cannot exceed {{max}} characters",
+      "lineNameAria": "Line name for {{name}}",
+      "zeroDatumAria": "Zero datum station for {{name}}",
+      "empty": "No track or route lines to configure.",
+      "back": "Back",
+      "cancel": "Cancel",
+      "import": "Import",
+      "importing": "Importing..."
+    },
     "dmpSelection": {
       "title": "Import DMP File (Step 1)",
       "fileLine": "File: {{fileName}} (v{{version}})",
@@ -1811,7 +1838,8 @@
         "azimuth-rotated-to-true": "Bearings rotated to true north for Ariane",
         "azimuth-mixed-unresolved": "Some lines have no declination - Ariane will re-correct all",
         "gps-anchors-not-written": "Some zero datums could not be written to the file",
-        "station-comments-not-written": "Comments on entrance stations were left out - Ariane has no place for them"
+        "station-comments-not-written": "Comments on entrance stations were left out - Ariane has no place for them",
+        "invalid-xml-chars-removed": "Unsupported characters were removed so Ariane can open the file"
       }
     },
     "tmlUnanchoredWarning": {

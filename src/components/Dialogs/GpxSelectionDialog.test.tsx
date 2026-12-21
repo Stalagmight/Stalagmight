@@ -141,4 +141,33 @@ describe('GpxSelectionDialog waypoints-only import (#110/#391)', () => {
     await waitFor(() => expect(openDialog).toHaveBeenCalledWith('import-receipt', { receipt: converted }));
     expect(showToast).not.toHaveBeenCalled();
   });
+
+  it('sanitizes hostile and invisible-only waypoint, track, and route names in Step 1 previews', async () => {
+    const pt = { latitude: 20.1, longitude: -87.2, elevation: null, time: null };
+    const hostileGpx: GpxFile = {
+      name: 'Demo\u202EFile',
+      waypoints: [{ ...pt, name: '\uFEFF  ', comment: null }],
+      tracks: [
+        { name: '\u200B', comment: null, segments: [{ points: [pt, pt] }] },
+        { name: 'Main\u202E\nPath', comment: null, segments: [{ points: [pt, pt] }] },
+      ],
+      routes: [
+        { name: '   ', comment: null, points: [{ ...pt, name: null }, { ...pt, name: null }] },
+      ],
+    };
+
+    render(<GpxSelectionDialog gpxFile={hostileGpx} filePath="/tmp/hostile.gpx" />);
+    expect(screen.getByText('DemoFile')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('gpx-waypoints-toggle'));
+    await userEvent.click(screen.getByTestId('gpx-tracks-toggle'));
+    await userEvent.click(screen.getByTestId('gpx-routes-toggle'));
+
+    // BOM-only waypoint falls back to '-', zero-width track to Track 1, bidi/newline
+    // track to 'Main Path', and whitespace-only route to Route 1.
+    expect(screen.getAllByText('-').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Track 1')).toBeInTheDocument();
+    expect(screen.getByText('Main Path')).toBeInTheDocument();
+    expect(screen.getByText('Route 1')).toBeInTheDocument();
+  });
 });
