@@ -101,16 +101,26 @@ pub(super) fn with_coincident_ties(
 }
 
 /// Append per-line `landed_warnings` up to `ImportReceipt::MAX_WARNINGS`,
-/// counting any excess in `overflow` so hostile files cannot amplify memory.
+/// counting any excess (including any per-line overflow tail from
+/// `ImportReceipt::push_capped_warning`) in `overflow`.
 pub(super) fn record_landed_warnings(
     dest: &mut Vec<String>,
     overflow: &mut usize,
     incoming: &[String],
 ) {
+    let (items, incoming_overflow) = match incoming
+        .last()
+        .and_then(|last| ImportReceipt::parse_warning_overflow_tail(last))
+    {
+        Some(n) => (&incoming[..incoming.len() - 1], n),
+        None => (incoming, 0),
+    };
     let room = ImportReceipt::MAX_WARNINGS.saturating_sub(dest.len());
-    let take = incoming.len().min(room);
-    dest.extend(incoming[..take].iter().cloned());
-    *overflow = overflow.saturating_add(incoming.len() - take);
+    let take = items.len().min(room);
+    dest.extend(items[..take].iter().cloned());
+    *overflow = overflow
+        .saturating_add(items.len() - take)
+        .saturating_add(incoming_overflow);
 }
 
 /// The receipt of a successful import (0.6.0's fields; the importer adds its

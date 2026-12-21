@@ -30,6 +30,7 @@ use compass_data::{
 };
 
 use crate::models::azimuth_reference::{AzimuthReference, CorrectionSource};
+use crate::models::import_receipt::ImportReceipt;
 use crate::models::line::{ImportClosure, ImportLineConfig, ImportPlacement};
 use crate::models::shot::{ShotData, ShotKind};
 use crate::models::station::GpsCoordinates;
@@ -823,13 +824,20 @@ fn shot_geometry(shot: &Shot, ctx: &SurveyCtx) -> (f64, f64, f64) {
     // depth reading) so the ratio is dimensionless.
     let inclination_deg = inclination_to_degrees(inclination, &ctx.inclination_units, length);
     // Backstop only: build_ctx sanitizes declination/convergence/corrections
-    // and inclination_to_degrees clamps the DepthGauge asin ratio, so with
-    // finite raw inputs these are already finite. 0.0 carries the same
-    // missing semantics the raw sentinel guards above produce; the per-shot
-    // corruption warning fires at the pass-1 scan, not here.
+    // and inclination_to_degrees clamps the DepthGauge asin ratio. If adding a
+    // finite correction to a finite length overflows to +/-inf, keep it out of
+    // bounds (+/- 2 * MAX_MEASUREMENT_M) rather than collapsing to 0.0 so
+    // import_funnel refuses it instead of silently turning it into a 1 mm tie.
+    let length_m_safe = if length_m.is_finite() {
+        length_m
+    } else if length_m.is_infinite() {
+        length_m.signum() * (crate::models::survey::MAX_MEASUREMENT_M * 2.0)
+    } else {
+        0.0
+    };
     (
         finite_or_zero(azimuth_final),
-        finite_or_zero(length_m),
+        length_m_safe,
         finite_or_zero(inclination_deg),
     )
 }
@@ -1592,10 +1600,13 @@ pub fn convert_compass_to_import_configs(
                     && shot.length.is_finite()
                     && shot.length != 0.0
                 {
-                    landed_warnings.push(format!(
-                        "Shot {} -> {}: no usable length, imported as a 1 mm tie.",
-                        shot.from, shot.to
-                    ));
+                    ImportReceipt::push_capped_warning(
+                        &mut landed_warnings,
+                        format!(
+                            "Shot {} -> {}: no usable length, imported as a 1 mm tie.",
+                            shot.from, shot.to
+                        ),
+                    );
                 }
                 shots_data.push(shot_data);
             }
@@ -1735,7 +1746,7 @@ pub fn convert_compass_to_import_configs(
                         "Line '{}' starts a separate component not connected to the georeferenced survey; placed at origin",
                         chains[seed].label
                     );
-                    chains[seed].landed_warnings.push(warning);
+                    ImportReceipt::push_capped_warning(&mut chains[seed].landed_warnings, warning);
                 }
                 next_root_warns = true;
                 visited[seed] = true;
@@ -3027,6 +3038,92 @@ mod tests {
             .iter()
             .flat_map(|c| &c.shots)
             .any(|s| (s.length - (-1_000_010.0)).abs() < 1e-6));
+    }
+
+    /// Adding a large negative length correction to a large negative shot
+    /// length overflows f64 to -inf; that overflow must stay out of bounds so
+    /// import_funnel refuses the line rather than collapsing to 0.0 (a tie).
+    #[test]
+    fn compass_correction_overflow_is_refused_not_converted_to_tie() {
+        let dat = "Test Cave\r\n\
+                   SURVEY NAME: Overflow\r\n\
+                   SURVEY DATE: 7 10 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Tester\r\n\
+                   DECLINATION: 0.00  FORMAT: DMMMLUDRLADN  CORRECTIONS: 0.00 0.00 -1e308\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 -1e308 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                   \x0c\r\n";
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("overflow.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+
+        let preview = build_preview(&parsed);
+        assert_eq!(
+            preview.invalid_shot_counts.non_excluded_corrected, 0,
+            "overflowed negative length must not be previewed as a tie: {:?}",
+            preview.invalid_shot_counts
+        );
+
+        let (configs, _, warnings) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        assert_eq!(configs.len(), 1);
+        assert!(
+            configs[0].shots[0].length < -crate::models::survey::MAX_MEASUREMENT_M,
+            "overflowed length must remain below -MAX_MEASUREMENT_M for refusal, got {}",
+            configs[0].shots[0].length
+        );
+        assert!(
+            !warnings
+                .iter()
+                .chain(configs[0].landed_warnings.iter())
+                .any(|w| w.contains("1 mm tie")),
+            "overflowed length must not emit a tie warning"
+        );
+    }
+
+    /// A hostile multi-thousand-shot survey with missing/negative lengths caps
+    /// per-line `landed_warnings` at `MAX_WARNINGS` + 1 overflow tail.
+    #[test]
+    fn compass_landed_warnings_are_bounded_for_large_surveys() {
+        let mut dat = String::from(
+            "Test Cave\r\n\
+             SURVEY NAME: Huge\r\n\
+             SURVEY DATE: 7 10 2024\r\n\
+             SURVEY TEAM:\r\n\
+             Tester\r\n\
+             DECLINATION: 0.00  FORMAT: DMMMLUDRLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+             \r\n\
+             FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+             \r\n",
+        );
+        for i in 0..5_000 {
+            dat.push_str(&format!(
+                "S{i} S{} -1.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n",
+                i + 1
+            ));
+        }
+        dat.push_str("\x0c\r\n");
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("huge.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+
+        assert_eq!(configs.len(), 1);
+        assert_eq!(
+            configs[0].landed_warnings.len(),
+            ImportReceipt::MAX_WARNINGS + 1
+        );
+        assert_eq!(
+            configs[0].landed_warnings.last().map(String::as_str),
+            Some("... and 4950 more warnings")
+        );
     }
 
     /// A shot from a station to itself connects nothing: still skipped, and

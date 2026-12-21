@@ -4,6 +4,7 @@ use anyhow::Result;
 use chrono::{Datelike, NaiveDate};
 
 use crate::models::azimuth_reference::{AzimuthReference, CorrectionSource, NorthReference};
+use crate::models::import_receipt::ImportReceipt;
 use crate::models::line::{ImportClosure, ImportLineConfig, ImportPlacement};
 use crate::models::shot::{ShotData, ShotKind};
 use crate::models::station::GpsCoordinates;
@@ -328,8 +329,9 @@ pub fn convert_walls_to_import_configs(
             } else {
                 NorthReference::Magnetic
             };
+            let mut vec_landed_warnings = Vec::new();
             if convergence.abs() > f64::EPSILON {
-                warnings.push(format!(
+                vec_landed_warnings.push(format!(
                     "Shot {}->{}: the file applies a {convergence:.2} degree grid convergence. \
                      Stalagmight draws in true north, so the convergence was NOT applied - only \
                      the declination.",
@@ -344,7 +346,6 @@ pub fn convert_walls_to_import_configs(
             // bearing collapses to 0° (due north). That is correct for a plumb
             // shot but silently wrong for anything else - surface it only if
             // the line actually lands.
-            let mut vec_landed_warnings = Vec::new();
             if v.azimuth_in.is_none() && !v.is_depth_gauge {
                 let plumb = v.inc_deg.map(|i| i.abs() >= 89.5).unwrap_or(false);
                 if !plumb {
@@ -362,11 +363,9 @@ pub fn convert_walls_to_import_configs(
                     // Exactly one depth column was supplied (the other was `--` or
                     // absent). The leg's vertical change is unknown, so it is
                     // integrated as flat and the unmeasured station inherits its
-                    // neighbour's depth - surface that rather than asserting a
-                    // zero gain silently. (A genuine depth-gauge reading for that
-                    // station from another leg still overrides the estimate.)
+                    // neighbour's depth - surface that only if the line lands.
                     (Some(_), None) | (None, Some(_)) => {
-                        warnings.push(format!(
+                        vec_landed_warnings.push(format!(
                             "Shot {}->{}: dive leg is missing a depth reading; its \
                              vertical change was treated as zero.",
                             v.from, v.to
@@ -461,7 +460,7 @@ pub fn convert_walls_to_import_configs(
     // refuses out-of-bounds lengths (`< -MAX_MEASUREMENT_M`), and counts only
     // ties on lines that actually land.
     let mut chains: Vec<PendingChain> = Vec::new();
-    for survey in &kept {
+    for survey in &mut kept {
         let split = split_into_chains(&survey.vectors, |v| (v.from.as_str(), v.to.as_str()));
         let multi = split.len() > 1;
         for (chain_idx, chain) in split.iter().enumerate() {
@@ -477,8 +476,10 @@ pub fn convert_walls_to_import_configs(
             let mut shots = Vec::with_capacity(chain.len());
             let mut chain_landed_warnings: Vec<String> = Vec::new();
             for (pos, &idx) in chain.iter().enumerate() {
+                for warning in std::mem::take(&mut survey.vectors[idx].landed_warnings) {
+                    ImportReceipt::push_capped_warning(&mut chain_landed_warnings, warning);
+                }
                 let v = &survey.vectors[idx];
-                chain_landed_warnings.extend(v.landed_warnings.iter().cloned());
                 let depth_in = depth_of(&v.from);
                 let depth_out = depth_of(&v.to);
                 // Slope length must be >= |Δdepth| or the model can't form the
@@ -490,10 +491,13 @@ pub fn convert_walls_to_import_configs(
                 let dz = (depth_out - depth_in).abs();
                 let length = if dz > 0.0 && v.length_m >= -MAX_MEASUREMENT_M && v.length_m < dz {
                     if dz - v.length_m > 0.05 {
-                        chain_landed_warnings.push(format!(
-                            "Shot {}->{}: slope length {:.2} m < depth change {:.2} m; clamped",
-                            v.from, v.to, v.length_m, dz
-                        ));
+                        ImportReceipt::push_capped_warning(
+                            &mut chain_landed_warnings,
+                            format!(
+                                "Shot {}->{}: slope length {:.2} m < depth change {:.2} m; clamped",
+                                v.from, v.to, v.length_m, dz
+                            ),
+                        );
                     }
                     dz
                 } else {
@@ -617,13 +621,16 @@ pub fn convert_walls_to_import_configs(
                             shot.azimuth_in = (shot.azimuth_in + correction).rem_euclid(360.0);
                             shot.azimuth_out = (shot.azimuth_out + correction).rem_euclid(360.0);
                         }
-                        chain_landed_warnings.push(format!(
-                            "Line '{}': the shots declare more than one declination, which a \
-                             single line-level north reference cannot express. Each shot's own \
-                             correction was applied to its readings and the line is recorded \
-                             as true north.",
-                            label
-                        ));
+                        ImportReceipt::push_capped_warning(
+                            &mut chain_landed_warnings,
+                            format!(
+                                "Line '{}': the shots declare more than one declination, which a \
+                                 single line-level north reference cannot express. Each shot's own \
+                                 correction was applied to its readings and the line is recorded \
+                                 as true north.",
+                                label
+                            ),
+                        );
                         AzimuthReference::true_north(CorrectionSource::FileDeclared)
                     }
                     None => AzimuthReference::default(),
@@ -647,7 +654,7 @@ pub fn convert_walls_to_import_configs(
     // Pass 2b: spanning-tree placement over chain connectivity. Each component
     // is rooted at a fixed station (ZeroDatum) when it contains one, else at
     // Origin; the rest of the component chains to its root via FromImporting.
-    let placements = place_chains(
+    let mut placements = place_chains(
         &chains.iter().map(|c| c.names.clone()).collect::<Vec<_>>(),
         &anchors,
         &mut warnings,
@@ -664,17 +671,24 @@ pub fn convert_walls_to_import_configs(
     );
 
     // Auto-grouping (#327): every line of a survey in a segment joins a
-    // Section named after the segment.
-    let segment_sections = segment_section_names(chains.iter().map(|c| c.segment.as_str()));
+    // Section named after the segment. Resolve into an owned table before
+    // emitting configs so `chains[ci].landed_warnings` can be moved out.
+    let chain_sections: Vec<Option<String>> = {
+        let segment_sections = segment_section_names(chains.iter().map(|c| c.segment.as_str()));
+        chains
+            .iter()
+            .map(|c| segment_sections.get(c.segment.as_str()).cloned())
+            .collect()
+    };
 
     // Emit configs in BFS creation order.
     let mut configs: Vec<ImportLineConfig> = Vec::with_capacity(chains.len());
     for &ci in &placements.creation_order {
+        let mut landed_warnings = std::mem::take(&mut chains[ci].landed_warnings);
+        for warning in std::mem::take(&mut placements.landed_warnings[ci]) {
+            ImportReceipt::push_capped_warning(&mut landed_warnings, warning);
+        }
         let chain = &chains[ci];
-        let mut landed_warnings = chain.landed_warnings.clone();
-        landed_warnings.extend(placements.landed_warnings[ci].iter().cloned());
-        let mut seen_landed: HashSet<String> = HashSet::new();
-        landed_warnings.retain(|w| seen_landed.insert(w.clone()));
         // The team are the surveyors of every shot of the survey, on its date;
         // the credit rides on the shots, so the line template stays empty.
         // One allocation for the whole survey: every shot shares it
@@ -692,7 +706,7 @@ pub fn convert_walls_to_import_configs(
             })
             .collect();
         configs.push(ImportLineConfig {
-            cave_section: segment_sections.get(chain.segment.as_str()).cloned(),
+            cave_section: chain_sections[ci].clone(),
             reverse: false,
             line_index: chain.line_index,
             name: Some(chain.label.clone()),

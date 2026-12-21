@@ -110,6 +110,41 @@ impl ImportReceipt {
         }
         cap_entries(&mut self.info, "note");
     }
+
+    /// Push a warning into a bounded per-line buffer (at most `MAX_WARNINGS`
+    /// distinct entries plus an optional `"... and N more warning(s)"` tail).
+    /// Keeps parser memory O(MAX_WARNINGS) on large hostile files while
+    /// preserving exact overflow totals when buffers are merged into a receipt.
+    pub fn push_capped_warning(entries: &mut Vec<String>, warning: String) {
+        let kept = entries.len().min(Self::MAX_WARNINGS);
+        if entries[..kept].iter().any(|existing| existing == &warning) {
+            return;
+        }
+        if entries.len() < Self::MAX_WARNINGS {
+            entries.push(warning);
+            return;
+        }
+        let prior = entries
+            .get(Self::MAX_WARNINGS)
+            .and_then(|tail| parse_overflow_tail(tail, "warning"))
+            .unwrap_or(0);
+        let next = prior.saturating_add(1);
+        let tail = format!(
+            "... and {next} more warning{}",
+            if next == 1 { "" } else { "s" }
+        );
+        if entries.len() > Self::MAX_WARNINGS {
+            entries[Self::MAX_WARNINGS] = tail;
+        } else {
+            entries.push(tail);
+        }
+    }
+
+    /// Recognize a trailing `"... and N more warning(s)"` entry emitted by
+    /// [`Self::push_capped_warning`] or [`Self::cap_warnings`].
+    pub fn parse_warning_overflow_tail(entry: &str) -> Option<usize> {
+        parse_overflow_tail(entry, "warning")
+    }
 }
 
 /// Recognize an overflow tail previously emitted by [`cap_entries`] so a second
@@ -119,7 +154,13 @@ impl ImportReceipt {
 fn parse_overflow_tail(entry: &str, noun: &str) -> Option<usize> {
     let rest = entry.strip_prefix("... and ")?;
     let (digits, suffix) = rest.split_once(" more ")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let count: usize = digits.parse().ok()?;
+    if count == 0 {
+        return None;
+    }
     let expected = if count == 1 {
         noun.to_string()
     } else {

@@ -926,24 +926,50 @@ fn zero_length_tie_clamped_not_rejected() {
 #[test]
 fn walls_length_below_measurement_bound_passes_through_unclamped() {
     // A negative length beyond `-MAX_MEASUREMENT_M` must NOT be silently
-    // clamped to `dz` (0.0) or dropped as an equate; it must reach
-    // `import_funnel` so the line is refused cleanly.
-    let srv = "#UNITS meters order=DAV\nA B -1000010 90 0\n";
-    let (configs, _closures, warnings) = convert_one(parse_srv(srv));
+    // clamped to `dz` (even when `dz > 0` on a dive leg) or dropped as an
+    // equate; it must reach `import_funnel` so the line is refused cleanly.
+    for srv in [
+        "#UNITS meters order=DAV\nA B -1000010 90 0\n",
+        "#UNITS meters ORDER=DA Tape=SS\nA B -1000010 90 5 10\n",
+    ] {
+        let (configs, _closures, warnings) = convert_one(parse_srv(srv));
+        assert_eq!(configs.len(), 1, "srv: {srv}");
+        assert_eq!(configs[0].shots.len(), 1, "srv: {srv}");
+        assert!(
+            (configs[0].shots[0].length - (-1_000_010.0)).abs() < 1e-6,
+            "out-of-bounds negative length was modified for {srv:?}: got {}",
+            configs[0].shots[0].length
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("clamped")),
+            "an out-of-bounds negative length must not be clamped to dz: {warnings:?}"
+        );
+        assert!(
+            !configs[0]
+                .landed_warnings
+                .iter()
+                .any(|w| w.contains("clamped")),
+            "an out-of-bounds negative length must not emit a landed clamp warning: {:?}",
+            configs[0].landed_warnings
+        );
+    }
+}
+
+#[test]
+fn walls_landed_warnings_are_bounded_for_large_surveys() {
+    let mut srv = String::from("#UNITS meters order=DAV\n");
+    for i in 0..5_000 {
+        srv.push_str(&format!("S{i} S{} 10 -- 0\n", i + 1));
+    }
+    let (configs, _closures, _warnings) = convert_one(parse_srv(&srv));
     assert_eq!(configs.len(), 1);
-    assert_eq!(configs[0].shots.len(), 1);
-    assert!((configs[0].shots[0].length - (-1_000_010.0)).abs() < 1e-6);
-    assert!(
-        !warnings.iter().any(|w| w.contains("clamped")),
-        "an out-of-bounds negative length must not be clamped to dz: {warnings:?}"
+    assert_eq!(
+        configs[0].landed_warnings.len(),
+        crate::models::ImportReceipt::MAX_WARNINGS + 1
     );
-    assert!(
-        !configs[0]
-            .landed_warnings
-            .iter()
-            .any(|w| w.contains("clamped")),
-        "an out-of-bounds negative length must not emit a landed clamp warning: {:?}",
-        configs[0].landed_warnings
+    assert_eq!(
+        configs[0].landed_warnings.last().map(String::as_str),
+        Some("... and 4950 more warnings")
     );
 }
 
@@ -1104,8 +1130,16 @@ fn convergence_from_a_survey_georef_is_reported_not_applied() {
     );
     assert!(approx(reference.to_true(100.0), 100.0));
     assert!(
-        warnings.iter().any(|w| w.contains("convergence")),
-        "the dropped convergence must be in the receipt: {warnings:?}"
+        configs[0]
+            .landed_warnings
+            .iter()
+            .any(|w| w.contains("convergence")),
+        "the dropped convergence must be attached to landed_warnings: {:?} (top-level: {warnings:?})",
+        configs[0].landed_warnings
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("convergence")),
+        "per-shot convergence warning must not leak to top-level warnings: {warnings:?}"
     );
 }
 
@@ -2467,7 +2501,7 @@ fn second_fix_anchor_depth_disagreement_warns() {
                #FIX AA W87:18:44 N20:25:42 100\n\
                #FIX ZZ W87:18:44 N20:25:42 50\n\
                AA ZZ 10 90 0\n";
-    let (_c, _cl, warnings) = convert_one(parse_srv(srv));
+    let (configs, _cl, warnings) = convert_one(parse_srv(srv));
     assert!(
         warnings.iter().any(|w| w.contains("fixed-station depth")),
         "a disagreeing second fixed-station depth must warn: {warnings:?}"
@@ -2476,22 +2510,37 @@ fn second_fix_anchor_depth_disagreement_warns() {
     // a consistency check, not a second datum) - a 10 m flat shot must not be
     // stretched by a fabricated 50 m vertical, so no length clamp fires.
     assert!(
-        !warnings.iter().any(|w| w.contains("clamped")),
-        "honoring the 2nd anchor must not corrupt shot length: {warnings:?}"
+        !warnings
+            .iter()
+            .chain(configs.iter().flat_map(|c| c.landed_warnings.iter()))
+            .any(|w| w.contains("clamped")),
+        "honoring the 2nd anchor must not corrupt shot length: {warnings:?} / {:?}",
+        configs
+            .iter()
+            .map(|c| &c.landed_warnings)
+            .collect::<Vec<_>>()
     );
 }
 
 #[test]
 fn dive_leg_missing_one_depth_warns() {
     // A depth-gauge leg with only one depth column integrates as flat; that
-    // estimate must be surfaced, not asserted silently.
+    // estimate must be surfaced on the line if it lands, not asserted silently.
     let srv = "#UNITS meters ORDER=DA Tape=SS\nA B 21.1 339 13 --\n";
-    let (_c, _cl, warnings) = convert_one(parse_srv(srv));
+    let (configs, _cl, warnings) = convert_one(parse_srv(srv));
     assert!(
-        warnings
+        configs[0]
+            .landed_warnings
             .iter()
             .any(|w| w.contains("missing a depth reading")),
-        "a single-depth dive leg must warn: {warnings:?}"
+        "a single-depth dive leg must warn on landed_warnings: {:?} (top-level: {warnings:?})",
+        configs[0].landed_warnings
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| w.contains("missing a depth reading")),
+        "per-shot missing-depth warning must not leak to top-level warnings: {warnings:?}"
     );
 }
 

@@ -1212,19 +1212,20 @@ fn import_line_config_ignores_landed_warnings_from_json() {
     );
 }
 
-/// Compass import receipt: importing a valid one-shot line and a second line
-/// `Refused` containing `B -> C` at `-1,000,010 m` must exclude `Refused`,
-/// report 0 coincident ties, and never claim `B -> C` was imported as a 1 mm
-/// tie or placed at origin. Also verifies mixed accepted + refused lines with
-/// eligible ties, the `-1,000,000 m` exact boundary, and positive delivery of
-/// `placed at origin` for accepted disconnected lines.
+/// Compass import receipt: importing a valid one-shot line, two refused lines
+/// (`Refused` with `B -> C` at `-1,000,010 m` and `RefusedWithTie` with an
+/// eligible tie plus an out-of-bounds shot), and an accepted disconnected line
+/// at the `-1,000,000 m` exact boundary (`AcceptedBoundaryTie`) must exclude
+/// both refused lines, report exactly 1 coincident tie (only from
+/// `AcceptedBoundaryTie`), emit `placed at origin` for `AcceptedBoundaryTie`,
+/// and never claim refused shots were tied or placed at origin.
 #[test]
 fn compass_import_receipt_never_credits_ties_for_refused_lines() {
     use crate::parsers::compass::{
         convert_compass_to_import_configs, parse_compass, CompassImportOptions,
     };
 
-    let dat = "I8 Cave\r\n\
+    let dat = "Test Cave\r\n\
                SURVEY NAME: Valid\r\n\
                SURVEY DATE: 7 10 2024\r\n\
                SURVEY TEAM:\r\n\
@@ -1235,7 +1236,7 @@ fn compass_import_receipt_never_credits_ties_for_refused_lines() {
                \r\n\
                A1 A2 10.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
                \x0c\r\n\
-               I8 Cave\r\n\
+               Test Cave\r\n\
                SURVEY NAME: Refused\r\n\
                SURVEY DATE: 7 10 2024\r\n\
                SURVEY TEAM:\r\n\
@@ -1246,7 +1247,7 @@ fn compass_import_receipt_never_credits_ties_for_refused_lines() {
                \r\n\
                B C -1000010.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
                \x0c\r\n\
-               I8 Cave\r\n\
+               Test Cave\r\n\
                SURVEY NAME: RefusedWithTie\r\n\
                SURVEY DATE: 7 10 2024\r\n\
                SURVEY TEAM:\r\n\
@@ -1258,7 +1259,7 @@ fn compass_import_receipt_never_credits_ties_for_refused_lines() {
                D1 D2 -4.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
                D2 D3 -1000010.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
                \x0c\r\n\
-               I8 Cave\r\n\
+               Test Cave\r\n\
                SURVEY NAME: AcceptedBoundaryTie\r\n\
                SURVEY DATE: 7 10 2024\r\n\
                SURVEY TEAM:\r\n\
@@ -1271,7 +1272,7 @@ fn compass_import_receipt_never_credits_ties_for_refused_lines() {
                \x0c\r\n";
 
     let dir = tempfile::TempDir::new().unwrap();
-    let path = dir.path().join("i8_compass.dat");
+    let path = dir.path().join("compass_ties.dat");
     std::fs::write(&path, dat).unwrap();
 
     let parsed = parse_compass(&path).unwrap();
@@ -1362,11 +1363,11 @@ fn walls_import_receipt_counts_only_ties_on_accepted_lines() {
     use crate::parsers::walls::{convert_walls_to_import_configs, parse_walls, WallsImportOptions};
 
     let dir = tempfile::TempDir::new().unwrap();
-    let wpj = dir.path().join("i8.wpj");
+    let wpj = dir.path().join("walls_ties.wpj");
     std::fs::write(
         &wpj,
-        ".BOOK I8\n\
-         .NAME I8\n\
+        ".BOOK Ties\n\
+         .NAME Ties\n\
          .REF 2258942.000 467427.000 16 0.0 30 6 20 25 42.950 87 18 44.073 19 \"WGS 1984\"\n\
          .SURVEY GoodTie\n\
          .NAME good.srv\n\
@@ -1379,6 +1380,9 @@ fn walls_import_receipt_counts_only_ties_on_accepted_lines() {
          .STATUS 8\n\
          .SURVEY RefusedNoBearing\n\
          .NAME refused_nobearing.srv\n\
+         .STATUS 8\n\
+         .SURVEY RefusedDive\n\
+         .NAME refused_dive.srv\n\
          .STATUS 8\n\
          .SURVEY RefusedMixed\n\
          .NAME refused_mixed.srv\n\
@@ -1407,6 +1411,11 @@ fn walls_import_receipt_counts_only_ties_on_accepted_lines() {
     )
     .unwrap();
     std::fs::write(
+        dir.path().join("refused_dive.srv"),
+        "#UNITS meters ORDER=DA Tape=SS\nD1 D2 -1000010 90 5 --\nD2 D3 -1000010 90 5 10\n",
+    )
+    .unwrap();
+    std::fs::write(
         dir.path().join("refused_mixed.srv"),
         "#UNITS meters order=DAV\nC1 C2 0 90 0\nC2 C3 1000010 90 0\n",
     )
@@ -1426,7 +1435,7 @@ fn walls_import_receipt_counts_only_ties_on_accepted_lines() {
         VirtualShotMode::Auto,
     );
     assert!(result.success, "{:?}", result.error);
-    crate::core::command::decorate_receipt(&mut result, "Walls", &wpj, 5, None, converter_warnings);
+    crate::core::command::decorate_receipt(&mut result, "Walls", &wpj, 6, None, converter_warnings);
 
     let p = project(&state);
     assert_eq!(names(&p), ["GoodTie", "UnanchoredGood"]);
@@ -1436,13 +1445,17 @@ fn walls_import_receipt_counts_only_ties_on_accepted_lines() {
     );
     let r = receipt(&result);
     let line_problems = r.line_problems.as_deref().unwrap_or(&[]);
-    assert_eq!(line_problems.len(), 3, "{line_problems:?}");
+    assert_eq!(line_problems.len(), 4, "{line_problems:?}");
     assert!(
         line_problems.iter().any(|w| w.contains("RefusedNeg")),
         "{line_problems:?}"
     );
     assert!(
         line_problems.iter().any(|w| w.contains("RefusedNoBearing")),
+        "{line_problems:?}"
+    );
+    assert!(
+        line_problems.iter().any(|w| w.contains("RefusedDive")),
         "{line_problems:?}"
     );
     assert!(
@@ -1466,8 +1479,70 @@ fn walls_import_receipt_counts_only_ties_on_accepted_lines() {
     assert!(
         !r.warnings
             .iter()
-            .any(|w| w.contains("Refused") || w.contains("N1->N2")),
-        "refused Walls lines must never emit placed-at-origin or missing-azimuth warnings: {:?}",
+            .any(|w| w.contains("Refused")
+                || w.contains("N1->N2")
+                || w.contains("D1->D2")
+                || w.contains("missing a depth reading")
+                || w.contains("clamped")),
+        "refused Walls lines must never emit placed-at-origin, azimuth, depth, or clamp warnings: {:?}",
         r.warnings
     );
+}
+
+/// End-to-end overflow folding: >50 `landed_warnings` across accepted lines
+/// (including pre-capped parser tails) plus converter warnings in
+/// `decorate_receipt` must produce `MAX_WARNINGS + 1` entries with the exact
+/// combined overflow total, while ignoring warnings from refused lines.
+#[test]
+fn landed_warnings_overflow_folds_exact_total_through_import_and_decorate() {
+    let mut accepted_a = line(0, "AcceptedA", 10.0, ImportPlacement::Origin);
+    for i in 0..60 {
+        ImportReceipt::push_capped_warning(&mut accepted_a.landed_warnings, format!("line-a-{i}"));
+    }
+    let mut accepted_b = line(1, "AcceptedB", 10.0, ImportPlacement::Origin);
+    for i in 0..15 {
+        ImportReceipt::push_capped_warning(&mut accepted_b.landed_warnings, format!("line-b-{i}"));
+    }
+    let mut refused = line(2, "RefusedC", -1_000_010.0, ImportPlacement::Origin);
+    for i in 0..40 {
+        ImportReceipt::push_capped_warning(&mut refused.landed_warnings, format!("refused-{i}"));
+    }
+
+    let state = new_state();
+    let mut result = state.execute_import_lines(
+        vec![accepted_a, accepted_b, refused],
+        Vec::new(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(result.success, "{:?}", result.error);
+
+    // 60 + 15 = 75 landed warnings from accepted lines; RefusedC's 40 are
+    // dropped. Prepending 3 converter warnings yields 78 total warnings:
+    // 50 kept + "... and 28 more warnings".
+    crate::core::command::decorate_receipt(
+        &mut result,
+        "Test",
+        std::path::Path::new("overflow.dat"),
+        3,
+        None,
+        vec![
+            "conv-0".to_string(),
+            "conv-1".to_string(),
+            "conv-2".to_string(),
+        ],
+    );
+
+    let r = receipt(&result);
+    assert_eq!(r.warnings.len(), ImportReceipt::MAX_WARNINGS + 1);
+    assert_eq!(r.warnings[0], "conv-0");
+    assert_eq!(r.warnings[2], "conv-2");
+    assert_eq!(r.warnings[3], "line-a-0");
+    assert_eq!(
+        r.warnings.last().map(String::as_str),
+        Some("... and 28 more warnings")
+    );
+    assert!(!r.warnings.iter().any(|w| w.contains("refused-")));
 }
