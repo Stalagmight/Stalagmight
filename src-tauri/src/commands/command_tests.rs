@@ -2299,6 +2299,104 @@ fn test_execute_gpx_import_decorates_receipt() {
     });
 }
 
+/// #839 I3: `execute_gpx_import` preserves track names when placement carries
+/// `name: None`, applies explicit overrides to routes, and leaves unnamed
+/// tracks/routes to normal generated naming.
+#[test]
+fn test_execute_gpx_import_name_precedence_for_tracks_and_routes() {
+    with_config_lock(|| {
+        let app = app_with_state();
+        state(&app).execute(Command::CreateProject {
+            name: "Test".to_string(),
+            location: None,
+        });
+
+        let gpx_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>Surface Path</name>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"><ele>350.0</ele></trkpt>
+      <trkpt lat="45.5005" lon="-90.4995"><ele>351.0</ele></trkpt>
+    </trkseg>
+  </trk>
+  <trk>
+    <trkseg>
+      <trkpt lat="45.501" lon="-90.499"><ele>350.0</ele></trkpt>
+      <trkpt lat="45.5015" lon="-90.4985"><ele>351.0</ele></trkpt>
+    </trkseg>
+  </trk>
+  <rte>
+    <name>Original Route</name>
+    <rtept lat="45.502" lon="-90.498"><ele>350.0</ele></rtept>
+    <rtept lat="45.5025" lon="-90.4975"><ele>349.0</ele></rtept>
+  </rte>
+</gpx>"#;
+        let mut file = NamedTempFile::with_suffix(".gpx").unwrap();
+        use std::io::Write;
+        file.write_all(gpx_xml.as_bytes()).unwrap();
+
+        let placements = vec![
+            crate::parsers::gpx::GpxLinePlacement {
+                line_index: 0,
+                placement: crate::models::ImportPlacement::ZeroDatum {
+                    coordinates: GpsCoordinates::new(45.5, -90.5, 0.0).unwrap(),
+                    station_index: 0,
+                },
+                name: None,
+                color: "#2ecc71".to_string(),
+            },
+            crate::parsers::gpx::GpxLinePlacement {
+                line_index: 1,
+                placement: crate::models::ImportPlacement::ZeroDatum {
+                    coordinates: GpsCoordinates::new(45.501, -90.499, 0.0).unwrap(),
+                    station_index: 0,
+                },
+                name: None,
+                color: "#3498db".to_string(),
+            },
+            crate::parsers::gpx::GpxLinePlacement {
+                line_index: 2,
+                placement: crate::models::ImportPlacement::ZeroDatum {
+                    coordinates: GpsCoordinates::new(45.502, -90.498, 0.0).unwrap(),
+                    station_index: 0,
+                },
+                name: Some("North".to_string()),
+                color: "#9b59b6".to_string(),
+            },
+        ];
+
+        let result = import::execute_gpx_import(
+            state(&app),
+            file.path().to_path_buf(),
+            None,
+            false,
+            true,
+            true,
+            placements,
+            false,
+        );
+        assert_success(&result);
+
+        let project = project::get_project_state(state(&app)).unwrap();
+        let names: Vec<Option<&str>> = project
+            .project
+            .lines
+            .iter()
+            .map(|l| l.name.as_deref())
+            .collect();
+        assert_eq!(
+            names,
+            vec![Some("Surface Path"), Some("Line 1"), Some("North")]
+        );
+        let receipt = result.import_receipt.as_ref().unwrap();
+        assert_eq!(
+            receipt.zero_datum_created.as_deref(),
+            Some("Surface Path (and 2 more)")
+        );
+    });
+}
+
 /// #411: an import whose lines all vanished before they reached the command
 /// (every shot excluded, or every line malformed) lands NOTHING. It must
 /// still return a receipt - a zero one - because `decorate_receipt` hangs the

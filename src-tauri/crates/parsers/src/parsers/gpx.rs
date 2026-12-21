@@ -886,10 +886,18 @@ fn track_segment_to_config(
     }
 }
 
+/// Trim an optional name, treating empty or whitespace-only strings as absent.
+fn non_empty_name(name: Option<&str>) -> Option<String> {
+    name.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// Convert a route into an import config.
 fn route_to_config(
     rte: &GpxRoute,
     line_index: u32,
+    name: Option<String>,
     color: &str,
     placement: ImportPlacement,
     depth_inverted: bool,
@@ -904,7 +912,7 @@ fn route_to_config(
         cave_section: None,
         reverse: false,
         line_index,
-        name: rte.name.clone(),
+        name,
         surveyor: None,
         date: None,
         color: color.to_string(),
@@ -957,14 +965,15 @@ pub fn convert_gpx_to_import_configs(
                 }
 
                 let first_pt = seg.points.first();
-                let (placement, sec_name, color) =
+                let (placement, line_name, color) =
                     resolve_placement(line_index, placements, first_pt, || {
+                        let source_name = non_empty_name(trk.name.as_deref());
                         if trk.segments.len() == 1 {
-                            trk.name.clone()
+                            source_name
                         } else {
                             Some(format!(
                                 "{} seg {}",
-                                trk.name.as_deref().unwrap_or("Track"),
+                                source_name.as_deref().unwrap_or("Track"),
                                 seg_i + 1
                             ))
                         }
@@ -973,7 +982,7 @@ pub fn convert_gpx_to_import_configs(
                 configs.push(track_segment_to_config(
                     seg,
                     line_index,
-                    sec_name,
+                    line_name,
                     &color,
                     placement,
                     depth_inverted,
@@ -999,14 +1008,15 @@ pub fn convert_gpx_to_import_configs(
                 time: p.time.clone(),
             });
 
-            let (placement, _sec_name, color) =
+            let (placement, line_name, color) =
                 resolve_placement(line_index, placements, first_as_trkpt.as_ref(), || {
-                    rte.name.clone()
+                    non_empty_name(rte.name.as_deref())
                 })?;
 
             configs.push(route_to_config(
                 rte,
                 line_index,
+                line_name,
                 &color,
                 placement,
                 depth_inverted,
@@ -1021,7 +1031,9 @@ pub fn convert_gpx_to_import_configs(
 /// Resolve placement for a track/route line.
 ///
 /// Uses user-provided placement from Step 2 if available, otherwise falls back
-/// to zero-datum at the first point.
+/// to zero-datum at the first point. Name resolution follows a 3-tier order:
+/// explicit non-empty placement override -> GPX source name -> `None` (so core
+/// import assigns a generated name).
 fn resolve_placement(
     line_index: u32,
     placements: &[GpxLinePlacement],
@@ -1029,7 +1041,8 @@ fn resolve_placement(
     default_name: impl FnOnce() -> Option<String>,
 ) -> Result<(ImportPlacement, Option<String>, String)> {
     if let Some(p) = placements.iter().find(|p| p.line_index == line_index) {
-        return Ok((p.placement.clone(), p.name.clone(), p.color.clone()));
+        let name = non_empty_name(p.name.as_deref()).or_else(default_name);
+        return Ok((p.placement.clone(), name, p.color.clone()));
     }
 
     // Default: zero datum at first point
@@ -1481,6 +1494,138 @@ mod tests {
         assert_eq!(configs[0].name.as_deref(), Some("Custom Name"));
         assert_eq!(configs[0].color, "#ff0000");
         assert!(matches!(configs[0].placement, ImportPlacement::Origin));
+    }
+
+    #[test]
+    fn track_and_route_name_precedence_with_placements() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1">
+  <trk>
+    <name>Surface Path</name>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"/>
+      <trkpt lat="45.501" lon="-90.499"/>
+    </trkseg>
+  </trk>
+  <trk>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"/>
+      <trkpt lat="45.501" lon="-90.499"/>
+    </trkseg>
+  </trk>
+  <trk>
+    <name>Multi Path</name>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"/>
+      <trkpt lat="45.501" lon="-90.499"/>
+    </trkseg>
+    <trkseg>
+      <trkpt lat="45.502" lon="-90.498"/>
+      <trkpt lat="45.503" lon="-90.497"/>
+    </trkseg>
+  </trk>
+  <rte>
+    <name>Planned Route</name>
+    <rtept lat="45.5" lon="-90.5"/>
+    <rtept lat="45.502" lon="-90.498"/>
+  </rte>
+  <rte>
+    <name>South Approach</name>
+    <rtept lat="45.5" lon="-90.5"/>
+    <rtept lat="45.502" lon="-90.498"/>
+  </rte>
+  <rte>
+    <rtept lat="45.5" lon="-90.5"/>
+    <rtept lat="45.502" lon="-90.498"/>
+  </rte>
+</gpx>"#;
+
+        let gpx = parse_gpx_str(xml).unwrap();
+        let make_placement = |line_index: u32, name: Option<&str>| GpxLinePlacement {
+            line_index,
+            placement: ImportPlacement::Origin,
+            name: name.map(str::to_string),
+            color: "#3498db".to_string(),
+        };
+
+        // 0: named track + None -> keeps GPX track name ("Surface Path")
+        // 1: unnamed track + None -> None (core generates "Line N")
+        // 2: multi-seg track seg 1 + blank override -> keeps "Multi Path seg 1"
+        // 3: multi-seg track seg 2 + explicit override -> "East Leg" (trimmed)
+        // 4: named route + explicit override -> "North"
+        // 5: named route + None -> keeps GPX route name ("South Approach")
+        // 6: unnamed route + None -> None (core generates "Line N")
+        let placements = vec![
+            make_placement(0, None),
+            make_placement(1, None),
+            make_placement(2, Some("   ")),
+            make_placement(3, Some("  East Leg  ")),
+            make_placement(4, Some("North")),
+            make_placement(5, None),
+            make_placement(6, None),
+        ];
+
+        let configs =
+            convert_gpx_to_import_configs(&gpx, false, true, true, &placements, false).unwrap();
+        let names: Vec<_> = configs.iter().map(|c| c.name.as_deref()).collect();
+        assert_eq!(
+            names,
+            vec![
+                Some("Surface Path"),
+                None,
+                Some("Multi Path seg 1"),
+                Some("East Leg"),
+                Some("North"),
+                Some("South Approach"),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn unnamed_track_and_route_accept_explicit_placement_override() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1">
+  <trk>
+    <name>   </name>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"/>
+      <trkpt lat="45.501" lon="-90.499"/>
+    </trkseg>
+  </trk>
+  <rte>
+    <name>   </name>
+    <rtept lat="45.5" lon="-90.5"/>
+    <rtept lat="45.502" lon="-90.498"/>
+  </rte>
+</gpx>"#;
+
+        let gpx = parse_gpx_str(xml).unwrap();
+
+        // Missing placements: whitespace-only GPX names normalize to None.
+        let defaults = convert_gpx_to_import_configs(&gpx, false, true, true, &[], false).unwrap();
+        assert_eq!(defaults[0].name, None);
+        assert_eq!(defaults[1].name, None);
+
+        // Explicit overrides take precedence on both unnamed track and unnamed route.
+        let placements = vec![
+            GpxLinePlacement {
+                line_index: 0,
+                placement: ImportPlacement::Origin,
+                name: Some("Named Track".to_string()),
+                color: "#2ecc71".to_string(),
+            },
+            GpxLinePlacement {
+                line_index: 1,
+                placement: ImportPlacement::Origin,
+                name: Some("Named Route".to_string()),
+                color: "#3498db".to_string(),
+            },
+        ];
+        let overridden =
+            convert_gpx_to_import_configs(&gpx, false, true, true, &placements, false).unwrap();
+        assert_eq!(overridden[0].name.as_deref(), Some("Named Track"));
+        assert_eq!(overridden[1].name.as_deref(), Some("Named Route"));
     }
 
     /// A GPX exported by a Windows tool can carry a UTF-8 BOM ahead of its XML

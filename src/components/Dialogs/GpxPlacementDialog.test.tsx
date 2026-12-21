@@ -191,3 +191,96 @@ describe('GpxPlacementDialog zero-datum station picker', () => {
     expect(screen.getByTestId('gpx-placement-zero-datum-0-option-2')).toHaveTextContent('Station 2 (last)');
   });
 });
+
+describe('GpxPlacementDialog inline line naming (#839 I3)', () => {
+  const ptA = { latitude: 20.1, longitude: -87.2, elevation: null, time: null };
+  const ptB = { latitude: 20.2, longitude: -87.3, elevation: null, time: null };
+
+  it('pre-fills source names, aligns multi-segment defaults, and leaves unnamed inputs blank with Auto-generated placeholder', () => {
+    const gpx: GpxFile = {
+      name: 'mix.gpx',
+      waypoints: [],
+      tracks: [
+        { name: 'Surface Path', comment: null, segments: [{ points: [ptA, ptB] }] },
+        { name: null, comment: null, segments: [{ points: [ptA, ptB] }] },
+        { name: 'Long Trail', comment: null, segments: [{ points: [ptA, ptB] }, { points: [ptA, ptB] }] },
+      ],
+      routes: [
+        { name: 'Planned Route', comment: null, points: [{ ...ptA, name: null }, { ...ptB, name: null }] },
+        { name: null, comment: null, points: [{ ...ptA, name: null }, { ...ptB, name: null }] },
+      ],
+    };
+
+    useUIStore.setState({
+      dialogData: {
+        gpxFile: gpx,
+        filePath: '/tmp/mix.gpx',
+        fileHash: 'hash',
+        importWaypoints: false,
+        importTracks: true,
+        importRoutes: true,
+      },
+    });
+
+    render(<GpxPlacementDialog />);
+
+    expect(screen.getByTestId('gpx-placement-name-0')).toHaveValue('Surface Path');
+    expect(screen.getByTestId('gpx-placement-name-1')).toHaveValue('');
+    expect(screen.getByTestId('gpx-placement-name-1')).toHaveAttribute('placeholder', 'Auto-generated');
+    expect(screen.getByTestId('gpx-placement-name-2')).toHaveValue('Long Trail seg 1');
+    expect(screen.getByTestId('gpx-placement-name-3')).toHaveValue('Long Trail seg 2');
+    expect(screen.getByTestId('gpx-placement-name-4')).toHaveValue('Planned Route');
+    expect(screen.getByTestId('gpx-placement-name-5')).toHaveValue('');
+    expect(screen.getByTestId('gpx-placement-name-5')).toHaveAttribute('placeholder', 'Auto-generated');
+  });
+
+  it('sends null for untouched or cleared names and trimmed overrides for edited track and route names', async () => {
+    executeGpxImport.mockResolvedValue(ok([]));
+    const gpx: GpxFile = {
+      name: 'override.gpx',
+      waypoints: [],
+      tracks: [
+        { name: 'Surface Path', comment: null, segments: [{ points: [ptA, ptB] }] },
+        { name: 'Clear Me', comment: null, segments: [{ points: [ptA, ptB] }] },
+        { name: null, comment: null, segments: [{ points: [ptA, ptB] }] },
+      ],
+      routes: [
+        { name: 'Original Route', comment: null, points: [{ ...ptA, name: null }, { ...ptB, name: null }] },
+      ],
+    };
+
+    useUIStore.setState({
+      dialogData: {
+        gpxFile: gpx,
+        filePath: '/tmp/override.gpx',
+        fileHash: 'hash',
+        importWaypoints: false,
+        importTracks: true,
+        importRoutes: true,
+      },
+    });
+
+    render(<GpxPlacementDialog />);
+
+    // Row 0: leave untouched ("Surface Path") -> sends null so backend keeps source name
+    // Row 1: clear ("Clear Me" -> "") -> sends null so backend falls back to "Clear Me"
+    await userEvent.clear(screen.getByTestId('gpx-placement-name-1'));
+    // Row 2: name an unnamed track with surrounding spaces -> sends trimmed override
+    await userEvent.type(screen.getByTestId('gpx-placement-name-2'), '  Entry Spur  ');
+    // Row 3: rename a route -> sends "North"
+    const routeInput = screen.getByTestId('gpx-placement-name-3');
+    await userEvent.clear(routeInput);
+    await userEvent.type(routeInput, 'North');
+
+    await userEvent.click(screen.getByTestId('gpx-import-confirm'));
+
+    await waitFor(() => expect(executeGpxImport).toHaveBeenCalledTimes(1));
+    const placements = executeGpxImport.mock.calls[0]?.[5] as Array<{ line_index: number; name: string | null }>;
+    expect(placements.map((p) => ({ line_index: p.line_index, name: p.name }))).toEqual([
+      { line_index: 0, name: null },
+      { line_index: 1, name: null },
+      { line_index: 2, name: 'Entry Spur' },
+      { line_index: 3, name: 'North' },
+    ]);
+  });
+});

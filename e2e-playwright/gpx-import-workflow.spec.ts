@@ -34,6 +34,12 @@ test.describe('GPX Import Workflow', () => {
     await page.getByTestId('gpx-continue-button').click();
     await expect(page.getByTestId('gpx-placement-dialog')).toBeVisible({ timeout: 10000 });
 
+    // Pre-filled GPX track and route names are editable in Step 2 (#839 I3):
+    // keep the track name untouched and override the route name inline.
+    await expect(page.getByTestId('gpx-placement-name-0')).toHaveValue('Main Line');
+    await expect(page.getByTestId('gpx-placement-name-1')).toHaveValue('Exit Route');
+    await page.getByTestId('gpx-placement-name-1').fill('North');
+
     await selectDropdownOption(page, 'gpx-placement-zero-datum-0', '1');
     await page.getByTestId('gpx-import-confirm').click();
 
@@ -59,7 +65,7 @@ test.describe('GPX Import Workflow', () => {
         __E2E_TEST__?: {
           projectStore: {
             getState: () => {
-              project: { lines: unknown[]; zero_datums: unknown[] } | null;
+              project: { lines: Array<{ name: string | null }>; zero_datums: unknown[] } | null;
             };
           };
         };
@@ -67,11 +73,14 @@ test.describe('GPX Import Workflow', () => {
 
       return {
         lineCount: state?.project?.lines.length ?? 0,
+        lineNames: state?.project?.lines.map((l) => l.name) ?? [],
         datumCount: state?.project?.zero_datums.length ?? 0,
       };
     });
 
     expect(projectSummary.lineCount).toBeGreaterThan(0);
+    expect(projectSummary.lineNames).toContain('Main Line');
+    expect(projectSummary.lineNames).toContain('North');
     expect(projectSummary.datumCount).toBeGreaterThan(0);
   });
 

@@ -1672,6 +1672,28 @@
       "stationFirst": "{{station}} (first)",
       "stationLast": "{{station}} (last)"
     },
+    "gpxPlacement": {
+      "title": "GPX Import - Placement",
+      "description": "Review line names and choose which station geo-references each track or route using its GPS coordinates.",
+      "table": {
+        "lineName": "Line Name",
+        "type": "Type",
+        "points": "Points",
+        "zeroDatumStation": "Zero Datum Station"
+      },
+      "types": {
+        "track": "Track",
+        "route": "Route"
+      },
+      "autoNamePlaceholder": "Auto-generated",
+      "lineNameAria": "Line name for {{name}}",
+      "zeroDatumAria": "Zero datum station for {{name}}",
+      "empty": "No track or route lines to configure.",
+      "back": "Back",
+      "cancel": "Cancel",
+      "import": "Import",
+      "importing": "Importing..."
+    },
     "dmpSelection": {
       "title": "Import DMP File (Step 1)",
       "fileLine": "File: {{fileName}} (v{{version}})",

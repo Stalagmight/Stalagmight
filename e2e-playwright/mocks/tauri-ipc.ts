@@ -4012,8 +4012,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             }
 
             if (importTracks) {
-              gpxFile.tracks.forEach((track, trackIndex) => {
+              gpxFile.tracks.forEach((track) => {
+                const trimmedTrackName = track.name?.trim() || null;
                 track.segments.forEach((segment, segmentIndex) => {
+                  if (segment.points.length < 2) {
+                    backendLineIndex += 1;
+                    return;
+                  }
                   const shots = segment.points.slice(1).map((point, idx) =>
                     toShot(segment.points[idx]!, point, idx + 1, depthInverted)
                   );
@@ -4035,10 +4040,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                           }
                         : null;
 
+                  const overrideName = placement?.name?.trim() || null;
+                  const defaultName =
+                    track.segments.length === 1
+                      ? trimmedTrackName
+                      : `${trimmedTrackName ?? 'Track'} seg ${segmentIndex + 1}`;
                   appendLine(
-                    placement?.name ??
-                      track.name ??
-                      `Track ${trackIndex + 1}${track.segments.length > 1 ? ` - Seg ${segmentIndex + 1}` : ''}`,
+                    overrideName ?? defaultName ?? `Line ${createdLineIds.length + 1}`,
                     shots,
                     placement?.color ?? '#3b82f6',
                     placementDatum
@@ -4049,7 +4057,11 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             }
 
             if (importRoutes) {
-              gpxFile.routes.forEach((route, routeIndex) => {
+              gpxFile.routes.forEach((route) => {
+                if (route.points.length < 2) {
+                  backendLineIndex += 1;
+                  return;
+                }
                 const shots = route.points.slice(1).map((point, idx) =>
                   toShot(route.points[idx]!, point, idx + 1, depthInverted)
                 );
@@ -4071,8 +4083,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                         }
                       : null;
 
+                const overrideName = placement?.name?.trim() || null;
+                const defaultName = route.name?.trim() || null;
                 appendLine(
-                  placement?.name ?? route.name ?? `Route ${routeIndex + 1}`,
+                  overrideName ?? defaultName ?? `Line ${createdLineIds.length + 1}`,
                   shots,
                   placement?.color ?? '#22c55e',
                   placementDatum
