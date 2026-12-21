@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { invokeIpc } from '../../utils/ipc';
 import { exportScaleInputsFrom, withColorScales, withHiddenLines } from '../../utils/exportOptions';
+import { DEFAULT_PALETTE_CHOICE } from '../../utils/palettes/types';
 import { useColorScaleStore } from '../../store/colorScaleStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
@@ -28,7 +30,37 @@ const PREVIEW_SIZE = 300;
  * markup the export will write - no separate rendering pipeline.
  */
 export default function ExportPreview({ options, fill = false }: ExportPreviewProps) {
-  const project = useProjectStore((state) => state.project);
+  // Subscribe to the project plus every config value the backend preview reads
+  // (`closure_adjustment` sigmas for the adjusted solve, `gas.include_reference_legs`
+  // for penetration distances and the distance ramp, and the depth/distance
+  // palettes that feed `withColorScales`). Selecting primitive fields via
+  // `useShallow` both guarantees refreshes on targeted/partial config updates
+  // and avoids spurious redraws when unrelated settings (or `map_palette`
+  // fields like `pinned` / `issues`) are saved and `loadConfig()` replaces the
+  // config object.
+  const {
+    project,
+    depthPaletteId,
+    depthPaletteReversed,
+    distancePaletteId,
+    distancePaletteReversed,
+    includeReferenceLegs,
+    closureSigmaLength,
+    closureSigmaAzimuth,
+    closureSigmaDepth,
+  } = useProjectStore(
+    useShallow((state) => ({
+      project: state.project,
+      depthPaletteId: state.config?.map_palette?.depth?.id,
+      depthPaletteReversed: state.config?.map_palette?.depth?.reversed,
+      distancePaletteId: state.config?.map_palette?.distance?.id,
+      distancePaletteReversed: state.config?.map_palette?.distance?.reversed,
+      includeReferenceLegs: state.config?.gas?.include_reference_legs,
+      closureSigmaLength: state.config?.closure_adjustment?.base_sigma_length_m,
+      closureSigmaAzimuth: state.config?.closure_adjustment?.base_sigma_azimuth_deg,
+      closureSigmaDepth: state.config?.closure_adjustment?.base_sigma_depth_m,
+    })),
+  );
   // The depth endpoints this preview sends are read from the live document, so
   // the theme is an INPUT to the request even though it appears nowhere in
   // `options` (#360). Without it the Export-mode panel keeps showing the old
@@ -36,10 +68,9 @@ export default function ExportPreview({ options, fill = false }: ExportPreviewPr
   // the same options follows the new one - the drift this was meant to close,
   // moved rather than removed.
   const resolvedTheme = useUIStore((state) => state.resolvedTheme);
-  // The user's colour scales are inputs too: the palette (persisted, or the
-  // picker's live preview) and the export's own Levels range. A change re-runs
-  // the debounced preview, which is what makes the export panel's controls live.
-  const mapPalette = useProjectStore((state) => state.config?.map_palette);
+  // The user's colour scales are inputs too: the export's own Levels range and
+  // any live picker preview. A change re-runs the debounced preview, which is
+  // what makes the export panel's controls live.
   const exportScale = useColorScaleStore((s) => s.exportScale);
   // A Survey Issues palette preview never reaches the export: ignore it here.
   const palettePreview = useColorScaleStore((s) => (s.palettePreview?.kind === 'issues' ? null : s.palettePreview));
@@ -76,6 +107,15 @@ export default function ExportPreview({ options, fill = false }: ExportPreviewPr
       clearTimeout(timeoutRef.current);
     }
 
+    const depthChoice =
+      depthPaletteId !== undefined && depthPaletteReversed !== undefined
+        ? { id: depthPaletteId, reversed: depthPaletteReversed }
+        : DEFAULT_PALETTE_CHOICE;
+    const distanceChoice =
+      distancePaletteId !== undefined && distancePaletteReversed !== undefined
+        ? { id: distancePaletteId, reversed: distancePaletteReversed }
+        : DEFAULT_PALETTE_CHOICE;
+
     const seq = ++requestSeqRef.current;
     timeoutRef.current = setTimeout(() => {
       // `preview_svg_export` always returns SVG markup regardless of `format`
@@ -85,7 +125,13 @@ export default function ExportPreview({ options, fill = false }: ExportPreviewPr
       // the live theme's depth endpoints, which the backend cannot resolve and
       // which the export path stamps on the same way (#360).
       const previewOptions = withHiddenLines(
-        withColorScales(options, exportScaleInputsFrom(mapPalette, { exportScale, palettePreview })),
+        withColorScales(
+          options,
+          exportScaleInputsFrom(
+            { depth: depthChoice, distance: distanceChoice },
+            { exportScale, palettePreview },
+          ),
+        ),
         project.lines,
         hiddenSections,
       );
@@ -107,14 +153,31 @@ export default function ExportPreview({ options, fill = false }: ExportPreviewPr
     }, DEBOUNCE_DELAY);
 
     return () => {
+      ++requestSeqRef.current;
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
         timeoutRef.current = null;
       }
     };
     // `resolvedTheme` is a dependency for the depth endpoints `withThemeDepthRamp`
-    // reads off the document, not for anything in `options` - see above.
-  }, [project, options, resolvedTheme, mapPalette, exportScale, palettePreview, hiddenSections]);
+    // reads off the document, and `includeReferenceLegs` / `closureSigma*` are
+    // backend-read config inputs that `preview_svg_export` uses directly.
+  }, [
+    project,
+    options,
+    resolvedTheme,
+    depthPaletteId,
+    depthPaletteReversed,
+    distancePaletteId,
+    distancePaletteReversed,
+    includeReferenceLegs,
+    closureSigmaLength,
+    closureSigmaAzimuth,
+    closureSigmaDepth,
+    exportScale,
+    palettePreview,
+    hiddenSections,
+  ]);
 
   return (
     <div
