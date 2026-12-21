@@ -91,6 +91,7 @@ impl Project {
         let identity = self.shown(node);
         if let Some(s) = self.stations.get_mut(&identity) {
             s.name = name;
+            self.note_outer_tx_step();
         }
     }
 
@@ -105,6 +106,7 @@ impl Project {
         let identity = self.shown(node);
         if let Some(s) = self.stations.get_mut(&identity) {
             s.comment = comment.filter(|text| !text.is_empty());
+            self.note_outer_tx_step();
         }
     }
 

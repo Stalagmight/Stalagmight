@@ -41,7 +41,8 @@ pub(super) fn any_shot_frozen(
     if project.datums.is_empty() {
         return false;
     }
-    let aligned = project.closure_alignment(&project.raw_positions());
+    let raw = project.raw_positions_cached();
+    let aligned = project.closure_alignment(&raw);
     let frozen = project.frozen_shots(&aligned);
     if frozen.is_empty() {
         return false;

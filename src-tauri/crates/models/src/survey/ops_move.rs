@@ -20,7 +20,7 @@
 
 use crate::{average_azimuth_of, normalize_azimuth, LineId, StationId};
 
-use super::ops::{OpError, OpOutcome, Sweep};
+use super::ops::{OpError, OpOutcome};
 use super::{EditContext, Project};
 
 /// An offset smaller than this on every axis is no move (today's guard).
@@ -75,14 +75,15 @@ impl Project {
             return Err(OpError::NonFiniteOffset);
         }
         let start = self.line(line).ok_or(OpError::UnknownLine(line))?.start;
-        let groups = self.rigid_groups(&self.closure_alignment(&self.raw_positions()));
+        let raw = self.raw_positions_cached();
+        let groups = self.rigid_groups(&self.closure_alignment(&raw));
         let group = groups.group_of(start);
         let moves = offset.iter().any(|v| v.abs() > NO_MOVE_M);
         if moves && group.is_some_and(|g| groups.has_datum(g)) {
             return Err(OpError::SegmentHoldsDatum);
         }
         let lines = group.map_or_else(Vec::new, |g| groups.lines(g).to_vec());
-        self.run_op(Sweep::Skip, |p| {
+        self.run_op_geometry(|p| {
             let mut ctx = EditContext::none();
             let mut placements = Vec::new();
             for placement in &mut p.placements {
@@ -125,31 +126,28 @@ impl Project {
         }
         let rewrites = self.plan_station_move(station, offset)?;
         let placement_moved = self.placements.iter().any(|p| p.station == station);
-        self.run_op(Sweep::Skip, |p| {
+        self.run_op_geometry(|p| {
             for rewrite in &rewrites {
-                let Some(shot) = p
-                    .line_mut(rewrite.line)
-                    .and_then(|l| l.shots.get_mut(rewrite.index))
-                else {
+                let Some(pos) = p.line_position(rewrite.line) else {
                     continue;
                 };
-                shot.length = rewrite.length;
-                shot.azimuth_in = rewrite.azimuth;
-                shot.azimuth_out = rewrite.azimuth;
-                shot.pitch_in = Some(rewrite.pitch);
-                shot.pitch_out = Some(rewrite.pitch);
-                if rewrite.into_station {
-                    shot.depth_out = rewrite.depth;
-                } else {
-                    shot.depth_in = rewrite.depth;
-                }
+                p.edit_shot_values(pos, rewrite.index, |shot| {
+                    shot.length = rewrite.length;
+                    shot.azimuth_in = rewrite.azimuth;
+                    shot.azimuth_out = rewrite.azimuth;
+                    shot.pitch_in = Some(rewrite.pitch);
+                    shot.pitch_out = Some(rewrite.pitch);
+                    if rewrite.into_station {
+                        shot.depth_out = rewrite.depth;
+                    } else {
+                        shot.depth_in = rewrite.depth;
+                    }
+                });
             }
             let mut hand_moves_folded = Vec::new();
             for line in p.topology_arc().lines_of(station) {
-                if let Some(l) = p.line_mut(line) {
-                    if l.hand_moves.remove(&station).is_some() {
-                        hand_moves_folded.push(line);
-                    }
+                if p.remove_line_hand_move(line, station) {
+                    hand_moves_folded.push(line);
                 }
             }
             let mut ctx = EditContext::none();

@@ -278,16 +278,44 @@ cargo test --release --manifest-path src-tauri/Cargo.toml -p stalagmight-models 
 ## The edit pipeline, and the benchmark against 0.6.0
 
 **Where one edit's time goes.** Every recorded edit runs one pipeline
-(`AppState::run_recorded`, `core/state/commands.rs`): the survey is cloned (the
-rollback and the undo capture read it), the command's model operation runs its
-own protocol (a working copy, the anchor pass, validation; `survey/edit.rs`),
-the result is validated, and the changeset is captured by a diff. Each step is
-O(survey): on the 20,000-shot gate survey a clone is about 3 ms, `validate`
-about 2.5 ms (12 ms before its fast paths) and the capture under 1 ms
-(`perf_parts_20k`). That floor is why a
-one-cell edit costs milliseconds where 0.6.0 took a tenth of one; the refresh
-that follows every edit (`get_project_state`) costs more on both sides, and an
-undo or redo (a changeset step) costs a fraction of 0.6.0's.
+(`AppState::run_recorded` / `run_recorded_from`, `core/state/commands.rs`):
+the survey is cloned once into an `Arc<Project>` (`before`, which both rollback
+and the undo capture read), the mutation runs inside `Project::with_outer_tx`
+so nested transactional model operations (`apply_edit`, `run_op`, `combine_lines`,
+`run_plain`, and `import_lines`) reuse `before` (and the cached pre-edit
+`RawPositions`) and skip redundant inner rollback clones and redundant inner
+validations, the final state is validated once, and the changeset is captured
+by a diff. Each step is O(survey): on the 20,000-shot gate survey a clone is
+about 3 ms, `validate` about 2.5 ms (12 ms before its fast paths) and the
+capture under 1 ms (`perf_parts_20k`). Standalone callers of `Project` methods
+outside `with_outer_tx` still take their own rollback clone and validate.
+
+**Granular derived-view revisions and zero-clone cache hits.** `AppState`
+tracks four revision counters: `revision` (bumped on every project-slot change
+for session-consent tokens such as SpeleoDB `OpenProjectToken`), plus
+`raw_revision`, `adjusted_revision`, and `gas_revision`. After every recorded
+edit (`run_recorded_from`) and every history step (`undo`/`redo`/`undo_to`/
+`redo_to`), `Changeset::derived_impact()` proves directly from the state delta
+which derived views are affected:
+- Purely descriptive edits (station comments/names/external/archived, line
+  names/colors/directions/sections/credits, shot comments/LRUD walls/markers/
+  temperature/credits, cave sections, project name/location/validation
+  thresholds/surface elevation, import hashes, and counters) bump `revision`
+  only, keeping `RawPositions`, `AdjustedPositions`, `GasReachField`, the
+  lock-free `Project` snapshot, `memoised_adjustment_failures`, and `Project`'s
+  cached `Topology`/`ShotUuidIndex` warm while live reads immediately reflect
+  updated labels, comments, colors, and warnings.
+- Line `quality` edits bump `adjusted_revision` only (`RawPositions` and
+  `GasReachField` stay warm).
+- `ShotKind` edits bump `gas_revision` only (`RawPositions` and
+  `AdjustedPositions` stay warm).
+- Geometry, topology, line-order, closure, datum, placement, hand-move, and
+  azimuth-reference edits bump all derived revisions.
+- `AppState::with_adjusted_positions` borrows `&Project` directly under the
+  project lock on cache hits (`get_adjusted_stations`, `get_adjustment_report`,
+  `along_line_between`) with zero `Project::clone()`, and `get_adjustment_report`
+  reuses the cached `RawPositions` for `far_gps_fixes_from` instead of
+  recomputing the raw layout.
 
 **Shot edits are one pass per command.** `UpdateShot`, alone or as a batch's
 run of them (a data-table paste), goes through one `ShotEditRun`

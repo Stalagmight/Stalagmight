@@ -218,7 +218,7 @@ impl Project {
             return empty();
         };
         let mut copy = self.clone();
-        copy.run_combine(&decision, &super::apply::plain_options())
+        copy.run_combine(self, &decision, &super::apply::plain_options(), true)
             .unwrap_or_else(|_| empty())
     }
 
@@ -545,7 +545,7 @@ impl Project {
             .decide_combine(&join, &self.raw_positions())
             .map_err(EditError::Refused)?;
         let mut copy = self.clone();
-        copy.run_combine(&decision, &super::apply::plain_options())
+        copy.run_combine(self, &decision, &super::apply::plain_options(), true)
     }
 
     /// Combine `other` into `kept` (module docs of `combine.rs`). Refused, with
@@ -561,12 +561,23 @@ impl Project {
         if !options.name.trim().is_empty() {
             self.validate_line_name(&options.name, &[kept, other])?;
         }
+        let raw = self.raw_positions_cached();
         let decision = self
-            .decide_combine(&join, &self.raw_positions())
+            .decide_combine(&join, &raw)
             .map_err(EditError::Refused)?;
-        let mut work = self.clone();
-        let report = work.run_combine(&decision, options)?;
-        *self = work;
+        let report = if self.has_outer_tx() {
+            let pre = self
+                .outer_tx_before()
+                .unwrap_or_else(|| std::sync::Arc::new(self.clone()));
+            let report = self.run_combine(&pre, &decision, options, false)?;
+            self.note_outer_tx_step();
+            report
+        } else {
+            let mut work = self.clone();
+            let report = work.run_combine(self, &decision, options, true)?;
+            *self = work;
+            report
+        };
         let removed = report
             .closures_removed_across_one_shot
             .iter()

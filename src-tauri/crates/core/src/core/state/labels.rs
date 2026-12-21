@@ -1449,7 +1449,8 @@ pub(crate) fn command_preview(project: &Project, cmd: &Command) -> RecordedPrevi
 /// How many lines move with `line` under Move Segment: its rigid group
 /// (shots and aligned closures), as the move computes it.
 fn rigid_line_count(project: &Project, line: LineId) -> usize {
-    let groups = project.rigid_groups(&project.closure_alignment(&project.raw_positions()));
+    let raw = project.raw_positions_cached();
+    let groups = project.rigid_groups(&project.closure_alignment(&raw));
     project.rigid_lines_of(line, &groups).len()
 }
 

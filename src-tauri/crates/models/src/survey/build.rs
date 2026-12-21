@@ -128,6 +128,7 @@ impl Project {
             counters: Counters::default(),
             file_path: None,
             caches: Caches::default(),
+            tx: super::TxSlot::default(),
         }
     }
 
