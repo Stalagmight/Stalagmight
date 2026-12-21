@@ -44,29 +44,23 @@ export function aggregateImportReceipts(receipts: ImportReceipt[]): ImportReceip
 }
 
 /**
- * The three "what landed" facts shared by the receipt dialog and the receipt
- * toast (docs/notifications.md): lines imported, shots imported, and loops
- * reconstructed (only when the receipt actually requested a closure), plus
- * any `info` notice lines (#446 - e.g. "N lines are not connected to a
- * zero datum") when `includeInfo` is true. `info` rides the same summary as
- * these facts rather than a `warnings`-style tier, so it never promotes a
- * warning-free receipt from toast to dialog (`presentImportReceipt`).
+ * The three "what landed" count facts shared by the receipt dialog and the
+ * receipt toast (docs/notifications.md): lines imported, shots imported, and
+ * loops reconstructed (only when the receipt actually requested a closure).
  *
- * `includeInfo` defaults to true (the modal path, `ImportReceiptDialog`,
- * which has room for the full sentence); `presentImportReceipt`'s TOAST path
- * passes false and appends its own short-form line instead - the toast's
- * one-line budget (docs/notifications.md) has no room for the full sentence,
- * the same reasoning that already routes `unit_conversion` to the modal.
+ * Informational `receipt.info` notes (such as loop/identity notes or
+ * unanchored-line notices) are deliberately excluded here: the modal renders
+ * them as a separate, individually readable collapsible list below line
+ * problems and warnings so routine notes never bury skipped-line warnings,
+ * and the toast path appends its own short-form unanchored count to stay
+ * within its one-line budget.
  *
- * `receipt.info` is nullish-safe (`#[serde(default)]` on the Rust side means
- * an older cached/replayed receipt can arrive without the field). `t` is
- * either the component `useTranslation()` hook's `t`, or `i18n.t` directly
- * when called outside React (the toast path in `saveFeedback.ts`).
+ * `t` is either the component `useTranslation()` hook's `t`, or `i18n.t`
+ * directly when called outside React (the toast path in `saveFeedback.ts`).
  */
 export function importReceiptSummaryParts(
   receipt: ImportReceipt,
   t: TFunction,
-  includeInfo = true,
 ): string[] {
   return [
     t('dialogs.importReceipt.sections', { count: receipt.lines_imported }),
@@ -74,8 +68,42 @@ export function importReceiptSummaryParts(
     ...(receipt.closures_requested > 0
       ? [t('dialogs.importReceipt.loops', { count: receipt.closures_created })]
       : []),
-    ...(includeInfo ? (receipt.info ?? []) : []),
   ];
+}
+
+const INFO_OVERFLOW_SENTINEL_RE = /^\.\.\. and (\d+) more notes?$/;
+
+/**
+ * Split `receipt.info` into individual display notes and any backend
+ * truncation overflow count. The backend caps `info` at 50 entries and
+ * appends `"... and N more note(s)"` as a sentinel string; separating that
+ * sentinel keeps the toggle count mathematically accurate (`items.length +
+ * overflowCount`) and lets the dialog render the truncation line cleanly
+ * below the bulleted notes instead of counting it as a note itself.
+ */
+export function partitionImportReceiptNotes(info: readonly string[] | undefined): {
+  items: string[];
+  overflowCount: number;
+  totalCount: number;
+} {
+  const items: string[] = [];
+  let overflowCount = 0;
+  for (const entry of info ?? []) {
+    const match = INFO_OVERFLOW_SENTINEL_RE.exec(entry);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isSafeInteger(parsed) && parsed > 0) {
+        overflowCount += parsed;
+        continue;
+      }
+    }
+    items.push(entry);
+  }
+  return {
+    items,
+    overflowCount,
+    totalCount: items.length + overflowCount,
+  };
 }
 
 /**
