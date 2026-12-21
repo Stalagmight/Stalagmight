@@ -157,7 +157,7 @@ fn floats(out: &mut Vec<u8>, values: &[f64], what: &str) -> Result<(), EncodeErr
 /// West and east bounds of a set of longitudes: the box opposite the largest
 /// gap between neighbours (wrapping at the antimeridian), so a cave across it
 /// gets `east < west`. The rule of the Recents list today.
-fn longitude_bounds(longitudes: &[f64]) -> (f64, f64) {
+pub(crate) fn longitude_bounds(longitudes: &[f64]) -> (f64, f64) {
     let mut sorted = longitudes.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     let (Some(&first), Some(&last)) = (sorted.first(), sorted.last()) else {

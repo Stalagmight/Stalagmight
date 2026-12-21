@@ -170,6 +170,7 @@ fn probe_path_with(path: &Path, scan: Scan) -> std::io::Result<(Header, usize)> 
     // The decoder's own cap: a larger file opens nowhere.
     const MOST: usize = super::MAX_V2_FILE_BYTES as usize;
     let mut file = std::fs::File::open(path)?;
+    let file_len = file.metadata()?.len();
     let mut bytes = Vec::new();
     let mut want = FIRST;
     loop {
@@ -179,7 +180,12 @@ fn probe_path_with(path: &Path, scan: Scan) -> std::io::Result<(Header, usize)> 
             .read_to_end(&mut bytes)?;
         let header = probe_bytes_with(&bytes, scan);
         let at_end = read < want - have;
-        if header.complete || at_end || want >= MOST || header.format != Format::V2 {
+        // A version 2 file over the decoder's cap opens nowhere: stop after
+        // the first chunk instead of doubling up to 256 MiB only for the
+        // capped reader to refuse it immediately.
+        let oversized_v2 = header.format == Format::V2 && file_len > super::MAX_V2_FILE_BYTES;
+        if header.complete || at_end || want >= MOST || header.format != Format::V2 || oversized_v2
+        {
             return Ok((header, bytes.len()));
         }
         want = want.saturating_mul(2).min(MOST);

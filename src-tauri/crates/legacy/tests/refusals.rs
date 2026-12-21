@@ -171,3 +171,38 @@ fn a_hot_journal_is_rolled_back_on_the_copy_and_both_originals_stay_as_they_were
         serde_json::to_string(&committed.project.lines).unwrap()
     );
 }
+
+#[test]
+fn an_expired_sqlite_deadline_interrupts_legacy_open_during_inspection() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("newer-expired.stalx");
+    std::fs::write(&path, written()).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", SUPPORTED_SCHEMA_VERSION + 1)
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    // A zero deadline must abort inside inspect() before the newer-schema
+    // refusal or main load runs.
+    let opts = OpenOptions {
+        sqlite_deadline: std::time::Duration::ZERO,
+        ..OpenOptions::default()
+    };
+    let err = open_path(&path, &opts).unwrap_err();
+    assert!(
+        matches!(&err, LegacyError::Corrupt(msg) if msg.contains("interrupted")),
+        "expected deadline interrupt during inspection, got: {err}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn an_unbounded_sqlite_deadline_does_not_overflow_and_loads_valid_file() {
+    let opts = OpenOptions {
+        sqlite_deadline: std::time::Duration::MAX,
+        ..OpenOptions::default()
+    };
+    let survey = open_bytes(&written(), &opts).unwrap();
+    assert!(!survey.project.lines.is_empty());
+}
