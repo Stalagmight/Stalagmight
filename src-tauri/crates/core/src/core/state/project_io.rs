@@ -100,7 +100,7 @@ fn probe_destination_dir(dir: &Path) -> DirProbe {
     let probe = dir.join(format!(
         ".stalagmight-write-probe-{}-{}",
         std::process::id(),
-        PROBE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        PROBE_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     match create_write_probe(&probe) {
         Ok(file) => {
@@ -308,8 +308,7 @@ pub(super) fn upgrade_backup_prefix(original: &Path) -> String {
 impl AppState {
     /// [#92] Whether the open project's initial save is still deferred.
     pub fn initial_save_deferred(&self) -> bool {
-        self.initial_save_deferred
-            .load(std::sync::atomic::Ordering::Relaxed)
+        self.initial_save_deferred.load(Ordering::Relaxed)
     }
 
     pub(super) fn save_project(&self, path: Option<PathBuf>) -> CommandResult {
@@ -614,8 +613,7 @@ impl AppState {
         if follow_up_display {
             let _ = self.display_persist.schedule();
         }
-        self.initial_save_deferred
-            .store(false, std::sync::atomic::Ordering::Relaxed);
+        self.initial_save_deferred.store(false, Ordering::Relaxed);
         self.note_recent_project(&target);
         tracing::info!(
             path = ?target,
