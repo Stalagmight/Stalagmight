@@ -615,6 +615,55 @@ fn a_due_lock_reverify_never_waits_on_the_network() {
 }
 
 #[test]
+fn a_diverged_reverify_refuses_warning_ignore_and_unignore() {
+    for action in ["resolve", "unresolve"] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        with_isolated_config(|| {
+            let server = ScriptedServer::start(vec![reply(
+                200,
+                &project_held_by("other@example.com"),
+                false,
+            )]);
+            let state = editing_session(dir.path(), &server.url);
+            assert!(state.execute(an_edit("triggers re-verify")).success);
+            wait_for_reverify(&state);
+            server.finish();
+
+            let err = if action == "resolve" {
+                let warning = crate::persistence::ResolvedWarning {
+                    line_id: 1,
+                    shot_id: 1,
+                    warning_code: "AZIMUTH_DEVIATION".to_string(),
+                    resolved_at: chrono::Utc::now(),
+                    resolved_comment: None,
+                    shot_uuid: Some("shot-uuid".to_string()),
+                };
+                state
+                    .save_resolved_warning_gated(&warning)
+                    .expect_err("lost lock must refuse resolve")
+            } else {
+                state
+                    .delete_resolved_warning_gated(1, 1, "AZIMUTH_DEVIATION", Some("shot-uuid"))
+                    .expect_err("lost lock must refuse unresolve")
+            };
+            assert!(
+                err.starts_with(EDIT_REVERIFY_DIVERGED_CODE),
+                "{action} must surface re-verify divergence, got {err}"
+            );
+            assert!(!state.edit_enabled(), "{action} must shut the edit gate");
+
+            let follow_up = state
+                .delete_resolved_warning_gated(1, 1, "AZIMUTH_DEVIATION", Some("shot-uuid"))
+                .expect_err("subsequent warning change must be rejected as read-only");
+            assert!(
+                follow_up.starts_with(EDIT_DISABLED_CODE),
+                "later {action} must be EDIT_DISABLED, got {follow_up}"
+            );
+        });
+    }
+}
+
+#[test]
 fn a_reverify_that_confirms_the_lock_changes_nothing() {
     let dir = tempfile::tempdir().expect("temp dir");
     with_isolated_config(|| {

@@ -386,7 +386,7 @@ pub const EDIT_DISABLED_CODE: &str = "EDIT_DISABLED";
 /// the plain read-only notice. NOT a correctness guard - the release-time fence + a
 /// 403 on push are - so a transient re-verify failure never emits this (it lets the
 /// edit through and the fence catches any real conflict).
-pub(crate) const EDIT_REVERIFY_DIVERGED_CODE: &str = "EDIT_REVERIFY_DIVERGED";
+pub const EDIT_REVERIFY_DIVERGED_CODE: &str = "EDIT_REVERIFY_DIVERGED";
 
 /// One line whose station numbering an operation reversed, together with the
 /// shot count `N` that was IN FORCE at that reverse - the divisor the mirror
