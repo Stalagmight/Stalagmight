@@ -105,19 +105,21 @@ export default function ImportReceiptDialog() {
         )}
 
         {visibleWarnings.length > 0 && (
-          <ul className="space-y-1 text-sm text-warning-text" data-testid="import-receipt-warnings">
-            {visibleWarnings.map((w, i) => (
-              <li key={i}>&#9888; {w}</li>
-            ))}
-          </ul>
-        )}
+          <div className="space-y-1">
+            <ul className="space-y-1 text-sm text-warning-text" data-testid="import-receipt-warnings">
+              {visibleWarnings.map((w, i) => (
+                <li key={i}>&#9888; {w}</li>
+              ))}
+            </ul>
 
-        {expanded && hasHiddenWarnings && (
-          <ul className="space-y-1 text-sm text-warning-text" data-testid="import-receipt-warnings-more">
-            {hiddenWarnings.map((w, i) => (
-              <li key={i}>&#9888; {w}</li>
-            ))}
-          </ul>
+            {expanded && hasHiddenWarnings && (
+              <ul className="space-y-1 text-sm text-warning-text" data-testid="import-receipt-warnings-more">
+                {hiddenWarnings.map((w, i) => (
+                  <li key={i}>&#9888; {w}</li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
 
         {/* #839 I7: routine informational notes (loop/identity notes,
@@ -129,7 +131,7 @@ export default function ImportReceiptDialog() {
             <button
               type="button"
               onClick={() => setNotesExpanded((v) => !v)}
-              className="flex items-center gap-1.5 text-sm text-text-secondary hover:text-text-primary w-full text-left rounded focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              className="flex items-center gap-1.5 py-1 px-1.5 -mx-1.5 text-sm text-text-secondary hover:text-text-primary w-[calc(100%+0.75rem)] text-left rounded focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
               data-testid="import-receipt-notes-toggle"
               aria-expanded={notesExpanded}
               aria-controls={notesListId}
@@ -143,7 +145,7 @@ export default function ImportReceiptDialog() {
             {notesExpanded && (
               <ul
                 id={notesListId}
-                className="mt-2 max-h-56 overflow-y-auto pr-1 space-y-1.5 pl-4 text-sm text-text-secondary list-disc list-outside"
+                className="mt-1.5 max-h-56 overflow-y-auto pr-2 space-y-1.5 pl-5 text-sm text-text-secondary list-disc list-outside"
                 data-testid="import-receipt-notes"
               >
                 {infoNotes.map((note, i) => (
