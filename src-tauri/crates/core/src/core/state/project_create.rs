@@ -1,4 +1,4 @@
-use super::open_file::{FileOrigin, FileState};
+use super::open_file::{FileOrigin, FileState, SavedV2};
 use super::AppState;
 use crate::core::loading::{
     is_path_not_found, is_permission_denied, CreateProjectFullResult, DisplaySettings, LoadError,
@@ -6,7 +6,9 @@ use crate::core::loading::{
 };
 use crate::core::CommandResult;
 use crate::models::survey::Project;
-use crate::persistence::stalx_v2::{write_atomic, Fingerprint, Guard, History, Mode, WriteError};
+use crate::persistence::stalx_v2::{
+    write_atomic, CachedV2, Fingerprint, Guard, History, Mode, ValidatedProject, WriteError,
+};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -239,8 +241,8 @@ fn cleanup_uncommitted_file(created: &WrittenCandidate) {
     if !regular_same_len {
         return;
     }
-    let unchanged = Fingerprint::read(&created.path, created.fingerprint.len)
-        .is_ok_and(|(_, found)| found.same_content(&created.fingerprint));
+    let unchanged = Fingerprint::hash_file(&created.path, created.fingerprint.len)
+        .is_ok_and(|found| found.same_content(&created.fingerprint));
     if unchanged {
         if let Err(e) = std::fs::remove_file(&created.path) {
             tracing::debug!(
@@ -484,23 +486,37 @@ impl AppState {
     fn commit_new_project(
         &self,
         project: Project,
-        file_state: FileState,
+        mut file_state: FileState,
         initial_save_deferred: bool,
     ) {
         let mut proj = self
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *proj = Some(project);
-        self.bump_speleodb_session();
-        self.bump_revision();
+        file_state.path = project.file_path.clone();
+        file_state.session_id = super::open_file::next_file_session_id();
+        file_state.persisted_display = file_state.extras.local.display.clone();
         {
+            let io_guard = self
+                .file_io_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(error) = self.display_persist.flush_under_io_lock(&io_guard) {
+                tracing::warn!(
+                    error = %error,
+                    purpose = "flush pending display settings before creating new project",
+                    "Could not flush pending display settings before switching to new project"
+                );
+            }
+            *proj = Some(project);
             let mut file = self
                 .file
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             *file = file_state;
         }
+        self.bump_speleodb_session();
+        self.bump_revision();
         {
             let mut undo_stack = self
                 .undo_stack
@@ -661,13 +677,16 @@ impl AppState {
         let mut project = Project::new(name.clone(), project_location);
         project.settings.validation = self.get_config().validation;
         let mut file_state = Self::new_project_file_state();
-        let violations = project.validate();
-        if let Some(first) = violations.first() {
-            return fail(LoadError::new(
-                "IO",
-                format!("Can't create project: {first}"),
-            ));
-        }
+        let validated = match ValidatedProject::validate(&project) {
+            Ok(validated) => validated,
+            Err(violations) => {
+                let first = &violations[0];
+                return fail(LoadError::new(
+                    "IO",
+                    format!("Can't create project: {first}"),
+                ));
+            }
+        };
         progress.complete_phase(LoadingPhase::InitializingProject);
 
         progress.start_phase(LoadingPhase::SavingSettings);
@@ -695,16 +714,20 @@ impl AppState {
             let mut extras = file_state.extras.clone();
             extras.generator = super::project_io::generator();
             extras.history = History::default();
-            let bytes = match crate::persistence::stalx_v2::encode(&project, &extras, Mode::Normal)
-            {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    return fail(LoadError::new(
-                        "IO",
-                        format!("Failed to encode new project: {e}"),
-                    ));
-                }
-            };
+            let (bytes, _, layout) =
+                match crate::persistence::stalx_v2::encode_validated_with_layout(
+                    validated,
+                    &extras,
+                    Mode::Normal,
+                ) {
+                    Ok(encoded) => encoded,
+                    Err(e) => {
+                        return fail(LoadError::new(
+                            "IO",
+                            format!("Failed to encode new project: {e}"),
+                        ));
+                    }
+                };
             let written = match write_new_project_candidate(
                 &base_path,
                 &bytes,
@@ -715,7 +738,8 @@ impl AppState {
                 Ok(written) => written,
                 Err(e) => return fail(e),
             };
-            file_state.saved_bytes = Some((written.fingerprint.clone(), Arc::from(bytes)));
+            let saved_v2 = SavedV2::Indexed(CachedV2::from_encoded(Arc::from(bytes), layout));
+            file_state.saved_bytes = Some((written.fingerprint.clone(), saved_v2));
             file_state.fingerprint = Some(written.fingerprint.clone());
             file_state.origin = FileOrigin::V2;
             file_state.upgrade_pending = false;

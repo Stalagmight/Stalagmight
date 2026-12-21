@@ -282,6 +282,7 @@ impl AppState {
             && serde_json::to_value(&existing.speleodb).ok()
                 == serde_json::to_value(&config.speleodb).ok();
         let old_cache_enabled = existing.cache.tile_cache_enabled;
+        let old_undo_history_limit = existing.general.undo_history_limit;
         config.normalize_except_shortcuts();
         let new_cache_enabled = config.cache.tile_cache_enabled;
 
@@ -340,6 +341,18 @@ impl AppState {
                     *cache_guard = None;
                 }
             }
+        }
+
+        // Sync live undo_stack history limit and depth policy on whole-config saves
+        // (and any partial write that alters the limit) so Settings changes take
+        // effect immediately, matching `reload_config_locked`.
+        if door != ConfigWrite::Partial
+            || old_undo_history_limit != config.general.undo_history_limit
+        {
+            self.sync_undo_limits_from_config(
+                config.general.undo_history_limit,
+                config.speleodb.undo_mode.resolved(),
+            );
         }
 
         Ok(Locked::Done(AfterConfigWrite { release }))
@@ -436,23 +449,11 @@ impl AppState {
             recent.clone_from(&new_config.general.recent_projects);
         }
 
-        // Sync undo_stack history limit from config.
-        //
-        // [#303] `set_history_limit` records the new count but only re-arms the COUNT
-        // bound; a Full-mode SpeleoDB project stays on the byte budget, so a settings
-        // save cannot silently truncate the history its next push is meant to carry.
-        // The recorded count still takes effect the moment the project goes back onto a
-        // count window (closed, or switched to Disabled).
-        if let Ok(mut undo) = self.undo_stack.lock() {
-            undo.set_history_limit(new_config.general.undo_history_limit);
-        }
-        // ...and the BOUND itself, which `set_history_limit` deliberately will not touch.
-        // The global `speleodb.undo_mode` can change in the same save. An already-open
-        // linked project has an explicit value and therefore stays unchanged; local/no
-        // project state remains on the count window. `sync_undo_depth_limit`'s own doc
-        // lists config reload as a site it must be called from, so keep the re-arm here.
-        // Sequenced after the block above so no lock is held across it.
-        self.sync_undo_depth_limit();
+        // Sync live undo_stack history limit and depth policy from the reloaded config.
+        self.sync_undo_limits_from_config(
+            new_config.general.undo_history_limit,
+            new_config.speleodb.undo_mode.resolved(),
+        );
         Locked::Done(AfterConfigWrite { release })
     }
 }

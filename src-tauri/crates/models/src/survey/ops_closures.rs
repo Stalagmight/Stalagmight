@@ -352,6 +352,7 @@ impl Project {
     /// letters are the collisions', not counted here).
     pub(super) fn lines_shown_differently(&self, after: &Project) -> Vec<LineId> {
         let topology = self.topology();
+        let (before_index, after_index) = (self.shown_index(), after.shown_index());
         let mut out = Vec::new();
         for (position, line) in self.lines.iter().enumerate() {
             let differs = topology
@@ -359,7 +360,8 @@ impl Project {
                 .unwrap_or(&[])
                 .iter()
                 .any(|&node| {
-                    after.stations.contains_key(&node) && after.shown(node) != self.shown(node)
+                    after.stations.contains_key(&node)
+                        && after_index.shown(node) != before_index.shown(node)
                 });
             if differs {
                 out.push(line.id);

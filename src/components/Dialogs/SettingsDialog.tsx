@@ -1,6 +1,7 @@
 import { finishSpeleoSettings } from '../../utils/finishSpeleoSettings';
 import { useState, useEffect, useCallback, useRef, useMemo, useId } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import type { TFunction } from 'i18next';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
@@ -12,7 +13,7 @@ import {
   CATEGORIES,
   type SettingsCategory,
 } from './SettingsSidebar';
-import { GeneralSettings } from './settings/GeneralSettings';
+import { GeneralSettings, isGeneralConfigValid } from './settings/GeneralSettings';
 import { UnitsSettings } from './settings/UnitsSettings';
 import { GasSettings } from './settings/GasSettings';
 import { DisplaySettings } from './settings/DisplaySettings';
@@ -189,6 +190,9 @@ function validateAllCategories(config: Config): Partial<Record<SettingsCategory,
   const errors: Partial<Record<SettingsCategory, boolean>> = {};
 
   try {
+    // General validation (shared rules, see GeneralSettings.tsx)
+    errors.general = config?.general ? !isGeneralConfigValid(config.general) : false;
+
     // Map validation - with defensive access
     const map = config?.map;
     const mapHasError = !!(
@@ -393,7 +397,9 @@ export default function SettingsDialog() {
   const resolvedTheme = useUIStore((s) => s.resolvedTheme);
   const setThemePreview = useUIStore((s) => s.setThemePreview);
   const setSyntacticHighlightPreview = useUIStore((s) => s.setSyntacticHighlightPreview);
-  const { config, updateConfig } = useProjectStore();
+  const { config, updateConfig } = useProjectStore(
+    useShallow((s) => ({ config: s.config, updateConfig: s.updateConfig })),
+  );
 
   // Credential drafts are transient and are never applied by Settings Save.
   const clearPendingAuth = useSpeleoStore((s) => s.clearPendingAuth);

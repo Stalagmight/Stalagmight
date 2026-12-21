@@ -22,7 +22,7 @@
 //! [`Placement`]: super::Placement
 //! [`Shot::vector`]: super::Shot::vector
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::{gps_to_local, StationId, StationRef};
 
@@ -385,12 +385,7 @@ impl Project {
     /// anything else never.
     pub fn closure_is_aligned(&self, positions: &RawPositions, closure: &LoopClosure) -> bool {
         let topology = self.topology();
-        let held: Vec<bool> = positions
-            .anchors()
-            .iter()
-            .map(|anchor| anchor.datum().is_some())
-            .collect();
-        is_aligned(topology, &held, closure, |s| positions.xy(s))
+        is_aligned(topology, positions.anchors(), closure, |s| positions.xy(s))
     }
 
     /// Lay out the component holding `start` with `start` at `at`, walking
@@ -496,11 +491,10 @@ impl Project {
     /// Depth of every station (plan 3.4), indexed like `topology.stations()`.
     fn depths(&self, topology: &Topology, xy: &[[f64; 2]], anchors: &[Anchor]) -> Vec<f64> {
         let n = topology.stations().len();
-        let held: Vec<bool> = anchors.iter().map(|a| a.datum().is_some()).collect();
         let position_of = |s: StationId| topology.dense(s).map(|d| xy[d]);
         let mut parent: Vec<usize> = (0..n).collect();
         for closure in &self.closures {
-            if !is_aligned(topology, &held, closure, position_of) {
+            if !is_aligned(topology, anchors, closure, position_of) {
                 continue;
             }
             if let (Some(a), Some(b)) = (topology.dense(closure.a), topology.dense(closure.b)) {
@@ -602,25 +596,26 @@ impl Project {
         if topology.dense(station).is_none() {
             return Vec::new();
         }
-        let rigid: Vec<&LoopClosure> = self
-            .closures
-            .iter()
-            .filter(|closure| self.closure_is_aligned(positions, closure))
-            .collect();
+        let anchors = positions.anchors();
+        let mut adj: HashMap<StationId, Vec<StationId>> = HashMap::new();
+        for closure in &self.closures {
+            if is_aligned(topology, anchors, closure, |s| positions.xy(s)) {
+                adj.entry(closure.a).or_default().push(closure.b);
+                adj.entry(closure.b).or_default().push(closure.a);
+            }
+        }
         let mut group = vec![station];
-        let mut next = 0;
-        while let Some(&at) = group.get(next) {
-            next += 1;
-            for closure in &rigid {
-                let other = if closure.a == at {
-                    closure.b
-                } else if closure.b == at {
-                    closure.a
-                } else {
-                    continue;
-                };
-                if !group.contains(&other) && topology.dense(other).is_some() {
-                    group.push(other);
+        if !adj.is_empty() {
+            let mut visited: HashSet<StationId> = HashSet::from([station]);
+            let mut next = 0;
+            while let Some(&at) = group.get(next) {
+                next += 1;
+                if let Some(neighbours) = adj.get(&at) {
+                    for &other in neighbours {
+                        if visited.insert(other) && topology.dense(other).is_some() {
+                            group.push(other);
+                        }
+                    }
                 }
             }
         }
@@ -629,11 +624,12 @@ impl Project {
     }
 }
 
-/// [`Project::closure_is_aligned`] over precomputed state: `held[c]` says
-/// component `c` holds a datum.
+/// [`Project::closure_is_aligned`] over precomputed state: `anchors[c]` says
+/// whether component `c` holds a datum, queried in O(1) without allocating a
+/// per-closure flag vector.
 pub(super) fn is_aligned(
     topology: &Topology,
-    held: &[bool],
+    anchors: &[Anchor],
     closure: &LoopClosure,
     position_of: impl Fn(StationId) -> Option<[f64; 2]>,
 ) -> bool {
@@ -654,8 +650,8 @@ pub(super) fn is_aligned(
                 topology.component_of(closure.b),
             ) {
                 (Some(ca), Some(cb)) if ca != cb => {
-                    let both = held.get(ca).copied().unwrap_or(false)
-                        && held.get(cb).copied().unwrap_or(false);
+                    let both = anchors.get(ca).is_some_and(|a| a.datum().is_some())
+                        && anchors.get(cb).is_some_and(|a| a.datum().is_some());
                     !both
                 }
                 (Some(_), Some(_)) => true,

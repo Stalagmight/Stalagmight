@@ -87,11 +87,17 @@ pub(super) fn adjusted_config_hash(ca: &ClosureAdjustmentConfig) -> u64 {
 pub struct AppState {
     /// Current project (if any): the station-graph survey (`models::survey`).
     pub(super) project: Mutex<Option<Project>>,
+    /// Serializes durable disk writes to the open `.stalx` file without holding
+    /// `project` or `file` across fsync. Lock order:
+    /// `command_lock` -> `project` -> `file_io_lock` -> `file` -> `undo_stack`.
+    pub(super) file_io_lock: Arc<Mutex<()>>,
     /// Everything the open project's file holds besides the survey and the
     /// history (SpeleoDB link and sync state, display settings, ignored
     /// warnings, preserved members, the external-modification guard). There
     /// is no live database handle (stream AS): see `open_file`.
-    pub(super) file: Mutex<super::open_file::FileState>,
+    pub(super) file: Arc<Mutex<super::open_file::FileState>>,
+    /// Coalesced background persistence for display-setting toggles.
+    pub(super) display_persist: super::display_persist::DisplayPersistHandle,
     /// Bumped on every change of the project slot (an edit, an undo or redo,
     /// a load, a close): the revision the derived-view cache is keyed on.
     pub(super) revision: AtomicU64,
@@ -293,9 +299,18 @@ impl AppState {
             None
         };
 
+        let file_io_lock = Arc::new(Mutex::new(()));
+        let file = Arc::new(Mutex::new(super::open_file::FileState::default()));
+        let display_persist = super::display_persist::DisplayPersistHandle::new(
+            Arc::clone(&file_io_lock),
+            Arc::clone(&file),
+        );
+
         Ok(Self {
             project: Mutex::new(None),
-            file: Mutex::new(super::open_file::FileState::default()),
+            file_io_lock,
+            file,
+            display_persist,
             revision: AtomicU64::new(0),
             derived: Mutex::new(None),
             initial_save_deferred: AtomicBool::new(false),

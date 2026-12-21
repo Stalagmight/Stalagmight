@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { isEditingBlockedNow } from '../../hooks/useEditingBlocked';
@@ -30,8 +31,15 @@ const DIALOG_ID = 'shown-identity-edit';
  */
 export default function ShownIdentityEditDialog() {
   const { t } = useTranslation();
-  const { closeDialog, dialogData } = useUIStore();
-  const { setStationName, updateStationComment } = useProjectStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
+  const { setStationName, updateStationComment } = useProjectStore(
+    useShallow((s) => ({
+      setStationName: s.setStationName,
+      updateStationComment: s.updateStationComment,
+    })),
+  );
   const stationRef = dialogData.stationRef as StationRef | undefined;
   const kind = dialogData.kind === 'comment' ? 'comment' : 'name';
   const value = dialogData.value as string | null | undefined;

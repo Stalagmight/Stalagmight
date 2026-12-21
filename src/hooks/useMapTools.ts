@@ -21,6 +21,7 @@ import type { SurveyLayerCallbacks } from '../components/Map/SurveyLayer';
 import { projectParamOnSegment } from '../components/Map/surveyLayer/hitTest';
 import { TOAST_KEYS } from '../utils/toastKeys';
 import { projectIdentityKey } from '../utils/projectIdentity';
+import { findLineById, findStation } from '../utils/findStation';
 import { editNeedsOwnerPrompt } from '../components/Dialogs/ShownIdentityPrompt';
 
 /**
@@ -200,7 +201,13 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
   // Gas origin-pick on map click belongs to the Plan workspace mode (former showGasPlan).
   const showGasPlan = appMode === 'plan';
 
-  const { stations, project, checkMergeConnectivity } = useProjectStore();
+  const { stations, project, checkMergeConnectivity } = useProjectStore(
+    useShallow((s) => ({
+      stations: s.stations,
+      project: s.project,
+      checkMergeConnectivity: s.checkMergeConnectivity,
+    })),
+  );
   // Coordinate lookups for read-only inspection (the measure tool) follow the
   // active geometry so distances match what's drawn; editing/comment paths below
   // keep using the measured `stations`.
@@ -215,10 +222,7 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
   // Get station coordinates by ref
   const getStationCoordinates = useCallback(
     (ref: StationRef): Coordinates | null => {
-      const station = activeStations.find(
-        (s) => s.station_ref.line_id === ref.line_id && s.station_ref.station_index === ref.station_index
-      );
-      return station?.coordinates ?? null;
+      return findStation(activeStations, ref.line_id, ref.station_index)?.coordinates ?? null;
     },
     [activeStations]
   );
@@ -249,7 +253,7 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
   // interpolating the 3D coords from the active stations (geometry-mode aware).
   const buildShotPointEndpoint = useCallback(
     (lineId: LineId, shotId: ShotId, t: number): MeasureEndpoint | null => {
-      const line = project?.lines.find((s) => s.id === lineId);
+      const line = findLineById(project?.lines, lineId);
       if (!line) return null;
       const pos = line.shots.findIndex((sh) => sh.id === shotId);
       if (pos < 0) return null;
@@ -274,7 +278,7 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
   const clickShotParam = useCallback(
     (lineId: LineId, shotId: ShotId, event: MapMouseEvent): number | null => {
       if (!event.lngLat) return null;
-      const line = project?.lines.find((s) => s.id === lineId);
+      const line = findLineById(project?.lines, lineId);
       if (!line) return null;
       const pos = line.shots.findIndex((sh) => sh.id === shotId);
       if (pos < 0) return null;
@@ -549,9 +553,7 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
         case 'comment': {
           setSelection({ type: 'station', stationRef: ref });
           // Lookup the station's current comment
-          const station = stations.find(
-            (s) => s.station_ref.line_id === ref.line_id && s.station_ref.station_index === ref.station_index
-          );
+          const station = findStation(stations, ref.line_id, ref.station_index);
           const currentComment = station?.comment ?? '';
           useUIStore.getState().setCommentTarget({
             type: 'station',
@@ -564,9 +566,7 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
 
         case 'move_comment': {
           const { moveCommentSource, setMoveCommentSource } = useUIStore.getState();
-          const mcStation = stations.find(
-            (s) => s.station_ref.line_id === ref.line_id && s.station_ref.station_index === ref.station_index
-          );
+          const mcStation = findStation(stations, ref.line_id, ref.station_index);
           // A foreign slot or a loop end shows another station's comment (it
           // is on other lines too): say whose it is before picking it up or
           // dropping one onto it (RS 5.4, ui-3); going on does the click.
@@ -674,7 +674,7 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
             !mouseEvent.ctrlKey &&
             !mouseEvent.metaKey
           ) {
-            const line = project?.lines.find((s) => s.id === lineId);
+            const line = findLineById(project?.lines, lineId);
             const shotIndex = line?.shots.findIndex((s) => s.id === shotId) ?? -1;
             if (shotIndex !== -1) {
               const ref = { line_id: lineId, station_index: shotIndex };
@@ -704,7 +704,7 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
         case 'move_shot': {
           // Guard: block interaction if either shot endpoint is immovable
           if (options.immovableStationKeys) {
-            const line = project?.lines.find((s) => s.id === lineId);
+            const line = findLineById(project?.lines, lineId);
             if (line) {
               const shotIndex = line.shots.findIndex((s) => s.id === shotId);
               if (shotIndex !== -1) {
@@ -718,7 +718,7 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
           // Select the shot and clear other selection effects
           setSelection({ type: 'shot', lineId, shotId });
           // Find the shot index within the line
-          const shotLine = project?.lines.find((s) => s.id === lineId);
+          const shotLine = findLineById(project?.lines, lineId);
           if (shotLine) {
             const shotIndex = shotLine.shots.findIndex((s) => s.id === shotId);
             if (shotIndex !== -1) {
@@ -748,7 +748,7 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
         case 'comment': {
           setSelection({ type: 'shot', lineId, shotId });
           // Lookup the shot's current comment
-          const line = project?.lines.find((s) => s.id === lineId);
+          const line = findLineById(project?.lines, lineId);
           const shot = line?.shots.find((s) => s.id === shotId);
           const currentComment = shot?.comment ?? '';
           useUIStore.getState().setCommentTarget({
@@ -763,7 +763,7 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
 
         case 'move_comment': {
           const { moveCommentSource, setMoveCommentSource, clearMoveCommentSource } = useUIStore.getState();
-          const mcLine = project?.lines.find((s) => s.id === lineId);
+          const mcLine = findLineById(project?.lines, lineId);
           const mcShot = mcLine?.shots.find((s) => s.id === shotId);
           if (!moveCommentSource) {
             // First click: pick up source - just record it, don't mutate backend

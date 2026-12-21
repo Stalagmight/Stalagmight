@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import { invokeIpc, getErrorMessage } from '../../utils/ipc';
@@ -93,9 +94,26 @@ function discardTarget(): DiscardTarget {
 
 export default function TmlImportDialog({ tmlFile, filePath }: TmlImportDialogProps) {
   const { t } = useTranslation();
-  const { executeTmlImport, calculateFileHash, startLoading, setLoadingProgress, resetLoading } = useProjectStore();
+  const { executeTmlImport, calculateFileHash, startLoading, setLoadingProgress, resetLoading } = useProjectStore(
+    useShallow((s) => ({
+      executeTmlImport: s.executeTmlImport,
+      calculateFileHash: s.calculateFileHash,
+      startLoading: s.startLoading,
+      setLoadingProgress: s.setLoadingProgress,
+      resetLoading: s.resetLoading,
+    })),
+  );
   const loading = useProjectStore((state) => state.loading);
-  const { closeDialog, openDialog, setView, triggerFitToBounds, setImportContext, showToast } = useUIStore();
+  const { closeDialog, openDialog, setView, triggerFitToBounds, setImportContext, showToast } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      openDialog: s.openDialog,
+      setView: s.setView,
+      triggerFitToBounds: s.triggerFitToBounds,
+      setImportContext: s.setImportContext,
+      showToast: s.showToast,
+    })),
+  );
 
   const [isImporting, setIsImporting] = useState(false);
   const [isDiscarding, setIsDiscarding] = useState(false);

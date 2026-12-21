@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { invokeIpc, getErrorMessage } from '../../utils/ipc';
@@ -22,8 +23,20 @@ import { setSource, trackDialogComplete } from '../../utils/telemetry';
  * (Whole-line selections route to the line-delete confirm instead.)
  */
 export default function BulkDeleteDialog() {
-  const { closeDialog, dialogData, clearSelection, setSelection } = useUIStore();
-  const { deleteShotRangeSplit, deleteShotRangeShift } = useProjectStore();
+  const { closeDialog, dialogData, clearSelection, setSelection } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      clearSelection: s.clearSelection,
+      setSelection: s.setSelection,
+    })),
+  );
+  const { deleteShotRangeSplit, deleteShotRangeShift } = useProjectStore(
+    useShallow((s) => ({
+      deleteShotRangeSplit: s.deleteShotRangeSplit,
+      deleteShotRangeShift: s.deleteShotRangeShift,
+    })),
+  );
   // The stations and the line the sentences name, as prose pills (RS-PROSE).
   const prose = useProse();
 

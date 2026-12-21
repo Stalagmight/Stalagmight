@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useMemo, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore, type PlacementResult } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { Button } from '../common/Button';
@@ -86,8 +87,26 @@ interface SavedFormState {
 export default function ImportDialog() {
   const { t } = useTranslation();
   const { closeDialog, openDialog, startPlacementMode, dialogData, resolvedTheme, showToast, lastUsedCredit, setLastUsedCredit } =
-    useUIStore();
-  const { createLine, createLineAndMerge, moveLine, project } = useProjectStore();
+    useUIStore(
+      useShallow((s) => ({
+        closeDialog: s.closeDialog,
+        openDialog: s.openDialog,
+        startPlacementMode: s.startPlacementMode,
+        dialogData: s.dialogData,
+        resolvedTheme: s.resolvedTheme,
+        showToast: s.showToast,
+        lastUsedCredit: s.lastUsedCredit,
+        setLastUsedCredit: s.setLastUsedCredit,
+      })),
+    );
+  const { createLine, createLineAndMerge, moveLine, project } = useProjectStore(
+    useShallow((s) => ({
+      createLine: s.createLine,
+      createLineAndMerge: s.createLineAndMerge,
+      moveLine: s.moveLine,
+      project: s.project,
+    })),
+  );
   const precision = useDecimalPrecision();
   const editingBlocked = useEditingBlocked();
   const gridLabels = useGridLabels('dataTable.shotNoun');

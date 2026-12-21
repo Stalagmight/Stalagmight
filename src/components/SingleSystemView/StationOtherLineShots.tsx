@@ -4,6 +4,7 @@ import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { useProse } from '../../hooks/useProse';
+import { findLineById } from '../../utils/findStation';
 import { setSource } from '../../utils/telemetry';
 import type { StationRef } from '../../types/project';
 import { DetailLink } from '../common/DetailLink';
@@ -21,8 +22,9 @@ import { Prose } from '../common/Prose';
  */
 export function StationOtherLineShots({ mergedWith }: { mergedWith: ReadonlyArray<StationRef> }) {
   const { t } = useTranslation();
-  const lines = useProjectStore((s) => s.project?.lines);
-  const surveyData = useProjectStore((s) => s.surveyData);
+  const { lines, surveyData } = useProjectStore(
+    useShallow((s) => ({ lines: s.project?.lines, surveyData: s.surveyData })),
+  );
   const labels = useIdentityLabels();
   const prose = useProse();
   const { setSelection, announceSelection, setHoveredShot } = useUIStore(
@@ -34,13 +36,17 @@ export function StationOtherLineShots({ mergedWith }: { mergedWith: ReadonlyArra
   );
 
   const shots = mergedWith.flatMap((ref) => {
-    const meta = surveyData?.lines.find((l) => l.id === ref.line_id);
+    const meta = findLineById(surveyData?.lines, ref.line_id);
     if (meta && surveyData) {
-      return [ref.station_index - 1, ref.station_index]
-        .filter((k) => k >= 0 && k < meta.shotCount)
-        .map((k) => ({ lineId: meta.id, shotIndex: k, shotId: surveyData.shotIds[meta.shotOffset + k]! }));
+      const out: Array<{ lineId: number; shotIndex: number; shotId: number }> = [];
+      for (const k of [ref.station_index - 1, ref.station_index]) {
+        if (k < 0 || k >= meta.shotCount) continue;
+        const shotId = surveyData.shotIds[meta.shotOffset + k];
+        if (shotId !== undefined) out.push({ lineId: meta.id, shotIndex: k, shotId });
+      }
+      return out;
     }
-    const line = lines?.find((l) => l.id === ref.line_id);
+    const line = findLineById(lines, ref.line_id);
     if (!line) return [];
     // Station i sits between shot i-1 (arriving) and shot i (leaving).
     return [ref.station_index - 1, ref.station_index]

@@ -13,6 +13,7 @@ import type { EditableShot } from '../components/common/ShotTableEditor';
 import { isEmittedShot } from '../components/common/emittedShots';
 import { convertToEditableShots } from '../hooks/useImportState';
 import { useProjectStore } from '../store/projectStore';
+import { findLineById } from './findStation';
 import type { LineEditState, ConfirmedOverlapInfo } from './batchImportHelpers';
 import {
   computeActionableIds,
@@ -263,7 +264,7 @@ export function applyAllOverlapTreatments(
             let targetShotArray: TargetShotLike[] | null = null;
             if (targetType === 'existing' && existingLineId != null) {
               const currentProject = useProjectStore.getState().project;
-              const targetLine = currentProject?.lines.find(s => s.id === existingLineId);
+              const targetLine = findLineById(currentProject?.lines, existingLineId);
               if (targetLine) {
                 targetShotArray = targetLine.shots;
                 targetMapDiag = `existing line ${existingLineId} (${targetLine.shots.length} shots)`;
@@ -379,7 +380,7 @@ export function applyAllOverlapTreatments(
     // These are sent to the backend as part of the atomic import transaction.
     if (overlapMode !== 'keep_both' && isConfirmed && targetType === 'existing' && existingLineId != null) {
       const currentProject = useProjectStore.getState().project;
-      const targetLine = currentProject?.lines.find(s => s.id === existingLineId);
+      const targetLine = findLineById(currentProject?.lines, existingLineId);
       if (targetLine) {
         const overlapParams = { importStationIndex, matchedShots, existingMatchedShots, existingStationIndex, direction };
         const shouldReverse = needsDirectionReversal(importStationIndex, direction);

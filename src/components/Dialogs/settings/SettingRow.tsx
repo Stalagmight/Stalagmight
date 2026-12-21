@@ -7,6 +7,8 @@ interface SettingRowProps {
   label: string;
   /** Optional help text shown below the label */
   helpText?: string;
+  /** Optional inline validation error shown below helpText */
+  error?: string | undefined;
   /** Whether this setting requires app restart to take effect */
   requiresRestart?: boolean;
   /** Whether the setting value has been changed from saved state */
@@ -32,6 +34,7 @@ interface SettingRowProps {
 export function SettingRow({
   label,
   helpText,
+  error,
   requiresRestart = false,
   isChanged = false,
   children,
@@ -67,6 +70,15 @@ export function SettingRow({
           </div>
           {helpText && (
             <p className="text-xs text-text-secondary mt-0.5">{helpText}</p>
+          )}
+          {error && (
+            <p
+              role="alert"
+              className="text-xs text-error mt-1"
+              data-testid={dataTestId ? `${dataTestId}-error` : undefined}
+            >
+              {error}
+            </p>
           )}
         </div>
 

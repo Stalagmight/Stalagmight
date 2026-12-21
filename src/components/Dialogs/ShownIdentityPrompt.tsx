@@ -25,6 +25,7 @@ import type { TFunction } from 'i18next';
 import { invokeIpc } from '../../utils/ipc';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { useProjectStore } from '../../store/projectStore';
+import { findStation } from '../../utils/findStation';
 import { useUIStore } from '../../store/uiStore';
 import { useEditingBlocked } from '../../hooks/useEditingBlocked';
 import { listNames } from '../../utils/listNames';
@@ -130,9 +131,7 @@ export function ShownIdentityPrompt({
   const lines = owner && owner.lines.length > 0 ? listNames(owner.lines.map(labels.lineName), t) : null;
 
   const detach = () => {
-    const station = stations.find(
-      (s) => s.station_ref.line_id === stationRef.line_id && s.station_ref.station_index === stationRef.station_index,
-    );
+    const station = findStation(stations, stationRef.line_id, stationRef.station_index);
     useUIStore.getState().openDialog('unmerge-stations', {
       stationRef,
       mergedStations: station?.merged_with ?? [],

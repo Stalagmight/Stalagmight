@@ -23,6 +23,7 @@ import { setSource, trackNav } from '../utils/telemetry';
 import type { ShortcutsConfig, ShortcutFeedback } from '../types/config';
 import { defaultConfig } from '../types/config';
 import { TOAST_KEYS, shortcutToastKey } from '../utils/toastKeys';
+import { surveyDataOfStationArray } from '../types/survey-index';
 
 /**
  * Action types that can be triggered by keyboard shortcuts.
@@ -339,7 +340,15 @@ export function useKeyboardShortcuts() {
     showStations: s.showStations,
     showToast: s.showToast,
   })));
-  const { undo, redo, project, stations, config } = useProjectStore();
+  const { undo, redo, project, stations, config } = useProjectStore(
+    useShallow((s) => ({
+      undo: s.undo,
+      redo: s.redo,
+      project: s.project,
+      stations: s.stations,
+      config: s.config,
+    })),
+  );
 
   // Ref for shortcut map - uses ref to avoid stale closures in event handlers
   // Initialize with defaults to handle first render before useEffect runs
@@ -516,10 +525,19 @@ export function useKeyboardShortcuts() {
           return;
         }
         if (stations.length > 0) {
-          const allStations: Selection[] = stations.map((station) => ({
-            type: 'station' as const,
-            stationRef: station.station_ref,
-          }));
+          const data = surveyDataOfStationArray(stations);
+          const allStations: Selection[] = data
+            ? Array.from({ length: data.stationCount }, (_, g) => ({
+                type: 'station' as const,
+                stationRef: {
+                  line_id: data.stationLineIds[g]!,
+                  station_index: data.stationIndices[g]!,
+                },
+              }))
+            : stations.map((station) => ({
+                type: 'station' as const,
+                stationRef: station.station_ref,
+              }));
           selectAll(allStations);
         }
         return;

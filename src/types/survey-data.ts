@@ -38,6 +38,12 @@ import type { GpsCoordinates } from './ipc/GpsCoordinates';
 import type { AzimuthReference } from './ipc/AzimuthReference';
 import type { SurveyDirection } from './ipc/SurveyDirection';
 import { displayStationName } from '../utils/formatters';
+import {
+  findShotGlobalIndex,
+  findStationGlobalIndex,
+  registerLazyStationArray,
+} from './survey-index';
+export { findShotGlobalIndex, findStationGlobalIndex };
 
 /** Line metadata kept as small structured objects. ~14k items for
  *  92.stalx; total memory is tiny compared to the shot payload. The
@@ -294,30 +300,6 @@ export function getShot(data: SurveyData, globalIndex: number): Shot {
 }
 
 /**
- * Look up a shot by `(line_id, shot_id)` - the natural identity for
- * UI handlers that receive these from MapLibre feature properties.
- * Returns `null` if not found.
- *
- * Iterates the line's shot range. For lines of typical size
- * (~5-100 shots) this is cheap; for a 5000-shot line it's still
- * sub-millisecond. If lookups become a bottleneck, add an
- * `(lineId, shotId) → globalIndex` Map at construction time.
- */
-export function findShotGlobalIndex(
-  data: SurveyData,
-  lineId: number,
-  shotId: number,
-): number | null {
-  // Find the line's range.
-  const sec = data.lines.find((s) => s.id === lineId);
-  if (!sec) return null;
-  for (let i = sec.shotOffset; i < sec.shotOffset + sec.shotCount; i++) {
-    if (data.shotIds[i] === shotId) return i;
-  }
-  return null;
-}
-
-/**
  * Materialize a single `Station` from a `SurveyData` at the given
  * global station index.
  */
@@ -390,28 +372,6 @@ export function hasStationNames(data: Pick<SurveyData, 'stationNames'> | null | 
 }
 
 /**
- * Find a station's global index by `(line_id, station_index)`.
- * Used by MapLibre click/hover handlers that get those two numbers
- * from feature properties.
- *
- * Linear scan; fine for the volumes we care about. Add a Map index if
- * a profile shows this in hot paths.
- */
-export function findStationGlobalIndex(
-  data: SurveyData,
-  lineId: number,
-  stationIndex: number,
-): number | null {
-  for (let i = 0; i < data.stationCount; i++) {
-    if (data.stationLineIds[i] === lineId &&
-        data.stationIndices[i] === stationIndex) {
-      return i;
-    }
-  }
-  return null;
-}
-
-/**
  * `data` with {@link STATION_FLAG_IS_GPS_FIX} set on exactly the stations whose
  * wire datum is a GPS fix. The role is the backend's (`ZeroDatum.role`); this
  * only finds the stations. Returns `data` itself when no flag changes, else a
@@ -427,13 +387,23 @@ export function withGpsFixFlags(
     const g = findStationGlobalIndex(data, zd.station_ref.line_id, zd.station_ref.station_index);
     if (g !== null) fixes.add(g);
   }
+  const srcFlags = data.stationFlags;
+  const count = data.stationCount;
   let flags: Uint8Array | null = null;
-  for (let g = 0; g < data.stationCount; g++) {
-    const current = data.stationFlags[g]!;
-    const wanted = fixes.has(g) ? current | STATION_FLAG_IS_GPS_FIX : current & ~STATION_FLAG_IS_GPS_FIX;
-    if (wanted !== current) {
-      flags ??= data.stationFlags.slice();
-      flags[g] = wanted;
+  // Clear stale GPS-fix bits without consulting `fixes` on unflagged slots.
+  for (let g = 0; g < count; g++) {
+    const current = srcFlags[g]!;
+    if ((current & STATION_FLAG_IS_GPS_FIX) !== 0 && !fixes.has(g)) {
+      flags ??= srcFlags.slice();
+      flags[g] = current & ~STATION_FLAG_IS_GPS_FIX;
+    }
+  }
+  // Set GPS-fix bits directly on the matched stations (O(|fixes|)).
+  for (const g of fixes) {
+    const current = (flags ?? srcFlags)[g]!;
+    if ((current & STATION_FLAG_IS_GPS_FIX) === 0) {
+      flags ??= srcFlags.slice();
+      flags[g] = current | STATION_FLAG_IS_GPS_FIX;
     }
   }
   return flags ? { ...data, stationFlags: flags } : data;
@@ -513,7 +483,9 @@ export function lazyStationArray(data: SurveyData): Station[] {
     },
   };
 
-  return new Proxy(target, handler);
+  const view = new Proxy(target, handler);
+  registerLazyStationArray(view, data);
+  return view;
 }
 
 /**

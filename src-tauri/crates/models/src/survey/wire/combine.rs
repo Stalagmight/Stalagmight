@@ -14,7 +14,7 @@
 //! - `PassesTwice` is reported as `Loop` (today a tie reaching a non-join
 //!   station was a loop), `Moved` as `JoinedStationMoves`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::{
     CombineJoinedMove, CombinePlan, CombineRemovedClosure, CombineRemovedKind,
@@ -27,10 +27,12 @@ use super::super::{
     RemovedClosure, ReplacedClosure, TornTie, TornTieKind, TornTieReason,
 };
 
-/// The pre-combine facts a mapping reads: every closure's alignment.
+/// The pre-combine facts a mapping reads: every closure's alignment and id
+/// lookup.
 struct Before<'p> {
     project: &'p Project,
     aligned: BTreeMap<ClosureId, bool>,
+    closures_by_id: HashMap<ClosureId, &'p LoopClosure>,
 }
 
 impl<'p> Before<'p> {
@@ -42,11 +44,19 @@ impl<'p> Before<'p> {
             .zip(project.closure_alignment(&raw))
             .map(|(closure, aligned)| (closure.id, aligned))
             .collect();
-        Self { project, aligned }
+        let mut closures_by_id = HashMap::with_capacity(project.closures.len());
+        for closure in &project.closures {
+            closures_by_id.entry(closure.id).or_insert(closure);
+        }
+        Self {
+            project,
+            aligned,
+            closures_by_id,
+        }
     }
 
     fn closure(&self, id: ClosureId) -> Option<&'p LoopClosure> {
-        self.project.closures.iter().find(|c| c.id == id)
+        self.closures_by_id.get(&id).copied()
     }
 
     fn was_aligned(&self, id: ClosureId) -> bool {

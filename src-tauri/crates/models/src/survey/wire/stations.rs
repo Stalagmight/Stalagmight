@@ -29,13 +29,13 @@
 //!   other slots; then a slot with two or more direct closures lets each of
 //!   its partners see the others ("closure-chain" entries).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::{ClosureRef, Coordinates, StationId, StationRef};
+use crate::{ClosureRef, Coordinates, LineId, StationId, StationRef};
 
 use super::super::{
-    AdjustedPositions, ArchivedStation, ClosureId, Project, RawPositions, RecordIndex, ShownIndex,
-    StationPositions,
+    AdjustedPositions, ArchivedStation, ClosureId, Line, Project, RawPositions, RecordIndex,
+    ShownIndex, StationPositions,
 };
 
 /// Everything a wire station holds but its coordinates (one state).
@@ -178,16 +178,41 @@ impl SlotRelations {
                 }
             }
         }
+        if chained.is_empty() {
+            return;
+        }
+        // Small lists stay L1-cache-resident and faster with linear scan; once
+        // a hub slot grows past this threshold, promote it to a HashSet so
+        // duplicate checks stay O(1) instead of turning O(K^2) output into
+        // O(K^3) work.
+        const CHAIN_DEDUPE_SCAN: usize = 128;
+        let mut seen: HashMap<usize, HashSet<(StationRef, Option<StationRef>)>> = HashMap::new();
         for (slot, entry) in chained {
             let Some(at) = self.index(project, slot) else {
                 continue;
             };
             let list = &mut self.closures[at];
-            let known = list
-                .iter()
-                .any(|r| r.station_ref == entry.station_ref && r.via_station == entry.via_station);
-            if !known {
-                list.push(entry);
+            if let Some(keys) = seen.get_mut(&at) {
+                if keys.insert((entry.station_ref, entry.via_station)) {
+                    list.push(entry);
+                }
+            } else if list.len() >= CHAIN_DEDUPE_SCAN {
+                let mut keys: HashSet<(StationRef, Option<StationRef>)> =
+                    HashSet::with_capacity(list.len() * 2);
+                for r in list.iter() {
+                    keys.insert((r.station_ref, r.via_station));
+                }
+                if keys.insert((entry.station_ref, entry.via_station)) {
+                    list.push(entry);
+                }
+                seen.insert(at, keys);
+            } else {
+                let known = list.iter().any(|r| {
+                    r.station_ref == entry.station_ref && r.via_station == entry.via_station
+                });
+                if !known {
+                    list.push(entry);
+                }
             }
         }
     }
@@ -204,6 +229,11 @@ impl SlotRelations {
         // One resolution of the closure archives, the records naming each
         // slot's line and each shown identity's home line for every slot.
         let mut shown_of = ShownOf::of(project);
+        // Build `ArchivedStationWire` once per junction station instead of
+        // re-sorting every record's lines on every slot of a high-degree hub.
+        let mut archived_cache: HashMap<StationId, Vec<crate::ArchivedStationWire>> =
+            HashMap::new();
+        let mut current_line: Option<(LineId, &Line)> = None;
         let Self {
             slots,
             datum,
@@ -213,18 +243,38 @@ impl SlotRelations {
         for (idx, (((slot, station), datum), closures)) in
             slots.into_iter().zip(datum).zip(closures).enumerate()
         {
+            let line = match current_line {
+                Some((id, line)) if id == slot.line_id => Some(line),
+                _ => {
+                    let found = project.line(slot.line_id);
+                    current_line = found.map(|l| (slot.line_id, l));
+                    found
+                }
+            };
             let identity = project.stations.get(&station);
             let shown = project.stations.get(&shown_of.index.shown(station));
             let gps = datum.and_then(|d| project.datums.get(d)).map(|d| d.gps);
+            let station_slots = topology.slots_of(station);
+            let archived = identity.filter(|s| !s.archived.is_empty()).map(|s| {
+                if station_slots.len() > 1 {
+                    archived_cache
+                        .entry(station)
+                        .or_insert_with(|| {
+                            s.archived.iter().map(|r| record_wire(project, r)).collect()
+                        })
+                        .clone()
+                } else {
+                    s.archived.iter().map(|r| record_wire(project, r)).collect()
+                }
+            });
             visit(
                 idx,
                 crate::Station {
                     station_ref: slot,
-                    coordinates: slot_coordinates(project, positions, slot, station),
+                    coordinates: slot_coordinates(line, positions, station),
                     is_zero_datum: gps.is_some(),
                     gps_coordinates: gps,
-                    merged_with: topology
-                        .slots_of(station)
+                    merged_with: station_slots
                         .iter()
                         .copied()
                         .filter(|&other| other != slot)
@@ -233,9 +283,7 @@ impl SlotRelations {
                     comment: shown.and_then(|s| s.comment.clone()),
                     id: station,
                     name: shown.map(|s| s.name.clone()).unwrap_or_default(),
-                    archived: identity
-                        .filter(|s| !s.archived.is_empty())
-                        .map(|s| s.archived.iter().map(|r| record_wire(project, r)).collect()),
+                    archived,
                     shown: shown_of.slot(project, slot, station),
                 },
             );
@@ -256,7 +304,9 @@ pub(super) fn record_wire(
     record: &ArchivedStation,
 ) -> crate::ArchivedStationWire {
     let mut lines = record.lines.clone();
-    lines.sort_by_key(|&line| project.line_position(line).unwrap_or(usize::MAX));
+    if lines.len() > 1 {
+        lines.sort_by_key(|&line| project.line_position(line).unwrap_or(usize::MAX));
+    }
     crate::ArchivedStationWire {
         id: record.id,
         name: record.name.clone(),
@@ -275,7 +325,7 @@ struct ShownOf {
     index: ShownIndex,
     records: RecordIndex,
     closure_of: HashMap<StationId, ClosureId>,
-    home_lines: HashMap<StationId, Option<crate::LineId>>,
+    home_lines: HashMap<StationId, Option<LineId>>,
 }
 
 impl ShownOf {
@@ -322,7 +372,7 @@ impl ShownOf {
         let home_line = *self
             .home_lines
             .entry(shown)
-            .or_insert_with(|| records.native_lines(project, shown).first().copied());
+            .or_insert_with(|| records.home_line(project, shown));
         Some(crate::ShownSlot {
             id: shown,
             home_line,
@@ -341,16 +391,14 @@ impl ShownOf {
 /// slot line's hand-move z (exactly [`RawPositions::slots`]). A station
 /// with no position (only in an invalid model) is at the origin.
 fn slot_coordinates(
-    project: &Project,
+    line: Option<&Line>,
     positions: &impl StationPositions,
-    slot: StationRef,
     station: StationId,
 ) -> Coordinates {
     let Some([x, y, z]) = positions.station_xyz(station) else {
         return Coordinates::default();
     };
-    let z = project
-        .line(slot.line_id)
+    let z = line
         .and_then(|line| line.hand_moves.get(&station))
         .map_or(z, |hand| z + hand[2]);
     Coordinates::new(x, y, z)

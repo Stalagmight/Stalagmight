@@ -30,14 +30,18 @@ pub fn set_surface_elevation(state: State<AppState>, elevation: Option<f64>) -> 
 
 /// Save the current project.
 ///
+/// Async + `spawn_blocking`: validation, encoding, streaming guard hashing, and
+/// `sync_all` run off the UI thread so saving a large survey never freezes the
+/// window.
+///
 /// `is_autosave` changes NOTHING about the save - it only names who asked for
 /// it, so a background write is distinguishable from a Ctrl+S in the log
 /// (#429). Absent means manual: every other Rust caller either goes through
 /// [`save_project_impl`] or constructs `Command::SaveProject` itself; both
 /// funnel into the same `execute` dispatch.
 #[tauri::command]
-pub fn save_project(
-    state: State<AppState>,
+pub async fn save_project(
+    app: tauri::AppHandle,
     path: Option<PathBuf>,
     is_autosave: Option<bool>,
 ) -> CommandResult {
@@ -51,7 +55,11 @@ pub fn save_project(
         purpose = "persist edits safely",
         "Save requested"
     );
-    save_project_impl(state.inner(), path)
+    tauri::async_runtime::spawn_blocking(move || {
+        save_project_impl(app.state::<AppState>().inner(), path)
+    })
+    .await
+    .unwrap_or_else(|e| CommandResult::failure(format!("Save task failed: {e}")))
 }
 
 pub(crate) fn save_project_impl(state: &AppState, path: Option<PathBuf>) -> CommandResult {
@@ -63,13 +71,30 @@ pub(crate) fn save_project_impl(state: &AppState, path: Option<PathBuf>) -> Comm
 /// another program changed since it was last read or written. `path` is as
 /// in [`save_project`]; the frontend's conflict prompt passes `null`. Every
 /// other refusal (read-only file, invalid survey) still applies.
+///
+/// Async + `spawn_blocking`: runs encoding and durable disk I/O off the UI
+/// thread.
 #[tauri::command]
-pub fn save_project_overwriting(state: State<AppState>, path: Option<PathBuf>) -> CommandResult {
+pub async fn save_project_overwriting(
+    app: tauri::AppHandle,
+    path: Option<PathBuf>,
+) -> CommandResult {
     tracing::info!(
         path = ?path,
         purpose = "replace a project file another program changed, at the user's request",
         "Overwrite save requested"
     );
+    tauri::async_runtime::spawn_blocking(move || {
+        save_project_overwriting_impl(app.state::<AppState>().inner(), path)
+    })
+    .await
+    .unwrap_or_else(|e| CommandResult::failure(format!("Overwrite save task failed: {e}")))
+}
+
+pub(crate) fn save_project_overwriting_impl(
+    state: &AppState,
+    path: Option<PathBuf>,
+) -> CommandResult {
     state.save_project_overwriting(path)
 }
 
@@ -408,33 +433,49 @@ pub(crate) fn delete_project_impl(state: &AppState, path: PathBuf) -> CommandRes
 }
 
 /// Rename a recent project's display name by path (project need not be open).
+///
+/// Async + `spawn_blocking`: rewrites and syncs the `.stalx` file (or upgrades
+/// a closed legacy file) off the UI thread.
 #[tauri::command]
-pub fn set_project_name_for_path(
-    state: State<AppState>,
+pub async fn set_project_name_for_path(
+    app: tauri::AppHandle,
     path: PathBuf,
     name: String,
 ) -> CommandResult {
-    state.set_project_name_for_path(path, name)
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .inner()
+            .set_project_name_for_path(path, name)
+    })
+    .await
+    .unwrap_or_else(|e| CommandResult::failure(format!("Rename project task failed: {e}")))
 }
 
-/// Merge multiple projects into a new project file
+/// Merge multiple projects into a new project file.
 /// This creates a NEW output file, appends all lines with renumbered IDs,
 /// keeps all zero datums, and optionally archives the original files.
+///
+/// Async + `spawn_blocking`: reads source surveys, encodes, and writes the
+/// merged `.stalx` file off the UI thread.
 #[tauri::command]
-pub fn merge_projects(
-    state: State<AppState>,
+pub async fn merge_projects(
+    app: tauri::AppHandle,
     source_paths: Vec<PathBuf>,
     output_path: PathBuf,
     output_name: String,
     archive_originals: bool,
 ) -> CommandResult {
-    merge_projects_impl(
-        state.inner(),
-        source_paths,
-        output_path,
-        output_name,
-        archive_originals,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        merge_projects_impl(
+            app.state::<AppState>().inner(),
+            source_paths,
+            output_path,
+            output_name,
+            archive_originals,
+        )
+    })
+    .await
+    .unwrap_or_else(|e| CommandResult::failure(format!("Merge projects task failed: {e}")))
 }
 
 pub(crate) fn merge_projects_impl(

@@ -10,7 +10,7 @@ use crate::persistence::stalx_v2::{
 };
 
 use super::legacy_upgrade::{self, UpgradeError};
-use super::open_file::{guard_refusal, FileOrigin, LocalSaveError, READ_ONLY_FILE_CODE};
+use super::open_file::{guard_refusal, FileOrigin, LocalSaveError, SavedV2, READ_ONLY_FILE_CODE};
 use super::project_io::{generator, same_file};
 use super::AppState;
 
@@ -681,39 +681,75 @@ impl AppState {
             if project.name == name {
                 return CommandResult::success().with_no_change();
             }
-            let mut file = self
-                .file
+            let _io_guard = self
+                .file_io_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if file.extras.read_only.is_some() {
-                return CommandResult::failure(format!(
-                    "{READ_ONLY_FILE_CODE}: this project was made with a newer Stalagmight; \
-                     it is open read-only and cannot be renamed"
-                ));
-            }
-            match (file.origin, file.fingerprint.clone()) {
-                (FileOrigin::V2, Some(expected)) => {
-                    let original = match super::open_file::read_unchanged(&open_path, &expected) {
-                        Ok(bytes) => bytes,
-                        Err(e) => return rename_local_save_failure(&e),
-                    };
-                    let renamed = match rename_project(&original, name) {
-                        Ok(bytes) => bytes,
+            let rename_target = {
+                let mut file = self
+                    .file
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if file.extras.read_only.is_some() {
+                    return CommandResult::failure(format!(
+                        "{READ_ONLY_FILE_CODE}: this project was made with a newer Stalagmight; \
+                         it is open read-only and cannot be renamed"
+                    ));
+                }
+                match (file.origin, file.fingerprint.clone()) {
+                    (FileOrigin::V2, Some(expected)) => {
+                        let saved = file.saved_for(&expected);
+                        Some((expected, saved))
+                    }
+                    // A legacy file is upgraded by its first save, and a project
+                    // never saved has nothing on disk: the name rides that save.
+                    _ => {
+                        file.mark_dirty();
+                        None
+                    }
+                }
+            };
+            if let Some((expected, saved)) = rename_target {
+                let cached = match saved {
+                    Some(saved) => match saved.into_indexed() {
+                        Ok(cached) => cached,
                         Err(e) => {
                             return CommandResult::failure(format!("Failed to rename project: {e}"))
                         }
-                    };
-                    match write_atomic(&open_path, &renamed, Guard::Expect(&expected)) {
-                        Ok(fingerprint) => file.fingerprint = Some(fingerprint),
-                        Err(e) => return rename_write_failure(&e),
+                    },
+                    None => {
+                        let original = match super::open_file::read_unchanged(&open_path, &expected)
+                        {
+                            Ok(bytes) => bytes,
+                            Err(e) => return rename_local_save_failure(&e),
+                        };
+                        match stalx_v2::CachedV2::parse(std::sync::Arc::from(original)) {
+                            Ok(cached) => cached,
+                            Err(e) => {
+                                return CommandResult::failure(format!(
+                                    "Failed to rename project: {e}"
+                                ))
+                            }
+                        }
                     }
+                };
+                match cached.rename_atomic(&open_path, name, Guard::Expect(&expected)) {
+                    Ok((fingerprint, next_cached)) => {
+                        let mut file = self
+                            .file
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        file.saved_bytes =
+                            Some((fingerprint.clone(), SavedV2::Indexed(next_cached)));
+                        file.fingerprint = Some(fingerprint);
+                    }
+                    Err(stalx_v2::CachedWriteError::Encode(e)) => {
+                        return CommandResult::failure(format!("Failed to rename project: {e}"))
+                    }
+                    Err(stalx_v2::CachedWriteError::Write(e)) => return rename_write_failure(&e),
                 }
-                // A legacy file is upgraded by its first save, and a project
-                // never saved has nothing on disk: the name rides that save.
-                _ => file.dirty = true,
             }
             name.clone_into(&mut project.name);
-            drop(file);
             self.bump_revision();
         }
         // Dirty-bit flip (#191, D-B16): the gated open project was mutated.
@@ -742,6 +778,24 @@ impl AppState {
                         return CommandResult::failure(format!("Failed to rename project: {e}"))
                     }
                 };
+                let proj_guard = self
+                    .project
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let busy = proj_guard
+                    .as_ref()
+                    .and_then(|p| p.file_path.as_deref())
+                    .is_some_and(|open| same_file(open, path))
+                    || self
+                        .active_loading
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .is_some();
+                if busy {
+                    return CommandResult::failure(
+                        "Cannot rename this project while it is opening or open".to_string(),
+                    );
+                }
                 match write_atomic(path, &renamed, Guard::Expect(&fingerprint)) {
                     Ok(_) => CommandResult::success().with_no_change(),
                     Err(e) => rename_write_failure(&e),

@@ -1,6 +1,8 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findLineById, findStation } from '../../utils/findStation';
 import { getErrorMessage } from '../../utils/ipc';
 import { normalizeAzimuth } from '../../utils/azimuth';
 import { trackDialogComplete } from '../../utils/telemetry';
@@ -14,8 +16,20 @@ import { SHOT_KIND_CYCLE, SHOT_KIND_MENU_LABEL } from '../../utils/shotKind';
 import { reverseTargetShot, type TargetShotLike } from '../../utils/overlapHelpers';
 
 export default function DrawShotDialog() {
-  const { closeDialog, dialogData, setSelection } = useUIStore();
-  const { createShot, project, stations } = useProjectStore();
+  const { closeDialog, dialogData, setSelection } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      setSelection: s.setSelection,
+    })),
+  );
+  const { createShot, project, stations } = useProjectStore(
+    useShallow((s) => ({
+      createShot: s.createShot,
+      project: s.project,
+      stations: s.stations,
+    })),
+  );
   const labels = useIdentityLabels();
 
   const fromStation = dialogData.fromStation as StationRef | undefined;
@@ -55,16 +69,14 @@ export default function DrawShotDialog() {
   // Get line info
   const line = useMemo(() => {
     if (!fromStation) return null;
-    return project?.lines.find((s) => s.id === fromStation.line_id);
+    return findLineById(project?.lines, fromStation.line_id);
   }, [fromStation, project]);
 
 
   // Get current station depth for default
   const currentStationDepth = useMemo(() => {
     if (!fromStation) return 0;
-    const station = stations.find(
-      (s) => s.station_ref.line_id === fromStation.line_id && s.station_ref.station_index === fromStation.station_index
-    );
+    const station = findStation(stations, fromStation.line_id, fromStation.station_index);
     return station?.coordinates.z ?? 0;
   }, [fromStation, stations]);
 

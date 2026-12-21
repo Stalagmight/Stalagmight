@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { listen } from '@tauri-apps/api/event';
 import { saveDialog } from '../../utils/fileDialogs';
 import { useProjectStore } from '../../store/projectStore';
@@ -72,7 +73,16 @@ export default function ExportControls({
   onExportingChange,
 }: ExportControlsProps) {
   const { project, exportCsv, exportJson, exportTml, exportImage, getAnchoredLineIds } =
-    useProjectStore();
+    useProjectStore(
+      useShallow((s) => ({
+        project: s.project,
+        exportCsv: s.exportCsv,
+        exportJson: s.exportJson,
+        exportTml: s.exportTml,
+        exportImage: s.exportImage,
+        getAnchoredLineIds: s.getAnchoredLineIds,
+      })),
+    );
   const showToast = useUIStore((s) => s.showToast);
   const { t } = useTranslation();
   const hasNames = useProjectStore((s) => hasStationNames(s.surveyData));

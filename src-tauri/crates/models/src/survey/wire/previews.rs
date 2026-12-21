@@ -7,6 +7,8 @@
 //! skipped" flags (plan 9.3), and the split preview reports no promotion
 //! that moves a half.
 
+use std::collections::HashSet;
+
 use crate::config::ClosureAdjustmentConfig;
 use crate::{
     AdjustmentReport, AlongLineResult, ClosurePair, ClosurePreview, ConnectivityResult,
@@ -345,18 +347,22 @@ impl Project {
             let lines = topology.lines_of(station);
             lines.len() == 1 && lines.first() == Some(&line)
         };
-        let raw = self.raw_positions();
-        let aligned = self.closure_alignment(&raw);
-        let closures = self
-            .loop_closures_wire(&raw, &aligned)
-            .into_iter()
-            .filter(|wire| {
-                self.closures
-                    .iter()
-                    .find(|c| c.id == wire.id)
-                    .is_some_and(|c| only_here(c.a) || only_here(c.b))
-            })
+        let touching_ids: HashSet<super::super::ClosureId> = self
+            .closures
+            .iter()
+            .filter(|c| only_here(c.a) || only_here(c.b))
+            .map(|c| c.id)
             .collect();
+        let closures = if touching_ids.is_empty() {
+            Vec::new()
+        } else {
+            let raw = self.raw_positions();
+            let aligned = self.closure_alignment(&raw);
+            self.loop_closures_wire(&raw, &aligned)
+                .into_iter()
+                .filter(|wire| touching_ids.contains(&wire.id))
+                .collect()
+        };
         LineRelationships {
             merges: self
                 .station_merges_wire()

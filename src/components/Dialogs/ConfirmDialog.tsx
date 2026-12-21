@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findLineById } from '../../utils/findStation';
 import { invokeIpc, getErrorMessage } from '../../utils/ipc';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { Button } from '../common/Button';
@@ -33,8 +35,22 @@ export function describeLineForDelete(
 }
 
 export default function ConfirmDialog() {
-  const { closeDialog, dialogData, clearSelection, setSelection } = useUIStore();
-  const { deleteShot, deleteLine, deleteLastShotAndLine, deleteShotAndSplit } = useProjectStore();
+  const { closeDialog, dialogData, clearSelection, setSelection } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      clearSelection: s.clearSelection,
+      setSelection: s.setSelection,
+    })),
+  );
+  const { deleteShot, deleteLine, deleteLastShotAndLine, deleteShotAndSplit } = useProjectStore(
+    useShallow((s) => ({
+      deleteShot: s.deleteShot,
+      deleteLine: s.deleteLine,
+      deleteLastShotAndLine: s.deleteLastShotAndLine,
+      deleteShotAndSplit: s.deleteShotAndSplit,
+    })),
+  );
   const precision = useDecimalPrecision();
   // The line the default message names, as a line pill (RS-PROSE).
   const prose = useProse();
@@ -43,7 +59,7 @@ export default function ConfirmDialog() {
   // A caller may pass null for "no message of mine": the default then.
   const message = dialogData.message as string | null | undefined;
   const lineId = dialogData.lineId as number | undefined;
-  const line = useProjectStore((s) => (lineId === undefined ? undefined : s.project?.lines.find((l) => l.id === lineId)));
+  const line = useProjectStore((s) => findLineById(s.project?.lines, lineId));
   const shotId = dialogData.shotId as number | undefined;
   const totalShots = dialogData.totalShots as number | undefined;
   const splitRequired = dialogData.splitRequired as boolean | undefined;
