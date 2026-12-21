@@ -1892,14 +1892,22 @@ mod tests {
         };
         let guard = at("let mut proj", "takes the project guard by name");
         let slot = at("*proj = Some(project);", "commits the project slot");
-        let file_state = at("*file = FileState::default();", "commits the file state");
+        let file_state = at("*file = file_state;", "commits the file state");
         let undo = at("undo_stack.clear();", "commits the undo stack");
+        let deferred = at(
+            "self.initial_save_deferred",
+            "commits the deferred-save flag",
+        );
         let released = at("drop(proj)", "releases the guard explicitly");
         assert!(
-            guard < slot && slot < file_state && file_state < undo && undo < released,
-            "commit_new_project must commit slot, file state and undo history inside one \
-             project-guard span (guard at {guard}, slot {slot}, file state {file_state}, \
-             undo {undo}, drop {released})"
+            guard < slot
+                && slot < file_state
+                && file_state < undo
+                && undo < deferred
+                && deferred < released,
+            "commit_new_project must commit slot, file state, undo history and deferred flag \
+             inside one project-guard span (guard at {guard}, slot {slot}, file state \
+             {file_state}, undo {undo}, deferred {deferred}, drop {released})"
         );
         assert_eq!(
             body.matches("drop(proj)").count(),

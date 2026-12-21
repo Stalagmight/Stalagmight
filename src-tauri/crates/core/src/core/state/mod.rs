@@ -375,6 +375,15 @@ mod perf_bench_tests;
 )]
 mod project_add_tests;
 #[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::print_stderr,
+    reason = "test module: panics on a failed assumption are the point; a root-uid skip says why"
+)]
+mod project_create_tests;
+#[cfg(test)]
 mod project_io_tests;
 #[cfg(test)]
 #[expect(
