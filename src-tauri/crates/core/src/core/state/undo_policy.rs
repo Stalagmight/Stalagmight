@@ -99,23 +99,55 @@ impl AppState {
         Ok(())
     }
 
-    /// [#303] Re-arm the undo stack's depth bound from the current policy.
-    ///
-    /// Must be called wherever the policy can change: a project opening or closing, a
-    /// mode flip, a config reload. Full mode on a linked project goes onto the byte
-    /// budget; everything else goes back onto the configured entry-count window.
+    /// [#303] Re-arm the undo stack's depth bound from the current policy without
+    /// changing `history_limit`. Production config writes and reloads go through
+    /// [`Self::sync_undo_limits_from_config`], which updates both atomically.
     ///
     /// Takes the `file` lock (via [`Self::undo_policy`]) and then `undo_stack`, so
     /// it must not be called while either is held. Callers that already hold a link pass
     /// it to [`Self::sync_undo_depth_limit_for`].
+    #[cfg(test)]
     pub(crate) fn sync_undo_depth_limit(&self) {
         let policy = self.undo_policy();
         self.apply_undo_depth_limit(policy);
     }
 
-    /// [`Self::sync_undo_depth_limit`] over a link the caller has ALREADY read - for the
-    /// load path, which holds the just-read file state and has to arm the bound BEFORE
-    /// the persisted stack is restored into it.
+    /// Apply the configured entry-count limit and re-arm the depth bound on the
+    /// live undo stack. Shared by `update_config_locked` and `reload_config_locked`
+    /// so saving Settings and reloading from disk enforce the exact same policy.
+    ///
+    /// [#303] Evaluates the active policy before touching the stack under a single
+    /// `undo_stack` lock acquisition:
+    /// - Full mode on a linked project arms the byte budget first and then records
+    ///   `history_limit` without enforcing a count trim, so a settings save cannot
+    ///   discard protected history (even if an unmaterialized link switches from
+    ///   Disabled to Full while also lowering `undo_history_limit`). The recorded
+    ///   count takes effect the moment the project returns to a count window
+    ///   (closed, or switched to Disabled).
+    /// - Local projects, Disabled-mode linked projects, and no-project state record
+    ///   `history_limit` and enforce the count window immediately.
+    ///
+    /// Takes `file` and `config` (via [`Self::undo_policy`]), releases both, and
+    /// then takes `undo_stack`, so it must not be called while any of those locks
+    /// is held.
+    pub(crate) fn sync_undo_limits_from_config(&self, history_limit: usize) {
+        let policy = self.undo_policy();
+        let mut undo = self
+            .undo_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if policy.unlimited_depth() {
+            undo.set_byte_budget(crate::core::undo::UNDO_BYTE_BUDGET_BYTES);
+            undo.set_history_limit(history_limit);
+        } else {
+            undo.set_history_limit(history_limit);
+            undo.use_count_limit();
+        }
+    }
+
+    /// Re-arm the undo stack's depth bound over a link the caller has ALREADY read -
+    /// for the load path, which holds the just-read file state and has to arm the
+    /// bound BEFORE the persisted stack is restored into it.
     ///
     /// Takes only the `undo_stack` lock, never `file`, so it is safe at a point where
     /// the file state is mid-swap.
@@ -461,6 +493,424 @@ mod tests {
                 link_on_disk(&path).and_then(|link| link.undo_mode),
                 Some(UndoMode::Disabled),
                 "and the materialized value is durable at once"
+            );
+        });
+    }
+
+    fn create_single_shot_line(state: &AppState) -> crate::models::LineId {
+        let shot = crate::models::ShotData {
+            azimuth_in: 45.0,
+            azimuth_out: 225.0,
+            length: 10.0,
+            depth_in: 5.0,
+            depth_out: 5.0,
+            ..Default::default()
+        };
+        let res = state.execute(crate::core::Command::CreateLine {
+            name: Some("Main".to_owned()),
+            surveyor: None,
+            date: None,
+            color: "#2563eb".to_owned(),
+            direction: None,
+            shots: vec![shot],
+            cave_section_id: None,
+        });
+        assert!(res.success, "create line failed: {:?}", res.error);
+        res.line_id.expect("created line id")
+    }
+
+    fn rename_station(state: &AppState, line_id: crate::models::LineId, name: &str) {
+        let res = state.execute(crate::core::Command::SetStationName {
+            station_ref: crate::models::StationRef {
+                line_id,
+                station_index: 1,
+            },
+            name: name.to_owned(),
+        });
+        assert!(res.success, "rename station failed: {:?}", res.error);
+    }
+
+    /// [#841 C4] Lowering `undo_history_limit` via `update_config` takes effect
+    /// immediately on the open local project without waiting for a reload.
+    #[test]
+    fn update_config_lowering_limit_applies_immediately_and_caps_future_edits() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("local-c4.stalx");
+            write_v2(&path, "Local C4", None);
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            let line_id = create_single_shot_line(&state);
+            assert_eq!(state.get_undo_stack().len(), 1);
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 10;
+            cfg.general.undo_persist_limit = 10;
+            state.update_config(cfg).expect("update config");
+
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").depth_limit(),
+                crate::core::undo::DepthLimit::Count(10)
+            );
+
+            for i in 1..=12 {
+                rename_station(&state, line_id, &format!("Bend {i}"));
+            }
+
+            let stack = state.get_undo_stack();
+            assert_eq!(
+                stack.len(),
+                10,
+                "local history must cap at the saved limit of 10"
+            );
+            assert!(
+                stack[0].description.contains("Bend 12"),
+                "newest step should be Bend 12, got: {}",
+                stack[0].description
+            );
+            assert!(
+                stack[9].description.contains("Bend 3"),
+                "oldest surviving step should be Bend 3 (Bend 1, Bend 2, and setup evicted), got: {}",
+                stack[9].description
+            );
+        });
+    }
+
+    /// [#841 C4] Lowering the limit below the live undo and redo depths trims
+    /// both stacks immediately on Save (before any further edit).
+    #[test]
+    fn update_config_lowering_limit_trims_existing_undo_and_redo_immediately() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("local-trim.stalx");
+            write_v2(&path, "Local Trim", None);
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=14 {
+                rename_station(&state, line_id, &format!("S{i}"));
+            }
+            for _ in 0..5 {
+                assert!(state.undo().success);
+            }
+            assert_eq!(state.get_undo_stack().len(), 10);
+            assert_eq!(state.get_redo_stack().len(), 5);
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 3;
+            cfg.general.undo_persist_limit = 3;
+            state.update_config(cfg).expect("update config");
+
+            assert_eq!(state.get_undo_stack().len(), 3);
+            assert_eq!(state.get_redo_stack().len(), 3);
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").history_limit(),
+                3
+            );
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").depth_limit(),
+                crate::core::undo::DepthLimit::Count(3)
+            );
+        });
+    }
+
+    /// [#841 C4] Increasing the limit via `update_config` allows the active stack
+    /// to grow past the previous limit immediately without a reload.
+    #[test]
+    fn update_config_increasing_limit_allows_stack_to_grow_immediately() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("local-grow.stalx");
+            write_v2(&path, "Local Grow", None);
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            let line_id = create_single_shot_line(&state);
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 4;
+            cfg.general.undo_persist_limit = 4;
+            state.update_config(cfg).expect("lower limit");
+
+            for i in 1..=6 {
+                rename_station(&state, line_id, &format!("A{i}"));
+            }
+            assert_eq!(state.get_undo_stack().len(), 4);
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 12;
+            state.update_config(cfg).expect("raise limit");
+
+            for i in 1..=5 {
+                rename_station(&state, line_id, &format!("B{i}"));
+            }
+            assert_eq!(
+                state.get_undo_stack().len(),
+                9,
+                "existing 4 entries plus 5 new entries must survive under the raised limit"
+            );
+        });
+    }
+
+    /// [#841 C4] `update_config` and `reload_config` enforce the exact same count
+    /// policy on the live undo stack.
+    #[test]
+    fn update_config_and_reload_config_enforce_same_count_policy() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("parity.stalx");
+            write_v2(&path, "Parity", None);
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=12 {
+                rename_station(&state, line_id, &format!("P{i}"));
+            }
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 7;
+            cfg.general.undo_persist_limit = 7;
+            state.update_config(cfg).expect("update config");
+
+            let after_update = {
+                let (limit, depth) = {
+                    let stack = state.undo_stack.lock().expect("undo lock");
+                    (stack.history_limit(), stack.depth_limit())
+                };
+                (limit, depth, state.get_undo_stack().len())
+            };
+
+            state.reload_config().expect("reload config");
+
+            let after_reload = {
+                let (limit, depth) = {
+                    let stack = state.undo_stack.lock().expect("undo lock");
+                    (stack.history_limit(), stack.depth_limit())
+                };
+                (limit, depth, state.get_undo_stack().len())
+            };
+
+            assert_eq!(
+                after_update,
+                (7, crate::core::undo::DepthLimit::Count(7), 7)
+            );
+            assert_eq!(after_update, after_reload);
+        });
+    }
+
+    /// [#841 C4] A failed `update_config` save must not trim or alter the live
+    /// undo stack.
+    #[test]
+    fn failed_update_config_leaves_live_undo_stack_untouched() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("failed-save.stalx");
+            write_v2(&path, "Failed Save", None);
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=8 {
+                rename_station(&state, line_id, &format!("F{i}"));
+            }
+            let before_limit = state.undo_stack.lock().expect("undo lock").history_limit();
+            let before_len = state.get_undo_stack().len();
+            assert_eq!(before_len, 9);
+
+            // Force `Config::save()` to fail by blocking `config.toml` with a directory.
+            let cfg_dir = crate::test_helpers::current_config_dir().expect("isolated config dir");
+            let cfg_file = cfg_dir.join("config.toml");
+            if cfg_file.exists() {
+                std::fs::remove_file(&cfg_file).expect("remove existing config.toml");
+            }
+            std::fs::create_dir(&cfg_file).expect("block config.toml with dir");
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 3;
+            assert!(state.update_config(cfg).is_err());
+
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").history_limit(),
+                before_limit
+            );
+            assert_eq!(state.get_undo_stack().len(), before_len);
+        });
+    }
+
+    /// [#841 C4] A Full-mode SpeleoDB-linked project keeps its byte-budget
+    /// boundary and all protected history (plus inherited watermark) when
+    /// Settings lowers `undo_history_limit` or flips global `speleodb.undo_mode`.
+    /// Once the linked project closes, the newly recorded count limit takes effect.
+    #[test]
+    fn update_config_preserves_full_mode_linked_boundary_and_history() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("linked-full.stalx");
+            write_v2(&path, "Linked Full", Some(&link_with(Some(UndoMode::Full))));
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            state.set_edit_enabled(true);
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=14 {
+                rename_station(&state, line_id, &format!("L{i}"));
+            }
+            let watermark = "2026-11-09T10:00:00Z";
+            state.speleodb_set_inherited_through(Some(watermark));
+            let expected_watermark = state
+                .undo_stack
+                .lock()
+                .expect("undo lock")
+                .inherited_through();
+            assert!(expected_watermark.is_some());
+            assert_eq!(state.get_undo_stack().len(), 15);
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 5;
+            cfg.general.undo_persist_limit = 5;
+            cfg.speleodb.undo_mode = UndoMode::Disabled;
+            state.update_config(cfg).expect("update config");
+
+            {
+                let stack = state.undo_stack.lock().expect("undo lock");
+                assert_eq!(stack.history_limit(), 5);
+                assert_eq!(
+                    stack.depth_limit(),
+                    crate::core::undo::DepthLimit::Bytes(crate::core::undo::UNDO_BYTE_BUDGET_BYTES),
+                    "Full-mode linked project must stay on its byte-budget boundary"
+                );
+                assert_eq!(stack.inherited_through(), expected_watermark);
+            }
+            assert_eq!(
+                state.get_undo_stack().len(),
+                15,
+                "protected Full-mode linked history must not be discarded"
+            );
+
+            // Closing the linked project returns to the count window, now at 5.
+            assert!(state.execute(crate::core::Command::CloseProject).success);
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").depth_limit(),
+                crate::core::undo::DepthLimit::Count(5)
+            );
+        });
+    }
+
+    /// [#841 C4] A Disabled-mode linked project stays on the count window when
+    /// Settings flips global `speleodb.undo_mode` to Full, and trims immediately
+    /// to the newly saved `undo_history_limit`.
+    #[test]
+    fn update_config_trims_disabled_linked_project_and_keeps_explicit_mode() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("linked-disabled.stalx");
+            write_v2(
+                &path,
+                "Linked Disabled",
+                Some(&link_with(Some(UndoMode::Disabled))),
+            );
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            state.set_edit_enabled(true);
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=11 {
+                rename_station(&state, line_id, &format!("D{i}"));
+            }
+            assert_eq!(state.get_undo_stack().len(), 12);
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 6;
+            cfg.general.undo_persist_limit = 6;
+            cfg.speleodb.undo_mode = UndoMode::Full;
+            state.update_config(cfg).expect("update config");
+
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").depth_limit(),
+                crate::core::undo::DepthLimit::Count(6)
+            );
+            assert_eq!(state.get_undo_stack().len(), 6);
+        });
+    }
+
+    /// [#841 C4] Switching an unmaterialized linked project (`undo_mode = None`)
+    /// from global `Disabled` to `Full` while simultaneously lowering
+    /// `undo_history_limit` arms the byte budget before recording the count
+    /// limit so no history is discarded under the outgoing count bound.
+    #[test]
+    fn update_config_switching_unmaterialized_link_to_full_while_lowering_limit_keeps_history() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("unmaterialized.stalx");
+            write_v2(&path, "Unmaterialized", None);
+
+            let state = state();
+            state.config.lock().expect("config lock").speleodb.undo_mode = UndoMode::Disabled;
+            assert!(state.open_project(path).success);
+            // Simulate an unmaterialized legacy link in memory on the count bound.
+            state.set_speleo_link_for_tests(Some(&link_with(None)));
+            state.set_edit_enabled(true);
+            state.sync_undo_depth_limit();
+
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=11 {
+                rename_station(&state, line_id, &format!("U{i}"));
+            }
+            assert_eq!(state.get_undo_stack().len(), 12);
+
+            let mut cfg = state.get_config();
+            cfg.speleodb.undo_mode = UndoMode::Full;
+            cfg.general.undo_history_limit = 5;
+            cfg.general.undo_persist_limit = 5;
+            state.update_config(cfg).expect("update config");
+
+            {
+                let stack = state.undo_stack.lock().expect("undo lock");
+                assert_eq!(stack.history_limit(), 5);
+                assert_eq!(
+                    stack.depth_limit(),
+                    crate::core::undo::DepthLimit::Bytes(crate::core::undo::UNDO_BYTE_BUDGET_BYTES)
+                );
+            }
+            assert_eq!(
+                state.get_undo_stack().len(),
+                12,
+                "entries must not be truncated under the outgoing count bound"
+            );
+        });
+    }
+
+    /// [#841 C4] A partial config write (`modify_config`) that changes
+    /// `undo_history_limit` also syncs the live stack immediately.
+    #[test]
+    fn modify_config_changing_undo_history_limit_syncs_live_stack() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("partial.stalx");
+            write_v2(&path, "Partial", None);
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=7 {
+                rename_station(&state, line_id, &format!("M{i}"));
+            }
+            assert_eq!(state.get_undo_stack().len(), 8);
+
+            state
+                .modify_config(|c| {
+                    c.general.undo_history_limit = 4;
+                    Ok(())
+                })
+                .expect("modify config");
+
+            assert_eq!(state.get_undo_stack().len(), 4);
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").depth_limit(),
+                crate::core::undo::DepthLimit::Count(4)
             );
         });
     }

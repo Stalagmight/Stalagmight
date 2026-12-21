@@ -319,8 +319,16 @@ export function AdvancedSettings({
 
       // Update both the store and the local dialog state via onChange
       // This ensures the UI reflects the reloaded config and clears unsaved changes
+      const storeBefore = useProjectStore.getState();
+      const undoSettingsChanged =
+        storeBefore.config?.general.undo_history_limit !== newConfig.general.undo_history_limit ||
+        storeBefore.config?.speleodb.undo_mode !== newConfig.speleodb.undo_mode;
       setConfig(newConfig);
       onChange(newConfig);
+      if (storeBefore.project && undoSettingsChanged) {
+        await useProjectStore.getState().refreshUndoState();
+        if (!mountedRef.current) return;
+      }
 
       if (changes.length > 0) {
         const changeList = changes
