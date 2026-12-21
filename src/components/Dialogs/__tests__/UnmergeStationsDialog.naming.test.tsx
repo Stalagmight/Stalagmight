@@ -187,10 +187,11 @@ describe('Detach dialog naming', () => {
     );
   });
 
-  it('says nothing when the preview fails', async () => {
+  it('explains the preview failure and disables Detach when previews fail', async () => {
     invokeIpc.mockRejectedValue(new Error('No project open'));
     render(<UnmergeStationsDialog />);
-    await waitFor(() => expect(invokeIpc).toHaveBeenCalled());
+    expect(said(await screen.findByTestId('unmerge-stations-preview-error'))).toContain('No project open');
     expect(screen.queryByTestId('unmerge-stations-naming')).toBeNull();
+    expect(screen.getByTestId('unmerge-stations-confirm')).toBeDisabled();
   });
 });
