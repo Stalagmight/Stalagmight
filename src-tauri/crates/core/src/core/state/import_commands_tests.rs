@@ -1790,3 +1790,246 @@ fn profile_tml_import_full() {
     );
     assert!(result.success, "{:?}", result.error);
 }
+
+fn synthetic_compass_survey(name: &str, rows: &str) -> String {
+    format!(
+        "Synthetic Cave\r\n\
+         SURVEY NAME: {name}\r\n\
+         SURVEY DATE: 7 10 2026\r\n\
+         SURVEY TEAM:\r\n\
+         Tester\r\n\
+         DECLINATION: 0.00  FORMAT: DMMDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+         \r\n\
+         FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+         \r\n\
+         {rows}\x0c\r\n"
+    )
+}
+
+/// #839 I1 end-to-end: importing a single continuous Compass loop creates 1 real
+/// loop closure on the imported line with zero skipped-closure warnings.
+#[test]
+fn compass_i1_single_line_loop_creates_closure_end_to_end() {
+    use crate::parsers::compass::{
+        convert_compass_to_import_configs, parse_compass, CompassImportOptions,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let dat = dir.path().join("i1_loop.dat");
+    std::fs::write(
+        &dat,
+        synthetic_compass_survey(
+            "Loop",
+            "A1 A2 20.00 30.00 0.00 1.00 1.00 1.00 1.00\r\n\
+             A2 A3 20.00 150.00 0.00 1.00 1.00 1.00 1.00\r\n\
+             A3 A1 19.00 270.00 0.00 1.00 1.00 1.00 1.00\r\n",
+        ),
+    )
+    .unwrap();
+
+    let parsed = parse_compass(&dat).unwrap();
+    let (lines, closures, parse_warnings) =
+        convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+    assert!(parse_warnings.is_empty(), "{parse_warnings:?}");
+    assert_eq!(closures.len(), 1);
+
+    let state = new_state();
+    let res = state.execute_import_lines(
+        lines,
+        closures,
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(res.success, "{:?}", res.error);
+    let receipt = res.import_receipt.expect("import receipt");
+    assert_eq!(receipt.closures_requested, 1);
+    assert_eq!(receipt.closures_created, 1);
+    assert!(
+        !receipt.warnings.iter().any(|w| w.contains("loop closure")),
+        "unexpected closure warning: {:?}",
+        receipt.warnings
+    );
+
+    let guard = state.project.lock().unwrap();
+    let project = guard.as_ref().unwrap();
+    assert_eq!(project.lines().len(), 1);
+    assert_eq!(project.closures.len(), 1);
+    let line = &project.lines()[0];
+    let c = &project.closures[0];
+    let start_id = line.start;
+    let end_id = line.shots.last().expect("3 shots").to;
+    assert_ne!(start_id, end_id);
+    assert_eq!(
+        (c.a.min(c.b), c.a.max(c.b)),
+        (start_id.min(end_id), start_id.max(end_id))
+    );
+    assert!(project.validate().is_empty(), "{:?}", project.validate());
+}
+
+/// #839 I2 end-to-end: Compass anchored-second-line junctions (2-way in both
+/// orders and 3-way) join at the shared station with 0 closures requested, 0
+/// created, and no skipped-closure warning, while a genuine loop still creates 1.
+#[test]
+fn compass_i2_anchored_junction_has_zero_spurious_closures_end_to_end() {
+    use crate::parsers::compass::{
+        convert_compass_to_import_configs, parse_compass, CompassImportOptions,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let left = synthetic_compass_survey("Left", "A B 20.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n");
+    let right = synthetic_compass_survey("Right", "B C 20.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n");
+    let branch = synthetic_compass_survey("Branch", "B D 15.00 0.00 0.00 1.00 1.00 1.00 1.00\r\n");
+    let right_loop = synthetic_compass_survey(
+        "Right",
+        "B C 20.00 180.00 0.00 1.00 1.00 1.00 1.00\r\n\
+         C A 28.00 315.00 0.00 1.00 1.00 1.00 1.00\r\n",
+    );
+
+    for (tag, dat_body, expected_lines, expected_closures) in [
+        ("two_way_left_right", format!("{left}{right}"), 2usize, 0u32),
+        ("two_way_right_left", format!("{right}{left}"), 2usize, 0u32),
+        (
+            "three_way_junction",
+            format!("{left}{right}{branch}"),
+            3usize,
+            0u32,
+        ),
+        (
+            "real_loop_with_fix_c",
+            format!("{left}{right_loop}"),
+            2usize,
+            1u32,
+        ),
+    ] {
+        let dat_name = format!("{tag}.dat");
+        std::fs::write(dir.path().join(&dat_name), dat_body).unwrap();
+        let mak_path = dir.path().join(format!("{tag}.mak"));
+        std::fs::write(
+            &mak_path,
+            format!(
+                "@500000.0,2200000.0,10.0,16,0.0;\r\n\
+                 &WGS 1984;\r\n\
+                 $16;\r\n\
+                 #{dat_name}, C[m,500000.0,2200000.0,10.0];\r\n"
+            ),
+        )
+        .unwrap();
+
+        let parsed = parse_compass(&mak_path).unwrap();
+        let (lines, closures, parse_warnings) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        assert!(parse_warnings.is_empty(), "{tag}: {parse_warnings:?}");
+
+        let state = new_state();
+        let res = state.execute_import_lines(
+            lines,
+            closures,
+            None,
+            Vec::new(),
+            Vec::new(),
+            VirtualShotMode::Auto,
+        );
+        assert!(res.success, "{tag}: {:?}", res.error);
+        let receipt = res.import_receipt.expect("import receipt");
+        assert_eq!(receipt.closures_requested, expected_closures, "{tag}");
+        assert_eq!(receipt.closures_created, expected_closures, "{tag}");
+        assert!(
+            !receipt.warnings.iter().any(|w| w.contains("loop closure")),
+            "{tag}: unexpected closure warning: {:?}",
+            receipt.warnings
+        );
+
+        let guard = state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        assert_eq!(project.lines().len(), expected_lines, "{tag}");
+        assert_eq!(project.closures.len(), expected_closures as usize, "{tag}");
+        assert!(
+            project.validate().is_empty(),
+            "{tag}: {:?}",
+            project.validate()
+        );
+    }
+}
+
+/// #839 I1+I2 end-to-end for Walls: anchored junctions in both orders and 3-way
+/// emit 0 closures and 0 warnings, while intra-line and cross-line loops create 1.
+#[test]
+fn walls_i1_and_i2_closures_end_to_end() {
+    use crate::parsers::walls::{convert_walls_to_import_configs, parse_walls, WallsImportOptions};
+
+    let dir = TempDir::new().unwrap();
+    let write_wpj = |tag: &str, entries: &[(&str, &str)]| {
+        let sub = dir.path().join(tag);
+        std::fs::create_dir_all(&sub).unwrap();
+        let mut wpj = String::from(
+            ".BOOK\tTest\n.NAME\tTEST\n.STATUS\t8\n.REF\t2258942.000 467427.000 16 0.0 30 6 20 25 42.950 87 18 44.073 27 \"WGS 1984\"\n",
+        );
+        for (name, body) in entries {
+            std::fs::write(sub.join(format!("{name}.srv")), body).unwrap();
+            wpj.push_str(&format!(".SURVEY\t{name}\n.NAME\t{name}\n.STATUS\t8\n"));
+        }
+        wpj.push_str(".ENDBOOK\n");
+        let wpj_path = sub.join("test.wpj");
+        std::fs::write(&wpj_path, wpj).unwrap();
+        wpj_path
+    };
+
+    let left = "#UNITS meters order=DAV\nA B 20 90 0\n";
+    let right = "#UNITS meters order=DAV\n#FIX C W87:18:44 N20:25:42 0\nB C 20 90 0\n";
+    let branch = "#UNITS meters order=DAV\nB D 15 0 0\n";
+    let right_loop =
+        "#UNITS meters order=DAV\n#FIX C W87:18:44 N20:25:42 0\nB C 20 180 0\nC A 28 315 0\n";
+    let single_loop = "#UNITS meters order=DAV\nA1 A2 20 30 0\nA2 A3 20 150 0\nA3 A1 19 270 0\n";
+
+    let cases: [(&str, &[(&str, &str)], usize, u32); 5] = [
+        ("two_way_lr", &[("LEFT", left), ("RIGHT", right)], 2, 0),
+        ("two_way_rl", &[("RIGHT", right), ("LEFT", left)], 2, 0),
+        (
+            "three_way",
+            &[("LEFT", left), ("RIGHT", right), ("BRANCH", branch)],
+            3,
+            0,
+        ),
+        ("cross_loop", &[("LEFT", left), ("RIGHT", right_loop)], 2, 1),
+        ("single_loop", &[("LOOP", single_loop)], 1, 1),
+    ];
+
+    for (tag, entries, expected_lines, expected_closures) in cases {
+        let wpj_path = write_wpj(tag, entries);
+        let parsed = parse_walls(&wpj_path).unwrap();
+        let (lines, closures, parse_warnings) =
+            convert_walls_to_import_configs(&parsed, &WallsImportOptions::default()).unwrap();
+        assert!(parse_warnings.is_empty(), "{tag}: {parse_warnings:?}");
+
+        let state = new_state();
+        let res = state.execute_import_lines(
+            lines,
+            closures,
+            None,
+            Vec::new(),
+            Vec::new(),
+            VirtualShotMode::Auto,
+        );
+        assert!(res.success, "{tag}: {:?}", res.error);
+        let receipt = res.import_receipt.expect("import receipt");
+        assert_eq!(receipt.closures_requested, expected_closures, "{tag}");
+        assert_eq!(receipt.closures_created, expected_closures, "{tag}");
+        assert!(
+            !receipt.warnings.iter().any(|w| w.contains("loop closure")),
+            "{tag}: unexpected closure warning: {:?}",
+            receipt.warnings
+        );
+
+        let guard = state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        assert_eq!(project.lines().len(), expected_lines, "{tag}");
+        assert_eq!(project.closures.len(), expected_closures as usize, "{tag}");
+        assert!(
+            project.validate().is_empty(),
+            "{tag}: {:?}",
+            project.validate()
+        );
+    }
+}

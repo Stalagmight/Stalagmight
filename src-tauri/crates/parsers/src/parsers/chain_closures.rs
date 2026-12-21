@@ -288,10 +288,8 @@ mod tests {
             target_station_index: 0,
         };
         let p1 = ImportPlacement::Origin;
-        let closures = build_chain_closures([
-            (0, l0.as_slice(), Some(&p0)),
-            (1, l1.as_slice(), Some(&p1)),
-        ]);
+        let closures =
+            build_chain_closures([(0, l0.as_slice(), Some(&p0)), (1, l1.as_slice(), Some(&p1))]);
         assert_eq!(closures.len(), 1, "expected 1 closure, got {closures:?}");
         assert_eq!(
             (
