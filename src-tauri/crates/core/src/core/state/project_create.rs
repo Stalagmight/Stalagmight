@@ -241,8 +241,7 @@ fn cleanup_uncommitted_file(created: &WrittenCandidate) {
     if !regular_same_len {
         return;
     }
-    let unchanged = Fingerprint::hash_file(&created.path, created.fingerprint.len)
-        .is_ok_and(|found| found.same_content(&created.fingerprint));
+    let unchanged = Fingerprint::matches_path(&created.path, &created.fingerprint).unwrap_or(false);
     if unchanged {
         if let Err(e) = std::fs::remove_file(&created.path) {
             tracing::debug!(

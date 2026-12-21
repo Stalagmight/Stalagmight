@@ -264,7 +264,7 @@ impl Project {
             .collect()
     }
 
-    fn closure_metrics_in(
+    pub(crate) fn closure_metrics_in(
         &self,
         positions: &RawPositions,
         forest: &ShotForest,

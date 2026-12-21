@@ -138,9 +138,65 @@ pub(super) fn upgrade(
     guard: Guard<'_>,
 ) -> Result<Fingerprint, UpgradeFailure> {
     // 1. What is there, checked against the guard before anything is written.
-    let current = match Fingerprint::read(original, MAX_PROJECT_FILE_BYTES) {
+    // Fast-fail on size mismatch and cap reads under `Guard::Expect` to
+    // `expected.len` so a concurrent swap to a huge file cannot buffer 1 GiB.
+    let read_cap = match guard {
+        Guard::Expect(expected) => {
+            match std::fs::metadata(original) {
+                Ok(meta) if meta.len() != expected.len => {
+                    return Err(UpgradeFailure::before_any_write(UpgradeError::Write(
+                        WriteError::ExternallyModified {
+                            path: original.to_path_buf(),
+                            found_len: Some(meta.len()),
+                        },
+                    )));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(UpgradeFailure::before_any_write(UpgradeError::Write(
+                        WriteError::ExternallyModified {
+                            path: original.to_path_buf(),
+                            found_len: None,
+                        },
+                    )));
+                }
+                Err(error) => {
+                    return Err(UpgradeFailure::before_any_write(UpgradeError::Write(
+                        WriteError::Io {
+                            stage: Stage::Guard,
+                            path: original.to_path_buf(),
+                            error,
+                        },
+                    )));
+                }
+            }
+            expected.len
+        }
+        Guard::Absent => {
+            if std::fs::symlink_metadata(original).is_ok() {
+                return Err(UpgradeFailure::before_any_write(UpgradeError::Write(
+                    WriteError::Exists {
+                        path: original.to_path_buf(),
+                    },
+                )));
+            }
+            MAX_PROJECT_FILE_BYTES
+        }
+        Guard::Overwrite => MAX_PROJECT_FILE_BYTES,
+    };
+    let current = match Fingerprint::read(original, read_cap) {
         Ok(read) => Some(read),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e)
+            if matches!(guard, Guard::Expect(_)) && e.kind() == std::io::ErrorKind::InvalidData =>
+        {
+            return Err(UpgradeFailure::before_any_write(UpgradeError::Write(
+                WriteError::ExternallyModified {
+                    path: original.to_path_buf(),
+                    found_len: std::fs::metadata(original).ok().map(|m| m.len()),
+                },
+            )));
+        }
         Err(error) => {
             return Err(UpgradeFailure::before_any_write(UpgradeError::Write(
                 WriteError::Io {

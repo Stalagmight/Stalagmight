@@ -11,7 +11,7 @@ use ts_rs::TS;
 
 use crate::models::survey::Project;
 use crate::models::{GpsCoordinates, LineId, ShotKind, StationId};
-use crate::persistence::stalx_v2::{self, DecodeOptions, Format};
+use crate::persistence::stalx_v2::{self, read_v2_or_sniff, DecodeOptions, SniffedRead};
 
 /// Minimum cosine value to avoid division by near-zero at extreme latitudes.
 /// This corresponds to latitudes beyond ±89.4° where the approximation breaks down.
@@ -127,29 +127,26 @@ fn read_survey(path: &Path) -> Result<Project, String> {
         ));
     }
     let options = DecodeOptions::default();
-    let bytes = stalx_v2::read_capped(path, options.max_file_bytes).map_err(|e| {
+    let read = read_v2_or_sniff(path, options.max_file_bytes).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("File does not exist: {}", path.display())
         } else {
             e.to_string()
         }
     })?;
-    match stalx_v2::sniff(&bytes) {
+    match read {
         // A file an earlier build of version 2 wrote reads as an open shows
         // it (plan 2026-11-23 RS 8.2).
-        Format::V2 => stalx_v2::decode(&bytes, &options)
+        SniffedRead::V2 { bytes, .. } => stalx_v2::decode(&bytes, &options)
             .map(|mut decoded| {
                 decoded.upgrade();
                 decoded.project
             })
             .map_err(|e| e.to_string()),
-        Format::Legacy => {
-            drop(bytes);
-            crate::persistence::migrate::migrate_path(path)
-                .map(|migrated| migrated.project)
-                .map_err(|e| e.to_string())
-        }
-        Format::Unknown => Err(format!(
+        SniffedRead::Legacy => crate::persistence::migrate::migrate_path(path)
+            .map(|migrated| migrated.project)
+            .map_err(|e| e.to_string()),
+        SniffedRead::Unknown { .. } => Err(format!(
             "Not a Stalagmight project file: {}",
             path.display()
         )),

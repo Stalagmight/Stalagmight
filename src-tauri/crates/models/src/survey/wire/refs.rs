@@ -112,35 +112,51 @@ impl Project {
             return Vec::new();
         }
         let mut identities: Option<IdentityIndex<'_>> = None;
+        let forest = super::super::metrics::ShotForest::build(self);
         self.closures
             .iter()
-            .zip(self.closures_metrics(raw))
             .enumerate()
-            .filter_map(|(index, (closure, metrics))| {
-                let metrics = metrics?;
-                let pair = self.closure_pair(closure)?;
-                let archived = if closure.archived.is_some() {
-                    identities
-                        .get_or_insert_with(|| IdentityIndex::new(self))
-                        .closure_archive_wire(closure)
-                } else {
-                    None
-                };
-                Some(LoopClosureWire {
-                    id: closure.id,
-                    station_a: pair.station_a,
-                    station_b: pair.station_b,
-                    path_length: metrics.path_length,
-                    misclosure_distance: metrics.misclosure_distance,
-                    error_percentage: metrics.error_percentage,
-                    horizontal_misclosure: metrics.horizontal_misclosure,
-                    vertical_misclosure: metrics.vertical_misclosure,
-                    strategy: wire_strategy(closure.strategy),
-                    is_aligned: aligned.get(index).copied().unwrap_or(false),
-                    archived,
-                })
+            .filter_map(|(index, closure)| {
+                self.closure_wire_in(index, closure, raw, aligned, &forest, &mut identities)
             })
             .collect()
+    }
+
+    pub(super) fn closure_wire_in<'p>(
+        &'p self,
+        index: usize,
+        closure: &LoopClosure,
+        raw: &RawPositions,
+        aligned: &[bool],
+        forest: &super::super::metrics::ShotForest,
+        identities: &mut Option<IdentityIndex<'p>>,
+    ) -> Option<LoopClosureWire> {
+        let metrics = self.closure_metrics_in(
+            raw,
+            forest,
+            (closure.a, closure.a_via),
+            (closure.b, closure.b_via),
+        )?;
+        let pair = self.closure_pair(closure)?;
+        Some(LoopClosureWire {
+            id: closure.id,
+            station_a: pair.station_a,
+            station_b: pair.station_b,
+            path_length: metrics.path_length,
+            misclosure_distance: metrics.misclosure_distance,
+            error_percentage: metrics.error_percentage,
+            horizontal_misclosure: metrics.horizontal_misclosure,
+            vertical_misclosure: metrics.vertical_misclosure,
+            strategy: wire_strategy(closure.strategy),
+            is_aligned: aligned.get(index).copied().unwrap_or(false),
+            archived: if closure.archived.is_some() {
+                identities
+                    .get_or_insert_with(|| IdentityIndex::new(self))
+                    .closure_archive_wire(closure)
+            } else {
+                None
+            },
+        })
     }
 
     /// A closure by its id and its two end slots, in this state.

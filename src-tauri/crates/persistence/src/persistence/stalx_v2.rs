@@ -181,6 +181,14 @@ mod format_v2_forward_tests;
 
 #[cfg(test)]
 #[expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod format_v2_p9_tests;
+
+#[cfg(test)]
+#[expect(
     clippy::panic,
     clippy::print_stderr,
     reason = "fuzz test: a failing seed prints its replay line, a sweep its verdicts"
@@ -188,8 +196,8 @@ mod format_v2_forward_tests;
 mod decode_fuzz_tests;
 
 pub use atomic::{
-    check_unchanged, read_capped, temp_path, write_atomic, write_atomic_slices, Fingerprint, Guard,
-    Stage, WriteError,
+    check_unchanged, open_sniffed, read_capped, read_v2_or_sniff, temp_path, write_atomic,
+    write_atomic_slices, Fingerprint, Guard, OpenedFile, SniffedRead, Stage, WriteError,
 };
 pub use cached::{CachedV2, CachedWriteError};
 pub use decode::{decode, decode_salvage};

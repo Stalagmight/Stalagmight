@@ -36,7 +36,8 @@ use super::AppState;
 use crate::core::loading::SpeleoManagedFile;
 use crate::models::SpeleoLink;
 use crate::persistence::stalx_v2::{
-    self, write_atomic, DecodeOptions, Fingerprint, Format, Guard, Mode, MAX_PROJECT_FILE_BYTES,
+    self, open_sniffed, write_atomic, DecodeOptions, Fingerprint, Guard, Mode, OpenedFile,
+    MAX_PROJECT_FILE_BYTES,
 };
 use crate::speleodb::{SpeleoDbError, SpeleoErrorDto};
 
@@ -214,10 +215,10 @@ fn read_for_strip(
     validation: &crate::models::config::ValidationConfig,
 ) -> Result<(Option<SpeleoLink>, Strip, Fingerprint), String> {
     let options = DecodeOptions::default();
-    let (bytes, fingerprint) = Fingerprint::read(path, MAX_PROJECT_FILE_BYTES)
+    let opened = open_sniffed(path, MAX_PROJECT_FILE_BYTES)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    match stalx_v2::sniff(&bytes) {
-        Format::V2 => {
+    match opened {
+        OpenedFile::V2 { bytes, fingerprint } => {
             let decoded = stalx_v2::decode(&bytes, &options).map_err(|e| e.to_string())?;
             let mut file = FileState {
                 extras: decoded.extras,
@@ -234,8 +235,7 @@ fn read_for_strip(
                 fingerprint,
             ))
         }
-        Format::Legacy => {
-            drop(bytes);
+        OpenedFile::Legacy { fingerprint } => {
             let migrated = crate::persistence::migrate::migrate_path_for_app(path, adjustment)
                 .map_err(|e| e.to_string())?;
             let mut project = migrated.project;
@@ -256,7 +256,9 @@ fn read_for_strip(
                 fingerprint,
             ))
         }
-        Format::Unknown => Err(format!("{} is not a Stalagmight project", path.display())),
+        OpenedFile::Unknown { .. } => {
+            Err(format!("{} is not a Stalagmight project", path.display()))
+        }
     }
 }
 
@@ -636,7 +638,7 @@ mod tests {
         seed_linked(&v2, ID);
         assert_eq!(
             stalx_v2::sniff(&std::fs::read(&v2).expect("bytes")),
-            Format::V2
+            stalx_v2::Format::V2
         );
         assert!(refusal(foreign_link_in(Some(&root), &v2)).is_some());
         let legacy = temp.path().join("legacy.stalx");
@@ -927,7 +929,7 @@ mod tests {
             let upgraded = std::fs::read(&foreign).expect("bytes");
             assert_eq!(
                 stalx_v2::sniff(&upgraded),
-                Format::V2,
+                stalx_v2::Format::V2,
                 "the strip upgraded it"
             );
             assert_eq!(link_on_disk(&foreign), None, "without the link");

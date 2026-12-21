@@ -86,13 +86,7 @@ pub(crate) fn preview_delete_shot_impl(
     line_id: LineId,
     shot_id: ShotId,
 ) -> Result<DeleteShotImpact, String> {
-    let project = state
-        .get_project_state()
-        .ok_or_else(|| "No project open".to_string())?;
-    let preview = project
-        .preview_delete_shot(line_id, shot_id)
-        .map_err(|e| e.to_string())?;
-    Ok(project.delete_shot_impact(&preview))
+    state.preview_delete_shot(line_id, shot_id)
 }
 
 /// Delete a shot
@@ -234,13 +228,7 @@ pub(crate) fn preview_delete_shot_range_impl(
     start_shot_id: ShotId,
     end_shot_id: ShotId,
 ) -> Result<DeleteShotRangeImpact, String> {
-    let project = state
-        .get_project_state()
-        .ok_or_else(|| "No project open".to_string())?;
-    let preview = project
-        .preview_delete_shot_range(line_id, start_shot_id, end_shot_id)
-        .map_err(|e| e.to_string())?;
-    Ok(project.delete_range_impact(&preview))
+    state.preview_delete_shot_range(line_id, start_shot_id, end_shot_id)
 }
 
 /// Delete a contiguous interior range of shots and split the line into two;
