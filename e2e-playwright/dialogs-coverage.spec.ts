@@ -576,27 +576,28 @@ test.describe('Dialog Coverage - Delete Shot Choice', () => {
     await expect(page.getByTestId('split-line-dialog')).toBeVisible({ timeout: 5000 });
   });
 
-  test('disables Shift Geometry while preview is delayed, ignores stale replies, and recovers via Retry (#842 U9)', async ({ page }) => {
+  test('disables Shift Geometry while preview is delayed, ignores stale replies, and recovers via Retry', async ({ page }) => {
     const { lineId, shotId, midShotId } = await setupProjectWithShots(page, 4);
 
-    // Queue deferred controls for preview_delete_shot without mutating survey state.
+    // Queue deferred controls for preview_delete_shot keyed by shotId so both
+    // dev StrictMode (double-invoked mount effects) and prod builds pass reliably.
     await page.evaluate(() => {
       const w = window as unknown as {
         __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
-        __U9_PENDING__?: Array<{
-          args: Record<string, unknown> | undefined;
+        __PREVIEW_QUEUE__?: Array<{
+          shotId: unknown;
           resolve: (value: unknown) => void;
           reject: (reason: unknown) => void;
           original: () => Promise<unknown>;
         }>;
       };
       const originalInvoke = w.__TAURI_INTERNALS__.invoke.bind(w.__TAURI_INTERNALS__);
-      w.__U9_PENDING__ = [];
+      w.__PREVIEW_QUEUE__ = [];
       w.__TAURI_INTERNALS__.invoke = (cmd: string, args?: Record<string, unknown>) => {
         if (cmd === 'preview_delete_shot') {
           return new Promise((resolve, reject) => {
-            w.__U9_PENDING__!.push({
-              args,
+            w.__PREVIEW_QUEUE__!.push({
+              shotId: args?.shotId,
               resolve,
               reject,
               original: () => originalInvoke(cmd, args),
@@ -627,21 +628,31 @@ test.describe('Dialog Coverage - Delete Shot Choice', () => {
       shotId: midShotId,
       lineName: 'Dialog Line',
     });
-    await expect.poll(() => page.evaluate(() => (window as any).__U9_PENDING__.length)).toBe(2);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (target) => (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === target).length,
+          midShotId,
+        ),
+      )
+      .toBeGreaterThanOrEqual(1);
 
-    // Resolve the stale first request; Shift Geometry must remain disabled while the current one is pending.
-    await page.evaluate(async () => {
-      const first = (window as any).__U9_PENDING__[0];
-      first.resolve(await first.original());
-    });
+    // Resolve all stale first-shot requests; Shift Geometry must remain disabled while midShotId is pending.
+    await page.evaluate(async (staleShotId) => {
+      const stale = (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === staleShotId);
+      for (const entry of stale) {
+        entry.resolve(await entry.original());
+      }
+    }, shotId);
     await expect(dialog.getByTestId('delete-shot-choice-loading')).toBeVisible();
     await expect(shiftButton).toBeDisabled();
 
-    // Reject the current preview; Shift Geometry stays disabled and Retry is offered.
-    await page.evaluate(() => {
-      const second = (window as any).__U9_PENDING__[1];
-      second.reject(new Error('Simulated preview failure'));
-    });
+    // Reject the latest current-shot preview; Shift Geometry stays disabled and Retry is offered.
+    const midCountBeforeRetry = await page.evaluate((target) => {
+      const entries = (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === target);
+      entries[entries.length - 1].reject(new Error('Simulated preview failure'));
+      return entries.length;
+    }, midShotId);
     const errorBox = dialog.getByTestId('delete-shot-choice-impact-error');
     await expect(errorBox).toBeVisible();
     await expect(errorBox).toContainText('Simulated preview failure');
@@ -650,14 +661,22 @@ test.describe('Dialog Coverage - Delete Shot Choice', () => {
 
     // Retry and resolve the fresh preview; Shift Geometry enables and displays impact details.
     await dialog.getByTestId('delete-shot-choice-retry-preview').click();
-    await expect.poll(() => page.evaluate(() => (window as any).__U9_PENDING__.length)).toBe(3);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (target) => (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === target).length,
+          midShotId,
+        ),
+      )
+      .toBeGreaterThan(midCountBeforeRetry);
     await expect(dialog.getByTestId('delete-shot-choice-loading')).toBeVisible();
     await expect(shiftButton).toBeDisabled();
 
-    await page.evaluate(async () => {
-      const third = (window as any).__U9_PENDING__[2];
-      third.resolve(await third.original());
-    });
+    await page.evaluate(async (target) => {
+      const entries = (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === target);
+      const latest = entries[entries.length - 1];
+      latest.resolve(await latest.original());
+    }, midShotId);
     await expect(errorBox).toHaveCount(0);
     await expect(dialog.getByTestId('delete-shot-choice-loading')).toHaveCount(0);
     await expect(shiftButton).toBeEnabled();

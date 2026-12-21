@@ -1,9 +1,10 @@
 /**
- * Issue #842 (U9): DeleteShotChoiceDialog must gate Shift Geometry on a
- * successful preview for the current shot, ignore stale replies after a rapid
- * target switch, and handle preview failures explicitly with Retry.
+ * DeleteShotChoiceDialog must gate Shift Geometry on a successful preview for
+ * the current project and shot, ignore stale replies after a rapid target
+ * switch or project mutation, handle preview failures explicitly with Retry,
+ * and reactively disable mutations when editing is blocked.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { DeleteShotImpact } from '../../../types/commands';
 
@@ -15,6 +16,7 @@ vi.mock('../../../utils/ipc', async (importOriginal) => ({
 
 import '../../../i18n';
 import { useProjectStore } from '../../../store/projectStore';
+import { useSpeleoStore } from '../../../store/speleoStore';
 import { useUIStore } from '../../../store/uiStore';
 import DeleteShotChoiceDialog from '../DeleteShotChoiceDialog';
 
@@ -50,27 +52,48 @@ const makeImpact = (overrides: Partial<DeleteShotImpact> = {}): DeleteShotImpact
 });
 
 const deleteShot = vi.fn();
+const initialUI = useUIStore.getState();
+const initialSpeleo = useSpeleoStore.getState();
+const initialProject = useProjectStore.getState();
+
+function makeProject(createdAt = '2026-01-01T00:00:00Z', modifiedAt = '2026-01-01T00:00:00Z') {
+  return {
+    created_at: createdAt,
+    modified_at: modifiedAt,
+    lines: [
+      { id: MAIN, name: 'Main Line', shots: [{ id: 30 }, { id: 31 }, { id: 32 }, { id: 33 }] },
+      { id: SIDE, name: 'Side', shots: [{ id: 80 }] },
+    ],
+    station_merges: [],
+  };
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
   deleteShot.mockResolvedValue({ success: true });
+  useSpeleoStore.setState({ projectLinkKind: 'local', link: null } as never);
   useProjectStore.setState({
-    project: {
-      lines: [
-        { id: MAIN, name: 'Main Line', shots: [{ id: 30 }, { id: 31 }, { id: 32 }, { id: 33 }] },
-        { id: SIDE, name: 'Side', shots: [{ id: 80 }] },
-      ],
-      station_merges: [],
-    },
+    project: makeProject(),
+    fileReadOnlyReason: null,
     surveyData: null,
     stations: [],
     isShotFrozen: () => false,
     deleteShot,
   } as never);
-  useUIStore.setState({ dialogData: { lineId: MAIN, shotId: 31, lineName: 'Main Line' } } as never);
+  useUIStore.setState({
+    appMode: 'survey',
+    geometryMode: 'measured',
+    dialogData: { lineId: MAIN, shotId: 31, lineName: 'Main Line' },
+  } as never);
 });
 
-describe('DeleteShotChoiceDialog preview gating (#842 U9)', () => {
+afterEach(() => {
+  useUIStore.setState(initialUI, true);
+  useSpeleoStore.setState(initialSpeleo, true);
+  useProjectStore.setState(initialProject, true);
+});
+
+describe('DeleteShotChoiceDialog preview gating', () => {
   it('keeps Shift Geometry disabled while preview is pending and enables it once the current preview arrives', async () => {
     const pending = deferred<DeleteShotImpact>();
     invokeIpc.mockReturnValueOnce(pending.promise);
@@ -146,6 +169,50 @@ describe('DeleteShotChoiceDialog preview gating (#842 U9)', () => {
     expect(screen.getByTestId('delete-shot-choice-shift')).toBeDisabled();
   });
 
+  it('invalidates cached previews and drops in-flight replies when project identity changes', async () => {
+    const first = deferred<DeleteShotImpact>();
+    const second = deferred<DeleteShotImpact>();
+    const third = deferred<DeleteShotImpact>();
+    invokeIpc
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(third.promise);
+
+    render(<DeleteShotChoiceDialog />);
+
+    // Initial preview resolves unblocked.
+    await act(async () => {
+      first.resolve(makeImpact({ shift_blocked: false }));
+    });
+    await waitFor(() => expect(screen.getByTestId('delete-shot-choice-shift')).toBeEnabled());
+
+    // Project mutates (modified_at advances) with the same lineId/shotId: cached preview must invalidate immediately.
+    act(() => {
+      useProjectStore.setState({ project: makeProject('2026-01-01T00:00:00Z', '2026-01-01T00:05:00Z') } as never);
+    });
+    expect(screen.getByTestId('delete-shot-choice-shift')).toBeDisabled();
+    expect(screen.getByTestId('delete-shot-choice-loading')).toBeInTheDocument();
+
+    // Another project loads (created_at changes) while second preview is still in flight.
+    act(() => {
+      useProjectStore.setState({ project: makeProject('2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z') } as never);
+    });
+
+    // Late reply from the previous project version must be dropped.
+    await act(async () => {
+      second.resolve(makeImpact({ shift_blocked: false }));
+    });
+    expect(screen.getByTestId('delete-shot-choice-shift')).toBeDisabled();
+    expect(screen.getByTestId('delete-shot-choice-loading')).toBeInTheDocument();
+
+    // Current project preview resolves as blocked.
+    await act(async () => {
+      third.resolve(makeImpact({ shift_blocked: true, shift_blocked_reasons: ['Loop holds shot 31.'] }));
+    });
+    await waitFor(() => expect(screen.getByTestId('delete-shot-choice-shift-blocked')).toBeInTheDocument());
+    expect(screen.getByTestId('delete-shot-choice-shift')).toBeDisabled();
+  });
+
   it('ignores a late stale error after switching to a new shot and disables Shift immediately when leaving a loaded shot', async () => {
     const first = deferred<DeleteShotImpact>();
     const second = deferred<DeleteShotImpact>();
@@ -211,5 +278,35 @@ describe('DeleteShotChoiceDialog preview gating (#842 U9)', () => {
     await waitFor(() => expect(shiftBtn).toBeEnabled());
     expect(screen.queryByTestId('delete-shot-choice-impact-error')).toBeNull();
     expect(invokeIpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('disables Shift Geometry and Split Line reactively when the view becomes read-only while open', async () => {
+    invokeIpc.mockResolvedValueOnce(makeImpact({ shift_blocked: false }));
+    render(<DeleteShotChoiceDialog />);
+
+    const shiftBtn = screen.getByTestId('delete-shot-choice-shift');
+    const splitBtn = screen.getByTestId('delete-shot-choice-split');
+    await waitFor(() => expect(shiftBtn).toBeEnabled());
+    expect(splitBtn).toBeEnabled();
+
+    act(() => {
+      useUIStore.setState({ geometryMode: 'closureAdjusted' });
+    });
+
+    expect(shiftBtn).toBeDisabled();
+    expect(splitBtn).toBeDisabled();
+    expect(screen.getByTestId('delete-shot-choice-readonly-notice')).toHaveTextContent(
+      'Editing is disabled in the current view.',
+    );
+    fireEvent.click(shiftBtn);
+    expect(deleteShot).not.toHaveBeenCalled();
+
+    act(() => {
+      useUIStore.setState({ geometryMode: 'measured' });
+    });
+
+    expect(shiftBtn).toBeEnabled();
+    expect(splitBtn).toBeEnabled();
+    expect(screen.queryByTestId('delete-shot-choice-readonly-notice')).toBeNull();
   });
 });

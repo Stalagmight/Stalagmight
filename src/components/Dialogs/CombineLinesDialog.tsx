@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
@@ -194,7 +194,13 @@ export default function CombineLinesDialog() {
   const [swapLr, setSwapLr] = useState(true);
   const [commentPick, setCommentPick] = useState<CombinePick>('kept');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ kind: 'readonly' | 'submit'; message: string } | null>(null);
+
+  useEffect(() => {
+    setErrorState((prev) => (prev?.kind === 'readonly' ? null : prev));
+  }, [editingBlocked, editingBlockedReason]);
+
+  const error = errorState && (errorState.kind !== 'readonly' || !readOnlyMessage) ? errorState.message : null;
 
   // Untouched fields follow the kept line when the user swaps.
   const shownName = name ?? defaultName;
@@ -248,15 +254,17 @@ export default function CombineLinesDialog() {
   const handleConfirm = async () => {
     if (isSubmitting || isStale || blocked || editingBlocked || nameError) return;
     if (isEditingBlockedNow()) {
-      setError(
-        editingBlockedReasonNow() === 'project'
-          ? t('dialogs.combineSections.readOnlyProject')
-          : t('dialogs.combineSections.readOnlyView'),
-      );
+      setErrorState({
+        kind: 'readonly',
+        message:
+          editingBlockedReasonNow() === 'project'
+            ? t('dialogs.combineSections.readOnlyProject')
+            : t('dialogs.combineSections.readOnlyView'),
+      });
       return;
     }
     setIsSubmitting(true);
-    setError(null);
+    setErrorState(null);
     const dialogKey = dialogData;
     try {
       const result = await combineLines(keptId, otherId, {
@@ -272,7 +280,7 @@ export default function CombineLinesDialog() {
         ...(keptEnd && otherEnd ? { join: { kept: keptEnd, other: otherEnd } } : {}),
       });
       if (!result.success) {
-        setError(result.error ?? 'Failed to combine lines');
+        setErrorState({ kind: 'submit', message: result.error ?? 'Failed to combine lines' });
         setIsSubmitting(false);
         return;
       }
@@ -281,7 +289,7 @@ export default function CombineLinesDialog() {
       trackDialogComplete('combine-lines');
       closeDialog();
     } catch (e) {
-      setError(getErrorMessage(e, 'Failed to combine lines'));
+      setErrorState({ kind: 'submit', message: getErrorMessage(e, 'Failed to combine lines') });
       setIsSubmitting(false);
     }
   };
@@ -539,7 +547,7 @@ export default function CombineLinesDialog() {
             {readOnlyMessage}
           </div>
         )}
-        {error && error !== readOnlyMessage && (
+        {error && (
           <div className="p-3 bg-error-10 border border-error-20 rounded text-error text-sm" data-testid="combine-error">
             {error}
           </div>

@@ -572,13 +572,37 @@ describe('CombineLinesDialog', () => {
     );
   });
 
-  it('keeps the imperative read-only guard if access is lost before React re-renders', () => {
+  it('keeps the imperative read-only guard and clears the race error once read-only state settles or recovers', () => {
     blocked = false;
     blockedNow = true;
-    render(<CombineLinesDialog />);
+    const { rerender } = render(<CombineLinesDialog />);
     fireEvent.click(screen.getByTestId('combine-confirm'));
     expect(combineLines).not.toHaveBeenCalled();
     expect(screen.getByTestId('combine-error')).toHaveTextContent('Editing is disabled in the current view.');
+
+    // Once React catches up to the read-only state, only the inline notice renders.
+    blocked = true;
+    blockedReason = 'view';
+    rerender(<CombineLinesDialog />);
+    expect(screen.queryByTestId('combine-error')).toBeNull();
+    expect(screen.getByTestId('combine-readonly-notice')).toHaveTextContent('Editing is disabled in the current view.');
+
+    // Switching from view read-only to project read-only never leaves a duplicate red error.
+    blockedReason = 'project';
+    rerender(<CombineLinesDialog />);
+    expect(screen.queryByTestId('combine-error')).toBeNull();
+    expect(screen.getByTestId('combine-readonly-notice')).toHaveTextContent(
+      'This project is open read-only, so lines cannot be combined.',
+    );
+
+    // Returning to an editable view never resurfaces the earlier read-only race error.
+    blocked = false;
+    blockedReason = null;
+    blockedNow = null;
+    rerender(<CombineLinesDialog />);
+    expect(screen.queryByTestId('combine-error')).toBeNull();
+    expect(screen.queryByTestId('combine-readonly-notice')).toBeNull();
+    expect(screen.getByTestId('combine-confirm')).toBeEnabled();
   });
 
   it('across a loop closure, says what moves and which ties become closures, per kept line', async () => {

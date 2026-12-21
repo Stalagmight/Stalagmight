@@ -323,7 +323,7 @@ test.describe('Combine Lines', () => {
     await expect(page.getByRole('button', { name: /^Combine Line/ })).toHaveCount(0);
   });
 
-  test('disables Combine reactively if the view becomes read-only while the dialog is open (#842 U9)', async ({ page }) => {
+  test('disables Combine reactively if the view becomes read-only while the dialog is open', async ({ page }) => {
     const [main] = await seed(page, [{ name: 'Main', count: 4 }]);
     await openContextMenu(page, { type: 'station', ref: { line_id: main!.id, station_index: 2 } });
     await page.getByRole('button', { name: 'Split Line Here' }).click();

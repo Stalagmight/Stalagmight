@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import {
+  useEditingBlocked,
+  useEditingBlockedReason,
+  isEditingBlockedNow,
+  editingBlockedReasonNow,
+} from '../../hooks/useEditingBlocked';
 import { invokeIpc, getErrorMessage } from '../../utils/ipc';
+import { projectIdentityKey } from '../../utils/projectIdentity';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
 import DeleteShotImpactDetails from './DeleteShotImpactDetails';
@@ -15,39 +22,69 @@ type ImpactPreviewState =
   | { key: string; status: 'loaded'; impact: DeleteShotImpact }
   | { key: string; status: 'error'; message: string };
 
+type DeleteErrorState = {
+  key: string;
+  kind: 'readonly' | 'submit';
+  message: string;
+};
+
+const READ_ONLY_VIEW_MESSAGE = 'Editing is disabled in the current view.';
+const READ_ONLY_PROJECT_MESSAGE = 'This project is open read-only, so shots cannot be deleted.';
+
 export default function DeleteShotChoiceDialog() {
   const { closeDialog, dialogData, openDialog, clearSelection } = useUIStore();
   const { deleteShot } = useProjectStore();
+  const projectKey = useProjectStore((s) => projectIdentityKey(s.project));
+  const editingBlocked = useEditingBlocked();
+  const editingBlockedReason = useEditingBlockedReason();
   const prose = useProse();
 
   const lineId = dialogData.lineId as number | undefined;
   const shotId = dialogData.shotId as number | undefined;
   const lineName = dialogData.lineName as string | undefined;
-  const targetKey = lineId !== undefined && shotId !== undefined ? `${lineId}:${shotId}` : null;
+  const targetKey = lineId !== undefined && shotId !== undefined ? `${projectKey}:${lineId}:${shotId}` : null;
   // The shot as a prose pill (RS-PROSE): `Main Line: 4 → 5` in plain words.
   const shotLabel = lineId !== undefined && shotId !== undefined ? prose.shot(lineId, shotId, true) : null;
 
   const [preview, setPreview] = useState<ImpactPreviewState | null>(null);
   const [previewAttempt, setPreviewAttempt] = useState(0);
-  const [deleteError, setDeleteError] = useState<{ key: string; message: string } | null>(null);
+  const [deleteError, setDeleteError] = useState<DeleteErrorState | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+
+  const readOnlyMessage =
+    editingBlockedReason === 'project'
+      ? READ_ONLY_PROJECT_MESSAGE
+      : editingBlocked
+        ? READ_ONLY_VIEW_MESSAGE
+        : null;
+
+  useEffect(() => {
+    setDeleteError((prev) => (prev?.kind === 'readonly' ? null : prev));
+  }, [editingBlocked, editingBlockedReason]);
 
   const currentPreview = targetKey !== null && preview?.key === targetKey ? preview : null;
   const impact = currentPreview?.status === 'loaded' ? currentPreview.impact : null;
   const impactError = currentPreview?.status === 'error' ? currentPreview.message : null;
   const isPreviewLoading = targetKey !== null && currentPreview === null;
   const hasCurrentImpact = impact !== null;
-  const error = targetKey !== null && deleteError?.key === targetKey ? deleteError.message : null;
+  const error =
+    targetKey !== null &&
+    deleteError?.key === targetKey &&
+    (deleteError.kind !== 'readonly' || !readOnlyMessage)
+      ? deleteError.message
+      : null;
   const shiftBlocked = impact?.shift_blocked ?? false;
   const shiftBlockedReasons = impact?.shift_blocked_reasons ?? [];
-  const shiftDisabled = isLoading || !hasCurrentImpact || shiftBlocked;
-  const shiftDisabledTitle = isPreviewLoading
-    ? 'Checking shot deletion impact...'
-    : impactError
-      ? 'Shift Geometry is unavailable until the shot deletion impact loads.'
-      : shiftBlocked
-        ? 'Shift Geometry is not available for this shot.'
-        : undefined;
+  const shiftDisabled = isLoading || !hasCurrentImpact || shiftBlocked || editingBlocked;
+  const shiftDisabledTitle =
+    readOnlyMessage ??
+    (isPreviewLoading
+      ? 'Checking shot deletion impact...'
+      : impactError
+        ? 'Shift Geometry is unavailable until the shot deletion impact loads.'
+        : shiftBlocked
+          ? 'Shift Geometry is not available for this shot.'
+          : undefined);
 
   useEffect(() => {
     if (lineId === undefined || shotId === undefined || targetKey === null) {
@@ -58,11 +95,11 @@ export default function DeleteShotChoiceDialog() {
     let cancelled = false;
     invokeIpc<DeleteShotImpact>('preview_delete_shot', { lineId, shotId }, { purpose: 'preview shot deletion' })
       .then((result) => {
-        if (cancelled) return;
+        if (cancelled || projectIdentityKey(useProjectStore.getState().project) !== projectKey) return;
         setPreview({ key: targetKey, status: 'loaded', impact: result });
       })
       .catch((e) => {
-        if (cancelled) return;
+        if (cancelled || projectIdentityKey(useProjectStore.getState().project) !== projectKey) return;
         setPreview({
           key: targetKey,
           status: 'error',
@@ -73,7 +110,7 @@ export default function DeleteShotChoiceDialog() {
     return () => {
       cancelled = true;
     };
-  }, [lineId, shotId, targetKey, previewAttempt]);
+  }, [lineId, shotId, projectKey, targetKey, previewAttempt]);
 
   const handleRetryPreview = () => {
     if (isLoading || targetKey === null) return;
@@ -82,7 +119,15 @@ export default function DeleteShotChoiceDialog() {
   };
 
   const handleSplit = () => {
-    if (lineId === undefined || shotId === undefined) return;
+    if (lineId === undefined || shotId === undefined || targetKey === null || editingBlocked) return;
+    if (isEditingBlockedNow()) {
+      setDeleteError({
+        key: targetKey,
+        kind: 'readonly',
+        message: editingBlockedReasonNow() === 'project' ? READ_ONLY_PROJECT_MESSAGE : READ_ONLY_VIEW_MESSAGE,
+      });
+      return;
+    }
     setSource('dialog');
     openDialog('split-line', {
       lineId,
@@ -93,22 +138,30 @@ export default function DeleteShotChoiceDialog() {
 
   const handleShift = async () => {
     if (lineId === undefined || shotId === undefined || targetKey === null) return;
-    if (isLoading || !hasCurrentImpact || shiftBlocked) return;
+    if (isLoading || !hasCurrentImpact || shiftBlocked || editingBlocked) return;
+    if (isEditingBlockedNow()) {
+      setDeleteError({
+        key: targetKey,
+        kind: 'readonly',
+        message: editingBlockedReasonNow() === 'project' ? READ_ONLY_PROJECT_MESSAGE : READ_ONLY_VIEW_MESSAGE,
+      });
+      return;
+    }
     setIsLoading(true);
     setDeleteError(null);
     const dialogKey = dialogData;
     try {
       const result = await deleteShot(lineId, shotId);
       if (result.success) {
-        clearSelection();
         if (useUIStore.getState().dialogData !== dialogKey) return;
+        clearSelection();
         trackDialogComplete('delete-shot-choice');
         closeDialog();
       } else {
-        setDeleteError({ key: targetKey, message: result.error ?? 'Failed to delete shot' });
+        setDeleteError({ key: targetKey, kind: 'submit', message: result.error ?? 'Failed to delete shot' });
       }
     } catch (e) {
-      setDeleteError({ key: targetKey, message: getErrorMessage(e, 'Failed to delete shot') });
+      setDeleteError({ key: targetKey, kind: 'submit', message: getErrorMessage(e, 'Failed to delete shot') });
     } finally {
       setIsLoading(false);
     }
@@ -121,6 +174,16 @@ export default function DeleteShotChoiceDialog() {
           <Prose text={shotLabel ? `Shot ${shotLabel} is` : 'This shot is'} /> in the middle of the line. Choose
           whether to split the line or shift geometry.
         </p>
+
+        {readOnlyMessage && (
+          <div
+            className="p-3 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm"
+            role="status"
+            data-testid="delete-shot-choice-readonly-notice"
+          >
+            {readOnlyMessage}
+          </div>
+        )}
 
         {error && (
           <div className="p-3 bg-error-10 border border-error-20 rounded text-error text-sm" data-testid="delete-shot-choice-error">
@@ -197,7 +260,8 @@ export default function DeleteShotChoiceDialog() {
           </Button>
           <Button
             onClick={handleSplit}
-            disabled={isLoading || targetKey === null}
+            disabled={isLoading || targetKey === null || editingBlocked}
+            title={readOnlyMessage ?? undefined}
             data-testid="delete-shot-choice-split"
           >
             Split Line

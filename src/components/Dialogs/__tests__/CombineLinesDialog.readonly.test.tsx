@@ -1,14 +1,14 @@
 /**
- * Issue #842 (U9): end-to-end store reactivity for CombineLinesDialog's
- * read-only check without mocking `useEditingBlocked` or the Zustand stores.
- * Switching to Closures Computed View, Plan mode, or a read-only file while
- * Combine is open must disable the Combine button immediately.
+ * End-to-end store reactivity for CombineLinesDialog's read-only check without
+ * mocking `useEditingBlocked` or the Zustand stores. Switching to Closures
+ * Computed View, Plan mode, a read-only file, or a SpeleoDB read-only link
+ * while Combine is open must disable the Combine button immediately.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import '../../../i18n';
 import { useUIStore } from '../../../store/uiStore';
-import { useSpeleoStore } from '../../../store/speleoStore';
+import { useSpeleoStore, type SpeleoLinkState } from '../../../store/speleoStore';
 import { useProjectStore } from '../../../store/projectStore';
 import CombineLinesDialog from '../CombineLinesDialog';
 
@@ -64,6 +64,21 @@ const candidate = {
   },
 };
 
+function makeSpeleoLink(editState: SpeleoLinkState['editState']): SpeleoLinkState {
+  return {
+    permission: 'READ_AND_WRITE',
+    editState,
+    lockHolder: editState === 'editing' ? 'diver@example.com' : null,
+    lockedByOther: false,
+    hasUnpushedEdits: false,
+    unwound: false,
+    undoMode: 'full',
+    remoteState: 'up_to_date',
+    noAccess: false,
+    serverError: null,
+  };
+}
+
 const initialUI = useUIStore.getState();
 const initialSpeleo = useSpeleoStore.getState();
 const initialProject = useProjectStore.getState();
@@ -100,7 +115,7 @@ afterEach(() => {
   useProjectStore.setState(initialProject, true);
 });
 
-describe('CombineLinesDialog live read-only reactivity (#842 U9)', () => {
+describe('CombineLinesDialog live read-only reactivity', () => {
   it('disables Combine when geometryMode switches to closureAdjusted while open, and re-enables on measured', () => {
     render(<CombineLinesDialog />);
     const confirm = screen.getByTestId('combine-confirm');
@@ -124,19 +139,54 @@ describe('CombineLinesDialog live read-only reactivity (#842 U9)', () => {
     expect(screen.queryByTestId('combine-readonly-notice')).toBeNull();
   });
 
-  it('disables Combine with project notice when SpeleoDB loses write access while open', () => {
+  it('disables Combine when appMode switches to plan while open', () => {
     render(<CombineLinesDialog />);
     const confirm = screen.getByTestId('combine-confirm');
     expect(confirm).toBeEnabled();
 
     act(() => {
+      useUIStore.setState({ appMode: 'plan' });
+    });
+
+    expect(confirm).toBeDisabled();
+    expect(screen.getByTestId('combine-readonly-notice')).toHaveTextContent('Editing is disabled in the current view.');
+    fireEvent.click(confirm);
+    expect(combineLines).not.toHaveBeenCalled();
+  });
+
+  it('disables Combine with project notice when SpeleoDB transitions from editing to read-only while open', () => {
+    useSpeleoStore.setState({
+      projectLinkKind: 'remote',
+      link: makeSpeleoLink('editing'),
+    });
+
+    render(<CombineLinesDialog />);
+    const confirm = screen.getByTestId('combine-confirm');
+    expect(confirm).toBeEnabled();
+    expect(screen.queryByTestId('combine-readonly-notice')).toBeNull();
+
+    act(() => {
       useSpeleoStore.setState({
         projectLinkKind: 'remote',
-        link: {
-          permission: 'READ_ONLY',
-          writeLockHeld: false,
-        },
-      } as never);
+        link: makeSpeleoLink('read-only'),
+      });
+    });
+
+    expect(confirm).toBeDisabled();
+    expect(screen.getByTestId('combine-readonly-notice')).toHaveTextContent(
+      'This project is open read-only, so lines cannot be combined.',
+    );
+    fireEvent.click(confirm);
+    expect(combineLines).not.toHaveBeenCalled();
+  });
+
+  it('disables Combine with project notice when fileReadOnlyReason is set while open', () => {
+    render(<CombineLinesDialog />);
+    const confirm = screen.getByTestId('combine-confirm');
+    expect(confirm).toBeEnabled();
+
+    act(() => {
+      useProjectStore.setState({ fileReadOnlyReason: 'Unsupported newer schema feature' });
     });
 
     expect(confirm).toBeDisabled();
