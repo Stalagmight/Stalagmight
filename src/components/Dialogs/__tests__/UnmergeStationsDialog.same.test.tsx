@@ -204,6 +204,218 @@ describe('sameDetachResult', () => {
     expect(sameDetachResult([a, b, c], new Map([...both, [2, RESTORES]]))).toBeNull();
     // Two slots of one line are not two lines.
     expect(sameDetachResult([a, slot(MAIN, 5)], both)).toBeNull();
+    // Different remote identity changes, hidden comments, lines, or collisions
+    // mean the two choices do not produce the same result.
+    expect(
+      sameDetachResult(
+        [a, b],
+        new Map([
+          [MAIN, KEEPS],
+          [
+            NORTH,
+            {
+              ...RESTORES,
+              comments_hidden: [{ id: 13, name: '3', home_line: MAIN, comment: 'White line' }],
+            },
+          ],
+        ]),
+      ),
+    ).toBeNull();
+    expect(
+      sameDetachResult(
+        [a, b],
+        new Map([
+          [MAIN, KEEPS],
+          [
+            NORTH,
+            {
+              ...RESTORES,
+              shown_elsewhere: [
+                {
+                  station: slot(MAIN, 5),
+                  before: { id: 13, name: '3', home_line: MAIN },
+                  after: { id: 9, name: '0', home_line: NORTH },
+                },
+              ],
+            },
+          ],
+        ]),
+      ),
+    ).toBeNull();
+    expect(
+      sameDetachResult(
+        [a, b],
+        new Map([
+          [
+            MAIN,
+            {
+              ...KEEPS,
+              lines: [
+                { line_id: MAIN, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+                { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [] },
+              ],
+            },
+          ],
+          [
+            NORTH,
+            {
+              ...RESTORES,
+              lines: [
+                { line_id: MAIN, name: '8', station_id: 3, comes_off: false, joined_with: [] },
+                { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [] },
+              ],
+            },
+          ],
+        ]),
+      ),
+    ).toBeNull();
+  });
+});
+
+/**
+ * Issue #842 U2: the simplified equal-result layout shares the identity and
+ * comment change notices (`shown_before`, `shown_elsewhere`, `comments_hidden`)
+ * with the full layout so changes to names and hidden comments are shown
+ * before the user confirms Detach.
+ */
+describe('the simplified Detach layout shows name and comment notices (#842 U2)', () => {
+  it('shows shown_before, shown_elsewhere, and comments_hidden before the explanation', async () => {
+    const shownElsewhere = [
+      {
+        station: slot(MAIN, 5),
+        before: { id: 13, name: '3', home_line: MAIN },
+        after: { id: 9, name: '0', home_line: NORTH },
+      },
+    ];
+    const commentsHidden = [{ id: 13, name: '3', home_line: MAIN, comment: 'White line' }];
+    const lines = [
+      { line_id: MAIN, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+      { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [] },
+    ];
+    invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) =>
+      args.lineId === MAIN
+        ? { ...KEEPS, lines, shown_elsewhere: shownElsewhere, comments_hidden: commentsHidden }
+        : {
+            ...RESTORES,
+            lines,
+            shown_before: { id: 13, name: '3', home_line: MAIN },
+            shown_elsewhere: shownElsewhere,
+            comments_hidden: commentsHidden,
+          },
+    );
+    openOn(slot(MAIN, 3), slot(NORTH, 0));
+    expect(said(await screen.findByTestId('unmerge-stations-naming'))).toContain(SENTENCE);
+    // Still the simplified layout (no redundant radio buttons).
+    expect(screen.queryByTestId(`unmerge-station-option-${MAIN}-3`)).toBeNull();
+    expect(screen.queryByTestId(`unmerge-station-option-${NORTH}-0`)).toBeNull();
+
+    const shownBefore = screen.getByTestId('unmerge-stations-shown-before');
+    expect(accessibleText(shownBefore)).toBe(
+      'North Passage showed Main Line / 3 here through a loop closure; it will show 0.',
+    );
+    expect(pillKinds(shownBefore)).toEqual(['line', 'station']);
+
+    const elsewhere = screen.getByTestId(`unmerge-stations-shown-elsewhere-${MAIN}-5`);
+    expect(said(screen.getByTestId('unmerge-stations-shown-elsewhere'))).toContain(
+      'Elsewhere, a loop closure or a merge the detach makes changes what these stations show:',
+    );
+    expect(accessibleText(elsewhere)).toBe('Main Line: North Passage / 0 where it showed Main Line / 3');
+    expect(pillKinds(elsewhere)).toEqual(['line', 'station', 'station']);
+
+    const hidden = screen.getByTestId('unmerge-stations-comments-hidden-13');
+    expect(accessibleText(hidden)).toBe('Main Line / 3\'s comment ("White line") is hidden. Undo brings it back.');
+    expect(pillKinds(hidden)).toEqual(['station']);
+
+    // Notices appear after the naming summary and before the explanation.
+    const follows = (first: HTMLElement, second: HTMLElement) =>
+      (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(follows(screen.getByTestId('unmerge-stations-naming'), shownBefore)).toBe(true);
+    expect(follows(shownBefore, screen.getByTestId('unmerge-stations-shown-elsewhere'))).toBe(true);
+    expect(follows(screen.getByTestId('unmerge-stations-shown-elsewhere'), screen.getByTestId('unmerge-stations-comments-hidden'))).toBe(true);
+    expect(follows(screen.getByTestId('unmerge-stations-comments-hidden'), screen.getByTestId('unmerge-stations-explain'))).toBe(true);
+  });
+
+  it("shows the keeper line's shown_before notice when the loop closure moves with the detached line", async () => {
+    const lines = [
+      { line_id: MAIN, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+      { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [] },
+    ];
+    invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) =>
+      args.lineId === MAIN
+        ? { ...KEEPS, lines, shown_before: { id: 13, name: '3', home_line: MAIN } }
+        : { ...RESTORES, lines },
+    );
+    openOn(slot(MAIN, 3), slot(NORTH, 0));
+    const shownBefore = await screen.findByTestId('unmerge-stations-shown-before');
+    expect(accessibleText(shownBefore)).toBe(
+      'Main Line showed Main Line / 3 here through a loop closure; it will show 3.',
+    );
+  });
+
+  it('shows both shown_before notices without duplicate test ids when both lines change at the junction', async () => {
+    const lines = [
+      { line_id: MAIN, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+      { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [] },
+    ];
+    invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) =>
+      args.lineId === MAIN
+        ? { ...KEEPS, lines, shown_before: { id: 13, name: '3', home_line: MAIN } }
+        : { ...RESTORES, lines, shown_before: { id: 13, name: '3', home_line: MAIN } },
+    );
+    openOn(slot(MAIN, 3), slot(NORTH, 0));
+    expect(await screen.findByTestId('unmerge-stations-shown-before')).toBeInTheDocument();
+    expect(accessibleText(screen.getByTestId(`unmerge-stations-shown-before-${NORTH}`))).toBe(
+      'North Passage showed Main Line / 3 here through a loop closure; it will show 0.',
+    );
+    expect(accessibleText(screen.getByTestId(`unmerge-stations-shown-before-${MAIN}`))).toBe(
+      'Main Line showed Main Line / 3 here through a loop closure; it will show 3.',
+    );
+  });
+
+  it('updates shown_before and shown_elsewhere when the user switches a collision answer', async () => {
+    const collision = {
+      line_id: NORTH,
+      name: '0',
+      letter: { station: { id: 9, name: '0', home_line: NORTH }, to: '0a' },
+      alternative: { station: { id: 29, name: '0', home_line: NORTH }, to: '0a' },
+    };
+    const lines = [
+      { line_id: MAIN, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+      { line_id: NORTH, name: '0a', station_id: 9, comes_off: true, joined_with: [] },
+    ];
+    const shownElsewhere = [
+      {
+        station: slot(MAIN, 5),
+        before: { id: 13, name: '3', home_line: MAIN },
+        after: { id: 9, name: '0a', home_line: NORTH },
+      },
+    ];
+    invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) =>
+      args.lineId === MAIN
+        ? { ...KEEPS, name: '0a', lines, collisions: [collision], shown_elsewhere: shownElsewhere }
+        : {
+            ...RESTORES,
+            name: '0a',
+            lines,
+            collisions: [collision],
+            shown_before: { id: 13, name: '3', home_line: MAIN },
+            shown_elsewhere: shownElsewhere,
+          },
+    );
+    openOn(slot(MAIN, 3), slot(NORTH, 0));
+    expect(accessibleText(await screen.findByTestId('unmerge-stations-shown-before'))).toBe(
+      'North Passage showed Main Line / 3 here through a loop closure; it will show 0a.',
+    );
+    expect(accessibleText(screen.getByTestId(`unmerge-stations-shown-elsewhere-${MAIN}-5`))).toBe(
+      'Main Line: North Passage / 0a where it showed Main Line / 3',
+    );
+    fireEvent.click(screen.getByTestId('unmerge-stations-collision-0-alternative'));
+    expect(accessibleText(screen.getByTestId('unmerge-stations-shown-before'))).toBe(
+      'North Passage showed Main Line / 3 here through a loop closure; it will show 0.',
+    );
+    expect(accessibleText(screen.getByTestId(`unmerge-stations-shown-elsewhere-${MAIN}-5`))).toBe(
+      'Main Line: North Passage / 0 where it showed Main Line / 3',
+    );
   });
 });
 

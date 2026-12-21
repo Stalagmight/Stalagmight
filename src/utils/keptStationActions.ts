@@ -35,7 +35,8 @@ function blockedAfterPreview(): boolean {
 
 /** Whether a detach must be asked (RS 7): something comes back, other lines
  *  come off with it or keep another station, the line shows another name
- *  than a loop closure made it show, or a name would repeat. */
+ *  than a loop closure made it show, a station elsewhere changes what it
+ *  shows, a comment becomes hidden, or a name would repeat. */
 export function detachNeedsDialog(preview: DetachLinePreview): boolean {
   return (
     preview.restored ||
@@ -43,6 +44,8 @@ export function detachNeedsDialog(preview: DetachLinePreview): boolean {
     (preview.together ?? []).length > 0 ||
     (preview.rest_choices ?? []).length > 1 ||
     preview.shown_before !== undefined ||
+    (preview.shown_elsewhere ?? []).length > 0 ||
+    (preview.comments_hidden ?? []).length > 0 ||
     (preview.collisions ?? []).length > 0
   );
 }

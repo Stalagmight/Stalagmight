@@ -55,12 +55,32 @@ beforeEach(() => {
 });
 
 describe('detachNeedsDialog', () => {
-  it('asks when something comes back, comes off together, changes name or collides', () => {
+  it('asks when something comes back, comes off together, changes name or comment, or collides', () => {
     expect(detachNeedsDialog(preview())).toBe(false);
     expect(detachNeedsDialog(preview({ restored: true }))).toBe(true);
     expect(detachNeedsDialog(preview({ kept: true }))).toBe(true);
     expect(detachNeedsDialog(preview({ together: [4] }))).toBe(true);
     expect(detachNeedsDialog(preview({ shown_before: { id: 8, name: '8' } }))).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
+          shown_elsewhere: [
+            {
+              station: { line_id: 1, station_index: 3 },
+              before: { id: 13, name: '3', home_line: 1 },
+              after: { id: 21, name: '1', home_line: 2 },
+            },
+          ],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
+          comments_hidden: [{ id: 13, name: '3', home_line: 1, comment: 'White line' }],
+        }),
+      ),
+    ).toBe(true);
     expect(
       detachNeedsDialog(
         preview({
@@ -79,7 +99,7 @@ describe('detachNeedsDialog', () => {
 });
 
 describe('detachLineAsking', () => {
-  it('detaches at once when nothing comes back', async () => {
+  it('detaches at once when nothing comes back and no names or comments change', async () => {
     invokeIpc.mockResolvedValue(preview());
     await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('done');
     expect(invokeIpc).toHaveBeenCalledWith('preview_detach_line', { stationRef: MAIN, lineId: SIDE.line_id }, expect.anything());
@@ -89,6 +109,42 @@ describe('detachLineAsking', () => {
 
   it('opens Detach Line from Station on that line when its own station comes back', async () => {
     invokeIpc.mockResolvedValue(preview({ restored: true }));
+    await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('unmerge-stations', {
+      stationRef: MAIN,
+      mergedStations: [SIDE],
+      chosenLine: SIDE.line_id,
+    });
+    expect(unmergeStationPair).not.toHaveBeenCalled();
+  });
+
+  it('opens Detach Line from Station when another station changes identity elsewhere', async () => {
+    invokeIpc.mockResolvedValue(
+      preview({
+        shown_elsewhere: [
+          {
+            station: { line_id: 1, station_index: 3 },
+            before: { id: 13, name: '3', home_line: 1 },
+            after: { id: 21, name: '1', home_line: 2 },
+          },
+        ],
+      }),
+    );
+    await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('unmerge-stations', {
+      stationRef: MAIN,
+      mergedStations: [SIDE],
+      chosenLine: SIDE.line_id,
+    });
+    expect(unmergeStationPair).not.toHaveBeenCalled();
+  });
+
+  it('opens Detach Line from Station when a comment would be hidden', async () => {
+    invokeIpc.mockResolvedValue(
+      preview({
+        comments_hidden: [{ id: 13, name: '3', home_line: 1, comment: 'White line' }],
+      }),
+    );
     await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('asked');
     expect(openDialog).toHaveBeenCalledWith('unmerge-stations', {
       stationRef: MAIN,
