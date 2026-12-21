@@ -374,11 +374,12 @@ pub struct StationName {
 /// - Every position of a junction has the same `x` and `y`. Legacy per-section
 ///   manual moves of an old file are applied (`z` can then differ per
 ///   section).
-/// - Horizontal georeference: the [`Survey::frame_datum`] station is the origin.
-///   Another station's latitude/longitude is the frame datum's, moved by
-///   `(x - frame.x)` metres east and `(y - frame.y)` metres north on the WGS84
-///   ellipsoid's local east/north plane at the frame datum, which is how the app
-///   placed every other datum relative to it.
+/// - Horizontal georeference: the [`Survey::frame_datum`]'s GPS is the local
+///   frame origin `(0, 0)` (solver v1). Every anchored station's
+///   latitude/longitude is the frame datum's GPS moved by `x` metres east and
+///   `y` metres north on the WGS84 ellipsoid's local east/north plane at the
+///   frame datum, preserving any non-zero correction recorded on the frame
+///   datum itself and matching the app's own geometry.
 /// - Only a station whose [`StationPosition::anchor`] is `Some` sits in a
 ///   component tied to a datum. A floating component (`anchor: None`) is placed
 ///   wherever the user put it, so its georeference is not meaningful.

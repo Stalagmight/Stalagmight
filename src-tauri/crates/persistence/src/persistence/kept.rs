@@ -372,8 +372,10 @@ pub(crate) fn settle<E>(
     let lettered = project.letter_collisions_with(move || pairs);
     in_time()?;
     let mut homes = HomeLines::default();
-    let (names, comments_hidden, lines) = slot_changes(project, before, &mut homes, in_time)?;
-    let closures_keep_both = closures_keep_both(project, &refused, &mut homes, in_time)?;
+    let (names, comments_hidden, lines, mut notice_bytes) =
+        slot_changes(project, before, &mut homes, in_time)?;
+    let closures_keep_both =
+        closures_keep_both(project, &refused, &mut homes, &mut notice_bytes, in_time)?;
     Ok(Settled {
         closures_archived,
         lettered,
@@ -470,22 +472,28 @@ fn has_text(comment: Option<&Arc<str>>) -> bool {
 /// is hidden when the slot showed text that it no longer shows.
 #[expect(
     clippy::type_complexity,
-    reason = "the three notice lists, returned together as they are built together"
+    reason = "the three notice lists plus tracked byte count, returned together as they are built together"
 )]
 fn slot_changes<E>(
     project: &Project,
     before: &Before,
     homes: &mut HomeLines,
     in_time: InTime<'_, E>,
-) -> Result<(Vec<NameChange>, Vec<CommentHidden>, Vec<String>), E> {
+) -> Result<(Vec<NameChange>, Vec<CommentHidden>, Vec<String>, usize), E> {
     let topology = project.topology();
     let index = project.shown_index();
     let mut labels: BTreeMap<LineId, String> = BTreeMap::new();
-    let mut label = |line: LineId| {
+    let label = |labels: &mut BTreeMap<LineId, String>, line: LineId| -> String {
         labels
             .entry(line)
             .or_insert_with(|| project.line_label_of(line))
             .clone()
+    };
+    let label_len = |labels: &mut BTreeMap<LineId, String>, line: LineId| -> usize {
+        labels
+            .entry(line)
+            .or_insert_with(|| project.line_label_of(line))
+            .len()
     };
     let mut names = Vec::new();
     let mut comments = Vec::new();
@@ -507,17 +515,26 @@ fn slot_changes<E>(
             let comment_hidden =
                 has_text(was.comment.as_ref()) && now.comment.as_deref() != was.comment.as_deref();
             if name_changed {
-                let entry_bytes = was.name.len().saturating_add(now.name.len());
+                let lettered = identity == was.identity;
+                let kept_line_id = (!lettered).then(|| homes.of(project, identity)).flatten();
+                let line_len = label_len(&mut labels, line.id);
+                let kept_line_len = kept_line_id.map_or(0, |id| label_len(&mut labels, id));
+                let entry_bytes = was
+                    .name
+                    .len()
+                    .saturating_add(now.name.len())
+                    .saturating_add(line_len)
+                    .saturating_add(kept_line_len);
                 if notice_bytes.saturating_add(entry_bytes) <= MAX_NOTICE_BYTES {
                     notice_bytes = notice_bytes.saturating_add(entry_bytes);
-                    let lettered = identity == was.identity;
-                    let kept_line_id = (!lettered).then(|| homes.of(project, identity)).flatten();
+                    let line_label = label(&mut labels, line.id);
+                    let kept_line = kept_line_id.map(|id| label(&mut labels, id));
                     names.push(NameChange {
-                        line: label(line.id),
+                        line: line_label,
                         from: was.name.to_string(),
                         to: now.name.clone(),
                         lettered,
-                        kept_line: kept_line_id.map(&mut label),
+                        kept_line,
                         line_id: line.id,
                         kept_line_id,
                         from_identity: was.identity,
@@ -526,11 +543,13 @@ fn slot_changes<E>(
                 }
             }
             if comment_hidden {
-                let entry_bytes = was.name.len();
+                let line_len = label_len(&mut labels, line.id);
+                let entry_bytes = was.name.len().saturating_add(line_len);
                 if notice_bytes.saturating_add(entry_bytes) <= MAX_NOTICE_BYTES {
                     notice_bytes = notice_bytes.saturating_add(entry_bytes);
+                    let line_label = label(&mut labels, line.id);
                     comments.push(CommentHidden {
-                        line: label(line.id),
+                        line: line_label,
                         line_id: line.id,
                         station: was.name.to_string(),
                         identity: was.identity,
@@ -538,14 +557,46 @@ fn slot_changes<E>(
                 }
             }
             if name_changed || comment_hidden {
-                let here = label(line.id);
-                if ordered.insert(here.clone()) {
-                    order.push(here);
+                let line_len = label_len(&mut labels, line.id);
+                let here = labels[&line.id].as_str();
+                if !ordered.contains(here)
+                    && notice_bytes.saturating_add(line_len) <= MAX_NOTICE_BYTES
+                {
+                    notice_bytes = notice_bytes.saturating_add(line_len);
+                    let owned = here.to_owned();
+                    ordered.insert(owned.clone());
+                    order.push(owned);
                 }
             }
         }
     }
-    Ok((names, comments, order))
+    Ok((names, comments, order, notice_bytes))
+}
+
+/// Conservative upper-bound estimate of string bytes allocated by one
+/// [`closure_end_text`] call, computed before formatting so huge station or
+/// line names on many refused closures cannot amplify memory past
+/// [`MAX_NOTICE_BYTES`] (C1).
+fn closure_end_estimated_bytes(
+    project: &Project,
+    node: StationId,
+    via: Option<LineId>,
+    homes: &mut HomeLines,
+    texts: &SlotTexts<'_>,
+) -> usize {
+    let station_len = |id: StationId| project.stations.get(&id).map_or(0, |s| s.name.len());
+    let line_len = |line: Option<LineId>| {
+        line.and_then(|id| project.line(id))
+            .and_then(|l| l.name.as_deref())
+            .map_or(16, str::len)
+    };
+    let shown = texts.shown_index().shown(node);
+    let base = station_len(node)
+        .saturating_add(station_len(shown))
+        .saturating_add(line_len(homes.of(project, node).or(via)))
+        .saturating_add(line_len(homes.of(project, shown)));
+    // Account for both plain text and `ProsePart` copies (at most 4x).
+    base.saturating_mul(4).saturating_add(64)
 }
 
 /// The closures `ids` as the notice names them, each end as the user made
@@ -557,6 +608,7 @@ fn closures_keep_both<E>(
     project: &Project,
     ids: &[ClosureId],
     homes: &mut HomeLines,
+    notice_bytes: &mut usize,
     in_time: InTime<'_, E>,
 ) -> Result<Vec<ClosureKeepsBoth>, E> {
     if ids.is_empty() {
@@ -567,11 +619,18 @@ fn closures_keep_both<E>(
     // `RecordIndex`) once for the pass so unarchived closure ends never rebuild
     // `ShownIndex` per closure.
     let mut texts = SlotTexts::new(project);
-    let mut out = Vec::with_capacity(ids.len());
+    let mut out = Vec::new();
     for c in project.closures.iter().filter(|c| ids.contains(&c.id)) {
         in_time()?;
+        let est = closure_end_estimated_bytes(project, c.a, c.a_via, homes, &texts).saturating_add(
+            closure_end_estimated_bytes(project, c.b, c.b_via, homes, &texts),
+        );
+        if notice_bytes.saturating_add(est) > MAX_NOTICE_BYTES {
+            continue;
+        }
         let (a, a_parts) = closure_end_text(project, c.a, c.a_via, homes, &mut texts);
         let (b, b_parts) = closure_end_text(project, c.b, c.b_via, homes, &mut texts);
+        *notice_bytes = notice_bytes.saturating_add(est);
         out.push(ClosureKeepsBoth {
             a,
             b,

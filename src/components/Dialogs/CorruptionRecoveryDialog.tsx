@@ -179,11 +179,17 @@ export default function CorruptionRecoveryDialog() {
 
       // U-01: if nothing could be rebuilt/exported (including empty `[]` / `{}`),
       // fail cleanly instead of writing empty JSON and showing green "Data Exported".
-      const rawContent = data.fullProjectJson ?? data.linesJson;
-      const trimmed = rawContent?.trim();
-      const hasRecoverableContent =
-        Boolean(trimmed) && trimmed !== '{}' && trimmed !== '[]';
-      if (!hasRecoverableContent || !rawContent) {
+      // Fall back from empty/`{}` `fullProjectJson` to a non-empty `linesJson`.
+      const isNonEmptyPayload = (candidate: string | null | undefined): candidate is string => {
+        const t = candidate?.trim();
+        return Boolean(t) && t !== '{}' && t !== '[]';
+      };
+      const rawContent = isNonEmptyPayload(data.fullProjectJson)
+        ? data.fullProjectJson
+        : isNonEmptyPayload(data.linesJson)
+          ? data.linesJson
+          : null;
+      if (!rawContent) {
         const detail =
           data.errors.length > 0
             ? data.errors.join('\n')

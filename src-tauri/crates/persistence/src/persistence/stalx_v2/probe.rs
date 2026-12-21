@@ -254,11 +254,11 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 }
                 "requires" => {
                     let raw: &RawValue = map.next_value()?;
-                    match capped_strings(raw.get(), CountLimits::default().preserved) {
-                        Ok(list) if list.iter().all(|s| s.len() <= MAX_FEATURE_NAME_BYTES) => {
+                    match capped_feature_names(raw.get(), CountLimits::default().preserved) {
+                        Ok(list) => {
                             self.header.requires = list;
                         }
-                        _ => {
+                        Err(_) => {
                             *self.fatal = true;
                             return Err(de::Error::custom("invalid or oversized requires"));
                         }
@@ -306,6 +306,19 @@ impl<'de> DeserializeSeed<'de> for HeaderVisitor<'_, 'de> {
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
         d.deserialize_map(self)
     }
+}
+
+/// Parse a `requires` feature-name JSON array, rejecting non-strings,
+/// oversized arrays (> `max`), and oversized feature names
+/// (> `MAX_FEATURE_NAME_BYTES`, H4).
+pub(super) fn capped_feature_names(text: &str, max: usize) -> Result<Vec<String>, String> {
+    let list = capped_strings(text, max)?;
+    if list.iter().any(|s| s.len() > MAX_FEATURE_NAME_BYTES) {
+        return Err(format!(
+            "feature name exceeds {MAX_FEATURE_NAME_BYTES} bytes"
+        ));
+    }
+    Ok(list)
 }
 
 /// Parse a JSON string array with an element cap, stopping before allocating

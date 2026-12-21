@@ -167,23 +167,39 @@ pub fn encode_validated_with_layout(
 
     let undo = match mode {
         Mode::ForPush(PushOptions { byte_cap, .. }) => {
-            let base = out.len() + END.len();
-            if base > byte_cap {
+            let mut base = out.len() + END.len();
+            if base > byte_cap && !extras.ignored_warnings.is_empty() && !undo.is_empty() {
+                // Dead ignores kept alive only by undo entries that would be
+                // trimmed must not cause a spurious `TooLarge` refusal.
+                out.truncate(tail_start);
+                report.ignores_dropped = write_body_tail(&mut out, project, extras, &[&[], &[]])?;
+                base = out.len() + END.len();
+                if base > byte_cap {
+                    return Err(EncodeError::TooLarge {
+                        size: base,
+                        cap: byte_cap,
+                    });
+                }
+                report.history.size_cut = undo.len();
+                &[]
+            } else if base > byte_cap {
                 return Err(EncodeError::TooLarge {
                     size: base,
                     cap: byte_cap,
                 });
+            } else {
+                let kept = fit_newest(undo, byte_cap - base);
+                report.history.size_cut = undo.len() - kept.len();
+                // COR-1 / SIZE-09 / SDB-SYN-5: if byte-cap trimming dropped undo
+                // entries, re-filter `ignored_warnings` against the kept undo slice
+                // so dead ignores never leak into the pushed file or break fixpoint.
+                if report.history.size_cut > 0 && !extras.ignored_warnings.is_empty() {
+                    out.truncate(tail_start);
+                    report.ignores_dropped =
+                        write_body_tail(&mut out, project, extras, &[kept, &[]])?;
+                }
+                kept
             }
-            let kept = fit_newest(undo, byte_cap - base);
-            report.history.size_cut = undo.len() - kept.len();
-            // COR-1 / SIZE-09 / SDB-SYN-5: if byte-cap trimming dropped undo
-            // entries, re-filter `ignored_warnings` against the kept undo slice
-            // so dead ignores never leak into the pushed file or break fixpoint.
-            if report.history.size_cut > 0 && !extras.ignored_warnings.is_empty() {
-                out.truncate(tail_start);
-                report.ignores_dropped = write_body_tail(&mut out, project, extras, &[kept, &[]])?;
-            }
-            kept
         }
         Mode::Normal | Mode::DetachedCopy => undo,
     };
@@ -1122,31 +1138,44 @@ fn entry_after_watermark(entry: &RawJson, watermark: DateTime<Utc>) -> bool {
         .is_some_and(|at| at > watermark)
 }
 
-/// Fast O(1) top-level `"t"` string extraction from a canonical history entry
-/// without parsing its entire ops payload (OPT-12).
+/// Streaming top-level `"t"` string extraction from a history entry without
+/// allocating its `ops` payload: handles both `{"v":2,"t":"..."}` and
+/// `{"t":"..."}` while failing closed (`None`) on duplicate `"t"` keys or
+/// non-string `"t"` values.
 fn extract_top_level_time(text: &str) -> Option<String> {
-    // Canonical history entries start with `{"t":"...` when timed.
-    let bytes = text.as_bytes();
-    if bytes.starts_with(b"{\"t\":\"") {
-        let rest = &bytes[6..];
-        let mut i = 0;
-        while let Some(&b) = rest.get(i) {
-            match b {
-                b'\\' => i += 2,
-                b'"' => {
-                    let slice = &text[5..6 + i + 1];
-                    return serde_json::from_str::<String>(slice).ok();
+    use serde::de::{self, Deserializer as _, IgnoredAny, MapAccess, Visitor};
+    use std::fmt;
+
+    struct TimeOnly;
+    impl<'de> Visitor<'de> for TimeOnly {
+        type Value = Option<String>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a history entry object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut found: Option<String> = None;
+            let mut seen_t = false;
+            while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                if key == "t" {
+                    if seen_t {
+                        return Err(de::Error::duplicate_field("t"));
+                    }
+                    seen_t = true;
+                    found = map.next_value::<Option<String>>()?;
+                } else {
+                    let _: IgnoredAny = map.next_value()?;
                 }
-                _ => i += 1,
             }
+            Ok(found)
         }
     }
-    #[derive(serde::Deserialize)]
-    struct Stamp {
-        #[serde(default)]
-        t: Option<String>,
-    }
-    serde_json::from_str::<Stamp>(text).ok().and_then(|s| s.t)
+
+    let mut de = serde_json::Deserializer::from_str(text);
+    let value = de.deserialize_map(TimeOnly).ok()?;
+    de.end().ok()?;
+    value
 }
 
 /// How many of the oldest undo entries are inherited: at or before

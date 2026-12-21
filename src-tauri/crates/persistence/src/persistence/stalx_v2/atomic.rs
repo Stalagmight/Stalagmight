@@ -503,26 +503,105 @@ pub fn temp_path(dest: &Path) -> PathBuf {
     dest.with_file_name(name)
 }
 
-/// Length-bounded unique sibling temp path (`<prefix>.<pid>.<seq>.tmp` <= 220
-/// bytes) so concurrent writers never clobber each other's in-flight temp file
-/// and long UTF-8 filenames never overflow Linux/Windows `NAME_MAX = 255` (H6).
-fn unique_temp_path(dest: &Path, seq: u64) -> PathBuf {
-    const MAX_PREFIX_BYTES: usize = 180;
+/// Length-bounded unique sibling temp path (`<prefix>.<pid>.<seq>.<rand>.tmp`
+/// <= 255 bytes) so concurrent writers never clobber each other's in-flight
+/// temp file, long UTF-8 filenames never overflow Linux/Windows `NAME_MAX = 255`
+/// (H6), and shared directories resist predictable-name pre-creation DoS.
+fn unique_temp_path(dest: &Path, seq: u64) -> (PathBuf, String) {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher as _, Hasher as _};
+
+    const MAX_COMPONENT_BYTES: usize = 255;
+    let pid = std::process::id();
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(seq);
+    hasher.write_u32(pid);
+    let rand_tag = (hasher.finish() as u32) & 0xffff_ffff;
+    let suffix = format!(".{pid}.{seq}.{rand_tag:08x}.tmp");
+    let max_prefix = MAX_COMPONENT_BYTES.saturating_sub(suffix.len());
     let raw = dest
         .file_name()
         .map(|s| s.to_string_lossy())
         .unwrap_or_default();
-    let prefix = if raw.len() <= MAX_PREFIX_BYTES {
+    let prefix = if raw.len() <= max_prefix {
         raw.as_ref()
     } else {
-        let mut cut = MAX_PREFIX_BYTES;
+        let mut cut = max_prefix;
         while cut > 0 && !raw.is_char_boundary(cut) {
             cut -= 1;
         }
         &raw[..cut]
     };
-    let pid = std::process::id();
-    dest.with_file_name(format!("{prefix}.{pid}.{seq}.tmp"))
+    (
+        dest.with_file_name(format!("{prefix}{suffix}")),
+        prefix.to_owned(),
+    )
+}
+
+/// Remove superseded temp siblings for `dest` after `place()` succeeds:
+/// - legacy `<dest>.tmp` (if not a directory);
+/// - `<prefix>.<pid>.<seq>.<rand>.tmp` from our own PID (safe because
+///   `PathWriteLock` serializes all in-process writers to `dest`), or on Linux
+///   from a dead PID (checked via `/proc/<pid>`), or on Unix any sibling hard
+///   link sharing `dest`'s exact `(dev, ino)` left behind after a crashed
+///   `Guard::Absent` hard-link.
+fn sweep_stale_temps(dest: &Path, legacy_temp: &Path, prefix: &str) {
+    if std::fs::symlink_metadata(legacy_temp).is_ok_and(|m| !m.is_dir()) {
+        let _ = std::fs::remove_file(legacy_temp);
+    }
+    let dir = match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    #[cfg(unix)]
+    let dest_id = {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::symlink_metadata(dest)
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    };
+    let my_pid = std::process::id();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let Some(rest) = name_str
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_prefix('.'))
+            .and_then(|s| s.strip_suffix(".tmp"))
+        else {
+            continue;
+        };
+        let Some(pid_str) = rest.split('.').next() else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        let candidate = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        if meta.is_dir() {
+            continue;
+        }
+        #[cfg(unix)]
+        let same_inode = {
+            use std::os::unix::fs::MetadataExt as _;
+            dest_id.is_some_and(|(dev, ino)| meta.dev() == dev && meta.ino() == ino)
+        };
+        #[cfg(not(unix))]
+        let same_inode = false;
+        #[cfg(target_os = "linux")]
+        let dead_pid = pid != my_pid && !Path::new(&format!("/proc/{pid}")).exists();
+        #[cfg(not(target_os = "linux"))]
+        let dead_pid = false;
+        if pid == my_pid || same_inode || dead_pid {
+            let _ = std::fs::remove_file(&candidate);
+        }
+    }
 }
 
 /// Whether `path` still holds the content `expected` describes: opens `path`
@@ -702,11 +781,11 @@ pub fn write_atomic_slices(
         });
     }
     failpoint(Stage::CreateTemp).map_err(io(Stage::CreateTemp, &legacy_temp))?;
-    let (temp, file) = {
+    let (temp, prefix, file) = {
         let mut attempt = 0u32;
         loop {
             let seq = NEXT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let candidate = unique_temp_path(dest, seq);
+            let (candidate, prefix) = unique_temp_path(dest, seq);
             let mut opts = OpenOptions::new();
             opts.write(true).create_new(true);
             #[cfg(unix)]
@@ -715,7 +794,7 @@ pub fn write_atomic_slices(
                 opts.mode(0o600);
             }
             match opts.open(&candidate) {
-                Ok(file) => break (candidate, file),
+                Ok(file) => break (candidate, prefix, file),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
                     attempt += 1;
                 }
@@ -750,10 +829,8 @@ pub fn write_atomic_slices(
         return Err(error);
     }
     // Now that `dest` holds the new save, sweep any leftover legacy `<dest>.tmp`
-    // (a regular file or symlink from a prior interrupted save or hard-link).
-    if std::fs::symlink_metadata(&legacy_temp).is_ok_and(|m| !m.is_dir()) {
-        let _ = std::fs::remove_file(&legacy_temp);
-    }
+    // and any stale same-PID, dead-PID, or same-inode temp siblings.
+    sweep_stale_temps(dest, &legacy_temp, &prefix);
     sync_parent(dest);
     let modified = std::fs::metadata(dest).and_then(|m| m.modified()).ok();
     Ok(Fingerprint {

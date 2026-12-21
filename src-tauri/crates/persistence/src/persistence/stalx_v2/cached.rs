@@ -455,11 +455,13 @@ fn check_requires(top: &[Member<'_>]) -> RequiresStatus {
     let Some(raw) = find(top, "requires") else {
         return RequiresStatus::Known;
     };
-    let requires =
-        match super::probe::capped_strings(raw.get(), super::CountLimits::default().preserved) {
-            Ok(list) => list,
-            Err(message) => return RequiresStatus::Malformed(message),
-        };
+    let requires = match super::probe::capped_feature_names(
+        raw.get(),
+        super::CountLimits::default().preserved,
+    ) {
+        Ok(list) => list,
+        Err(message) => return RequiresStatus::Malformed(message),
+    };
     if let Some(unknown) = requires
         .into_iter()
         .find(|f| !KNOWN_FEATURES.contains(&f.as_str()))

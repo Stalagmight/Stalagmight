@@ -101,4 +101,25 @@ describe('CorruptionRecoveryDialog handleSalvage (U-01)', () => {
       '{"format":"stalx","version":2}',
     );
   });
+
+  it('falls back to non-empty linesJson when fullProjectJson is empty object', async () => {
+    invokeIpc.mockResolvedValueOnce({
+      lineCount: 1,
+      shotCount: 1,
+      mergeCount: 0,
+      linesJson: '[{"name":"L1"}]',
+      fullProjectJson: '{}',
+      errors: [],
+    });
+    saveDialog.mockResolvedValueOnce('/tmp/lines.json');
+    writeTextFile.mockResolvedValueOnce(undefined);
+
+    render(<CorruptionRecoveryDialog />);
+    fireEvent.click(screen.getByTestId('recovery-export-salvage'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Data Exported')).toBeTruthy();
+    });
+    expect(writeTextFile).toHaveBeenCalledWith('/tmp/lines.json', '[{"name":"L1"}]');
+  });
 });

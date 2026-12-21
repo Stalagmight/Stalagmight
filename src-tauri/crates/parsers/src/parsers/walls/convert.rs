@@ -636,9 +636,11 @@ pub fn convert_walls_to_import_configs(
                     }
                     Some(_) => {
                         for (shot, &idx) in shots.iter_mut().zip(chain.iter()) {
-                            let correction = survey.vectors[idx].azimuth_correction;
-                            shot.azimuth_in = round_survey_azimuth(shot.azimuth_in + correction);
-                            shot.azimuth_out = round_survey_azimuth(shot.azimuth_out + correction);
+                            let v = &survey.vectors[idx];
+                            shot.azimuth_in =
+                                round_survey_azimuth(v.azimuth_in + v.azimuth_correction);
+                            shot.azimuth_out =
+                                round_survey_azimuth(v.azimuth_out + v.azimuth_correction);
                         }
                         ImportReceipt::push_capped_warning(
                             &mut chain_landed_warnings,

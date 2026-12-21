@@ -1302,19 +1302,31 @@ impl AppState {
                     }
                 };
                 // FC-1 / H5: if fast-forward pulled a newer-version read-only
-                // tip, always unwind the lock using the post-FF generation
-                // (`entry_gen + 1`) so it is released (or recorded unbound on
-                // transient network failure) instead of permanently stranded.
-                if self.with_file(|file| file.extras.read_only.is_some()) {
-                    let err = SpeleoDbError::Io(
-                        "The latest revision was made with a newer Stalagmight; it is open read-only and cannot be edited"
-                            .to_owned(),
-                    );
+                // tip, verify under the `project` lock (same generation as the
+                // fast-forward commit) and unwind the lock respecting
+                // `keep_lock_on_unwind` so we release a lock acquired here
+                // without ever releasing an inherited lock held by another
+                // session of this account.
+                let ff_gen = entry_gen.wrapping_add(1);
+                let ff_read_only = {
+                    let _project = self
+                        .project
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    self.speleodb_session_generation() == ff_gen
+                        && self.with_file(|file| file.extras.read_only.is_some())
+                };
+                if ff_read_only {
+                    let err = SpeleoDbError::Io(format!(
+                        "{}: The latest revision was made with a newer Stalagmight; \
+                         it is open read-only and cannot be edited",
+                        super::open_file::READ_ONLY_FILE_CODE
+                    ));
                     self.speleodb_unwind_unless_kept(
-                        false,
+                        keep_lock_on_unwind,
                         Some(&err),
                         &unwind_params,
-                        entry_gen.wrapping_add(1),
+                        ff_gen,
                     );
                     return Err(local_dto(err));
                 }

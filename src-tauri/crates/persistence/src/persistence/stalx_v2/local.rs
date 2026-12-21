@@ -74,10 +74,11 @@ pub fn rename_project(original: &[u8], name: &str) -> Result<Vec<u8>, EncodeErro
     let text = complete_v2(original)?;
     let top = top_members(text)?;
     if let Some((_, raw)) = top.iter().find(|(k, _)| k == "requires") {
-        // Strict and capped: a malformed or oversized list must not allocate
-        // unbounded strings or read as "requires nothing" (ROBUST-07).
+        // Strict and capped: a malformed or oversized list or feature slug must
+        // not allocate unbounded strings or read as "requires nothing"
+        // (ROBUST-07 / H4).
         let requires =
-            super::probe::capped_strings(raw.get(), super::CountLimits::default().preserved)
+            super::probe::capped_feature_names(raw.get(), super::CountLimits::default().preserved)
                 .map_err(|message| {
                     EncodeError::Original(DecodeError::BadValue {
                         at: "the requires member".to_string(),
@@ -161,6 +162,21 @@ pub(super) fn complete_v2(original: &[u8]) -> Result<&str, EncodeError> {
 pub(super) fn top_members(text: &str) -> Result<Vec<Member<'_>>, EncodeError> {
     let top = members(text, MAX_SMALL_MEMBERS)
         .map_err(|e| EncodeError::Original(e.into_decode("the file", text, text)))?;
+    // Enforce the same header-before-body ordering contract as `decode.rs` (H7)
+    // so `rename_project`/`rewrite_local` never promote a smuggled post-body
+    // header member (such as `speleodb` or `local`) into the canonical header.
+    let mut seen_body = false;
+    for (key, _) in &top {
+        let k = key.as_ref();
+        if BODY_KEYS.contains(&k) || matches!(k, "history" | "end") {
+            seen_body = true;
+        } else if seen_body && HEADER_KEYS.contains(&k) {
+            return Err(EncodeError::Original(DecodeError::BadValue {
+                at: "the file".to_string(),
+                message: format!("header member \"{k}\" must appear before survey body members"),
+            }));
+        }
+    }
     let end = top
         .iter()
         .find(|(k, _)| k == "end")
@@ -231,6 +247,21 @@ fn write_header(
     }
     Ok(())
 }
+
+pub(super) const HEADER_KEYS: [&str; 12] = [
+    "format",
+    "version",
+    "solver",
+    "requires",
+    "conventions",
+    "generator",
+    "summary",
+    "project",
+    "settings",
+    "counters",
+    "speleodb",
+    "local",
+];
 
 pub(super) const BODY_KEYS: [&str; 8] = [
     "sections",

@@ -981,10 +981,11 @@ impl AppState {
         // policy and the history cutoff describe one instant. The policy is the open
         // link's (the project's own undo mode, #303); the encoder backs it up with the
         // link it writes.
-        let (snapshot, snapshot_newest, snapshot_revision) = {
+        let (snapshot, snapshot_newest, snapshot_revision, snapshot_dirty_seq) = {
             let project = self.speleodb_push_project_guard(generation)?;
             let snapshot_revision = self.current_revision();
-            let mut extras = self.with_file(|file| file.extras.clone());
+            let (mut extras, snapshot_dirty_seq) =
+                self.with_file(|file| (file.extras.clone(), file.dirty_seq));
             let keep_undo = self
                 .undo_policy_for(self.speleo_link().as_ref())
                 .pushes_history();
@@ -1006,7 +1007,7 @@ impl AppState {
                 client::SERVER_UPLOAD_LIMIT_BYTES,
             )
             .map_err(|e| dto_for_error(Endpoint::UploadStalx, &e))?;
-            (snapshot, newest, snapshot_revision)
+            (snapshot, newest, snapshot_revision, snapshot_dirty_seq)
         };
         let undo_history_omitted = snapshot.undo_history_omitted;
         // Plan 12.1: only a version 2 body can be refused for being one.
@@ -1089,6 +1090,7 @@ impl AppState {
                 let landed_bytes = new_base.is_some().then_some(snapshot.bytes.as_slice());
                 let head = new_base.clone();
                 let project = self.speleodb_push_project_guard(generation)?;
+                let current_dirty_seq = self.with_file(|file| file.dirty_seq);
                 self.speleodb_record_landing(project.as_ref(), landed_bytes, |l| {
                     // NEVER let a successful push move BASE BACKWARD. A None BASE
                     // over a dirty copy fences straight to Diverged, then walks the
@@ -1117,10 +1119,13 @@ impl AppState {
                              rather than resetting it to the empty-repo sentinel"
                         );
                     }
-                    // SDB-SYN-2: require BOTH monotonic revision equality and
-                    // push-start wall-clock fence so backwards NTP/VM clock
-                    // jumps during an in-flight upload never clear unpushed edits.
+                    // SDB-SYN-2: require monotonic revision + file.dirty_seq
+                    // equality (covers both survey edits and warning-ignore
+                    // mutations) AND push-start wall-clock fence so backwards
+                    // NTP/VM clock jumps during an in-flight upload never clear
+                    // unpushed edits.
                     if self.current_revision() == snapshot_revision
+                        && current_dirty_seq == snapshot_dirty_seq
                         && sync::edits_captured_by_push(
                             l.last_edit_at.as_deref(),
                             Some(&push_start),
@@ -1177,11 +1182,13 @@ impl AppState {
                     );
                     // The server holds exactly what went up, at BASE.
                     let project = self.speleodb_push_project_guard(generation)?;
+                    let current_dirty_seq = self.with_file(|file| file.dirty_seq);
                     self.speleodb_record_landing(
                         project.as_ref(),
                         Some(snapshot.bytes.as_slice()),
                         |l| {
                             if self.current_revision() == snapshot_revision
+                                && current_dirty_seq == snapshot_dirty_seq
                                 && sync::edits_captured_by_push(
                                     l.last_edit_at.as_deref(),
                                     Some(&push_start),

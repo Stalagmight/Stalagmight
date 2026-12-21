@@ -183,7 +183,7 @@ impl PreparedDownload {
         self.extras.local.speleodb.base_survey = None;
         self.extras.local.speleodb.base_survey_edit = None;
         let rewrite = |src: &[u8], extras: &Extras| {
-            if self.history_dropped.is_some() {
+            if self.extras.read_only.is_some() || self.history_dropped.is_some() {
                 rewrite_local_keeping_history(src, extras)
             } else {
                 rewrite_local(src, extras)

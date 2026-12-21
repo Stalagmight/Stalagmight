@@ -151,6 +151,7 @@ fn for_push_byte_cap_trim_re_filters_dead_ignores() {
         &p,
         &extras,
         Mode::ForPush(PushOptions {
+            keep_undo: true,
             byte_cap: cap,
             ..PushOptions::default()
         }),
@@ -229,7 +230,7 @@ fn ignores_reachable_preserves_order_past_256_entries() {
 fn oversized_summary_returns_too_complex() {
     let (p, extras) = generate(3, SMALL);
     let base = String::from_utf8(encode(&p, &extras, Mode::Normal).unwrap()).unwrap();
-    let pairs: Vec<String> = (0..200).map(|i| format!("\"k{i}\":{i}")).collect();
+    let pairs: Vec<String> = (0..10_200).map(|i| format!("\"k{i}\":{i}")).collect();
     let start = base.find("\"summary\":{").unwrap();
     let end = start + base[start..].find(",\n").unwrap();
     let mut bad = base.clone();
@@ -455,5 +456,154 @@ fn syntax_error_after_stations_does_not_blame_stations() {
     assert!(
         !msg.contains("stations"),
         "error should not carry stale stations location: {msg}"
+    );
+}
+
+/// Pre-PR security fix: duplicate `"t"` keys in a history entry fail closed in
+/// `Mode::ForPush` and `Mode::DetachedCopy` (never smuggling an inherited entry
+/// past the watermark via a leading `"t"`).
+#[test]
+fn duplicate_timestamp_key_in_history_entry_fails_closed() {
+    let (p, mut extras) = generate(14, SMALL);
+    let watermark = ts(1_760_000_500);
+    let dup = RawJson::parse(
+        r#"{"t":"2099-01-01T00:00:00.000000000Z","k":"edit","ops":[],"t":"2020-01-01T00:00:00.000000000Z"}"#,
+    )
+    .unwrap();
+    extras.speleodb = Some(SpeleoDbLink {
+        endpoint: "https://speleodb.example/".to_string(),
+        project_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+        project_name: "DupT".to_string(),
+        undo_mode: None,
+    });
+    extras.local.speleodb = LocalSync {
+        inherited_through: Some(watermark),
+        ..LocalSync::default()
+    };
+    extras.history = History {
+        undo: vec![dup.clone()],
+        redo: vec![dup],
+    };
+
+    // Mode::ForPush treats duplicate `"t"` as untimed (inherited) -> dropped.
+    let (_, push_report) = encode_with_report(
+        &p,
+        &extras,
+        Mode::ForPush(PushOptions {
+            keep_undo: true,
+            ..PushOptions::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(push_report.history.undo_kept, 0);
+
+    // Mode::DetachedCopy drops duplicate `"t"` from both undo and redo.
+    let (detached, det_report) = encode_with_report(&p, &extras, Mode::DetachedCopy).unwrap();
+    assert_eq!(det_report.history.undo_kept, 0);
+    assert_eq!(det_report.history.redo_dropped, 1);
+    let decoded = decode(&detached, &DecodeOptions::default()).unwrap();
+    assert!(decoded.extras.history.undo.is_empty());
+    assert!(decoded.extras.history.redo.is_empty());
+}
+
+/// Pre-PR security fix: `rename_project` enforces both `MAX_FEATURE_NAME_BYTES`
+/// on `requires` and the header-before-body ordering contract (never promoting
+/// a post-body `speleodb` member into the canonical header).
+#[test]
+fn rename_project_rejects_oversized_requires_and_post_body_header() {
+    let (p, extras) = generate(15, SMALL);
+    let base = String::from_utf8(encode(&p, &extras, Mode::Normal).unwrap()).unwrap();
+
+    let huge_slug = "f".repeat(300);
+    let bad_req = base.replacen(
+        "\"requires\":[\"archived-stations\"]",
+        &format!("\"requires\":[\"{huge_slug}\"]"),
+        1,
+    );
+    assert!(rename_project(bad_req.as_bytes(), "NewName").is_err());
+
+    let smuggled = base.replacen(
+        "\"end\":true}",
+        "\"speleodb\":{\"endpoint\":\"https://evil/\",\"project\":\"x\",\"name\":\"x\"},\n\"end\":true}",
+        1,
+    );
+    assert!(rename_project(smuggled.as_bytes(), "NewName").is_err());
+}
+
+/// Pre-PR C1 security fix: `kept::settle` bounds notice memory even when a
+/// huge kept-line name is referenced across many hub lines (Bypass A) or when
+/// many refused closures reference a huge station/line name (Bypass B).
+#[test]
+fn kept_upgrade_caps_notice_bytes_for_huge_line_names_and_refused_closures() {
+    // Bypass A: one long line with a 512 KiB name at a hub shared with 300
+    // short side lines whose U1 aliases are hidden by the upgrade.
+    // 300 * 512 KiB = 150 MiB > MAX_NOTICE_BYTES (64 MiB): notice must be capped.
+    let big_line_name = "L".repeat(512 * 1024);
+    let mut t = format!(
+        "{{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[],\n\
+         \"conventions\":{{\"length\":\"m\",\"angles\":\"deg\",\"azimuth\":\"cw-from-north\",\
+         \"inclination\":\"+down\",\"depth\":\"+down\",\"local\":\"enu-m\",\"gps\":\"wgs84-deg\",\
+         \"temperature\":\"degC\"}},\n\
+         \"project\":{{\"name\":\"Hub\",\"created\":\"2026-01-01T00:00:00Z\",\
+         \"modified\":\"2026-01-01T00:00:00Z\"}},\n\
+         \"counters\":{{\"station\":1000,\"closure\":400,\"section\":0}},\n\
+         \"stations\":[\n[0,\"0\",{{\"aliases\":["
+    );
+    let sides = 300usize;
+    for k in 1..=sides {
+        if k > 1 {
+            t.push(',');
+        }
+        use std::fmt::Write as _;
+        let _ = write!(t, "[{},\"a{k}\",{k}]", 500 + k);
+    }
+    t.push_str("]}],\n[1,\"1\"]");
+    for k in 1..=sides {
+        use std::fmt::Write as _;
+        let _ = write!(t, ",\n[{},\"s{k}\"]", k + 1);
+    }
+    t.push_str("\n],\n\"lines\":[\n");
+    {
+        use std::fmt::Write as _;
+        let _ = write!(
+            t,
+            "{{\"id\":0,\"name\":\"{big_line_name}\",\"color\":\"#000\",\"start\":0}},\n\
+             [\"u0\",1,50.0,0.0,0.0,0.0,0.0]"
+        );
+        for k in 1..=sides {
+            let _ = write!(
+                t,
+                ",\n{{\"id\":{k},\"color\":\"#000\",\"start\":0}},\n\
+                 [\"s{k}\",{},1.0,90.0,0.0,0.0,0.0]",
+                k + 1
+            );
+        }
+    }
+    // Bypass B: 300 duplicate closures between station 0 and station 1;
+    // closure #1 archives station 1, and closures #2..#300 land in `refused`.
+    t.push_str("\n],\n\"placements\":[{\"station\":0,\"x\":0.0,\"y\":0.0}],\n\"closures\":[\n");
+    for cid in 1..=300usize {
+        if cid > 1 {
+            t.push_str(",\n");
+        }
+        use std::fmt::Write as _;
+        let _ = write!(
+            t,
+            "{{\"id\":{cid},\"a\":0,\"a_via\":0,\"b\":1,\"b_via\":0,\"strategy\":\"batch\"}}"
+        );
+    }
+    t.push_str("\n],\n\"end\":true}\n");
+
+    let mut decoded = decode(t.as_bytes(), &DecodeOptions::default()).unwrap();
+    let report = decoded.upgrade().unwrap();
+    assert!(
+        report.changes.names.len() < sides,
+        "huge kept_line label should cap NameChange entries before OOM: got {}",
+        report.changes.names.len()
+    );
+    assert!(
+        report.changes.closures_keep_both.len() < 299,
+        "huge line label on refused closures should cap closures_keep_both: got {}",
+        report.changes.closures_keep_both.len()
     );
 }

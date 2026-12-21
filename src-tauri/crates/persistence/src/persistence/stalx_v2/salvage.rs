@@ -287,9 +287,9 @@ pub(super) fn run(bytes: &[u8]) -> (Option<Project>, SalvageReport) {
                 violations: Vec::new(),
             }
         } else {
-            DecodeError::NewerFeatures {
-                features: vec![reason.to_string()],
-                violations: Vec::new(),
+            DecodeError::BadValue {
+                at: "the file".to_string(),
+                message: reason.to_string(),
             }
         });
         report.extras = Some(doc.extras);
