@@ -625,6 +625,7 @@ export function useKeyboardShortcuts() {
         case 'undo':
           event.preventDefault();
           if (useUIStore.getState().appMode !== 'survey') break;
+          if (!useProjectStore.getState().canUndo) break;
           undo();
           maybeShowToast(action);
           break;
@@ -632,6 +633,7 @@ export function useKeyboardShortcuts() {
         case 'redo':
           event.preventDefault();
           if (useUIStore.getState().appMode !== 'survey') break;
+          if (!useProjectStore.getState().canRedo) break;
           redo();
           maybeShowToast(action);
           break;

@@ -7,6 +7,8 @@ import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { getErrorMessage } from '../../utils/ipc';
 import { setSource } from '../../utils/telemetry';
 import { showBlockedNotice } from '../../utils/blockedNotice';
+import { normalizeShortcut, parseKeyEvent } from '../../utils/shortcuts';
+import { defaultConfig } from '../../types/config';
 import { DisabledReason } from '../common/DisabledReason';
 import { BackendProse } from '../common/Prose';
 import { formatDate, formatRelativeTime, formatNumber } from '../../i18n/format';
@@ -287,6 +289,8 @@ export default function UndoHistoryDropdown({
   const modeLabel = mode === 'undo' ? t('undo.actions.undo') : t('undo.actions.redo');
   const [isOpen, setIsOpen] = useState(false);
   const [items, setItems] = useState<UndoHistoryItem[]>([]);
+  const itemsRef = useRef<UndoHistoryItem[]>(items);
+  itemsRef.current = items;
   // State for preview popup
   const [hoveredItem, setHoveredItem] = useState<UndoHistoryItem | null>(null);
   const [hoveredItemRect, setHoveredItemRect] = useState<DOMRect | null>(null);
@@ -298,14 +302,21 @@ export default function UndoHistoryDropdown({
   // Action queue state for sequential execution
   const [isActionInProgress, setIsActionInProgress] = useState(false);
   const isActionInProgressRef = useRef(false);
-  // Queue entries include action and context for better error messages
+  // Queue entries carry their own direction and context (or resolve latest
+  // direction-specific context at execution time) so opposite-direction
+  // shortcuts never blame the open panel's direction or top entry.
+  type HistoryDirection = 'undo' | 'redo';
+  interface ActionContext {
+    description: string;
+    commandType: string;
+    timestamp: string | null;
+  }
   interface QueuedAction {
+    direction: HistoryDirection;
     action: () => Promise<CommandResult>;
-    context: {
-      description: string;
-      commandType: string;
-      timestamp: string | null;
-    };
+    context?: ActionContext;
+    resolveLatest?: boolean;
+    fallbackDescription?: string;
   }
   const actionQueueRef = useRef<QueuedAction[]>([]);
   // aria-live announcement for remaining action count
@@ -378,26 +389,34 @@ export default function UndoHistoryDropdown({
     setIsOpen(false);
   }, [clearPreviewState]);
 
-  // Fetch stack data and return it (single fetch, no double call)
+  // Fetch stack data for a specific direction
+  const fetchDirectionStack = useCallback(async (direction: HistoryDirection): Promise<UndoHistoryItem[]> => {
+    return direction === 'undo' ? await getUndoStack() : await getRedoStack();
+  }, [getUndoStack, getRedoStack]);
+
+  // Fetch stack data for this dropdown's direction and return it (single fetch, no double call)
   const fetchStack = useCallback(async (): Promise<UndoHistoryItem[]> => {
     try {
-      const stack = mode === 'undo' ? await getUndoStack() : await getRedoStack();
+      const stack = await fetchDirectionStack(mode);
+      itemsRef.current = stack;
       setItems(stack);
       return stack;
     } catch (error) {
       console.error(`Failed to fetch ${mode} stack:`, error);
+      itemsRef.current = [];
       setItems([]);
       return [];
     }
-  }, [mode, getUndoStack, getRedoStack]);
+  }, [mode, fetchDirectionStack]);
 
-  // Build detailed error message with context
+  // Build detailed error message with context for the requested direction
   const buildErrorMessage = useCallback((
     errorReason: string,
-    context: { description: string; commandType: string; timestamp: string | null }
+    context: ActionContext,
+    direction: HistoryDirection
   ): string => {
     const lines: string[] = [];
-    lines.push(t('undo.errors.failedAction', { mode, description: context.description }));
+    lines.push(t('undo.errors.failedAction', { mode: direction, description: context.description }));
     lines.push('');
     lines.push(t('undo.errors.reason', { reason: errorReason }));
     lines.push('');
@@ -406,104 +425,145 @@ export default function UndoHistoryDropdown({
       lines.push(t('undo.errors.timestamp', { timestamp: formatTimestamp(context.timestamp, t) }));
     }
     return lines.join('\n');
-  }, [mode, t]);
+  }, [t]);
 
   // Process the action queue sequentially
   const processQueue = useCallback(async () => {
     // Already processing - the current processor will pick up new items
     if (isActionInProgressRef.current) return;
+    isActionInProgressRef.current = true;
 
-    while (actionQueueRef.current.length > 0) {
-      const { action: nextAction, context } = actionQueueRef.current.shift()!;
-      isActionInProgressRef.current = true;
-      setIsActionInProgress(true);
+    try {
+      while (actionQueueRef.current.length > 0) {
+        const queued = actionQueueRef.current.shift()!;
+        const { direction, action: nextAction, resolveLatest, fallbackDescription } = queued;
+        const actionLabel = direction === 'undo' ? t('undo.actions.undo') : t('undo.actions.redo');
 
-      let result: CommandResult | undefined;
-      try {
-        result = await nextAction();
-      } catch (error) {
-        // Secondary safety net: unexpected thrown exceptions
-        console.error(`Failed to execute queued ${mode} action:`, error);
-        const errorReason = getErrorMessage(error);
-        const errorStack = error instanceof Error ? error.stack : undefined;
+        let context: ActionContext = queued.context ?? {
+          description: fallbackDescription ?? t('undo.singleAction'),
+          commandType: 'unknown',
+          timestamp: null,
+        };
 
-        // Refresh stack so dropdown reflects actual backend state even after error
-        await fetchStack();
+        if (resolveLatest) {
+          const { canUndo: canUndoNow, canRedo: canRedoNow } = useProjectStore.getState();
+          const canPerform = direction === 'undo' ? canUndoNow : canRedoNow;
+          if (!canPerform) {
+            continue;
+          }
 
-        // Clear loading state, keep dropdown open, show error dialog
-        isActionInProgressRef.current = false;
-        setIsActionInProgress(false);
-        actionQueueRef.current = [];
-        openDialog('error', {
-          title: t('undo.errors.failedTitle', { mode: modeLabel }),
-          message: buildErrorMessage(errorReason, context),
-          stackTrace: errorStack,
-        });
-        return;
+          if (direction === mode && itemsRef.current.length > 0) {
+            const firstItem = itemsRef.current[0]!;
+            context = {
+              description: firstItem.description,
+              commandType: firstItem.commandType,
+              timestamp: firstItem.timestamp,
+            };
+          } else {
+            try {
+              const targetStack = await fetchDirectionStack(direction);
+              if (Array.isArray(targetStack)) {
+                if (targetStack.length === 0) {
+                  // Backend confirms the target stack is empty - skip cleanly without error.
+                  continue;
+                }
+                const firstItem = targetStack[0]!;
+                context = {
+                  description: firstItem.description,
+                  commandType: firstItem.commandType,
+                  timestamp: firstItem.timestamp,
+                };
+              }
+            } catch {
+              // Keep direction-neutral fallback context; never reuse the open panel's item.
+            }
+          }
+        }
+
+        setIsActionInProgress(true);
+
+        let result: CommandResult | undefined;
+        try {
+          result = await nextAction();
+        } catch (error) {
+          // Secondary safety net: unexpected thrown exceptions
+          console.error(`Failed to execute queued ${direction} action:`, error);
+          const errorReason = getErrorMessage(error);
+          const errorStack = error instanceof Error ? error.stack : undefined;
+
+          // Refresh stack so dropdown reflects actual backend state even after error
+          await fetchStack();
+
+          // Clear loading state, keep dropdown open, show error dialog
+          actionQueueRef.current = [];
+          openDialog('error', {
+            title: t('undo.errors.failedTitle', { mode: actionLabel }),
+            message: buildErrorMessage(errorReason, context, direction),
+            stackTrace: errorStack,
+          });
+          return;
+        }
+
+        // Primary error path: check CommandResult.success (fail closed: treat missing result as error)
+        if (!result?.success) {
+          console.error(`${direction} action failed:`, result?.error);
+          const errorReason = result?.error ?? t('undo.errors.unknownError');
+
+          // Refresh stack so dropdown reflects actual backend state even after error
+          await fetchStack();
+
+          // Clear loading state, keep dropdown open, show error dialog
+          actionQueueRef.current = [];
+          openDialog('error', {
+            title: t('undo.errors.failedTitle', { mode: actionLabel }),
+            message: buildErrorMessage(errorReason, context, direction),
+          });
+          return;
+        }
+
+        // After action completes successfully, refresh the stack
+        const refreshedStack = await fetchStack();
+
+        // Reset navigation and scroll to top
+        setActiveIndex(0);
+        setHoverIndex(-1);
+        if (scrollContainerRef.current) {
+          if (typeof scrollContainerRef.current.scrollTo === 'function') {
+            scrollContainerRef.current.scrollTo({ top: 0 });
+          } else {
+            scrollContainerRef.current.scrollTop = 0;
+          }
+        }
+
+        // Close-on-empty: if stack is now empty, discard remaining queued actions and hard
+        // close.
+        //
+
+        // local entry is exactly when a history walk reaches a commit boundary, and closing
+        // the panel there hides the pinned control that continues in that same direction.
+        if (refreshedStack.length === 0) {
+          actionQueueRef.current = [];
+          setAnnouncement(t('undo.announcement.none'));
+          hardClose();
+          return;
+        }
+        // Announce remaining item count for screen readers
+        const count = refreshedStack.length;
+        setAnnouncement(t('undo.announcement.remaining', { count, countFormatted: formatNumber(count) }));
       }
-
-      // Primary error path: check CommandResult.success (fail closed: treat missing result as error)
-      if (!result?.success) {
-        console.error(`${mode} action failed:`, result?.error);
-        const errorReason = result?.error ?? t('undo.errors.unknownError');
-
-        // Refresh stack so dropdown reflects actual backend state even after error
-        await fetchStack();
-
-        // Clear loading state, keep dropdown open, show error dialog
-        isActionInProgressRef.current = false;
-        setIsActionInProgress(false);
-        actionQueueRef.current = [];
-        openDialog('error', {
-          title: t('undo.errors.failedTitle', { mode: modeLabel }),
-          message: buildErrorMessage(errorReason, context),
-        });
-        return;
-      }
-
-      // After action completes successfully, refresh the stack
-      const refreshedStack = await fetchStack();
-
-      // Reset navigation and scroll to top
-      setActiveIndex(0);
-      setHoverIndex(-1);
-      if (scrollContainerRef.current) {
-        scrollContainerRef.current.scrollTo({ top: 0 });
-      }
-
-      // Close-on-empty: if stack is now empty, discard remaining queued actions and hard
-      // close.
-      //
-
-      // local entry is exactly when a history walk reaches a commit boundary, and closing
-      // the panel there hides the pinned control that continues in that same direction.
-      if (refreshedStack.length === 0) {
-        actionQueueRef.current = [];
-        isActionInProgressRef.current = false;
-        setIsActionInProgress(false);
-        setAnnouncement(t('undo.announcement.none'));
-        hardClose();
-        return;
-      }
-      // Announce remaining item count for screen readers
-      const count = refreshedStack.length;
-      setAnnouncement(t('undo.announcement.remaining', { count, countFormatted: formatNumber(count) }));
+    } finally {
+      isActionInProgressRef.current = false;
+      setIsActionInProgress(false);
     }
-
-    isActionInProgressRef.current = false;
-    setIsActionInProgress(false);
-  }, [mode, fetchStack, hardClose, openDialog, t, modeLabel, buildErrorMessage]);
+  }, [mode, fetchStack, fetchDirectionStack, hardClose, openDialog, t, buildErrorMessage]);
 
   // Enqueue an action and start processing if idle
-  const enqueueAction = useCallback((
-    action: () => Promise<CommandResult>,
-    context: { description: string; commandType: string; timestamp: string | null }
-  ) => {
+  const enqueueAction = useCallback((queued: QueuedAction) => {
     // Immediately dismiss detail preview popup
     clearPreviewState();
 
-    actionQueueRef.current.push({ action, context });
-    processQueue();
+    actionQueueRef.current.push(queued);
+    void processQueue();
   }, [clearPreviewState, processQueue]);
 
   // Open dropdown with delay
@@ -641,7 +701,11 @@ export default function UndoHistoryDropdown({
       : { description: t('undo.actionIndex', { index }), commandType: 'unknown', timestamp: null };
 
     const action = mode === 'undo' ? undoTo : redoTo;
-    enqueueAction(() => action(index), context);
+    enqueueAction({
+      direction: mode,
+      action: () => action(index),
+      context,
+    });
     // Close dropdown immediately after clicking an item
     hardClose();
   }, [mode, undoTo, redoTo, enqueueAction, hardClose, items, t]);
@@ -827,20 +891,19 @@ export default function UndoHistoryDropdown({
 
     if (isOpenRef.current) {
       // Dropdown is open: perform single undo/redo and refresh (stay open)
-      // Use first item for context (it's what will be undone/redone)
-      const firstItem = items[0];
-      const context = firstItem
-        ? { description: firstItem.description, commandType: firstItem.commandType, timestamp: firstItem.timestamp }
-        : { description: t('undo.singleAction'), commandType: 'unknown', timestamp: null };
-
       const action = mode === 'undo' ? undo : redo;
-      enqueueAction(() => action(), context);
+      enqueueAction({
+        direction: mode,
+        action: () => action(),
+        resolveLatest: true,
+        fallbackDescription: t('undo.singleAction'),
+      });
     } else {
       // Dropdown is not open: delegate to parent via onSingleAction (closed-only path)
       hardClose();
       onSingleAction();
     }
-  }, [mode, undo, redo, enqueueAction, onSingleAction, hardClose, items, t, fetchStack, reason]);
+  }, [mode, undo, redo, enqueueAction, onSingleAction, hardClose, t, fetchStack, reason]);
 
   // Close on Escape - use hardClose and return focus to button
   useEffect(() => {
@@ -878,28 +941,55 @@ export default function UndoHistoryDropdown({
         return;
       }
 
-      const key = event.key.toLowerCase();
-      const isUndoKey = (event.ctrlKey || event.metaKey) && key === 'z' && !event.shiftKey;
-      const isRedoKey = (event.ctrlKey || event.metaKey) && (key === 'y' || (key === 'z' && event.shiftKey));
+      const { activeDialog, screenOccupants, appMode, placementMode } = useUIStore.getState();
+      // Never intercept or dispatch behind a modal dialog or screen occupant (e.g., an open error dialog).
+      if (activeDialog || screenOccupants > 0) {
+        return;
+      }
 
-      if (isUndoKey || isRedoKey) {
+      const normalizedKey = parseKeyEvent(event);
+      if (!normalizedKey || normalizedKey === 'Ctrl' || normalizedKey === 'Alt' || normalizedKey === 'Shift') {
+        return;
+      }
+
+      const shortcuts = useProjectStore.getState().config?.shortcuts;
+      const undoBindings = Array.isArray(shortcuts?.undo) ? shortcuts.undo : defaultConfig.shortcuts.undo;
+      const redoBindings = Array.isArray(shortcuts?.redo) ? shortcuts.redo : defaultConfig.shortcuts.redo;
+      const matches = (bindings: string[]): boolean =>
+        bindings.some((binding) => normalizeShortcut(binding) === normalizedKey);
+
+      const actionDirection: HistoryDirection | null = matches(undoBindings)
+        ? 'undo'
+        : matches(redoBindings)
+          ? 'redo'
+          : null;
+
+      if (actionDirection) {
         // Prevent global keyboard shortcut handler from also firing (double-undo/redo)
         event.stopPropagation();
         event.preventDefault();
 
-        // A chain-only panel has no local action for these shortcuts. Crossing a server
-        // commit boundary remains an explicit click/Enter plus confirmation.
-        if (items.length === 0) return;
+        if (appMode !== 'survey' || placementMode !== null) return;
 
-        // Use first item for context
-        const firstItem = items[0];
-        const context = firstItem
-          ? { description: firstItem.description, commandType: firstItem.commandType, timestamp: firstItem.timestamp }
-          : { description: t('undo.keyboardAction'), commandType: 'unknown', timestamp: null };
+        // Check availability in the requested direction before dispatch (#841 U5).
+        // When the requested stack is empty (e.g. Ctrl+Y while the Undo menu is
+        // open with nothing to redo), stay open and do nothing - no command, no error.
+        const { canUndo: canUndoNow, canRedo: canRedoNow } = useProjectStore.getState();
+        const canPerform = actionDirection === 'undo' ? canUndoNow : canRedoNow;
+        if (!canPerform) return;
 
-        // Perform the appropriate action based on the key pressed
-        const action = isUndoKey ? undo : redo;
-        enqueueAction(() => action(), context);
+        // A chain-only panel has no local action for its own direction. Crossing a
+        // server commit boundary remains an explicit click/Enter plus confirmation.
+        if (actionDirection === mode && itemsRef.current.length === 0) return;
+
+        setSource('keyboard');
+        const action = actionDirection === 'undo' ? undo : redo;
+        enqueueAction({
+          direction: actionDirection,
+          action: () => action(),
+          resolveLatest: true,
+          fallbackDescription: t('undo.keyboardAction'),
+        });
       }
     };
 
@@ -908,7 +998,7 @@ export default function UndoHistoryDropdown({
     return () => {
       document.removeEventListener('keydown', handleShortcut, true);
     };
-  }, [isOpen, undo, redo, enqueueAction, items, t]);
+  }, [isOpen, mode, undo, redo, enqueueAction, t]);
 
   // Close on outside mousedown / external scroll / resize via the shared hook.
   // The whole layer (trigger + absolutely-positioned dropdown) lives inside

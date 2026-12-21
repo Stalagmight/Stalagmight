@@ -218,7 +218,11 @@ async function updateUndoRedoMockConfig(page: Page, config: Partial<MockUndoRedo
  * Helper to create a new project with mock lines/stations.
  * Uses data-testid selectors where available for stability.
  */
-async function createProject(page: Page, name: string): Promise<void> {
+async function createProject(
+  page: Page,
+  name: string,
+  waitForEnabledTestId: 'toolbar-undo-button' | 'toolbar-redo-button' = 'toolbar-undo-button',
+): Promise<void> {
   // Click New Project button - use data-testid or fall back to text selector
   const newProjectBtn = page.getByTestId('new-project-button').or(
     page.locator('button:has-text("New Project"), h3:has-text("New Project")').first()
@@ -248,10 +252,11 @@ async function createProject(page: Page, name: string): Promise<void> {
 
   // Wait for React to re-render with new state - use waitForFunction for reliability
   await page.waitForFunction(
-    () => {
-      const undoBtn = document.querySelector('[data-testid="toolbar-undo-button"]');
-      return undoBtn && !undoBtn.hasAttribute('disabled');
+    (testId) => {
+      const btn = document.querySelector(`[data-testid="${testId}"]`);
+      return btn && !btn.hasAttribute('disabled');
     },
+    waitForEnabledTestId,
     { timeout: 5000 }
   );
 }
@@ -1213,5 +1218,130 @@ test.describe('Undo/Redo Happy Path - Stack Mutation', () => {
     const callsAfterRedo = await getUndoRedoCalls(page);
     expect(callsAfterRedo).toHaveLength(2);
     expect(callsAfterRedo[1]).toEqual({ cmd: 'redo', index: 0 });
+  });
+});
+
+test.describe('Opposite-Direction Shortcuts (#841 U5)', () => {
+  test('Ctrl+Y and Ctrl+Shift+Z in open Undo menu with empty redo stack do nothing and show no error', async ({ page }) => {
+    await setupTauriMocks(page);
+    await page.goto('/');
+    await extendMocksWithUndoRedo(page, {
+      canUndo: true,
+      canRedo: false,
+      undoStack: getMockUndoStack().slice(0, 1),
+      redoStack: [],
+      mutating: true,
+    });
+    await createProject(page, 'U5 Undo Menu Empty Redo');
+
+    const undoButton = page.getByTestId('toolbar-undo-button');
+    const dropdown = page.getByTestId('toolbar-undo-button-dropdown');
+
+    await undoButton.hover();
+    await expect(dropdown).toBeVisible({ timeout: 1000 });
+    await undoButton.focus();
+
+    await page.keyboard.press('Control+Y');
+    await page.keyboard.press('Control+Shift+Z');
+    await page.waitForTimeout(200);
+
+    expect(await getUndoRedoCalls(page)).toEqual([]);
+    await expect(page.getByTestId('error-dialog')).not.toBeVisible();
+    await expect(dropdown).toBeVisible();
+  });
+
+  test('Ctrl+Z in open Redo menu with empty undo stack does nothing and show no error', async ({ page }) => {
+    await setupTauriMocks(page);
+    await page.goto('/');
+    await extendMocksWithUndoRedo(page, {
+      canUndo: false,
+      canRedo: true,
+      undoStack: [],
+      redoStack: getMockRedoStack(),
+      mutating: true,
+    });
+    await createProject(page, 'U5 Redo Menu Empty Undo', 'toolbar-redo-button');
+
+    const redoButton = page.getByTestId('toolbar-redo-button');
+    const dropdown = page.getByTestId('toolbar-redo-button-dropdown');
+
+    await redoButton.hover();
+    await expect(dropdown).toBeVisible({ timeout: 1000 });
+    await redoButton.focus();
+
+    await page.keyboard.press('Control+Z');
+    await page.waitForTimeout(200);
+
+    expect(await getUndoRedoCalls(page)).toEqual([]);
+    await expect(page.getByTestId('error-dialog')).not.toBeVisible();
+    await expect(dropdown).toBeVisible();
+  });
+
+  test('Ctrl+Y in open Undo menu with both stacks populated redoes and refreshes Undo menu', async ({ page }) => {
+    await setupTauriMocks(page);
+    await page.goto('/');
+    await extendMocksWithUndoRedo(page, {
+      undoStack: getMockUndoStack().slice(0, 1),
+      redoStack: getMockRedoStack(),
+      mutating: true,
+    });
+    await createProject(page, 'U5 Both Stacks Redo');
+
+    const undoButton = page.getByTestId('toolbar-undo-button');
+    const dropdown = page.getByTestId('toolbar-undo-button-dropdown');
+
+    await undoButton.hover();
+    await expect(dropdown).toBeVisible({ timeout: 1000 });
+    await undoButton.focus();
+
+    await page.keyboard.press('Control+Y');
+
+    // Redone item moves to the top of the open Undo menu
+    await expect(page.getByTestId('toolbar-undo-button-item-0')).toContainText('Delete line "Old Tunnel"', { timeout: 2000 });
+    await expect(dropdown).toBeVisible();
+    expect(await getUndoRedoCalls(page)).toEqual([{ cmd: 'redo', index: 0 }]);
+    await expect(page.getByTestId('error-dialog')).not.toBeVisible();
+  });
+
+  test('Ctrl+Y failure in open Undo menu reports Redo failed with redo item details', async ({ page }) => {
+    await setupTauriMocks(page);
+    await page.goto('/');
+    await extendMocksWithUndoRedo(page, {
+      canUndo: true,
+      canRedo: true,
+      undoStack: getMockUndoStack().slice(0, 1),
+      redoStack: getMockRedoStack(),
+      mutating: false,
+    });
+    await createProject(page, 'U5 Both Stacks Redo Error');
+
+    // Make redo fail while undo remains healthy
+    await page.evaluate(() => {
+      const originalInvoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke;
+      (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'redo') {
+          return { success: false, warnings: [], error: 'Simulated redo failure' };
+        }
+        return originalInvoke(cmd, args);
+      };
+    });
+
+    const undoButton = page.getByTestId('toolbar-undo-button');
+    const dropdown = page.getByTestId('toolbar-undo-button-dropdown');
+
+    await undoButton.hover();
+    await expect(dropdown).toBeVisible({ timeout: 1000 });
+    await undoButton.focus();
+
+    await page.keyboard.press('Control+Y');
+
+    const errorDialog = page.getByTestId('error-dialog');
+    await expect(errorDialog).toBeVisible({ timeout: 2000 });
+    await expect(errorDialog).toContainText('Redo failed');
+    await expect(errorDialog).toContainText('Failed to redo action: "Delete line "Old Tunnel""');
+    await expect(errorDialog).toContainText('Simulated redo failure');
+    await expect(errorDialog).toContainText('delete_line');
+    await expect(errorDialog).not.toContainText('Undo failed');
+    await expect(errorDialog).not.toContainText('Update shot length to 15.5m');
   });
 });
