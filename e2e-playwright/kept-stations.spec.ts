@@ -1,6 +1,7 @@
 import { test, expect } from './fixtures/coverage';
 import type { Page } from '@playwright/test';
 import { setupMockedPage, createProject, seedProjectWithLines, waitForMapIdle, getMapLabels } from './helpers/app';
+import { clearIpcOverrideKeys, setIpcOverrides } from './helpers/ipcOverrides';
 import type { LineSeed } from './helpers/app';
 import { expectSpoken, prosePillKinds } from './helpers/proseText';
 import { expectProse } from './helpers/proseSentence';
@@ -777,5 +778,62 @@ test.describe('Remove Closure follows the collision answer (RS-FX8)', () => {
     await expect(page.getByTestId('remove-closure-dialog')).toBeHidden();
     await expect.poll(() => nameAt(page, ref(sideId, 2))).toBe('2');
     await expect.poll(() => nameAt(page, ref(sideId, 1))).toBe('2a');
+  });
+});
+
+/**
+ * On a three-way junction, explicit preview failure must show an error and
+ * keep Detach disabled until Retry loads the previews cleanly.
+ * Failure injection: re-enabling Detach when `targetPreview` is null fails the
+ * disabled check before Retry.
+ */
+test.describe('Detach preview gate on three-way junctions', () => {
+  test('fails closed with Retry when previews fail, then preselects and detaches on recovery', async ({ page }) => {
+    await setupMockedPage(page);
+    await createProject(page, 'Detach Preview Gate');
+    const north: LineSeed = {
+      name: 'North',
+      shots: [{ azimuth_in: 0, azimuth_out: 0, length: 7, depth_in: 3, depth_out: 3 }],
+    };
+    await seedProjectWithLines(page, [main, side, north]);
+    await waitForMapIdle(page);
+    const [mainId, sideId, northId] = await page.evaluate(() =>
+      (window as unknown as { __E2E_TEST__: E2E }).__E2E_TEST__.projectStore.getState().project!.lines.map((l) => l.id),
+    );
+    await page.evaluate(
+      async ({ m, s, n, keep }) => {
+        const store = (window as unknown as { __E2E_TEST__: E2E }).__E2E_TEST__.projectStore.getState();
+        await store.mergeStations(m, s, { keep, renames: [] });
+        await store.mergeStations(m, n, { keep, renames: [] });
+      },
+      { m: ref(mainId!, 3), s: ref(sideId!, 0), n: ref(northId!, 0), keep: mainId! * 100_000 + 3 },
+    );
+
+    await setIpcOverrides(page, { preview_detach_line: { __throw: 'Preview backend unavailable' } });
+    await page.evaluate(
+      ({ at, others }) => {
+        (window as unknown as { __E2E_TEST__: E2E }).__E2E_TEST__.uiStore
+          .getState()
+          .openDialog('unmerge-stations', { stationRef: at, mergedStations: others });
+      },
+      { at: ref(mainId!, 3), others: [ref(sideId!, 0), ref(northId!, 0)] },
+    );
+
+    const dialog = page.getByTestId('unmerge-stations-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId('unmerge-stations-preview-error')).toContainText('Preview backend unavailable');
+    await expect(page.getByTestId('unmerge-stations-confirm')).toBeDisabled();
+
+    await clearIpcOverrideKeys(page, ['preview_detach_line']);
+    await page.getByTestId('unmerge-stations-preview-retry').click();
+
+    await expect(page.getByTestId('unmerge-stations-preview-error')).toBeHidden();
+    await expect(page.getByTestId(`unmerge-station-option-${sideId}-0`)).toBeChecked();
+    await expect(page.getByTestId('unmerge-stations-confirm')).toBeEnabled();
+
+    await page.getByTestId('unmerge-stations-confirm').click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => nameAt(page, ref(sideId!, 0))).toBe('0');
+    await expect.poll(() => nameAt(page, ref(mainId!, 3))).toBe('3');
   });
 });

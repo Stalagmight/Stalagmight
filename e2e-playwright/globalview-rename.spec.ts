@@ -57,4 +57,44 @@ test.describe('GlobalView - rename project', () => {
     await page.getByTestId('metadata-name-input').fill('   ');
     await expect(page.getByTestId('metadata-name-save')).toBeDisabled();
   });
+
+  test('renaming a closed project does not mark the open project dirty (#841 C2)', async ({ page }) => {
+    // Open Cave System Alpha, mark it clean, then return to GlobalView and rename a closed project.
+    await page.getByTestId(systemCardTestId(ALPHA)).dblclick();
+    await expect(page.getByTestId('single-system-view')).toBeVisible({ timeout: 10000 });
+    // Keep Alpha open & clean while switching to GlobalView to rename closed Beta.
+    const genBefore = await page.evaluate(() => {
+      const e2e = (window as unknown as {
+        __E2E_TEST__: {
+          projectStore: {
+            setState: (s: unknown) => void;
+            getState: () => { projectTreeGeneration: number };
+          };
+          uiStore: { getState: () => { setView: (v: string) => void } };
+        };
+      }).__E2E_TEST__;
+      e2e.projectStore.setState({ isDirty: false });
+      e2e.uiStore.getState().setView('global');
+      return e2e.projectStore.getState().projectTreeGeneration;
+    });
+    await expect(page.getByTestId('global-view')).toBeVisible({ timeout: 10000 });
+
+    const BETA = '/projects/cave-beta.stalx';
+    await page.getByTestId(systemCardTestId(BETA)).click();
+    await page.getByTestId('metadata-name-edit').click();
+    await page.getByTestId('metadata-name-input').fill('Renamed Closed Beta');
+    await page.getByTestId('metadata-name-save').click();
+    await expect(page.getByTestId('metadata-name')).toContainText('Renamed Closed Beta');
+
+    const after = await page.evaluate(() => {
+      const s = (window as unknown as {
+        __E2E_TEST__: {
+          projectStore: { getState: () => { isDirty: boolean; projectTreeGeneration: number } };
+        };
+      }).__E2E_TEST__.projectStore.getState();
+      return { isDirty: s.isDirty, projectTreeGeneration: s.projectTreeGeneration };
+    });
+    expect(after.isDirty).toBe(false);
+    expect(after.projectTreeGeneration).toBe(genBefore);
+  });
 });

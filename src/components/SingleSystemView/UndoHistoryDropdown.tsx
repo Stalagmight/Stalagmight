@@ -13,6 +13,7 @@ import { BackendProse } from '../common/Prose';
 import { formatDate, formatRelativeTime, formatNumber } from '../../i18n/format';
 import type { CommandResult, UndoHistoryItem, PreviewData } from '../../types/commands';
 import {
+  ChevronDownIcon,
   CircleIcon,
   DashedLineIcon,
   DotIcon,
@@ -29,8 +30,9 @@ import {
 
 /**
  * The attribute that marks the chevron inside an Undo / Redo trigger: a click
- * on it opens the history list instead of undoing (demo finding I-11). The
- * toolbar puts it on the chevron it passes as `children`.
+ * on it opens the history list instead of undoing. `UndoHistoryDropdown` sets
+ * it on its built-in chevron when `chevronTestId` is provided, and exports it
+ * for custom-chevron callers and tests.
  */
 export const HISTORY_TOGGLE_ATTR = 'data-history-toggle';
 
@@ -88,6 +90,14 @@ interface UndoHistoryDropdownProps {
    * the blocked-edit notice, never an undo. Ignored while enabled.
    */
   reason?: string | undefined;
+  /**
+   * When provided, renders the history chevron as a built-in full-height
+   * right-edge segment inside the trigger button (with this `data-testid`) so
+   * clicks anywhere from the chevron to the top, bottom, or right edge open
+   * the history list instead of triggering Undo/Redo, while keeping button
+   * width constant whether the chevron is visible or hidden.
+   */
+  chevronTestId?: string;
 }
 
 /** Map command types to icon components (matching toolbar icon style) */
@@ -283,6 +293,7 @@ export default function UndoHistoryDropdown({
   ariaLabel,
   compact = false,
   reason,
+  chevronTestId,
 }: UndoHistoryDropdownProps) {
   const { t } = useTranslation();
   const modeLabel = mode === 'undo' ? t('undo.actions.undo') : t('undo.actions.redo');
@@ -1004,6 +1015,9 @@ export default function UndoHistoryDropdown({
   // A read-only file's reason (V-5): the button stays reachable by the
   // pointer (`aria-disabled`), so the reason can show and a click can say it.
   const explained = disabled && reason !== undefined;
+  // Tie chevron visibility directly to the button's active state so history is
+  // never advertised when disabled (empty stack, placement mode, or read-only).
+  const chevronVisible = !disabled;
   const button = (
     <button
       ref={buttonRef}
@@ -1029,7 +1043,8 @@ export default function UndoHistoryDropdown({
       aria-haspopup="menu"
       aria-controls={isOpen ? `${menuId}-menu` : undefined}
       className={`
-        ${compact ? 'px-1.5 py-1' : 'px-3 py-1.5'} text-sm rounded transition-colors
+        inline-flex items-stretch text-sm rounded transition-colors
+        ${chevronTestId ? '' : (compact ? 'px-1.5 py-1' : 'px-3 py-1.5')}
         ${disabled
           ? 'opacity-50 cursor-not-allowed'
           : 'bg-background hover:bg-background-80'
@@ -1037,7 +1052,35 @@ export default function UndoHistoryDropdown({
       `}
       data-testid={testId}
     >
-      {children}
+      {chevronTestId ? (
+        <>
+          <span className={`inline-flex items-center ${compact ? 'pl-1.5 pr-1 py-1' : 'pl-2.5 pr-1.5 py-1.5'}`}>
+            {children}
+          </span>
+          {/* Always occupy the chevron slot so toggling availability, placement
+              mode, or read-only status never changes button width (which would
+              re-trigger carousel-fit compaction). Because the outer button has
+              no padding, this segment stretches full button height and flush to
+              the right edge with zero dead margin. */}
+          <span
+            className={`inline-flex items-center justify-center self-stretch text-[10px] rounded-r transition-colors ${
+              compact ? 'px-1' : 'px-1.5'
+            } ${
+              chevronVisible
+                ? 'opacity-60 hover:opacity-100 hover:bg-button-secondary-hover'
+                : 'invisible pointer-events-none'
+            }`}
+            aria-hidden="true"
+            title={chevronVisible ? (mode === 'undo' ? t('undo.history.undo') : t('undo.history.redo')) : undefined}
+            data-testid={chevronTestId}
+            {...(chevronVisible ? { [HISTORY_TOGGLE_ATTR]: '' } : {})}
+          >
+            <ChevronDownIcon size={10} />
+          </span>
+        </>
+      ) : (
+        children
+      )}
     </button>
   );
 

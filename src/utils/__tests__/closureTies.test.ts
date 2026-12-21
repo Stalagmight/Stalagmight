@@ -83,4 +83,18 @@ describe('alignedClosureTargets', () => {
     expect(alignedClosureTargets(X, [], onX, new Set())).toEqual([]);
     expect(alignedClosureTargets(X, [], undefined, aligned)).toEqual([]);
   });
+
+  it('matches closure ids by value across mixed number and bigint types', () => {
+    const numAligned = new Set<number>([8]) as unknown as ReadonlySet<bigint>;
+    expect(alignedClosureTargets(X, [], onX, numAligned)).toEqual([Z]);
+
+    const numEntryOnX = [entry(7 as unknown as bigint, Y, null), entry(8 as unknown as bigint, Z, null)];
+    expect(alignedClosureTargets(X, [], numEntryOnX, new Set([8n]))).toEqual([Z]);
+
+    const A = ref(1, 3);
+    const W = ref(6, 2);
+    const W2 = ref(7, 0);
+    const mixedOnA = [entry(9 as unknown as bigint, W, null), entry(9n, W2, W)];
+    expect(isClosureChainEntry(A, [], mixedOnA, mixedOnA[1]!)).toBe(false);
+  });
 });

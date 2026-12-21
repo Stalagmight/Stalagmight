@@ -51,7 +51,7 @@ export async function runAddProjectFile(path: string): Promise<CommandResult> {
   // A never-saved project is written by the add itself (`finalize_deferred_import`);
   // if that save failed, say so and stop, like every other import route.
   if (finalizeDeferredSaveWarnings(result.warnings, DIALOG, importUi, result.import_receipt)) return result;
-  if (!(await useProjectStore.getState().saveAfterImport())) {
+  if (!result.no_change && !(await useProjectStore.getState().saveAfterImport())) {
     dropContext();
     return result;
   }
