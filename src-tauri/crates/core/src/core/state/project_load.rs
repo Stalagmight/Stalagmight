@@ -513,12 +513,12 @@ impl AppState {
                     );
                 }
             }
+            *proj_guard = Some(project);
             *self
                 .file
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = file;
         }
-        *proj_guard = Some(project);
         {
             let mut session = self
                 .speleodb

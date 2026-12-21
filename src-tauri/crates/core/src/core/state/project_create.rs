@@ -508,13 +508,13 @@ impl AppState {
                     "Could not flush pending display settings before switching to new project"
                 );
             }
+            *proj = Some(project);
             let mut file = self
                 .file
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             *file = file_state;
         }
-        *proj = Some(project);
         self.bump_speleodb_session();
         self.bump_revision();
         {

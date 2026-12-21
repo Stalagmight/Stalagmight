@@ -104,7 +104,7 @@ pub fn export_salvageable_data_impl(path: PathBuf) -> Result<SalvagedData, Strin
 )]
 mod tests {
     use super::{
-        attempt_repair_impl, export_salvageable_data, list_backups, restore_from_backup_impl,
+        attempt_repair_impl, export_salvageable_data_impl, list_backups, restore_from_backup_impl,
     };
     use crate::core::AppState;
     use crate::persistence::stalx_v2::{self, Extras, Mode};
@@ -379,7 +379,7 @@ mod tests {
         let path = invalid_v2_file(dir.path(), "cave.stalx");
         let before = std::fs::read(&path).unwrap();
 
-        let salvaged = super::export_salvageable_data_impl(path.clone()).unwrap();
+        let salvaged = export_salvageable_data_impl(path.clone()).unwrap();
 
         assert_eq!(salvaged.project_name.as_deref(), Some("Damaged"));
         assert_eq!((salvaged.line_count, salvaged.shot_count), (1, 1));
