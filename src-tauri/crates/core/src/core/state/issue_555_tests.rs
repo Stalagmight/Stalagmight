@@ -107,6 +107,7 @@ fn import_config(index: u32) -> ImportLineConfig {
         explorers: None,
         override_date: None,
         surveyors: None,
+        landed_warnings: Vec::new(),
     }
 }
 

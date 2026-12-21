@@ -60,6 +60,7 @@ fn line(index: u32, name: &str, lengths: &[f64], placement: ImportPlacement) -> 
         explorers: None,
         override_date: None,
         surveyors: None,
+        landed_warnings: Vec::new(),
     }
 }
 

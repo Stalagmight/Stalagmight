@@ -2231,4 +2231,37 @@ mod tests {
 
         assert_eq!(receipt.warnings, vec!["short warning".to_string()]);
     }
+
+    #[test]
+    fn cap_warnings_preserves_overflow_total_across_double_cap_and_sanitizes() {
+        let mut receipt = blank_receipt();
+        receipt.warnings = (0..100).map(|i| format!("exec warning {i}")).collect();
+        // First cap (as `receipt_of` does): 50 entries + "... and 50 more warnings".
+        receipt.cap_warnings();
+        assert_eq!(receipt.warnings.len(), 51);
+        assert_eq!(receipt.warnings[50], "... and 50 more warnings");
+
+        // Second cap (as `decorate_receipt` does after prepending 2 converter
+        // warnings, including bidi override / control characters).
+        let mut result = CommandResult::success().with_import_receipt(receipt);
+        decorate_receipt(
+            &mut result,
+            "Compass",
+            std::path::Path::new("test.dat"),
+            1,
+            None,
+            vec![
+                "conv\u{202E}bidi\x00warn 0".to_string(),
+                "conv warn 1".to_string(),
+            ],
+        );
+        let final_receipt = result.import_receipt.unwrap();
+        assert_eq!(final_receipt.warnings.len(), 51);
+        assert_eq!(final_receipt.warnings[0], "convbidiwarn 0");
+        assert_eq!(final_receipt.warnings[1], "conv warn 1");
+        assert_eq!(
+            final_receipt.warnings[50], "... and 52 more warnings",
+            "second cap must accumulate the prior 50 omitted warnings plus the 2 newly truncated"
+        );
+    }
 }

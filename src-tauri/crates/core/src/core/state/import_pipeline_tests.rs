@@ -1032,13 +1032,15 @@ fn tml_row_at(
 }
 
 /// Runs `rows` through the real TML import into a fresh project and returns
-/// the project plus the importer's receipt warnings. Panics with the import
+/// the project plus the decorated import receipt. Panics with the import
 /// error, so a red test names the failure the user saw.
-fn import_tml_rows(rows: &[String]) -> (Project, Vec<String>) {
+fn import_tml_rows_receipt(rows: &[String]) -> (Project, crate::core::command::ImportReceipt) {
     let tml = parse_synthetic_tmlu(&wrap_xml_with("m", 0.0, &rows.join("\n")));
-    let (lines, closures, warnings) = convert_tml_to_import_configs(&tml, false, false).unwrap();
+    let lines_found = tml.lines.len() as u32;
+    let (lines, closures, converter_warnings) =
+        convert_tml_to_import_configs(&tml, false, false).unwrap();
     let state = new_state("Zero Length");
-    let result = state.execute_tml_import_sections(
+    let mut result = state.execute_tml_import_sections(
         lines,
         closures,
         None,
@@ -1048,11 +1050,27 @@ fn import_tml_rows(rows: &[String]) -> (Project, Vec<String>) {
         None,
     );
     assert!(result.success, "import failed: {:?}", result.error);
-    (state.get_project_state().unwrap(), warnings)
+    crate::core::command::decorate_receipt(
+        &mut result,
+        "Ariane TML",
+        std::path::Path::new("synthetic.tmlu"),
+        lines_found,
+        None,
+        converter_warnings,
+    );
+    let receipt = result
+        .import_receipt
+        .expect("successful TML import must carry an ImportReceipt");
+    (state.get_project_state().unwrap(), receipt)
+}
+
+fn import_tml_rows(rows: &[String]) -> (Project, Vec<String>) {
+    let (project, receipt) = import_tml_rows_receipt(rows);
+    (project, receipt.warnings)
 }
 
 fn tie_warning(warnings: &[String]) -> Option<&String> {
-    warnings.iter().find(|w| w.contains("had no usable length"))
+    warnings.iter().find(|w| w.contains("with no length"))
 }
 
 /// #812: one zero-length row in the middle of a line used to fail the
@@ -1074,7 +1092,7 @@ fn a_zero_length_row_mid_line_imports_as_a_coincident_tie() {
         vec![10.0, crate::parsers::geo::COINCIDENT_TIE_EPSILON_M, 10.0]
     );
     let note = tie_warning(&warnings).expect("the receipt must name the nudged row");
-    assert!(note.starts_with("1 shot in the file "), "{note}");
+    assert!(note.starts_with("1 shot with no length "), "{note}");
 }
 
 /// #812: the zero-length row is the FIRST row of a branch line, the shape
@@ -1116,7 +1134,7 @@ fn an_unreadable_length_is_a_tie_and_an_excluded_zero_row_is_not_counted() {
     ]);
     assert_eq!(project.lines()[0].shots.len(), 2);
     let note = tie_warning(&warnings).expect("the NaN row must be reported");
-    assert!(note.starts_with("1 shot in the file "), "{note}");
+    assert!(note.starts_with("1 shot with no length "), "{note}");
 }
 
 /// A file with no bad rows says nothing about ties: the receipt line is not a
@@ -1153,5 +1171,56 @@ fn a_negative_length_with_a_depth_step_is_a_tie_that_keeps_its_depth() {
         "the tie must keep its 3 m depth step, got {step}"
     );
     let note = tie_warning(&warnings).expect("the negative row must be reported");
-    assert!(note.starts_with("1 shot in the file "), "{note}");
+    assert!(note.starts_with("1 shot with no length "), "{note}");
+}
+
+/// An Ariane TML shot with a negative length past `-MAX_MEASUREMENT_M` refuses
+/// its line instead of becoming a 1 mm tie, a refused line carrying an eligible
+/// tie never adds to the receipt's tie count, and disconnected placement
+/// warnings appear for accepted orphan lines only (never refused ones).
+#[test]
+fn tml_refused_lines_never_credit_ties_and_out_of_bounds_negative_is_refused() {
+    let (project, receipt) = import_tml_rows_receipt(&[
+        tml_row(0, -1, "START", "Good", "0.0", false),
+        tml_row(1, 0, "REAL", "Good", "10.0", false),
+        tml_row(2, 1, "REAL", "Good", "0.0", false),
+        // Accepted disconnected orphan line: must emit its placed-at-origin warning.
+        tml_row(10, 998, "REAL", "AcceptedOrphan", "8.0", false),
+        // Refused disconnected orphan line (out-of-bounds negative): refused,
+        // NOT tied, and must NOT emit a placed-at-origin warning.
+        tml_row(3, 999, "REAL", "RefusedNeg", "-1000010.0", false),
+        // Eligible 0.0 tie on a disconnected line refused for another shot > MAX_MEASUREMENT_M.
+        tml_row(4, 997, "REAL", "RefusedMixed", "0.0", false),
+        tml_row(5, 4, "REAL", "RefusedMixed", "1000010.0", false),
+    ]);
+    let names: Vec<Option<&str>> = project.lines().iter().map(|l| l.name.as_deref()).collect();
+    assert_eq!(names, vec![Some("Good"), Some("AcceptedOrphan")]);
+    let problems = receipt.line_problems.as_deref().unwrap_or(&[]);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems.iter().any(|p| p.contains("RefusedNeg")),
+        "{problems:?}"
+    );
+    assert!(
+        problems.iter().any(|p| p.contains("RefusedMixed")),
+        "{problems:?}"
+    );
+    let note = tie_warning(&receipt.warnings).expect("Good's 1 tie must be counted");
+    assert!(
+        note.starts_with("1 shot with no length "),
+        "refused lines must not inflate the tie count: {note}"
+    );
+    assert!(
+        receipt
+            .warnings
+            .iter()
+            .any(|w| w.contains("AcceptedOrphan") && w.contains("placed at the origin")),
+        "accepted orphan line must still report its placed-at-origin warning: {:?}",
+        receipt.warnings
+    );
+    assert!(
+        !receipt.warnings.iter().any(|w| w.contains("Refused")),
+        "refused lines must never claim they were placed at the origin: {:?}",
+        receipt.warnings
+    );
 }
