@@ -55,19 +55,18 @@ export default function RemoveClosureDialog() {
   const closures = useMemo(() => {
     if (!anchorStation) return [];
 
-    const fromDialog = Array.isArray(closuresFromDialog) ? closuresFromDialog : [];
     const fromStation = stations.find((station) =>
       sameStationRef(station.station_ref, anchorStation)
     )?.closures_with ?? [];
 
     const fromStore: ClosureChoice[] = fromStation
-      .filter((closure) => !closure.is_transitive)
+      .filter((closure) => !closure.is_transitive && !sameStationRef(closure.station_ref, anchorStation))
       .map((closure) => ({
         closureId: closure.closure_id,
         stationRef: closure.station_ref,
       }));
 
-    const merged = fromDialog.length > 0 ? fromDialog : fromStore;
+    const merged = Array.isArray(closuresFromDialog) ? closuresFromDialog : fromStore;
     const deduped = new Map<string, ClosureChoice>();
     for (const closure of merged) {
       deduped.set(closure.closureId.toString(), closure);

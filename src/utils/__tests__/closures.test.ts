@@ -49,7 +49,7 @@ describe('hasAdjustmentInputs (#741)', () => {
   });
 });
 
-describe('closure id comparison helpers (#842 C3)', () => {
+describe('closure id comparison helpers', () => {
   it('closureIdKey produces identical canonical strings for equivalent number and bigint ids', () => {
     expect(closureIdKey(1)).toBe('1');
     expect(closureIdKey(1n)).toBe('1');
@@ -72,22 +72,25 @@ describe('closure id comparison helpers (#842 C3)', () => {
     expect(sameClosureId(9007199254740993n, 9007199254740992)).toBe(false);
   });
 
-  it('hasClosureId matches across Set<number>, Set<bigint>, and Set<string>', () => {
-    const numSet = new Set<number>([1, 42]);
-    const bigSet = new Set<bigint>([1n, 42n, 9007199254740993n]);
+  it('hasClosureId matches across Set<number>, Set<bigint>, and Set<string> symmetrically', () => {
+    const numSet = new Set<number>([1, 42, 9007199254740991, 9007199254740992]);
+    const bigSet = new Set<bigint>([0n, 1n, 42n, 9007199254740991n, 9007199254740992n, 9007199254740993n]);
     const strSet = new Set<string>(['1', '42']);
 
     expect(hasClosureId(numSet, 1n)).toBe(true);
     expect(hasClosureId(numSet, 42)).toBe(true);
+    expect(hasClosureId(numSet, 9007199254740991n)).toBe(true);
+    expect(hasClosureId(numSet, 9007199254740992n)).toBe(false);
     expect(hasClosureId(numSet, 2n)).toBe(false);
     expect(hasClosureId(numSet, 1.5)).toBe(false);
     expect(hasClosureId(numSet, Number.NaN)).toBe(false);
 
+    expect(hasClosureId(bigSet, -0)).toBe(true);
     expect(hasClosureId(bigSet, 1)).toBe(true);
     expect(hasClosureId(bigSet, 42n)).toBe(true);
+    expect(hasClosureId(bigSet, 9007199254740991)).toBe(true);
     expect(hasClosureId(bigSet, 9007199254740992)).toBe(false);
     expect(hasClosureId(bigSet, 9007199254740993n)).toBe(true);
-    expect(hasClosureId(bigSet, -0)).toBe(false);
 
     expect(hasClosureId(strSet, 1n)).toBe(true);
     expect(hasClosureId(strSet, 42)).toBe(true);

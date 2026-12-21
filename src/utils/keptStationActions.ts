@@ -17,6 +17,7 @@ import type { DetachLinePreview } from '../types/ipc/DetachLinePreview';
 import type { RemoveClosureNaming } from '../types/ipc/RemoveClosureNaming';
 import { sameClosureId, type ClosureId } from './closures';
 import { invokeIpc } from './ipc';
+import { projectIdentityKey } from './projectIdentity';
 import { TOAST_KEYS } from './toastKeys';
 
 function sameStationRef(a: StationRef, b: StationRef): boolean {
@@ -136,6 +137,7 @@ export async function detachLineAsking(
  * first end. A preview that fails removes at once.
  */
 export async function removeClosureAsking(closureId: bigint, anchor?: StationRef): Promise<AskingOutcome> {
+  const projectKey = projectIdentityKey(useProjectStore.getState().project);
   const naming = await Promise.resolve()
     .then(() =>
       invokeIpc<RemoveClosureNaming>(
@@ -145,6 +147,7 @@ export async function removeClosureAsking(closureId: bigint, anchor?: StationRef
       ),
     )
     .catch(() => null);
+  if (projectIdentityKey(useProjectStore.getState().project) !== projectKey) return 'failed';
   if (blockedAfterPreview()) return 'failed';
   if (naming && removalNeedsDialog(naming)) {
     const state = useProjectStore.getState();
@@ -171,6 +174,7 @@ export async function removeClosureAsking(closureId: bigint, anchor?: StationRef
       });
       return 'asked';
     }
+    return 'failed';
   }
   const result = await useProjectStore.getState().removeLoopClosure(closureId);
   return result.success ? 'done' : 'failed';

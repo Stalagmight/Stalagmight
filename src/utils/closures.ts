@@ -47,7 +47,7 @@ export function hasClosureId(
     const asNumber = Number(id);
     return Number.isSafeInteger(asNumber) && BigInt(asNumber) === id && set.has(asNumber);
   }
-  return Number.isInteger(id) && set.has(BigInt(id));
+  return Number.isSafeInteger(id) && set.has(BigInt(id));
 }
 
 /**

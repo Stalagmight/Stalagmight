@@ -237,10 +237,10 @@ describe('closure ids of mixed number and bigint', () => {
     expect(said(await screen.findByTestId('remove-closure-comes-back'))).toContain('Side / 17a comes back');
   });
 
-  // Issue #842 C3: starting from the archived end (shown as Main / 3) with a
-  // numeric store closure id and bigint action id opens Remove Closure with
-  // the true partner (Main / 3, NOT the archived Side slot itself), keeps the
-  // returning station separate, and removes closure 5 on confirm.
+  // Starting from the archived end (shown as Main / 3) with a numeric store
+  // closure id and bigint action id opens Remove Closure with the true partner
+  // (Main / 3, not the archived Side slot itself), keeps the returning station
+  // separate, and removes closure 5 on confirm.
   it('opening from the archived end via removeClosureAsking targets the opposite partner and removes the chosen closure', async () => {
     const openDialog = vi.fn((_name: string, data: Record<string, unknown>) => {
       useUIStore.setState({ dialogData: data } as never);
@@ -306,5 +306,48 @@ describe('closure ids of mixed number and bigint', () => {
     fireEvent.click(screen.getByTestId('remove-closure-confirm'));
     await waitFor(() => expect(closeDialog).toHaveBeenCalled());
     expect(removeLoopClosure).toHaveBeenCalledWith(5n, { renames: [] });
+  });
+
+  it('an explicit empty closure list from removeClosureAsking does not fall back to another direct closure on the station', async () => {
+    const OTHER = { line_id: MAIN, station_index: 9 };
+    const openDialog = vi.fn((_name: string, data: Record<string, unknown>) => {
+      useUIStore.setState({ dialogData: data } as never);
+    });
+    invokeIpc.mockResolvedValue({
+      closure_id: 5,
+      archived_slot: B,
+      comes_back: { id: 17, name: 'StartRoom', home_line: SIDE },
+      shown_as: { id: 3, name: '3', home_line: MAIN },
+      renamed_lines: [SIDE],
+      collisions: [],
+    });
+    useProjectStore.setState({
+      project: {
+        lines: [
+          { id: MAIN, name: 'Main Line', shots: [] },
+          { id: SIDE, name: 'Side Passage', shots: [] },
+        ],
+        loop_closures: [],
+      },
+      surveyData: null,
+      stations: [
+        {
+          station_ref: B,
+          id: 3,
+          name: '3',
+          merged_with: [],
+          closures_with: [{ closure_id: 6n, station_ref: OTHER, via_station: null, is_transitive: false }],
+        },
+        { station_ref: OTHER, id: 9, name: '9', merged_with: [] },
+      ],
+      removeLoopClosure,
+    } as never);
+    useUIStore.setState({ closeDialog, openDialog, dialogData: {} } as never);
+
+    await expect(removeClosureAsking(5n, B)).resolves.toBe('asked');
+    render(<RemoveClosureDialog />);
+    expect(screen.getByTestId('remove-closure-empty')).toBeInTheDocument();
+    expect(screen.queryByTestId('remove-closure-option-6')).toBeNull();
+    expect(screen.getByTestId('remove-closure-confirm')).toBeDisabled();
   });
 });
