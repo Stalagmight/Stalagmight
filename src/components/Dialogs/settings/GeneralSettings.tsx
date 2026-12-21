@@ -10,7 +10,21 @@ import { getPanelId, getTabId } from '../SettingsSidebar';
 import type { SettingsCategoryProps } from './types';
 import { isFieldChanged, createNumericHandler, createToggleHandler, createSelectHandler, parseIntRadix10 } from './types';
 import { defaultConfig } from '../../../types/config';
-import type { ShortcutFeedback } from '../../../types/config';
+import type { Config, ShortcutFeedback } from '../../../types/config';
+
+/** Shared range checks for General settings (used by GeneralSettings and SettingsDialog). */
+export function isGeneralConfigValid(general: Config['general']): boolean {
+  return !(
+    general.auto_save_interval_seconds < 10 ||
+    general.auto_save_interval_seconds > 3600 ||
+    general.recent_projects_max < 1 ||
+    general.recent_projects_max > 50 ||
+    general.undo_history_limit < 10 ||
+    general.undo_history_limit > 1000 ||
+    general.undo_persist_limit < 0 ||
+    general.undo_persist_limit > general.undo_history_limit
+  );
+}
 import type { UpdateTrack } from '../../../types/ipc/UpdateTrack';
 import { buildDefaultUpdateTrack } from '../../../utils/updateTrack';
 import { isTelemetryAvailable } from '../../../utils/telemetry';

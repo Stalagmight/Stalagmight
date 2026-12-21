@@ -112,25 +112,15 @@ impl AppState {
         self.apply_undo_depth_limit(policy);
     }
 
-    /// Apply the configured entry-count limit and re-arm the depth bound on the
-    /// live undo stack. Shared by `update_config_locked` and `reload_config_locked`
-    /// so saving Settings and reloading from disk enforce the exact same policy.
+    /// Apply `history_limit` and re-arm the depth bound on `undo_stack`.
     ///
-    /// Holds `file` across the `undo_stack` update (strictly following the
-    /// documented `project -> file -> undo_stack` lock order, with `global_mode`
-    /// passed in so `config` is never acquired under `file`) so a concurrent open,
-    /// close, or create cannot swap the project link between reading the policy
-    /// and updating the stack:
-    /// - Full mode on a linked project arms the byte budget first and then records
-    ///   `history_limit` without enforcing a count trim, so a settings save cannot
-    ///   discard protected history (even if an unmaterialized link switches from
-    ///   Disabled to Full while also lowering `undo_history_limit`). The recorded
-    ///   count takes effect the moment the project returns to a count window
-    ///   (closed, or switched to Disabled).
-    /// - Local projects, Disabled-mode linked projects, and no-project state record
-    ///   `history_limit` and enforce the count window immediately.
-    ///
-    /// Must not be called while `file` or `undo_stack` is held.
+    /// Shared by `update_config_locked` and `reload_config_locked`. Holds `file`
+    /// across `undo_stack` (`project -> file -> undo_stack`; `global_mode` is
+    /// passed in so `config` is never acquired under `file`) to serialize against
+    /// concurrent open/close/create. Full-mode linked projects arm the byte budget
+    /// before recording `history_limit` so protected history is never count-trimmed;
+    /// count-window projects enforce the new limit immediately. Must not be called
+    /// while `file` or `undo_stack` is held.
     pub(crate) fn sync_undo_limits_from_config(&self, history_limit: usize, global_mode: UndoMode) {
         let file = self
             .file

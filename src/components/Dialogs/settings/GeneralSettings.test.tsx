@@ -21,7 +21,7 @@ async function pickOption(testId: string, value: string) {
 
 // Real strings, so the Beta warning's wording is what is asserted (#650).
 import '../../../i18n';
-import { GeneralSettings } from './GeneralSettings';
+import { GeneralSettings, isGeneralConfigValid } from './GeneralSettings';
 import { defaultConfig } from '../../../types/config';
 import type { Config } from '../../../types/config';
 
@@ -202,5 +202,18 @@ describe('GeneralSettings undo history inline validation', () => {
     expect(error).toHaveAttribute('role', 'alert');
     expect(error).toHaveTextContent(/between 10 and 1000/i);
     expect(screen.getByTestId('input-undo-limit')).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('exposes shared general validation consistent with SettingsDialog', () => {
+    expect(isGeneralConfigValid(defaultConfig.general)).toBe(true);
+    expect(
+      isGeneralConfigValid({ ...defaultConfig.general, undo_history_limit: 10, undo_persist_limit: 20 })
+    ).toBe(false);
+    expect(
+      isGeneralConfigValid({ ...defaultConfig.general, undo_history_limit: 10, undo_persist_limit: 10 })
+    ).toBe(true);
+    expect(
+      isGeneralConfigValid({ ...defaultConfig.general, undo_history_limit: 1001, undo_persist_limit: 10 })
+    ).toBe(false);
   });
 });

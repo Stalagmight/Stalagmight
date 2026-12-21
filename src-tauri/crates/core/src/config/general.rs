@@ -37,7 +37,7 @@ const MAX_RECENT_PROJECT_PATH_LEN: usize = 4096;
 const MAX_UNDO_HISTORY_LIMIT: usize = 1000;
 
 /// Repair the `[general]` block in place: the three locale-ish tags, the
-/// onboarding flow list and the recent-projects list.
+/// onboarding flow list, the recent-projects list, and the undo history limits.
 ///
 /// Reached from `Config::normalize_except_shortcuts`, so it runs on BOTH doors -
 /// the load path repairing a hand-edited file, and the IPC write path repairing

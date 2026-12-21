@@ -548,6 +548,8 @@ export function projectSwitched(before: string | null, after: string | null): bo
   return before !== null && after !== null && before !== after;
 }
 
+let undoStateRequestSeq = 0;
+
 /** What every seam returns for a request whose project changed out from under it. */
 const PROJECT_CHANGED = 'The project changed before this action could run.';
 
@@ -1983,6 +1985,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   },
 
   refreshUndoState: async () => {
+    const seq = ++undoStateRequestSeq;
     const projectBefore = get().project;
     const requestProjectKey = projectBefore?.created_at ?? null;
     try {
@@ -1991,12 +1994,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         invokeIpc<boolean>('can_redo', undefined, { purpose: 'check redo availability' }),
       ]);
       const projectAfter = get().project;
-      if (
-        (projectBefore !== null && projectAfter === null) ||
-        projectSwitched(requestProjectKey, projectAfter?.created_at ?? null)
-      ) {
-        return;
-      }
+      if (seq !== undoStateRequestSeq || (projectBefore === null) !== (projectAfter === null) || projectSwitched(requestProjectKey, projectAfter?.created_at ?? null)) return;
       set({ canUndo, canRedo });
     } catch (e) {
       console.error('Failed to refresh undo state:', e);
