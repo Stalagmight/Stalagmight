@@ -953,7 +953,7 @@ fn perf_parts_combine_open_20k() {
 }
 
 /// Build a single-line synthetic survey of `shots` shots, saved as v2 and
-/// opened cleanly (matches issue #844's single-line survey layout).
+/// opened cleanly.
 fn open_single_line_survey(shots: usize) -> (AppState, TempDir, PathBuf, LineId) {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join(format!("line-{shots}.stalx"));
@@ -988,17 +988,16 @@ fn open_single_line_survey(shots: usize) -> (AppState, TempDir, PathBuf, LineId)
     (state, dir, path, line_id)
 }
 
-/// Issue #844 P4 benchmark: undo/redo latency for live in-session entries
-/// (especially edits without shot-list changes) vs reopened file-decoded
-/// entries at 500 / 3,000 / 12,000 single-line shots and the 20,000-shot
-/// multi-line gate survey.
+/// Undo/redo origin benchmark: live in-session entries (especially edits
+/// without shot-list changes) vs reopened file-decoded entries at 500, 3,000,
+/// and 12,000 single-line shots and the 20,000-shot multi-line gate survey.
 ///
 /// Run release:
 ///   cargo test --release --manifest-path src-tauri/Cargo.toml -p stalagmight-core --lib perf_p4_undo_origin -- --ignored --nocapture
 /// Run debug:
 ///   cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-core --lib perf_p4_undo_origin -- --ignored --nocapture
 #[test]
-#[ignore = "a benchmark for issue #844 P4: run with --ignored --nocapture"]
+#[ignore = "a release/debug undo-origin benchmark: run with --ignored --nocapture"]
 fn perf_p4_undo_origin() {
     let trials = runs();
     println!(

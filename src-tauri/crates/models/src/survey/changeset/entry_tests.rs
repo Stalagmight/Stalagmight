@@ -223,6 +223,22 @@ fn a_structurally_broken_changeset_is_refused_by_the_shape_rules() {
     let line = |id: u32, before: &str, after: &str| {
         format!("{{\"id\":{id},\"before\":{before},\"after\":{after}}}")
     };
+    // Unsorted or duplicate line ids are refused (in-place commit relies on
+    // strictly ascending line ids for binary search).
+    let meta_only =
+        |id: u32| format!("{{\"id\":{id},\"meta\":{{\"color\":[\"#000000\",\"#ffffff\"]}}}}");
+    let why = shape_error(&format!(
+        "{{\"lines\":[{},{}]}}",
+        meta_only(2),
+        meta_only(1)
+    ));
+    assert!(why.contains("ascending"), "{why}");
+    let why = shape_error(&format!(
+        "{{\"lines\":[{},{}]}}",
+        meta_only(1),
+        meta_only(1)
+    ));
+    assert!(why.contains("ascending"), "{why}");
     // A run reading a line the entry does not record.
     let why = shape_error(&format!(
         "{{\"lines\":[{}]}}",

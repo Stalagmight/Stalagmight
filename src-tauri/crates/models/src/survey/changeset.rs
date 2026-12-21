@@ -206,10 +206,11 @@ impl Changeset {
     /// Whether any line side in this changeset carries in-memory session shot
     /// ids (`ShotSide.hint`).
     ///
-    /// Note: in-session edits that do not change any line's shot list have no
-    /// shot sides and therefore return `false`. Use [`Self::is_from_session`]
-    /// (or `UndoEntry::origin`) to distinguish in-session entries from
-    /// file-decoded ones.
+    /// Test-only: in-session edits that do not change any line's shot list
+    /// have no shot sides and therefore return `false`. Production code must
+    /// use [`Self::is_from_session`] (or `UndoEntry::origin`) to distinguish
+    /// in-session entries from file-decoded ones.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn has_session_ids(&self) -> bool {
         self.lines.iter().any(|l| {
             l.before.as_ref().is_some_and(|s| s.hint.is_some())
@@ -255,10 +256,16 @@ impl Changeset {
     }
 }
 
-/// Capture the changes from `before` to `after` (plan 8.1): diff after the
-/// command's full epilogue, field-level images for the touched entities
-/// only. Generic: no per-command code. Lines are compared by cheap bitwise
-/// equality first; only the lines that differ are diffed shot by shot.
+/// Capture the changes from `before` to `after`: diff after the command's
+/// full epilogue, field-level images for the touched entities only. Generic:
+/// no per-command code. Lines are compared by cheap bitwise equality first;
+/// only the lines that differ are diffed shot by shot.
+///
+/// The returned changeset is marked as captured in the current session
+/// (`is_from_session() == true`). Callers that record it into an undo stack
+/// must validate both endpoints first (e.g. via `Project::validate()`), because
+/// in-session undo/redo steps rely on that precondition rather than cloning
+/// and re-validating the full survey on every step.
 pub fn capture(before: &Project, after: &Project) -> Changeset {
     capture::capture(before, after)
 }

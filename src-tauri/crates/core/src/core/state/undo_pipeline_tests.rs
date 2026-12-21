@@ -2620,9 +2620,9 @@ fn undo_entry_origin_tracks_session_vs_decoded_explicitly() {
     assert!(wrapped.is_decoded());
 }
 
-/// Issue #844 P4 regression test: every in-session edit family without shot
-/// sides must skip the decoded-entry backup clone and full-project validation
-/// on both Undo and Redo, while preserving exact round-trip state.
+/// Every in-session edit family without shot sides must skip the decoded-entry
+/// backup clone and full-project validation on both Undo and Redo, while
+/// preserving exact round-trip state.
 #[test]
 fn in_session_edits_without_shot_sides_skip_decoded_safeguards_on_undo_and_redo() {
     use crate::core::undo::EntryOrigin;
@@ -2660,6 +2660,10 @@ fn in_session_edits_without_shot_sides_skip_decoded_safeguards_on_undo_and_redo(
         {
             let stack = state.undo_stack.lock().unwrap();
             let top = stack.peek_undo().expect("entry pushed");
+            assert!(
+                !top.entry().changes.has_session_ids(),
+                "{label}: expected a shot-side-free changeset to prove separation from has_session_ids"
+            );
             assert_eq!(
                 top.origin(),
                 EntryOrigin::Session,
@@ -2717,12 +2721,6 @@ fn in_session_edits_without_shot_sides_skip_decoded_safeguards_on_undo_and_redo(
         s.execute(Command::MoveLine {
             line_id: island,
             offset: Coordinates::new(3.0, -2.0, 0.0),
-        })
-    });
-    verify_step("MoveStation", &|s| {
-        s.execute(Command::MoveStation {
-            station_ref: StationRef::new(main, 2),
-            offset: Coordinates::new(0.25, 0.5, 0.0),
         })
     });
     verify_step("UpdateLineMetadata", &|s| {
@@ -2827,8 +2825,8 @@ fn in_session_edits_without_shot_sides_skip_decoded_safeguards_on_undo_and_redo(
     });
 }
 
-/// Issue #844 P4 table check: 20 live station renames / comments stepped
-/// backward and forward pay 0 backup clones and 0 full validations (was 40).
+/// Stepping twenty live station renames and comments backward and forward
+/// executes zero backup clones and zero full-project validations.
 #[test]
 fn twenty_in_session_renames_and_comments_run_zero_decoded_safeguards() {
     let state = new_state();
@@ -3155,4 +3153,64 @@ fn mixed_stack_validates_only_decoded_entries_and_rolls_back_invalid_decoded_mid
         "2 applied live entries moved to redo"
     );
     assert!(state.integrity_violation_messages().is_empty());
+
+    // Crafted invalid file-decoded meta-only line edit (dangling section_id)
+    // exercises the in-place commit fast path and must refuse + roll back
+    // `project.lines()` bit-exact.
+    let meta_state = open(&path);
+    meta_state.undo_stack.lock().unwrap().clear();
+    let valid_before = project(&meta_state);
+    let snap_before = snapshot(&meta_state);
+    let mut invalid_line_meta = valid_before.clone();
+    invalid_line_meta.line_mut(line).unwrap().section_id = Some(999_999);
+    assert!(
+        !invalid_line_meta.validate().is_empty(),
+        "setup: dangling section_id violates invariants"
+    );
+    let crafted_meta_cs = capture(&valid_before, &invalid_line_meta);
+    assert!(
+        !crafted_meta_cs.has_session_ids(),
+        "setup: meta-only line edit has no shot sides"
+    );
+    let crafted_meta_raw = UndoEntry::new(HistoryEntry {
+        timestamp: chrono::Utc::now(),
+        kind: "update_line_metadata".to_string(),
+        label: "CraftedMetaLine".to_string(),
+        label_parts: Vec::new(),
+        refs: HistoryRefs::default(),
+        preview: RecordedPreview::default(),
+        changes: crafted_meta_cs,
+    })
+    .unwrap();
+    let crafted_meta_decoded =
+        UndoEntry::decode(crafted_meta_raw.raw(), &EntryLimits::default()).unwrap();
+    assert!(crafted_meta_decoded.is_decoded());
+    meta_state
+        .undo_stack
+        .lock()
+        .unwrap()
+        .push_redo(crafted_meta_decoded);
+    meta_state.reset_decoded_step_safeguard_count();
+    let meta_res = meta_state.redo();
+    assert!(
+        !meta_res.success,
+        "crafted meta-only decoded line edit must refuse"
+    );
+    assert!(
+        meta_res
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("the step would leave the survey invalid"),
+        "unexpected error: {:?}",
+        meta_res.error
+    );
+    assert_eq!(meta_state.decoded_step_safeguard_count(), 1);
+    assert_same(
+        &snapshot(&meta_state),
+        &snap_before,
+        "in-place line metadata mutation rolled back bit-exact",
+    );
+    assert_eq!(meta_state.get_redo_stack().len(), 1);
+    assert!(meta_state.integrity_violation_messages().is_empty());
 }

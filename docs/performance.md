@@ -244,7 +244,7 @@ refusal without the dialog's two dry-run plans and reads the pipeline's snapshot
 instead of cloning again; a SpeleoDB-linked project rewrites its file when the
 dirty bit flips, not on every edit.
 
-**Explicit undo entry origin and O(changed) changeset apply (#844 P4).**
+**Explicit undo entry origin and faster changeset apply (#844 P4).**
 `UndoEntry` (`core/undo.rs`) tracks `EntryOrigin` (`Session` vs `Decoded`)
 explicitly at creation and decode (backed by `Changeset::is_from_session()`,
 which is `#[serde(skip)]` so deserialized entries always fail closed as

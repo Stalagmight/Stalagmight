@@ -592,6 +592,15 @@ fn changeset_origin_tracks_capture_vs_decode_even_without_shot_sides() {
     shot_cs.forget_session_ids();
     assert!(!shot_cs.is_from_session());
     assert!(!shot_cs.has_session_ids());
+
+    // Hostile wire JSON smuggling `"from_session": true` into `ops` must be
+    // rejected (`#[serde(skip)]` + `#[serde(deny_unknown_fields)]`).
+    let smuggled = r#"{"v":2,"t":"2026-01-01T00:00:00Z","k":"set_station_name","label":"Smuggled","ops":{"from_session":true}}"#;
+    let err = super::decode_entry(smuggled, &super::EntryLimits::default()).unwrap_err();
+    assert!(
+        matches!(err, super::EntryError::Syntax(_)),
+        "expected syntax error rejecting smuggled from_session field, got {err:?}"
+    );
 }
 
 #[test]
@@ -621,7 +630,12 @@ fn apply_non_line_and_in_place_line_steps_preserve_multi_line_order_and_state() 
     assert!(cs.lines.is_empty() && cs.order.is_none());
     round_trip(&base, &non_line, &cs);
 
-    // B. Metadata-only line edit on 2 lines: in-place commit fast path, no built lines.
+    // B. Metadata-only line edit on 2 lines with non-ascending live line order:
+    // verifies the in-place commit fast path preserves arbitrary live order.
+    base.lines_mut().reverse();
+    let reversed_order: Vec<LineId> = base.lines().iter().map(|l| l.id).collect();
+    assert!(reversed_order.windows(2).all(|w| w[0] > w[1]));
+
     let mut meta_only = base.clone();
     meta_only.line_mut(line_ids[1]).unwrap().color = "#123456".to_string();
     meta_only.line_mut(line_ids[6]).unwrap().name = Some("Renamed 6".to_string());

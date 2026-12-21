@@ -84,7 +84,7 @@ impl HistoryDropped {
 /// need a whole-project backup clone or post-step `Project::validate()` on
 /// undo/redo. Entries decoded from persisted bytes (`Decoded`) are untrusted
 /// input and always step against a rollback snapshot with post-step
-/// validation (plan Deviation U10).
+/// validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryOrigin {
     /// Captured from a validated edit in the current session.
@@ -107,7 +107,9 @@ impl UndoEntry {
     /// Tracks origin explicitly from the entry's changeset: a changeset
     /// captured in this session (`Changeset::is_from_session`) gets
     /// [`EntryOrigin::Session`]; one decoded from persisted data (or stripped
-    /// via `forget_session_ids`) stays [`EntryOrigin::Decoded`].
+    /// via `forget_session_ids`) stays [`EntryOrigin::Decoded`]. Callers
+    /// constructing a session entry must have already validated both states
+    /// the changeset bridges.
     pub fn new(mut entry: HistoryEntry) -> Result<Self, EntryError> {
         entry.fit_limits(&EntryLimits::default());
         let text = encode_entry(&entry)?;
