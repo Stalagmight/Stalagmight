@@ -209,6 +209,68 @@ On a project with ~500 lines, undo operations that previously stalled due to
 `compute_frozen_shots()` dominating CPU no longer show the function in profiling
 hotspots.
 
+## Closure Processing, Identity Indexes, and Tree-Path Metrics (#844 P5)
+
+Several derived views, epilogues, and wire serializers scale with the number of
+loop closures `C`, components/anchors `A`, archived records `R`, and tree path
+depth `D`. To keep closure-heavy and deeply branching surveys linear (or
+near-linear) in their input and output sizes:
+
+- **Zero-allocation closure alignment (`survey/positions.rs`, `survey/closures.rs`)**:
+  `is_aligned` queries `RawPositions::anchors()` directly at the closure's two
+  component indices in O(1) instead of allocating and scanning a `Vec<bool>` of
+  all `A` anchors per closure (`O(C * A)` -> `O(C)` with zero allocations).
+  `Project::depth_readings_of` builds a local adjacency map over aligned closures
+  once with a `HashSet` visited set instead of scanning rigid closures per
+  visited station.
+- **Pass-scoped wire identity resolution (`survey/wire/identity.rs`, `survey/wire/refs.rs`)**:
+  `IdentityIndex` builds `ShownIndex` once per pass and memoizes home lines,
+  `RecordIndex`, and archived-record lookups lazily. `Project::loop_closures_wire`,
+  `collisions_wire`, `identity_notice`, `merge_keep_wire`, and
+  `detach_preview_wire` share one `IdentityIndex` per call (and
+  `loop_closures_wire` constructs it only when a closure actually archives an
+  end), eliminating `O(C^2 log C)` `ShownIndex` rebuilds. `zero_datums_wire_with`
+  matches GPS fix gaps by binary search on sorted datum indices (`O(F log F)`).
+  Similarly, `lines_shown_differently` (`ops_closures.rs`), `renamed_lines`
+  (`ops_merge.rs`), `name_repeats_on` (`sweep.rs`), and `closures_keep_both`
+  (`persistence/kept.rs`) build `ShownIndex` once per pass instead of per
+  station or per closure.
+- **Linear hidden-comment diff (`survey/archive.rs`)**:
+  `Project::hidden_comments` short-circuits when no shown comment changed and
+  otherwise builds archived-comment maps, Combine `"Both"` newline part indexes,
+  and moved-comment holder maps (recording up to two distinct station IDs per
+  text in encounter order) in a single pass, replacing `O(K * (S + R)^2)` scans
+  with `O(S + R + M)`.
+- **Batched identity restoration (`survey/archive.rs`)**:
+  `Project::restore_archived_identities` computes `Project::measured_lengths()`
+  once (`rule_k_measured`) and batches all disjoint `(old, new)` station rekeys
+  into one `Project::rekey_nodes` call (falling back to sequential `rekey_node`
+  only if a broken file has an A1 ID collision during salvage). `rekey_nodes`
+  scopes shot rewrites to lines carrying a rekeyed station via `Topology`.
+- **Heavy-light decomposition for tree path lengths (`survey/metrics.rs`)**:
+  `Project::closures_metrics` returns immediately when there are no closures.
+  Otherwise `ShotForest` builds an iterative HLD + bottom-up segment tree in
+  `O(V + E)` time and `O(V)` space, answering `path_length(a, b)` in `O(log V)`
+  on cave chains (`O(log^2 V)` worst-case) with zero per-query heap allocations
+  and pure non-negative addition (avoiding prefix-sum cancellation when a short
+  loop hangs off a long trunk).
+- **Junction and closure-chain serialization (`survey/wire/stations.rs`, `survey/topology.rs`, `src/utils/closureTies.ts`)**:
+  `Topology::slot_on` binary-searches `slots_of(station)` by line list position
+  above 16 slots on valid unique-line-id models; `SlotRelations::stations`
+  caches `record_wire` per junction station; `attach_closure_chains` promotes
+  duplicate checks from L1 linear scan to a `HashSet` once a slot list exceeds
+  128 entries (preventing `O(K^3)` on closure-chain hubs while keeping output
+  inherently `O(K^2)` and `O(J^2)` for wire `closures_with` / `merged_with` /
+  `archived`); and frontend `alignedClosureTargets` indexes own slots and direct
+  ends once when `closuresWith.length > 8`.
+
+**Reproducible benchmark (`p5_bench`):**
+
+```bash
+cargo test --release --manifest-path src-tauri/Cargo.toml -p stalagmight-models --lib \
+  p5_bench -- --ignored --nocapture --test-threads=1
+```
+
 ## The edit pipeline, and the benchmark against 0.6.0
 
 **Where one edit's time goes.** Every recorded edit runs one pipeline
