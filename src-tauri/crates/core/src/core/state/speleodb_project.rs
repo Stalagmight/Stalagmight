@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use super::open_file::{read_unchanged, write_error, FileOrigin, FileState};
+use super::open_file::{read_unchanged, write_error, FileOrigin, FileState, SavedV2};
 use super::speleodb::{local_dto, validate_project_id, MANAGED_PROJECT_TYPE};
 use super::speleodb_push::PushOutcome;
 use super::AppState;
@@ -428,10 +428,21 @@ fn rename_on_disk(path: Option<&Path>, file: &mut FileState, name: &str) -> Resu
         file.local_pending_asks = true;
         return Ok(());
     };
-    let original = read_unchanged(path, &expected).map_err(String::from)?;
-    let bytes = stalx_v2::rename_project(&original, name).map_err(|e| e.to_string())?;
-    let fingerprint = stalx_v2::write_atomic(path, &bytes, stalx_v2::Guard::Expect(&expected))
-        .map_err(|e| String::from(write_error(&e)))?;
+    let cached = match file.saved_for(&expected) {
+        Some(saved) => saved.into_indexed().map_err(|e| e.to_string())?,
+        None => {
+            let original = read_unchanged(path, &expected).map_err(String::from)?;
+            stalx_v2::CachedV2::parse(std::sync::Arc::from(original))
+                .map_err(|e| e.to_string())?
+        }
+    };
+    let (fingerprint, next_cached) = cached
+        .rename_atomic(path, name, stalx_v2::Guard::Expect(&expected))
+        .map_err(|e| match e {
+            stalx_v2::CachedWriteError::Encode(err) => err.to_string(),
+            stalx_v2::CachedWriteError::Write(err) => String::from(write_error(&err)),
+        })?;
+    file.saved_bytes = Some((fingerprint.clone(), SavedV2::Indexed(next_cached)));
     file.fingerprint = Some(fingerprint);
     Ok(())
 }

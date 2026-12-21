@@ -10,7 +10,9 @@ use crate::persistence::stalx_v2::{
 };
 
 use super::legacy_upgrade::{self, UpgradeError};
-use super::open_file::{guard_refusal, FileOrigin, LocalSaveError, READ_ONLY_FILE_CODE};
+use super::open_file::{
+    guard_refusal, FileOrigin, LocalSaveError, SavedV2, READ_ONLY_FILE_CODE,
+};
 use super::project_io::{generator, same_file};
 use super::AppState;
 
@@ -662,19 +664,43 @@ impl AppState {
             }
             match (file.origin, file.fingerprint.clone()) {
                 (FileOrigin::V2, Some(expected)) => {
-                    let original = match super::open_file::read_unchanged(&open_path, &expected) {
-                        Ok(bytes) => bytes,
-                        Err(e) => return rename_local_save_failure(&e),
-                    };
-                    let renamed = match rename_project(&original, name) {
-                        Ok(bytes) => bytes,
-                        Err(e) => {
-                            return CommandResult::failure(format!("Failed to rename project: {e}"))
+                    let cached = match file.saved_for(&expected) {
+                        Some(saved) => match saved.into_indexed() {
+                            Ok(cached) => cached,
+                            Err(e) => {
+                                return CommandResult::failure(format!(
+                                    "Failed to rename project: {e}"
+                                ))
+                            }
+                        },
+                        None => {
+                            let original =
+                                match super::open_file::read_unchanged(&open_path, &expected) {
+                                    Ok(bytes) => bytes,
+                                    Err(e) => return rename_local_save_failure(&e),
+                                };
+                            match stalx_v2::CachedV2::parse(std::sync::Arc::from(original)) {
+                                Ok(cached) => cached,
+                                Err(e) => {
+                                    return CommandResult::failure(format!(
+                                        "Failed to rename project: {e}"
+                                    ))
+                                }
+                            }
                         }
                     };
-                    match write_atomic(&open_path, &renamed, Guard::Expect(&expected)) {
-                        Ok(fingerprint) => file.fingerprint = Some(fingerprint),
-                        Err(e) => return rename_write_failure(&e),
+                    match cached.rename_atomic(&open_path, name, Guard::Expect(&expected)) {
+                        Ok((fingerprint, next_cached)) => {
+                            file.saved_bytes =
+                                Some((fingerprint.clone(), SavedV2::Indexed(next_cached)));
+                            file.fingerprint = Some(fingerprint);
+                        }
+                        Err(stalx_v2::CachedWriteError::Encode(e)) => {
+                            return CommandResult::failure(format!("Failed to rename project: {e}"))
+                        }
+                        Err(stalx_v2::CachedWriteError::Write(e)) => {
+                            return rename_write_failure(&e)
+                        }
                     }
                 }
                 // A legacy file is upgraded by its first save, and a project

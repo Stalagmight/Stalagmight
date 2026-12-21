@@ -8,11 +8,12 @@ use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash as _, Hasher as _};
+use std::ops::Range;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
-use crate::models::survey::{Line, Project, Shot, Station};
+use crate::models::survey::{Line, Project, Shot, Station, Violation};
 use crate::models::{AzimuthReference, Person, SurveyCredit};
 
 use super::error::EncodeError;
@@ -51,6 +52,40 @@ pub struct HistoryCut {
     pub redo_dropped: usize,
 }
 
+/// Proof that `project` passed [`Project::validate`] with zero violations, so
+/// callers that already validated before encoding (`save_with`, project create)
+/// do not validate the entire survey a second time inside [`encode`].
+#[derive(Clone, Copy)]
+pub struct ValidatedProject<'a>(&'a Project);
+
+impl<'a> ValidatedProject<'a> {
+    /// Validate `project` once and return a proof token for [`encode_validated`].
+    pub fn validate(project: &'a Project) -> Result<Self, Vec<Violation>> {
+        let violations = project.validate();
+        if violations.is_empty() {
+            Ok(Self(project))
+        } else {
+            Err(violations)
+        }
+    }
+
+    pub(crate) const fn project(self) -> &'a Project {
+        self.0
+    }
+}
+
+/// Byte spans recorded during a canonical [`encode`] pass so the caller can
+/// construct a [`super::CachedV2`] in O(1) without scanning or copying the body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedLayout {
+    pub(super) header_end: usize,
+    pub(super) summary_value: Range<usize>,
+    pub(super) project_value: Range<usize>,
+    pub(super) speleodb_local: Range<usize>,
+    pub(super) body: Range<usize>,
+    pub(super) history: Option<Range<usize>>,
+}
+
 /// Encode `project` and `extras` as a version 2 file in `mode`.
 pub fn encode(project: &Project, extras: &Extras, mode: Mode) -> Result<Vec<u8>, EncodeError> {
     encode_with_report(project, extras, mode).map(|(bytes, _)| bytes)
@@ -72,42 +107,76 @@ pub fn encode_with_report(
     {
         return Err(EncodeError::UnknownFeature { name: name.clone() });
     }
-    let violations = project.validate();
-    if !violations.is_empty() {
-        return Err(EncodeError::Invalid { violations });
-    }
+    let validated = ValidatedProject::validate(project)
+        .map_err(|violations| EncodeError::Invalid { violations })?;
+    encode_validated_with_report(validated, extras, mode)
+}
 
+/// Encode an already-validated project without running [`Project::validate`] a
+/// second time.
+pub fn encode_validated(
+    validated: ValidatedProject<'_>,
+    extras: &Extras,
+    mode: Mode,
+) -> Result<Vec<u8>, EncodeError> {
+    encode_validated_with_report(validated, extras, mode).map(|(bytes, _)| bytes)
+}
+
+/// [`encode_validated`], also returning the byte-span [`EncodedLayout`] so the
+/// caller can cache the written bytes for zero-copy local rewrites.
+pub fn encode_validated_with_layout(
+    validated: ValidatedProject<'_>,
+    extras: &Extras,
+    mode: Mode,
+) -> Result<(Vec<u8>, EncodeReport, EncodedLayout), EncodeError> {
+    if let Some(reason) = &extras.read_only {
+        return Err(EncodeError::ReadOnly(reason.clone()));
+    }
+    if let Some(name) = extras
+        .requires
+        .iter()
+        .find(|name| !KNOWN_FEATURES.contains(&name.as_str()))
+    {
+        return Err(EncodeError::UnknownFeature { name: name.clone() });
+    }
+    let project = validated.project();
     let link = match mode {
         Mode::DetachedCopy => None,
         Mode::Normal | Mode::ForPush(_) => extras.speleodb.as_ref(),
     };
     let mut report = EncodeReport::default();
-    let mut head = Vec::with_capacity(4096);
-    write_head(&mut head, project, extras, link)?;
+    // The history this mode writes (before a push's byte cut): an ignore of a
+    // shot it can bring back is kept (5.13).
+    let (undo, redo) = history_for(mode, extras, &mut report.history)?;
+    let history_cap = match mode {
+        Mode::ForPush(PushOptions { byte_cap, .. }) => history_estimate(undo, redo).min(byte_cap),
+        Mode::Normal | Mode::DetachedCopy => history_estimate(undo, redo),
+    };
+    let mut out = Vec::with_capacity(estimate(project).saturating_add(history_cap));
+    let (summary_value, project_value) = write_head(&mut out, project, extras, link)?;
+    let header_end = out.len();
     if let Some(link) = link {
-        write_speleodb(&mut head, link, &extras.preserved.speleodb);
+        write_speleodb(&mut out, link, &extras.preserved.speleodb);
     }
     match mode {
-        Mode::Normal => write_local(&mut head, &extras.local),
+        Mode::Normal => write_local(&mut out, &extras.local),
         Mode::ForPush(_) => {}
         Mode::DetachedCopy => write_local(
-            &mut head,
+            &mut out,
             &LocalState {
                 display: extras.local.display.clone(),
                 ..LocalState::default()
             },
         ),
     }
-    // The history this mode writes (before a push's byte cut): an ignore of a
-    // shot it can bring back is kept (5.13).
-    let (undo, redo) = history_for(mode, extras, &mut report.history)?;
-    let mut body = Vec::with_capacity(estimate(project));
-    report.ignores_dropped = write_body(&mut body, project, extras, &[undo, redo])?;
+    let body_start = out.len();
+    report.ignores_dropped = write_body(&mut out, project, extras, &[undo, redo])?;
+    let body_end = out.len();
     const END: &[u8] = b"\"end\":true}\n";
 
     let undo = match mode {
         Mode::ForPush(PushOptions { byte_cap, .. }) => {
-            let base = head.len() + body.len() + END.len();
+            let base = out.len() + END.len();
             if base > byte_cap {
                 return Err(EncodeError::TooLarge {
                     size: base,
@@ -122,18 +191,44 @@ pub fn encode_with_report(
     };
     report.history.undo_kept = undo.len();
 
-    let mut out = head;
-    out.extend_from_slice(&body);
+    let history_start = out.len();
     write_history(&mut out, undo, redo);
+    let history_end = out.len();
     out.extend_from_slice(END);
     report.size = out.len();
-    Ok((out, report))
+    let layout = EncodedLayout {
+        header_end,
+        summary_value,
+        project_value,
+        speleodb_local: header_end..body_start,
+        body: body_start..body_end,
+        history: (history_end > history_start).then_some(history_start..history_end),
+    };
+    Ok((out, report, layout))
+}
+
+/// [`encode_validated`], also reporting what was left out.
+pub fn encode_validated_with_report(
+    validated: ValidatedProject<'_>,
+    extras: &Extras,
+    mode: Mode,
+) -> Result<(Vec<u8>, EncodeReport), EncodeError> {
+    encode_validated_with_layout(validated, extras, mode).map(|(bytes, report, _)| (bytes, report))
 }
 
 /// A rough size, to allocate once.
 fn estimate(project: &Project) -> usize {
     let shots: usize = project.lines().iter().map(|l| l.shots.len()).sum();
     4096 + shots * 120 + project.stations.len() * 16
+}
+
+fn history_estimate(undo: &[RawJson], redo: &[RawJson]) -> usize {
+    if undo.is_empty() && redo.is_empty() {
+        return 0;
+    }
+    let undo_bytes: usize = undo.iter().map(|e| e.as_str().len() + 2).sum();
+    let redo_bytes: usize = redo.iter().map(|e| e.as_str().len() + 2).sum();
+    64 + undo_bytes + redo_bytes
 }
 
 // ---------------------------------------------------------------------------
@@ -145,7 +240,7 @@ fn write_head(
     project: &Project,
     extras: &Extras,
     link: Option<&super::SpeleoDbLink>,
-) -> Result<(), EncodeError> {
+) -> Result<(Range<usize>, Range<usize>), EncodeError> {
     out.extend_from_slice(PREFIX.as_bytes());
     small(out, VERSION);
     out.extend_from_slice(b",\"solver\":");
@@ -179,11 +274,14 @@ fn write_head(
     string(out, generator);
     out.extend_from_slice(b",\n");
 
+    let summary_start = out.len() + "\"summary\":".len();
     Summary::of(project, link).write(out, &extras.preserved.summary)?;
+    let summary_end = out.len();
     out.extend_from_slice(b",\n");
 
     string(out, "project");
     out.push(b':');
+    let project_start = out.len();
     let mut o = Obj::open(out);
     string(o.key("name"), &project.name);
     if let Some(location) = &project.location {
@@ -193,6 +291,7 @@ fn write_head(
     time(o.key("modified"), project.modified_at);
     o.preserved(&extras.preserved.project);
     o.close();
+    let project_end = out.len();
     out.extend_from_slice(b",\n");
 
     write_settings(out, project, extras)?;
@@ -213,7 +312,7 @@ fn write_head(
     );
     o.close();
     out.extend_from_slice(b",\n");
-    Ok(())
+    Ok((summary_start..summary_end, project_start..project_end))
 }
 
 fn write_settings(
@@ -357,8 +456,7 @@ fn write_body(
         o.close();
         Ok(())
     })?;
-    let stations: Vec<&Station> = project.stations.values().collect();
-    records(out, "stations", &stations, |out, station| {
+    records_iter(out, "stations", project.stations.values(), |out, station| {
         write_station(out, station);
         Ok(())
     })?;
@@ -480,14 +578,24 @@ fn records<T>(
     out: &mut Vec<u8>,
     key: &str,
     items: &[T],
-    mut write: impl FnMut(&mut Vec<u8>, &T) -> Result<(), EncodeError>,
+    write: impl FnMut(&mut Vec<u8>, &T) -> Result<(), EncodeError>,
 ) -> Result<(), EncodeError> {
-    if items.is_empty() {
+    records_iter(out, key, items.iter(), write)
+}
+
+fn records_iter<T>(
+    out: &mut Vec<u8>,
+    key: &str,
+    items: impl IntoIterator<Item = T>,
+    mut write: impl FnMut(&mut Vec<u8>, T) -> Result<(), EncodeError>,
+) -> Result<(), EncodeError> {
+    let mut iter = items.into_iter().peekable();
+    if iter.peek().is_none() {
         return Ok(());
     }
     string(out, key);
     out.extend_from_slice(b":[\n");
-    for (i, item) in items.iter().enumerate() {
+    for (i, item) in iter.enumerate() {
         if i > 0 {
             out.extend_from_slice(b",\n");
         }
@@ -567,7 +675,7 @@ fn write_lines(out: &mut Vec<u8>, project: &Project) -> Result<(), EncodeError> 
         write_line_header(out, line, credits.shared.as_deref())?;
         for (index, shot) in line.shots.iter().enumerate() {
             out.extend_from_slice(b",\n");
-            let credit_differs = credits.differs.get(index).copied().unwrap_or(true);
+            let credit_differs = credits.shot_differs(index);
             write_shot(out, line, index, shot, credit_differs)?;
         }
     }
@@ -710,8 +818,17 @@ fn write_shot(
 /// header, so a row writes a credit only where it differs.
 pub(super) struct LineCredits<'a> {
     pub(super) shared: Option<Cow<'a, SurveyCredit>>,
-    /// Per shot: its credit is not the header's.
-    differs: Vec<bool>,
+    /// Per shot: its credit is not the header's (`None` when every shot matches
+    /// the header, avoiding per-line heap allocations for creditless lines).
+    differs: Option<Vec<bool>>,
+}
+
+impl LineCredits<'_> {
+    fn shot_differs(&self, index: usize) -> bool {
+        self.differs
+            .as_ref()
+            .is_some_and(|flags| flags.get(index).copied().unwrap_or(true))
+    }
 }
 
 /// A credit as the file holds it: its date clamped like every date. Borrowed
@@ -733,6 +850,12 @@ fn written_credit(credit: &SurveyCredit) -> Cow<'_, SurveyCredit> {
 /// its hash bucket. A save therefore costs one look at each credit's people,
 /// not one per shot.
 pub(super) fn line_credit(line: &Line) -> LineCredits<'_> {
+    if line.shots.iter().all(|s| s.credit.is_none()) {
+        return LineCredits {
+            shared: None,
+            differs: None,
+        };
+    }
     let mut by_pointer: HashMap<*const SurveyCredit, usize> = HashMap::new();
     let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
     // (credit as written, count, first shot index)
@@ -778,7 +901,8 @@ pub(super) fn line_credit(line: &Line) -> LineCredits<'_> {
         .enumerate()
         .max_by(|(_, (_, ca, ia)), (_, (_, cb, ib))| ca.cmp(cb).then(ib.cmp(ia)))
         .map(|(g, _)| g);
-    let differs = shot_group.iter().map(|&g| Some(g) != header).collect();
+    let differs = (groups.len() > 1)
+        .then(|| shot_group.iter().map(|&g| Some(g) != header).collect());
     LineCredits {
         shared: header.and_then(|g| groups.swap_remove(g).0),
         differs,

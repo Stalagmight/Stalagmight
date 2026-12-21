@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 
 use super::conversion_notice::ConversionFile;
 use super::legacy_upgrade::{self, UpgradeError};
-use super::open_file::{guard_refusal, FileOrigin, FileState, READ_ONLY_FILE_CODE};
+use super::open_file::{guard_refusal, FileOrigin, FileState, SavedV2, READ_ONLY_FILE_CODE};
 use crate::models::survey::Project;
-use crate::persistence::stalx_v2::{write_atomic, Guard, History, Mode, WriteError};
+use crate::persistence::stalx_v2::{
+    write_atomic, CachedV2, Guard, History, Mode, ValidatedProject, WriteError,
+};
 
 /// What a failed save actually was, once the error chain and the destination
 /// have both been consulted. Each variant except `Other` carries a marker the
@@ -383,15 +385,18 @@ impl AppState {
             return CommandResult::failure("The project has no file to save to".to_string());
         };
         let to_open_file = open_path.as_ref().is_some_and(|p| same_file(p, &target));
-        let violations = project.validate();
-        if let Some(first) = violations.first() {
-            tracing::error!(
-                count = violations.len(),
-                purpose = "never write an invalid survey",
-                "Refused to save a project that breaks an invariant"
-            );
-            return CommandResult::failure(format!("Can't save: {first}"));
-        }
+        let validated = match ValidatedProject::validate(project) {
+            Ok(validated) => validated,
+            Err(violations) => {
+                let first = &violations[0];
+                tracing::error!(
+                    count = violations.len(),
+                    purpose = "never write an invalid survey",
+                    "Refused to save a project that breaks an invariant"
+                );
+                return CommandResult::failure(format!("Can't save: {first}"));
+            }
+        };
         let mut file = self
             .file
             .lock()
@@ -457,23 +462,29 @@ impl AppState {
         } else {
             Mode::Normal
         };
-        let mut bytes = match crate::persistence::stalx_v2::encode(project, &extras, mode) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                tracing::error!(error = %e, "Encoding the project failed");
-                return CommandResult::failure(format!("Can't save: {e}"));
-            }
-        };
+        let (mut bytes, layout) =
+            match crate::persistence::stalx_v2::encode_validated_with_layout(
+                validated, &extras, mode,
+            ) {
+                Ok((bytes, _, layout)) => (bytes, Some(layout)),
+                Err(e) => {
+                    tracing::error!(error = %e, "Encoding the project failed");
+                    return CommandResult::failure(format!("Can't save: {e}"));
+                }
+            };
         // A SpeleoDB copy whose survey is BASE's again (an edit taken back) holds
         // no un-uploaded work: its mark goes with this write (S2).
-        let mark_cleared = !detached
-            && match super::speleodb_base_survey::clear_stale_mark(&bytes, &mut extras) {
+        let (mark_cleared, layout) = if !detached {
+            match super::speleodb_base_survey::clear_stale_mark(&bytes, &mut extras) {
                 Some(cleared) => {
                     bytes = cleared;
-                    true
+                    (true, None)
                 }
-                None => false,
-            };
+                None => (false, layout),
+            }
+        } else {
+            (false, layout)
+        };
         let guard = match (on_disk, to_open_file, file.fingerprint.as_ref()) {
             (OnDisk::Overwrite, _, _) => Guard::Overwrite,
             (OnDisk::Checked, true, Some(fp)) => Guard::Expect(fp),
@@ -552,7 +563,11 @@ impl AppState {
             file.extras.local.speleodb.unpushed_edits = false;
         }
         let written = bytes.len();
-        file.saved_bytes = Some((fingerprint.clone(), std::sync::Arc::from(bytes)));
+        let saved_v2 = match layout {
+            Some(layout) => SavedV2::Indexed(CachedV2::from_encoded(std::sync::Arc::from(bytes), layout)),
+            None => SavedV2::Raw(std::sync::Arc::from(bytes)),
+        };
+        file.saved_bytes = Some((fingerprint.clone(), saved_v2));
         file.fingerprint = Some(fingerprint);
         file.origin = FileOrigin::V2;
         file.upgrade_pending = false;
