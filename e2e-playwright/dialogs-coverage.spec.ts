@@ -575,6 +575,113 @@ test.describe('Dialog Coverage - Delete Shot Choice', () => {
     await expect(dialog).not.toBeVisible({ timeout: 5000 });
     await expect(page.getByTestId('split-line-dialog')).toBeVisible({ timeout: 5000 });
   });
+
+  test('disables Shift Geometry while preview is delayed, ignores stale replies, and recovers via Retry', async ({ page }) => {
+    const { lineId, shotId, midShotId } = await setupProjectWithShots(page, 4);
+
+    // Queue deferred controls for preview_delete_shot keyed by shotId so both
+    // dev StrictMode (double-invoked mount effects) and prod builds pass reliably.
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+        __PREVIEW_QUEUE__?: Array<{
+          shotId: unknown;
+          resolve: (value: unknown) => void;
+          reject: (reason: unknown) => void;
+          original: () => Promise<unknown>;
+        }>;
+      };
+      const originalInvoke = w.__TAURI_INTERNALS__.invoke.bind(w.__TAURI_INTERNALS__);
+      w.__PREVIEW_QUEUE__ = [];
+      w.__TAURI_INTERNALS__.invoke = (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'preview_delete_shot') {
+          return new Promise((resolve, reject) => {
+            w.__PREVIEW_QUEUE__!.push({
+              shotId: args?.shotId,
+              resolve,
+              reject,
+              original: () => originalInvoke(cmd, args),
+            });
+          });
+        }
+        return originalInvoke(cmd, args);
+      };
+    });
+
+    await openDialog(page, 'delete-shot-choice', {
+      lineId,
+      shotId,
+      lineName: 'Dialog Line',
+    });
+
+    const dialog = page.getByTestId('delete-shot-choice-dialog');
+    const shiftButton = dialog.getByTestId('delete-shot-choice-shift');
+    const splitButton = dialog.getByTestId('delete-shot-choice-split');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId('delete-shot-choice-loading')).toBeVisible();
+    await expect(shiftButton).toBeDisabled();
+    await expect(splitButton).toBeEnabled();
+
+    // Switch target to another shot before the first preview resolves.
+    await openDialog(page, 'delete-shot-choice', {
+      lineId,
+      shotId: midShotId,
+      lineName: 'Dialog Line',
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (target) => (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === target).length,
+          midShotId,
+        ),
+      )
+      .toBeGreaterThanOrEqual(1);
+
+    // Resolve all stale first-shot requests; Shift Geometry must remain disabled while midShotId is pending.
+    await page.evaluate(async (staleShotId) => {
+      const stale = (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === staleShotId);
+      for (const entry of stale) {
+        entry.resolve(await entry.original());
+      }
+    }, shotId);
+    await expect(dialog.getByTestId('delete-shot-choice-loading')).toBeVisible();
+    await expect(shiftButton).toBeDisabled();
+
+    // Reject the latest current-shot preview; Shift Geometry stays disabled and Retry is offered.
+    const midCountBeforeRetry = await page.evaluate((target) => {
+      const entries = (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === target);
+      entries[entries.length - 1].reject(new Error('Simulated preview failure'));
+      return entries.length;
+    }, midShotId);
+    const errorBox = dialog.getByTestId('delete-shot-choice-impact-error');
+    await expect(errorBox).toBeVisible();
+    await expect(errorBox).toContainText('Simulated preview failure');
+    await expect(shiftButton).toBeDisabled();
+    await expect(splitButton).toBeEnabled();
+
+    // Retry and resolve the fresh preview; Shift Geometry enables and displays impact details.
+    await dialog.getByTestId('delete-shot-choice-retry-preview').click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (target) => (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === target).length,
+          midShotId,
+        ),
+      )
+      .toBeGreaterThan(midCountBeforeRetry);
+    await expect(dialog.getByTestId('delete-shot-choice-loading')).toBeVisible();
+    await expect(shiftButton).toBeDisabled();
+
+    await page.evaluate(async (target) => {
+      const entries = (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === target);
+      const latest = entries[entries.length - 1];
+      latest.resolve(await latest.original());
+    }, midShotId);
+    await expect(errorBox).toHaveCount(0);
+    await expect(dialog.getByTestId('delete-shot-choice-loading')).toHaveCount(0);
+    await expect(shiftButton).toBeEnabled();
+    await expect(dialog.locator('text=No longer shared with another line')).toBeVisible();
+  });
 });
 
 test.describe('Dialog Coverage - Split Line', () => {
