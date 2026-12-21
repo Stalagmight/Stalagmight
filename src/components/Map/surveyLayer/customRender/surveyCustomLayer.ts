@@ -448,7 +448,7 @@ export class SurveyCustomLayer implements CustomLayerInterface {
   /**
    * Re-upload ONLY the `[vStart, vStart+vCount)` slice of the per-vertex line
    * hide buffer after a section-visibility toggle mutated those vertices in
-   * place (#844 P7). Zero allocations and O(changed vertices) GPU bandwidth.
+   * place. Zero allocations and O(changed vertices) GPU bandwidth.
    */
   uploadLineHideRange(vStart: number, vCount: number): void {
     const gl = this.gl;

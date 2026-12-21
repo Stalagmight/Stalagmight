@@ -26,7 +26,7 @@ export function diffRemovedLineIds(
 
 /**
  * Line ids that disappeared from the map on this flush: either removed from
- * the project (`diffRemovedLineIds`) or newly added to `nextHidden` (#844 P7).
+ * the project (`diffRemovedLineIds`) or newly added to `nextHidden`.
  * Used to drop stale interact-overlay highlights immediately when a line is
  * deleted or its Section is hidden.
  */

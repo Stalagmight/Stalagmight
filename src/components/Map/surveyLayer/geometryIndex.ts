@@ -139,7 +139,7 @@ export interface CameraSnapshot {
 export class SurveyGeometryIndex {
   private readonly data: SurveyData;
   private readonly gpsOrigin: GpsOrigin | null;
-  /** Lines hidden by hidden Sections (#327, #844 P7). Evaluated as a mask over
+  /** Lines hidden by hidden Sections. Evaluated as a mask over
    *  the shared uncompacted `SurveyData` so toggling visibility updates in O(1)
    *  without rebuilding lookups, bounds, or projected screen-space AABBs. */
   private hiddenLines: ReadonlySet<number>;
@@ -805,6 +805,7 @@ export class SurveyGeometryIndex {
   }
 
   isAllReferenceStation(ref: StationRef): boolean {
+    if (this.hiddenLines.has(ref.line_id)) return false;
     this.ensureBuilt();
     return (this.stationKindMask(ref.line_id).get(ref.station_index) ?? 3) !== 0;
   }

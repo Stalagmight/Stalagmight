@@ -147,7 +147,7 @@ export interface LabelBuildContext {
    * so names declutter, decimate, dim and hide exactly like the IDs do.
    */
   stationLabelText?: StationLabelText | undefined;
-  /** Lines hidden by hidden Sections (#327, #844 P7): skipped from all label
+  /** Lines hidden by hidden Sections: skipped from all label
    *  kinds (including closure error labels touching a hidden line and merge-
    *  group representative election) so hidden sections never emit labels or
    *  occupy declutter space. */

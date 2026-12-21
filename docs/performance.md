@@ -473,7 +473,7 @@ interactive layers (`'circle-opacity-transition': { duration: 0, delay: 0 }`) -
 MapLibre's 300 ms default transition reads as lag on hover feedback. And pointer
 moves are rAF-batched, so only the latest event is processed per frame.
 
-### Section visibility mask over shared geometry (#844 P7)
+### Section visibility mask over shared geometry
 
 **Files:** `src/store/sectionVisibility.ts`,
 `src/components/Map/surveyLayer/customRender/visibilityMask.ts`,

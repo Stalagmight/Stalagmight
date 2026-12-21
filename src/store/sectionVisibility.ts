@@ -99,7 +99,7 @@ export function mapHiddenLines(
 }
 
 /**
- * Shared survey geometry + visibility mask pair for the map (#327, #844 P7).
+ * Shared survey geometry + visibility mask pair for the map.
  *
  * Returns the active geometry (`selectActiveSurveyData`, uncompacted and
  * shared - zero copied typed arrays or cached survey variants) alongside the

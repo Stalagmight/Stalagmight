@@ -12,9 +12,9 @@
  *
  * A merge group is the slots that share one Station ID: on the station graph a
  * junction is ONE station, so every slot of it carries the same `stationIds`
- * entry (plan 9.3), as well as one name. A slot on a line the SoA leaves out
- * (a hidden Section) is simply not in the SoA, so the visible part of a group
- * still gets its label.
+ * entry, as well as one name. Hidden Sections remain in the shared SoA and are
+ * skipped via `hiddenLines`, so the visible part of a group still elects its
+ * representative and gets its label.
  *
  * PURE: no DOM, no GL.
  */

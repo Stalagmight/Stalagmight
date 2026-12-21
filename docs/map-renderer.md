@@ -65,7 +65,9 @@ state, no errors, blank layer. That failure has already been paid for once.
 closure-adjusted) and the hidden-line set via
 `store/sectionVisibility.selectMapSurveyView` - one shared, uncompacted
 `SurveyData` plus the memoized `MapHiddenLines` mask (zero filtered copies or
-LRU variants, #844 P7). `SurveyGeometryIndex.sync` reuses the hit index in
+LRU variants). `resolveIssueRender` stays on the full uncompacted `SurveyData`
+so warnings at physical merged junctions remain stable and hit its `WeakMap`
+cache across Section toggles. `SurveyGeometryIndex.sync` reuses the hit index in
 place with an O(1) mask swap when `(surveyData, gpsOrigin)` are unchanged, and
 `syncCustomRender` assembles a `DisplayColorContext` and syncs the geometry and
 label controllers with `hiddenLineIds`. All of it is synchronous - no worker,

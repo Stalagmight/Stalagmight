@@ -415,6 +415,10 @@ export default class SurveyLayer {
   private geoIndex: SurveyGeometryIndex | null = null;
   private cachedIssueRender: IssueRender | null = null;
   private hiddenLines: ReadonlySet<number> = new Set();
+  /** Hidden-line set as of the last completed `flushUpdate`, used to diff
+   *  newly hidden lines even if a synchronous `resyncCustomRenderFromStore`
+   *  updated `hiddenLines` before the coalesced flush microtask ran. */
+  private lastFlushedHiddenLines: ReadonlySet<number> = new Set();
 
   // Flag-gated custom WebGL render prototype (#customRender). No-op unless the
   // `stalagmight_custom_render` gate is on; see surveyLayer/customRender/.
@@ -1145,6 +1149,7 @@ export default class SurveyLayer {
    */
   resetLabelZoomHysteresis(): void {
     if (!hasLiveStyle(this.map)) return;
+    this.customLabels?.resetZoomHysteresis();
     this.resyncCustomRenderFromStore();
   }
 
@@ -3487,7 +3492,7 @@ export default class SurveyLayer {
     // their custom geometry vanishes synchronously in syncCustomRender below, so
     // a stale interact-overlay highlight is dropped in the same frame.
     const prevLines = this.cachedLines;
-    const prevHidden = this.hiddenLines;
+    const prevHidden = this.lastFlushedHiddenLines;
 
     // Cache input data for the theme rebuild / drag-preview / hit-test paths.
     this.cachedLines = lines;
@@ -3497,14 +3502,15 @@ export default class SurveyLayer {
 
     // Prefer the live store geometry (never a stale project's) over the legacy
     // cached args; fall back to the args only when the store has no active geometry.
-    // Hidden Sections' lines (#327, #844 P7) are evaluated as a visibility mask
-    // over the shared uncompacted SurveyData - zero copied arrays.
+    // Hidden Sections' lines are evaluated as a visibility mask over the shared
+    // uncompacted SurveyData - zero copied arrays.
     const projectState = useProjectStore.getState();
     const uiState = useUIStore.getState();
     const view = selectMapSurveyView(projectState, uiState);
     this.hiddenLines = view?.hiddenLines.ids ?? mapHiddenLines(projectState.project?.lines, uiState).ids;
     const surveyData = view?.surveyData ?? surveyDataFromLegacy(lines, stations);
     const droppedLineIds = diffDroppedLineIds(prevLines, lines, prevHidden, this.hiddenLines);
+    this.lastFlushedHiddenLines = this.hiddenLines;
 
     this.cachedSurveyData = surveyData;
     this.cachedIssueRender = resolveIssueRender(surveyData, this.issueInput, loopClosures);

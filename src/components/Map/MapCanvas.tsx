@@ -882,7 +882,7 @@ function MapCanvas() {
   // Hiding Shots disables shot interaction; hiding Jumps, Reference Shots, or
   // the shot's Section disables it for those legs. Drop a live measure
   // shot-snap when its leg is no longer drawn, so the cyan marker doesn't
-  // linger on hidden geometry (#26, #327, #844 P7).
+  // linger on hidden geometry.
   const mapHiddenKey = useUIStore((s) => mapHiddenLines(project?.lines, s).key);
   useEffect(() => {
     const snap = useUIStore.getState().measureSnapShot;

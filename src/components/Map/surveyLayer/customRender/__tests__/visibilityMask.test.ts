@@ -1,5 +1,5 @@
 /**
- * Visibility-mask regression & invariant tests (#844 P7).
+ * Visibility-mask regression & invariant tests.
  *
  * Verifies:
  *  - Pure mask helpers (`diffHiddenLineIds`, `coalesceVertexSpans`,
@@ -21,6 +21,8 @@ import { emptySurveyData, type SurveyData } from '../../../../../types/survey-da
 import { getMapThemeColors } from '../../../../../utils/themeColors';
 import { SurveyCustomController, type CustomSyncParams } from '../controller';
 import { SurveyLabelController } from '../labelController';
+import { CUSTOM_LABELS_SYNC_HOOK } from '../labelsGate';
+import type { LoopClosure } from '../../../../../types/project';
 import { buildLabelDescriptors, type ViewportRel } from '../labelTessellate';
 import { GlyphAtlas, type GlyphRasterizer } from '../glyphAtlas';
 import { computeMercatorAnchor } from '../mercator';
@@ -178,6 +180,7 @@ function makeMap(
   zoom = 16,
 ) {
   let currentBounds = bounds;
+  let currentZoom = zoom;
   const listeners = new Map<string, Array<() => void>>();
   const layers = new Map<string, { onAdd?: (m: unknown, g: unknown) => void; onRemove?: (m: unknown, g: unknown) => void }>();
   const repaints = { count: 0 };
@@ -205,7 +208,7 @@ function makeMap(
       const idx = list.indexOf(fn);
       if (idx >= 0) list.splice(idx, 1);
     },
-    getZoom: () => zoom,
+    getZoom: () => currentZoom,
     getCanvas: () => ({ clientWidth: 1280, clientHeight: 800, width: 1280, height: 800 }),
     getBounds: () =>
       currentBounds
@@ -218,11 +221,13 @@ function makeMap(
         : undefined,
     isMoving: () => false,
     __setBounds: (b: { w: number; s: number; e: number; n: number }) => { currentBounds = b; },
+    __setZoom: (z: number) => { currentZoom = z; },
     __emit: (ev: string) => { for (const fn of listeners.get(ev) ?? []) fn(); },
     __repaints: repaints,
   };
   return map as unknown as MaplibreMap & {
     __setBounds: (b: { w: number; s: number; e: number; n: number }) => void;
+    __setZoom: (z: number) => void;
     __emit: (ev: string) => void;
     __repaints: { count: number };
   };
@@ -261,23 +266,54 @@ describe('visibilityMask pure helpers', () => {
     ]);
   });
 
-  it('changedLinesIntersectViewport detects AABB overlap including lines spanning across the viewport', () => {
+  it('changedLinesIntersectViewport detects AABB overlap, precomputed lineBounds, and closure midpoints', () => {
     const vp: ViewportRel = { minX: -1, maxX: 1, minY: -1, maxY: 1 };
     // Line 1: stations at (-5, 0) and (5, 0) -> endpoints outside, segment spans viewport
     // Line 2: stations at (10, 10) and (12, 10) -> completely outside
-    const rel = Float32Array.from([-5, 0, 5, 0, 10, 10, 12, 10]);
+    // Line 3: stations at (-10, -10) and (-12, -10) -> completely outside, but closure to Line 2 puts midpoint at (0, 0) inside viewport!
+    const rel = Float32Array.from([-5, 0, 5, 0, 10, 10, 12, 10, -10, -10, -12, -10]);
     const lookup = new Map<number, Map<number, number>>([
       [1, new Map([[0, 0], [1, 1]])],
       [2, new Map([[0, 2], [1, 3]])],
+      [3, new Map([[0, 4], [1, 5]])],
     ]);
+    const lineBounds = Float32Array.from([
+      -5, 0, 5, 0,
+      10, 10, 12, 10,
+      -12, -10, -10, -10,
+    ]);
+    const lineIdxById = new Map<number, number>([[1, 0], [2, 1], [3, 2]]);
+
     expect(changedLinesIntersectViewport([1], vp, rel, lookup)).toBe(true);
     expect(changedLinesIntersectViewport([2], vp, rel, lookup)).toBe(false);
+    // Precomputed lineBounds fast path agrees with full lookup scan
+    expect(changedLinesIntersectViewport([1], vp, rel, lookup, null, lineBounds, lineIdxById)).toBe(true);
+    expect(changedLinesIntersectViewport([2], vp, rel, lookup, null, lineBounds, lineIdxById)).toBe(false);
+
+    // Closure-midpoint branch: changed line 3 is outside viewport, yet its closure to line 2 has midpoint (0, 0) inside vp
+    const closure: LoopClosure = {
+      id: 9n,
+      station_a: { line_id: 2, station_index: 0 },
+      station_b: { line_id: 3, station_index: 0 },
+      error_percentage: 1.5,
+      misclosure_distance: 1.0,
+      horizontal_misclosure: 1.0,
+      vertical_misclosure: 0,
+      path_length: 100,
+      is_aligned: false,
+      strategy: 'LeastSquaresWeighted',
+    };
+    expect(changedLinesIntersectViewport([3], vp, rel, lookup, [closure], lineBounds, lineIdxById)).toBe(true);
+    // Unrelated closure between lines 1 and 2 does not force line 3 to intersect
+    const otherClosure: LoopClosure = { ...closure, station_b: { line_id: 1, station_index: 0 } };
+    expect(changedLinesIntersectViewport([3], vp, rel, lookup, [otherClosure], lineBounds, lineIdxById)).toBe(false);
+
     // Conservative fallback when precomputed data is absent
     expect(changedLinesIntersectViewport([2], vp, null, null)).toBe(true);
   });
 });
 
-describe('SurveyCustomController visibility mask (#844 P7)', () => {
+describe('SurveyCustomController visibility mask', () => {
   beforeEach(() => {
     vi.stubGlobal('WebGL2RenderingContext', TrackingGl);
     vi.stubGlobal('WebGLBuffer', FakeWebGLBuffer);
@@ -459,7 +495,7 @@ describe('SurveyCustomController visibility mask (#844 P7)', () => {
   });
 });
 
-describe('SurveyLabelController & buildLabelDescriptors visibility mask (#844 P7)', () => {
+describe('SurveyLabelController & buildLabelDescriptors visibility mask', () => {
   beforeEach(() => {
     vi.stubGlobal('WebGL2RenderingContext', TrackingGl);
     vi.stubGlobal('WebGLBuffer', FakeWebGLBuffer);
@@ -729,5 +765,92 @@ describe('SurveyLabelController & buildLabelDescriptors visibility mask (#844 P7
     expect(line2After!.revealZoom).toBeLessThanOrEqual(12);
 
     labelCtrl.destroy();
+  });
+
+  it('refreshes DPR style inputs, resetZoomHysteresis, camera moves, and sync hook even when params are unchanged', () => {
+    const data = makeMultiLineSurvey(2, 2, 1000);
+    const labelGl = new TrackingGl();
+    const labelMap = makeMap(labelGl, { w: -0.001, s: -0.001, e: 0.002, n: 0.001 }, 16);
+    const baseParams = {
+      surveyData: data,
+      gpsOrigin: null,
+      themeColors,
+      showDepthGradient: false,
+      depthRange: { min: 0, max: 50 },
+      hiddenLineIds: new Set<number>(),
+    };
+    let resyncCalls = 0;
+    const labelCtrl = new SurveyLabelController(labelMap, 'survey-custom-labels', {
+      atlas: makeFakeAtlas(),
+      scheduleRebuild: (fn) => fn(),
+      resync: () => {
+        resyncCalls++;
+        labelCtrl.sync(baseParams);
+      },
+    });
+    labelCtrl.setStationLabelMode('id');
+
+    const prevWindow = globalThis.window;
+    const fakeWin: Record<string, unknown> = { devicePixelRatio: 1 };
+    vi.stubGlobal('window', fakeWin);
+    try {
+      // Install hook against stubbed window via a fresh controller
+      labelCtrl.destroy();
+      const ctrl = new SurveyLabelController(labelMap, 'survey-custom-labels', {
+        atlas: makeFakeAtlas(),
+        scheduleRebuild: (fn) => fn(),
+        resync: () => {
+          resyncCalls++;
+          ctrl.sync(baseParams);
+        },
+      });
+      ctrl.setStationLabelMode('id');
+      ctrl.sync(baseParams);
+
+      const getLayerDpr = () =>
+        (ctrl as unknown as { layer: { style: { dpr: number } } | null }).layer?.style.dpr;
+      expect(getLayerDpr()).toBe(1);
+
+      // 1. Monitor DPR change with unchanged params -> pushes new DPR style + repaints without full buffer rebuild
+      labelGl.resetLogs();
+      const repaintsBeforeDpr = labelMap.__repaints.count;
+      fakeWin.devicePixelRatio = 2;
+      ctrl.sync(baseParams);
+      expect(getLayerDpr()).toBe(2);
+      expect(labelMap.__repaints.count).toBeGreaterThan(repaintsBeforeDpr);
+      expect(labelGl.bufferDataLog).toHaveLength(0);
+
+      // 2. Runtime sync hook with `resync` wired -> clears cache and forces a real rebuild
+      labelGl.resetLogs();
+      resyncCalls = 0;
+      const hook = fakeWin[CUSTOM_LABELS_SYNC_HOOK] as (() => void) | undefined;
+      expect(typeof hook).toBe('function');
+      hook!();
+      expect(resyncCalls).toBe(1);
+      expect(labelGl.bufferDataLog.length).toBeGreaterThan(0);
+
+      // 3. Programmatic camera pan outside builtViewport followed by sync with identical params -> rebuilds for new viewport
+      labelGl.resetLogs();
+      expect(ctrl.snapshot().some((l) => l.text === 'Line 1')).toBe(true);
+      expect(ctrl.snapshot().some((l) => l.text === 'Line 2')).toBe(false);
+      // Line 2 is at y=1000m (~0.00898 deg north)
+      labelMap.__setBounds({ w: -0.001, s: 0.008, e: 0.002, n: 0.010 });
+      ctrl.sync(baseParams);
+      expect(labelGl.bufferDataLog.length).toBeGreaterThan(0);
+      expect(ctrl.snapshot().some((l) => l.text === 'Line 2')).toBe(true);
+
+      // 4. resetZoomHysteresis clears fullLabelsBuilt latch so a zoom inside the hysteresis band drops expensive labels
+      labelMap.__setZoom(13.0); // inside [LABEL_DROP_ZOOM=12.5, LABEL_BUILD_ZOOM=13.5)
+      ctrl.resetZoomHysteresis();
+      labelGl.resetLogs();
+      ctrl.sync(baseParams);
+      expect(labelGl.bufferDataLog.length).toBeGreaterThan(0);
+      expect(ctrl.snapshot().some((l) => l.kind === LABEL_KIND.STATION_LABEL)).toBe(false);
+
+      ctrl.destroy();
+    } finally {
+      if (prevWindow === undefined) vi.unstubAllGlobals();
+      else vi.stubGlobal('window', prevWindow);
+    }
   });
 });

@@ -145,7 +145,7 @@ export interface CustomSyncParams {
   /** Features to omit from the buffers, mirroring the stock bulk layers'
    *  move-drag setFilter exclusions. Absent / undefined = draw everything. */
   exclude?: CustomRenderExclusion | undefined;
-  /** Lines hidden by hidden Sections (#327, #844 P7). Evaluated as a visibility
+  /** Lines hidden by hidden Sections. Evaluated as a visibility
    *  mask via `a_hide` over shared uncompacted geometry buffers so toggling a
    *  section updates only the changed lines' hide vertex ranges via
    *  `gl.bufferSubData` instead of compacting `SurveyData` or rebuilding GPU
@@ -165,6 +165,8 @@ export interface CachedCustomGeometry {
   /** Per-line anchor-relative mercator AABB `[minX, minY, maxX, maxY]` in
    *  `surveyData.lines` declaration order (4 floats per line). */
   lineBounds: Float32Array;
+  /** Line id -> declaration index in `surveyData.lines` (indexes `lineBounds`). */
+  lineIdxById: ReadonlyMap<number, number>;
   /** Per-line `[segStart, segCount]` from `LineBuffers.lineRanges` so label
    *  ordinal accounting can skip off-viewport lines in O(1). */
   lineRanges: Uint32Array;
@@ -316,7 +318,7 @@ export class SurveyCustomController {
    *  per-vertex hide flag over the FULL buffers instead of omitting features (a
    *  rebuild), and re-applied on every build so a mid-drag flush stays hidden. */
   private hideState: CustomRenderExclusion = EMPTY_EXCLUSION;
-  /** Lines hidden by hidden Sections (#327, #844 P7), applied via the same
+  /** Lines hidden by hidden Sections, applied via the same
    *  per-vertex `a_hide` attribute as drag-hide so both compose cleanly without
    *  compacting `SurveyData` or rebuilding buffers. */
   private sectionHiddenLines: ReadonlySet<number> = EMPTY_HIDDEN_LINES;
@@ -386,7 +388,7 @@ export class SurveyCustomController {
     // Fast paths (active layer + a prior snapshot to diff against):
     //  0. Pure visibility / size-only / no-op sync on identical SurveyData:
     //     skip O(N) layout/anchor/coord scans and sub-upload only the changed
-    //     lines' `a_hide` ranges (#844 P7).
+    //     lines' `a_hide` ranges.
     //  1. Incremental edit: re-emit only the changed lines' vertex ranges.
     //  2. Color-only global recolor: re-upload only the color buffers.
     // Either beats a full rebuild.
@@ -429,6 +431,7 @@ export class SurveyCustomController {
       !this.lastLookup ||
       !this.lastAllReference ||
       !this.lastLineBounds ||
+      !this.lineIdxById ||
       this.lastSurveyData !== surveyData ||
       !sameGpsOrigin(this.lastParams?.gpsOrigin ?? null, gpsOrigin)
     ) {
@@ -441,6 +444,7 @@ export class SurveyCustomController {
       lookup: this.lastLookup,
       allReference: this.lastAllReference,
       lineBounds: this.lastLineBounds,
+      lineIdxById: this.lineIdxById,
       lineRanges: this.lastData.line.lineRanges,
     };
   }
@@ -921,7 +925,7 @@ export class SurveyCustomController {
    * all unchanged (e.g. hiding/showing a Section, temporary reveal on click,
    * or a style-size update). Avoids the O(N) layout/anchor/coord scans of
    * `planIncrementalUpdate` and sub-uploads only the changed lines' `a_hide`
-   * ranges via `gl.bufferSubData` (#844 P7).
+   * ranges via `gl.bufferSubData`.
    */
   private tryVisibilityOnly(
     prevParams: CustomSyncParams,

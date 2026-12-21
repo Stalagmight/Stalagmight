@@ -847,7 +847,7 @@ describe('SurveyGeometryIndex.nearestShot rank priority', () => {
   });
 });
 
-describe('SurveyGeometryIndex hidden-line visibility mask (#844 P7)', () => {
+describe('SurveyGeometryIndex hidden-line visibility mask', () => {
   it('reuses the same instance on visibility-only sync and excludes hidden lines from every query', () => {
     const { lines, stations } = fixture();
     const data = surveyDataFromLegacy(lines, stations);
@@ -883,6 +883,7 @@ describe('SurveyGeometryIndex hidden-line visibility mask (#844 P7)', () => {
     expect(idx.shotGeometry(1, 101)).toBeNull();
     expect(idx.line(1)).toBeUndefined();
     expect(idx.isStationDrawn({ line_id: 1, station_index: 0 }, ALL_KINDS)).toBe(false);
+    expect(idx.isAllReferenceStation({ line_id: 1, station_index: 0 })).toBe(false);
     expect(idx.lineGeometry(1)).toEqual({ stations: [], shots: [] });
     expect(
       idx.measuredShotSegments(new Set([encodeFeatureId(1, 101), encodeFeatureId(2, 201)]), ALL_KINDS),

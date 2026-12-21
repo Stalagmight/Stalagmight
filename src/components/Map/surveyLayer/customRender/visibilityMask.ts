@@ -1,5 +1,5 @@
 /**
- * Visibility-mask helpers for hidden Sections (#327, #844 P7).
+ * Visibility-mask helpers for hidden Sections.
  *
  * Instead of compacting and caching filtered copies of `SurveyData` per hidden
  * line set, the map renderer keeps one shared uncompacted `SurveyData` and
@@ -188,6 +188,8 @@ export function changedLinesIntersectViewport(
   stationRel: StationRel | null,
   lookup: ReadonlyMap<number, ReadonlyMap<number, number>> | null,
   closures?: readonly LoopClosure[] | null,
+  lineBounds?: Float32Array | null,
+  lineIdxById?: ReadonlyMap<number, number> | null,
 ): boolean {
   if (changedLineIds.length === 0) return false;
   if (!stationRel || !lookup) return true;
@@ -196,7 +198,27 @@ export function changedLinesIntersectViewport(
   // midpoint or line-name anchor always lies inside its line's station AABB,
   // so AABB overlap is a conservative superset of all per-line labels.
   for (let i = 0; i < changedLineIds.length; i++) {
-    const inner = lookup.get(changedLineIds[i]!);
+    const lineId = changedLineIds[i]!;
+    const li = lineBounds && lineIdxById ? lineIdxById.get(lineId) : undefined;
+    if (li !== undefined && lineBounds) {
+      const base = li * 4;
+      const minX = lineBounds[base]!;
+      const minY = lineBounds[base + 1]!;
+      const maxX = lineBounds[base + 2]!;
+      const maxY = lineBounds[base + 3]!;
+      if (minX <= maxX) {
+        if (
+          maxX >= viewport.minX &&
+          minX <= viewport.maxX &&
+          maxY >= viewport.minY &&
+          minY <= viewport.maxY
+        ) {
+          return true;
+        }
+      }
+      continue;
+    }
+    const inner = lookup.get(lineId);
     if (!inner || inner.size === 0) continue;
     let minX = Infinity;
     let maxX = -Infinity;

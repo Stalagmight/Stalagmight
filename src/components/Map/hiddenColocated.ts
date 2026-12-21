@@ -70,7 +70,7 @@ export interface VisibleDragStation {
 /**
  * Collect the clicked station and its visible co-located stations (via
  * `stationMergedWith` and aligned `stationClosuresWith`) from the shared
- * uncompacted `SurveyData`, skipping any line in `hiddenLines` (#327, #844 P7)
+ * uncompacted `SurveyData`, skipping any line in `hiddenLines`
  * so hidden Sections never leak into the drag preview ghost. (`withHiddenColocated`
  * adds hidden co-located partners to the backend move payload separately.)
  */

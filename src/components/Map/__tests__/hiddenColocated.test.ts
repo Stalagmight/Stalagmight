@@ -70,7 +70,7 @@ describe('expandColocated', () => {
   });
 });
 
-describe('collectVisibleColocatedDragStations (#844 P7)', () => {
+describe('collectVisibleColocatedDragStations', () => {
   it('excludes hidden lines from the drag preview while keeping visible co-located stations', () => {
     const d = data();
     d.stationCoords = new Float64Array(4 * 3);
