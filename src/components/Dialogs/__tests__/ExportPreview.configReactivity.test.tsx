@@ -6,6 +6,7 @@ import { useProjectStore } from '../../../store/projectStore';
 import { useColorScaleStore } from '../../../store/colorScaleStore';
 import { DEFAULT_IMAGE_OPTIONS } from '../../../store/exportStore';
 import { defaultConfig } from '../../../types/config';
+import type { ExportImageOptions } from '../../../types/commands';
 import type { Config } from '../../../types/ipc.generated';
 
 const invokeIpcMock = vi.hoisted(() => vi.fn());
@@ -18,7 +19,12 @@ function previewCalls() {
   return invokeIpcMock.mock.calls.filter((c) => c[0] === 'preview_svg_export');
 }
 
-describe('ExportPreview config reactivity (#839 I5)', () => {
+function lastPreviewOptions(): ExportImageOptions {
+  const calls = previewCalls();
+  return (calls[calls.length - 1]![1] as { options: ExportImageOptions }).options;
+}
+
+describe('ExportPreview config reactivity', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     invokeIpcMock.mockReset();
@@ -84,10 +90,12 @@ describe('ExportPreview config reactivity (#839 I5)', () => {
     expect(previewCalls()).toHaveLength(2);
   });
 
-  it('refreshes when depth or distance palette id or reversed changes', async () => {
+  it('refreshes and sends resolved palettes when depth or distance palette id or reversed changes', async () => {
     render(<ExportPreview options={{ ...DEFAULT_IMAGE_OPTIONS, format: 'png', color_mode: 'depth' }} />);
     await settlePreview();
     expect(previewCalls()).toHaveLength(1);
+    expect(lastPreviewOptions().depth_scale).toBeUndefined();
+    expect(lastPreviewOptions().distance_scale).toBeUndefined();
 
     const updatePalette = (patch: Partial<Config['map_palette']>) => {
       const current = useProjectStore.getState().config!;
@@ -101,17 +109,30 @@ describe('ExportPreview config reactivity (#839 I5)', () => {
     updatePalette({ depth: { id: 'mpl.viridis', reversed: false } });
     await settlePreview();
     expect(previewCalls()).toHaveLength(2);
+    const viridisFwd = lastPreviewOptions().depth_scale?.palette;
+    expect(viridisFwd?.length).toBeGreaterThan(2);
+    expect(lastPreviewOptions().distance_scale).toBeUndefined();
 
     updatePalette({ depth: { id: 'mpl.viridis', reversed: true } });
     await settlePreview();
     expect(previewCalls()).toHaveLength(3);
+    const viridisRev = lastPreviewOptions().depth_scale?.palette;
+    expect(viridisRev?.[0]).toBe(viridisFwd?.[viridisFwd.length - 1]);
 
     updatePalette({ distance: { id: 'mpl.plasma', reversed: false } });
     await settlePreview();
     expect(previewCalls()).toHaveLength(4);
+    const plasmaFwd = lastPreviewOptions().distance_scale?.palette;
+    expect(plasmaFwd?.length).toBeGreaterThan(2);
+
+    updatePalette({ distance: { id: 'mpl.plasma', reversed: true } });
+    await settlePreview();
+    expect(previewCalls()).toHaveLength(5);
+    const plasmaRev = lastPreviewOptions().distance_scale?.palette;
+    expect(plasmaRev?.[0]).toBe(plasmaFwd?.[plasmaFwd.length - 1]);
   });
 
-  it('does NOT redraw on unrelated config reloads or non-export map_palette changes', async () => {
+  it('does NOT redraw or flash loading on unrelated config reloads or non-export map_palette changes', async () => {
     render(<ExportPreview options={{ ...DEFAULT_IMAGE_OPTIONS, format: 'png', color_mode: 'depth' }} />);
     await settlePreview();
     expect(previewCalls()).toHaveLength(1);
@@ -126,37 +147,90 @@ describe('ExportPreview config reactivity (#839 I5)', () => {
     act(() => {
       useProjectStore.setState({ config: reloaded });
     });
-    await settlePreview();
-
-    expect(previewCalls()).toHaveLength(1);
+    // Check immediately before debounce completes so a spinner flash cannot hide.
     expect(screen.queryByTestId('export-preview-loading')).toBeNull();
+    await settlePreview();
+    expect(previewCalls()).toHaveLength(1);
+
+    // Survey Issues live preview must also be ignored without flashing or redrawing.
+    act(() => {
+      useColorScaleStore.getState().setPalettePreview({
+        kind: 'issues',
+        choice: { id: 'mpl.inferno', reversed: false },
+      });
+    });
+    expect(screen.queryByTestId('export-preview-loading')).toBeNull();
+    await settlePreview();
+    expect(previewCalls()).toHaveLength(1);
   });
 
-  it('does NOT redraw when palettePreview is re-emitted with the same kind/id/reversed', async () => {
+  it('does NOT redraw when palettePreview matches current choice, re-emits identically, or commits hovered palette', async () => {
     render(<ExportPreview options={{ ...DEFAULT_IMAGE_OPTIONS, format: 'png', color_mode: 'distance' }} />);
     await settlePreview();
     expect(previewCalls()).toHaveLength(1);
 
+    // Hovering the already-selected palette (`theme`, reversed: false) is a no-op.
+    act(() => {
+      useColorScaleStore.getState().setPalettePreview({
+        kind: 'distance',
+        choice: { id: 'theme', reversed: false },
+      });
+    });
+    expect(screen.queryByTestId('export-preview-loading')).toBeNull();
+    await settlePreview();
+    expect(previewCalls()).toHaveLength(1);
+
+    // Hovering a different palette triggers one preview render with that palette.
     act(() => {
       useColorScaleStore.getState().setPalettePreview({
         kind: 'distance',
         choice: { id: 'mpl.viridis', reversed: false },
       });
     });
+    await settlePreview();
+    expect(previewCalls()).toHaveLength(2);
+    const previewFwd = lastPreviewOptions().distance_scale?.palette;
+    expect(previewFwd?.length).toBeGreaterThan(2);
+
+    // Re-emitting the identical preview (e.g. list shifts under cursor during pin)
+    // must not flash loading or re-invoke preview_svg_export.
+    act(() => {
+      useColorScaleStore.getState().setPalettePreview({
+        kind: 'distance',
+        choice: { id: 'mpl.viridis', reversed: false },
+      });
+    });
+    expect(screen.queryByTestId('export-preview-loading')).toBeNull();
     await settlePreview();
     expect(previewCalls()).toHaveLength(2);
 
-    // Re-emitting the identical preview (e.g. list shifts under cursor during pin)
-    // must not flash the loading overlay or re-invoke preview_svg_export.
+    // Reversing the hovered preview updates the palette payload.
     act(() => {
       useColorScaleStore.getState().setPalettePreview({
         kind: 'distance',
-        choice: { id: 'mpl.viridis', reversed: false },
+        choice: { id: 'mpl.viridis', reversed: true },
       });
     });
     await settlePreview();
-    expect(previewCalls()).toHaveLength(2);
+    expect(previewCalls()).toHaveLength(3);
+    const previewRev = lastPreviewOptions().distance_scale?.palette;
+    expect(previewRev?.[0]).toBe(previewFwd?.[previewFwd.length - 1]);
+
+    // Clicking the hovered palette commits it: clears preview and writes the same
+    // persisted choice in one turn -> effective choice is unchanged, zero redraws.
+    const current = useProjectStore.getState().config!;
+    act(() => {
+      useColorScaleStore.getState().setPalettePreview(null);
+      useProjectStore.setState({
+        config: {
+          ...current,
+          map_palette: { ...current.map_palette, distance: { id: 'mpl.viridis', reversed: true } },
+        },
+      });
+    });
     expect(screen.queryByTestId('export-preview-loading')).toBeNull();
+    await settlePreview();
+    expect(previewCalls()).toHaveLength(3);
   });
 
   it('discards out-of-order responses during rapid config changes and renders the latest reply', async () => {

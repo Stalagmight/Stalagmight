@@ -87,6 +87,28 @@ export default function ExportPreview({ options, fill = false }: ExportPreviewPr
   // Hiding a Section leaves its lines out of the export, so the preview too.
   const hiddenSections = useUIStore((state) => state.hiddenSections);
 
+  // Resolve the effective palette choice per kind (live picker preview overlaid
+  // on persisted/default) before the effect so hovering the already-selected
+  // palette, re-emitting the same preview (e.g. list shift while pinning), or
+  // clicking a hovered palette to commit it does not flash the loading spinner
+  // or send a redundant `preview_svg_export` IPC with identical options.
+  const effectiveDepthId =
+    previewKind === 'depth' && previewPaletteId !== undefined
+      ? previewPaletteId
+      : (depthPaletteId ?? DEFAULT_PALETTE_CHOICE.id);
+  const effectiveDepthReversed =
+    previewKind === 'depth' && previewPaletteReversed !== undefined
+      ? previewPaletteReversed
+      : (depthPaletteReversed ?? DEFAULT_PALETTE_CHOICE.reversed);
+  const effectiveDistanceId =
+    previewKind === 'distance' && previewPaletteId !== undefined
+      ? previewPaletteId
+      : (distancePaletteId ?? DEFAULT_PALETTE_CHOICE.id);
+  const effectiveDistanceReversed =
+    previewKind === 'distance' && previewPaletteReversed !== undefined
+      ? previewPaletteReversed
+      : (distancePaletteReversed ?? DEFAULT_PALETTE_CHOICE.reversed);
+
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -117,18 +139,8 @@ export default function ExportPreview({ options, fill = false }: ExportPreviewPr
       clearTimeout(timeoutRef.current);
     }
 
-    const depthChoice =
-      depthPaletteId !== undefined && depthPaletteReversed !== undefined
-        ? { id: depthPaletteId, reversed: depthPaletteReversed }
-        : DEFAULT_PALETTE_CHOICE;
-    const distanceChoice =
-      distancePaletteId !== undefined && distancePaletteReversed !== undefined
-        ? { id: distancePaletteId, reversed: distancePaletteReversed }
-        : DEFAULT_PALETTE_CHOICE;
-    const palettePreview =
-      previewKind !== undefined && previewPaletteId !== undefined && previewPaletteReversed !== undefined
-        ? { kind: previewKind, choice: { id: previewPaletteId, reversed: previewPaletteReversed } }
-        : null;
+    const depthChoice = { id: effectiveDepthId, reversed: effectiveDepthReversed };
+    const distanceChoice = { id: effectiveDistanceId, reversed: effectiveDistanceReversed };
 
     const seq = ++requestSeqRef.current;
     timeoutRef.current = setTimeout(() => {
@@ -143,7 +155,7 @@ export default function ExportPreview({ options, fill = false }: ExportPreviewPr
           options,
           exportScaleInputsFrom(
             { depth: depthChoice, distance: distanceChoice },
-            { exportScale, palettePreview },
+            { exportScale, palettePreview: null },
           ),
         ),
         project.lines,
@@ -180,18 +192,15 @@ export default function ExportPreview({ options, fill = false }: ExportPreviewPr
     project,
     options,
     resolvedTheme,
-    depthPaletteId,
-    depthPaletteReversed,
-    distancePaletteId,
-    distancePaletteReversed,
+    effectiveDepthId,
+    effectiveDepthReversed,
+    effectiveDistanceId,
+    effectiveDistanceReversed,
     includeReferenceLegs,
     closureSigmaLength,
     closureSigmaAzimuth,
     closureSigmaDepth,
     exportScale,
-    previewKind,
-    previewPaletteId,
-    previewPaletteReversed,
     hiddenSections,
   ]);
 
