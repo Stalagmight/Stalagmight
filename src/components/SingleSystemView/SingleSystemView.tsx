@@ -1,5 +1,6 @@
 import { useCollaboratorsSync } from '../../store/speleoCollaboratorsStore';
 import { lineDisplayName } from '../../utils/stationIdentity';
+import { findLineById } from '../../utils/findStation';
 import { LeftWorkspace } from './LeftWorkspace';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts';
@@ -461,7 +462,7 @@ export default function SingleSystemView() {
   const focusedLine = useMemo(
     () =>
       focusedLineId !== null
-        ? project?.lines.find((s) => s.id === focusedLineId) ?? null
+        ? findLineById(project?.lines, focusedLineId) ?? null
         : null,
     [focusedLineId, project?.lines],
   );

@@ -14,6 +14,7 @@ import { BackendProse } from '../common/Prose';
 import { formatFixed } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useActiveStations } from '../../hooks/useActiveStations';
+import { findStation } from '../../utils/findStation';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { normalizeAzimuth, averageAzimuth } from '../../utils/azimuth';
 import {
@@ -627,9 +628,7 @@ export function WarningResolution({
     if (opt.id === 'lrud-abs' || opt.id === 'lrud-clear' || opt.manual === 'lrud') return null;
 
     const stationAt = (stationIndex: number) =>
-      activeStations.find(
-        (s) => s.station_ref.line_id === warning.lineId && s.station_ref.station_index === stationIndex,
-      )?.coordinates;
+      findStation(activeStations, warning.lineId, stationIndex)?.coordinates;
     const start = stationAt(warning.shotIndex);
     const end = stationAt(warning.shotIndex + 1);
     if (!start || !end) return null;

@@ -26,7 +26,7 @@ import { warningMessageBody } from '../../utils/stationIdentity';
 import { messageBodyParts } from '../../utils/warningProse';
 import { BackendProse } from '../common/Prose';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
-import { findStation } from '../../utils/findStation';
+import { findLineById, findStation, getLineDepthRange, getStationDepthRange, hasStation } from '../../utils/findStation';
 import { getDeleteShotDialog } from '../../utils/contextMenuHelpers';
 import { formatFixed, formatPercent, formatNumber, formatDate } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
@@ -54,11 +54,17 @@ export default function DetailPanel() {
   const { selection, detailPanelTab, setDetailPanelTab, setSelection } = useUIStore(
     useShallow((s) => ({ selection: s.selection, detailPanelTab: s.detailPanelTab, setDetailPanelTab: s.setDetailPanelTab, setSelection: s.setSelection }))
   );
-  const { project, stations, warnings } = useProjectStore();
+  const { project, stations, warnings } = useProjectStore(
+    useShallow((s) => ({ project: s.project, stations: s.stations, warnings: s.warnings }))
+  );
 
-  const unresolvedWarnings = warnings.filter((w) => !w.isResolved);
-  const errorCount = countUnresolvedErrors(warnings);
-  const unresolvedCount = unresolvedWarnings.length;
+  const { errorCount, unresolvedCount } = useMemo(() => {
+    let unresolved = 0;
+    for (let i = 0; i < warnings.length; i++) {
+      if (!warnings[i]!.isResolved) unresolved++;
+    }
+    return { errorCount: countUnresolvedErrors(warnings), unresolvedCount: unresolved };
+  }, [warnings]);
 
   return (
     <div className="h-full bg-panel flex flex-col" data-testid="detail-panel">
@@ -157,7 +163,7 @@ interface DetailsContentProps {
 
 function DetailsContent({ selection, project, stations }: DetailsContentProps) {
   const { t } = useTranslation();
-  const { stats } = useProjectStore();
+  const stats = useProjectStore((s) => s.stats);
   // Several shots selected (and nothing else): edit their survey credit together.
   const multiShots = useSelectedShots(project);
   if (multiShots) return <MultiShotDetail picks={multiShots} />;
@@ -176,7 +182,7 @@ function DetailsContent({ selection, project, stations }: DetailsContentProps) {
   }
 
   if (selection.type === 'shot' && selection.lineId !== undefined && selection.shotId !== undefined) {
-    const line = project?.lines.find((s) => s.id === selection.lineId);
+    const line = findLineById(project?.lines, selection.lineId);
     const shot = line?.shots.find((s) => s.id === selection.shotId);
 
     if (line && shot) {
@@ -185,7 +191,7 @@ function DetailsContent({ selection, project, stations }: DetailsContentProps) {
   }
 
   if (selection.type === 'line' && selection.lineId !== undefined) {
-    const line = project?.lines.find((s) => s.id === selection.lineId);
+    const line = findLineById(project?.lines, selection.lineId);
 
     if (line) {
       return (
@@ -272,7 +278,7 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
     const key = warningKey(queuedWarning);
     return warnings.find((w) => warningKey(w) === key) ?? queuedWarning;
   }, [queuedWarning, warnings]);
-  const activeLine = activeWarning ? project?.lines.find((s) => s.id === activeWarning.lineId) : undefined;
+  const activeLine = activeWarning ? findLineById(project?.lines, activeWarning.lineId) : undefined;
   const activeShot = activeWarning && activeLine ? activeLine.shots.find((s) => s.id === activeWarning.shotId) : undefined;
 
   // Full focus on the shot under resolution (issue #57), for both a single
@@ -640,7 +646,9 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
 
 function StationDetail({ station }: { station: Station }) {
   const { t } = useTranslation();
-  const { project, stations } = useProjectStore();
+  const { project, stations, surveyData } = useProjectStore(
+    useShallow((s) => ({ project: s.project, stations: s.stations, surveyData: s.surveyData }))
+  );
   const { openDialog, setSelection, triggerCenterOnStation, announceSelection, setHoveredStation, setHoveredShot, setHoveredLineId } = useUIStore(
     useShallow((s) => ({ openDialog: s.openDialog, setSelection: s.setSelection, triggerCenterOnStation: s.triggerCenterOnStation, announceSelection: s.announceSelection, setHoveredStation: s.setHoveredStation, setHoveredShot: s.setHoveredShot, setHoveredLineId: s.setHoveredLineId }))
   );
@@ -655,13 +663,20 @@ function StationDetail({ station }: { station: Station }) {
   const activeStations = useActiveStations();
   const displayStation =
     findStation(activeStations, station.station_ref.line_id, station.station_ref.station_index) ?? station;
-  const line = project?.lines.find(
-    (s) => s.id === station.station_ref.line_id
-  );
+  const lineId = station.station_ref.line_id;
+  const stationIndex = station.station_ref.station_index;
+  const lineMeta = findLineById(surveyData?.lines, lineId);
+  const line = lineMeta ? undefined : findLineById(project?.lines, lineId);
+  const lineShotCount = lineMeta ? lineMeta.shotCount : (line?.shots.length ?? 0);
+  const hasLine = lineMeta !== undefined || line !== undefined;
+  const shotIdAt = (index: number): number | undefined => {
+    if (lineMeta && surveyData) {
+      return index >= 0 && index < lineMeta.shotCount ? surveyData.shotIds[lineMeta.shotOffset + index] : undefined;
+    }
+    return line?.shots[index]?.id;
+  };
 
   const labels = useIdentityLabels();
-  const stationIndex = station.station_ref.station_index;
-  const lineId = station.station_ref.line_id;
 
   // Distance-gradient origin (#34): flag this station when it's the chosen root.
   const isDistanceGradientRoot =
@@ -680,12 +695,12 @@ function StationDetail({ station }: { station: Station }) {
   const nextShotPosition = stationIndex + 1; // station_index + 1 for display
 
   // Check if shots exist
-  const prevShotExists = line ? prevShotIndex >= 0 && prevShotIndex < line.shots.length : false;
-  const nextShotExists = line ? nextShotIndex >= 0 && nextShotIndex < line.shots.length : false;
+  const prevShotExists = hasLine && prevShotIndex >= 0 && prevShotIndex < lineShotCount;
+  const nextShotExists = hasLine && nextShotIndex >= 0 && nextShotIndex < lineShotCount;
 
   // Determine if we should show prev/next shot links
   const isFirstStation = stationIndex === 0;
-  const isLastStation = line ? stationIndex >= line.shots.length : true;
+  const isLastStation = hasLine ? stationIndex >= lineShotCount : true;
 
   const handleEdit = () => {
     setSource('detail-panel');
@@ -693,21 +708,21 @@ function StationDetail({ station }: { station: Station }) {
   };
 
   const handleSelectPrevShot = () => {
-    if (line && prevShotExists) {
-      const shot = line.shots[prevShotIndex];
-      if (shot) {
+    if (prevShotExists) {
+      const shotId = shotIdAt(prevShotIndex);
+      if (shotId !== undefined) {
         setSource('detail-panel');
-        setSelection({ type: 'shot', lineId, shotId: shot.id });
+        setSelection({ type: 'shot', lineId, shotId });
       }
     }
   };
 
   const handleSelectNextShot = () => {
-    if (line && nextShotExists) {
-      const shot = line.shots[nextShotIndex];
-      if (shot) {
+    if (nextShotExists) {
+      const shotId = shotIdAt(nextShotIndex);
+      if (shotId !== undefined) {
         setSource('detail-panel');
-        setSelection({ type: 'shot', lineId, shotId: shot.id });
+        setSelection({ type: 'shot', lineId, shotId });
       }
     }
   };
@@ -835,8 +850,8 @@ function StationDetail({ station }: { station: Station }) {
                     isMissing={!prevShotExists}
                     onAnnounce={announceSelection}
                     onHoverStart={() => {
-                      const shot = line?.shots[prevShotIndex];
-                      if (shot) setHoveredShot({ lineId, shotId: shot.id });
+                      const shotId = shotIdAt(prevShotIndex);
+                      if (shotId !== undefined) setHoveredShot({ lineId, shotId });
                     }}
                     onHoverEnd={() => setHoveredShot(null)}
                   />
@@ -854,8 +869,8 @@ function StationDetail({ station }: { station: Station }) {
                     isMissing={!nextShotExists}
                     onAnnounce={announceSelection}
                     onHoverStart={() => {
-                      const shot = line?.shots[nextShotIndex];
-                      if (shot) setHoveredShot({ lineId, shotId: shot.id });
+                      const shotId = shotIdAt(nextShotIndex);
+                      if (shotId !== undefined) setHoveredShot({ lineId, shotId });
                     }}
                     onHoverEnd={() => setHoveredShot(null)}
                   />
@@ -892,7 +907,7 @@ function computeInclination(depthIn: number, depthOut: number, length: number): 
 
 function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations: Station[] }) {
   const { t } = useTranslation();
-  const { setShotKind } = useProjectStore();
+  const setShotKind = useProjectStore((s) => s.setShotKind);
   const editingBlocked = useEditingBlocked();
   const { openDialog, setSelection, triggerCenterOnShot, announceSelection, setHoveredStation, setHoveredLineId } = useUIStore(
     useShallow((s) => ({ openDialog: s.openDialog, setSelection: s.setSelection, triggerCenterOnShot: s.triggerCenterOnShot, announceSelection: s.announceSelection, setHoveredStation: s.setHoveredStation, setHoveredLineId: s.setHoveredLineId }))
@@ -909,10 +924,8 @@ function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations
   const endStationPosition = endStationIndex;
 
   // Validate station targets exist
-  const startStation = findStation(stations, line.id, startStationIndex);
-  const endStation = findStation(stations, line.id, endStationIndex);
-  const startStationExists = startStation !== undefined;
-  const endStationExists = endStation !== undefined;
+  const startStationExists = hasStation(stations, line.id, startStationIndex);
+  const endStationExists = hasStation(stations, line.id, endStationIndex);
 
   const kindBadge = t('detailPanel.shot.kindBadge', { kind: t(SHOT_KIND_LABEL_KEY[shot.kind]) });
   const shotTargets = useMemo(() => ({ type: 'shots' as const, shots: [[line.id, shot.id] as [number, number]] }), [line.id, shot.id]);
@@ -1139,13 +1152,11 @@ function LineDetail({ line, stations, totalProjectLength }: LineDetailProps) {
     ? (lineLength / totalProjectLength) * 100
     : 0;
 
-  // Get stations for this line and calculate depth range
-  const lineStations = stations.filter(
-    (s) => s.station_ref.line_id === line.id
+  // Depth range for this line via indexed lookup (zero lazy Station materializations)
+  const { min: minDepth, max: maxDepth, count: lineStationCount } = useMemo(
+    () => getLineDepthRange(stations, line.id),
+    [stations, line.id],
   );
-  const depths = lineStations.map((s) => s.coordinates.z);
-  const minDepth = depths.length > 0 ? Math.min(...depths) : 0;
-  const maxDepth = depths.length > 0 ? Math.max(...depths) : 0;
 
   // Endpoint stations for navigation links
   // First station: index 0, position 0 (0-indexed)
@@ -1159,8 +1170,8 @@ function LineDetail({ line, stations, totalProjectLength }: LineDetailProps) {
   const hasSingleStation = line.shots.length === 0;
 
   // Validate station targets exist
-  const firstStationExists = findStation(stations, line.id, firstStationIndex) !== undefined;
-  const lastStationExists = findStation(stations, line.id, lastStationIndex) !== undefined;
+  const firstStationExists = hasStation(stations, line.id, firstStationIndex);
+  const lastStationExists = hasStation(stations, line.id, lastStationIndex);
 
   const handleSelectFirstStation = () => {
     setSource('detail-panel');
@@ -1250,7 +1261,7 @@ function LineDetail({ line, stations, totalProjectLength }: LineDetailProps) {
           </div>
 
           {/* Depth range */}
-          {lineStations.length > 0 && (
+          {lineStationCount > 0 && (
             <div className="space-y-2 pt-2 border-t border-border">
               <h4 className="text-xs font-medium text-text-secondary uppercase tracking-wide">
                 {t('detailPanel.section.depthRange')}
@@ -1263,7 +1274,7 @@ function LineDetail({ line, stations, totalProjectLength }: LineDetailProps) {
           )}
 
           {/* Endpoints - first and last station links */}
-          {lineStations.length > 0 && (
+          {lineStationCount > 0 && (
             <div className="space-y-2 pt-2 border-t border-border">
               <h4 className="text-xs font-medium text-text-secondary uppercase tracking-wide">
                 {t('detailPanel.section.endpoints')}
@@ -1371,10 +1382,11 @@ function ProjectStats({ project, stats, stations }: ProjectStatsProps) {
     );
   }
 
-  // Calculate depth range from stations
-  const depths = stations.map((s) => s.coordinates.z);
-  const minDepth = depths.length > 0 ? Math.min(...depths) : 0;
-  const maxDepth = depths.length > 0 ? Math.max(...depths) : 0;
+  // Calculate depth range directly from SoA coords when backed by SurveyData
+  const { min: minDepth, max: maxDepth } = useMemo(
+    () => getStationDepthRange(stations),
+    [stations],
+  );
 
   // The survey date range over every shot, computed by the backend so a
   // binary-loaded project's lazy lines are not materialized for it.
@@ -1528,18 +1540,8 @@ function ClosuresSection({
   const [removingClosureId, setRemovingClosureId] = useState<bigint | null>(null);
   const contentId = 'closures-section-content';
 
-  // Precompute station existence set for O(1) lookups
-  const stationKeySet = useMemo(() => {
-    const keys = new Set<string>();
-    for (const s of stations) {
-      keys.add(`${s.station_ref.line_id}:${s.station_ref.station_index}`);
-    }
-    return keys;
-  }, [stations]);
-
-  const stationExists = (ref: { line_id: number; station_index: number }): boolean => {
-    return stationKeySet.has(`${ref.line_id}:${ref.station_index}`);
-  };
+  const stationExists = (ref: { line_id: number; station_index: number }): boolean =>
+    hasStation(stations, ref.line_id, ref.station_index);
 
   // Precompute loop closures map for O(1) lookups (keyed canonically so
   // number and bigint closure ids match by value).
