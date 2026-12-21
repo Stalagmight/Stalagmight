@@ -11,10 +11,11 @@
  *   fails the explicit preview-failure tests.
  * - Deleting `if (scopeChanged)` fails the partial-failure Retry test on
  *   EAST (defaultDetachSlot would snap back to NORTH).
- * - Dropping `projectIdentityKey` reply guards or `live` cancellation fails
+ * - Dropping `projectKey` from `requestKey` or `live` cancellation fails
  *   the stale-project and junction-change tests.
  * - Re-running the preview effect or clearing `error` on `stations` array
- *   churn fails the mid-submit backend refusal test.
+ *   churn fails the mid-submit backend refusal test; omitting submit guards
+ *   on the `restKeep` effect/preview fails the mid-submit `restKeep` test.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -488,5 +489,62 @@ describe('Detach preview gating on three-way junctions', () => {
     expect(text).toContain('Could not check what detaching West would change.');
     expect(text).not.toContain('change:');
     expect(screen.getByTestId('unmerge-stations-confirm')).toBeDisabled();
+  });
+
+  it('does not refetch or flash default restKeep preview when project modified_at updates mid-submit', async () => {
+    const westWithRest: DetachLinePreview = {
+      ...WEST_KEEPS,
+      rest_default: 20,
+      rest_choices: [
+        { id: 20, name: 'N0', home_line: NORTH },
+        { id: 30, name: 'E0', home_line: EAST },
+      ],
+    };
+    const westPickedEast: DetachLinePreview = {
+      ...westWithRest,
+      name: 'E0',
+      station_id: 30,
+    };
+    invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number; restKeep?: number }) => {
+      if (args.lineId === WEST && args.restKeep === 30) return westPickedEast;
+      if (args.lineId === WEST) return westWithRest;
+      if (args.lineId === NORTH) return NORTH_RESTORES;
+      return EAST_RESTORES;
+    });
+
+    const finishSubmit = deferred<{ success: boolean }>();
+    unmergeStations.mockImplementation(async () => {
+      // Simulate executeCommandInner refreshing project.modified_at before returning.
+      useProjectStore.setState((state) => ({
+        ...state,
+        project: { ...state.project!, modified_at: '2026-12-21T12:00:00Z' },
+      }));
+      return finishSubmit.promise;
+    });
+
+    render(<UnmergeStationsDialog />);
+    await screen.findByTestId(`unmerge-station-option-${NORTH}-0`);
+    fireEvent.click(screen.getByTestId(`unmerge-station-option-${WEST}-1`));
+    await screen.findByTestId('unmerge-stations-rest');
+    fireEvent.click(screen.getByTestId('unmerge-stations-rest-30'));
+    await waitFor(() =>
+      expect(said(screen.getByTestId('unmerge-stations-comes-back'))).toContain('They get back E0 (Station ID 30).'),
+    );
+    const callsBeforeSubmit = invokeIpc.mock.calls.length;
+
+    fireEvent.click(screen.getByTestId('unmerge-stations-confirm'));
+    await waitFor(() => expect(unmergeStations).toHaveBeenCalledTimes(1));
+
+    // While submit is still awaiting completion after modified_at bumped:
+    // no extra preview_detach_line calls and no flash back to N0.
+    expect(invokeIpc.mock.calls.length).toBe(callsBeforeSubmit);
+    expect(said(screen.getByTestId('unmerge-stations-comes-back'))).toContain('They get back E0 (Station ID 30).');
+
+    await act(async () => {
+      finishSubmit.resolve({ success: true });
+      await finishSubmit.promise;
+    });
+    expect(closeDialog).toHaveBeenCalledTimes(1);
+    expect(invokeIpc.mock.calls.length).toBe(callsBeforeSubmit);
   });
 });

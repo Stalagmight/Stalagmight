@@ -295,13 +295,16 @@ export default function UnmergeStationsDialog() {
   const pickedRef = useRef(false);
   // Tracks whether the junction or pre-chosen line changed vs. a Retry/refresh.
   const prevScopeKeyRef = useRef<string | null>(null);
-  // Tracks the last Retry count that triggered a fetch, so only scope changes
+  // Tracks the last Retry count that triggered a fetch, so only target changes
   // and explicit Retries clear an existing submit error.
   const prevRetryCountRef = useRef(0);
+  const prevTargetKeyRef = useRef<string | null>(null);
   // Prevents re-running completed preview fetches when `isLoading` toggles back
   // to false after a backend detach refusal on an unchanged project state.
   const fetchedRequestKeyRef = useRef<string | null>(null);
-  // Keeps `isLoading` latched once detach succeeds and `closeDialog()` is called.
+  // Synchronous double-submit guard and close latch so detach cannot dispatch
+  // twice or flash loading state while `closeDialog()` unmounts.
+  const submittingRef = useRef(false);
   const closingRef = useRef(false);
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
@@ -320,6 +323,7 @@ export default function UnmergeStationsDialog() {
   } | null>(null);
   const [pickFailed, setPickFailed] = useState(false);
 
+  const targetKey = `${stationRef ? stationRefKey(stationRef) : ''}|${chosenLine ?? ''}`;
   const scopeKey = `${stationRef ? stationRefKey(stationRef) : ''}|${slots.map(stationRefKey).join(',')}|${chosenLine ?? ''}`;
   const requestKey = `${projectKey}|${scopeKey}|${previewRetryCount}`;
 
@@ -331,15 +335,17 @@ export default function UnmergeStationsDialog() {
     const currentSlots = slotsRef.current;
     const currentStationRef = stationRefRef.current;
     const scopeChanged = prevScopeKeyRef.current !== scopeKey;
+    const targetChanged = prevTargetKeyRef.current !== targetKey;
     const retryClicked = prevRetryCountRef.current !== previewRetryCount;
     prevScopeKeyRef.current = scopeKey;
+    prevTargetKeyRef.current = targetKey;
     prevRetryCountRef.current = previewRetryCount;
     const chosen = chosenLine === undefined ? undefined : currentSlots.find((ref) => ref.line_id === chosenLine);
     if (scopeChanged) {
       pickedRef.current = chosen !== undefined;
       setSelectedKey(chosen ? stationRefKey(chosen) : '');
     }
-    if (scopeChanged || retryClicked) {
+    if (targetChanged || retryClicked) {
       setError(null);
     }
     setRestKeep(undefined);
@@ -394,7 +400,7 @@ export default function UnmergeStationsDialog() {
         fetchedRequestKeyRef.current = null;
       }
     };
-  }, [requestKey, scopeKey, chosenLine, previewRetryCount, isLoading]);
+  }, [requestKey, scopeKey, targetKey, chosenLine, previewRetryCount, isLoading]);
 
   // While submitting or closing, keep the settled batch rendered so
   // `refreshProjectState()` mid-command does not flash a loading state.
@@ -410,19 +416,42 @@ export default function UnmergeStationsDialog() {
 
   // A remaining-junction pick asks the chosen line's preview again with it.
   const restLine = same ? same.off.line_id : selected?.line_id;
+  // The pick's preview has not answered yet: what is on screen is not what
+  // Detach would send. Frozen while submitting so `refreshProjectState()`
+  // mid-command does not flash back to the un-picked default preview.
+  const pickPending =
+    restKeep !== undefined &&
+    !(
+      pickPreview !== null &&
+      (pickPreview.requestKey === requestKey || isLoading) &&
+      pickPreview.line === restLine &&
+      pickPreview.restKeep === restKeep
+    );
+  const previewBatchKey = previewState?.key ?? null;
   useEffect(() => {
-    if (restKeep === undefined || !stationRef || restLine === undefined) return;
+    if (
+      isLoading ||
+      closingRef.current ||
+      previewBatchKey !== requestKey ||
+      !pickPending ||
+      restKeep === undefined ||
+      !stationRef ||
+      restLine === undefined
+    ) {
+      return;
+    }
     const requestProjectKey = projectIdentityKey(useProjectStore.getState().project);
     const pickRequestKey = requestKey;
     let live = true;
     Promise.resolve()
-      .then(() =>
-        invokeIpc<DetachLinePreview>(
+      .then(() => {
+        if (!live) return null;
+        return invokeIpc<DetachLinePreview>(
           'preview_detach_line',
           { stationRef, lineId: restLine, restKeep },
           { purpose: 'preview detach line' },
-        ),
-      )
+        );
+      })
       .then((preview) => {
         if (!live) return;
         if (projectIdentityKey(useProjectStore.getState().project) !== requestProjectKey) return;
@@ -439,17 +468,7 @@ export default function UnmergeStationsDialog() {
     return () => {
       live = false;
     };
-  }, [restKeep, restLine, stationRef, requestKey]);
-  // The pick's preview has not answered yet: what is on screen is not what
-  // Detach would send.
-  const pickPending =
-    restKeep !== undefined &&
-    !(
-      pickPreview !== null &&
-      pickPreview.requestKey === requestKey &&
-      pickPreview.line === restLine &&
-      pickPreview.restKeep === restKeep
-    );
+  }, [restKeep, restLine, stationRef, requestKey, previewBatchKey, pickPending, isLoading]);
   /** The preview on screen for `line`: the pick's once it answered, else the
    *  line's default. */
   const previewOf = (line: number): DetachLinePreview | null =>
@@ -528,13 +547,16 @@ export default function UnmergeStationsDialog() {
     renameProblem === null;
 
   const handleConfirm = async () => {
-    if (!stationRef || !target || previewsLoading || pickPending || !targetPreview) return;
+    if (submittingRef.current || closingRef.current || !stationRef || !target || previewsLoading || pickPending || !targetPreview) {
+      return;
+    }
     if (isEditingBlockedNow()) {
       setError(t('dialogs.keptStations.editingDisabled'));
       return;
     }
     if (renameProblem !== null) return;
 
+    submittingRef.current = true;
     setIsLoading(true);
     setError(null);
     try {
@@ -559,6 +581,7 @@ export default function UnmergeStationsDialog() {
       setError(getErrorMessage(e, t('dialogs.detachLine.failed')));
     } finally {
       if (!closingRef.current) {
+        submittingRef.current = false;
         setIsLoading(false);
       }
     }
