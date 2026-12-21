@@ -221,10 +221,12 @@ pub(crate) fn apply_command(
                     .count();
                 if updates > 0 {
                     command_shot::apply_updates(project, &rest[..updates])?;
+                    project.note_outer_tx_step();
                     rest = &rest[updates..];
                     continue;
                 }
                 applied.merge(apply_command(project, record, sub)?);
+                project.note_outer_tx_step();
                 rest = tail;
             }
             // A reverse is reported for the lines the batch leaves (0.6.0's

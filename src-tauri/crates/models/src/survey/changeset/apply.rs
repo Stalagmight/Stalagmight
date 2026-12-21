@@ -270,27 +270,18 @@ fn commit(project: &mut Project, changes: &Changeset, direction: Direction, plan
     // line metadata, shot kinds, or wall annotations).
     if plan.removed.is_empty() && plan.order.is_none() {
         let mut all_present = true;
-        let mut positions: Vec<(LineId, usize)> = Vec::with_capacity(changes.lines.len());
+        let mut positions: Vec<usize> = Vec::with_capacity(changes.lines.len());
         for change in &changes.lines {
             if let Some(pos) = project.line_position(change.id) {
-                positions.push((change.id, pos));
+                positions.push(pos);
             } else {
                 all_present = false;
                 break;
             }
         }
         if all_present {
-            let pos_of = |id: LineId| -> Option<usize> {
-                positions
-                    .iter()
-                    .find(|&&(lid, _)| lid == id)
-                    .map(|&(_, pos)| pos)
-            };
             let mut built = plan.built;
-            for change in &changes.lines {
-                let Some(pos) = pos_of(change.id) else {
-                    continue;
-                };
+            for (change, pos) in changes.lines.iter().zip(positions) {
                 if let Some(b) = built.remove(&change.id) {
                     project.replace_line_at_preserving_caches(pos, with_session_ids(b));
                 } else if !change.meta.is_empty() {

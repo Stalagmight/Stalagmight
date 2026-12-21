@@ -287,6 +287,7 @@ impl Project {
                 };
             }
         });
+        self.note_outer_tx_step();
         Ok(Edited {
             value: (),
             report: super::EditReport::default(),

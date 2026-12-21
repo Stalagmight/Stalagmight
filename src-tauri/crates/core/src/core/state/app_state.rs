@@ -53,9 +53,12 @@ pub(super) struct DerivedCache {
     /// Closures Computed View, keyed on `(adjusted_revision, config_hash)`.
     pub(super) adjusted: Option<(u64, u64, Arc<AdjustedPositions>)>,
     /// A copy of the project for lock-free derived solves (`adjusted_positions`
-    /// on miss and `gas_reach_field`), keyed on `(raw_revision,
-    /// adjusted_revision, gas_revision)`.
-    pub(super) snapshot: Option<((u64, u64, u64), Arc<Project>)>,
+    /// on miss and `gas_reach_field`), tagged with `(derived_revs, full_rev)`.
+    /// `gas_reach_field` matches on `derived_revs` alone (it reads no
+    /// descriptive fields), while `with_adjusted_positions` also requires
+    /// `full_rev` to match so a concurrent-edit fallback never exposes
+    /// pre-edit descriptive fields.
+    pub(super) snapshot: Option<((u64, u64, u64), u64, Arc<Project>)>,
     /// The gas reach field last computed, keyed on `(gas_revision, inputs_key)`.
     pub(super) gas: Option<(u64, String, GasReachField)>,
 }
@@ -660,33 +663,46 @@ impl AppState {
             let guard = self.project.lock().ok()?;
             let project = guard.as_ref()?;
             let adj_rev = self.current_adjusted_revision();
-            let hit = {
+            let raw_rev = self.current_raw_revision();
+            let (hit_adj, hit_raw) = {
                 let cache = self
                     .derived
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                cache
+                let adj = cache
                     .as_ref()
                     .and_then(|e| e.adjusted.as_ref())
                     .filter(|(rev, hash, _)| *rev == adj_rev && *hash == key)
-                    .map(|(_, _, adjusted)| Arc::clone(adjusted))
+                    .map(|(_, _, adjusted)| Arc::clone(adjusted));
+                let raw = cache
+                    .as_ref()
+                    .and_then(|e| e.raw.as_ref())
+                    .filter(|(rev, _)| *rev == raw_rev)
+                    .map(|(_, raw)| Arc::clone(raw));
+                (adj, raw)
             };
-            let raw = self.raw_positions_of(project);
-            if let Some(adjusted) = hit {
+            if let Some(adjusted) = hit_adj {
+                let raw = hit_raw.unwrap_or_else(|| self.raw_positions_of(project));
                 return Some(f(project, &raw, &adjusted));
             }
+            let raw = hit_raw.unwrap_or_else(|| self.raw_positions_of(project));
             let revs = self.current_derived_revisions();
+            let full_rev = self.current_revision();
             let snapshot = {
                 let mut cache = self
                     .derived
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let entry = cache.get_or_insert_with(DerivedCache::default);
-                match entry.snapshot.as_ref().filter(|(r, _)| *r == revs) {
-                    Some((_, snap)) => Arc::clone(snap),
+                match entry
+                    .snapshot
+                    .as_ref()
+                    .filter(|(r, fr, _)| *r == revs && *fr == full_rev)
+                {
+                    Some((_, _, snap)) => Arc::clone(snap),
                     None => {
                         let snap = Arc::new(project.clone());
-                        entry.snapshot = Some((revs, Arc::clone(&snap)));
+                        entry.snapshot = Some((revs, full_rev, Arc::clone(&snap)));
                         snap
                     }
                 }
@@ -695,6 +711,7 @@ impl AppState {
         };
         let adjusted = Arc::new(snapshot.adjusted_positions_from(&raw, &config));
         let guard = self.project.lock().ok()?;
+        let live = guard.as_ref()?;
         if self.current_adjusted_revision() == adj_rev {
             {
                 let mut cache = self
@@ -704,9 +721,7 @@ impl AppState {
                 let entry = cache.get_or_insert_with(DerivedCache::default);
                 entry.adjusted = Some((adj_rev, key, Arc::clone(&adjusted)));
             }
-            if let Some(live) = guard.as_ref() {
-                return Some(f(live, &raw, &adjusted));
-            }
+            return Some(f(live, &raw, &adjusted));
         }
         drop(guard);
         Some(f(&snapshot, &raw, &adjusted))
@@ -739,17 +754,22 @@ impl AppState {
             }
             let raw = self.raw_positions_of(project);
             let revs = self.current_derived_revisions();
+            let full_rev = self.current_revision();
             let snapshot = {
                 let mut cache = self
                     .derived
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let entry = cache.get_or_insert_with(DerivedCache::default);
-                match entry.snapshot.as_ref().filter(|(r, _)| *r == revs) {
-                    Some((_, snap)) => Arc::clone(snap),
+                match entry
+                    .snapshot
+                    .as_ref()
+                    .filter(|(r, fr, _)| *r == revs && *fr == full_rev)
+                {
+                    Some((_, _, snap)) => Arc::clone(snap),
                     None => {
                         let snap = Arc::new(project.clone());
-                        entry.snapshot = Some((revs, Arc::clone(&snap)));
+                        entry.snapshot = Some((revs, full_rev, Arc::clone(&snap)));
                         snap
                     }
                 }
@@ -800,7 +820,7 @@ impl AppState {
     /// The gas reach field of a dive plan (`compute_gas_reach_field`, which
     /// the planner calls on every gas-input keystroke). The engine runs on
     /// the raw layout cached for `raw_revision` and on a copy of the project
-    /// taken once per derived revision tuple, without the project lock (C9);
+    /// taken once per derived revision tuple, without holding the project lock;
     /// the last field per `gas_revision` is kept, so asking again with the
     /// same inputs costs nothing, and purely descriptive edits keep it warm.
     pub fn gas_reach_field(
@@ -846,11 +866,12 @@ impl AppState {
             {
                 return Some(field.clone());
             }
-            let snapshot = match entry.snapshot.as_ref().filter(|(r, _)| *r == revs) {
-                Some((_, snap)) => Arc::clone(snap),
+            let full_rev = self.current_revision();
+            let snapshot = match entry.snapshot.as_ref().filter(|(r, _, _)| *r == revs) {
+                Some((_, _, snap)) => Arc::clone(snap),
                 None => {
                     let snap = Arc::new(project.clone());
-                    entry.snapshot = Some((revs, Arc::clone(&snap)));
+                    entry.snapshot = Some((revs, full_rev, Arc::clone(&snap)));
                     snap
                 }
             };

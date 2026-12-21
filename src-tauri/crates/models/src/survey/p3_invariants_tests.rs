@@ -1,12 +1,15 @@
-//! Regression tests for issue #844 report P3 at the model layer:
+//! Model-layer invariant and regression tests for derived-cache invalidation
+//! and transactional editing:
 //! - Exact classification of `Changeset::derived_impact()` across every
 //!   entity and field kind (descriptive, quality-only, shot-kind-only,
 //!   geometry/topology/closures/datums).
 //! - Standalone transactional rollback when `Project` operations run outside
 //!   `with_outer_tx`.
-//! - Single-clone standalone `combine_lines`.
+//! - Single-clone standalone `combine_lines` (and zero working-copy clone
+//!   inside `with_outer_tx`).
 //! - Preservation of `Project`'s cached `Topology` and `ShotUuidIndex` across
-//!   non-structural edits and changeset undo/redo steps.
+//!   non-structural edits and changeset undo/redo steps (including large
+//!   multi-line metadata changesets in O(L) time).
 
 use std::sync::Arc;
 
@@ -400,6 +403,12 @@ fn standalone_model_ops_roll_back_on_refusal_and_combine_clones_once() {
         counts.project_validates, 1,
         "standalone combine_lines should validate once"
     );
+    // Standalone combine_lines takes 4 planning-probe clones + 1 working-copy
+    // clone (5 total) and never takes an extra `pre` clone inside run_combine.
+    assert_eq!(
+        counts.project_clones, 5,
+        "standalone combine_lines must take 5 clones (4 probes + 1 working copy, no extra pre clone)"
+    );
     // Verify with_outer_tx saves both the working clone and inner validation on combine_lines.
     let mut r = Project::new("CombineTx", None);
     let r1 = r
@@ -434,8 +443,65 @@ fn standalone_model_ops_roll_back_on_refusal_and_combine_clones_once() {
         counts_tx.project_validates, 0,
         "combine_lines inside with_outer_tx defers validation to outer transaction"
     );
-    assert!(
-        counts_tx.project_clones < counts.project_clones,
-        "combine_lines inside with_outer_tx avoids the working copy clone"
+    assert_eq!(
+        counts_tx.project_clones, 4,
+        "combine_lines inside with_outer_tx must take 4 clones (probes only, 0 working-copy or pre clone)"
     );
+}
+
+#[test]
+fn multi_thousand_line_metadata_changeset_step_preserves_topology_in_linear_time() {
+    let mut p = Project::new("ManyLines", None);
+    let mut ids = Vec::with_capacity(2_000);
+    for i in 0..2_000 {
+        let id = p
+            .add_line(
+                LineMeta {
+                    name: Some(format!("L{i}")),
+                    color: "#4ecdc4".to_string(),
+                    ..Default::default()
+                },
+                StartAt::New,
+                vec![shot(5.0, 0.0)],
+            )
+            .unwrap();
+        ids.push(id);
+    }
+    let _ = p.topology_arc();
+    let before = p.clone();
+    let section = Section {
+        id: 1,
+        name: "Bulk".to_string(),
+        color: "#ff6b6b".to_string(),
+    };
+    p.sections.push(section);
+    p.set_lines_section(&ids, Some(1));
+    p.set_section_lines_color(1, "#ff6b6b");
+    let cs = capture(&before, &p);
+    assert_eq!(cs.lines.len(), 2_000);
+    assert_eq!(cs.derived_impact(), DerivedImpact::NONE);
+
+    let (_, undo_counts) = measure_perf_counts(|| {
+        undo(&mut p, &cs).unwrap();
+    });
+    assert_eq!(
+        undo_counts.topology_builds, 0,
+        "2000-line metadata undo must preserve Topology"
+    );
+    assert!(p
+        .lines()
+        .iter()
+        .all(|l| l.color == "#4ecdc4" && l.section_id.is_none()));
+
+    let (_, redo_counts) = measure_perf_counts(|| {
+        redo(&mut p, &cs).unwrap();
+    });
+    assert_eq!(
+        redo_counts.topology_builds, 0,
+        "2000-line metadata redo must preserve Topology"
+    );
+    assert!(p
+        .lines()
+        .iter()
+        .all(|l| l.color == "#ff6b6b" && l.section_id == Some(1)));
 }

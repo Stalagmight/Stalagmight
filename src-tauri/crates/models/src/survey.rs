@@ -617,7 +617,7 @@ impl Project {
     /// Record that one mutating step has finished inside the outer transaction,
     /// invalidating the pre-transaction `before`/`raw` reuse for any later step
     /// of the same transaction (e.g. step 2+ of a `Batch`).
-    pub(super) fn note_outer_tx_step(&mut self) {
+    pub fn note_outer_tx_step(&mut self) {
         if let Some(tx) = self.tx.0.as_deref_mut() {
             tx.steps += 1;
             tx.raw = None;
@@ -690,20 +690,28 @@ impl Project {
     }
 
     /// Remove a line's hand move for `station` without dropping `Topology` or
-    /// `ShotUuidIndex` (`hand_moves` does not feed either index). Returns `true`
-    /// if a hand move was present.
+    /// `ShotUuidIndex` (`hand_moves` does not feed either index). Clears any
+    /// cached outer-transaction `RawPositions` when a hand move is removed.
     pub(super) fn remove_line_hand_move(&mut self, line: LineId, station: StationId) -> bool {
         let Some(pos) = self.line_position(line) else {
             return false;
         };
-        self.lines
+        let removed = self
+            .lines
             .get_mut(pos)
-            .is_some_and(|l| l.hand_moves.remove(&station).is_some())
+            .is_some_and(|l| l.hand_moves.remove(&station).is_some());
+        if removed {
+            self.clear_outer_tx_raw();
+        }
+        removed
     }
 
-    /// Edit metadata (and/or shot annotations/credits) on the line at list
-    /// position `position` without dropping `Topology` or `ShotUuidIndex` when
-    /// the line's id, `start`, and shot chain `(to, id, uuid)` stay identical.
+    /// Edit metadata on the line at list position `position` without dropping
+    /// `Topology` or `ShotUuidIndex`. Callers must not alter the line's id,
+    /// `start`, or shot chain `(to, id, uuid)` (verified with `debug_assert!`
+    /// in debug builds; id/start/shot-length changes drop caches defensively).
+    /// Clears any cached outer-transaction `RawPositions` when
+    /// `azimuth_reference` or `hand_moves` change.
     pub(super) fn edit_line_at_preserving_caches(
         &mut self,
         position: usize,
@@ -712,17 +720,52 @@ impl Project {
         let Some(line) = self.lines.get_mut(position) else {
             return false;
         };
-        let (id, start, shot_len) = (line.id, line.start, line.shots.len());
+        let id = line.id;
+        let start = line.start;
+        let shot_len = line.shots.len();
+        let az_ref = line.azimuth_reference;
+        let hand_moves_before = line.hand_moves.clone();
+        #[cfg(debug_assertions)]
+        let shot_chain_hash = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for s in &line.shots {
+                s.to.hash(&mut h);
+                s.id.hash(&mut h);
+                s.uuid.hash(&mut h);
+            }
+            h.finish()
+        };
         edit(line);
-        if line.id != id || line.start != start || line.shots.len() != shot_len {
+        let geom_meta_changed =
+            line.azimuth_reference != az_ref || line.hand_moves != hand_moves_before;
+        let structural_changed =
+            line.id != id || line.start != start || line.shots.len() != shot_len;
+        #[cfg(debug_assertions)]
+        {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for s in &line.shots {
+                s.to.hash(&mut h);
+                s.id.hash(&mut h);
+                s.uuid.hash(&mut h);
+            }
+            debug_assert!(
+                structural_changed || h.finish() == shot_chain_hash,
+                "edit_line_at_preserving_caches mutated shot (to, id, uuid) without changing length"
+            );
+        }
+        if structural_changed {
             self.drop_caches();
+        } else if geom_meta_changed {
+            self.clear_outer_tx_raw();
         }
         true
     }
 
     /// Replace the line at list position `position`, dropping `Topology` and
     /// `ShotUuidIndex` only if `(id, start, shot len, shot.to, shot.id, shot.uuid)`
-    /// changed.
+    /// changed. Always clears any cached outer-transaction `RawPositions`.
     pub(super) fn replace_line_at_preserving_caches(&mut self, position: usize, replacement: Line) {
         let Some(existing) = self.lines.get_mut(position) else {
             return;
@@ -736,7 +779,9 @@ impl Project {
                 .zip(&replacement.shots)
                 .all(|(a, b)| a.to == b.to && a.id == b.id && a.uuid == b.uuid);
         *existing = replacement;
-        if !topology_same {
+        if topology_same {
+            self.clear_outer_tx_raw();
+        } else {
             self.drop_caches();
         }
     }

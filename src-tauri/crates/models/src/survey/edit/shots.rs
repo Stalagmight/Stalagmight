@@ -417,25 +417,21 @@ impl Project {
                 )));
             }
         }
-        if !updates.touches_geometry() && updates.kind.is_none() {
-            // An annotation (walls, comment, marker, temperature) moves
-            // nothing and breaks no invariant but finiteness, checked above:
-            // no working copy, no anchor pass, no validation (as E4's
-            // accuracy-only datum edit). Preserve Topology and ShotUuidIndex.
+        if !updates.touches_geometry() {
+            // An annotation or shot-kind edit moves nothing and breaks no
+            // invariant beyond finiteness, checked above: no working copy, no
+            // anchor pass, no validation, and preserve Topology / ShotUuidIndex.
             let position = self.line_position(line).ok_or_else(EditError::line_gone)?;
             if !self.edit_shot_values(position, index, |s| apply_shot_updates(s, updates)) {
                 return Err(EditError::line_gone());
             }
+            self.note_outer_tx_step();
             return Ok(Edited {
                 value: (),
                 report: super::EditReport::default(),
             });
         }
-        let ctx = if updates.touches_geometry() {
-            EditContext::geometry(line)
-        } else {
-            EditContext::none()
-        };
+        let ctx = EditContext::geometry(line);
         self.apply_edit_no_identities(|p| {
             let position = p.line_position(line).ok_or_else(EditError::line_gone)?;
             if !p.edit_shot_values(position, index, |s| apply_shot_updates(s, updates)) {
@@ -460,6 +456,7 @@ impl Project {
         if !self.edit_shot_values(position, index, |s| s.kind = kind) {
             return Err(EditError::line_gone());
         }
+        self.note_outer_tx_step();
         Ok(Edited {
             value: (),
             report: super::EditReport::default(),

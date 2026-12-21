@@ -1,4 +1,5 @@
-//! Comprehensive regression & invariant tests for issue #844 report P3:
+//! Regression and invariant tests for granular derived-cache invalidation and
+//! single-clone/single-validate transactional command execution:
 //! 1. Descriptive edits (and undo/redo of them) preserve memoised `RawPositions`,
 //!    `AdjustedPositions`, `GasReachField`, `Topology`, and adjustment-failure
 //!    warnings while still refreshing labels/comments/warnings and bumping
@@ -16,6 +17,9 @@
 //!    zero `raw_positions()` recomputations on cache hits.
 //! 6. Failed edits roll back cleanly without corrupting state or bumping
 //!    revisions / invalidating warm caches.
+//! 7. Multi-step batches advance `tx.steps` on direct-mutating steps so later
+//!    identity-affecting steps never observe stale pre-step-0 snapshots, and
+//!    `with_adjusted_positions` never leaks pre-rename cached snapshots.
 
 use std::sync::Arc;
 
@@ -739,7 +743,110 @@ fn nested_transactional_commands_clone_and_validate_once_and_cache_hits_never_cl
     });
     assert_eq!(
         c.project_validates, 1,
-        "CombineLines must validate once (was 2 validations before P3)"
+        "CombineLines must validate once per recorded command"
+    );
+}
+
+#[test]
+fn batch_rename_then_delete_line_reports_step_zero_name_in_hidden_comment() {
+    let f = Fixture::new(false);
+    // Build the junction + closure promotion shape: merge `free_line[0]` into
+    // `line_b[1]` (keeping `line_b[1]` with a comment) and tie `line_b[1]` to
+    // `line_a[1]` with a Batch closure. Deleting `line_b` promotes the closure
+    // and hides the junction comment, emitting a `HiddenComment` whose `name`
+    // is read from the step's `before` snapshot.
+    let junction = StationRef::new(f.line_b, 1);
+    let free0 = StationRef::new(f.free_line, 0);
+    let anchor = StationRef::new(f.line_a, 1);
+
+    let r_comment = f.state.execute(Command::SetStationComment {
+        station_ref: junction,
+        comment: Some("Junction note".to_string()),
+    });
+    assert!(r_comment.success, "{:?}", r_comment.error);
+
+    let keep_id = f
+        .state
+        .project
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .station_at(junction)
+        .unwrap();
+    let r_merge = f.state.execute(Command::MergeStations {
+        station_a: free0,
+        station_b: junction,
+        keep: Some(keep_id),
+        renames: None,
+    });
+    assert!(r_merge.success, "{:?}", r_merge.error);
+
+    let r_close = f.state.execute(Command::CreateLoopClosure {
+        station_a: free0,
+        station_b: anchor,
+        closure_strategy: crate::models::ClosureStrategy::Batch,
+        keep: None,
+        renames: None,
+    });
+    assert!(r_close.success, "{:?}", r_close.error);
+
+    // Step 0 renames `junction` directly (without apply_edit/run_op); Step 1
+    // deletes `line_b`, promoting the closure and hiding the comment. Step 1
+    // MUST observe Step 0's new name, not the pre-batch outer_tx snapshot.
+    let res = f.state.execute(Command::Batch {
+        label: Some("Rename then delete line".to_string()),
+        commands: vec![
+            Command::SetStationName {
+                station_ref: junction,
+                name: "RenamedJunction".to_string(),
+            },
+            Command::DeleteLine { line_id: f.line_b },
+        ],
+    });
+    assert!(res.success, "{:?}", res.error);
+    let notice = res.identities.as_ref().unwrap();
+    assert!(
+        notice.hidden.iter().any(|h| {
+            h.name == "RenamedJunction" && h.comment.as_deref() == Some("Junction note")
+        }),
+        "HiddenComment must reflect Step 0's renamed station name, got: {:?}",
+        notice.hidden
+    );
+}
+
+#[test]
+fn with_adjusted_positions_refreshes_snapshot_after_descriptive_rename() {
+    let f = Fixture::new(false);
+    // Warm `DerivedCache::snapshot` via gas_reach_field BEFORE a rename, while
+    // leaving `DerivedCache::adjusted` unpopulated (so `with_adjusted_positions`
+    // takes the miss path).
+    let _ = f.gas().unwrap();
+
+    let target = StationRef::new(f.line_a, 1);
+    let r = f.state.execute(Command::SetStationName {
+        station_ref: target,
+        name: "PostWarmRename".to_string(),
+    });
+    assert!(r.success, "{:?}", r.error);
+
+    // On cache miss, `with_adjusted_positions` must refresh `entry.snapshot`
+    // because `full_rev` changed, so even a concurrent fallback sees the new
+    // name rather than the pre-rename gas_reach snapshot.
+    let adj = f.state.get_adjusted_stations().unwrap();
+    let st = adj.iter().find(|s| s.station_ref == target).unwrap();
+    assert_eq!(st.name, "PostWarmRename");
+
+    let cached_snap_name = {
+        let cache = f.state.derived.lock().unwrap();
+        let (_, full_rev, snap) = cache.as_ref().unwrap().snapshot.as_ref().unwrap();
+        assert_eq!(*full_rev, f.state.current_revision());
+        let id = snap.station_at(target).unwrap();
+        snap.shown_name(id).unwrap().to_string()
+    };
+    assert_eq!(
+        cached_snap_name, "PostWarmRename",
+        "DerivedCache::snapshot must reflect the post-rename project after an adjusted cache miss"
     );
 }
 

@@ -262,11 +262,6 @@ impl<'p> ShotEditRun<'p> {
         };
         if !updates.touches_geometry() {
             apply(self.project);
-            if updates.kind.is_some() {
-                // The epilogue with no line to hold: only the demotion.
-                self.settled = true;
-                demote_fixes(self.project);
-            }
             return Ok(());
         }
         self.settled = true;

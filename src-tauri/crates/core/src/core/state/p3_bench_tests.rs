@@ -1,6 +1,6 @@
-//! Reproducible benchmark for issue #844 report P3 (geometry cache
-//! preservation on descriptive edits, single clone/validation on nested
-//! transactional commands, and zero-clone adjusted-positions cache hits).
+//! Reproducible benchmark for geometry cache preservation on descriptive edits,
+//! single clone/validation on nested transactional commands, and zero-clone
+//! adjusted-positions cache hits.
 //!
 //! Run in release mode (and/or debug mode for apples-to-apples desktop runs):
 //! ```text
@@ -10,7 +10,6 @@
 
 #![expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     clippy::print_stdout,
     reason = "benchmark test module: prints tables and fails fast on setup errors"
 )]
