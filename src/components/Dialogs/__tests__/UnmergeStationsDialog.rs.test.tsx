@@ -301,6 +301,29 @@ describe('Detach Line from Station names what changes elsewhere (RS-FX1)', () =>
     expect(await screen.findByTestId('unmerge-stations-results')).toBeInTheDocument();
     expect(screen.queryByTestId('unmerge-stations-comes-back-comment')).toBeNull();
   });
+
+  it('omits the comes-back comment when a moved loop closure still hides the restored station', async () => {
+    useProjectStore.setState({
+      stations: useProjectStore.getState().stations.map((s) => ({
+        ...s,
+        name: 'E1',
+        shown: { id: 88, home_line: NORTH, foreign: true, loop_end: true },
+      })),
+    } as never);
+    invokeIpc.mockImplementation(async () =>
+      base({
+        comment: 'Silt bank',
+        lines: [
+          { line_id: MAIN, name: '3', station_id: 3, comes_off: false, joined_with: [NORTH] },
+          { line_id: NORTH, name: '3', station_id: 3, comes_off: false, joined_with: [MAIN] },
+          { line_id: SIDE, name: 'E1', station_id: 40, comes_off: true, joined_with: [] },
+        ],
+      }),
+    );
+    open({ chosenLine: SIDE });
+    expect(await screen.findByTestId('unmerge-stations-results')).toBeInTheDocument();
+    expect(screen.queryByTestId('unmerge-stations-comes-back-comment')).toBeNull();
+  });
 });
 
 /**

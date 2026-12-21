@@ -297,6 +297,39 @@ describe('sameDetachResult', () => {
         ]),
       ),
     ).toBeNull();
+    // Both previews reporting `shown_before` with unpromoted lines means a
+    // closure without `via` moves to opposite lines depending on the choice.
+    expect(
+      sameDetachResult(
+        [a, b],
+        new Map([
+          [
+            MAIN,
+            {
+              ...KEEPS,
+              name: '0',
+              shown_before: { id: 17, name: '0', home_line: 2 },
+              lines: [
+                { line_id: MAIN, name: '0', station_id: 3, comes_off: false, joined_with: [] },
+                { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [] },
+              ],
+            },
+          ],
+          [
+            NORTH,
+            {
+              ...RESTORES,
+              name: '0',
+              shown_before: { id: 17, name: '0', home_line: 2 },
+              lines: [
+                { line_id: MAIN, name: '0', station_id: 3, comes_off: false, joined_with: [] },
+                { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [] },
+              ],
+            },
+          ],
+        ]),
+      ),
+    ).toBeNull();
   });
 });
 
@@ -389,25 +422,26 @@ describe('the simplified Detach layout shows name and comment notices', () => {
     ];
     invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) =>
       args.lineId === MAIN
-        ? { ...KEEPS, lines, shown_before: { id: 13, name: 'E1', home_line: NORTH } }
-        : { ...RESTORES, lines },
+        ? { ...KEEPS, name: 'E1', lines, shown_before: { id: 13, name: 'E1', home_line: NORTH } }
+        : { ...RESTORES, name: 'E1', comment: 'Silt bank', lines },
     );
     openOn(slot(MAIN, 3), slot(NORTH, 0));
     const shownBefore = await screen.findByTestId('unmerge-stations-shown-before');
     expect(accessibleText(screen.getByTestId('unmerge-stations-naming'))).toBe(
-      'North Passage comes off: it gets back 0 (Station ID 9); Main Line keeps station 3.',
+      'North Passage comes off: it gets back E1 (Station ID 9); Main Line keeps station 3.',
     );
     expect(pillDrawings(screen.getByTestId('unmerge-stations-naming'))[2]).toBe('3#3');
     expect(accessibleText(shownBefore)).toBe(
       'Main Line showed North Passage / E1 here through a loop closure; it will show 3.',
     );
+    expect(screen.queryByTestId('unmerge-stations-comes-back-comment')).toBeNull();
     expect(screen.queryByTestId('unmerge-stations-results')).toBeNull();
   });
 
-  it('shows both shown_before notices without duplicate test ids when both lines change at the junction', async () => {
+  it('shows both shown_before notices without duplicate test ids when a promoted closure changes both lines at the junction', async () => {
     const lines = [
       { line_id: MAIN, name: '3', station_id: 3, comes_off: false, joined_with: [] },
-      { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [] },
+      { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [MAIN] },
     ];
     invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) =>
       args.lineId === MAIN
@@ -424,7 +458,7 @@ describe('the simplified Detach layout shows name and comment notices', () => {
     );
   });
 
-  it('keeps the loop-end pill intact on the keeper when a loop closure stays on the keeper', async () => {
+  it('keeps the loop-end pill intact on the keeper when a loop closure stays on the keeper, including across collision answers', async () => {
     useProjectStore.setState({
       stations: [
         {
@@ -445,19 +479,30 @@ describe('the simplified Detach layout shows name and comment notices', () => {
         },
       ],
     } as never);
+    const collision = {
+      line_id: NORTH,
+      name: 'E1',
+      letter: { station: { id: 9, name: 'E1', home_line: NORTH }, to: 'E1a' },
+      alternative: { station: { id: 17, name: 'E1', home_line: NORTH }, to: 'E1a' },
+    };
     const lines = [
       { line_id: MAIN, name: 'E1', station_id: 3, comes_off: false, joined_with: [] },
-      { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [] },
+      { line_id: NORTH, name: 'E1a', station_id: 9, comes_off: true, joined_with: [] },
     ];
     invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) =>
       args.lineId === MAIN
-        ? { ...KEEPS, lines }
-        : { ...RESTORES, lines, shown_before: { id: 17, name: 'E1', home_line: NORTH } },
+        ? { ...KEEPS, name: 'E1a', lines, collisions: [collision] }
+        : { ...RESTORES, name: 'E1a', lines, collisions: [collision], shown_before: { id: 17, name: 'E1', home_line: NORTH } },
     );
     openOn(slot(MAIN, 3), slot(NORTH, 0));
     const naming = await screen.findByTestId('unmerge-stations-naming');
     expect(pillDrawings(naming)[2]).toBe('E1#17');
     expect(screen.queryByTestId('unmerge-stations-results')).toBeNull();
+
+    // Switching the collision answer to rename station 17 updates the loop-end
+    // pill's name while keeping Station ID 17 intact.
+    fireEvent.click(screen.getByTestId('unmerge-stations-collision-0-alternative'));
+    expect(pillDrawings(screen.getByTestId('unmerge-stations-naming'))[2]).toBe('E1a#17');
   });
 
   it('shows post-detach line results and omits comes-back comment when a promoted closure re-archives the restored station', async () => {
@@ -495,7 +540,7 @@ describe('the simplified Detach layout shows name and comment notices', () => {
 
   it('updates the keeper station and shows post-detach results when a promoted closure moves the keeper without shown_before', async () => {
     const lines = [
-      { line_id: MAIN, name: '42', station_id: 42, comes_off: false, joined_with: [NORTH] },
+      { line_id: MAIN, name: '42', station_id: 42, comes_off: false, joined_with: [2] },
       { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [] },
     ];
     invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) =>
@@ -507,6 +552,7 @@ describe('the simplified Detach layout shows name and comment notices', () => {
     );
     expect(pillDrawings(screen.getByTestId('unmerge-stations-naming'))[2]).toBe('42#42');
     expect(screen.getByTestId('unmerge-stations-results')).toBeInTheDocument();
+    expect(said(screen.getByTestId(`unmerge-stations-result-${MAIN}`))).toContain('Main Line: 42, Station ID 42 (stays)');
   });
 
   it('updates shown_before and shown_elsewhere when the user switches a collision answer', async () => {

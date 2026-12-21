@@ -287,6 +287,13 @@ export function sameDetachResult(
     if (!sameShownElsewhere(kept.shown_elsewhere, back.shown_elsewhere)) return null;
     if (!sameHiddenComments(kept.comments_hidden, back.comments_hidden)) return null;
     if (!sameCollisions(kept.collisions, back.collisions)) return null;
+    // Without a sweep promotion joining or redirecting a line, a single loop
+    // closure can only make BOTH choices report `shown_before` when `via` is
+    // absent and the two choices move the closure to opposite lines.
+    const promoted = (back.lines ?? []).some(
+      (r) => r.joined_with.length > 0 || (r.comes_off && r.station_id !== back.station_id),
+    );
+    if (kept.shown_before !== undefined && back.shown_before !== undefined && !promoted) return null;
     return { off, keeper, preview: back };
   };
   return either(a, b) ?? either(b, a);
@@ -666,6 +673,7 @@ export default function UnmergeStationsDialog() {
             {naming && selected && (
               <ComesBack
                 preview={naming}
+                slot={selected}
                 line={selected.line_id}
                 lines={naming.kept ? otherLines.length : 1}
                 nameOf={nameOf}
@@ -882,12 +890,15 @@ function insideText(t: TFunction, prose: KeptProse, record: ArchivedStation, inn
   });
 }
 
-/** Whether the station `preview` restores does not survive on any detached
- *  line (a promoted closure immediately re-archived it) or its comment is
- *  explicitly listed as hidden. */
-function restoredCommentHidden(preview: DetachLinePreview): boolean {
+/** Whether the station `preview` restores does not survive visibly on any
+ *  detached line (a promoted closure re-archived it, a moved loop closure
+ *  still hides it, or its comment is explicitly listed as hidden). */
+function restoredCommentHidden(preview: DetachLinePreview, junctionLoopEnd: boolean): boolean {
   if ((preview.comments_hidden ?? []).some((h) => h.id === preview.station_id)) return true;
-  return preview.lines.length > 0 && !preview.lines.some((r) => r.comes_off && r.station_id === preview.station_id);
+  if (preview.lines.length > 0 && !preview.lines.some((r) => r.comes_off && r.station_id === preview.station_id)) {
+    return true;
+  }
+  return junctionLoopEnd && !preview.kept && preview.shown_before === undefined;
 }
 
 /**
@@ -902,12 +913,14 @@ function restoredCommentHidden(preview: DetachLinePreview): boolean {
  */
 function ComesBack({
   preview,
+  slot,
   line,
   lines,
   nameOf,
   inside,
 }: {
   preview: DetachLinePreview;
+  slot: StationRef;
   line: number;
   /** How many lines get the station back. */
   lines: number;
@@ -915,9 +928,10 @@ function ComesBack({
   inside: readonly InsideRow[];
 }) {
   const { t } = useTranslation();
+  const labels = useIdentityLabels();
   const prose = useKeptProse();
   const comment = (preview.comment ?? '').trim();
-  const commentHidden = restoredCommentHidden(preview);
+  const commentHidden = restoredCommentHidden(preview, Boolean(labels.shown(slot)?.loop_end));
   const shownBeforeNotices: ShownBeforeNotice[] = preview.shown_before
     ? [
         {
@@ -1022,10 +1036,12 @@ function SameResultBody({
   const labels = useIdentityLabels();
   const prose = useKeptProse();
   const currentKeeperNodeId = labels.stationId(keeper);
+  const currentKeeperShown = labels.shown(keeper);
+  const currentKeeperShownId = labels.shownStationId(keeper);
   const currentKeeperName = labels.stationName(keeper);
   const line = prose.line(off.line_id);
   const comment = (preview.comment ?? '').trim();
-  const commentHidden = restoredCommentHidden(preview);
+  const commentHidden = restoredCommentHidden(preview, Boolean(labels.shown(off)?.loop_end));
   const shownBeforeNotices: ShownBeforeNotice[] = [];
   if (preview.shown_before) {
     shownBeforeNotices.push({
@@ -1038,9 +1054,18 @@ function SameResultBody({
   const keeperLineResult =
     preview.lines.find((r) => r.line_id === keeper.line_id) ??
     keeperPreview?.lines.find((r) => r.line_id === keeper.line_id);
-  const keeperAfterName = keeperLineResult
-    ? nameOf(keeperLineResult.station_id, keeperLineResult.name)
-    : currentKeeperName;
+  const keeperStaysLoopEnd =
+    keeperPreview?.shown_before === undefined &&
+    keeperLineResult !== undefined &&
+    currentKeeperNodeId !== null &&
+    keeperLineResult.station_id === currentKeeperNodeId &&
+    currentKeeperShown?.loop_end === true;
+  const keeperNameLookupId =
+    keeperStaysLoopEnd && currentKeeperShownId !== null ? currentKeeperShownId : keeperLineResult?.station_id;
+  const keeperAfterName =
+    keeperLineResult && keeperNameLookupId !== undefined
+      ? nameOf(keeperNameLookupId, keeperLineResult.name)
+      : currentKeeperName;
   if (keeperPreview?.shown_before) {
     shownBeforeNotices.push({
       line: keeper.line_id,
@@ -1055,14 +1080,16 @@ function SameResultBody({
         (keeperLineResult.station_id !== currentKeeperNodeId || keeperAfterName !== currentKeeperName)));
   const keeperStation =
     keeperChanged && keeperLineResult
-      ? prose.identity(
-          {
-            id: keeperLineResult.station_id,
-            name: keeperAfterName,
-            ...(keeperLineResult.joined_with.length === 0 ? { home_line: keeper.line_id } : {}),
-          },
-          false,
-        )
+      ? keeperStaysLoopEnd
+        ? prose.slotName(keeper, keeperAfterName)
+        : prose.identity(
+            {
+              id: keeperLineResult.station_id,
+              name: keeperAfterName,
+              ...(keeperLineResult.joined_with.length === 0 ? { home_line: keeper.line_id } : {}),
+            },
+            false,
+          )
       : prose.station(keeper);
   const offRedirected =
     offLineResult !== undefined &&
