@@ -13,7 +13,7 @@ import { useEditingBlocked, isEditingBlockedNow } from '../../hooks/useEditingBl
 import { listNames } from '../../utils/listNames';
 import { EntityBlob } from '../common/EntityBlob';
 import { Prose } from '../common/Prose';
-import { proseToPlain } from '../../utils/prose';
+import { proseToPlain, proseValue } from '../../utils/prose';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
 import { trackDialogComplete } from '../../utils/telemetry';
@@ -240,9 +240,12 @@ export function sameDetachResult(
  * the result ({@link sameDetachResult}: two lines, one keeps the junction and
  * the other gets its own station back) the dialog offers no choice: one
  * sentence says which line comes off and what it gets back, and Detach
- * detaches that line, so the history names it too (demo finding N-2). For a
- * two-line junction the body waits for both previews, so the list never
- * flashes before the sentence replaces it.
+ * detaches that line, so the history names it too (demo finding N-2). For any
+ * junction the dialog waits for the previews before showing options or enabling
+ * Detach, so a two-line junction never flashes a choice and a three-or-more
+ * line junction never preselects the wrong line or commits before collisions
+ * and consequences arrive. If a line's preview fails, the dialog explains why,
+ * offers Retry, and keeps Detach disabled for that line.
  */
 export default function UnmergeStationsDialog() {
   const { t } = useTranslation();
@@ -274,13 +277,18 @@ export default function UnmergeStationsDialog() {
   const [selectedKey, setSelectedKey] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // What each line would get, by line id. A failed preview only hides that
-  // line's sentence; the detach reports its own refusal.
+  // What each line would get, by line id.
   const [previews, setPreviews] = useState<ReadonlyMap<number, DetachLinePreview>>(new Map());
-  // Every preview has answered (or failed).
+  // Preview error per line id when `preview_detach_line` rejects or returns empty.
+  const [previewErrors, setPreviewErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  // Every initial preview for the current junction has answered or failed.
   const [previewsSettled, setPreviewsSettled] = useState(false);
+  // Incremented when the user clicks Retry after a preview failure.
+  const [previewRetryCount, setPreviewRetryCount] = useState(0);
   // Once the user picks a line, the default stops following the previews.
   const pickedRef = useRef(false);
+  // Tracks whether the junction or pre-chosen line changed vs. a Retry click.
+  const prevScopeKeyRef = useRef<string | null>(null);
   // The record the remaining junction shows (RS 4.2 case 2), when the user
   // picked one; the selected line's preview is asked again with it. The
   // pick's preview is kept apart from the line's default one (`previews`),
@@ -293,39 +301,68 @@ export default function UnmergeStationsDialog() {
   } | null>(null);
   const [pickFailed, setPickFailed] = useState(false);
 
+  const scopeKey = `${stationRef ? stationRefKey(stationRef) : ''}|${slots.map(stationRefKey).join(',')}|${chosenLine ?? ''}`;
+
   useEffect(() => {
+    const scopeChanged = prevScopeKeyRef.current !== scopeKey;
+    prevScopeKeyRef.current = scopeKey;
     const chosen = chosenLine === undefined ? undefined : slots.find((ref) => ref.line_id === chosenLine);
-    pickedRef.current = chosen !== undefined;
+    if (scopeChanged) {
+      pickedRef.current = chosen !== undefined;
+      setSelectedKey(chosen ? stationRefKey(chosen) : '');
+    }
+    setError(null);
     setPreviews(new Map());
+    setPreviewErrors(new Map());
     setPreviewsSettled(false);
     setRestKeep(undefined);
     setPickPreview(null);
     setPickFailed(false);
-    setSelectedKey(chosen ? stationRefKey(chosen) : slots.length > 0 ? stationRefKey(slots[0]!) : '');
     if (!stationRef || slots.length === 0) return;
+    const uniqueLineIds = Array.from(new Set(slots.map((ref) => ref.line_id)));
     let live = true;
+    type PreviewOutcome =
+      | { ok: true; lineId: number; preview: DetachLinePreview }
+      | { ok: false; lineId: number; error: string };
     void Promise.all(
-      slots.map((ref) =>
-        invokeIpc<DetachLinePreview>(
-          'preview_detach_line',
-          { stationRef, lineId: ref.line_id },
-          { purpose: 'preview detach line' },
-        )
-          .then((preview): [number, DetachLinePreview] | null => [ref.line_id, preview])
-          .catch(() => null),
+      uniqueLineIds.map((lineId): Promise<PreviewOutcome> =>
+        Promise.resolve()
+          .then(() =>
+            invokeIpc<DetachLinePreview>(
+              'preview_detach_line',
+              { stationRef, lineId },
+              { purpose: 'preview detach line' },
+            ),
+          )
+          .then((preview): PreviewOutcome => {
+            if (!preview) return { ok: false, lineId, error: '' };
+            return { ok: true, lineId, preview };
+          })
+          .catch((e): PreviewOutcome => ({ ok: false, lineId, error: getErrorMessage(e, '') })),
       ),
     ).then((answers) => {
       if (!live) return;
-      const byLine = new Map(answers.filter((a): a is [number, DetachLinePreview] => a !== null));
+      const byLine = new Map<number, DetachLinePreview>();
+      const errorsByLine = new Map<number, string>();
+      for (const answer of answers) {
+        if (answer.ok) {
+          byLine.set(answer.lineId, answer.preview);
+        } else {
+          errorsByLine.set(answer.lineId, answer.error);
+        }
+      }
       setPreviews(byLine);
+      setPreviewErrors(errorsByLine);
       setPreviewsSettled(true);
       const preferred = defaultDetachSlot(slots, byLine);
-      if (!pickedRef.current && preferred) setSelectedKey(stationRefKey(preferred));
+      if (!pickedRef.current) {
+        setSelectedKey(preferred ? stationRefKey(preferred) : '');
+      }
     });
     return () => {
       live = false;
     };
-  }, [slots, stationRef, chosenLine]);
+  }, [slots, stationRef, chosenLine, scopeKey, previewRetryCount]);
 
   const selected = useMemo(
     () => slots.find((ref) => stationRefKey(ref) === selectedKey) ?? null,
@@ -373,10 +410,14 @@ export default function UnmergeStationsDialog() {
       ? pickPreview.preview
       : previews.get(line) ?? null;
   const naming = selected ? previewOf(selected.line_id) : null;
-  // A two-line junction waits for its previews: they decide whether there is
-  // a choice to show at all.
-  const waiting = slots.length === 2 && !previewsSettled;
+  // Preview completion is tracked independently of how options are displayed:
+  // confirmation always waits until previews settle and the selected line has
+  // a loaded preview. Options also wait for previews so neither 2-line nor
+  // 3+-line junctions flash tentative choices or jump selection on arrival.
+  const previewsLoading = !previewsSettled;
+  const showOptions = !previewsLoading;
   const target = same ? same.off : selected;
+  const selectedPreviewError = !same && selected ? previewErrors.get(selected.line_id) : undefined;
   // The other lines as prose tokens, for the sentences that name them.
   const otherLines = selected
     ? slots.filter((ref) => ref.line_id !== selected.line_id).map((ref) => prose.line(ref.line_id))
@@ -429,9 +470,17 @@ export default function UnmergeStationsDialog() {
 
   // A name the command would refuse is never sent (RS-FX9).
   const renameProblem = targetPreview ? renamesProblem(renamesFromAnswers(targetPreview.collisions, answers)) : null;
+  const canConfirm =
+    !isLoading &&
+    target !== null &&
+    !previewsLoading &&
+    !pickPending &&
+    targetPreview !== null &&
+    !editingBlocked &&
+    renameProblem === null;
 
   const handleConfirm = async () => {
-    if (!stationRef || !target) return;
+    if (!stationRef || !target || previewsLoading || pickPending || !targetPreview) return;
     if (isEditingBlockedNow()) {
       setError(t('dialogs.keptStations.editingDisabled'));
       return;
@@ -443,20 +492,14 @@ export default function UnmergeStationsDialog() {
     try {
       // The dialog's answers (RS 4.2): every collision answered, and the
       // record the remaining junction shows when the user picked one.
-      const answered = targetPreview
-        ? {
-            renames: renamesFromAnswers(targetPreview.collisions, answers),
-            ...(restKeep !== undefined ? { restKeep } : {}),
-          }
-        : undefined;
+      const answered = {
+        renames: renamesFromAnswers(targetPreview.collisions, answers),
+        ...(restKeep !== undefined ? { restKeep } : {}),
+      };
       const own = sameStationRef(target, stationRef);
-      const result = answered
-        ? own
-          ? await unmergeStations(stationRef, answered)
-          : await unmergeStationPair(stationRef, target, answered)
-        : own
-          ? await unmergeStations(stationRef)
-          : await unmergeStationPair(stationRef, target);
+      const result = own
+        ? await unmergeStations(stationRef, answered)
+        : await unmergeStationPair(stationRef, target, answered);
       if (!result.success) {
         setError(result.error ?? t('dialogs.detachLine.failed'));
         return;
@@ -498,18 +541,25 @@ export default function UnmergeStationsDialog() {
           <>
             <p className="text-sm text-text-secondary" data-testid="unmerge-stations-lead">
               <Prose
-                text={t(waiting ? 'dialogs.detachLine.leadWaiting' : 'dialogs.detachLine.lead', {
+                text={t(previewsLoading ? 'dialogs.detachLine.leadWaiting' : 'dialogs.detachLine.lead', {
                   station: prose.station(stationRef),
                   count: slots.length,
                 })}
               />
             </p>
 
-            {!waiting && (
+            {previewsLoading && (
+              <p className="text-sm text-text-secondary" role="status" data-testid="unmerge-stations-loading">
+                {t('dialogs.detachLine.checkingPreviews')}
+              </p>
+            )}
+
+            {showOptions && (
               <div className="space-y-2 max-h-56 overflow-y-auto border border-border rounded p-2">
                 {slots.map((ref, i) => {
                   const key = stationRefKey(ref);
                   const sentence = rowSentence(ref, i === 0);
+                  const lineFailed = previewErrors.has(ref.line_id);
                   return (
                     <label key={key} className="flex items-center gap-2 text-sm p-1 rounded hover:bg-background-50">
                       <input
@@ -523,15 +573,58 @@ export default function UnmergeStationsDialog() {
                           // A remaining-junction pick belongs to the line it
                           // was made for.
                           setRestKeep(undefined);
+                          setPickPreview(null);
                           setPickFailed(false);
                         }}
                         {...(sentence !== null ? { 'aria-label': proseToPlain(sentence) } : {})}
                         data-testid={`unmerge-station-option-${ref.line_id}-${ref.station_index}`}
                       />
                       {rowLabel(ref, i === 0, sentence)}
+                      {lineFailed && (
+                        <span
+                          className="text-xs text-error"
+                          data-testid={`unmerge-station-option-failed-${ref.line_id}-${ref.station_index}`}
+                        >
+                          {t('dialogs.detachLine.previewUnavailable')}
+                        </span>
+                      )}
                     </label>
                   );
                 })}
+              </div>
+            )}
+
+            {showOptions && selected && selectedPreviewError !== undefined && (
+              <div
+                className="p-3 bg-error-10 border border-error-20 rounded text-error text-sm space-y-2"
+                role="alert"
+                data-testid="unmerge-stations-preview-error"
+              >
+                <p>
+                  <Prose
+                    text={
+                      selectedPreviewError !== ''
+                        ? t('dialogs.detachLine.previewFailedReason', {
+                            line: prose.line(selected.line_id),
+                            error: proseValue(selectedPreviewError),
+                          })
+                        : t('dialogs.detachLine.previewFailed', {
+                            line: prose.line(selected.line_id),
+                          })
+                    }
+                  />
+                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-text-secondary">{t('dialogs.detachLine.previewFailedHint')}</p>
+                  <Button
+                    size="sm"
+                    onClick={() => setPreviewRetryCount((count) => count + 1)}
+                    disabled={isLoading}
+                    data-testid="unmerge-stations-preview-retry"
+                  >
+                    {t('common.actions.retry')}
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -589,11 +682,11 @@ export default function UnmergeStationsDialog() {
 
             {naming && <HiddenComments hidden={naming.comments_hidden} testId="unmerge-stations-comments-hidden" />}
 
-            {!waiting && (
+            {naming && selected && (
               <p className="text-xs text-text-secondary" data-testid="unmerge-stations-explain">
                 <Prose
                   text={
-                    naming?.kept && selected
+                    naming.kept
                       ? t('dialogs.detachLine.explainKeeps', {
                           line: prose.line(selected.line_id),
                           others: listNames(otherLines, t),
@@ -630,7 +723,7 @@ export default function UnmergeStationsDialog() {
           <Button
             variant="primary"
             onClick={handleConfirm}
-            disabled={isLoading || !target || waiting || pickPending || editingBlocked || renameProblem !== null}
+            disabled={!canConfirm}
             data-testid="unmerge-stations-confirm"
           >
             {isLoading ? t('dialogs.detachLine.working') : t('dialogs.detachLine.confirm')}

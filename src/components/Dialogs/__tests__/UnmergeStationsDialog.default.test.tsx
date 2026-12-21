@@ -148,9 +148,9 @@ describe('Detach dialog default (I-7)', () => {
     expect(screen.getByTestId(`unmerge-station-option-${MAIN}-3`)).toBeChecked();
   });
 
-  it('never overrides a line the user already picked', async () => {
+  it('waits before showing options and never overrides a line the user already picked across refreshes', async () => {
     let release: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => {
+    let held = new Promise<void>((resolve) => {
       release = resolve;
     });
     invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) => {
@@ -158,8 +158,26 @@ describe('Detach dialog default (I-7)', () => {
       return args.lineId === NORTH ? RESTORES : MINTS;
     });
     openOn(slot(MAIN, 3), ...HUB_OTHERS);
-    fireEvent.click(screen.getByTestId(`unmerge-station-option-${NORTH}-0`));
+    expect(screen.queryByTestId(`unmerge-station-option-${MAIN}-3`)).toBeNull();
+    expect(screen.getByTestId('unmerge-stations-confirm')).toBeDisabled();
+    await act(async () => {
+      release();
+      await held;
+    });
+    await screen.findByTestId('unmerge-stations-naming');
+    expect(screen.getByTestId(`unmerge-station-option-${NORTH}-0`)).toBeChecked();
+
+    // The user picks MAIN explicitly; a subsequent refresh for the same junction
+    // (e.g., store stations array update) must not snap back to NORTH.
     fireEvent.click(screen.getByTestId(`unmerge-station-option-${MAIN}-3`));
+    expect(screen.getByTestId(`unmerge-station-option-${MAIN}-3`)).toBeChecked();
+    held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    act(() => {
+      useProjectStore.setState((state) => ({ ...state, stations: [...state.stations] }));
+    });
+    expect(screen.getByTestId('unmerge-stations-confirm')).toBeDisabled();
     await act(async () => {
       release();
       await held;
