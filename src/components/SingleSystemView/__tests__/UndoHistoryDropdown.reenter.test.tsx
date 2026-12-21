@@ -1,7 +1,7 @@
 /**
- * P8 (#844): re-entering an already-open UndoHistoryDropdown during the 100ms
- * close grace window cancels the close timer without scheduling a duplicate
- * getUndoStack / getRedoStack fetch.
+ * Re-entering an already-open UndoHistoryDropdown during the 100ms close grace
+ * window cancels the close timer without scheduling a duplicate getUndoStack /
+ * getRedoStack fetch.
  */
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';

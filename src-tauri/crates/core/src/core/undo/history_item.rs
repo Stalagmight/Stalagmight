@@ -1,16 +1,23 @@
 //! The undo history as the frontend lists it (`UndoHistoryItem`, unchanged
 //! IPC shape), built from a [`HistoryEntry`] alone: its record-time label,
-//! kind and time, its recorded preview rows, and its changeset's digest.
-//! Never from a `Command` (the entry keeps none) and never from the live
-//! project, so an entry reads the same deep in the stack, after an undo, a
-//! redo, a reverse, an insert or a reopen.
+//! kind and time, its recorded preview rows, and targeted span-aware queries
+//! over its changeset (`models::survey::changeset::preview`). Never from a
+//! `Command` (the entry keeps none) and never from the live project, so an
+//! entry reads the same deep in the stack, after an undo, a redo, a reverse,
+//! an insert or a reopen.
+//!
+//! For entries without recorded preview rows whose kind reads off the
+//! changeset, [`preview_cached`] computes the bounded [`PreviewData`] once and
+//! caches it in a `OnceLock` on the immutable [`UndoEntry`](super::UndoEntry),
+//! so repeated history lists and undo/redo moves reuse it without
+//! re-summarizing unchanged edits.
 //!
 //! The preview reads as 0.6.0's `derive_preview_data` did, per kind:
 //! - **recorded rows** win: what the record words by a slot or from the
 //!   command (`core::state::labels::command_preview`: merges, closures,
 //!   datums, moves, a batch's sub-commands) and what a recipe records;
-//! - otherwise the **digest**: a shot edit's cells (old -> new, at most
-//!   [`SHOT_EDIT_ROWS`]), a kind change, a created shot's length and
+//! - otherwise **targeted changeset queries**: a shot edit's cells (old -> new,
+//!   at most [`SHOT_EDIT_ROWS`]), a kind change, a created shot's length and
 //!   azimuth, a created or deleted line's name and shots, a line metadata
 //!   edit's fields (at most [`LINE_EDIT_ROWS`], surveyor and date read off
 //!   the shot credits), a credit edit's names and dates over the shots it
@@ -137,6 +144,11 @@ const MAX_NAMES_CHARS: usize = 80;
 
 /// The longest station comment a preview row shows, in characters.
 pub(crate) const COMMENT_PREVIEW_CHARS: usize = 80;
+
+/// Hard upper bound (in characters) on any derived preview value string,
+/// bounding both the `UndoEntry` preview cache and IPC preview payloads even
+/// against hostile `.stalx` entries with oversized strings inside `ops`.
+const MAX_PREVIEW_VALUE_CHARS: usize = 256;
 
 /// `s` cut to at most `max_chars` characters, with an ellipsis only when
 /// characters were dropped. Counted by character, so the cut never lands
@@ -330,7 +342,7 @@ fn digest_preview(kind: &str, changes: &Changeset) -> Option<PreviewData> {
     }
     #[cfg(test)]
     PREVIEW_COMPUTES.with(|c| c.set(c.get().saturating_add(1)));
-    Some(match kind {
+    let mut built = match kind {
         "update_shot" => {
             let (cells, additional_changes) = changes.shot_cell_preview(SHOT_EDIT_ROWS);
             PreviewData {
@@ -384,7 +396,12 @@ fn digest_preview(kind: &str, changes: &Changeset) -> Option<PreviewData> {
                 row("Shots added", "", shots.to_string()),
             ])
         }
-    })
+    };
+    for change in &mut built.changes {
+        change.old_value = truncate_with_ellipsis(&change.old_value, MAX_PREVIEW_VALUE_CHARS);
+        change.new_value = truncate_with_ellipsis(&change.new_value, MAX_PREVIEW_VALUE_CHARS);
+    }
+    Some(built)
 }
 
 fn name_or_unnamed<S: AsRef<str>>(name: Option<S>) -> String {

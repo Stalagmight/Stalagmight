@@ -246,8 +246,8 @@ dirty bit flips, not on every edit; history stepping reads reversed lines
 directly via `Changeset::reversed_lines()` without building a full `Digest`,
 and history previews derive bounded rows through targeted span-aware queries
 (`changeset/preview.rs`, avoiding per-shot repeat-span expansion) cached in a
-`OnceLock<Option<PreviewData>>` on each immutable `UndoEntry` (issue #844 P8;
-benchmarked by `core/state/history_preview_bench_tests.rs`, ignored).
+`OnceLock<Option<PreviewData>>` on each immutable `UndoEntry` (benchmarked by
+`core/state/history_preview_bench_tests.rs`, ignored).
 
 **Running the comparison.** `perf_bench_5k` / `perf_bench_20k`
 (`core/state/perf_bench_tests.rs`, ignored) time the `AppState` entry points the

@@ -1,11 +1,12 @@
-//! Regression and invariant tests for P8 (#844):
+//! Regression and invariant tests for cached history previews and direct
+//! reversed-line iteration:
 //! - repeated history listings cache bounded preview rows on immutable
 //!   `UndoEntry` instances instead of recomputing previews;
 //! - stepping through history (`undo`, `redo`, `undo_to`, `redo_to`) extracts
 //!   reversed lines directly without constructing a full `Changeset::digest()`;
 //! - cached previews carry across undo/redo stack moves, match before and
-//!   after file reopen, retain bounded heap bytes, and release memory on
-//!   eviction/clear.
+//!   after file reopen, retain bounded heap bytes even on hostile entries, and
+//!   release memory on eviction/clear.
 
 use std::path::PathBuf;
 
@@ -602,5 +603,40 @@ fn add_project_file_fallback_preview_caches_totals_without_digest() {
     assert_eq!(
         serde_json::to_value(&second).unwrap(),
         serde_json::to_value(&first).unwrap()
+    );
+}
+
+#[test]
+fn hostile_oversized_repeat_comment_keeps_cached_preview_bytes_strictly_bounded() {
+    use crate::core::undo::UndoEntry;
+    use crate::models::survey::changeset::EntryLimits;
+    use crate::persistence::stalx_v2::RawJson;
+
+    // A crafted persisted `update_shot` entry with a 512 KiB string repeated
+    // across 5 shots on both sides would amplify 10x (~5 MiB) in the preview
+    // cache if derived preview values were not truncated before caching.
+    let huge = "X".repeat(512 * 1024);
+    let json = format!(
+        r#"{{"v":2,"t":"2026-06-15T00:00:00Z","k":"update_shot","label":"Update shot","ops":{{"lines":[{{"id":0,"before":{{"n":5,"h":1,"s":[[0,0,5,0,null,{{"c":[[0,5,"{huge}"]]}}]]}},"after":{{"n":5,"h":2,"s":[[0,0,5,0,null,{{"c":[[0,5,"{huge}Y"]]}}]]}}}}]}}}}"#
+    );
+    let raw = RawJson::parse(&json).unwrap();
+    let entry = UndoEntry::decode(&raw, &EntryLimits::default()).unwrap();
+    assert_eq!(entry.cached_preview_bytes(), 0);
+
+    let item = entry.history_item(0);
+    let preview = item.preview_data.as_ref().unwrap();
+    assert_eq!(preview.changes.len(), 5);
+    assert!(
+        preview.changes[0].old_value.ends_with('\u{2026}'),
+        "oversized old value must be truncated"
+    );
+    assert!(
+        preview.changes[0].new_value.ends_with('\u{2026}'),
+        "oversized new value must be truncated"
+    );
+    let retained = entry.cached_preview_bytes();
+    assert!(
+        retained > 0 && retained < 8 * 1024,
+        "cached preview must stay strictly bounded, got {retained} bytes"
     );
 }

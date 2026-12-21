@@ -1,6 +1,6 @@
-//! Release-build benchmark for P8 (#844): history preview listing and
-//! reversed-line extraction during history stepping on synthetic surveys
-//! scaled to 500, 3,000, and 12,000 shots.
+//! Release-build benchmark for history preview listing and reversed-line
+//! extraction during history stepping on synthetic surveys scaled to 500,
+//! 3,000, and 12,000 shots.
 //!
 //! Run with:
 //! ```text
@@ -10,7 +10,6 @@
 
 #![expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     clippy::print_stdout,
     reason = "benchmark module: panics on setup failure and prints the measurement table"
 )]

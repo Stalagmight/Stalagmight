@@ -142,6 +142,11 @@ fn assert_targeted_matches_digest(cs: &Changeset) {
                 (got.line, got.index, got.field),
                 (exp.line, exp.index, exp.field)
             );
+            match (&got.old, &exp.old) {
+                (None, None) => {}
+                (Some(a), Some(b)) => assert!(val_eq(a, b), "first_shot_cell old mismatch"),
+                other => panic!("first_shot_cell old presence mismatch: {other:?}"),
+            }
             assert!(val_eq(&got.new, &exp.new));
         }
         other => panic!("first_shot_cell(Kind) mismatch: {other:?}"),
@@ -433,4 +438,125 @@ fn digest_rows_early_stop_preserves_listed_shots_and_totals_on_large_lines() {
     for (i, deleted) in d.shots_deleted.iter().enumerate() {
         assert!((deleted.shot.length - (2.0 + i as f64 * 0.1)).abs() < 1e-12);
     }
+}
+
+#[test]
+fn shot_cell_preview_handles_zero_limit_exact_cap_and_cross_line_copy_runs() {
+    let (mut before, a, b) = build_multi_line_project();
+    let c0 = credit(&["Alice"], &["ExpA"], Some((2026, 1, 1)));
+    let c1 = credit(&["Bob"], &["ExpB"], Some((2026, 2, 2)));
+    for s in &mut before.line_mut(a).unwrap().shots {
+        s.credit = Some(Arc::clone(&c0));
+    }
+    for s in &mut before.line_mut(b).unwrap().shots {
+        s.credit = Some(Arc::clone(&c0));
+    }
+
+    // Exactly 3 cell edits: test limit 0, exact cap (3), and over cap (10).
+    let mut after_exact = before.clone();
+    after_exact.line_mut(a).unwrap().shots[0].length = 99.0;
+    after_exact.line_mut(a).unwrap().shots[1].azimuth_in = 123.5;
+    after_exact.line_mut(b).unwrap().shots[2].left = Some(7.5);
+    let cs_exact = capture(&before, &after_exact);
+    assert_targeted_matches_digest(&cs_exact);
+    let (cells0, more0) = cs_exact.shot_cell_preview(0);
+    assert!(cells0.is_empty());
+    assert_eq!(more0, 3);
+    let (cells3, more3) = cs_exact.shot_cell_preview(3);
+    assert_eq!(cells3.len(), 3);
+    assert_eq!(more3, 0);
+    let (cells10, more10) = cs_exact.shot_cell_preview(10);
+    assert_eq!(cells10.len(), 3);
+    assert_eq!(more10, 0);
+
+    // Cross-line CopyRun: move shots from `b` onto the end of `a` while editing
+    // their credit so `run.line == b != change.id == a`.
+    let mut after_cross = before.clone();
+    let moved_shots: Vec<_> = after_cross
+        .line_mut(b)
+        .unwrap()
+        .shots
+        .drain(6..)
+        .map(|mut s| {
+            s.credit = Some(Arc::clone(&c1));
+            s
+        })
+        .collect();
+    after_cross.line_mut(a).unwrap().shots.extend(moved_shots);
+    let cs_cross = capture(&before, &after_cross);
+    assert_targeted_matches_digest(&cs_cross);
+}
+
+#[test]
+fn hostile_fragmented_runs_and_spans_finish_in_near_linear_time_matching_digest() {
+    use crate::survey::changeset::{decode_entry, EntryLimits};
+
+    // Build two hostile decoded entries with many fragmented 1-shot copy runs
+    // and fragmented spans that would go quadratic under linear re-scanning:
+    // (1) K disjoint 1-shot copy runs on both sides;
+    // (2) 1 large after run with K/2 spans paired against K/2 aligned back runs.
+    let k: usize = 4_000;
+    let credits_json = r#"[{"surveyors":[{"name":"Alice"}],"explorers":[],"date":"2026-01-01"},{"surveyors":[{"name":"Bob"}],"explorers":[],"date":"2026-02-02"}]"#;
+
+    // Case 1: K 1-shot copy runs on both before and after.
+    let mut before_runs = String::new();
+    let mut after_runs = String::new();
+    for i in 0..k {
+        if i > 0 {
+            before_runs.push(',');
+            after_runs.push(',');
+        }
+        before_runs.push_str(&format!(r#"[0,{i},1,0,null,{{"cr":[[0,[0]]]}}]"#));
+        after_runs.push_str(&format!(r#"[0,{i},1,0,null,{{"cr":[[0,[1]]]}}]"#));
+    }
+    let json1 = format!(
+        r#"{{"v":2,"t":"2026-06-15T00:00:00Z","k":"edit_shot_credit","label":"Hostile runs","ops":{{"lines":[{{"id":0,"before":{{"n":{k},"h":1,"s":[{before_runs}]}},"after":{{"n":{k},"h":2,"s":[{after_runs}]}}}}],"credits":{credits_json}}}}}"#
+    );
+    let entry1 = decode_entry(&json1, &EntryLimits::default()).unwrap();
+    let t0 = std::time::Instant::now();
+    let sum1 = entry1.changes.credit_change_summary();
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(2),
+        "fragmented runs took too long: {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(sum1.changed_shots, k);
+    assert_eq!(sum1.before.len(), 1);
+    assert_eq!(sum1.after.len(), 1);
+
+    // Case 2: 1 after run of length 2*M with M spans paired against M 2-shot back runs
+    // (plus spans straddling a back-run boundary to verify monotonic `ai` cursor).
+    let m: usize = 2_000;
+    let n = m * 2;
+    let mut back_segs = String::new();
+    let mut spans = String::new();
+    for i in 0..m {
+        if i > 0 {
+            back_segs.push(',');
+            spans.push(',');
+        }
+        let at = i * 2;
+        back_segs.push_str(&format!(r#"[0,{at},2,0,null,{{"cr":[[0,[0,0]]]}}]"#));
+        // Span covering [at+1, at+3) straddles the boundary between back_seg i and i+1
+        let span_len = if at + 2 < n { 2 } else { 1 };
+        let start = at + 1;
+        let vals = if span_len == 2 { "[1,1]" } else { "[1]" };
+        spans.push_str(&format!("[{start},{vals}]"));
+    }
+    let json2 = format!(
+        r#"{{"v":2,"t":"2026-06-15T00:00:00Z","k":"edit_shot_credit","label":"Hostile spans","ops":{{"lines":[{{"id":0,"before":{{"n":{n},"h":1,"s":[{back_segs}]}},"after":{{"n":{n},"h":2,"s":[[0,0,{n},0,null,{{"cr":[{spans}]}}]]}}}}],"credits":{credits_json}}}}}"#
+    );
+    let entry2 = decode_entry(&json2, &EntryLimits::default()).unwrap();
+    let t1 = std::time::Instant::now();
+    let sum2 = entry2.changes.credit_change_summary();
+    assert!(
+        t1.elapsed() < std::time::Duration::from_secs(2),
+        "fragmented spans took too long: {:?}",
+        t1.elapsed()
+    );
+    assert_eq!(sum2.changed_shots, n - 1);
+    assert_eq!(sum2.before.len(), 1);
+    assert_eq!(sum2.after.len(), 1);
+    // Cross-check parity with full digest on a smaller straddling case.
+    assert_targeted_matches_digest(&entry2.changes);
 }

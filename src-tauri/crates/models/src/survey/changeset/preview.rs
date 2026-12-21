@@ -6,6 +6,8 @@
 //! spans over thousands of shots). Every method here agrees with
 //! [`Changeset::digest`] on order, counts, and values.
 
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::{LineId, SurveyCredit};
@@ -56,7 +58,9 @@ impl<'a> ColCursor<'a> {
     }
 
     fn offset(&self) -> u32 {
-        self.spans[self.span_idx].start() + self.in_span
+        self.spans[self.span_idx]
+            .start()
+            .saturating_add(self.in_span)
     }
 
     fn value(&self) -> &'a Val {
@@ -67,7 +71,7 @@ impl<'a> ColCursor<'a> {
     }
 
     fn advance(&mut self) -> bool {
-        self.in_span += 1;
+        self.in_span = self.in_span.saturating_add(1);
         if self.in_span >= self.spans[self.span_idx].len() {
             self.span_idx += 1;
             self.in_span = 0;
@@ -88,7 +92,7 @@ impl Changeset {
     /// The first `limit` changed shot cells in `(line, index, field)` order,
     /// paired with the count of remaining changed cells beyond `limit`.
     pub fn shot_cell_preview(&self, limit: usize) -> (Vec<ShotCellChange>, usize) {
-        let mut out = Vec::with_capacity(limit);
+        let mut out = Vec::with_capacity(limit.min(64));
         let mut total = 0usize;
         for change in &self.lines {
             let Some(after) = &change.after else {
@@ -103,14 +107,14 @@ impl Changeset {
                         .iter()
                         .flat_map(|(_, spans)| spans)
                         .map(|s| s.len() as usize)
-                        .sum();
-                    total += run_cells;
+                        .fold(0, usize::saturating_add);
+                    total = total.saturating_add(run_cells);
                     if out.len() < limit && run_cells > 0 {
                         let back = self.before_side(run.line);
                         collect_run_cells(change.id, offset, run, back, limit, &mut out);
                     }
                 }
-                offset += seg.len();
+                offset = offset.saturating_add(seg.len());
             }
         }
         (out, total.saturating_sub(limit))
@@ -128,17 +132,19 @@ impl Changeset {
                     if let Some((_, spans)) = run.edits.0.iter().find(|(f, _)| *f == target_field) {
                         if let Some(cursor) = ColCursor::new(target_field, spans) {
                             let t = cursor.offset();
+                            let index = offset.saturating_add(t);
+                            let source = run.at.saturating_add(t);
                             let back = self.before_side(run.line);
                             let old = (!run.mode.reversed())
                                 .then(|| {
                                     back.and_then(|b| {
-                                        value_at(b, change.id, offset + t, run.at + t, target_field)
+                                        value_at(b, change.id, index, source, target_field)
                                     })
                                 })
                                 .flatten();
                             return Some(ShotCellChange {
                                 line: change.id,
-                                index: offset + t,
+                                index,
                                 field: target_field,
                                 old,
                                 new: cursor.value().clone(),
@@ -146,7 +152,7 @@ impl Changeset {
                         }
                     }
                 }
-                offset += seg.len();
+                offset = offset.saturating_add(seg.len());
             }
         }
         None
@@ -213,8 +219,8 @@ impl Changeset {
         for change in &self.lines {
             if let (None, Some(side)) = (&change.before, &change.after) {
                 if side.line.is_some() {
-                    lines += 1;
-                    shots += u64::from(side.n);
+                    lines = lines.saturating_add(1);
+                    shots = shots.saturating_add(u64::from(side.n));
                 }
             }
         }
@@ -243,11 +249,16 @@ impl Changeset {
     }
 
     /// Distinct before/after credits and total changed shot count across all
-    /// `ShotField::Credit` edits, computed span-by-span in O(#spans).
+    /// `ShotField::Credit` edits, computed span-by-span in
+    /// `O((#segs + #spans) log #segs)` time.
     pub fn credit_change_summary(&self) -> CreditChangeSummary<'_> {
         let mut seen_before = vec![false; self.credits.len()];
         let mut seen_after = vec![false; self.credits.len()];
         let mut summary = CreditChangeSummary::default();
+        // Lazily computed prefix segment offsets for referenced `before` sides
+        // with more than one segment, so fragmented copy runs locate their
+        // overlapping source segments in O(log #segs).
+        let mut back_offsets: HashMap<LineId, Vec<u32>> = HashMap::new();
 
         for change in &self.lines {
             let Some(after) = &change.after else {
@@ -260,7 +271,11 @@ impl Changeset {
                         run.edits.0.iter().find(|(f, _)| *f == ShotField::Credit)
                     {
                         for span in after_spans {
-                            summary.changed_shots += span.len() as usize;
+                            if span.len() == 0 {
+                                continue;
+                            }
+                            summary.changed_shots =
+                                summary.changed_shots.saturating_add(span.len() as usize);
                             match span {
                                 Span::Repeat(_, _, val) => record_credit(
                                     val,
@@ -282,12 +297,19 @@ impl Changeset {
                         }
                         if !run.mode.reversed() {
                             if let Some(back) = self.before_side(run.line) {
+                                let starts = (back.s.len() > 1).then(|| {
+                                    back_offsets
+                                        .entry(run.line)
+                                        .or_insert_with(|| segment_starts(&back.s))
+                                        .as_slice()
+                                });
                                 collect_before_credits(
                                     change.id,
                                     offset,
                                     run,
                                     after_spans,
                                     back,
+                                    starts,
                                     &self.credits,
                                     &mut seen_before,
                                     &mut summary.before,
@@ -296,11 +318,21 @@ impl Changeset {
                         }
                     }
                 }
-                offset += seg.len();
+                offset = offset.saturating_add(seg.len());
             }
         }
         summary
     }
+}
+
+fn segment_starts(segs: &[Seg]) -> Vec<u32> {
+    let mut starts = Vec::with_capacity(segs.len());
+    let mut acc = 0u32;
+    for seg in segs {
+        starts.push(acc);
+        acc = acc.saturating_add(seg.len());
+    }
+    starts
 }
 
 fn line_summary(id: LineId, side: &ShotSide, image: &LineImage) -> LineSummary {
@@ -355,13 +387,15 @@ fn collect_run_cells(
         }
         let field = cursors[best].field;
         let t = cursors[best].offset();
+        let index = offset.saturating_add(t);
+        let source = run.at.saturating_add(t);
         let new = cursors[best].value().clone();
         let old = (!run.mode.reversed())
-            .then(|| back.and_then(|b| value_at(b, line, offset + t, run.at + t, field)))
+            .then(|| back.and_then(|b| value_at(b, line, index, source, field)))
             .flatten();
         out.push(ShotCellChange {
             line,
-            index: offset + t,
+            index,
             field,
             old,
             new,
@@ -378,14 +412,33 @@ fn collect_before_credits<'a>(
     run: &CopyRun,
     after_spans: &[Span],
     back: &ShotSide,
+    back_starts: Option<&[u32]>,
     credits: &'a [Arc<SurveyCredit>],
     seen: &mut [bool],
     out: &mut Vec<&'a SurveyCredit>,
 ) {
+    if after_spans.is_empty() || back.s.is_empty() {
+        return;
+    }
     let run_start = run.at;
     let run_end = run.at.saturating_add(run.n);
-    let mut back_off = 0u32;
-    for seg in &back.s {
+
+    // Jump directly to the first `back.s` segment that can overlap `run_start`.
+    let first_seg = match back_starts {
+        Some(starts) => starts
+            .partition_point(|&start| start <= run_start)
+            .saturating_sub(1),
+        None => 0,
+    };
+    let mut back_off = back_starts.map_or(0, |starts| starts[first_seg]);
+    // Single monotonically advancing cursor into `after_spans` across all
+    // overlapping `back.s` segments: never re-scans earlier spans.
+    let mut ai = 0usize;
+
+    for seg in &back.s[first_seg..] {
+        if ai >= after_spans.len() {
+            break;
+        }
         let back_end = back_off.saturating_add(seg.len());
         if back_end <= run_start {
             back_off = back_end;
@@ -414,6 +467,7 @@ fn collect_before_credits<'a>(
                         src_lo,
                         src_hi,
                         after_spans,
+                        &mut ai,
                         back_spans,
                         credits,
                         seen,
@@ -432,18 +486,29 @@ fn intersect_credit_spans<'a>(
     src_lo: u32,
     src_hi: u32,
     after_spans: &[Span],
+    ai: &mut usize,
     back_spans: &[Span],
     credits: &'a [Arc<SurveyCredit>],
     seen: &mut [bool],
     out: &mut Vec<&'a SurveyCredit>,
 ) {
-    let (mut ai, mut bi) = (0usize, 0usize);
-    while ai < after_spans.len() && bi < back_spans.len() {
-        let a = &after_spans[ai];
+    // Advance `ai` past any `after_spans` ending at or before `src_lo` in
+    // O(log #after_spans) so consecutive `back` segments never linearly re-scan.
+    if *ai < after_spans.len() {
+        let skip = after_spans[*ai..].partition_point(|a| {
+            run_at.saturating_add(a.start()).saturating_add(a.len()) <= src_lo
+        });
+        *ai += skip;
+    }
+    let mut bi = back_spans
+        .partition_point(|b| back_off.saturating_add(b.start()).saturating_add(b.len()) <= src_lo);
+
+    while *ai < after_spans.len() && bi < back_spans.len() {
+        let a = &after_spans[*ai];
         let a_raw_start = run_at.saturating_add(a.start());
         let a_raw_end = a_raw_start.saturating_add(a.len());
         if a_raw_end <= src_lo {
-            ai += 1;
+            *ai += 1;
             continue;
         }
         if a_raw_start >= src_hi {
@@ -477,12 +542,17 @@ fn intersect_credit_spans<'a>(
                 }
             }
         }
-        match a_hi.cmp(&b_hi) {
-            std::cmp::Ordering::Less => ai += 1,
-            std::cmp::Ordering::Greater => bi += 1,
-            std::cmp::Ordering::Equal => {
-                ai += 1;
-                bi += 1;
+        // Only advance `*ai` when the full `after_span` has finished at or
+        // before `b_hi`; if it extends past `src_hi`, keep `*ai` for the next
+        // `back.s` segment.
+        match a_raw_end.cmp(&b_hi) {
+            Ordering::Less => *ai += 1,
+            Ordering::Greater => bi += 1,
+            Ordering::Equal => {
+                *ai += 1;
+                if b_raw_end <= b_hi {
+                    bi += 1;
+                }
             }
         }
     }
