@@ -71,7 +71,7 @@ function buildFixture(lineCount: number, shotsPerLine: number, namePrefix = 'P1'
       id: l,
       name: `${namePrefix} Line ${l}`,
       color: '#4a90e2',
-      direction: 'In',
+      direction: 'in',
       quality: 1,
       next_shot_id: shotsPerLine + 1,
       shotOffset: shotCursor,
@@ -106,9 +106,12 @@ function buildFixture(lineCount: number, shotsPerLine: number, namePrefix = 'P1'
       id: l,
       name: `${namePrefix} Line ${l}`,
       color: '#4a90e2',
-      direction: 'In',
+      direction: 'in',
       quality: 1,
       next_shot_id: shotsPerLine + 1,
+      reverse_parity: false,
+      gauge_shot_uuid: null,
+      gauge_neighbour_uuid: null,
       shots,
     });
     for (let s = 0; s < stationsPerLine; s++) {
@@ -189,10 +192,10 @@ describe('DetailPanel P6 performance and correctness invariants', () => {
       stats: fx.stats,
       config: null,
       isDirty: false,
-      isSaving: false,
+      isClosing: false,
       canUndo: false,
       canRedo: false,
-      undoDescription: null,
+      autosaveFailure: null,
     });
     useUIStore.setState({
       selection: { type: 'station', stationRef: { line_id: 10, station_index: 100 } },
@@ -214,10 +217,10 @@ describe('DetailPanel P6 performance and correctness invariants', () => {
     fx.resetMaterializations();
     act(() => {
       useProjectStore.setState({ isDirty: true });
-      useProjectStore.setState({ isSaving: true });
-      useProjectStore.setState({ canUndo: true, undoDescription: 'Edit comment' });
+      useProjectStore.setState({ isClosing: true });
+      useProjectStore.setState({ canUndo: true, autosaveFailure: 'unrelated' });
       useProjectStore.setState({ canRedo: true });
-      useProjectStore.setState({ isSaving: false });
+      useProjectStore.setState({ isClosing: false, autosaveFailure: null });
       useProjectStore.setState({ projectOpenGeneration: 99 });
     });
 
@@ -233,6 +236,7 @@ describe('DetailPanel P6 performance and correctness invariants', () => {
       {
         closure_id: 1n,
         station_ref: { line_id: 1, station_index: 0 },
+        via_station: null,
         is_transitive: false,
       },
     ]);

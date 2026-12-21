@@ -79,7 +79,7 @@ function buildSyntheticSurvey(lineCount: number, shotsPerLine = 20): SurveyData 
       id: l,
       name: `Line ${l}`,
       color: '#4a90e2',
-      direction: 'In',
+      direction: 'in',
       quality: 1,
       next_shot_id: shotsPerLine + 1,
       shotOffset: shotCursor,
@@ -431,6 +431,8 @@ describe('survey-index: withGpsFixFlags, lines, shots, closures, and frozen shot
     const closures = Array.from({ length: 30 }, (_, i) => ({
       id: BigInt(i + 1),
       archived: {
+        end: 'b' as const,
+        shown_as: { id: 1, name: '0', home_line: 1 },
         station: { id: 100 + i, name: `Own${i + 1}`, home_line: 2 },
         comments: [],
       },

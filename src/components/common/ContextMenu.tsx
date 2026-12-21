@@ -472,10 +472,6 @@ export default function ContextMenu() {
   /** The shot's current kind, defaulting to permanent when no shot resolves. */
   const shotKind: ShotKind = shot?.kind ?? 'Normal';
 
-  const sameStationRef = (a: StationRef, b: StationRef): boolean => (
-    a.line_id === b.line_id && a.station_index === b.station_index
-  );
-
   /**
    * Reverse entries for a line-targeting menu (#24).
    *
