@@ -176,9 +176,11 @@ lines a label names as prose pills (`UndoHistoryItem.descriptionParts`); the
 row's tooltip and the plain `label` stay as they were. A version 2 entry has
 none and reads plain. See [survey-model.md](survey-model.md#history-entries-plan-83).
 
-`encode_entry` writes it (already in the format's canonical form;
-`RawJson::parse` leaves it unchanged); `decode_entry` reads it as untrusted
-input (size, version, strict layout, `EntryLimits`, then the structural rules
+`RawJson::encode_history_entry` writes it directly from `encode_entry` (which
+already emits the format's canonical form with a fixed, bounded-depth wire
+schema, so no redundant `RawJson::parse` re-parse is needed; `RawJson` is
+backed by `Arc<String>` so snapshots copied on save and load share buffers in
+O(1)); `decode_entry` reads it as untrusted input (size, version, strict layout, `EntryLimits`, then the structural rules
 that also run before every step: ids in their spaces, runs inside what they
 read, each source shot copied at most once, columns and hunks in order and in
 range). The `Command` is never persisted: its payload holds session shot ids
@@ -270,17 +272,22 @@ no longer offers a policy editor:
 
 | | `Full` (default) | `Disabled` | Local project |
 |---|---|---|---|
-| In-memory depth | byte budget | `undo_history_limit` | `undo_history_limit` |
+| In-memory depth | 4 MiB byte budget | `undo_history_limit` + 32 MiB byte ceiling | `undo_history_limit` + 32 MiB byte ceiling |
 | Persisted (save) | both stacks whole | newest `undo_persist_limit` per stack | newest `undo_persist_limit` per stack |
 | Rides the push | undo only, cut (below) | no | n/a |
 
-**The byte budget** (`UNDO_BYTE_BUDGET_BYTES` in `core/undo.rs`, 4 MiB of
-persisted JSON, both stacks together; plan 8.3 lowered it from 32 MiB, which
-was sized for gzip in SQLite) replaces the entry-count window rather than
-joining it. Count is the wrong unit here: an entry is as large as what its
-command changed - a few hundred bytes for most, the deleted data for a delete,
-the whole added file for an Add or an import. Past the budget the oldest undo
-entries go first, then the furthest redo entries.
+**The byte budgets.** Full mode uses `UNDO_BYTE_BUDGET_BYTES` (`core/undo.rs`,
+4 MiB of persisted JSON across both stacks, sized for the 5 MiB SpeleoDB push
+cap; plan 8.3 lowered it from 32 MiB, which was sized for gzip in SQLite) in
+place of the entry-count window. Count-bounded projects (local projects and
+Disabled-mode SpeleoDB projects) enforce both `undo_history_limit` per stack
+and a 32 MiB secondary safety ceiling (`LOCAL_UNDO_BYTE_BUDGET_BYTES`) across
+both stacks so 100 huge entries (large imports or Add `.stalx` steps) cannot
+retain unbounded memory, while ordinary small edits keep the full configured
+count window. Under both budgets, oldest undo entries go first, then the
+furthest redo entries, and whenever the count limit is non-zero the newest
+entry of each non-empty stack is always kept even if a single operation alone
+exceeds the ceiling (so the most recent operation always remains undoable).
 `AppState::sync_undo_depth_limit` re-arms the bound wherever the policy can
 change (an open, a close, a mode change, a config reload).
 

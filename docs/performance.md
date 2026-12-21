@@ -244,6 +244,31 @@ refusal without the dialog's two dry-run plans and reads the pipeline's snapshot
 instead of cloning again; a SpeleoDB-linked project rewrites its file when the
 dirty bit flips, not on every edit.
 
+**History recording, read-only previews, and file opens (#844 P9):**
+- **History recording and snapshots:** `UndoEntry::new` encodes directly into
+  canonical `RawJson` via `RawJson::encode_history_entry` (no redundant
+  `RawJson::parse` pass over freshly serialized JSON), and `RawJson` is backed
+  by `Arc<String>` so `UndoStack::persisted_window` and `UndoEntry::decode`
+  share entry buffers in O(1) without cloning megabytes of JSON on every save.
+  Count-bounded local/Disabled stacks also enforce a 32 MiB byte ceiling
+  (`LOCAL_UNDO_BYTE_BUDGET_BYTES`) while always preserving the newest undo and
+  redo entry.
+- **Read-only previews:** `get_line_relationships`, `preview_delete_shot`,
+  `preview_delete_shot_range`, `has_open_project`, and placement suggestions
+  borrow `&Project` under `AppState::with_project` and reuse the revision's
+  cached `RawPositions` instead of cloning the full `Project` via
+  `get_project_state()`. `Project::line_relationships_with` also scans only
+  junctions on the target line and closures exclusive to it.
+- **Streaming fingerprints and header-first opens:** `stalx_v2::open_sniffed`
+  and `stalx_v2::read_v2_or_sniff` sniff the 4 KiB header prefix before reading
+  the rest of the file, rejecting unknown files immediately and streaming
+  legacy SQLite fingerprints in fixed 32 KiB chunks with zero full-file buffer
+  allocation. Save-guard and open-commit checks (`check_unchanged`,
+  `Fingerprint::of_path`, `Fingerprint::matches_path`) also stream SHA-256 in
+  32 KiB stack chunks instead of buffering the whole file. Reproducible
+  allocation and timing benchmarks live in `crates/core/tests/p9_bench.rs`
+  (`cargo test --release -p stalagmight-core --test p9_bench -- --ignored --nocapture --test-threads=1`).
+
 **Running the comparison.** `perf_bench_5k` / `perf_bench_20k`
 (`core/state/perf_bench_tests.rs`, ignored) time the `AppState` entry points the
 IPC commands call, on the size gate's surveys, median of

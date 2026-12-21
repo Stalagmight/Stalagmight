@@ -87,7 +87,7 @@ impl Opened {
     /// read from. Exact only under the `project` guard (every write of ours
     /// to the open file holds it); a file that grew, shrank, changed or went
     /// away does not.
-    fn still_on_disk(&self) -> bool {
+    pub(super) fn still_on_disk(&self) -> bool {
         let (Some(path), Some(expected)) = (
             self.project.file_path.as_deref(),
             self.file.fingerprint.as_ref(),

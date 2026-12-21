@@ -180,6 +180,14 @@ mod format_v2_forward_tests;
 
 #[cfg(test)]
 #[expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod format_v2_p9_tests;
+
+#[cfg(test)]
+#[expect(
     clippy::panic,
     clippy::print_stderr,
     reason = "fuzz test: a failing seed prints its replay line, a sweep its verdicts"
