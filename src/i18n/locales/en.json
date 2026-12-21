@@ -2816,6 +2816,7 @@
       "pinLimit": "You can pin up to {{count}} palettes. Unpin one to pin another.",
       "noValues": {
         "depth": "This survey has no depths to color.",
+        "depthAllHidden": "All lines are hidden, so there are no depths to color.",
         "distance": "No station is reachable from an entrance, so nothing is colored by distance. Set a zero datum to use this."
       },
       "issuesDefaultPalette": "Default",

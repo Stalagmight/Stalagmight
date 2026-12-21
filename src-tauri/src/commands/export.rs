@@ -10,7 +10,7 @@ use crate::core::AppState;
 use crate::export::color_scale::{ExportValueKind, ValueHistogram};
 use crate::export::{ExportImageOptions, ProfileFormat};
 use crate::models::survey::Project;
-use crate::models::{Cylinder, Diver, PlanSegment, StationId, StationRef};
+use crate::models::{Cylinder, Diver, LineId, PlanSegment, StationId, StationRef};
 
 /// True when `target` resolves to the same file on disk as the open project's
 /// `.stalx` at `existing`. Every export replaces its target wholesale
@@ -529,16 +529,18 @@ fn preview_svg_export_impl(
 /// Bin the values an image export would colour for `kind` (depth, or
 /// penetration distance from the entrance) over the export's own auto range,
 /// for the Export panel's Levels slider. Uses exactly the export's data: the
-/// Computed View the image draws (depth), the measured network (distance).
+/// Computed View the image draws (depth, excluding `hidden_line_ids`), the
+/// measured network (distance, across the whole survey).
 #[tauri::command]
 pub async fn export_value_histogram(
     app_handle: AppHandle,
     kind: ExportValueKind,
     bins: u32,
+    hidden_line_ids: Option<Vec<LineId>>,
 ) -> Result<ValueHistogram, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app_handle.state::<AppState>();
-        export_value_histogram_impl(state.inner(), kind, bins)
+        export_value_histogram_impl(state.inner(), kind, bins, hidden_line_ids.as_deref())
     })
     .await
     .map_err(|e| format!("Histogram task panicked: {e}"))?
@@ -548,6 +550,7 @@ pub(crate) fn export_value_histogram_impl(
     state: &AppState,
     kind: ExportValueKind,
     bins: u32,
+    hidden_line_ids: Option<&[LineId]>,
 ) -> Result<ValueHistogram, String> {
     let mut options = ExportImageOptions::default();
     let views = image_views(state, &mut options)?;
@@ -558,6 +561,7 @@ pub(crate) fn export_value_histogram_impl(
         kind,
         bins as usize,
         options.include_reference_legs,
+        hidden_line_ids,
     ))
 }
 
@@ -980,11 +984,11 @@ mod v2_tests {
 
     #[test]
     fn the_levels_histogram_bins_the_computed_view() {
-        let (state, _db, open, _) = opened();
+        let (state, _db, open, main) = opened();
         let (adjusted, raw) = views_of(&state, &open);
         let include = state.get_config().gas.include_reference_legs;
         for (kind, bins) in [(ExportValueKind::Depth, 16), (ExportValueKind::Distance, 4)] {
-            let got = export_value_histogram_impl(&state, kind, bins).unwrap();
+            let got = export_value_histogram_impl(&state, kind, bins, None).unwrap();
             let expected = crate::export::survey::export_value_histogram(
                 &open,
                 adjusted.as_ref(),
@@ -992,16 +996,25 @@ mod v2_tests {
                 kind,
                 bins as usize,
                 include,
+                None,
             );
             assert_eq!(got, expected, "{kind:?}");
             assert_eq!(got.counts.len(), bins as usize);
         }
-        let depth = export_value_histogram_impl(&state, ExportValueKind::Depth, 16).unwrap();
+        let depth = export_value_histogram_impl(&state, ExportValueKind::Depth, 16, None).unwrap();
         assert_eq!(
             depth.counts.iter().sum::<u32>(),
             7,
             "one count per station: Main's 5 and Branch's 2 (its start is the junction)"
         );
+
+        // Hiding Branch excludes its 2 own stations while keeping Main's 5
+        // (including the shared junction).
+        let branch = open.lines().iter().find(|l| l.id != main).unwrap().id;
+        let hidden =
+            export_value_histogram_impl(&state, ExportValueKind::Depth, 16, Some(&[branch]))
+                .unwrap();
+        assert_eq!(hidden.counts.iter().sum::<u32>(), 5);
     }
 
     #[test]
@@ -1075,7 +1088,7 @@ mod v2_tests {
             export_tml_impl(&state, path.clone()).err(),
             export_image_impl(&state, path.clone(), svg_options()).err(),
             preview_svg_export_impl(&state, svg_options()).err(),
-            export_value_histogram_impl(&state, ExportValueKind::Depth, 8).err(),
+            export_value_histogram_impl(&state, ExportValueKind::Depth, 8, None).err(),
             render_dive_profile_text_impl(&state, plan(main, Vec::new())).err(),
             export_dive_profile_impl(
                 &state,

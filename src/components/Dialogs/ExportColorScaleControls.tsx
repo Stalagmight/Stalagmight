@@ -1,25 +1,31 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { ColorScaleEditor } from '../Map/colorScale/ColorScaleEditor';
 import { HISTOGRAM_BINS } from '../Map/colorScale/histogram';
 import { useColorScaleStore } from '../../store/colorScaleStore';
 import { useProjectStore } from '../../store/projectStore';
+import { useUIStore } from '../../store/uiStore';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
+import { exportHiddenLineIds } from '../../utils/exportOptions';
 import { invokeIpc } from '../../utils/ipc';
 import type { ColorScaleKind } from '../../utils/palettes';
 import type { ValueHistogram } from '../../types/ipc.generated';
+
+const NO_HIDDEN_LINES: readonly number[] = [];
 
 /**
  * The export's palette + Levels controls for "By depth" / "By distance"
  * (penetration distance from the entrance). The palette is the same persisted choice the map uses; the range
  * is the export's own (session-only), over the export's own data: the
  * histogram comes from the backend, over the export's own auto range (station
- * depths from the adjusted solve for depth, distance from the entrance).
+ * depths from the adjusted solve for visible lines in depth mode, distance
+ * from the entrance on the full graph in distance mode).
  */
 export function ExportColorScaleControls({ kind }: { kind: ColorScaleKind }) {
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
+  const hiddenSections = useUIStore((s) => s.hiddenSections);
   // Select primitive config inputs via `useShallow` so unrelated settings saves
   // (where `loadConfig()` replaces the whole `config` object) do not trigger
   // redundant histogram IPC calls, while any real value change does:
@@ -42,21 +48,48 @@ export function ExportColorScaleControls({ kind }: { kind: ColorScaleKind }) {
   );
   const scale = useColorScaleStore((s) => s.exportScale[kind]);
   const setExportScale = useColorScaleStore((s) => s.setExportScale);
-  // Tagged with the kind it was fetched for: after a depth / distance switch the
-  // old kind's bins and extent must not stand in for the new kind's.
-  const [fetched, setFetched] = useState<{ kind: ColorScaleKind; histogram: ValueHistogram } | null>(null);
-  const histogram = fetched?.kind === kind ? fetched.histogram : null;
+
+  // Depth export excludes lines in hidden Sections (matching `withHiddenLines`),
+  // while distance stays on the full survey graph so hiding an intermediate
+  // line never shortens or disconnects routes.
+  const hiddenLineIds = useMemo(
+    () => (kind === 'depth' ? exportHiddenLineIds(project?.lines, hiddenSections) : NO_HIDDEN_LINES),
+    [kind, project?.lines, hiddenSections],
+  );
+  const hiddenKey = hiddenLineIds.join(',');
+
+  // Tagged with the kind and hidden-all state it was fetched for: after a
+  // depth / distance switch the old kind's bins and extent must not stand in
+  // for the new kind's, and revealing a line after all-hidden must not flash
+  // the "survey has no depths" copy while the new histogram loads.
+  const [fetched, setFetched] = useState<{
+    kind: ColorScaleKind;
+    histogram: ValueHistogram;
+    allLinesHidden: boolean;
+  } | null>(null);
+  const current = fetched?.kind === kind ? fetched : null;
+  const histogram = current?.histogram ?? null;
 
   useEffect(() => {
-    if (!project) return undefined;
+    if (!project) {
+      setFetched(null);
+      return undefined;
+    }
     let cancelled = false;
+    const hiddenIds = hiddenKey ? hiddenKey.split(',').map(Number) : [];
+    const args: Record<string, unknown> = { kind, bins: HISTOGRAM_BINS };
+    if (hiddenIds.length > 0) {
+      args.hiddenLineIds = hiddenIds;
+    }
+    const allLinesHidden =
+      kind === 'depth' && (project.lines?.length ?? 0) > 0 && hiddenIds.length >= project.lines.length;
     invokeIpc<ValueHistogram>(
       'export_value_histogram',
-      { kind, bins: HISTOGRAM_BINS },
+      args,
       { purpose: 'histogram the values the image export colours' },
     )
       .then((h) => {
-        if (!cancelled) setFetched({ kind, histogram: h });
+        if (!cancelled) setFetched({ kind, histogram: h, allLinesHidden });
       })
       .catch(() => {
         if (!cancelled) setFetched(null);
@@ -64,7 +97,7 @@ export function ExportColorScaleControls({ kind }: { kind: ColorScaleKind }) {
     return () => {
       cancelled = true;
     };
-  }, [kind, project, includeRefLegs, closureSigmaLength, closureSigmaAzimuth, closureSigmaDepth]);
+  }, [kind, project, includeRefLegs, closureSigmaLength, closureSigmaAzimuth, closureSigmaDepth, hiddenKey]);
 
   if (!histogram) {
     return (
@@ -74,12 +107,17 @@ export function ExportColorScaleControls({ kind }: { kind: ColorScaleKind }) {
     );
   }
 
-  // Nothing to colour (distance with no station reachable from an entrance):
-  // say why instead of offering a range over nothing.
+  // Nothing to colour (all lines hidden in depth mode, an empty survey, or
+  // distance with no station reachable from an entrance): say why instead of
+  // offering a range over nothing.
   if (histogram.counts.every((c) => c === 0)) {
+    const emptyKey =
+      kind === 'depth' && current?.allLinesHidden
+        ? 'map.colorScale.noValues.depthAllHidden'
+        : `map.colorScale.noValues.${kind}`;
     return (
       <p className="text-xs text-text-secondary" data-testid={`export-color-scale-empty-${kind}`}>
-        {t(`map.colorScale.noValues.${kind}`)}
+        {t(emptyKey)}
       </p>
     );
   }

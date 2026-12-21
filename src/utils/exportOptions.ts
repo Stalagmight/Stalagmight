@@ -126,6 +126,22 @@ export function withColorScales(options: ExportImageOptions, inputs: ExportScale
   return out;
 }
 
+const NO_HIDDEN_LINE_IDS: readonly number[] = [];
+
+/**
+ * The sorted line ids excluded by `hiddenSections` for image export and its
+ * depth Levels histogram. Unlike the live map, a hidden line the user has
+ * SELECTED is still excluded: export renders Sections, not selection.
+ * Returns a shared empty array when nothing is hidden.
+ */
+export function exportHiddenLineIds(
+  lines: readonly Pick<Line, 'id' | 'cave_section_id'>[] | undefined,
+  hiddenSections: readonly number[],
+): readonly number[] {
+  const hidden = computeMapHiddenLines(lines ?? [], hiddenSections, new Set());
+  return hidden.ids.size > 0 ? [...hidden.ids] : NO_HIDDEN_LINE_IDS;
+}
+
 /**
  * Stamp the lines of the hidden Sections (display setting `hiddenSections`)
  * onto an export options object, so the image export leaves them out the way
@@ -140,8 +156,8 @@ export function withHiddenLines(
   hiddenSections: readonly number[],
 ): ExportImageOptions {
   const out: ExportImageOptions = { ...options };
-  const hidden = computeMapHiddenLines(lines ?? [], hiddenSections, new Set());
-  if (hidden.ids.size > 0) out.hidden_line_ids = [...hidden.ids];
+  const hiddenIds = exportHiddenLineIds(lines, hiddenSections);
+  if (hiddenIds.length > 0) out.hidden_line_ids = [...hiddenIds];
   else delete out.hidden_line_ids;
   return out;
 }
