@@ -138,3 +138,28 @@ describe('GeneralSettings switching to Beta (#650)', () => {
     expect(screen.queryByTestId('update-track-beta-dialog')).not.toBeInTheDocument();
   });
 });
+
+describe('GeneralSettings undo history inline validation (#841 C4)', () => {
+  it('explains inline when Persist limit exceeds History limit', () => {
+    renderPanel({ undo_history_limit: 10, undo_persist_limit: 20 });
+    const error = screen.getByTestId('setting-undo-persist-error');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error).toHaveTextContent(/between 0 and undo history limit/i);
+    expect(screen.getByTestId('input-undo-persist')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.queryByTestId('setting-undo-limit-error')).not.toBeInTheDocument();
+  });
+
+  it('clears the inline error when Persist limit is brought within History limit', () => {
+    renderPanel({ undo_history_limit: 10, undo_persist_limit: 10 });
+    expect(screen.queryByTestId('setting-undo-persist-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('input-undo-persist')).toHaveAttribute('aria-invalid', 'false');
+  });
+
+  it('shows an inline error when History limit is out of range', () => {
+    renderPanel({ undo_history_limit: 5, undo_persist_limit: 5 });
+    const error = screen.getByTestId('setting-undo-limit-error');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error).toHaveTextContent(/between 10 and 1000/i);
+    expect(screen.getByTestId('input-undo-limit')).toHaveAttribute('aria-invalid', 'true');
+  });
+});
