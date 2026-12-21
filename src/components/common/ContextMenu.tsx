@@ -16,7 +16,7 @@ import {
   queryCombineCandidateForLines,
 } from '../../utils/combineLines';
 import type { CombineCandidate } from '../../types/ipc/CombineCandidate';
-import { lineDisplayName } from '../../utils/stationIdentity';
+import { lineDisplayName, shownStationIdOf } from '../../utils/stationIdentity';
 import { setSource, trackContextMenuAction, trackDialogComplete } from '../../utils/telemetry';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
 import { MENU_ROW_HEIGHT_PX, MENU_ROW_HINT_HEIGHT_PX, MenuRow, MenuSeparator } from './MenuRow';
@@ -158,31 +158,61 @@ export default function ContextMenu() {
   // The count is `stage_drop_bars`, the engine's override INDEX space (one entry per counted stage,
   // always), not `stage_drop_refs` (emptied when nothing is reachable) - so the menu's slot numbers
   // always match the slots `setStageDropOverride` writes and the rows the panel renders.
-  const planMenuRouteRef = useRef<{ slots: number; route: Set<string> } | null>(null);
+  // A remote SpeleoDB project without the lock is read-only (T2a) - treat it like
+  // closure-adjusted for the right-click edit items.
+  const speleoReadOnly = useSpeleoStore(selectSpeleoReadOnly);
+  const { project, stations, surveyData, setShotKind, fileReadOnlyReason } = useProjectStore();
+  // A file made with a newer Stalagmight refuses every edit (plan 6.4).
+  const fileReadOnly = (fileReadOnlyReason ?? null) !== null;
+
+  const planMenuRouteRef = useRef<{
+    slots: number;
+    route: Set<string>;
+    routeShownIds: Set<number>;
+  } | null>(null);
   if (planMenuRouteRef.current === null) {
+    // Only snapshot route membership in Plan mode when the rig actually has stage drops and a
+    // route; Survey/Export menus never read it, and resolving via `shownStationIdOf` avoids
+    // materializing the lazy station proxy on binary-loaded surveys.
     // Read the LAST KNOWN field, not the live one. `reachField` is null for the length of every
     // refetch, and in Plan a plain left-click is itself an input (it sets the endpoint) - so the
     // click-then-right-click gesture opens this menu inside that window, where the live field would
     // report zero stage slots and an empty route, hiding the stage-drop entries and marking every
     // station off-route. `lastReachField` is the plan the map is still drawing.
-    const gas = useGasPlanStore.getState();
-    const field = gas.reachField ?? gas.lastReachField;
-    const route = new Set<string>();
-    for (const leg of field?.route ?? []) {
-      route.add(`${leg.from.line_id}:${leg.from.station_index}`);
-      route.add(`${leg.to.line_id}:${leg.to.station_index}`);
+    if (appMode === 'plan') {
+      const gas = useGasPlanStore.getState();
+      const field = gas.reachField ?? gas.lastReachField;
+      const slots = field?.stage_drop_bars.length ?? 0;
+      const route = new Set<string>();
+      const routeShownIds = new Set<number>();
+      if (slots > 0 && (field?.route.length ?? 0) > 0) {
+        const identitySource = { surveyData, stations };
+        const record = (r: StationRef) => {
+          route.add(`${r.line_id}:${r.station_index}`);
+          const shownId = shownStationIdOf(identitySource, r);
+          if (shownId !== null) routeShownIds.add(shownId);
+        };
+        for (const leg of field?.route ?? []) {
+          record(leg.from);
+          record(leg.to);
+        }
+      }
+      planMenuRouteRef.current = { slots, route, routeShownIds };
+    } else {
+      planMenuRouteRef.current = { slots: 0, route: new Set(), routeShownIds: new Set() };
     }
-    planMenuRouteRef.current = { slots: field?.stage_drop_bars.length ?? 0, route };
   }
   const stageDropCount = planMenuRouteRef.current.slots;
-  const planRouteHasStation = (r: StationRef): boolean =>
-    planMenuRouteRef.current?.route.has(`${r.line_id}:${r.station_index}`) ?? false;
-  // A remote SpeleoDB project without the lock is read-only (T2a) - treat it like
-  // closure-adjusted for the right-click edit items.
-  const speleoReadOnly = useSpeleoStore(selectSpeleoReadOnly);
-  const { project, stations, setShotKind, fileReadOnlyReason } = useProjectStore();
-  // A file made with a newer Stalagmight refuses every edit (plan 6.4).
-  const fileReadOnly = (fileReadOnlyReason ?? null) !== null;
+  // A displayed twin (archived loop end) or merged junction slot on another line shares the
+  // route station's shown identity, so right-clicking it offers the same stage-drop actions as
+  // the route's own slot. Keep-both closures keep distinct ids and stay off-route.
+  const planRouteHasStation = (r: StationRef): boolean => {
+    const snap = planMenuRouteRef.current;
+    if (!snap || snap.route.size === 0) return false;
+    if (snap.route.has(`${r.line_id}:${r.station_index}`)) return true;
+    const shownId = shownStationIdOf({ surveyData, stations }, r);
+    return shownId !== null && snap.routeShownIds.has(shownId);
+  };
 
   const menuRef = useRef<HTMLDivElement>(null);
 

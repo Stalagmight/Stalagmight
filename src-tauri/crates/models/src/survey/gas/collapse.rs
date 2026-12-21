@@ -7,7 +7,7 @@
 //! before the station graph (D18). So Plan mode's lists collapse every run of
 //! consecutive route nodes joined by closure ties whose nodes show one
 //! identity; the turn frontier lists each shown station once; and a drop
-//! pinned on another node of its default station is the same place.
+//! pinned on another node of a station is the same place.
 //!
 //! The collapse is presentation only. The engine walks, prices, measures and
 //! places drops on the node route first; every number it reports stays the
@@ -15,10 +15,117 @@
 //! the same cumulative readouts). Only the lists and the indices into them
 //! change. A project whose closures archive nothing takes none of this.
 
+use std::collections::BTreeMap;
+
 use crate::StationId;
 
+use super::super::ShownIndex;
 use super::profile::GasProfilePoint;
 use super::GasReach;
+
+/// Equivalence classes of dense graph nodes that show the same unambiguous
+/// station identity across zero-cost loop-closure ties.
+///
+/// Built from [`ShownIndex::resolve`] (so a malformed cyclic archive chain
+/// never aliases) intersected with actual on-line closure edges (so every pair
+/// in a class is joined by zero-cost closure ties in the survey graph, with
+/// identical reachability and arrival gas). Empty when no closure archives an
+/// end (`same` degrades to `==` with no allocations).
+#[derive(Debug, Clone)]
+pub(super) struct DisplayedTwins {
+    /// Flattened group root per dense node index; empty when no twins exist.
+    root: Vec<usize>,
+    /// Multi-node groups, keyed by flattened root, ascending by dense index.
+    groups: BTreeMap<usize, Vec<usize>>,
+}
+
+impl DisplayedTwins {
+    /// Build the twin classes over `stations` (indexed by dense node index)
+    /// from `shown` and the on-line closure edges `(a, b)`.
+    pub(super) fn of(
+        stations: &[StationId],
+        shown: &ShownIndex,
+        closure_edges: &[(usize, usize)],
+    ) -> Self {
+        if shown.is_empty() || closure_edges.is_empty() {
+            return Self {
+                root: Vec::new(),
+                groups: BTreeMap::new(),
+            };
+        }
+        let n = stations.len();
+        let mut parent: Vec<usize> = (0..n).collect();
+        let find = |parent: &mut [usize], mut x: usize| -> usize {
+            while parent[x] != x {
+                let p = parent[x];
+                parent[x] = parent[p];
+                x = p;
+            }
+            x
+        };
+        let mut merged_any = false;
+        for &(a, b) in closure_edges {
+            let (Some(&sa), Some(&sb)) = (stations.get(a), stations.get(b)) else {
+                continue;
+            };
+            let Some(id_a) = shown.resolve(sa) else {
+                continue;
+            };
+            if shown.resolve(sb) != Some(id_a) {
+                continue;
+            }
+            let ra = find(&mut parent, a);
+            let rb = find(&mut parent, b);
+            if ra != rb {
+                if ra < rb {
+                    parent[rb] = ra;
+                } else {
+                    parent[ra] = rb;
+                }
+                merged_any = true;
+            }
+        }
+        if !merged_any {
+            return Self {
+                root: Vec::new(),
+                groups: BTreeMap::new(),
+            };
+        }
+        let mut root = Vec::with_capacity(n);
+        let mut counts = vec![0usize; n];
+        for i in 0..n {
+            let r = find(&mut parent, i);
+            root.push(r);
+            counts[r] += 1;
+        }
+        let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (i, &r) in root.iter().enumerate() {
+            if counts[r] > 1 {
+                groups.entry(r).or_default().push(i);
+            }
+        }
+        Self { root, groups }
+    }
+
+    /// Whether dense nodes `a` and `b` are the same node or displayed twins.
+    pub(super) fn same(&self, a: usize, b: usize) -> bool {
+        if a == b {
+            return true;
+        }
+        match (self.root.get(a), self.root.get(b)) {
+            (Some(&ra), Some(&rb)) => ra == rb,
+            _ => false,
+        }
+    }
+
+    /// Whether `pred` holds for `u` or any displayed twin of `u`.
+    pub(super) fn any_member(&self, u: usize, mut pred: impl FnMut(usize) -> bool) -> bool {
+        if let Some(members) = self.root.get(u).and_then(|r| self.groups.get(r)) {
+            return members.iter().copied().any(pred);
+        }
+        pred(u)
+    }
+}
 
 /// The runs of a node route: `runs[r] = (first, last)` node indices, each a
 /// maximal stretch whose every step is a tie between nodes of one shown
@@ -51,11 +158,6 @@ impl Runs {
         self.runs.len() == self.of.len()
     }
 
-    /// The node indices of the run holding node `i`.
-    pub(super) fn run_holding(&self, i: usize) -> Option<(usize, usize)> {
-        self.of.get(i).and_then(|&r| self.runs.get(r)).copied()
-    }
-
     /// The collapsed index of node index `i`.
     fn collapsed(&self, i: usize) -> usize {
         self.of.get(i).copied().unwrap_or(i)
@@ -76,8 +178,7 @@ pub(super) fn one_per_shown(
     frontier: &[StationId],
     shown: impl Fn(StationId) -> StationId,
 ) -> Vec<StationId> {
-    let mut chosen: std::collections::BTreeMap<StationId, StationId> =
-        std::collections::BTreeMap::new();
+    let mut chosen: BTreeMap<StationId, StationId> = BTreeMap::new();
     for &node in frontier {
         let identity = shown(node);
         chosen

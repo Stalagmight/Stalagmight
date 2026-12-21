@@ -21,11 +21,11 @@
 
 use crate::config::{GasConfig, ReservePreset};
 use crate::gas::{CylRole, Cylinder, Diver, TankMaterial};
-use crate::{LineId, StationId, StationRef};
+use crate::{LineId, ShotData, ShotKind, StationId, StationRef};
 
 use super::super::ops_test_helpers::{assert_valid, branch, free_line, ok, run};
 use super::super::test_helpers::{at, flat, project};
-use super::super::{ClosureStrategy, Project, RulerPoint};
+use super::super::{ClosureEnd, ClosureStrategy, LoopClosure, Project, RulerPoint};
 
 /// The loop survey above; `keep` is the closure's kept end (`None`: keep
 /// both names). Returns the project and the lines A and B.
@@ -341,4 +341,699 @@ fn the_ruler_path_lists_a_loop_end_once() {
         false,
     );
     assert_eq!(along.path_stations.len(), 4);
+}
+
+/// Loop-with-spur survey: `main` runs east 18 x 50 m (0..18); `spur` branches
+/// from `main/0` and closes `spur/2` onto `main/2`. When `keep_main` is true,
+/// `spur/2` is archived and shows `main/2`; when false, both names are kept.
+fn main_spur_survey(keep_main: bool) -> (Project, LineId, LineId) {
+    let mut p = project();
+    let main = free_line(&mut p, [0.0, 0.0], run(90.0, 18, 50.0));
+    let main0 = at(&p, main, 0);
+    // Two shots out from main/0 to land near main/2 (100 m east): north-east
+    // then south-east, total 120 m so the shortest path stays on `main`.
+    let spur = branch(&mut p, main0, vec![flat(45.0, 60.0), flat(135.0, 60.0)]);
+    let (main2, spur2) = (at(&p, main, 2), at(&p, spur, 2));
+    let keep = keep_main.then_some(main2);
+    ok(p.create_closure(
+        spur2,
+        Some(spur),
+        main2,
+        Some(main),
+        ClosureStrategy::Batch,
+        keep,
+        &[],
+    ));
+    assert_valid(&p);
+    assert_eq!(p.shown(spur2) == main2, keep_main);
+    (p, main, spur)
+}
+
+/// Two back cylinders + one stage under Half-Minus OneStage.
+fn one_stage_rig() -> (Vec<Cylinder>, GasConfig) {
+    let back = || {
+        Cylinder::new(
+            11.1,
+            207.0,
+            200.0,
+            TankMaterial::Aluminium,
+            CylRole::BackGas,
+            None,
+        )
+        .unwrap()
+    };
+    let stage = Cylinder::new(
+        11.1,
+        207.0,
+        200.0,
+        TankMaterial::Aluminium,
+        CylRole::Stage,
+        None,
+    )
+    .unwrap();
+    let cfg = GasConfig {
+        default_reserve: ReservePreset::OneStage,
+        ..GasConfig::default()
+    };
+    (vec![back(), back(), stage], cfg)
+}
+
+/// Pinning a stage drop to an unambiguous displayed twin (`spur/2`, archived
+/// onto `main/2`) must resolve to the same route node and produce the exact
+/// same plan as pinning `main/2` directly, rather than falling back to the
+/// strategy default.
+#[test]
+fn a_drop_pinned_on_a_displayed_twin_matches_pinning_the_kept_route_station() {
+    let (p, main, spur) = main_spur_survey(true);
+    let (main0, main2, main18, spur2) = (
+        at(&p, main, 0),
+        at(&p, main, 2),
+        at(&p, main, 18),
+        at(&p, spur, 2),
+    );
+    let (cyls, cfg) = one_stage_rig();
+    let run = |overrides: &[Option<StationId>]| {
+        p.gas_reach(
+            Some(main0),
+            Some(main18),
+            &[],
+            &[],
+            &diver(),
+            &cyls,
+            &cfg,
+            overrides,
+        )
+    };
+    let plain = run(&[]);
+    let pinned_main = run(&[Some(main2)]);
+    let pinned_spur = run(&[Some(spur2)]);
+
+    // Baseline sanity: the default drop is farther than main/2 (100 m), and
+    // pinning main/2 moves it back to 100 m while shrinking the budget.
+    assert!(
+        plain.stage_drop_distances_m[0] > 100.0,
+        "default drop should sit past 100 m: {:?}",
+        plain.stage_drop_distances_m
+    );
+    assert!((pinned_main.stage_drop_distances_m[0] - 100.0).abs() < 1e-6);
+    assert!(pinned_main.budget_litres < plain.budget_litres);
+
+    // Core twin contract: spur/2 (displayed twin of main/2) produces the exact
+    // same GasReach and wire GasReachField as main/2.
+    assert_eq!(pinned_spur, pinned_main);
+    let wire_main = p.gas_reach_field_wire(
+        Some(&slot(main, 0)),
+        Some(&slot(main, 18)),
+        &[],
+        &[],
+        &diver(),
+        &cyls,
+        &cfg,
+        &[Some(slot(main, 2))],
+    );
+    let wire_spur = p.gas_reach_field_wire(
+        Some(&slot(main, 0)),
+        Some(&slot(main, 18)),
+        &[],
+        &[],
+        &diver(),
+        &cyls,
+        &cfg,
+        &[Some(slot(spur, 2))],
+    );
+    assert_eq!(wire_spur, wire_main);
+    assert_eq!(wire_spur.stage_drop_refs, vec![slot(main, 2)]);
+}
+
+/// Pinning the stage drop to a twin of the default drop station when the route
+/// stays on `main` (never crossing the tie onto `spur/2`) must remain a no-op
+/// and must not fabricate an over-reserve warning or budget drift.
+#[test]
+fn a_drop_pinned_on_an_untouched_twin_of_the_default_drop_is_a_no_op() {
+    let (p, main, spur) = main_spur_survey(true);
+    let (main0, main2, main18, spur2) = (
+        at(&p, main, 0),
+        at(&p, main, 2),
+        at(&p, main, 18),
+        at(&p, spur, 2),
+    );
+    let back = Cylinder::new(
+        20.0,
+        207.0,
+        200.0,
+        TankMaterial::Aluminium,
+        CylRole::BackGas,
+        None,
+    )
+    .unwrap();
+    // Sized so stage 1's safe threshold lands strictly between 50 m and 100 m,
+    // putting the default drop on `main/2` (100 m) with overshoot.
+    let stage = Cylinder::new(
+        3.0,
+        207.0,
+        150.0,
+        TankMaterial::Aluminium,
+        CylRole::Stage,
+        None,
+    )
+    .unwrap();
+    let cfg = GasConfig {
+        default_reserve: ReservePreset::OneStage,
+        ..GasConfig::default()
+    };
+    let run = |overrides: &[Option<StationId>]| {
+        p.gas_reach(
+            Some(main0),
+            Some(main18),
+            &[],
+            &[],
+            &diver(),
+            &[back.clone(), stage.clone()],
+            &cfg,
+            overrides,
+        )
+    };
+    let plain = run(&[]);
+    assert_eq!(plain.route[plain.stage_drop_route_indices[0]], main2);
+    assert!(!plain.route.contains(&spur2));
+
+    let pinned_main = run(&[Some(main2)]);
+    let pinned_spur = run(&[Some(spur2)]);
+    assert_eq!(pinned_main, plain);
+    assert_eq!(pinned_spur, plain);
+    assert_eq!(pinned_spur.stage_drop_over_reserve, vec![false]);
+}
+
+/// Pinning deeper than the base turnaround onto a displayed twin (including
+/// when an equal-cost spur ties in Dijkstra so the twin's own predecessor path
+/// does not pass through `base.target`) extends the budget identically to
+/// pinning the kept station on `main`.
+#[test]
+fn a_deeper_drop_pinned_on_a_twin_past_the_base_turnaround_extends_budget() {
+    let mut p = project();
+    let main = free_line(&mut p, [0.0, 0.0], run(90.0, 12, 50.0));
+    let main0 = at(&p, main, 0);
+    // Equal-length 8-shot spur (400 m) closing onto main/8 (400 m).
+    let spur = branch(&mut p, main0, run(90.0, 8, 50.0));
+    let (main8, spur8) = (at(&p, main, 8), at(&p, spur, 8));
+    ok(p.create_closure(
+        spur8,
+        Some(spur),
+        main8,
+        Some(main),
+        ClosureStrategy::Batch,
+        Some(main8),
+        &[],
+    ));
+    assert_valid(&p);
+
+    // Base budget turns before main/8 (400 m); pinning main/8 or spur/8 breathes
+    // into stage reserve and extends the budget past the base turnaround.
+    let back = Cylinder::new(
+        4.0,
+        207.0,
+        120.0,
+        TankMaterial::Aluminium,
+        CylRole::BackGas,
+        None,
+    )
+    .unwrap();
+    let stage = Cylinder::new(
+        6.0,
+        207.0,
+        200.0,
+        TankMaterial::Aluminium,
+        CylRole::Stage,
+        None,
+    )
+    .unwrap();
+    let cfg = GasConfig {
+        default_reserve: ReservePreset::OneStage,
+        ..GasConfig::default()
+    };
+    let run = |overrides: &[Option<StationId>]| {
+        p.gas_reach(
+            Some(main0),
+            Some(at(&p, main, 12)),
+            &[],
+            &[],
+            &diver(),
+            &[back.clone(), stage.clone()],
+            &cfg,
+            overrides,
+        )
+    };
+    let plain = run(&[]);
+    assert!(
+        plain.route_line_length_m < 400.0,
+        "base route must turn before 400 m: {}",
+        plain.route_line_length_m
+    );
+    let pinned_main = run(&[Some(main8)]);
+    let pinned_spur = run(&[Some(spur8)]);
+    assert!(pinned_main.budget_litres > plain.budget_litres);
+    assert_eq!(pinned_main.stage_drop_over_reserve, vec![true]);
+    assert_eq!(pinned_spur, pinned_main);
+}
+
+/// Twin resolution works symmetrically when the route station is the archived
+/// end (kept end sits on the spur) and across a transitive closure chain
+/// (`spur_b/2 -> spur_a/2 -> main/2`).
+#[test]
+fn twin_drop_override_handles_reversed_archive_and_transitive_chain() {
+    // Reversed archive: keep `spur/2` (archive `main/2`) while route stays on `main`.
+    let mut p = project();
+    let main = free_line(&mut p, [0.0, 0.0], run(90.0, 18, 50.0));
+    let main0 = at(&p, main, 0);
+    let spur = branch(&mut p, main0, vec![flat(45.0, 60.0), flat(135.0, 60.0)]);
+    let (main2, spur2) = (at(&p, main, 2), at(&p, spur, 2));
+    ok(p.create_closure(
+        main2,
+        Some(main),
+        spur2,
+        Some(spur),
+        ClosureStrategy::Batch,
+        Some(spur2),
+        &[],
+    ));
+    assert_valid(&p);
+    let (cyls, cfg) = one_stage_rig();
+    let pinned_main = p.gas_reach(
+        Some(main0),
+        Some(at(&p, main, 18)),
+        &[],
+        &[],
+        &diver(),
+        &cyls,
+        &cfg,
+        &[Some(main2)],
+    );
+    let pinned_spur = p.gas_reach(
+        Some(main0),
+        Some(at(&p, main, 18)),
+        &[],
+        &[],
+        &diver(),
+        &cyls,
+        &cfg,
+        &[Some(spur2)],
+    );
+    assert!((pinned_spur.stage_drop_distances_m[0] - 100.0).abs() < 1e-6);
+    assert_eq!(pinned_spur, pinned_main);
+
+    // Transitive chain: spur_b/2 archived onto spur_a/2, spur_a/2 archived onto main/2.
+    let (mut q, qmain, qspur_a) = main_spur_survey(true);
+    let qmain0 = at(&q, qmain, 0);
+    let qspur_b = branch(&mut q, qmain0, vec![flat(135.0, 65.0), flat(45.0, 65.0)]);
+    let (qmain2, qspur_a2, qspur_b2) = (at(&q, qmain, 2), at(&q, qspur_a, 2), at(&q, qspur_b, 2));
+    ok(q.create_closure(
+        qspur_b2,
+        Some(qspur_b),
+        qspur_a2,
+        Some(qspur_a),
+        ClosureStrategy::Batch,
+        Some(qspur_a2),
+        &[],
+    ));
+    assert_valid(&q);
+    assert_eq!(q.shown(qspur_b2), qmain2);
+    let q_main = q.gas_reach(
+        Some(qmain0),
+        Some(at(&q, qmain, 18)),
+        &[],
+        &[],
+        &diver(),
+        &cyls,
+        &cfg,
+        &[Some(qmain2)],
+    );
+    let q_chain = q.gas_reach(
+        Some(qmain0),
+        Some(at(&q, qmain, 18)),
+        &[],
+        &[],
+        &diver(),
+        &cyls,
+        &cfg,
+        &[Some(qspur_b2)],
+    );
+    assert_eq!(q_chain, q_main);
+}
+
+/// Negative controls: keep-both closures, unrelated off-route stations,
+/// unreachable stations (disconnected or behind an unswimmable reference leg),
+/// and cyclic archive chains must NOT acquire a valid override and must fall
+/// back to the strategy default.
+#[test]
+fn unrelated_keep_both_unreachable_and_cyclic_pins_keep_strategy_default() {
+    let (cyls, cfg) = one_stage_rig();
+
+    // 1. Keep-both closure (`archived: None`): spur/2 is NOT a displayed twin
+    // of main/2, so pinning spur/2 falls back to the strategy default.
+    let (p_both, main, spur) = main_spur_survey(false);
+    let run_both = |overrides: &[Option<StationId>]| {
+        p_both.gas_reach(
+            Some(at(&p_both, main, 0)),
+            Some(at(&p_both, main, 18)),
+            &[],
+            &[],
+            &diver(),
+            &cyls,
+            &cfg,
+            overrides,
+        )
+    };
+    let plain_both = run_both(&[]);
+    assert_eq!(run_both(&[Some(at(&p_both, spur, 2))]), plain_both);
+    // Unrelated off-route station on the spur also keeps the default.
+    assert_eq!(run_both(&[Some(at(&p_both, spur, 1))]), plain_both);
+
+    // 2. Disconnected component and station behind an excluded Reference shot.
+    let (mut p_iso, imain, _ispur) = main_spur_survey(true);
+    let island = free_line(&mut p_iso, [500.0, 500.0], run(90.0, 2, 50.0));
+    let ref_shot = ShotData {
+        kind: ShotKind::Reference,
+        ..flat(0.0, 50.0)
+    };
+    let imain0 = at(&p_iso, imain, 0);
+    let ref_branch = branch(&mut p_iso, imain0, vec![ref_shot]);
+    assert_valid(&p_iso);
+    let run_iso = |overrides: &[Option<StationId>]| {
+        p_iso.gas_reach(
+            Some(at(&p_iso, imain, 0)),
+            Some(at(&p_iso, imain, 18)),
+            &[],
+            &[],
+            &diver(),
+            &cyls,
+            &cfg,
+            overrides,
+        )
+    };
+    let plain_iso = run_iso(&[]);
+    assert_eq!(run_iso(&[Some(at(&p_iso, island, 1))]), plain_iso);
+    assert_eq!(run_iso(&[Some(at(&p_iso, ref_branch, 1))]), plain_iso);
+
+    // 3. Malformed cyclic archive (`ShownIndex::resolve == None`): must not
+    // alias `spur/2` to `main/2`.
+    let (mut p_cyc, cmain, cspur) = main_spur_survey(true);
+    let (cmain2, cspur2) = (at(&p_cyc, cmain, 2), at(&p_cyc, cspur, 2));
+    // Add the reverse archiving closure so `cmain2 <-> cspur2` forms a cycle.
+    p_cyc.closures.push(LoopClosure {
+        id: 999,
+        a: cmain2,
+        a_via: Some(cmain),
+        b: cspur2,
+        b_via: Some(cspur),
+        strategy: ClosureStrategy::Batch,
+        archived: Some(ClosureEnd::A),
+    });
+    assert!(p_cyc.shown_index().resolve(cspur2).is_none());
+    let run_cyc = |overrides: &[Option<StationId>]| {
+        p_cyc.gas_reach(
+            Some(at(&p_cyc, cmain, 0)),
+            Some(at(&p_cyc, cmain, 18)),
+            &[],
+            &[],
+            &diver(),
+            &cyls,
+            &cfg,
+            overrides,
+        )
+    };
+    let plain_cyc = run_cyc(&[]);
+    assert_eq!(run_cyc(&[Some(cspur2)]), plain_cyc);
+}
+
+/// On a waypoint route that doubles back past a closed junction, pinning
+/// either twin resolves to the earliest (conservative) pass of that station.
+#[test]
+fn waypoint_double_back_uses_earliest_pass_for_both_twins() {
+    let (p, main, spur) = main_spur_survey(true);
+    let (main0, main2, main4, spur2) = (
+        at(&p, main, 0),
+        at(&p, main, 2),
+        at(&p, main, 4),
+        at(&p, spur, 2),
+    );
+    let (cyls, cfg) = one_stage_rig();
+    // Waypoint at main/4 with endpoint at main/0 forces a double-back through
+    // main/2 (pass 1 at 100 m, pass 2 at 300 m).
+    let run = |overrides: &[Option<StationId>]| {
+        p.gas_reach(
+            Some(main0),
+            Some(main0),
+            &[Some(main4)],
+            &[],
+            &diver(),
+            &cyls,
+            &cfg,
+            overrides,
+        )
+    };
+    let pinned_main = run(&[Some(main2)]);
+    let pinned_spur = run(&[Some(spur2)]);
+    assert!((pinned_main.stage_drop_distances_m[0] - 100.0).abs() < 1e-6);
+    assert_eq!(pinned_spur, pinned_main);
+}
+
+/// When the base turnaround itself is `main/4` (with `spur/4` archived onto
+/// `main/4`) and a passage continues past `spur/4` to `spur/6`, pinning a drop
+/// deeper onto `spur/6` extends the budget even though `spur/6`'s predecessor
+/// path passes through `spur/4` rather than `main/4`.
+#[test]
+fn a_deeper_drop_past_a_turnaround_twin_extends_budget() {
+    let mut p = project();
+    let main = free_line(&mut p, [0.0, 0.0], run(90.0, 4, 50.0));
+    let main0 = at(&p, main, 0);
+    // Equal-length 4-shot spur to 200 m, then 4 more shots continuing to 400 m.
+    let spur = branch(&mut p, main0, run(90.0, 8, 50.0));
+    let (main4, spur4, spur6) = (at(&p, main, 4), at(&p, spur, 4), at(&p, spur, 6));
+    ok(p.create_closure(
+        spur4,
+        Some(spur),
+        main4,
+        Some(main),
+        ClosureStrategy::Batch,
+        Some(main4),
+        &[],
+    ));
+    assert_valid(&p);
+
+    // Base budget lands strictly between 200 m (400 L) and 250 m (500 L), so
+    // with no endpoint set `budget_view` picks `deepest = main/4` (first node
+    // at 400 L via strict `>`), while `spur/6`'s predecessor path goes through
+    // `spur/4` (never `main/4`).
+    let back = Cylinder::new(
+        2.5,
+        207.0,
+        120.0,
+        TankMaterial::Aluminium,
+        CylRole::BackGas,
+        None,
+    )
+    .unwrap();
+    let stage = Cylinder::new(
+        4.5,
+        207.0,
+        200.0,
+        TankMaterial::Aluminium,
+        CylRole::Stage,
+        None,
+    )
+    .unwrap();
+    let cfg = GasConfig {
+        default_reserve: ReservePreset::OneStage,
+        ..GasConfig::default()
+    };
+    let run = |overrides: &[Option<StationId>]| {
+        p.gas_reach(
+            Some(main0),
+            None,
+            &[],
+            &[],
+            &diver(),
+            &[back.clone(), stage.clone()],
+            &cfg,
+            overrides,
+        )
+    };
+    let plain = run(&[]);
+    assert_eq!(plain.final_turn, Some(main4));
+    assert!((plain.route_line_length_m - 200.0).abs() < 1e-6);
+
+    let pinned = run(&[Some(spur6)]);
+    assert!(pinned.budget_litres > plain.budget_litres);
+    assert_eq!(pinned.stage_drop_over_reserve, vec![true]);
+    assert!((pinned.stage_drop_distances_m[0] - 300.0).abs() < 1e-6);
+}
+
+/// On a stalled multi-waypoint walk (first waypoint populates `walk.chain`
+/// with finite pass-through gas, second waypoint is unreachable so `walk.gas_in`
+/// is all infinite), pinning a drop on the pre-stall chain or its twin must
+/// keep the strategy default rather than mutating the budget or drop pressure.
+#[test]
+fn a_stalled_waypoint_chain_ignores_stage_drop_overrides() {
+    let (mut p, main, spur) = main_spur_survey(true);
+    let island = free_line(&mut p, [500.0, 500.0], run(90.0, 2, 50.0));
+    let (main0, main2, main4, spur2, dead_wp) = (
+        at(&p, main, 0),
+        at(&p, main, 2),
+        at(&p, main, 4),
+        at(&p, spur, 2),
+        at(&p, island, 1),
+    );
+    let (cyls, cfg) = one_stage_rig();
+    let run = |overrides: &[Option<StationId>]| {
+        p.gas_reach(
+            Some(main0),
+            Some(at(&p, main, 18)),
+            &[Some(main4), Some(dead_wp)],
+            &[],
+            &diver(),
+            &cyls,
+            &cfg,
+            overrides,
+        )
+    };
+    let plain = run(&[]);
+    assert!(plain.final_turn.is_none());
+    assert_eq!(plain.waypoint_gas_litres.len(), 2);
+    assert!(plain.waypoint_gas_litres[0].is_some());
+    assert!(plain.waypoint_gas_litres[1].is_none());
+
+    for pin in [main2, spur2] {
+        let pinned = run(&[Some(pin)]);
+        assert_eq!(pinned.budget_litres, plain.budget_litres);
+        assert_eq!(pinned.stage_drop_bars, plain.stage_drop_bars);
+        assert_eq!(pinned.stage_drop_over_reserve, vec![false]);
+    }
+}
+
+/// A crafted file whose archive entries point two on-line stations at one
+/// off-line orphan station (same `ShownIndex::resolve`, no joining closure edge
+/// in the graph) must NOT alias the off-route node onto the route node.
+#[test]
+fn orphan_archive_target_without_closure_edge_does_not_alias() {
+    let (mut p, main, spur) = main_spur_survey(false);
+    p.closures.clear();
+    let (main2, spur1) = (at(&p, main, 2), at(&p, spur, 1));
+    let orphan: StationId = 99_999;
+    p.closures.push(LoopClosure {
+        id: 501,
+        a: main2,
+        a_via: Some(main),
+        b: orphan,
+        b_via: None,
+        strategy: ClosureStrategy::Batch,
+        archived: Some(ClosureEnd::A),
+    });
+    p.closures.push(LoopClosure {
+        id: 502,
+        a: spur1,
+        a_via: Some(spur),
+        b: orphan,
+        b_via: None,
+        strategy: ClosureStrategy::Batch,
+        archived: Some(ClosureEnd::A),
+    });
+    assert_eq!(p.shown_index().resolve(main2), Some(orphan));
+    assert_eq!(p.shown_index().resolve(spur1), Some(orphan));
+
+    let (cyls, cfg) = one_stage_rig();
+    let run = |overrides: &[Option<StationId>]| {
+        p.gas_reach(
+            Some(at(&p, main, 0)),
+            Some(at(&p, main, 18)),
+            &[],
+            &[],
+            &diver(),
+            &cyls,
+            &cfg,
+            overrides,
+        )
+    };
+    let plain = run(&[]);
+    assert_eq!(run(&[Some(spur1)]), plain);
+}
+
+/// Adversarial off-route twin star: many spurs archived onto one off-route
+/// station at depth, with multiple Free-strategy stage overrides pinned into
+/// the star. Memoized ancestor lookup finishes linearly and falls back cleanly
+/// to strategy defaults.
+#[test]
+fn large_off_route_twin_star_keeps_default_without_quadratic_walk() {
+    let mut p = project();
+    let main = free_line(&mut p, [0.0, 0.0], run(90.0, 12, 50.0));
+    let main0 = at(&p, main, 0);
+    // Deep off-route branch (40 shots) ending at `hub`.
+    let side = branch(&mut p, main0, run(0.0, 40, 10.0));
+    let hub = at(&p, side, 40);
+    let mut last_twin = hub;
+    for i in 0..80 {
+        let leaf = branch(&mut p, main0, vec![flat(180.0 + f64::from(i), 500.0)]);
+        let leaf1 = at(&p, leaf, 1);
+        ok(p.create_closure(
+            leaf1,
+            Some(leaf),
+            hub,
+            Some(side),
+            ClosureStrategy::Batch,
+            Some(hub),
+            &[],
+        ));
+        last_twin = leaf1;
+    }
+    assert_valid(&p);
+
+    let back = Cylinder::new(
+        12.0,
+        207.0,
+        200.0,
+        TankMaterial::Aluminium,
+        CylRole::BackGas,
+        None,
+    )
+    .unwrap();
+    let mut cyls = vec![back];
+    let mut overrides = Vec::new();
+    for _ in 0..16 {
+        let mut st = Cylinder::new(
+            11.1,
+            207.0,
+            200.0,
+            TankMaterial::Aluminium,
+            CylRole::Stage,
+            None,
+        )
+        .unwrap();
+        st.usable_gas_bar = 40.0;
+        cyls.push(st);
+        overrides.push(Some(last_twin));
+    }
+    let cfg = GasConfig {
+        default_reserve: ReservePreset::Free,
+        ..GasConfig::default()
+    };
+    let plain = p.gas_reach(
+        Some(main0),
+        Some(at(&p, main, 12)),
+        &[],
+        &[],
+        &diver(),
+        &cyls,
+        &cfg,
+        &[],
+    );
+    let pinned = p.gas_reach(
+        Some(main0),
+        Some(at(&p, main, 12)),
+        &[],
+        &[],
+        &diver(),
+        &cyls,
+        &cfg,
+        &overrides,
+    );
+    assert_eq!(pinned, plain);
 }
