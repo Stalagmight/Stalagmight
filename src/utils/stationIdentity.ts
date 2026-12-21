@@ -19,7 +19,14 @@ import type { Station, StationRef } from '../types/project';
 import type { ShownSlot } from '../types/ipc/ShownSlot';
 import type { ClosureArchive } from '../types/ipc/ClosureArchive';
 import type { SurveyData } from '../types/survey-data';
-import { sameClosureId } from './closures';
+import {
+  findLineById,
+  findShotIndexInSurvey,
+  findStationGlobalIndex,
+  getLineStationLookup,
+} from '../types/survey-index';
+import { closureIdKey, sameClosureId } from './closures';
+import { findStation } from './findStation';
 import { displayStationName, formatShotLabel, formatStationLabel } from './formatters';
 
 /** The SurveyData columns identity needs (the shown slots only for a rename
@@ -45,41 +52,13 @@ export interface IdentitySource {
   closures?: ReadonlyArray<{ id: bigint; archived?: ClosureArchive | undefined }> | null | undefined;
 }
 
-interface RefIndex {
-  indices: Uint32Array;
-  byLine: Map<number, number[]>;
-}
-
-/** `(line_id, station_index)` -> global station index, built once per SurveyData. */
-const refIndexCache = new WeakMap<Uint32Array, RefIndex>();
-
-function refIndexOf(data: IdentityData): RefIndex {
-  const cached = refIndexCache.get(data.stationLineIds);
-  if (cached && cached.indices === data.stationIndices) return cached;
-  const byLine = new Map<number, number[]>();
-  for (let g = 0; g < data.stationCount; g++) {
-    const lineId = data.stationLineIds[g]!;
-    let slots = byLine.get(lineId);
-    if (!slots) {
-      slots = [];
-      byLine.set(lineId, slots);
-    }
-    slots[data.stationIndices[g]!] = g;
-  }
-  const built = { indices: data.stationIndices, byLine };
-  refIndexCache.set(data.stationLineIds, built);
-  return built;
-}
-
 /** The global station index of `ref` in `data`, or null when it has no such station. */
 export function stationGlobalIndexOf(data: IdentityData, ref: StationRef): number | null {
-  return refIndexOf(data).byLine.get(ref.line_id)?.[ref.station_index] ?? null;
+  return findStationGlobalIndex(data, ref.line_id, ref.station_index);
 }
 
 function findStationIn(stations: ReadonlyArray<Station> | null | undefined, ref: StationRef): Station | undefined {
-  return stations?.find(
-    (s) => s.station_ref.line_id === ref.line_id && s.station_ref.station_index === ref.station_index,
-  );
+  return findStation(stations, ref.line_id, ref.station_index);
 }
 
 /**
@@ -103,8 +82,26 @@ export function stationNameOf(src: IdentitySource, ref: StationRef): string {
 export function lineStationNamesOf(src: IdentitySource, lineId: number): string[] {
   const data = src.surveyData;
   if (data && data.stationCount > 0) {
-    const slots = refIndexOf(data).byLine.get(lineId);
-    if (slots) return Array.from(slots, (g, i) => (g === undefined ? String(i) : data.stationNames.get(g) || String(i)));
+    const entry = getLineStationLookup(data, lineId);
+    if (entry) {
+      if (entry.kind === 'range') {
+        const out = new Array<string>(entry.count);
+        for (let i = 0; i < entry.count; i++) {
+          out[i] = data.stationNames.get(entry.start + i) || String(i);
+        }
+        return out;
+      }
+      let maxIdx = -1;
+      for (const idx of entry.byIndex.keys()) {
+        if (idx > maxIdx) maxIdx = idx;
+      }
+      const out = new Array<string>(maxIdx + 1);
+      for (let i = 0; i <= maxIdx; i++) {
+        const g = entry.byIndex.get(i);
+        out[i] = g === undefined ? String(i) : data.stationNames.get(g) || String(i);
+      }
+      return out;
+    }
   }
   const names: string[] = [];
   for (const s of src.stations ?? []) {
@@ -114,11 +111,11 @@ export function lineStationNamesOf(src: IdentitySource, lineId: number): string[
 }
 
 /** Station ID -> the global indices of every slot that carries it, built once per SurveyData. */
-const idIndexCache = new WeakMap<Uint32Array, Map<number, number[]>>();
+const idIndexCache = new WeakMap<Uint32Array, { stationCount: number; byId: Map<number, number[]> }>();
 
 function idIndexOf(data: IdentityData): Map<number, number[]> {
   const cached = idIndexCache.get(data.stationIds);
-  if (cached) return cached;
+  if (cached && cached.stationCount === data.stationCount) return cached.byId;
   const byId = new Map<number, number[]>();
   for (let g = 0; g < data.stationCount; g++) {
     const id = data.stationIds[g];
@@ -127,7 +124,7 @@ function idIndexOf(data: IdentityData): Map<number, number[]> {
     if (slots) slots.push(g);
     else byId.set(id, [g]);
   }
-  idIndexCache.set(data.stationIds, byId);
+  idIndexCache.set(data.stationIds, { stationCount: data.stationCount, byId });
   return byId;
 }
 
@@ -197,13 +194,20 @@ export function lineWithStationNamed(src: IdentitySource, ref: StationRef, name:
         const line = data.stationLineIds[s]!;
         if (isNativeAt(data, s) && !lines.includes(line)) lines.push(line);
       }
-      const byLine = refIndexOf(data).byLine;
       for (const line of lines) {
-        const slots = byLine.get(line) ?? [];
-        for (let i = 0; i < slots.length; i++) {
-          const s = slots[i];
-          if (s === undefined || !isNativeAt(data, s) || data.stationIds[s] === target) continue;
-          if ((data.stationNames.get(s) || String(i)) === name) return line;
+        const entry = getLineStationLookup(data, line);
+        if (!entry) continue;
+        if (entry.kind === 'range') {
+          for (let i = 0; i < entry.count; i++) {
+            const s = entry.start + i;
+            if (!isNativeAt(data, s) || data.stationIds[s] === target) continue;
+            if ((data.stationNames.get(s) || String(i)) === name) return line;
+          }
+        } else {
+          for (const [i, s] of entry.byIndex) {
+            if (!isNativeAt(data, s) || data.stationIds[s] === target) continue;
+            if ((data.stationNames.get(s) || String(i)) === name) return line;
+          }
         }
       }
       return null;
@@ -328,7 +332,7 @@ export function lineDisplayName(name: string | null | undefined): string {
 /** The display name of line `lineId` (see {@link lineDisplayName}). */
 export function lineNameOf(src: IdentitySource, lineId: number): string {
   const line =
-    src.lines?.find((l) => l.id === lineId) ?? src.surveyData?.lines.find((l) => l.id === lineId);
+    findLineById(src.lines, lineId) ?? findLineById(src.surveyData?.lines, lineId);
   return lineDisplayName(line?.name);
 }
 
@@ -384,6 +388,34 @@ export function stationPillLabelOf(src: IdentitySource, ref: StationRef): string
  * P3-10). Without the closure's archive (an older backend), `Loop end on
  * Loop, shown as Main / 8`.
  */
+type ClosureArchiveSource = { id: bigint; archived?: ClosureArchive | undefined };
+const closureByIdCache = new WeakMap<
+  ReadonlyArray<ClosureArchiveSource>,
+  { length: number; byKey: Map<string, ClosureArchiveSource> }
+>();
+
+function findClosureById(
+  closures: ReadonlyArray<ClosureArchiveSource> | null | undefined,
+  closureId: bigint | number,
+): ClosureArchiveSource | undefined {
+  if (!closures || closures.length === 0) return undefined;
+  if (closures.length <= 16) {
+    return closures.find((c) => sameClosureId(c.id, closureId));
+  }
+  let cached = closureByIdCache.get(closures);
+  if (!cached || cached.length !== closures.length) {
+    const byKey = new Map<string, ClosureArchiveSource>();
+    for (let i = 0; i < closures.length; i++) {
+      const c = closures[i]!;
+      const k = closureIdKey(c.id);
+      if (!byKey.has(k)) byKey.set(k, c);
+    }
+    cached = { length: closures.length, byKey };
+    closureByIdCache.set(closures, cached);
+  }
+  return cached.byKey.get(closureIdKey(closureId));
+}
+
 export function planStationLabelOf(src: IdentitySource, ref: StationRef): string {
   const shown = shownSlotOf(src, ref);
   if (!shown?.loop_end) return stationLabelOf(src, ref, true);
@@ -391,7 +423,7 @@ export function planStationLabelOf(src: IdentitySource, ref: StationRef): string
   const own =
     shown.loop_closure === undefined
       ? undefined
-      : src.closures?.find((c) => sameClosureId(c.id, shown.loop_closure))?.archived?.station;
+      : findClosureById(src.closures, shown.loop_closure)?.archived?.station;
   if (!own) return i18n.t('identity.loopEndPinLabelLine', { line: lineNameOf(src, ref.line_id), station });
   return i18n.t('identity.loopEndPinLabel', {
     own: formatStationLabel(own.name, lineNameOf(src, own.home_line ?? ref.line_id)),
@@ -429,14 +461,10 @@ export function shotPillLabelAt(src: IdentitySource, lineId: number, shotIndex: 
 /** The 0-based position of shot `shotId` in line `lineId`, or null when it is not there. */
 export function shotIndexOf(src: IdentitySource, lineId: number, shotId: number): number | null {
   const data = src.surveyData;
-  const meta = data?.lines.find((l) => l.id === lineId);
-  if (data && meta) {
-    for (let k = 0; k < meta.shotCount; k++) {
-      if (data.shotIds[meta.shotOffset + k] === shotId) return k;
-    }
-    return null;
+  if (data && findLineById(data.lines, lineId)) {
+    return findShotIndexInSurvey(data, lineId, shotId);
   }
-  const shots = src.lines?.find((l) => l.id === lineId)?.shots;
+  const shots = findLineById(src.lines, lineId)?.shots;
   const k = shots?.findIndex((s) => s.id === shotId) ?? -1;
   return k < 0 ? null : k;
 }
