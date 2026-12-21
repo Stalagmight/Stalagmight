@@ -269,14 +269,12 @@ export default function Toolbar({
   // backend edit gate is the real enforcement; this is the visual parity.
   const editingBlocked = useEditingBlocked();
   // A file made with a newer Stalagmight or a linked SpeleoDB project open
-  // without the write lock refuses project mutations, including Undo and Redo
-  // (plan 6.4 / #841 C5).
+  // without the write lock refuses project mutations, including Undo and Redo.
   const projectRestriction = useProjectEditRestriction();
   const projectReadOnly = projectRestriction !== null;
   // Why Import, Undo and Redo are off under a project-level read-only state,
-  // shown on hover as the menu rows show theirs, and as the notice a click gives
-  // (demo finding V-5 / #841 C5). Placement mode, which disables them too, says
-  // nothing here.
+  // shown on hover as the menu rows show theirs, and as the notice a click gives.
+  // Placement mode, which disables them too, says nothing here.
   const readOnlyReason = !placementModeActive
     ? projectRestrictionReason(projectRestriction, t)
     : undefined;

@@ -796,8 +796,19 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   ): Promise<CommandResult> => {
     // Captured at ISSUE time - see `executeCommand`.
     const requestProjectKey = get().project?.created_at ?? null;
+    const requestOpenPath = get().project?.file_path ?? null;
+    const requestOpenGeneration = get().projectOpenGeneration;
     return runSerialized(() =>
-      executeUndoRedoInner(command, args, meta, toastId, checkPartialFailure, requestProjectKey)
+      executeUndoRedoInner(
+        command,
+        args,
+        meta,
+        toastId,
+        checkPartialFailure,
+        requestProjectKey,
+        requestOpenPath,
+        requestOpenGeneration,
+      )
     );
   };
 
@@ -808,6 +819,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     toastId: string,
     checkPartialFailure: boolean,
     requestProjectKey: string | null,
+    requestOpenPath: string | null,
+    requestOpenGeneration: number,
   ): Promise<CommandResult> => {
     if (lostProject(requestProjectKey)) return emptyCommandResult(false, PROJECT_CHANGED);
     let result: CommandResult;
@@ -856,7 +869,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         if (isReverifyDivergedError(result.error)) {
           useSpeleoStore.getState().notifyReverifyDivergence();
         } else if (isEditDisabledError(result.error)) {
-          if (!lostProject(requestProjectKey)) syncEditDisabled();
+          const current = get();
+          const projectChanged = lostProject(requestProjectKey)
+            || current.projectOpenGeneration !== requestOpenGeneration
+            || (requestOpenPath !== null && current.project?.file_path !== requestOpenPath);
+          if (!projectChanged) syncEditDisabled();
           useUIStore.getState().showToast(READ_ONLY_EDIT_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
         } else if (isReadOnlyFileError(result.error)) {
           useUIStore.getState().showToast(READ_ONLY_FILE_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');

@@ -445,16 +445,14 @@ export default function UndoHistoryDropdown({
 
       // Primary error path: check CommandResult.success (fail closed: treat missing result as error)
       if (!result?.success) {
-        // Clear loading state and queued actions before handling the failure
-        isActionInProgressRef.current = false;
-        setIsActionInProgress(false);
-        actionQueueRef.current = [];
-
         // Refusals already explained by projectStore (newer-version read-only file,
         // missing SpeleoDB write lock, or re-verify divergence) already surfaced
         // their single notice or prompt - close the panel instead of opening the
-        // generic error dialog or logging a console error on top (#841 C5).
+        // generic error dialog or logging a console error on top.
         if (isEditRefusalError(result?.error)) {
+          isActionInProgressRef.current = false;
+          setIsActionInProgress(false);
+          actionQueueRef.current = [];
           hardClose();
           return;
         }
@@ -464,6 +462,12 @@ export default function UndoHistoryDropdown({
 
         // Refresh stack so dropdown reflects actual backend state even after error
         await fetchStack();
+
+        // Clear loading state after the stack refresh settles so a second action
+        // cannot re-enter processQueue concurrently while fetchStack is in flight.
+        isActionInProgressRef.current = false;
+        setIsActionInProgress(false);
+        actionQueueRef.current = [];
 
         openDialog('error', {
           title: t('undo.errors.failedTitle', { mode: modeLabel }),

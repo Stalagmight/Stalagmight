@@ -5,6 +5,7 @@ import {
   isUnwoundNotEdited,
   speleoProjectSessionIssuedFor,
   speleoProjectSessionStillCurrent,
+  syncEditDisabled,
 } from '../speleoStore';
 import { useProjectStore } from '../projectStore';
 import type { SpeleoLinkStatus } from '../../types/ipc.generated';
@@ -355,6 +356,63 @@ describe('speleoStore', () => {
       invokeIpcMock.mockResolvedValue(status({ lock_holder: null }));
       await useSpeleoStore.getState().refreshLinkStatus();
       expect(useSpeleoReadOnlyNotice.getState().notice).toBeNull();
+    });
+
+    it('clears stale lockHolder on syncEditDisabled and preserves lockLost attribution on follow-up refresh', async () => {
+      useProjectStore.setState({ project: { file_path: '/synthetic.stalx' } as never });
+      loggedInAs('me@example.com');
+      useSpeleoStore.getState().seedFromStatus(status({ edit_enabled: true, lock_holder: 'me@example.com' }));
+      useSpeleoReadOnlyNotice.setState({ notice: null });
+
+      let resolveStatus!: (s: SpeleoLinkStatus) => void;
+      invokeIpcMock.mockImplementationOnce(
+        () =>
+          new Promise<SpeleoLinkStatus>((resolve) => {
+            resolveStatus = resolve;
+          }),
+      );
+
+      syncEditDisabled();
+      expect(useSpeleoStore.getState().link?.editState).toBe('read-only');
+      expect(useSpeleoStore.getState().link?.lockHolder).toBeNull();
+
+      resolveStatus(status({ edit_enabled: false, lock_holder: 'other@example.com' }));
+      await vi.waitFor(() => {
+        expect(useSpeleoStore.getState().link?.lockHolder).toBe('other@example.com');
+      });
+      const notice = useSpeleoReadOnlyNotice.getState().notice;
+      expect(notice?.kind).toBe('lockLost');
+      expect(notice?.message).toBe(
+        i18n.t('speleodb.readOnlyNotice.lockLostTaken', { email: 'other@example.com' }),
+      );
+    });
+
+    it('does not drop an overlapping in-flight refreshLinkStatus when syncEditDisabled runs', async () => {
+      useProjectStore.setState({ project: { file_path: '/synthetic.stalx' } as never });
+      loggedInAs('me@example.com');
+      useSpeleoStore.getState().seedFromStatus(status({ edit_enabled: true, lock_holder: 'me@example.com' }));
+      useSpeleoReadOnlyNotice.setState({ notice: null });
+
+      const pending: Array<(s: SpeleoLinkStatus) => void> = [];
+      invokeIpcMock.mockImplementation(
+        () => new Promise<SpeleoLinkStatus>((resolve) => pending.push(resolve)),
+      );
+
+      const inFlight = useSpeleoStore.getState().refreshLinkStatus();
+      syncEditDisabled();
+      expect(pending).toHaveLength(2);
+
+      // The first in-flight refresh answers with who took the lock; it must not be dropped.
+      pending[0]!(status({ edit_enabled: false, lock_holder: 'other@example.com' }));
+      await inFlight;
+      expect(useSpeleoStore.getState().link?.lockHolder).toBe('other@example.com');
+      expect(useSpeleoReadOnlyNotice.getState().notice?.kind).toBe('lockLost');
+
+      // Settle the follow-up refresh cleanly.
+      pending[1]!(status({ edit_enabled: false, lock_holder: 'other@example.com' }));
+      await vi.waitFor(() => {
+        expect(useSpeleoStore.getState().statusRefreshCount).toBe(0);
+      });
     });
   });
 

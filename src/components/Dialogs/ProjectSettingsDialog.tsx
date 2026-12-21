@@ -74,9 +74,9 @@ export function ProjectSettingsDialog() {
   // must disable itself too.
   const editingBlocked = useEditingBlocked();
   // Project-level read-only (newer-version file or linked SpeleoDB without write
-  // lock) blocks ALL local settings writes - name, validation, elevation, and Save
-  // (#841 C5). View-level read-only (closure-adjusted, Plan, Export) only blocks
-  // elevation so name and validation stay editable there.
+  // lock) blocks ALL local settings writes - name, validation, elevation, and Save.
+  // View-level read-only (closure-adjusted, Plan, Export) only blocks elevation so
+  // name and validation stay editable there.
   const projectRestriction = useProjectEditRestriction();
   const projectReadOnly = projectRestriction !== null;
   const projectReadOnlyReason = projectRestrictionReason(projectRestriction, t);
@@ -114,6 +114,11 @@ export function ProjectSettingsDialog() {
   // before the store's reactive read-only flag flips, so the user sees the
   // reason inline inside the modal rather than only behind the modal scrim.
   const [refusalNotice, setRefusalNotice] = useState<string | null>(null);
+  // Clear a stale refusal banner if editing rights are later restored while the
+  // dialog stays open (transitioning projectReadOnly true -> false).
+  useEffect(() => {
+    if (!projectReadOnly) setRefusalNotice(null);
+  }, [projectReadOnly]);
 
   // Entrance elevation (#465): edited in the project's configured depth unit,
   // stored in meters. Empty string means "not recorded" (surface_elevation: null).
@@ -193,7 +198,7 @@ export function ProjectSettingsDialog() {
       // Read-only / lock-loss refusals are already surfaced once by projectStore
       // (friendly warning notice or re-verify divergence prompt); reflect the
       // friendly reason inline in the dialog instead of stacking a second raw
-      // error toast on top (#841 C5).
+      // error toast on top.
       if (isEditRefusalError(error)) {
         if (isReadOnlyFileError(error)) setRefusalNotice(READ_ONLY_FILE_NOTICE());
         else if (isEditDisabledError(error)) setRefusalNotice(READ_ONLY_EDIT_NOTICE());
@@ -322,10 +327,10 @@ export function ProjectSettingsDialog() {
                         type="text"
                         value={name}
                         // A remote project's name is authoritative on SpeleoDB: editing it
-                        // here would be reverted by the pre-push name fold (#216), so route
+                        // here would be reverted by the pre-push name fold, so route
                         // renames to the SpeleoDB tab and disable this field. A project-level
                         // read-only restriction (newer-version file or SpeleoDB without write
-                        // lock) also disables it (#841 C5).
+                        // lock) also disables it.
                         disabled={nameDisabled}
                         onChange={(e) => {
                           if (!nameDisabled) setName(e.target.value);

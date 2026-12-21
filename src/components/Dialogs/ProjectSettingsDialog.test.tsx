@@ -376,4 +376,31 @@ describe('ProjectSettingsDialog project-level read-only restrictions (#841 C5)',
     expect(closeDialog).not.toHaveBeenCalled();
     expect(showToast).toHaveBeenCalledWith(speleoReason, 'edit-disabled', 'warning');
   });
+
+  it('clears a late refusal banner if SpeleoDB editing rights return while the dialog stays open', async () => {
+    setSurfaceElevation = vi.fn(
+      async (): Promise<CommandResult> =>
+        ({
+          success: false,
+          error: 'EDIT_DISABLED: Set entrance elevation is disabled: this SpeleoDB project is open read-only.',
+        }) as CommandResult,
+    );
+    useProjectStore.setState({ setSurfaceElevation });
+    useSpeleoStore.setState({ link: { editState: 'editing' } as never, projectLinkKind: 'remote' });
+
+    const { rerender } = render(<Dialog />);
+    const input = await screen.findByTestId('project-settings-elevation');
+    fireEvent.change(input, { target: { value: '55' } });
+    await userEvent.click(screen.getByTestId('project-settings-save'));
+    expect(screen.getByTestId('project-settings-readonly-notice')).toBeVisible();
+
+    // Store reconciles to read-only, then later status refresh restores editing.
+    useSpeleoStore.setState({ link: { editState: 'read-only' } as never, projectLinkKind: 'remote' });
+    rerender(<Dialog />);
+    expect(screen.getByTestId('project-settings-readonly-notice')).toBeVisible();
+
+    useSpeleoStore.setState({ link: { editState: 'editing' } as never, projectLinkKind: 'remote' });
+    rerender(<Dialog />);
+    expect(screen.queryByTestId('project-settings-readonly-notice')).toBeNull();
+  });
 });

@@ -1,8 +1,8 @@
 /**
- * Regression tests for #841 C5: keyboard Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z
- * respect project-level read-only restrictions (newer-version file and linked
- * SpeleoDB project without write lock), showing one deduplicated notice without
- * firing doomed undo/redo IPC calls or shortcut feedback toasts.
+ * Regression tests: keyboard Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z respect
+ * project-level read-only restrictions (newer-version file and linked SpeleoDB
+ * project without write lock), showing one deduplicated notice without firing
+ * doomed undo/redo IPC calls or shortcut feedback toasts.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';

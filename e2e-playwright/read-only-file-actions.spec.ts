@@ -118,7 +118,7 @@ test.describe('a file made with a newer Stalagmight', () => {
     expect(await saveCalls(page)).toBe(savesBefore);
 
     // Local settings disables name, elevation, validation inputs, and Save with
-    // clear read-only reasons (#841 C5).
+    // clear read-only reasons.
     await page.getByTestId('app-menu-trigger').click();
     await page.getByTestId('project-menu-project-settings').click();
     await expect(page.getByTestId('project-settings-dialog')).toBeVisible();
