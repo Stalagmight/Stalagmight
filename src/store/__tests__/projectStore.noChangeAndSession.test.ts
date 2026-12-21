@@ -227,6 +227,30 @@ describe('issue #841 C2 - no_change results, session guards, and closed-project 
       expect(useProjectStore.getState().isDirty).toBe(true);
       expect(markForwardEdit).toHaveBeenCalledTimes(1);
     });
+
+    it('suppresses failure toasts and refresh when an edit failure arrives after switching projects', async () => {
+      const pending = deferred<unknown>();
+      invokeIpcMock.mockImplementation(async (cmd: string) => {
+        if (cmd === 'apply_cave_section_color') return pending.promise;
+        return null;
+      });
+
+      const run = useProjectStore.getState().applyCaveSectionColor(1);
+      await vi.waitFor(() =>
+        expect(invokeIpcMock).toHaveBeenCalledWith('apply_cave_section_color', expect.anything(), expect.anything()),
+      );
+
+      useProjectStore.setState({
+        project: makeProject('B'),
+        projectOpenGeneration: 11,
+        isDirty: false,
+      } as never);
+      pending.resolve({ success: false, warnings: [], error: 'EDIT_DISABLED: read-only', line_ids: [] });
+      await run;
+
+      expect(refreshProjectState).not.toHaveBeenCalled();
+      expect(showToast).not.toHaveBeenCalled();
+    });
   });
 
   describe('delayed undo and redo replies across session changes', () => {
@@ -485,6 +509,32 @@ describe('issue #841 C2 - no_change results, session guards, and closed-project 
         expect.anything(),
         expect.anything(),
       );
+    });
+
+    it('still renames a closed project when the currently open project is unsaved (file_path: null)', async () => {
+      useProjectStore.setState({
+        project: makeProject('A', null),
+        projectOpenGeneration: 10,
+        isDirty: false,
+      } as never);
+      invokeIpcMock.mockResolvedValue({
+        success: true,
+        warnings: [],
+        error: null,
+        line_ids: [],
+        no_change: true,
+      });
+
+      const result = await useProjectStore.getState().setProjectNameForPath('/caves/Closed.stalx', 'Renamed Closed');
+
+      expect(result.success).toBe(true);
+      expect(invokeIpcMock).toHaveBeenCalledWith(
+        'set_project_name_for_path',
+        { path: '/caves/Closed.stalx', name: 'Renamed Closed' },
+        expect.anything(),
+      );
+      expect(useProjectStore.getState().isDirty).toBe(false);
+      expect(refreshProjectState).not.toHaveBeenCalled();
     });
   });
 });

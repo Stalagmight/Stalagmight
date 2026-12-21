@@ -664,17 +664,12 @@ pub struct CommandResult {
     /// above.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub identities: Option<crate::models::IdentityNotice>,
-    /// Set when the command succeeded without changing the open project (for
-    /// example: reapplying a section's colour when every line already carries
-    /// it, saving unchanged settings, an empty import, or renaming a closed
-    /// project file). The frontend uses this to avoid falsely marking the open
-    /// project dirty, arming autosave (which on a 0.6.0 file would convert it),
-    /// calling SpeleoDB `markForwardEdit()`, or refreshing unchanged state.
+    /// Set when the command succeeded without changing the open project (e.g.,
+    /// reapplying an unchanged colour, unchanged settings, empty import, or
+    /// renaming a closed file), so the frontend skips dirty/autosave/refresh.
     ///
-    /// `Option<bool>`, only ever `Some(true)`, for the same wire contract as
-    /// `session_closed` and `speleodb_unpushed_cleared`: `skip_serializing_if`
-    /// keeps the key absent when the open project changed, and `Option` makes
-    /// ts-rs emit `no_change?: boolean`.
+    /// `Option<bool>`, only ever `Some(true)`, so `skip_serializing_if` keeps
+    /// the key absent on real edits and ts-rs emits `no_change?: boolean`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub no_change: Option<bool>,
 }

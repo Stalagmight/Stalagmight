@@ -315,25 +315,19 @@ impl AppState {
                 return failure;
             }
         };
-        let changed = recorded.changed || !carried.is_empty();
-        if !recorded.changed && !carried.is_empty() {
-            self.bump_revision();
-            self.with_file(|file| file.dirty = true);
-            self.mark_remote_forward_edit();
-        }
-        let report = recorded.value;
-        tracing::info!(
-            lines = report.summary.line_map.len(),
-            ignores = carried.len(),
-            renamed_uuids = report.summary.shot_uuid_renames.len(),
-            purpose = "add a project file into the open project",
-            "Added a .stalx file's survey to the open project"
-        );
-        let receipt = add_receipt(&label, &source, &report);
-        CommandResult::success()
-            .with_changed(changed)
-            .with_line_ids(report.summary.new_lines())
-            .with_import_receipt(receipt)
+        recorded.into_result(|report| {
+            tracing::info!(
+                lines = report.summary.line_map.len(),
+                ignores = carried.len(),
+                renamed_uuids = report.summary.shot_uuid_renames.len(),
+                purpose = "add a project file into the open project",
+                "Added a .stalx file's survey to the open project"
+            );
+            let receipt = add_receipt(&label, &source, &report);
+            CommandResult::success()
+                .with_line_ids(report.summary.new_lines())
+                .with_import_receipt(receipt)
+        })
     }
 
     /// Add `ignores` to the open file's ignores, keeping one already held

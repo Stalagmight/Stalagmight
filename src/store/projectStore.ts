@@ -702,17 +702,14 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         // Mirror both the SpeleoDB dirty bit and forward-edit mark for linked copies.
         useSpeleoStore.getState().markForwardEdit();
       } else {
-        if (!lostSession(issued)) {
-          await get().refreshProjectState();
-        }
+        if (lostSession(issued)) return result;
+        await get().refreshProjectState();
+        if (lostSession(issued)) return result;
         if (isReverifyDivergedError(result.error)) {
-          if (!lostSession(issued)) {
-            useSpeleoStore.getState().notifyReverifyDivergence();
-          }
+          useSpeleoStore.getState().notifyReverifyDivergence();
         } else {
           const current = get();
-          const projectChanged = lostSession(issued)
-            || (issued.openPath !== null && current.project?.file_path !== issued.openPath);
+          const projectChanged = issued.openPath !== null && current.project?.file_path !== issued.openPath;
           surfaceCommandFailure(result.error, {
             command,
             args,
@@ -2030,8 +2027,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
 
   setProjectNameForPath: async (path: string, name: string) => {
     const issued = captureCommandSession(get());
+    const hadOpenProject = issued.projectKey !== null || issued.openPath !== null;
     return runSerialized(async () => {
-      if (lostSession(issued) || (issued.openPath === null && get().project !== null)) {
+      if (lostSession(issued) || (!hadOpenProject && get().project !== null)) {
         return emptyCommandResult(false, PROJECT_CHANGED);
       }
       const result = await invokeIpc<CommandResult>(
@@ -2040,7 +2038,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         { purpose: 'rename a recent project', fields: { path } },
       );
       if (result.success) {
-        const hadOpenProject = issued.projectKey !== null || issued.openPath !== null;
         if (!result.no_change && hadOpenProject && !lostSession(issued) && get().project !== null) {
           await get().refreshProjectState();
           if (!lostSession(issued) && get().project !== null) {
