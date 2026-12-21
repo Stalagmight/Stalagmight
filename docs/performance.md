@@ -689,11 +689,12 @@ geometry on the same binary, zero-intermediate-wire, lazy-frontend path:
      never capturing msgpack buffer subviews so the raw wire `ArrayBuffer` is
      eligible for GC immediately.
    - Edit aftermath (`beforeSurveyEdit`, `applyEditAftermath`), station detail
-     navigation (`StationDetail`, `StationOtherLineShots`), map filters and
-     `fitToLine` (`MapCanvas.tsx`), and Plan-mode picking
-     (`nearestReachableStationRef`) read SoA columns directly so edits,
-     undo/redo, selections, and mode switches preserve `shotMaterialization.count === 0`
-     and avoid eager `Station` proxy iteration.
+     navigation (`StationDetail`, `StationOtherLineShots`), `DataTable` when on
+     the Stations tab or without anchored drafts, map filters and `fitToLine`
+     (`MapCanvas.tsx`), and Plan-mode picking (`nearestReachableStationRef`)
+     read SoA columns directly so edits, undo/redo, selections, and mode
+     switches preserve `shotMaterialization.count === 0` and avoid eager
+     `Station` proxy iteration.
 
 Run the P1 Rust benchmark in release with:
 
