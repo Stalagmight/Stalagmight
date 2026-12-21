@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { currentIdentityLabels } from '../../hooks/useIdentityLabels';
@@ -13,7 +14,9 @@ export default function CommentOverlay() {
   const { t } = useTranslation();
   const commentTarget = useUIStore((s) => s.commentTarget);
   const clearCommentTarget = useUIStore((s) => s.clearCommentTarget);
-  const { updateStationComment, updateShot } = useProjectStore();
+  const { updateStationComment, updateShot } = useProjectStore(
+    useShallow((s) => ({ updateStationComment: s.updateStationComment, updateShot: s.updateShot })),
+  );
 
   const [value, setValue] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);

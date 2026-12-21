@@ -8,6 +8,8 @@
  * closure with a station the user cannot see.
  */
 import type { Coordinates, StationRef } from '../../types/project';
+import { surveyDataOfStationArray } from '../../types/survey-index';
+import { findStation } from '../../utils/findStation';
 
 export interface ScreenPoint {
   x: number;
@@ -34,6 +36,38 @@ export function nearestSnapStation<S extends SnapCandidate>(
 ): StationRef | null {
   let nearest: StationRef | null = null;
   let nearestDist = Infinity;
+  const data = Array.isArray(stations)
+    ? surveyDataOfStationArray(stations as readonly SnapCandidate[])
+    : null;
+  if (data) {
+    const lineIds = data.stationLineIds;
+    const indices = data.stationIndices;
+    const coords = data.stationCoords;
+    const count = data.stationCount;
+    const scratchRef: StationRef = { line_id: 0, station_index: 0 };
+    const scratchCoords: Coordinates = { x: 0, y: 0, z: 0 };
+    const scratch = { station_ref: scratchRef, coordinates: scratchCoords } as unknown as S;
+    for (let g = 0; g < count; g++) {
+      const lineId = lineIds[g]!;
+      if (hiddenLines.has(lineId)) continue;
+      scratchRef.line_id = lineId;
+      scratchRef.station_index = indices[g]!;
+      if (skip(scratch)) continue;
+      const base = g * 3;
+      scratchCoords.x = coords[base]!;
+      scratchCoords.y = coords[base + 1]!;
+      scratchCoords.z = coords[base + 2]!;
+      const sp = toScreen(scratch);
+      const dx = sp.x - point.x;
+      const dy = sp.y - point.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < threshold && dist < nearestDist) {
+        nearestDist = dist;
+        nearest = { line_id: lineId, station_index: scratchRef.station_index };
+      }
+    }
+    return nearest;
+  }
   for (const st of stations) {
     if (hiddenLines.has(st.station_ref.line_id) || skip(st)) continue;
     const sp = toScreen(st);
@@ -59,7 +93,5 @@ export function heldSnapStation<S extends SnapCandidate>(
   hiddenLines: ReadonlySet<number>,
 ): S | undefined {
   if (hiddenLines.has(target.line_id)) return undefined;
-  return stations.find(
-    (s) => s.station_ref.line_id === target.line_id && s.station_ref.station_index === target.station_index,
-  );
+  return findStation(stations, target.line_id, target.station_index);
 }

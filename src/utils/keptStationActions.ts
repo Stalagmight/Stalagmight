@@ -17,6 +17,7 @@ import type { LoopClosure, Station, StationRef } from '../types/project';
 import type { DetachLinePreview } from '../types/ipc/DetachLinePreview';
 import type { RemoveClosureNaming } from '../types/ipc/RemoveClosureNaming';
 import { sameClosureId, type ClosureId } from './closures';
+import { findStation } from './findStation';
 import { invokeIpc } from './ipc';
 import { projectIdentityKey } from './projectIdentity';
 import { TOAST_KEYS } from './toastKeys';
@@ -41,7 +42,7 @@ function resolveClosurePartner(
     if (sameStationRef(closure.station_a, anchorStation)) return closure.station_b;
     if (sameStationRef(closure.station_b, anchorStation)) return closure.station_a;
     // Anchor is another slot of a junction merged with one of the closure's ends.
-    const anchorEntry = stations.find((s) => sameStationRef(s.station_ref, anchorStation));
+    const anchorEntry = findStation(stations, anchorStation.line_id, anchorStation.station_index);
     if (anchorEntry?.merged_with?.some((m) => sameStationRef(m, closure.station_a))) {
       return closure.station_b;
     }
@@ -50,7 +51,7 @@ function resolveClosurePartner(
     }
     return closure.station_a;
   }
-  const anchorEntry = stations.find((s) => sameStationRef(s.station_ref, anchorStation));
+  const anchorEntry = findStation(stations, anchorStation.line_id, anchorStation.station_index);
   const fromStation =
     anchorEntry?.closures_with?.find(
       (c) => !c.is_transitive && sameClosureId(c.closure_id, closureId) && !sameStationRef(c.station_ref, anchorStation),

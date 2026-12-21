@@ -1,6 +1,7 @@
 import { useEffect, useRef, useCallback } from 'react';
 import * as maplibregl from 'maplibre-gl';
-import { metersToMapCoords } from '../../utils/coordinates';
+import { useShallow } from 'zustand/react/shallow';
+import { getBoundsFromStationCoords, metersToMapCoords } from '../../utils/coordinates';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { hasLiveStyle, BOTTOM_SURVEY_LAYERS } from './mapUtils';
@@ -25,26 +26,38 @@ export default function GridOverlay({ map, gpsOrigin }: GridOverlayProps) {
   const gridSpacing = useUIStore((s) => s.gridSpacing);
   // Subscribe to resolvedTheme so gridColor re-reads the CSS variable on theme change
   useUIStore((s) => s.resolvedTheme);
-  const { stations } = useProjectStore();
+  const { stations, surveyData } = useProjectStore(
+    useShallow((s) => ({ stations: s.stations, surveyData: s.surveyData })),
+  );
 
   const gridColor = getThemeColor('--cc-grid-default');
 
   // Generate grid GeoJSON based on current station bounds
   const generateGridGeoJSON = useCallback((): GeoJSON.FeatureCollection => {
-    if (stations.length === 0) {
+    const hasSurveyCoords = surveyData !== null && surveyData.stationCount > 0;
+    if (!hasSurveyCoords && stations.length === 0) {
       return { type: 'FeatureCollection', features: [] };
     }
 
-    // Calculate bounds from stations
+    // Calculate bounds directly from SoA coordinates when available to avoid
+    // materializing lazy Station objects on every grid rebuild.
     let minX = Infinity, maxX = -Infinity;
     let minY = Infinity, maxY = -Infinity;
 
-    for (const station of stations) {
-      const { x, y } = station.coordinates;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
+    if (hasSurveyCoords) {
+      const b = getBoundsFromStationCoords(surveyData.stationCoords);
+      minX = b.minX;
+      maxX = b.maxX;
+      minY = b.minY;
+      maxY = b.maxY;
+    } else {
+      for (const station of stations) {
+        const { x, y } = station.coordinates;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
     }
 
     // Expand bounds generously so grid extends well beyond the survey
@@ -93,7 +106,7 @@ export default function GridOverlay({ map, gpsOrigin }: GridOverlayProps) {
     }
 
     return { type: 'FeatureCollection', features };
-  }, [stations, gridSpacing, gpsOrigin]);
+  }, [stations, surveyData, gridSpacing, gpsOrigin]);
 
   // Add/update grid layer
   useEffect(() => {

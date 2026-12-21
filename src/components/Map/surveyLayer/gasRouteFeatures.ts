@@ -8,6 +8,7 @@ import type { RouteLeg } from '../../../types/ipc.generated';
 import type { GpsOrigin } from '../../../types/config';
 import type { Station, StationRef } from '../../../types/project';
 import { metersToMapCoords } from '../../../utils/coordinates';
+import { findStation } from '../../../utils/findStation';
 
 export function gasRouteFeatures(
   legs: readonly (RouteLeg & { color: string })[],
@@ -15,19 +16,23 @@ export function gasRouteFeatures(
   hiddenLines: ReadonlySet<number>,
   gpsOrigin: GpsOrigin | null,
 ) {
-  // Index the stations once (keyed by line:index) so the per-leg endpoint lookups are O(1) -
-  // the route can be long and this re-runs after every setData() rebuild, so a linear scan per
-  // endpoint would be quadratic on large surveys.
-  const coordByRef = new Map<string, [number, number]>();
-  for (const s of stations) {
-    if (hiddenLines.has(s.station_ref.line_id)) continue;
-    coordByRef.set(
-      `${s.station_ref.line_id}:${s.station_ref.station_index}`,
-      metersToMapCoords(s.coordinates.x, s.coordinates.y, gpsOrigin) as [number, number],
-    );
-  }
-  const coordFor = (ref: StationRef): [number, number] | null =>
-    coordByRef.get(`${ref.line_id}:${ref.station_index}`) ?? null;
+  if (legs.length === 0) return [];
+  // Resolve only the route's endpoints via the cached station index, caching
+  // projected coordinates per unique route vertex so consecutive legs sharing a
+  // station project it once without scanning or materializing unrelated stations.
+  const coordCache = new Map<string, [number, number] | null>();
+  const coordFor = (ref: StationRef): [number, number] | null => {
+    if (hiddenLines.has(ref.line_id)) return null;
+    const key = `${ref.line_id}:${ref.station_index}`;
+    const cached = coordCache.get(key);
+    if (cached !== undefined) return cached;
+    const st = findStation(stations, ref.line_id, ref.station_index);
+    const coord = st
+      ? (metersToMapCoords(st.coordinates.x, st.coordinates.y, gpsOrigin) as [number, number])
+      : null;
+    coordCache.set(key, coord);
+    return coord;
+  };
   return legs.flatMap((leg) => {
     const from = coordFor(leg.from);
     const to = coordFor(leg.to);

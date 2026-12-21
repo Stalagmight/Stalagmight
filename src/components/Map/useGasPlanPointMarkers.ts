@@ -7,6 +7,7 @@ import { useUIStore } from '../../store/uiStore';
 import type { GpsOrigin } from '../../types/config';
 import type { Station, StationRef } from '../../types/project';
 import { metersToMapCoords } from '../../utils/coordinates';
+import { findStation, getZeroDatumStations } from '../../utils/findStation';
 
 /**
  * The Plan workspace's *point* markers: the zero-datum stars, the ordered way points, and the
@@ -39,22 +40,19 @@ interface GasPlanPointMarkersOptions {
 /**
  * A `line:index` -> screen-position lookup over the active stations.
  *
- * Built ONCE per effect run rather than scanning per point: `activeStations` is the whole station
- * graph (tens of thousands on a real survey), and the marked-point effect re-runs on every
- * keystroke of a label, so a per-point `.find()` would be a full scan per character typed.
+ * Uses the WeakMap-cached `(line_id, station_index)` index so looking up a
+ * handful of waypoints or marked points touches only those stations in O(1)
+ * instead of materializing and projecting all stations on every keystroke.
  */
 function lngLatIndex(
   stations: Station[],
   gpsOrigin: GpsOrigin | null,
 ): (ref: StationRef) => [number, number] | null {
-  const byKey = new Map<string, [number, number]>();
-  for (const s of stations) {
-    byKey.set(
-      `${s.station_ref.line_id}:${s.station_ref.station_index}`,
-      metersToMapCoords(s.coordinates.x, s.coordinates.y, gpsOrigin) as [number, number],
-    );
-  }
-  return (ref) => byKey.get(`${ref.line_id}:${ref.station_index}`) ?? null;
+  return (ref) => {
+    const s = findStation(stations, ref.line_id, ref.station_index);
+    if (!s) return null;
+    return metersToMapCoords(s.coordinates.x, s.coordinates.y, gpsOrigin) as [number, number];
+  };
 }
 
 /**
@@ -138,8 +136,7 @@ export function useGasPlanPointMarkers({
     for (const m of datumMarkersRef.current) m.remove();
     datumMarkersRef.current = [];
     if (!map || !mapLoaded || !showGasPlan) return undefined;
-    for (const st of activeStations) {
-      if (!st.is_zero_datum) continue;
+    for (const st of getZeroDatumStations(activeStations)) {
       const lngLat = metersToMapCoords(st.coordinates.x, st.coordinates.y, gpsOrigin) as [
         number,
         number,
