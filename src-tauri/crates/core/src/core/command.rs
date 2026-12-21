@@ -664,6 +664,19 @@ pub struct CommandResult {
     /// above.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub identities: Option<crate::models::IdentityNotice>,
+    /// Set when the command succeeded without changing the open project (for
+    /// example: reapplying a section's colour when every line already carries
+    /// it, saving unchanged settings, an empty import, or renaming a closed
+    /// project file). The frontend uses this to avoid falsely marking the open
+    /// project dirty, arming autosave (which on a 0.6.0 file would convert it),
+    /// calling SpeleoDB `markForwardEdit()`, or refreshing unchanged state.
+    ///
+    /// `Option<bool>`, only ever `Some(true)`, for the same wire contract as
+    /// `session_closed` and `speleodb_unpushed_cleared`: `skip_serializing_if`
+    /// keeps the key absent when the open project changed, and `Option` makes
+    /// ts-rs emit `no_change?: boolean`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub no_change: Option<bool>,
 }
 
 /// What one holder-checked release of the open project's lock came to (see
@@ -760,6 +773,7 @@ impl CommandResult {
             legacy_converted: None,
             speleodb_unpushed_cleared: None,
             identities: None,
+            no_change: None,
         }
     }
 
@@ -782,6 +796,7 @@ impl CommandResult {
             legacy_converted: None,
             speleodb_unpushed_cleared: None,
             identities: None,
+            no_change: None,
         }
     }
 
@@ -796,6 +811,26 @@ impl CommandResult {
     pub fn with_identities(mut self, notice: crate::models::IdentityNotice) -> Self {
         self.identities = (!notice.is_empty()).then_some(notice);
         self
+    }
+
+    /// Record that this command succeeded without changing the open project.
+    /// `Some(false)` is never produced; use [`Self::with_changed`] when the
+    /// verdict is a boolean.
+    #[must_use]
+    pub fn with_no_change(mut self) -> Self {
+        self.no_change = Some(true);
+        self
+    }
+
+    /// Keep `no_change` absent when `changed` is `true`, or stamp `Some(true)`
+    /// when `changed` is `false`.
+    #[must_use]
+    pub fn with_changed(self, changed: bool) -> Self {
+        if changed {
+            self
+        } else {
+            self.with_no_change()
+        }
     }
 
     /// Attach a created line ID to this result.
@@ -1773,6 +1808,7 @@ mod tests {
             "unlinked_copy_path",
             "reversed_lines",
             "import_receipt",
+            "no_change",
         ] {
             assert!(
                 !empty.contains_key(absent),
@@ -1801,6 +1837,23 @@ mod tests {
         assert!(
             decl.contains("line_ids: Array<number>"),
             "line_ids must stay a required array to match the wire above: {decl}"
+        );
+        assert!(
+            decl.contains("no_change?: boolean"),
+            "no_change must generate as an optional boolean: {decl}"
+        );
+        let unchanged = CommandResult::success().with_no_change();
+        let unchanged_json = serde_json::to_string(&unchanged).unwrap();
+        assert!(
+            unchanged_json.contains("\"no_change\":true"),
+            "no_change: Some(true) must serialize on the wire: {unchanged_json}"
+        );
+        let back_unchanged: CommandResult = serde_json::from_str(&unchanged_json).unwrap();
+        assert_eq!(back_unchanged.no_change, Some(true));
+        assert_eq!(CommandResult::success().with_changed(true).no_change, None);
+        assert_eq!(
+            CommandResult::success().with_changed(false).no_change,
+            Some(true)
         );
         assert!(
             decl.contains("reversed_lines?:"),

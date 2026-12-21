@@ -308,13 +308,19 @@ impl AppState {
                 Ok(report)
             },
         );
-        let report = match outcome {
-            Ok(report) => report,
+        let recorded = match outcome {
+            Ok(recorded) => recorded,
             Err(failure) => {
                 self.drop_carried_ignores(&carried);
                 return failure;
             }
         };
+        let changed = recorded.changed || !carried.is_empty();
+        if !recorded.changed && !carried.is_empty() {
+            self.with_file(|file| file.dirty = true);
+            self.mark_remote_forward_edit();
+        }
+        let report = recorded.value;
         tracing::info!(
             lines = report.summary.line_map.len(),
             ignores = carried.len(),
@@ -324,6 +330,7 @@ impl AppState {
         );
         let receipt = add_receipt(&label, &source, &report);
         CommandResult::success()
+            .with_changed(changed)
             .with_line_ids(report.summary.new_lines())
             .with_import_receipt(receipt)
     }

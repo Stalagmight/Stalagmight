@@ -71,15 +71,15 @@ async function sectionOfLine(page: Page, id: number): Promise<number | null> {
   );
 }
 
-async function createSection(page: Page, name: string, members: number[]): Promise<number> {
+async function createSection(page: Page, name: string, members: number[], color = '#22aa66'): Promise<number> {
   return page.evaluate(
-    async ([n, ids]) => {
+    async ([n, ids, c]) => {
       const result = await (window as unknown as E2EWindow).__E2E_TEST__.projectStore
         .getState()
-        .createCaveSection(n, '#22aa66', ids);
+        .createCaveSection(n, c, ids);
       return result.cave_section_id ?? -1;
     },
-    [name, members] as const,
+    [name, members, color] as const,
   );
 }
 
@@ -592,5 +592,33 @@ test.describe('Sections (groups of lines)', () => {
     // The line detail names its Section.
     await page.getByTestId(`line-row-${fresh}`).click();
     await expect(page.getByTestId('line-detail-section')).toContainText('Upper level');
+  });
+
+  test('Apply Color to Lines keeps a clean project clean when every line already matches (#841 C2)', async ({ page }) => {
+    const ids = await setup(page);
+    const blueSection = await createSection(page, 'Blue Section', [ids.Main!], '#2563eb');
+
+    // First apply gives the line the section colour (#2563eb) and marks dirty.
+    await page.getByTestId(`section-header-${blueSection}`).click({ button: 'right' });
+    await page.getByRole('button', { name: 'Apply Color to Lines' }).click();
+    await expect.poll(() =>
+      page.evaluate((lineId) => {
+        const p = (window as unknown as { __E2E_TEST__: { projectStore: { getState: () => { project: { lines: Array<{ id: number; color: string }> } } } } }).__E2E_TEST__.projectStore.getState().project;
+        return p.lines.find((l) => l.id === lineId)?.color;
+      }, ids.Main!),
+    ).toBe('#2563eb');
+
+    // Mark saved/clean, then reapply the exact same section colour.
+    await page.evaluate(() => {
+      (window as unknown as { __E2E_TEST__: { projectStore: { setState: (s: unknown) => void } } }).__E2E_TEST__.projectStore.setState({ isDirty: false });
+    });
+    await page.getByTestId(`section-header-${blueSection}`).click({ button: 'right' });
+    await page.getByRole('button', { name: 'Apply Color to Lines' }).click();
+
+    await expect.poll(() =>
+      page.evaluate(() =>
+        (window as unknown as { __E2E_TEST__: { projectStore: { getState: () => { isDirty: boolean } } } }).__E2E_TEST__.projectStore.getState().isDirty,
+      ),
+    ).toBe(false);
   });
 });
