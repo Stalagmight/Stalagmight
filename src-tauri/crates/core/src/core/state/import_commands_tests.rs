@@ -1806,8 +1806,8 @@ fn synthetic_compass_survey(name: &str, rows: &str) -> String {
     )
 }
 
-/// #839 I1 end-to-end: importing a single continuous Compass loop creates 1 real
-/// loop closure on the imported line with zero skipped-closure warnings.
+/// Importing a single continuous Compass loop creates 1 loop closure on the
+/// imported line with zero skipped-closure warnings.
 #[test]
 fn compass_i1_single_line_loop_creates_closure_end_to_end() {
     use crate::parsers::compass::{
@@ -1868,9 +1868,9 @@ fn compass_i1_single_line_loop_creates_closure_end_to_end() {
     assert!(project.validate().is_empty(), "{:?}", project.validate());
 }
 
-/// #839 I2 end-to-end: Compass anchored-second-line junctions (2-way in both
-/// orders and 3-way) join at the shared station with 0 closures requested, 0
-/// created, and no skipped-closure warning, while a genuine loop still creates 1.
+/// Compass anchored-second-line junctions (2-way in both orders and 3-way) join
+/// into one connected component at the shared station with 0 closures requested,
+/// 0 created, and no skipped-closure warning, while a genuine loop creates 1.
 #[test]
 fn compass_i2_anchored_junction_has_zero_spurious_closures_end_to_end() {
     use crate::parsers::compass::{
@@ -1945,6 +1945,25 @@ fn compass_i2_anchored_junction_has_zero_spurious_closures_end_to_end() {
         let project = guard.as_ref().unwrap();
         assert_eq!(project.lines().len(), expected_lines, "{tag}");
         assert_eq!(project.closures.len(), expected_closures as usize, "{tag}");
+        let topology = project.topology();
+        let first_station = project.lines()[0].start;
+        for line in project.lines() {
+            assert!(
+                topology.connected(first_station, line.start),
+                "{tag}: every imported line must be in one connected component"
+            );
+        }
+        if expected_closures == 0 {
+            let shared_junctions = project
+                .stations
+                .keys()
+                .filter(|&&sid| topology.lines_of(sid).len() == expected_lines)
+                .count();
+            assert_eq!(
+                shared_junctions, 1,
+                "{tag}: all {expected_lines} lines must meet at one shared junction station"
+            );
+        }
         assert!(
             project.validate().is_empty(),
             "{tag}: {:?}",
@@ -1953,8 +1972,8 @@ fn compass_i2_anchored_junction_has_zero_spurious_closures_end_to_end() {
     }
 }
 
-/// #839 I1+I2 end-to-end for Walls: anchored junctions in both orders and 3-way
-/// emit 0 closures and 0 warnings, while intra-line and cross-line loops create 1.
+/// Walls anchored junctions in both orders and 3-way join at the shared station
+/// with 0 closures and 0 warnings, while intra-line and cross-line loops create 1.
 #[test]
 fn walls_i1_and_i2_closures_end_to_end() {
     use crate::parsers::walls::{convert_walls_to_import_configs, parse_walls, WallsImportOptions};
@@ -2026,10 +2045,155 @@ fn walls_i1_and_i2_closures_end_to_end() {
         let project = guard.as_ref().unwrap();
         assert_eq!(project.lines().len(), expected_lines, "{tag}");
         assert_eq!(project.closures.len(), expected_closures as usize, "{tag}");
+        let topology = project.topology();
+        let first_station = project.lines()[0].start;
+        for line in project.lines() {
+            assert!(
+                topology.connected(first_station, line.start),
+                "{tag}: every imported line must be in one connected component"
+            );
+        }
+        if expected_closures == 0 {
+            let shared_junctions = project
+                .stations
+                .keys()
+                .filter(|&&sid| topology.lines_of(sid).len() == expected_lines)
+                .count();
+            assert_eq!(
+                shared_junctions, 1,
+                "{tag}: all {expected_lines} lines must meet at one shared junction station"
+            );
+        }
         assert!(
             project.validate().is_empty(),
             "{tag}: {:?}",
             project.validate()
         );
     }
+}
+
+/// An intra-line loop joined to an anchored sibling line keeps closure ownership
+/// on the loop line so detaching it from the junction preserves its loop closure,
+/// and a partial import that refuses the sibling line still lands the loop closure.
+#[test]
+fn intra_line_loop_attached_to_anchored_line_survives_detach_and_refused_anchor() {
+    use crate::parsers::compass::{
+        convert_compass_to_import_configs, parse_compass, CompassImportOptions,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let dat = dir.path().join("combo.dat");
+    std::fs::write(
+        &dat,
+        format!(
+            "{}{}",
+            synthetic_compass_survey(
+                "Loop",
+                "B X 20.00 30.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                 X Y 20.00 150.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                 Y B 19.00 270.00 0.00 1.00 1.00 1.00 1.00\r\n",
+            ),
+            synthetic_compass_survey("Right", "B C 15.00 180.00 0.00 1.00 1.00 1.00 1.00\r\n"),
+        ),
+    )
+    .unwrap();
+    let mak = dir.path().join("combo.mak");
+    std::fs::write(
+        &mak,
+        "@500000.0,2200000.0,10.0,16,0.0;\r\n\
+         &WGS 1984;\r\n\
+         $16;\r\n\
+         #combo.dat, C[m,500000.0,2200000.0,10.0];\r\n",
+    )
+    .unwrap();
+
+    // Case 1: Detaching Loop from Right keeps Loop's intra-line closure intact.
+    let parsed = parse_compass(&mak).unwrap();
+    let (lines, closures, warnings) =
+        convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let state = new_state();
+    let res = state.execute_import_lines(
+        lines.clone(),
+        closures.clone(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(res.success, "{:?}", res.error);
+    let (loop_id, right_id) = {
+        let guard = state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        let loop_line = project
+            .lines()
+            .iter()
+            .find(|l| l.name.as_deref() == Some("Loop"))
+            .expect("Loop line");
+        let right_line = project
+            .lines()
+            .iter()
+            .find(|l| l.name.as_deref() == Some("Right"))
+            .expect("Right line");
+        assert_eq!(project.closures.len(), 1);
+        assert_eq!(project.closures[0].a_via, Some(loop_line.id));
+        assert_eq!(project.closures[0].b_via, Some(loop_line.id));
+        (loop_line.id, right_line.id)
+    };
+
+    let detach = state.execute(Command::UnmergeStations {
+        station_ref: StationRef::new(loop_id, 0),
+        renames: None,
+        rest_keep: None,
+    });
+    assert!(detach.success, "detach failed: {:?}", detach.error);
+    {
+        let guard = state.project.lock().unwrap();
+        let project = guard.as_ref().unwrap();
+        let topology = project.topology();
+        let loop_line = project.line(loop_id).expect("Loop line");
+        let right_line = project.line(right_id).expect("Right line");
+        assert!(
+            !topology.connected(loop_line.start, right_line.start),
+            "detaching Loop must separate it from Right instead of promoting its closure into a merge"
+        );
+        assert_eq!(
+            project.closures.len(),
+            1,
+            "Loop must retain its intra-line loop closure after detaching from Right"
+        );
+        assert!(project.validate().is_empty(), "{:?}", project.validate());
+    }
+
+    // Case 2: If Right is refused during partial import, Loop floats and still keeps its closure.
+    let mut partial_lines = lines;
+    for line in &mut partial_lines {
+        if line.name.as_deref() == Some("Right") {
+            line.shots[0].length = crate::models::survey::MAX_MEASUREMENT_M + 10.0;
+        }
+    }
+    let partial_state = new_state();
+    let partial_res = partial_state.execute_import_lines(
+        partial_lines,
+        closures,
+        None,
+        Vec::new(),
+        Vec::new(),
+        VirtualShotMode::Auto,
+    );
+    assert!(partial_res.success, "{:?}", partial_res.error);
+    let receipt = partial_res.import_receipt.expect("import receipt");
+    assert_eq!(receipt.lines_imported, 1);
+    assert_eq!(receipt.closures_requested, 1);
+    assert_eq!(receipt.closures_created, 1);
+    assert!(
+        !receipt.warnings.iter().any(|w| w.contains("loop closure")),
+        "unexpected closure warning: {:?}",
+        receipt.warnings
+    );
+    let guard = partial_state.project.lock().unwrap();
+    let project = guard.as_ref().unwrap();
+    assert_eq!(project.lines().len(), 1);
+    assert_eq!(project.closures.len(), 1);
+    assert!(project.validate().is_empty(), "{:?}", project.validate());
 }

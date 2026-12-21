@@ -654,7 +654,7 @@ pub fn convert_walls_to_import_configs(
     );
 
     // Pass 2c: loop closures for shared stations not already unified by
-    // spanning-tree placement (#839 I1/I2).
+    // spanning-tree placement.
     let closures = crate::parsers::chain_closures::build_chain_closures(
         chains.iter().enumerate().map(|(ci, chain)| {
             (

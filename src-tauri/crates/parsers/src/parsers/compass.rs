@@ -1726,7 +1726,7 @@ pub fn convert_compass_to_import_configs(
 
     // Pass 2c: emit loop closures for shared stations not already unified by
     // spanning-tree placement (including intra-line loops where one chain
-    // revisits an earlier station on itself, #839 I1/I2).
+    // revisits an earlier station on itself).
     let closures = crate::parsers::chain_closures::build_chain_closures(
         chains.iter().enumerate().map(|(ci, chain)| {
             (
@@ -3481,8 +3481,8 @@ mod tests {
         )
     }
 
-    /// #839 I1: a single continuous Compass line that returns to its starting
-    /// station must emit an intra-line loop closure; an open chain must emit 0.
+    /// A single continuous Compass line that returns to its starting station
+    /// must emit an intra-line loop closure; an open chain must emit 0.
     #[test]
     fn i1_single_line_loop_emits_intra_line_closure() {
         let dir = tempfile::tempdir().unwrap();
@@ -3536,9 +3536,9 @@ mod tests {
         );
     }
 
-    /// #839 I2: when placement starts from an anchored later line and joins an
-    /// earlier line at a shared junction, Compass must emit 0 redundant closures
-    /// in both survey orders and for 3-way junctions.
+    /// When placement starts from an anchored later line and joins an earlier
+    /// line at a shared junction, Compass must emit 0 redundant closures in
+    /// both survey orders and for 3-way junctions.
     #[test]
     fn i2_anchored_junction_emits_zero_closures_in_both_orders_and_three_way() {
         let dir = tempfile::tempdir().unwrap();
@@ -3594,9 +3594,9 @@ mod tests {
         }
     }
 
-    /// #839 I1+I2: a genuine loop back to a free endpoint or an intra-line loop
-    /// joined to an anchored line still emits exactly 1 real closure (and 0 for
-    /// the placement-merged junction).
+    /// A genuine loop back to a free endpoint or an intra-line loop joined to
+    /// an anchored line still emits 1 closure (and 0 for the placement-merged
+    /// junction), keeping an intra-line loop's endpoints on its own line.
     #[test]
     fn i1_and_i2_real_loops_with_anchored_second_line_emit_single_closure() {
         let dir = tempfile::tempdir().unwrap();
@@ -3682,7 +3682,7 @@ mod tests {
         assert_eq!(
             combo_closures.len(),
             1,
-            "expected 1 closure tying loop end to merged root, got {combo_closures:?}"
+            "expected 1 intra-line closure on Loop, got {combo_closures:?}"
         );
         assert_eq!(
             (
@@ -3691,7 +3691,7 @@ mod tests {
                 combo_closures[0].to_line_index,
                 combo_closures[0].to_station_index,
             ),
-            (0, 3, 1, 0)
+            (0, 3, 0, 0)
         );
     }
 }

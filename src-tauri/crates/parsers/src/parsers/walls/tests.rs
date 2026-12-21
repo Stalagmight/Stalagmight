@@ -2682,8 +2682,8 @@ fn surveys_in_a_segment_are_grouped_into_a_section() {
     assert_eq!(section_of("Loose"), None);
 }
 
-/// #839 I2: when Walls placement roots at an anchored later line (or joins a
-/// 3-way junction), station slots unified by placement must emit 0 closures.
+/// When Walls placement roots at an anchored later line (or joins a 3-way
+/// junction), station slots unified by placement must emit 0 closures.
 #[test]
 fn i2_anchored_junction_emits_zero_closures_in_both_orders_and_three_way() {
     let parse_named = |name: &str, srv: &str| {
@@ -2754,8 +2754,8 @@ fn i2_anchored_junction_emits_zero_closures_in_both_orders_and_three_way() {
     }
 }
 
-/// #839 I1+I2: a genuine cross-line loop or intra-line loop joined to an
-/// anchored line in Walls still emits exactly 1 real closure.
+/// A genuine cross-line loop or intra-line loop joined to an anchored line in
+/// Walls still emits 1 closure, keeping intra-line endpoints on the loop line.
 #[test]
 fn i1_and_i2_real_loops_with_anchored_second_line_emit_single_closure() {
     let parse_named = |name: &str, srv: &str| {
@@ -2843,6 +2843,6 @@ fn i1_and_i2_real_loops_with_anchored_second_line_emit_single_closure() {
             combo_closures[0].to_line_index,
             combo_closures[0].to_station_index,
         ),
-        (0, 3, 1, 0)
+        (0, 3, 0, 0)
     );
 }
