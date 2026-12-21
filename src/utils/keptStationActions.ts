@@ -12,6 +12,7 @@ import i18n from '../i18n';
 import { useProjectStore } from '../store/projectStore';
 import { useUIStore } from '../store/uiStore';
 import { isEditingBlockedNow } from '../hooks/useEditingBlocked';
+import { currentIdentityLabels } from '../hooks/useIdentityLabels';
 import type { StationRef } from '../types/project';
 import type { DetachLinePreview } from '../types/ipc/DetachLinePreview';
 import type { RemoveClosureNaming } from '../types/ipc/RemoveClosureNaming';
@@ -46,6 +47,13 @@ export function detachNeedsDialog(
     (preview.lines ?? []).some(
       (r) => !r.comes_off && (r.station_id !== currentShown.id || r.name !== currentShown.name),
     );
+  const detachingRedirected = (preview.lines ?? []).some(
+    (r) =>
+      r.comes_off &&
+      (r.station_id !== preview.station_id ||
+        r.joined_with.length > 0 ||
+        (currentShown !== undefined && r.name !== currentShown.name)),
+  );
   return (
     preview.restored ||
     preview.kept ||
@@ -53,6 +61,7 @@ export function detachNeedsDialog(
     (preview.rest_choices ?? []).length > 1 ||
     preview.shown_before !== undefined ||
     stayingChanges ||
+    detachingRedirected ||
     (preview.shown_elsewhere ?? []).length > 0 ||
     (preview.comments_hidden ?? []).length > 0 ||
     (preview.collisions ?? []).length > 0
@@ -86,12 +95,9 @@ export async function detachLineAsking(
     )
     .catch(() => null);
   if (blockedAfterPreview()) return 'failed';
-  const currentStation = useProjectStore
-    .getState()
-    .stations?.find(
-      (s) => s.station_ref.line_id === stationRef.line_id && s.station_ref.station_index === stationRef.station_index,
-    );
-  const currentShown = currentStation ? { id: currentStation.id, name: currentStation.name } : undefined;
+  const labels = currentIdentityLabels();
+  const shownId = labels.shownStationId(stationRef);
+  const currentShown = shownId !== null ? { id: shownId, name: labels.stationName(stationRef) } : undefined;
   if (preview && detachNeedsDialog(preview, currentShown)) {
     useUIStore.getState().openDialog('unmerge-stations', {
       stationRef,

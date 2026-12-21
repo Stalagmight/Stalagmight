@@ -285,6 +285,18 @@ describe('Detach Line from Station names what changes elsewhere (RS-FX1)', () =>
     expect(screen.queryByTestId('unmerge-stations-shown-elsewhere')).toBeNull();
     expect(screen.queryByTestId('unmerge-stations-comments-hidden')).toBeNull();
   });
+
+  it('omits the comes-back comment when a promoted closure immediately hides it', async () => {
+    invokeIpc.mockImplementation(async () =>
+      base({
+        comment: 'Silt bank',
+        comments_hidden: [{ id: 40, name: '0', home_line: SIDE, comment: 'Silt bank' }],
+      }),
+    );
+    open({ chosenLine: SIDE });
+    expect(await screen.findByTestId('unmerge-stations-comments-hidden-40')).toBeInTheDocument();
+    expect(screen.queryByTestId('unmerge-stations-comes-back-comment')).toBeNull();
+  });
 });
 
 /**

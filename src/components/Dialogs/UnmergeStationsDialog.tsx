@@ -909,6 +909,7 @@ function ComesBack({
   const { t } = useTranslation();
   const prose = useKeptProse();
   const comment = (preview.comment ?? '').trim();
+  const commentHidden = (preview.comments_hidden ?? []).some((h) => h.id === preview.station_id);
   const shownBeforeNotices: ShownBeforeNotice[] = preview.shown_before
     ? [
         {
@@ -930,7 +931,7 @@ function ComesBack({
               count: lines,
             })}
           </p>
-          {comment !== '' && (
+          {comment !== '' && !commentHidden && (
             <p className="text-text-secondary" data-testid="unmerge-stations-comes-back-comment">
               {t('dialogs.detachLine.comesBackComment', { comment })}
             </p>
@@ -1012,9 +1013,9 @@ function SameResultBody({
   const { t } = useTranslation();
   const labels = useIdentityLabels();
   const prose = useKeptProse();
-  const currentKeeper = useProjectStore((s) =>
-    s.stations.find((st) => sameStationRef(st.station_ref, keeper)),
-  );
+  const currentKeeperNodeId = labels.stationId(keeper);
+  const currentKeeperShownId = labels.shownStationId(keeper);
+  const currentKeeperName = labels.stationName(keeper);
   const line = prose.line(off.line_id);
   const comment = (preview.comment ?? '').trim();
   const commentHidden = (preview.comments_hidden ?? []).some((h) => h.id === preview.station_id);
@@ -1032,7 +1033,7 @@ function SameResultBody({
     keeperPreview?.lines.find((r) => r.line_id === keeper.line_id);
   const keeperAfterName = keeperLineResult
     ? nameOf(keeperLineResult.station_id, keeperLineResult.name)
-    : labels.stationName(keeper);
+    : currentKeeperName;
   if (keeperPreview?.shown_before) {
     shownBeforeNotices.push({
       line: keeper.line_id,
@@ -1043,8 +1044,8 @@ function SameResultBody({
   const keeperChanged =
     keeperLineResult !== undefined &&
     (keeperPreview?.shown_before !== undefined ||
-      (currentKeeper !== undefined &&
-        (keeperLineResult.station_id !== currentKeeper.id || keeperAfterName !== currentKeeper.name)));
+      (currentKeeperShownId !== null &&
+        (keeperLineResult.station_id !== currentKeeperShownId || keeperAfterName !== currentKeeperName)));
   const keeperStation =
     keeperChanged && keeperLineResult
       ? prose.identity(
@@ -1060,9 +1061,7 @@ function SameResultBody({
   const keeperRedirected =
     keeperLineResult !== undefined &&
     (keeperLineResult.joined_with.length > 0 ||
-      (currentKeeper !== undefined &&
-        keeperPreview?.shown_before === undefined &&
-        keeperLineResult.station_id !== currentKeeper.id));
+      (currentKeeperNodeId !== null && keeperLineResult.station_id !== currentKeeperNodeId));
   const showResults = preview.lines.length > 0 && (offRedirected || keeperRedirected);
   return (
     <>

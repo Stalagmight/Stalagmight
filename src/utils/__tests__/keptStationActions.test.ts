@@ -107,6 +107,17 @@ describe('detachNeedsDialog', () => {
     expect(
       detachNeedsDialog(
         preview({
+          lines: [
+            { line_id: 1, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+            { line_id: 2, name: '99', station_id: 99, comes_off: true, joined_with: [3] },
+          ],
+        }),
+        { id: 3, name: '3' },
+      ),
+    ).toBe(true);
+    expect(
+      detachNeedsDialog(
+        preview({
           collisions: [
             {
               line_id: 2,
@@ -132,13 +143,71 @@ describe('detachLineAsking', () => {
 
   it('opens Detach Line from Station when a native detach carries a loop closure off and changes the staying line at the junction', async () => {
     useProjectStore.setState({
-      stations: [{ station_ref: MAIN, id: 17, name: 'E1', merged_with: [SIDE] }],
+      stations: [
+        {
+          station_ref: MAIN,
+          id: 3,
+          name: 'E1',
+          shown: { id: 17, home_line: 3, foreign: true, loop_end: true },
+          merged_with: [SIDE],
+        },
+      ],
     } as never);
     invokeIpc.mockResolvedValue(
       preview({
         lines: [
           { line_id: MAIN.line_id, name: '3', station_id: 3, comes_off: false, joined_with: [] },
           { line_id: SIDE.line_id, name: 'E1', station_id: 60, comes_off: true, joined_with: [] },
+        ],
+      }),
+    );
+    await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('unmerge-stations', {
+      stationRef: MAIN,
+      mergedStations: [SIDE],
+      chosenLine: SIDE.line_id,
+    });
+    expect(unmergeStationPair).not.toHaveBeenCalled();
+  });
+
+  it('opens Detach Line from Station when a loop closure leaving with a native line had the same name as the staying station', async () => {
+    useProjectStore.setState({
+      stations: [
+        {
+          station_ref: MAIN,
+          id: 3,
+          name: '3',
+          shown: { id: 17, home_line: 3, foreign: true, loop_end: true },
+          merged_with: [SIDE],
+        },
+      ],
+    } as never);
+    invokeIpc.mockResolvedValue(
+      preview({
+        lines: [
+          { line_id: MAIN.line_id, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+          { line_id: SIDE.line_id, name: '3', station_id: 60, comes_off: true, joined_with: [] },
+        ],
+      }),
+    );
+    await expect(detachLineAsking(MAIN, SIDE, [SIDE])).resolves.toBe('asked');
+    expect(openDialog).toHaveBeenCalledWith('unmerge-stations', {
+      stationRef: MAIN,
+      mergedStations: [SIDE],
+      chosenLine: SIDE.line_id,
+    });
+    expect(unmergeStationPair).not.toHaveBeenCalled();
+  });
+
+  it('opens Detach Line from Station when a native detach promotes a closure that merges the detached line elsewhere', async () => {
+    useProjectStore.setState({
+      stations: [{ station_ref: MAIN, id: 3, name: '3', merged_with: [SIDE] }],
+    } as never);
+    invokeIpc.mockResolvedValue(
+      preview({
+        lines: [
+          { line_id: MAIN.line_id, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+          { line_id: SIDE.line_id, name: '99', station_id: 99, comes_off: true, joined_with: [3] },
         ],
       }),
     );

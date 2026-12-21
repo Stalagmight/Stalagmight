@@ -363,9 +363,29 @@ describe('the simplified Detach layout shows name and comment notices', () => {
   });
 
   it("shows the keeper line's shown_before notice and post-detach station when the loop closure moves with the detached line", async () => {
+    useProjectStore.setState({
+      stations: [
+        {
+          station_ref: slot(MAIN, 3),
+          id: 3,
+          name: 'E1',
+          shown: { id: 13, home_line: NORTH, foreign: true, loop_end: true },
+          comment: '',
+          merged_with: [slot(NORTH, 0)],
+        },
+        {
+          station_ref: slot(NORTH, 0),
+          id: 3,
+          name: 'E1',
+          shown: { id: 13, home_line: NORTH, foreign: true, loop_end: true },
+          comment: '',
+          merged_with: [slot(MAIN, 3)],
+        },
+      ],
+    } as never);
     const lines = [
-      { line_id: MAIN, name: '1', station_id: 1, comes_off: false, joined_with: [] },
-      { line_id: NORTH, name: '0', station_id: 9, comes_off: true, joined_with: [] },
+      { line_id: MAIN, name: '3', station_id: 3, comes_off: false, joined_with: [] },
+      { line_id: NORTH, name: 'E1', station_id: 9, comes_off: true, joined_with: [] },
     ];
     invokeIpc.mockImplementation(async (_cmd: string, args: { lineId: number }) =>
       args.lineId === MAIN
@@ -375,12 +395,13 @@ describe('the simplified Detach layout shows name and comment notices', () => {
     openOn(slot(MAIN, 3), slot(NORTH, 0));
     const shownBefore = await screen.findByTestId('unmerge-stations-shown-before');
     expect(accessibleText(screen.getByTestId('unmerge-stations-naming'))).toBe(
-      'North Passage comes off: it gets back 0 (Station ID 9); Main Line keeps station 1.',
+      'North Passage comes off: it gets back 0 (Station ID 9); Main Line keeps station 3.',
     );
-    expect(pillDrawings(screen.getByTestId('unmerge-stations-naming'))[2]).toBe('1#1');
+    expect(pillDrawings(screen.getByTestId('unmerge-stations-naming'))[2]).toBe('3#3');
     expect(accessibleText(shownBefore)).toBe(
-      'Main Line showed North Passage / E1 here through a loop closure; it will show 1.',
+      'Main Line showed North Passage / E1 here through a loop closure; it will show 3.',
     );
+    expect(screen.queryByTestId('unmerge-stations-results')).toBeNull();
   });
 
   it('shows both shown_before notices without duplicate test ids when both lines change at the junction', async () => {
