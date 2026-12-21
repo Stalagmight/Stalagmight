@@ -10,6 +10,7 @@ pub mod json;
 pub mod survey;
 mod tml;
 mod tml_azimuth;
+mod xml;
 
 pub use atomic_write::write_atomic;
 pub use csv::*;

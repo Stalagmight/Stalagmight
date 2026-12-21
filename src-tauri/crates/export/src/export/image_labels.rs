@@ -5,8 +5,8 @@
 
 use std::collections::HashMap;
 
-use super::image::is_xml_illegal_char;
 use super::image_sketch::SketchLine;
+use super::xml::is_xml_illegal_char;
 use crate::models::{LineId, Station};
 
 /// The longest station name the export draws whole; longer names are cut to

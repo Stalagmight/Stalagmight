@@ -27,13 +27,14 @@ use std::io::{Cursor, Write as _};
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, Event};
 use quick_xml::Writer;
 
 use crate::models::normalize_azimuth;
 
 use super::atomic_write::write_atomic;
 use super::tml_azimuth::AzimuthExport;
+use super::xml::{is_xml_illegal_char, sanitize_xml_text, write_sanitized_text_element};
 
 #[path = "tml_datums.rs"]
 mod datums;
@@ -345,9 +346,11 @@ fn write_document(
     // <CaveFile>
     writer.write_event(Event::Start(BytesStart::new(n.cave_file)))?;
 
+    let mut stripped_chars = left_out.xml_illegal_chars;
+
     // Metadata elements
-    write_text_element(&mut writer, n.cave_name, head.cave_name)?;
-    write_text_element(
+    stripped_chars += write_text_element(&mut writer, n.cave_name, head.cave_name)?;
+    stripped_chars += write_text_element(
         &mut writer,
         n.first_start_absolute_elevation,
         &format_f64(head.surface_elevation.unwrap_or(0.0)),
@@ -357,15 +360,15 @@ fn write_document(
     writer.write_event(Event::Start(BytesStart::new(n.data)))?;
 
     for shot in shots {
-        write_shot(&mut writer, n, shot)?;
+        stripped_chars += write_shot(&mut writer, n, shot)?;
     }
 
     // </Data>
     writer.write_event(Event::End(BytesEnd::new(n.data)))?;
 
     // Remaining metadata after Data (matching Ariane's ordering)
-    write_text_element(&mut writer, n.unit, "m")?;
-    write_text_element(
+    stripped_chars += write_text_element(&mut writer, n.unit, "m")?;
+    stripped_chars += write_text_element(
         &mut writer,
         n.use_magnetic_azimuth,
         if azimuth_export.is_magnetic() {
@@ -379,6 +382,14 @@ fn write_document(
     writer.write_event(Event::End(BytesEnd::new(n.cave_file)))?;
 
     drop(writer);
+    if stripped_chars > 0 {
+        tracing::info!(
+            stripped_chars,
+            purpose = "keep Ariane XML 1.0 well-formed",
+            "Removed XML 1.0 illegal characters from Ariane export"
+        );
+        notes.push("invalid-xml-chars-removed".to_string());
+    }
     Ok((buf, notes))
 }
 
@@ -386,47 +397,46 @@ fn write_text_element<W: std::io::Write>(
     writer: &mut Writer<W>,
     tag: &str,
     text: &str,
-) -> Result<()> {
-    writer.write_event(Event::Start(BytesStart::new(tag)))?;
-    writer.write_event(Event::Text(BytesText::new(text)))?;
-    writer.write_event(Event::End(BytesEnd::new(tag)))?;
-    Ok(())
+) -> Result<usize> {
+    write_sanitized_text_element(writer, tag, text)
 }
 
 fn write_shot<W: std::io::Write>(
     writer: &mut Writer<W>,
     n: &Names,
     shot: &ExportShot,
-) -> Result<()> {
+) -> Result<usize> {
     writer.write_event(Event::Start(BytesStart::new(n.survey_data)))?;
+    let mut stripped_chars = 0usize;
 
     // Write fields in alphabetical order (matching Ariane's output)
-    write_text_element(writer, n.azimuth, &format_f64(shot.azimuth))?;
-    write_text_element(writer, n.closure_to_id, &shot.closure_to_id.to_string())?;
-    write_text_element(writer, n.color, &shot.color)?;
+    stripped_chars += write_text_element(writer, n.azimuth, &format_f64(shot.azimuth))?;
+    stripped_chars += write_text_element(writer, n.closure_to_id, &shot.closure_to_id.to_string())?;
+    stripped_chars += write_text_element(writer, n.color, &shot.color)?;
 
     let comment_str = shot.comment.as_deref().unwrap_or("");
-    write_text_element(writer, n.comment, comment_str)?;
+    stripped_chars += write_text_element(writer, n.comment, comment_str)?;
 
     let date_str = shot.date.as_deref().unwrap_or(DEFAULT_EXPORT_DATE);
-    write_text_element(writer, n.date, date_str)?;
+    stripped_chars += write_text_element(writer, n.date, date_str)?;
 
-    write_text_element(writer, n.depth, &format_f64(shot.depth))?;
-    write_text_element(writer, n.depth_in, &format_f64(emitted_depth_in(shot)))?;
-    write_text_element(writer, n.down, &format_f64(shot.down))?;
-    write_text_element(writer, n.excluded, "false")?;
+    stripped_chars += write_text_element(writer, n.depth, &format_f64(shot.depth))?;
+    stripped_chars += write_text_element(writer, n.depth_in, &format_f64(emitted_depth_in(shot)))?;
+    stripped_chars += write_text_element(writer, n.down, &format_f64(shot.down))?;
+    stripped_chars += write_text_element(writer, n.excluded, "false")?;
 
     let explorer_str = shot.explorer.as_deref().unwrap_or("unknown");
-    write_text_element(writer, n.explorer, explorer_str)?;
+    stripped_chars += write_text_element(writer, n.explorer, explorer_str)?;
 
-    write_text_element(writer, n.from_id, &shot.from_id.to_string())?;
-    write_text_element(writer, n.id, &shot.id.to_string())?;
-    write_text_element(writer, n.inclination, &format_f64(shot.inclination))?;
-    write_text_element(writer, n.latitude, &format_f64(shot.latitude))?;
-    write_text_element(writer, n.left, &format_f64(shot.left))?;
-    write_text_element(writer, n.length, &format_f64(shot.length))?;
-    write_text_element(writer, n.locked, if shot.locked { "true" } else { "false" })?;
-    write_text_element(writer, n.longitude, &format_f64(shot.longitude))?;
+    stripped_chars += write_text_element(writer, n.from_id, &shot.from_id.to_string())?;
+    stripped_chars += write_text_element(writer, n.id, &shot.id.to_string())?;
+    stripped_chars += write_text_element(writer, n.inclination, &format_f64(shot.inclination))?;
+    stripped_chars += write_text_element(writer, n.latitude, &format_f64(shot.latitude))?;
+    stripped_chars += write_text_element(writer, n.left, &format_f64(shot.left))?;
+    stripped_chars += write_text_element(writer, n.length, &format_f64(shot.length))?;
+    stripped_chars +=
+        write_text_element(writer, n.locked, if shot.locked { "true" } else { "false" })?;
+    stripped_chars += write_text_element(writer, n.longitude, &format_f64(shot.longitude))?;
 
     // Ariane conventions: START has START name, CLOSURE uses CLOSURE:CLOSURE.
     let name_str = match shot.shot_type {
@@ -434,13 +444,13 @@ fn write_shot<W: std::io::Write>(
         "CLOSURE" => "CLOSURE:CLOSURE",
         _ => "",
     };
-    write_text_element(writer, n.name, name_str)?;
+    stripped_chars += write_text_element(writer, n.name, name_str)?;
 
-    write_text_element(writer, n.profiletype, "VERTICAL")?;
-    write_text_element(writer, n.right, &format_f64(shot.right))?;
-    write_text_element(writer, n.line, &shot.line)?;
-    write_text_element(writer, n.shot_type, shot.shot_type)?;
-    write_text_element(writer, n.up, &format_f64(shot.up))?;
+    stripped_chars += write_text_element(writer, n.profiletype, "VERTICAL")?;
+    stripped_chars += write_text_element(writer, n.right, &format_f64(shot.right))?;
+    stripped_chars += write_text_element(writer, n.line, &shot.line)?;
+    stripped_chars += write_text_element(writer, n.shot_type, shot.shot_type)?;
+    stripped_chars += write_text_element(writer, n.up, &format_f64(shot.up))?;
 
     // Stable per-shot UUID. Emitted for every block that stands for a REAL
     // PROJECT SHOT - the forward blocks and the reversed "(reversed)" /
@@ -463,11 +473,11 @@ fn write_shot<W: std::io::Write>(
     // cannot see a forward/reverse pair as a duplicate - pinned by
     // `a_reversed_leg_is_a_shots_only_appearance_so_nothing_is_reminted`.
     if let Some(uuid) = &shot.uuid {
-        write_text_element(writer, n.uuid, uuid)?;
+        stripped_chars += write_text_element(writer, n.uuid, uuid)?;
     }
 
     writer.write_event(Event::End(BytesEnd::new(n.survey_data)))?;
-    Ok(())
+    Ok(stripped_chars)
 }
 
 /// Ariane's `Explorer` field for one row (#329), in a form every reader
@@ -487,9 +497,12 @@ fn write_shot<W: std::io::Write>(
 /// `</Explorer><Surveyor>` would move people between roles on re-import. A `,`
 /// or `;` inside ONE name cannot round-trip: Ariane itself separates the
 /// people of a role with commas, so the importer splits there.
-fn row_explorer(credit: &crate::models::SurveyCredit) -> Option<String> {
-    let explorers = role_text(&credit.explorers);
-    let surveyors = role_text(&credit.surveyors);
+fn row_explorer(
+    credit: &crate::models::SurveyCredit,
+    stripped_xml_chars: &mut usize,
+) -> Option<String> {
+    let explorers = role_text(&credit.explorers, stripped_xml_chars);
+    let surveyors = role_text(&credit.surveyors, stripped_xml_chars);
     if explorers.is_none() && surveyors.is_none() {
         return None;
     }
@@ -503,10 +516,14 @@ fn row_explorer(credit: &crate::models::SurveyCredit) -> Option<String> {
 /// One role's names for [`row_explorer`], joined with `", "`: the importer
 /// reads every TML role as a name list ([`crate::models::NameSource`]), with
 /// no `Last, First` rule, so two one-word names come back as two people.
-fn role_text(people: &[crate::models::Person]) -> Option<String> {
+fn role_text(people: &[crate::models::Person], stripped_xml_chars: &mut usize) -> Option<String> {
     let names: Vec<String> = people
         .iter()
-        .map(|p| p.name.replace(['<', '>'], "").trim().to_string())
+        .map(|p| {
+            let (clean, stripped) = sanitize_xml_text(&p.name);
+            *stripped_xml_chars += stripped;
+            clean.replace(['<', '>'], "").trim().to_string()
+        })
         .filter(|n| !n.is_empty())
         .collect();
     (!names.is_empty()).then(|| names.join(", "))
@@ -741,16 +758,46 @@ fn export_uuid(stored: Option<&str>) -> String {
 /// Accepted: the sidecar profile has no such repeats (it drops them), and the
 /// user-facing byte-stability claim (`export_uuid`) was always conditional
 /// on the project having been saved, i.e. on identities being settled.
-fn remint_duplicate_uuids(shots: &mut [ExportShot]) {
+/// Strips XML 1.0 illegal characters from each row's UUID before enforcing
+/// non-emptiness and document-level uniqueness, returning the count of removed
+/// characters so the caller can surface `invalid-xml-chars-removed`.
+///
+/// Clean UUIDs reserve their identities in a first pass so a dirty UUID that
+/// collapses to an existing clean UUID never steals the clean owner's id.
+fn remint_duplicate_uuids(shots: &mut [ExportShot]) -> usize {
     let mut seen: HashSet<String> = HashSet::new();
-    for shot in shots.iter_mut() {
-        if let Some(uuid) = shot.uuid.as_mut() {
-            if !seen.insert(uuid.clone()) {
-                *uuid = uuid::Uuid::new_v4().to_string();
-                seen.insert(uuid.clone());
-            }
+    let mut stripped_total = 0usize;
+    let mut dirty_indices: Vec<usize> = Vec::new();
+
+    for (idx, shot) in shots.iter_mut().enumerate() {
+        let Some(uuid) = shot.uuid.as_mut() else {
+            continue;
+        };
+        if uuid.chars().any(is_xml_illegal_char) {
+            dirty_indices.push(idx);
+            continue;
+        }
+        if uuid.trim().is_empty() || !seen.insert(uuid.clone()) {
+            *uuid = uuid::Uuid::new_v4().to_string();
+            seen.insert(uuid.clone());
         }
     }
+
+    for idx in dirty_indices {
+        let Some(uuid) = shots[idx].uuid.as_mut() else {
+            continue;
+        };
+        let (clean, stripped) = sanitize_xml_text(uuid);
+        stripped_total += stripped;
+        let candidate = clean.into_owned();
+        if candidate.trim().is_empty() || !seen.insert(candidate.clone()) {
+            *uuid = uuid::Uuid::new_v4().to_string();
+            seen.insert(uuid.clone());
+        } else {
+            *uuid = candidate;
+        }
+    }
+    stripped_total
 }
 
 /// Decimal places `format_f64` writes. Every check that has to agree with what a

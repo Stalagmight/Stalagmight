@@ -504,10 +504,24 @@ dropped or capped.
 |-----------|------|------|
 | Rows | `src-tauri/crates/export/src/export/tml_survey.rs` | The walk over the station graph, Station IDs, comments, CLOSURE rows; `export_tml` and `export_tml_for_speleodb` (re-exported as `export::survey`) |
 | Export logic | `src-tauri/crates/export/src/export/tml.rs` | XML generation, ZIP packaging, the GPS stamp, the geometry repair, the orphan guard, the two profiles |
+| XML text safety | `src-tauri/crates/export/src/export/xml.rs` | Shared XML 1.0 illegal-character stripping (C0 controls other than tab/LF/CR, plus `U+FFFE`/`U+FFFF`) and escaping |
 | Export command | `src-tauri/src/commands/export.rs` | `export_tml` IPC handler |
 | SpeleoDB sidecar | `export_tml_for_speleodb` | The sidecar profile; nothing in a push calls it today (see above) |
 | Store method | `src/store/projectStore.ts` | `exportTml()` frontend binding |
 | Export dialog | `src/components/Dialogs/ExportDialog.tsx` | UI with TML format option |
+
+## XML 1.0 text sanitization
+
+Every text element written into `.tml` and `.tmlu` (cave name, line names,
+comments, explorers, dates, UUIDs) is filtered to XML 1.0's `Char` production
+before markup escaping: C0 control characters `U+0000`-`U+001F` other than tab
+(`\t`), line feed (`\n`), and carriage return (`\r`), plus `U+FFFE` and
+`U+FFFF`, are removed from the exported XML so strict XML readers never reject
+the file. Legal whitespace, XML metacharacters (escaped as `&amp;`, `&lt;`,
+etc.), normal Unicode, and the ZWSP comment marker (`U+200B`) are preserved
+intact, and the in-app project data is not modified. When any characters are
+removed, `export_tml` logs the count and returns the `invalid-xml-chars-removed`
+export note so the UI surfaces a non-blocking warning toast.
 
 ## Limitations
 
