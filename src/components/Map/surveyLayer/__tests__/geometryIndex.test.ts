@@ -846,3 +846,60 @@ describe('SurveyGeometryIndex.nearestShot rank priority', () => {
     expect(pick(same, 20, -1, [3, 1])).toBe(1);
   });
 });
+
+describe('SurveyGeometryIndex hidden-line visibility mask (#844 P7)', () => {
+  it('reuses the same instance on visibility-only sync and excludes hidden lines from every query', () => {
+    const { lines, stations } = fixture();
+    const data = surveyDataFromLegacy(lines, stations);
+    const idx = new SurveyGeometryIndex(data, null);
+
+    // Prime bounds + projected AABBs once for camera key 'cam1'
+    const projectSpy = vi.fn(project);
+    const fullBox = idx.linesIntersectingBox(projectSpy, -1000, -1000, 1000, 1000, {
+      key: 'cam1',
+      axisAligned: true,
+    });
+    expect([...fullBox].sort()).toEqual([1, 2]);
+    const projectionsAfterPrime = projectSpy.mock.calls.length;
+
+    // Hide line 1 via SurveyGeometryIndex.sync -> reuses the exact instance,
+    // zero re-projections on the same camera, and excludes line 1 everywhere!
+    const synced = SurveyGeometryIndex.sync(idx, data, null, new Set([1]));
+    expect(synced).toBe(idx);
+    expect(
+      [...idx.linesIntersectingBox(projectSpy, -1000, -1000, 1000, 1000, { key: 'cam1', axisAligned: true })],
+    ).toEqual([2]);
+    expect(projectSpy.mock.calls.length).toBe(projectionsAfterPrime);
+
+    // Even when a caller passes hidden line 1 explicitly (e.g. handleEmptyClick),
+    // nearestStation and nearestShot must skip it.
+    const st10 = project(metersToMapCoords(0, 0, null));
+    expect(idx.nearestStation(project, st10.x, st10.y, [1], 20, { visibleKinds: ALL_KINDS })).toBeNull();
+    expect(idx.nearestShot(project, st10.x, st10.y, [1], 20, { visibleKinds: ALL_KINDS })).toBeNull();
+
+    // Overlays, closures, measured path, drag capture, and geometry enumeration all omit line 1
+    expect(idx.stationCoords({ line_id: 1, station_index: 0 })).toBeNull();
+    expect(idx.stationGlobalIndex({ line_id: 1, station_index: 0 })).toBeNull();
+    expect(idx.shotGeometry(1, 101)).toBeNull();
+    expect(idx.line(1)).toBeUndefined();
+    expect(idx.isStationDrawn({ line_id: 1, station_index: 0 }, ALL_KINDS)).toBe(false);
+    expect(idx.lineGeometry(1)).toEqual({ stations: [], shots: [] });
+    expect(
+      idx.measuredShotSegments(new Set([encodeFeatureId(1, 101), encodeFeatureId(2, 201)]), ALL_KINDS),
+    ).toHaveLength(1);
+    const drawn = idx.enumerateGeometry(ALL_KINDS);
+    expect(drawn.stations.every((s) => s.lineId === 2)).toBe(true);
+    expect(drawn.shots.every((s) => s.lineId === 2)).toBe(true);
+
+    // Temporary reveal (removing line 1 from hiddenLines) restores line 1 immediately
+    idx.setHiddenLines(new Set());
+    expect(idx.stationCoords({ line_id: 1, station_index: 0 })).not.toBeNull();
+    expect(idx.shotGeometry(1, 101)).not.toBeNull();
+    expect(idx.enumerateGeometry(ALL_KINDS).shots.some((s) => s.lineId === 1)).toBe(true);
+
+    // A new SurveyData or GPS origin forces a fresh index instance
+    const freshData = surveyDataFromLegacy(lines, stations);
+    expect(SurveyGeometryIndex.sync(idx, freshData, null, new Set())).not.toBe(idx);
+    expect(SurveyGeometryIndex.sync(idx, data, { latitude: 20, longitude: -87 }, new Set())).not.toBe(idx);
+  });
+});

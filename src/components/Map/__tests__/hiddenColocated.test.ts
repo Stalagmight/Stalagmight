@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { emptySurveyData, type SurveyData } from '../../../types/survey-data';
-import { expandColocated } from '../hiddenColocated';
+import { collectVisibleColocatedDragStations, expandColocated } from '../hiddenColocated';
 
 /** Stations 1:0, 1:1, 2:0, 3:0; 1:1 is merged with 2:0, and 2:0 is tied to
  *  3:0 by closure 5n. */
@@ -67,5 +67,37 @@ describe('expandColocated', () => {
     expect(expandColocated([y], d, aligned)).toEqual([y]);
     // Z itself still drags X with it: that is the aligned tie.
     expect(expandColocated([z], d, aligned).map((r) => `${r.line_id}:${r.station_index}`)).toEqual(['3:0', '1:0']);
+  });
+});
+
+describe('collectVisibleColocatedDragStations (#844 P7)', () => {
+  it('excludes hidden lines from the drag preview while keeping visible co-located stations', () => {
+    const d = data();
+    d.stationCoords = new Float64Array(4 * 3);
+    const alignedClosures = [{ id: 5n, is_aligned: true }] as Parameters<typeof collectVisibleColocatedDragStations>[1];
+
+    // Line 2 is hidden -> dragging 1:1 previews ONLY 1:1 (not hidden 2:0, nor 3:0 via hidden 2:0)
+    const { movingStations, movingRefKeys } = collectVisibleColocatedDragStations(
+      d,
+      alignedClosures,
+      new Set([2]),
+      null,
+      1,
+      1,
+    );
+    expect(movingStations.map((s) => `${s.station_ref.line_id}:${s.station_ref.station_index}`)).toEqual(['1:1']);
+    expect([...movingRefKeys]).toEqual(['1:1']);
+
+    // Clicking a hidden station directly returns empty (hidden stations cannot start a drag)
+    const hiddenClick = collectVisibleColocatedDragStations(d, alignedClosures, new Set([2]), null, 2, 0);
+    expect(hiddenClick.movingStations).toEqual([]);
+
+    // When nothing is hidden, all co-located visible stations are collected
+    const all = collectVisibleColocatedDragStations(d, alignedClosures, new Set(), null, 1, 1);
+    expect(all.movingStations.map((s) => `${s.station_ref.line_id}:${s.station_ref.station_index}`)).toEqual([
+      '1:1',
+      '2:0',
+      '3:0',
+    ]);
   });
 });
