@@ -1,12 +1,20 @@
 use chrono::Utc;
 use tauri::State;
 
+use crate::core::command::{EDIT_DISABLED_CODE, EDIT_REVERIFY_DIVERGED_CODE};
+use crate::core::state::READ_ONLY_FILE_CODE;
 use crate::core::AppState;
 use crate::models::{warning_is_ignorable, LineId, ShotId};
 use crate::persistence::ResolvedWarning;
 
 // Re-export ProjectWarning from models for backward compatibility
 pub use crate::models::warning::ProjectWarning;
+
+fn is_expected_read_only_refusal(err: &str) -> bool {
+    err.starts_with(EDIT_DISABLED_CODE)
+        || err.starts_with(EDIT_REVERIFY_DIVERGED_CODE)
+        || err.starts_with(READ_ONLY_FILE_CODE)
+}
 
 /// Get all validation warnings for the current project
 #[tauri::command]
@@ -91,9 +99,9 @@ pub(crate) fn resolve_warning_impl(
         shot_uuid: Some(shot_uuid),
     };
     state.save_resolved_warning_gated(&warning).map_err(|e| {
-        // A read-only rejection (EDIT_DISABLED) is expected control flow on a remote
-        // project opened without the lock, not a persistence failure worth an error log.
-        if !e.starts_with(crate::core::command::EDIT_DISABLED_CODE) {
+        // Expected read-only refusals (SpeleoDB lock, re-verify divergence,
+        // newer-format read-only file) are normal control flow, not errors.
+        if !is_expected_read_only_refusal(&e) {
             tracing::error!(
                 line_id = warning.line_id,
                 shot_id = warning.shot_id,
@@ -140,9 +148,8 @@ pub(crate) fn unresolve_warning_impl(
     state
         .delete_resolved_warning_gated(line_id, shot_id, &warning_code, shot_uuid.as_deref())
         .map_err(|e| {
-            // A read-only rejection (EDIT_DISABLED) is expected control flow, not a
-            // persistence failure worth an error log.
-            if !e.starts_with(crate::core::command::EDIT_DISABLED_CODE) {
+            // Expected read-only refusals are normal control flow, not errors.
+            if !is_expected_read_only_refusal(&e) {
                 tracing::error!(
                     line_id = line_id,
                     shot_id = shot_id,

@@ -20,7 +20,11 @@ import { showBlockedNotice } from '../../utils/blockedNotice';
 import DisplayMenu from './DisplayMenu';
 import { ModeCarousel } from './ModeCarousel';
 import TableSelectDropdown from './TableSelectDropdown';
-import { useEditingBlocked, selectFileReadOnly } from '../../hooks/useEditingBlocked';
+import {
+  useEditingBlocked,
+  useProjectEditRestriction,
+  projectRestrictionReason,
+} from '../../hooks/useEditingBlocked';
 import UndoHistoryDropdown from './UndoHistoryDropdown';
 import { TOOL_GROUPS, isNavigationTool, type ToolGroupDef } from '../../utils/toolGroups';
 import { isMutatingTool, navigationToolsEnabled } from '../../utils/toolUtils';
@@ -264,12 +268,16 @@ export default function Toolbar({
   // the mutating tools + Import exactly like closure-adjusted mode (T2a). The
   // backend edit gate is the real enforcement; this is the visual parity.
   const editingBlocked = useEditingBlocked();
-  // A file made with a newer Stalagmight refuses undo and redo too (plan 6.4).
-  const fileReadOnly = useProjectStore(selectFileReadOnly);
-  // Why Import, Undo and Redo are off in such a file, shown on hover as the
-  // menu rows show theirs, and as the notice a click gives (demo finding V-5).
+  // A file made with a newer Stalagmight or a linked SpeleoDB project open
+  // without the write lock refuses project mutations, including Undo and Redo.
+  const projectRestriction = useProjectEditRestriction();
+  const projectReadOnly = projectRestriction !== null;
+  // Why Import, Undo and Redo are off under a project-level read-only state,
+  // shown on hover as the menu rows show theirs, and as the notice a click gives.
   // Placement mode, which disables them too, says nothing here.
-  const readOnlyReason = fileReadOnly && !placementModeActive ? t('editGate.readOnlyFileNotice') : undefined;
+  const readOnlyReason = !placementModeActive
+    ? projectRestrictionReason(projectRestriction, t)
+    : undefined;
   // Survey shows the full toolbar; Plan/Export show only the non-mutating tools.
   // On top of that, the navigate group (Pan/Zoom) is hidden unless the user opted
   // in (#409) - the map pans on a plain drag and zooms on the wheel under every
@@ -499,7 +507,7 @@ export default function Toolbar({
             <div className={`w-px h-6 bg-border ${tight ? 'mx-1' : 'mx-2'}`} />
             <UndoHistoryDropdown
               mode="undo"
-              disabled={placementModeActive || fileReadOnly || !canUndo}
+              disabled={placementModeActive || projectReadOnly || !canUndo}
               // [#303] An empty undo stack still has something to show on a linked
               // project: the Unwind entry that continues the walk past the commit
               // boundary. The button stays disabled (Undo / Ctrl+Z must keep doing
@@ -516,7 +524,7 @@ export default function Toolbar({
             </UndoHistoryDropdown>
             <UndoHistoryDropdown
               mode="redo"
-              disabled={placementModeActive || fileReadOnly || !canRedo}
+              disabled={placementModeActive || projectReadOnly || !canRedo}
               // [#303] The same reason as the undo side, in the other direction: an empty
               // redo stack still has the forward chain step to show ("Redo into next
               // SpeleoDB version"), and hover is the only way to reach it while the button

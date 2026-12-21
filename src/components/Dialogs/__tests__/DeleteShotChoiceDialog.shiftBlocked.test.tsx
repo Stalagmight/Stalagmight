@@ -14,6 +14,7 @@ vi.mock('../../../utils/ipc', async (importOriginal) => ({
 
 import '../../../i18n';
 import { useProjectStore } from '../../../store/projectStore';
+import { useSpeleoStore } from '../../../store/speleoStore';
 import { useUIStore } from '../../../store/uiStore';
 import DeleteShotChoiceDialog from '../DeleteShotChoiceDialog';
 
@@ -30,19 +31,27 @@ const impact = (shiftBlocked: boolean) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useSpeleoStore.setState({ projectLinkKind: 'local', link: null } as never);
   useProjectStore.setState({
     project: {
+      created_at: '2026-01-01T00:00:00Z',
+      modified_at: '2026-01-01T00:00:00Z',
       lines: [
         { id: MAIN, name: 'Main Line', shots: [{ id: 30 }, { id: 31 }, { id: 32 }] },
         { id: SIDE, name: 'Side', shots: [{ id: 80 }] },
       ],
       station_merges: [],
     },
+    fileReadOnlyReason: null,
     surveyData: null,
     stations: [],
     isShotFrozen: () => false,
   } as never);
-  useUIStore.setState({ dialogData: { lineId: MAIN, shotId: 31, lineName: 'Main Line' } } as never);
+  useUIStore.setState({
+    appMode: 'survey',
+    geometryMode: 'measured',
+    dialogData: { lineId: MAIN, shotId: 31, lineName: 'Main Line' },
+  } as never);
 });
 
 describe('DeleteShotChoiceDialog', () => {

@@ -107,4 +107,27 @@ describe('DialogWrapper initial-focus rAF (#289)', () => {
     // out of the confirm overlay.
     expect(alertWrapper).toHaveFocus();
   });
+
+  it('skips aria-disabled primary action buttons when choosing initial focus', () => {
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(
+      () => [{ width: 80, height: 32, top: 0, left: 0, right: 80, bottom: 32 }] as unknown as DOMRectList,
+    );
+    try {
+      render(
+        <DialogWrapper title="Read-only focus test" onClose={() => {}}>
+          <button type="button" data-testid="cancel-btn">Cancel</button>
+          <button type="button" data-primary-action="" aria-disabled="true" data-testid="save-btn">
+            Save
+          </button>
+        </DialogWrapper>,
+      );
+
+      rafCallbacks.forEach((cb) => cb(0));
+
+      expect(screen.getByTestId('save-btn')).not.toHaveFocus();
+      expect(screen.getByTestId('cancel-btn')).toHaveFocus();
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
 });

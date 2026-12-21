@@ -19,6 +19,10 @@ interface SettingRowProps {
   onReset?: () => void;
   /** Whether the setting is currently at its default value (disables reset button) */
   isDefault?: boolean;
+  /** Externally disables the reset button (e.g. read-only project settings) */
+  resetDisabled?: boolean | undefined;
+  /** Tooltip / aria-label override when reset is externally disabled */
+  resetDisabledTitle?: string | undefined;
 }
 
 /**
@@ -34,6 +38,8 @@ export function SettingRow({
   'data-testid': dataTestId,
   onReset,
   isDefault = true,
+  resetDisabled = false,
+  resetDisabledTitle,
 }: SettingRowProps) {
   const { t } = useTranslation();
   const labelId = useId();
@@ -71,6 +77,8 @@ export function SettingRow({
             <ResetButton
               onReset={onReset}
               isDefault={isDefault}
+              disabled={resetDisabled}
+              title={resetDisabled && resetDisabledTitle ? resetDisabledTitle : undefined}
               data-testid={dataTestId ? `${dataTestId}-reset` : undefined}
             />
           )}

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useProjectStore } from '../projectStore';
+import { useSpeleoStore } from '../speleoStore';
 import { useUIStore } from '../uiStore';
 import { EDIT_DISABLED, READ_ONLY_EDIT_NOTICE } from '../../utils/editErrors';
 
@@ -114,5 +115,85 @@ describe('projectStore executeCommand failure handling (#191 read-only gate)', (
       expect.stringContaining(EDIT_DISABLED),
       expect.anything()
     );
+  });
+
+  it('reconciles a stale SpeleoDB editing link back to read-only on EDIT_DISABLED from commands and undo', async () => {
+    const remoteReadOnlyStatus = {
+      is_remote: true,
+      edit_enabled: false,
+      has_unpushed_edits: false,
+      unwound: false,
+      undo_mode: 'full',
+      permission: 'READ_AND_WRITE',
+      lock_holder: null,
+      remote_state: 'up_to_date',
+      access_denied: false,
+      server_error: null,
+      project_id: '11111111-1111-1111-1111-111111111111',
+    };
+    invokeIpcMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'speleodb_link_status') return remoteReadOnlyStatus;
+      return {
+        success: false,
+        error: `${EDIT_DISABLED}: Update project settings is disabled: this SpeleoDB project is open read-only.`,
+      };
+    });
+
+    useSpeleoStore.setState({
+      link: { editState: 'editing', lockHolder: 'me@example.com', lockedByOther: false } as never,
+      projectLinkKind: 'remote',
+    });
+    await useProjectStore.getState().moveLine(1, { x: 1, y: 0, z: 0 });
+    expect(useSpeleoStore.getState().link?.editState).toBe('read-only');
+    expect(useSpeleoStore.getState().link?.lockHolder).toBeNull();
+
+    useSpeleoStore.setState({
+      link: { editState: 'editing', lockHolder: 'me@example.com', lockedByOther: false } as never,
+      projectLinkKind: 'remote',
+    });
+    await useProjectStore.getState().undo();
+    expect(useSpeleoStore.getState().link?.editState).toBe('read-only');
+    expect(useSpeleoStore.getState().link?.lockHolder).toBeNull();
+  });
+
+  it('does not flip a reloaded session back to read-only on a stale pre-reload undo EDIT_DISABLED reply', async () => {
+    useProjectStore.setState({
+      project: { created_at: '2026-01-01T00:00:00Z', file_path: '/cache/proj.stalx' } as never,
+      projectOpenGeneration: 10,
+    });
+    useSpeleoStore.setState({
+      link: { editState: 'editing', lockHolder: 'me@example.com', lockedByOther: false } as never,
+      projectLinkKind: 'remote',
+    });
+
+    let resolveUndo!: (r: { success: boolean; error: string }) => void;
+    invokeIpcMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'undo') {
+        return new Promise((resolve) => {
+          resolveUndo = resolve;
+        });
+      }
+      return { success: true, error: null };
+    });
+
+    const pendingUndo = useProjectStore.getState().undo();
+    // Wait until undo IPC is in flight, then simulate closing and reopening the
+    // same project (identical created_at, bumped projectOpenGeneration) in editing mode.
+    await vi.waitFor(() => {
+      expect(resolveUndo).toBeDefined();
+    });
+    useProjectStore.setState({ projectOpenGeneration: 11 });
+    useSpeleoStore.setState({
+      link: { editState: 'editing', lockHolder: 'me@example.com', lockedByOther: false } as never,
+      projectLinkKind: 'remote',
+    });
+
+    resolveUndo({
+      success: false,
+      error: `${EDIT_DISABLED}: Undo is disabled: this SpeleoDB project is open read-only.`,
+    });
+    await pendingUndo;
+
+    expect(useSpeleoStore.getState().link?.editState).toBe('editing');
   });
 });

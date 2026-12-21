@@ -7,7 +7,13 @@ import { useUIStore } from '../store/uiStore';
 import { useProjectStore } from '../store/projectStore';
 import { useGasPlanStore } from '../store/gasPlanStore';
 import { useShallow } from 'zustand/react/shallow';
-import { isEditingBlockedNow, notifyIfFileReadOnly } from './useEditingBlocked';
+import {
+  isEditingBlockedNow,
+  notifyIfFileReadOnly,
+  projectEditRestrictionNow,
+  projectRestrictionReason,
+} from './useEditingBlocked';
+import { showBlockedNotice } from '../utils/blockedNotice';
 import { isNonInteractiveTool, navigationToolsEnabled } from '../utils/toolUtils';
 import { normalizeShortcut, parseKeyEvent } from '../utils/shortcuts';
 import { runFileShortcutAction } from '../utils/fileShortcutActions';
@@ -623,18 +629,22 @@ export function useKeyboardShortcuts() {
         // the buttons stay available in the closure-adjusted survey view, so the
         // shortcuts do too.
         case 'undo':
+        case 'redo': {
           event.preventDefault();
           if (useUIStore.getState().appMode !== 'survey') break;
-          undo();
+          const restriction = projectEditRestrictionNow();
+          if (restriction !== null) {
+            const reason = projectRestrictionReason(restriction, t);
+            if (reason !== undefined) showBlockedNotice(reason);
+            break;
+          }
+          const { canUndo, canRedo } = useProjectStore.getState();
+          if (action === 'undo' ? !canUndo : !canRedo) break;
+          if (action === 'undo') undo();
+          else redo();
           maybeShowToast(action);
           break;
-
-        case 'redo':
-          event.preventDefault();
-          if (useUIStore.getState().appMode !== 'survey') break;
-          redo();
-          maybeShowToast(action);
-          break;
+        }
 
         // View toggle actions
         case 'toggle_depth_gradient':
@@ -775,6 +785,7 @@ export function useKeyboardShortcuts() {
       toggleSectionsPanel,
       toggleDetailPanel,
       toggleDataTable,
+      t,
     ]
   );
 

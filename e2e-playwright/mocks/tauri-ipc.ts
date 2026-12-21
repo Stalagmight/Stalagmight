@@ -3729,11 +3729,17 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'apply_cave_section_color': {
             const section = currentProject?.cave_sections?.find((s) => s.id === args?.caveSectionId);
-            if (section) {
-              structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
-              for (const line of (currentProject?.lines ?? []) as Array<{ cave_section_id?: number; color?: string }>) {
-                if (line.cave_section_id === section.id) line.color = section.color;
-              }
+            if (!section) {
+              return { success: false, warnings: [], error: 'Section not found', line_ids: [] };
+            }
+            const lines = (currentProject?.lines ?? []) as Array<{ cave_section_id?: number; color?: string }>;
+            const changed = lines.some((l) => l.cave_section_id === section.id && l.color !== section.color);
+            if (!changed) {
+              return { success: true, warnings: [], error: null, line_ids: [], no_change: true };
+            }
+            structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
+            for (const line of lines) {
+              if (line.cave_section_id === section.id) line.color = section.color;
             }
             return { success: true, warnings: [], error: null, line_ids: [] };
           }
@@ -6340,6 +6346,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'resolve_warning':
           case 'unresolve_warning':
+            // Mirror AppState::guard_ignore: a newer-format read-only file
+            // refuses every ignore change without dirtying the project.
+            if (mockReadOnlyReason !== null) {
+              throw new Error(
+                'READ_ONLY_FILE: warning change is disabled: this project was made with a newer Stalagmight and is open read-only'
+              );
+            }
             // A warning ignore is survey content on the station graph: it marks
             // the project dirty and rides the next save, with no undo entry
             // (plan 6.5). The mock has no warnings to hide, so only the dirty
@@ -6428,9 +6441,17 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'set_project_name_for_path': {
             const p = String(args?.path ?? '');
             const name = String(args?.name ?? '').trim();
-            if (!name) return { success: false, error: 'Project name cannot be empty' };
+            if (!name) return { success: false, warnings: [], error: 'Project name cannot be empty', line_ids: [] };
             recentNameOverrides[p] = name;
-            return { success: true, line_ids: [] };
+            const openPath = currentProject?.file_path ?? null;
+            if (!currentProject || openPath !== p) {
+              return { success: true, warnings: [], error: null, line_ids: [], no_change: true };
+            }
+            if (currentProject.name === name) {
+              return { success: true, warnings: [], error: null, line_ids: [], no_change: true };
+            }
+            currentProject.name = name;
+            return { success: true, warnings: [], error: null, line_ids: [] };
           }
 
           // Display settings (per-project) - uses in-memory storage for persistence testing
@@ -6725,6 +6746,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               if (line) {
                 const shot = line.shots.find(sh => sh.id === shotId);
                 if (shot && updates) {
+                  structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
                   Object.assign(shot, updates);
                   console.log('[Mock IPC] update_shot: applied updates to shot', shotId, updates);
                 }
