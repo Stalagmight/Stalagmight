@@ -1,5 +1,5 @@
 use chrono::Utc;
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::core::command::{EDIT_DISABLED_CODE, EDIT_REVERIFY_DIVERGED_CODE};
 use crate::core::state::READ_ONLY_FILE_CODE;
@@ -16,10 +16,22 @@ fn is_expected_read_only_refusal(err: &str) -> bool {
         || err.starts_with(READ_ONLY_FILE_CODE)
 }
 
-/// Get all validation warnings for the current project
+/// Get all validation warnings for the current project (off the UI thread).
 #[tauri::command]
-pub fn get_project_warnings(state: State<AppState>) -> Vec<ProjectWarning> {
-    get_project_warnings_impl(state.inner())
+pub async fn get_project_warnings<R: tauri::Runtime>(
+    app_handle: tauri::AppHandle<R>,
+) -> Vec<ProjectWarning> {
+    match tauri::async_runtime::spawn_blocking(move || {
+        get_project_warnings_impl(app_handle.state::<AppState>().inner())
+    })
+    .await
+    {
+        Ok(warnings) => warnings,
+        Err(e) => {
+            tracing::error!(error = %e, "get_project_warnings blocking task failed");
+            Vec::new()
+        }
+    }
 }
 
 pub(crate) fn get_project_warnings_impl(state: &AppState) -> Vec<ProjectWarning> {

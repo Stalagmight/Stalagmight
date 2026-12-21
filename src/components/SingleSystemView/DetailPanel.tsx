@@ -665,6 +665,9 @@ function StationDetail({ station }: { station: Station }) {
     findStation(activeStations, station.station_ref.line_id, station.station_ref.station_index) ?? station;
   const lineId = station.station_ref.line_id;
   const stationIndex = station.station_ref.station_index;
+  // Read shot count and adjacent shot IDs from `surveyData` when available so
+  // selecting a station never triggers the lazy `line.shots` materializer on
+  // large lines.
   const lineMeta = findLineById(surveyData?.lines, lineId);
   const line = lineMeta ? undefined : findLineById(project?.lines, lineId);
   const lineShotCount = lineMeta ? lineMeta.shotCount : (line?.shots.length ?? 0);
@@ -850,7 +853,7 @@ function StationDetail({ station }: { station: Station }) {
                     isMissing={!prevShotExists}
                     onAnnounce={announceSelection}
                     onHoverStart={() => {
-                      const shotId = shotIdAt(prevShotIndex);
+                      const shotId = prevShotExists ? shotIdAt(prevShotIndex) : undefined;
                       if (shotId !== undefined) setHoveredShot({ lineId, shotId });
                     }}
                     onHoverEnd={() => setHoveredShot(null)}
@@ -869,7 +872,7 @@ function StationDetail({ station }: { station: Station }) {
                     isMissing={!nextShotExists}
                     onAnnounce={announceSelection}
                     onHoverStart={() => {
-                      const shotId = shotIdAt(nextShotIndex);
+                      const shotId = nextShotExists ? shotIdAt(nextShotIndex) : undefined;
                       if (shotId !== undefined) setHoveredShot({ lineId, shotId });
                     }}
                     onHoverEnd={() => setHoveredShot(null)}

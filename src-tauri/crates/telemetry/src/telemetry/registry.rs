@@ -891,6 +891,10 @@ pub const EVENT_NAMES: &[&str] = &[
     // The save prompt's "Use the file's version": the open file read again
     // and, only when it opens, put in place of the session (one operation).
     "command.reload_project_full_binary",
+    // Binary refresh and adjusted-coordinates IPC: keep post-edit
+    // refreshes and closure-adjusted geometry off JSON and lazy in memory.
+    "command.get_project_state_binary",
+    "command.get_adjusted_stations_binary",
     "action.dialog.save-conflict",
     "dialog-cancel.save-conflict",
     "dwell.dialog.save-conflict",
@@ -1256,8 +1260,11 @@ mod tests {
         //       command.preview_station_identity = 756.
         //   + 4 the data table's "whose station is this?" prompt (RS 5.4): the
         //       full per-dialog set for shown-identity-edit = 760.
-        //   + 1 atomic recovery export: command.save_salvaged_data = 761.
-        assert_eq!(EVENT_NAMES.len(), 761);
+        //   + 2 binary refresh and adjusted coords IPC:
+        //       command.get_project_state_binary,
+        //       command.get_adjusted_stations_binary = 762.
+        //   + 1 atomic recovery export: command.save_salvaged_data = 763.
+        assert_eq!(EVENT_NAMES.len(), 763);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

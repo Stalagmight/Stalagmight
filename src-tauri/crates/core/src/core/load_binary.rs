@@ -286,6 +286,366 @@ impl CreditTable {
     }
 }
 
+/// Accumulates packed per-shot binary columns in wire order.
+struct ShotPacker {
+    shot_count: usize,
+    floats: Vec<u8>,
+    uints: Vec<u8>,
+    flags: Vec<u8>,
+    comments: Vec<(u32, String)>,
+    credit_table: CreditTable,
+    credits: Vec<u8>,
+    any_credit: bool,
+    cursor: u32,
+}
+
+impl ShotPacker {
+    fn with_capacity(shot_count: usize) -> Self {
+        Self {
+            shot_count,
+            floats: Vec::with_capacity(shot_count * SHOT_FLOAT_STRIDE),
+            uints: Vec::with_capacity(shot_count * SHOT_UINT_STRIDE),
+            flags: Vec::with_capacity(shot_count),
+            comments: Vec::new(),
+            credit_table: CreditTable::default(),
+            // Allocated lazily on the first credited shot so uncredited surveys
+            // skip allocating and zeroing 4 bytes per shot.
+            credits: Vec::new(),
+            any_credit: false,
+            cursor: 0,
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the fixed binary wire shot columns without allocating an intermediate Shot"
+    )]
+    fn push_shot<'a>(
+        &mut self,
+        line_id: LineId,
+        shot_id: ShotId,
+        azimuth_in: f64,
+        azimuth_out: f64,
+        length: f64,
+        depth_in: f64,
+        depth_out: f64,
+        pitch_in: Option<f64>,
+        pitch_out: Option<f64>,
+        left: Option<f64>,
+        right: Option<f64>,
+        up: Option<f64>,
+        down: Option<f64>,
+        temperature: Option<f64>,
+        marker_index: Option<u32>,
+        kind_u8: u8,
+        comment: Option<&str>,
+        credit: Option<&'a SurveyCredit>,
+        line_credits: &mut Vec<CreditBinary>,
+        credit_index: &mut HashMap<&'a SurveyCredit, u32>,
+    ) {
+        match credit.filter(|c| !c.is_empty()) {
+            Some(credit) => {
+                if !self.any_credit {
+                    self.any_credit = true;
+                    self.credits.reserve_exact(self.shot_count * 4);
+                    let prior = self.cursor as usize;
+                    self.credits.resize(prior * 4, 0xFF);
+                }
+                let index = *credit_index.entry(credit).or_insert_with(|| {
+                    line_credits.push(self.credit_table.credit(credit));
+                    u32::try_from(line_credits.len() - 1).unwrap_or(u32::MAX)
+                });
+                self.credits.extend_from_slice(&index.to_le_bytes());
+            }
+            None => {
+                if self.any_credit {
+                    self.credits.extend_from_slice(&u32::MAX.to_le_bytes());
+                }
+            }
+        }
+
+        // PRECISION: shot fields are stored as f64 in memory and emitted as
+        // f32 on the wire to halve the shot-floats buffer (48 vs 96 bytes/shot).
+        let floats: [f32; SHOT_FLOAT_FIELDS] = [
+            azimuth_in as f32,
+            azimuth_out as f32,
+            length as f32,
+            depth_in as f32,
+            depth_out as f32,
+            nan_or(pitch_in),
+            nan_or(pitch_out),
+            nan_or(left),
+            nan_or(right),
+            nan_or(up),
+            nan_or(down),
+            nan_or(temperature),
+        ];
+        let mut float_bytes = [0u8; SHOT_FLOAT_STRIDE];
+        for (i, v) in floats.iter().enumerate() {
+            float_bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        self.floats.extend_from_slice(&float_bytes);
+
+        let marker = marker_index.unwrap_or(u32::MAX);
+        let mut uint_bytes = [0u8; SHOT_UINT_STRIDE];
+        uint_bytes[0..4].copy_from_slice(&line_id.to_le_bytes());
+        uint_bytes[4..8].copy_from_slice(&shot_id.to_le_bytes());
+        uint_bytes[8..12].copy_from_slice(&marker.to_le_bytes());
+        self.uints.extend_from_slice(&uint_bytes);
+
+        self.flags.push(kind_u8);
+        if let Some(comment) = comment.filter(|c| !c.is_empty()) {
+            self.comments.push((self.cursor, comment.to_owned()));
+        }
+        self.cursor += 1;
+    }
+
+    fn finish_credits(&mut self) {
+        if !self.any_credit {
+            self.credits.clear();
+        }
+    }
+}
+
+/// Accumulates packed per-station binary columns in wire order.
+struct StationPacker {
+    count: usize,
+    floats: Vec<u8>,
+    uints: Vec<u8>,
+    flags: Vec<u8>,
+    gps: Vec<(u32, GpsCoordinates)>,
+    merged_with: Vec<(u32, Vec<StationRef>)>,
+    closures_with: Vec<(u32, Vec<ClosureRef>)>,
+    comments: Vec<(u32, String)>,
+    names: Vec<(u32, String)>,
+    ids: Vec<u8>,
+    archived: Vec<(u32, Vec<ArchivedStationWire>)>,
+    shown: Vec<(u32, ShownSlot)>,
+}
+
+impl StationPacker {
+    fn with_capacity(station_count: usize) -> Self {
+        Self {
+            count: 0,
+            floats: Vec::with_capacity(station_count * STATION_FLOAT_STRIDE),
+            uints: Vec::with_capacity(station_count * STATION_UINT_STRIDE),
+            flags: Vec::with_capacity(station_count),
+            gps: Vec::new(),
+            merged_with: Vec::new(),
+            closures_with: Vec::new(),
+            comments: Vec::new(),
+            names: Vec::with_capacity(station_count),
+            ids: Vec::with_capacity(station_count * 4),
+            archived: Vec::new(),
+            shown: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, idx: usize, station: crate::models::Station) {
+        let idx_u32 = idx as u32;
+        let mut float_bytes = [0u8; STATION_FLOAT_STRIDE];
+        float_bytes[0..8].copy_from_slice(&station.coordinates.x.to_le_bytes());
+        float_bytes[8..16].copy_from_slice(&station.coordinates.y.to_le_bytes());
+        float_bytes[16..24].copy_from_slice(&station.coordinates.z.to_le_bytes());
+        self.floats.extend_from_slice(&float_bytes);
+
+        let mut uint_bytes = [0u8; STATION_UINT_STRIDE];
+        uint_bytes[0..4].copy_from_slice(&station.station_ref.line_id.to_le_bytes());
+        uint_bytes[4..8].copy_from_slice(&station.station_ref.station_index.to_le_bytes());
+        self.uints.extend_from_slice(&uint_bytes);
+
+        self.flags.push(u8::from(station.is_zero_datum));
+        if let Some(gps) = station.gps_coordinates {
+            self.gps.push((idx_u32, gps));
+        }
+        if !station.merged_with.is_empty() {
+            self.merged_with.push((idx_u32, station.merged_with));
+        }
+        if let Some(closures) = station.closures_with.filter(|c| !c.is_empty()) {
+            self.closures_with.push((idx_u32, closures));
+        }
+        if let Some(comment) = station.comment.filter(|c| !c.is_empty()) {
+            self.comments.push((idx_u32, comment));
+        }
+        self.ids.extend_from_slice(&station.id.to_le_bytes());
+        if !station.name.is_empty() {
+            self.names.push((idx_u32, station.name));
+        }
+        if let Some(records) = station.archived.filter(|a| !a.is_empty()) {
+            self.archived.push((idx_u32, records));
+        }
+        if let Some(shown) = station.shown {
+            self.shown.push((idx_u32, shown));
+        }
+        self.count += 1;
+    }
+}
+
+/// Msgpack-encode a packed binary envelope (runs outside the project mutex).
+pub fn encode_envelope(result: &LoadProjectFullBinaryResult) -> Result<Vec<u8>> {
+    let start = std::time::Instant::now();
+    let bytes = rmp_serde::to_vec_named(result)
+        .map_err(|e| anyhow::anyhow!("msgpack encode of binary state: {e}"))?;
+    tracing::debug!(
+        shots = result.shot_count,
+        stations = result.station_count,
+        bytes = bytes.len(),
+        msgpack_ms = start.elapsed().as_millis() as u64,
+        "binary state msgpack encode"
+    );
+    Ok(bytes)
+}
+
+/// Pack a live [`crate::models::survey::Project`] and its memoised raw layout
+/// directly into the binary refresh envelope without building an intermediate
+/// `ProjectWire` (`Vec<crate::Shot>`) or `Vec<crate::Station>`.
+pub fn pack_from_project(
+    project: &crate::models::survey::Project,
+    raw: &crate::models::survey::RawPositions,
+    include_reference_legs: bool,
+    warnings: Vec<ProjectWarning>,
+) -> LoadProjectFullBinaryResult {
+    pack_from_project_with_meta(
+        project,
+        raw,
+        include_reference_legs,
+        warnings,
+        0,
+        DisplaySettings::default(),
+        false,
+    )
+}
+
+/// Pack a [`crate::models::survey::Project`] and its raw layout directly into
+/// a binary load/refresh envelope with explicit load metadata (`loading_id`,
+/// `display_settings`, `is_remote`), avoiding any intermediate `ProjectWire` or
+/// `Vec<crate::Station>` allocation on both initial open/reload and refresh.
+pub fn pack_from_project_with_meta(
+    project: &crate::models::survey::Project,
+    raw: &crate::models::survey::RawPositions,
+    include_reference_legs: bool,
+    warnings: Vec<ProjectWarning>,
+    loading_id: u64,
+    display_settings: DisplaySettings,
+    is_remote: bool,
+) -> LoadProjectFullBinaryResult {
+    let shot_count: usize = project.lines().iter().map(|line| line.shots.len()).sum();
+    let mut shot_packer = ShotPacker::with_capacity(shot_count);
+    let mut lines_meta: Vec<LineHeaderBinary> = Vec::with_capacity(project.lines().len());
+
+    for line in project.lines() {
+        let shot_offset = shot_packer.cursor;
+        let line_shot_count = line.shots.len() as u32;
+        let mut credits: Vec<CreditBinary> = Vec::new();
+        let mut credit_index: HashMap<&SurveyCredit, u32> = HashMap::new();
+        for shot in &line.shots {
+            shot_packer.push_shot(
+                line.id,
+                shot.id,
+                shot.azimuth_in,
+                shot.azimuth_out,
+                shot.length,
+                shot.depth_in,
+                shot.depth_out,
+                shot.pitch_in,
+                shot.pitch_out,
+                shot.left,
+                shot.right,
+                shot.up,
+                shot.down,
+                shot.temperature,
+                shot.marker_index,
+                shot.kind.as_u8(),
+                shot.comment.as_deref(),
+                shot.credit.as_deref(),
+                &mut credits,
+                &mut credit_index,
+            );
+        }
+        lines_meta.push(LineHeaderBinary {
+            id: line.id,
+            name: line.name.clone(),
+            color: line.color.clone(),
+            direction: line.direction,
+            quality: line.quality,
+            shot_offset,
+            shot_count: line_shot_count,
+            next_shot_id: line.next_shot_id,
+            azimuth_reference: line.azimuth_reference,
+            credits,
+            cave_section_id: line.section_id,
+        });
+    }
+    shot_packer.finish_credits();
+
+    let mut station_packer = StationPacker::with_capacity(project.slot_count());
+    project.visit_stations_wire(raw, |idx, station| station_packer.push(idx, station));
+
+    let aligned = project.closure_alignment(raw);
+    let stats = project
+        .survey_stats(raw, include_reference_legs)
+        .to_project_stats();
+    let frozen_shots = project.frozen_shots(&aligned);
+
+    let project_header = ProjectHeaderBinary {
+        name: project.name.clone(),
+        location: project.location.clone(),
+        created_at: project.created_at,
+        modified_at: project.modified_at,
+        file_path: project
+            .file_path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+        next_line_id: project.next_line_id(),
+        next_closure_id: project.counters.next_closure_id,
+        lines: lines_meta,
+        station_merges: project.station_merges_wire(),
+        zero_datums: project.zero_datums_wire_with(raw),
+        loop_closures: project.loop_closures_wire(raw, &aligned),
+        // Neither field is read by the frontend decoder (per-slot comments
+        // ride `station_comments`), so binary load and refresh skip scanning for them.
+        station_offsets: Vec::new(),
+        station_comments_map: Vec::new(),
+        imported_file_hashes: project.imported_file_hashes.clone(),
+        imported_line_hashes: project.imported_line_hashes.clone(),
+        validation: project.settings.validation.clone(),
+        surface_elevation: project.settings.surface_elevation,
+        default_azimuth_reference: project.settings.default_azimuth_reference,
+        credit_people: shot_packer.credit_table.people,
+        cave_sections: project.sections.clone(),
+        next_cave_section_id: project.counters.next_section_id,
+    };
+
+    LoadProjectFullBinaryResult {
+        version: BINARY_FORMAT_VERSION,
+        loading_id,
+        is_remote,
+        project_header,
+        shot_count: shot_count as u32,
+        shots_floats: ByteBuf::from(shot_packer.floats),
+        shots_uints: ByteBuf::from(shot_packer.uints),
+        shots_flags: ByteBuf::from(shot_packer.flags),
+        shot_comments: shot_packer.comments,
+        shots_credit: ByteBuf::from(shot_packer.credits),
+        station_count: station_packer.count as u32,
+        stations_floats: ByteBuf::from(station_packer.floats),
+        stations_uints: ByteBuf::from(station_packer.uints),
+        stations_flags: ByteBuf::from(station_packer.flags),
+        station_gps: station_packer.gps,
+        station_merged_with: station_packer.merged_with,
+        station_closures_with: station_packer.closures_with,
+        station_comments: station_packer.comments,
+        station_names: station_packer.names,
+        stations_ids: ByteBuf::from(station_packer.ids),
+        station_archived: station_packer.archived,
+        station_shown: station_packer.shown,
+        stats,
+        warnings,
+        display_settings,
+        frozen_shots,
+    }
+}
+
 /// Convert a `LoadProjectFullResult` into the binary-friendly layout.
 /// All bulk fields are written as packed little-endian bytes; the rest is
 /// passed through into the msgpack envelope.
@@ -307,94 +667,38 @@ pub fn encode(result: LoadProjectFullResult) -> Result<Vec<u8>> {
         station_comments_map,
     } = envelope_extra;
 
-    // Sum shot count up front so we can pre-allocate exactly.
     let shot_count: usize = project.lines.iter().map(|s| s.shots.len()).sum();
-    let mut shots_floats = Vec::with_capacity(shot_count * SHOT_FLOAT_STRIDE);
-    let mut shots_uints = Vec::with_capacity(shot_count * SHOT_UINT_STRIDE);
-    let mut shots_flags = Vec::with_capacity(shot_count);
-    let mut shot_comments: Vec<(u32, String)> = Vec::new();
+    let mut shot_packer = ShotPacker::with_capacity(shot_count);
     let mut lines_meta: Vec<LineHeaderBinary> = Vec::with_capacity(project.lines.len());
-    let mut credit_table = CreditTable::default();
-    let mut shots_credit = Vec::with_capacity(shot_count * 4);
-    let mut any_credit = false;
 
-    let mut shot_cursor: u32 = 0;
     for line in &project.lines {
-        let shot_offset = shot_cursor;
-        let shot_count = line.shots.len() as u32;
+        let shot_offset = shot_packer.cursor;
+        let line_shot_count = line.shots.len() as u32;
         let mut credits: Vec<CreditBinary> = Vec::new();
         let mut credit_index: HashMap<&SurveyCredit, u32> = HashMap::new();
         for shot in &line.shots {
-            // Credit: the line's distinct credits, one index per shot.
-            let index = match shot.credit.as_ref().filter(|c| !c.is_empty()) {
-                Some(credit) => {
-                    any_credit = true;
-                    *credit_index.entry(credit).or_insert_with(|| {
-                        credits.push(credit_table.credit(credit));
-                        u32::try_from(credits.len() - 1).unwrap_or(u32::MAX)
-                    })
-                }
-                None => u32::MAX,
-            };
-            shots_credit.extend_from_slice(&index.to_le_bytes());
-            // Floats (f32): azimuth_in, azimuth_out, length, depth_in, depth_out,
-            //               pitch_in, pitch_out, left, right, up, down, temperature.
-            //
-            // PRECISION: shot fields are stored as f64 in the in-memory
-            // `Shot` struct but emitted as f32 on the wire to halve the
-            // shot-floats buffer (48 vs 96 bytes per shot - ~3.6 MB
-            // saved on a 75 k-shot project, with matching memory in
-            // Float32Array views on the frontend).  f32 gives ~7
-            // significant decimal digits, which exceeds the precision
-            // of any field surveying instrument we know of in practice;
-            // but a loaded shot's geometry IS rounded, so editing one
-            // and saving (e.g. through EditShotDialog, which currently
-            // re-sends all fields) writes the rounded value back to
-            // SQLite.  Acceptable trade-off for now; revisit if a
-            // workflow needs lossless round-tripping (bump f32→f64
-            // here and in SurveyData's shot-float arrays, bump
-            // BINARY_FORMAT_VERSION).
-            //
-            // Hot loop - pack into a single [u8; SHOT_FLOAT_STRIDE]
-            // buffer and emit with one extend_from_slice rather than 12
-            // separate calls. Saves ~10 % of the encode wall-clock on
-            // large projects.
-            let floats: [f32; SHOT_FLOAT_FIELDS] = [
-                shot.azimuth_in as f32,
-                shot.azimuth_out as f32,
-                shot.length as f32,
-                shot.depth_in as f32,
-                shot.depth_out as f32,
-                nan_or(shot.pitch_in),
-                nan_or(shot.pitch_out),
-                nan_or(shot.left),
-                nan_or(shot.right),
-                nan_or(shot.up),
-                nan_or(shot.down),
-                nan_or(shot.temperature),
-            ];
-            let mut float_bytes = [0u8; SHOT_FLOAT_STRIDE];
-            for (i, v) in floats.iter().enumerate() {
-                float_bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
-            }
-            shots_floats.extend_from_slice(&float_bytes);
-            // Uints: line_id, shot_id, marker_or_max. Same batched
-            // packing trick.
-            let marker = shot.marker_index.unwrap_or(u32::MAX);
-            let mut uint_bytes = [0u8; SHOT_UINT_STRIDE];
-            uint_bytes[0..4].copy_from_slice(&line.id.to_le_bytes());
-            uint_bytes[4..8].copy_from_slice(&shot.id.to_le_bytes());
-            uint_bytes[8..12].copy_from_slice(&marker.to_le_bytes());
-            shots_uints.extend_from_slice(&uint_bytes);
-            // Flags.
-            shots_flags.push(shot.kind.as_u8());
-            // Sparse comment.
-            if let Some(comment) = &shot.comment {
-                if !comment.is_empty() {
-                    shot_comments.push((shot_cursor, comment.clone()));
-                }
-            }
-            shot_cursor += 1;
+            shot_packer.push_shot(
+                line.id,
+                shot.id,
+                shot.azimuth_in,
+                shot.azimuth_out,
+                shot.length,
+                shot.depth_in,
+                shot.depth_out,
+                shot.pitch_in,
+                shot.pitch_out,
+                shot.left,
+                shot.right,
+                shot.up,
+                shot.down,
+                shot.temperature,
+                shot.marker_index,
+                shot.kind.as_u8(),
+                shot.comment.as_deref(),
+                shot.credit.as_deref(),
+                &mut credits,
+                &mut credit_index,
+            );
         }
         lines_meta.push(LineHeaderBinary {
             id: line.id,
@@ -403,68 +707,18 @@ pub fn encode(result: LoadProjectFullResult) -> Result<Vec<u8>> {
             direction: line.direction,
             quality: line.quality,
             shot_offset,
-            shot_count,
+            shot_count: line_shot_count,
             next_shot_id: line.next_shot_id,
             azimuth_reference: line.azimuth_reference,
             credits,
             cave_section_id: line.section_id,
         });
     }
-    if !any_credit {
-        shots_credit.clear();
-    }
+    shot_packer.finish_credits();
 
-    // Stations.
-    let station_count = stations.len();
-    let mut stations_floats = Vec::with_capacity(station_count * STATION_FLOAT_STRIDE);
-    let mut stations_uints = Vec::with_capacity(station_count * STATION_UINT_STRIDE);
-    let mut stations_flags = Vec::with_capacity(station_count);
-    let mut station_gps: Vec<(u32, GpsCoordinates)> = Vec::new();
-    let mut station_merged_with: Vec<(u32, Vec<StationRef>)> = Vec::new();
-    let mut station_closures_with: Vec<(u32, Vec<ClosureRef>)> = Vec::new();
-    let mut station_comments: Vec<(u32, String)> = Vec::new();
-    let mut station_names: Vec<(u32, String)> = Vec::with_capacity(station_count);
-    let mut stations_ids: Vec<u8> = Vec::with_capacity(station_count * 4);
-    let mut station_archived: Vec<(u32, Vec<ArchivedStationWire>)> = Vec::new();
-    let mut station_shown: Vec<(u32, ShownSlot)> = Vec::new();
-
+    let mut station_packer = StationPacker::with_capacity(stations.len());
     for (idx, station) in stations.into_iter().enumerate() {
-        let idx_u32 = idx as u32;
-        // Same batched-write pattern as the shot loop above.
-        let mut float_bytes = [0u8; STATION_FLOAT_STRIDE];
-        float_bytes[0..8].copy_from_slice(&station.coordinates.x.to_le_bytes());
-        float_bytes[8..16].copy_from_slice(&station.coordinates.y.to_le_bytes());
-        float_bytes[16..24].copy_from_slice(&station.coordinates.z.to_le_bytes());
-        stations_floats.extend_from_slice(&float_bytes);
-        let mut uint_bytes = [0u8; STATION_UINT_STRIDE];
-        uint_bytes[0..4].copy_from_slice(&station.station_ref.line_id.to_le_bytes());
-        uint_bytes[4..8].copy_from_slice(&station.station_ref.station_index.to_le_bytes());
-        stations_uints.extend_from_slice(&uint_bytes);
-        stations_flags.push(u8::from(station.is_zero_datum));
-        if let Some(gps) = station.gps_coordinates {
-            station_gps.push((idx_u32, gps));
-        }
-        if !station.merged_with.is_empty() {
-            station_merged_with.push((idx_u32, station.merged_with));
-        }
-        if let Some(closures) = station.closures_with.filter(|c| !c.is_empty()) {
-            station_closures_with.push((idx_u32, closures));
-        }
-        if let Some(comment) = station.comment {
-            if !comment.is_empty() {
-                station_comments.push((idx_u32, comment));
-            }
-        }
-        stations_ids.extend_from_slice(&station.id.to_le_bytes());
-        if !station.name.is_empty() {
-            station_names.push((idx_u32, station.name));
-        }
-        if let Some(records) = station.archived.filter(|a| !a.is_empty()) {
-            station_archived.push((idx_u32, records));
-        }
-        if let Some(shown) = station.shown {
-            station_shown.push((idx_u32, shown));
-        }
+        station_packer.push(idx, station);
     }
 
     let project_header = ProjectHeaderBinary {
@@ -486,7 +740,7 @@ pub fn encode(result: LoadProjectFullResult) -> Result<Vec<u8>> {
         validation: project.validation,
         surface_elevation: project.surface_elevation,
         default_azimuth_reference: project.default_azimuth_reference,
-        credit_people: credit_table.people,
+        credit_people: shot_packer.credit_table.people,
         cave_sections: project.cave_sections,
         next_cave_section_id: project.next_cave_section_id,
     };
@@ -497,23 +751,23 @@ pub fn encode(result: LoadProjectFullResult) -> Result<Vec<u8>> {
         is_remote,
         project_header,
         shot_count: shot_count as u32,
-        shots_floats: ByteBuf::from(shots_floats),
-        shots_uints: ByteBuf::from(shots_uints),
-        shots_flags: ByteBuf::from(shots_flags),
-        shot_comments,
-        shots_credit: ByteBuf::from(shots_credit),
-        station_count: station_count as u32,
-        stations_floats: ByteBuf::from(stations_floats),
-        stations_uints: ByteBuf::from(stations_uints),
-        stations_flags: ByteBuf::from(stations_flags),
-        station_gps,
-        station_merged_with,
-        station_closures_with,
-        station_comments,
-        station_names,
-        stations_ids: ByteBuf::from(stations_ids),
-        station_archived,
-        station_shown,
+        shots_floats: ByteBuf::from(shot_packer.floats),
+        shots_uints: ByteBuf::from(shot_packer.uints),
+        shots_flags: ByteBuf::from(shot_packer.flags),
+        shot_comments: shot_packer.comments,
+        shots_credit: ByteBuf::from(shot_packer.credits),
+        station_count: station_packer.count as u32,
+        stations_floats: ByteBuf::from(station_packer.floats),
+        stations_uints: ByteBuf::from(station_packer.uints),
+        stations_flags: ByteBuf::from(station_packer.flags),
+        station_gps: station_packer.gps,
+        station_merged_with: station_packer.merged_with,
+        station_closures_with: station_packer.closures_with,
+        station_comments: station_packer.comments,
+        station_names: station_packer.names,
+        stations_ids: ByteBuf::from(station_packer.ids),
+        station_archived: station_packer.archived,
+        station_shown: station_packer.shown,
         stats,
         warnings,
         display_settings,
@@ -521,12 +775,11 @@ pub fn encode(result: LoadProjectFullResult) -> Result<Vec<u8>> {
     };
 
     let t_pack = start.elapsed();
-    let bytes = rmp_serde::to_vec_named(&result)
-        .map_err(|e| anyhow::anyhow!("msgpack encode of load result: {e}"))?;
+    let bytes = encode_envelope(&result)?;
     let t_total = start.elapsed();
     tracing::debug!(
         shots = shot_count,
-        stations = station_count,
+        stations = station_packer.count,
         bytes = bytes.len(),
         pack_ms = t_pack.as_millis() as u64,
         msgpack_ms = (t_total - t_pack).as_millis() as u64,
@@ -1024,5 +1277,342 @@ mod tests {
         assert!(decoded.stations_uints.is_empty());
         assert!(decoded.stations_flags.is_empty());
         assert!(decoded.project_header.lines.is_empty());
+    }
+
+    #[test]
+    fn pack_from_project_matches_load_envelope_on_rich_branching_survey() {
+        use crate::models::survey::ClosureStrategy as SurveyClosureStrategy;
+        use crate::models::{GpsCoordinates, Person, SurveyCredit};
+        use std::sync::Arc;
+
+        let mut project = Project::new("branching", Some("Mexico".to_string()));
+        let credit = Arc::new(SurveyCredit {
+            surveyors: vec![Person {
+                name: "Diver A".to_string(),
+                email: Some("a@example.com".to_string()),
+            }],
+            explorers: vec![Person {
+                name: "Diver B".to_string(),
+                email: None,
+            }],
+            date: Some(NaiveDate::from_ymd_opt(2026, 3, 15).unwrap()),
+        });
+        let mut s0 = shot(45.0, 10.0, 2.0, 5.0);
+        s0.comment = Some("entrance".to_string());
+        s0.credit = Some(Arc::clone(&credit));
+        let mut s1 = shot(90.0, 8.0, 5.0, 7.5);
+        s1.kind = ShotKind::Jump;
+        let main = add_free_line(&mut project, meta("Main", "#ff0000"), vec![s0, s1]);
+        let junc = project.line(main).unwrap().station(1).unwrap();
+        let side = project
+            .add_line(
+                meta("Side", "#00ff00"),
+                StartAt::Station(junc),
+                vec![shot(180.0, 6.0, 5.0, 6.0)],
+            )
+            .unwrap();
+        let main_start = project.line(main).unwrap().start;
+        let main_end = project.line(main).unwrap().station(2).unwrap();
+        let side_end = project.line(side).unwrap().station(1).unwrap();
+        project.set_shown_comment(junc, Some("junction note".to_string()));
+        project
+            .set_datum(
+                main_start,
+                None,
+                GpsCoordinates::new(20.1, -87.4, 0.0).unwrap(),
+                None,
+            )
+            .unwrap();
+        project.push_closure(main_end, None, side_end, None, SurveyClosureStrategy::Tie);
+        assert!(project.validate().is_empty(), "{:?}", project.validate());
+
+        let raw = project.raw_positions();
+        let load_bytes = encode(LoadProjectFullResult::from_envelope(
+            0,
+            project.load_envelope_input_with(&raw, false),
+            Vec::new(),
+            DisplaySettings::default(),
+            false,
+        ))
+        .unwrap();
+        let direct_bytes =
+            encode_envelope(&pack_from_project(&project, &raw, false, Vec::new())).unwrap();
+
+        // Full-envelope parity across every wire field (including station_gps,
+        // station_closures_with, station_comments, zero_datums, loop_closures,
+        // station_merges, cave_sections, validation, stats, and frozen_shots).
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct DecodedHeaderExtra {
+            station_merges: serde_json::Value,
+            zero_datums: serde_json::Value,
+            loop_closures: serde_json::Value,
+            cave_sections: serde_json::Value,
+            validation: serde_json::Value,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct DecodedExtras {
+            project_header: DecodedHeaderExtra,
+            station_gps: Vec<(u32, serde_json::Value)>,
+            station_closures_with: Vec<(u32, serde_json::Value)>,
+            station_comments: Vec<(u32, String)>,
+            stats: serde_json::Value,
+            frozen_shots: serde_json::Value,
+        }
+        let load_extras: DecodedExtras = rmp_serde::from_slice(&load_bytes).unwrap();
+        let direct_extras: DecodedExtras = rmp_serde::from_slice(&direct_bytes).unwrap();
+        assert_eq!(direct_extras, load_extras);
+        assert!(!direct_extras.station_gps.is_empty());
+        assert!(!direct_extras.station_closures_with.is_empty());
+        assert!(!direct_extras.station_comments.is_empty());
+
+        let via_load: DecodedResult = rmp_serde::from_slice(&load_bytes).unwrap();
+        let via_direct: DecodedResult = rmp_serde::from_slice(&direct_bytes).unwrap();
+
+        assert_eq!(via_direct.version, via_load.version);
+        assert_eq!(via_direct.shot_count, via_load.shot_count);
+        assert_eq!(via_direct.shots_floats, via_load.shots_floats);
+        assert_eq!(via_direct.shots_uints, via_load.shots_uints);
+        assert_eq!(via_direct.shots_flags, via_load.shots_flags);
+        assert_eq!(via_direct.shot_comments, via_load.shot_comments);
+        assert_eq!(via_direct.shots_credit, via_load.shots_credit);
+        assert_eq!(via_direct.station_count, via_load.station_count);
+        assert_eq!(via_direct.stations_floats, via_load.stations_floats);
+        assert_eq!(via_direct.stations_uints, via_load.stations_uints);
+        assert_eq!(via_direct.stations_flags, via_load.stations_flags);
+        assert_eq!(via_direct.station_merged_with, via_load.station_merged_with);
+        assert_eq!(via_direct.station_names, via_load.station_names);
+        assert_eq!(via_direct.stations_ids, via_load.stations_ids);
+        assert_eq!(via_direct.station_archived, via_load.station_archived);
+        assert_eq!(via_direct.station_shown, via_load.station_shown);
+        assert_eq!(
+            via_direct.project_header.credit_people,
+            via_load.project_header.credit_people
+        );
+    }
+
+    #[test]
+    fn app_state_binary_refresh_and_adjusted_coords_match_json_and_warnings() {
+        use crate::core::{AppState, Command};
+        use crate::models::{ClosureStrategy, StationRef};
+
+        let state = AppState::new().unwrap();
+        assert!(state.project_state_binary().unwrap().is_none());
+        assert!(state.get_adjusted_stations_binary().is_none());
+
+        assert!(
+            state
+                .execute(Command::CreateProject {
+                    name: "BinRefresh".to_string(),
+                    location: None,
+                })
+                .success
+        );
+
+        // Add two lines with a short-shot warning (0.1 m) and a loop closure.
+        let r1 = state.execute(Command::CreateLine {
+            name: Some("L1".to_string()),
+            surveyor: None,
+            date: None,
+            color: "#ff0000".to_string(),
+            direction: Some(SurveyDirection::In),
+            shots: vec![shot(0.0, 0.1, 1.0, 1.0), shot(90.0, 10.0, 1.0, 2.0)],
+            cave_section_id: None,
+        });
+        assert!(r1.success, "{:?}", r1.error);
+        let r2 = state.execute(Command::CreateLine {
+            name: Some("L2".to_string()),
+            surveyor: None,
+            date: None,
+            color: "#00ff00".to_string(),
+            direction: Some(SurveyDirection::In),
+            shots: vec![shot(180.0, 10.0, 2.0, 1.0)],
+            cave_section_id: None,
+        });
+        assert!(r2.success, "{:?}", r2.error);
+        let open_proj = state.get_project_state().unwrap();
+        let l1 = open_proj.lines()[0].id;
+        let l2 = open_proj.lines()[1].id;
+        // Join L1:0 and L2:0 so they share a component, then close L1:2 to L2:1.
+        let m = state.execute(Command::MergeStations {
+            station_a: StationRef::new(l1, 0),
+            station_b: StationRef::new(l2, 0),
+            keep: None,
+            renames: None,
+        });
+        assert!(m.success, "{:?}", m.error);
+        let c = state.execute(Command::CreateLoopClosure {
+            station_a: StationRef::new(l1, 2),
+            station_b: StationRef::new(l2, 1),
+            closure_strategy: ClosureStrategy::LeastSquaresWeighted,
+            keep: None,
+            renames: None,
+        });
+        assert!(c.success, "{:?}", c.error);
+
+        let bin = state.project_state_binary().unwrap().unwrap();
+        #[derive(Deserialize)]
+        struct DecodedWithMeta {
+            version: u32,
+            shot_count: u32,
+            station_count: u32,
+            warnings: Vec<ProjectWarning>,
+            stats: ProjectStats,
+        }
+        let decoded: DecodedWithMeta = rmp_serde::from_slice(&bin).unwrap();
+        let json_state = state.project_state_wire().unwrap();
+        let json_warnings = state.open_project_warnings();
+        assert_eq!(decoded.version, BINARY_FORMAT_VERSION);
+        assert_eq!(decoded.shot_count, 3);
+        assert_eq!(decoded.station_count as usize, json_state.stations.len());
+        assert_eq!(
+            serde_json::to_value(&decoded.stats).unwrap(),
+            serde_json::to_value(&json_state.stats).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&decoded.warnings).unwrap(),
+            serde_json::to_value(&json_warnings).unwrap()
+        );
+        assert!(!decoded.warnings.is_empty(), "expected short-shot warning");
+
+        let adj_bytes = state.get_adjusted_stations_binary().unwrap();
+        let adj_wire = state.get_adjusted_stations().unwrap();
+        assert_eq!(adj_bytes.len(), adj_wire.len() * 24);
+        for (i, st) in adj_wire.iter().enumerate() {
+            let base = i * 24;
+            let x = f64::from_le_bytes(adj_bytes[base..base + 8].try_into().unwrap());
+            let y = f64::from_le_bytes(adj_bytes[base + 8..base + 16].try_into().unwrap());
+            let z = f64::from_le_bytes(adj_bytes[base + 16..base + 24].try_into().unwrap());
+            assert_eq!(x.to_bits(), st.coordinates.x.to_bits());
+            assert_eq!(y.to_bits(), st.coordinates.y.to_bits());
+            assert_eq!(z.to_bits(), st.coordinates.z.to_bits());
+        }
+    }
+
+    #[test]
+    fn do_load_and_reload_project_full_binary_match_json_encode_and_lazy_credits() {
+        use crate::core::events::EventSink;
+        use crate::core::{AppState, Command};
+        use crate::models::{Person, ShotUpdates, SurveyCredit};
+        use std::sync::Arc;
+
+        struct NullSink;
+        impl EventSink for NullSink {
+            fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+            fn with_app_state(&self, _f: Box<dyn FnOnce(&AppState) + Send>) -> bool {
+                false
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("binary_open_reload.stalx");
+
+        // Build a project with uncredited leading shots + a later credited shot
+        // so ShotPacker's lazy-credit backfill is exercised on the real load path.
+        let writer = AppState::new().unwrap();
+        writer.set_event_sink(Arc::new(NullSink));
+        assert!(
+            writer
+                .execute(Command::CreateProject {
+                    name: "OpenReloadBin".to_string(),
+                    location: None,
+                })
+                .success
+        );
+        let mut s2 = shot(180.0, 8.0, 3.0, 4.0);
+        s2.credit = Some(Arc::new(SurveyCredit {
+            surveyors: vec![Person::new("Alice", None).unwrap()],
+            explorers: vec![],
+            date: None,
+        }));
+        assert!(
+            writer
+                .execute(Command::CreateLine {
+                    name: Some("L1".to_string()),
+                    surveyor: None,
+                    date: None,
+                    color: "#ff0000".to_string(),
+                    direction: Some(SurveyDirection::In),
+                    shots: vec![shot(0.0, 10.0, 1.0, 2.0), shot(90.0, 12.0, 2.0, 3.0), s2],
+                    cave_section_id: None,
+                })
+                .success
+        );
+        let p0 = writer.get_project_state().unwrap();
+        let l1 = p0.lines()[0].id;
+        let last_shot_id = p0.lines()[0].shots[2].id;
+        assert!(
+            writer
+                .execute(Command::SaveProject {
+                    path: Some(path.clone()),
+                })
+                .success
+        );
+
+        // Compare `do_load_project_full_binary` against `do_load_project_full` + `encode`.
+        let bin_reader = AppState::new().unwrap();
+        bin_reader.set_event_sink(Arc::new(NullSink));
+        let bin_bytes = bin_reader
+            .do_load_project_full_binary(path.clone())
+            .unwrap();
+
+        let json_reader = AppState::new().unwrap();
+        json_reader.set_event_sink(Arc::new(NullSink));
+        let json_res = json_reader.do_load_project_full(path).unwrap();
+        let ref_bytes = encode(json_res).unwrap();
+
+        let decoded_bin: DecodedResult = rmp_serde::from_slice(&bin_bytes).unwrap();
+        let decoded_ref: DecodedResult = rmp_serde::from_slice(&ref_bytes).unwrap();
+        assert_eq!(decoded_bin.version, BINARY_FORMAT_VERSION);
+        assert_eq!(decoded_bin.shot_count, decoded_ref.shot_count);
+        assert_eq!(decoded_bin.station_count, decoded_ref.station_count);
+        assert_eq!(decoded_bin.shots_floats, decoded_ref.shots_floats);
+        assert_eq!(decoded_bin.shots_uints, decoded_ref.shots_uints);
+        assert_eq!(decoded_bin.shots_flags, decoded_ref.shots_flags);
+        assert_eq!(decoded_bin.shots_credit, decoded_ref.shots_credit);
+        assert_eq!(decoded_bin.stations_floats, decoded_ref.stations_floats);
+        assert_eq!(decoded_bin.stations_uints, decoded_ref.stations_uints);
+        assert_eq!(decoded_bin.stations_flags, decoded_ref.stations_flags);
+        assert_eq!(decoded_bin.stations_ids, decoded_ref.stations_ids);
+        assert_eq!(decoded_bin.station_names, decoded_ref.station_names);
+        assert_eq!(
+            decoded_bin.project_header.credit_people,
+            decoded_ref.project_header.credit_people
+        );
+
+        // Verify `shots_credit` backfilled the two leading uncredited shots with u32::MAX
+        // and assigned credit index 0 to the third shot.
+        assert_eq!(decoded_bin.shots_credit.len(), 3 * 4);
+        assert_eq!(
+            u32::from_le_bytes(decoded_bin.shots_credit[0..4].try_into().unwrap()),
+            u32::MAX
+        );
+        assert_eq!(
+            u32::from_le_bytes(decoded_bin.shots_credit[4..8].try_into().unwrap()),
+            u32::MAX
+        );
+        assert_eq!(
+            u32::from_le_bytes(decoded_bin.shots_credit[8..12].try_into().unwrap()),
+            0
+        );
+
+        // Exercise `do_reload_project_full_binary` after an in-memory edit and confirm
+        // it restores the on-disk payload.
+        assert!(
+            bin_reader
+                .execute(Command::UpdateShot {
+                    line_id: l1,
+                    shot_id: last_shot_id,
+                    updates: ShotUpdates {
+                        comment: Some(Some("unsaved".to_string())),
+                        ..Default::default()
+                    },
+                })
+                .success
+        );
+        let reloaded_bytes = bin_reader.do_reload_project_full_binary().unwrap();
+        let decoded_reloaded: DecodedResult = rmp_serde::from_slice(&reloaded_bytes).unwrap();
+        assert_eq!(decoded_reloaded.shots_floats, decoded_ref.shots_floats);
+        assert_eq!(decoded_reloaded.shots_credit, decoded_ref.shots_credit);
+        assert_eq!(decoded_reloaded.shot_comments, decoded_ref.shot_comments);
     }
 }

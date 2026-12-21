@@ -282,7 +282,9 @@ function ProjectDataTable({ lines }: DataTableProps) {
   const [selectedLineId, setSelectedLineId] = useState<number | null>(
     lines[0]?.id ?? null
   );
-  const [tableView, setTableView] = useState<'shots' | 'stations'>('shots');
+  const [tableView, setTableView] = useState<'shots' | 'stations'>(() =>
+    useUIStore.getState().selection?.type === 'station' ? 'stations' : 'shots'
+  );
   // Track key for scrolling to a row (set when external selection changes)
   const [scrollToKey, setScrollToKey] = useState<number | null>(null);
   const [stationScrollToKey, setStationScrollToKey] = useState<number | null>(null);
@@ -745,18 +747,25 @@ function ProjectDataTable({ lines }: DataTableProps) {
     draftKeyRef.current = -2;
   }, [selectedLineId]);
   // Drop drafts whose anchor shot was deleted (the end draft always survives).
+  // Skip reading `selectedLine.shots` when only the end draft is present so
+  // station edits on the Stations tab never materialize lazy `line.shots`.
   useEffect(() => {
     if (!selectedLine) return;
-    setDrafts((prev) => pruneDrafts(prev, selectedLine.shots));
+    setDrafts((prev) =>
+      prev.some((d) => d.anchor !== 'end') ? pruneDrafts(prev, selectedLine.shots) : prev,
+    );
   }, [selectedLine]);
 
   // The grid's row list: shots interleaved with draft rows (drafts hidden in
-  // the read-only closure-adjusted view). EVERY grid row index maps through
-  // here - never into the shots array directly.
+  // the read-only closure-adjusted view). Only build shot rows while the Shots
+  // tab is active so viewing/editing the Stations tab never materializes lazy
+  // `selectedLine.shots`.
   const rowEntries = useMemo(
     (): RowEntry[] =>
-      selectedLine ? interleaveRows(selectedLine.shots, editingBlocked ? [] : drafts) : [],
-    [selectedLine, editingBlocked, drafts]
+      selectedLine && tableView === 'shots'
+        ? interleaveRows(selectedLine.shots, editingBlocked ? [] : drafts)
+        : [],
+    [selectedLine, tableView, editingBlocked, drafts]
   );
   const shotIndexAt = useCallback(
     (gridRowIndex: number): number | null => {

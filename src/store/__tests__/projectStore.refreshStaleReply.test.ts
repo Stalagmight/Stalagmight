@@ -18,16 +18,18 @@ vi.mock('../../utils/ipc', () => ({
 import { useProjectStore } from '../projectStore';
 import { useUIStore } from '../uiStore';
 import { HIDDEN_SECTIONS_SETTING } from '../sectionsViewSlice';
+import { encodeBinaryProjectState } from '../../test/encodeBinaryState';
 
 type Sections = Array<{ id: number; name: string; color: string }>;
 
 function projectState(createdAt: string, sections: Sections) {
-  return {
+  return encodeBinaryProjectState({
     project: { name: createdAt, created_at: createdAt, lines: [], zero_datums: [], cave_sections: sections },
     stations: [],
     stats: null,
     frozen_shots: [],
-  };
+    warnings: [],
+  });
 }
 
 /** The store project the tests open. */
@@ -51,8 +53,7 @@ function holdNextStateReply(): (reply: unknown) => void {
     answer = resolve;
   });
   invokeIpcMock.mockImplementation(async (cmd: string) => {
-    if (cmd === 'get_project_state') return pending;
-    if (cmd === 'get_project_warnings') return [];
+    if (cmd === 'get_project_state_binary') return pending;
     return null;
   });
   return answer;

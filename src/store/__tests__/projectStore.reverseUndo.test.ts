@@ -28,6 +28,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useProjectStore } from '../projectStore';
+import { encodeBinaryProjectState } from '../../test/encodeBinaryState';
 import { useGasPlanStore } from '../gasPlanStore';
 import { useUIStore } from '../uiStore';
 import type { ReversedLine } from '../../types/ipc/ReversedLine';
@@ -120,18 +121,17 @@ function serveState(
             ? {}
             : { reversed_lines: reversedLines }),
         };
-      case 'get_project_state':
-        return {
+      case 'get_project_state_binary':
+        return encodeBinaryProjectState({
           project: projectWith(stations),
           stations,
           stats: null,
           frozen_shots: [],
-        };
+          warnings: [],
+        });
       case 'can_undo':
       case 'can_redo':
         return false;
-      case 'get_project_warnings':
-        return [];
       default:
         return undefined;
     }
@@ -299,11 +299,10 @@ describe('frontend mutation ordering (#24)', () => {
     });
     let call = 0;
     invokeIpcMock.mockImplementation(async (command: string) => {
-      if (command === 'get_project_state') {
-        return { project: projectWith(stations), stations, stats: null, frozen_shots: [] };
+      if (command === 'get_project_state_binary') {
+        return encodeBinaryProjectState({ project: projectWith(stations), stations, stats: null, frozen_shots: [], warnings: [] });
       }
       if (command === 'can_undo' || command === 'can_redo') return false;
-      if (command === 'get_project_warnings') return [];
       // No anchor for the origin, so the reverse mirror places it (the path under test).
       if (command === 'plan_anchors_for_refs') return [null];
       // Both mutations report a reverse, at DIFFERENT counts.
@@ -345,16 +344,16 @@ describe('frontend mutation ordering (#24)', () => {
     // `refreshProjectState` would put project A back and mask the boundary entirely.
     let openProjectCreatedAt = '2026-01-01T00:00:00Z';
     invokeIpcMock.mockImplementation(async (command: string, args?: unknown) => {
-      if (command === 'get_project_state') {
-        return {
+      if (command === 'get_project_state_binary') {
+        return encodeBinaryProjectState({
           project: { ...projectWith(stations), created_at: openProjectCreatedAt },
           stations,
           stats: null,
           frozen_shots: [],
-        };
+          warnings: [],
+        });
       }
       if (command === 'can_undo' || command === 'can_redo') return false;
-      if (command === 'get_project_warnings') return [];
       reverseCalls.push(args);
       if (reverseCalls.length === 1) await firstHeld;
       return { success: true, warnings: [], error: null, line_ids: [] };
@@ -424,18 +423,17 @@ describe('a project that opens during the anchor flush cancels the mutation (#31
           return [{ id: 'endpoint' }];
         case 'plan_refs_for_anchors':
           return [ref(3)];
-        case 'get_project_state':
-          return {
+        case 'get_project_state_binary':
+          return encodeBinaryProjectState({
             project: { ...projectWith(stations), created_at: openProject.createdAt },
             stations,
             stats: null,
             frozen_shots: [],
-          };
+            warnings: [],
+          });
         case 'can_undo':
         case 'can_redo':
           return false;
-        case 'get_project_warnings':
-          return [];
         default:
           mutations.push(command);
           return { success: true, warnings: [], error: null, line_ids: [] };

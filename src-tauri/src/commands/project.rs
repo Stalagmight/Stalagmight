@@ -249,14 +249,44 @@ pub async fn speleodb_discard_cached_copy(
     .unwrap_or_else(|e| CommandResult::failure(format!("Discarding the copy failed: {e}")))
 }
 
-/// Get the full project state for the frontend
+/// Get the full project state for the frontend (JSON variant kept for back-compat
+/// and tests; runs off the UI thread via `spawn_blocking`).
 #[tauri::command]
-pub fn get_project_state(state: State<AppState>) -> Option<ProjectState> {
-    get_project_state_impl(state.inner())
+pub async fn get_project_state<R: tauri::Runtime>(
+    app_handle: tauri::AppHandle<R>,
+) -> Option<ProjectState> {
+    match tauri::async_runtime::spawn_blocking(move || {
+        get_project_state_impl(app_handle.state::<AppState>().inner())
+    })
+    .await
+    {
+        Ok(state) => state,
+        Err(e) => {
+            tracing::error!(error = %e, "get_project_state blocking task failed");
+            None
+        }
+    }
 }
 
 pub(crate) fn get_project_state_impl(state: &AppState) -> Option<ProjectState> {
     state.project_state_wire()
+}
+
+/// Binary refresh counterpart to [`get_project_state`]: returns the same
+/// msgpack + typed-array envelope as `load_project_full_binary` (including
+/// validation warnings from the same snapshot), or an empty byte buffer when
+/// no project is open. Runs packing and msgpack encoding off the UI thread.
+#[tauri::command]
+pub async fn get_project_state_binary<R: tauri::Runtime>(
+    app_handle: tauri::AppHandle<R>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        app_handle.state::<AppState>().project_state_binary()
+    })
+    .await
+    .map_err(|e| format!("get_project_state_binary task failed: {e}"))?
+    .map_err(|e| format!("encode binary project state: {e}"))?;
+    Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
 }
 
 /// Per-station along-cave distance from a chosen origin station, or from the
@@ -324,6 +354,28 @@ pub async fn get_adjusted_stations(app_handle: tauri::AppHandle) -> Vec<Station>
     })
     .await
     .unwrap_or_default()
+}
+
+/// Binary counterpart to [`get_adjusted_stations`]: returns flat little-endian
+/// `[x, y, z]` (`f64`, 24 bytes per slot) in wire slot order, or an empty
+/// buffer when no project is open. Keeps the Closures Computed View off JSON
+/// serialization and lets the frontend keep lazy station access.
+#[tauri::command]
+pub async fn get_adjusted_stations_binary<R: tauri::Runtime>(
+    app_handle: tauri::AppHandle<R>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        app_handle
+            .state::<AppState>()
+            .get_adjusted_stations_binary()
+            .unwrap_or_default()
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "get_adjusted_stations_binary blocking task failed");
+        format!("get_adjusted_stations_binary task failed: {e}")
+    })?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// What the Closures Computed View left out (#737): the loop closures it skips
@@ -506,45 +558,50 @@ pub async fn load_project_full_binary(
     app_handle: tauri::AppHandle,
     path: PathBuf,
 ) -> Result<tauri::ipc::Response, LoadError> {
-    binary_load(move || app_handle.state::<AppState>().do_load_project_full(path)).await
+    binary_load(move || {
+        app_handle
+            .state::<AppState>()
+            .do_load_project_full_binary(path)
+    })
+    .await
 }
 
 /// The save prompt's "Use the file's version" (plan 6.5): open the open
 /// project's own file again as it is on disk now, in place of the session and
 /// its unsaved changes, in ONE backend operation
-/// (`AppState::do_reload_project_full`): only a read that opened replaces the
-/// session, so the frontend never closes the project first. The payload is
-/// `load_project_full_binary`'s, so the frontend applies it as any load.
+/// (`AppState::do_reload_project_full_binary`): only a read that opened
+/// replaces the session, so the frontend never closes the project first. The
+/// payload is `load_project_full_binary`'s, so the frontend applies it as any
+/// load.
 #[tauri::command]
 pub async fn reload_project_full_binary<R: tauri::Runtime>(
     app_handle: tauri::AppHandle<R>,
 ) -> Result<tauri::ipc::Response, LoadError> {
-    binary_load(move || app_handle.state::<AppState>().do_reload_project_full()).await
+    binary_load(move || {
+        app_handle
+            .state::<AppState>()
+            .do_reload_project_full_binary()
+    })
+    .await
 }
 
-/// Run a full load off the main thread and encode its result as the binary
-/// load payload ([`crate::core::load_binary`]).
+/// Run a full binary load (direct pack + msgpack encode, with no intermediate
+/// `ProjectWire` / `Vec<Station>`) off the main thread.
 async fn binary_load(
-    load: impl FnOnce() -> Result<LoadProjectFullResult, LoadError> + Send + 'static,
+    load: impl FnOnce() -> Result<Vec<u8>, LoadError> + Send + 'static,
 ) -> Result<tauri::ipc::Response, LoadError> {
     let t_start = std::time::Instant::now();
     let result = tauri::async_runtime::spawn_blocking(load).await;
-    let handler_elapsed = t_start.elapsed();
+    let total_elapsed = t_start.elapsed();
 
-    let load_result = match result {
-        Ok(Ok(r)) => r,
+    let bytes = match result {
+        Ok(Ok(bytes)) => bytes,
         Ok(Err(e)) => return Err(e),
         Err(join_err) => return Err(LoadError::internal(join_err.to_string())),
     };
 
-    let encode_start = std::time::Instant::now();
-    let bytes = crate::core::load_binary::encode(load_result)
-        .map_err(|e| LoadError::internal(format!("encode binary: {e}")))?;
-    let encode_elapsed = encode_start.elapsed();
-
     tracing::debug!(
-        handler_ms = handler_elapsed.as_millis() as u64,
-        encode_ms = encode_elapsed.as_millis() as u64,
+        total_ms = total_elapsed.as_millis() as u64,
         bytes = bytes.len(),
         "binary load payload returning"
     );

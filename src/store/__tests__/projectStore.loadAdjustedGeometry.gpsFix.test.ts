@@ -65,5 +65,6 @@ describe('loadAdjustedGeometry with GPS fixes (#741)', () => {
     seed(['Placement']);
     await useProjectStore.getState().loadAdjustedGeometry();
     expect(invokeIpcMock).not.toHaveBeenCalledWith('get_adjusted_stations', expect.anything(), expect.anything());
+    expect(invokeIpcMock).not.toHaveBeenCalledWith('get_adjusted_stations_binary', expect.anything(), expect.anything());
   });
 });

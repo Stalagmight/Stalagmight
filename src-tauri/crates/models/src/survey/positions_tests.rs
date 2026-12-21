@@ -521,3 +521,98 @@ fn reordering_datums_where_roles_do_not_change_changes_no_bit() {
         assert_eq!(bits(&shuffled.raw_positions()), reference, "seed {seed}");
     }
 }
+
+#[test]
+fn depth_extrema_matches_slots_across_empty_single_branching_and_hand_moves() {
+    // Empty project.
+    let empty = project();
+    let empty_pos = empty.raw_positions();
+    assert_eq!(empty_pos.depth_extrema(&empty), (0.0, 0.0));
+
+    // Single-station line (no shots).
+    let mut single = project();
+    let l0 = add(&mut single, StartAt::New, vec![]);
+    single.set_placement(at(&single, l0, 0), 0.0, 0.0).unwrap();
+    let single_pos = single.raw_positions();
+    assert_eq!(single_pos.depth_extrema(&single), (0.0, 0.0));
+
+    // Random multi-line branching surveys without hand moves (fast path).
+    for seed in 0..10 {
+        let p = random_survey(seed);
+        let pos = p.raw_positions();
+        let slots = pos.slots(&p);
+        let expected = if slots.is_empty() {
+            (0.0, 0.0)
+        } else {
+            slots.iter().fold((f64::MAX, f64::MIN), |(lo, hi), s| {
+                (lo.min(s.z), hi.max(s.z))
+            })
+        };
+        assert_eq!(pos.depth_extrema(&p), expected, "fast path seed {seed}");
+    }
+
+    // Survey WITH hand moves shifting shallowest, deepest, and one branch at a junction.
+    let mut p = project();
+    let main = add(
+        &mut p,
+        StartAt::New,
+        vec![shot(0.0, 10.0, 5.0, 10.0), shot(0.0, 10.0, 10.0, 20.0)],
+    );
+    let junc = at(&p, main, 1);
+    let side = add(
+        &mut p,
+        StartAt::Station(junc),
+        vec![shot(90.0, 10.0, 10.0, 15.0)],
+    );
+    p.set_placement(at(&p, main, 0), 0.0, 0.0).unwrap();
+
+    // Shift main's shallowest station down by +3.0 (so 5.0 -> 8.0) and side's junction down by +25.0 (10.0 -> 35.0).
+    let s0 = at(&p, main, 0);
+    p.line_mut(main)
+        .unwrap()
+        .hand_moves
+        .insert(s0, [0.0, 0.0, 3.0]);
+    p.line_mut(side)
+        .unwrap()
+        .hand_moves
+        .insert(junc, [0.0, 0.0, 25.0]);
+    let pos = p.raw_positions();
+    let slots = pos.slots(&p);
+    let expected = slots.iter().fold((f64::MAX, f64::MIN), |(lo, hi), s| {
+        (lo.min(s.z), hi.max(s.z))
+    });
+    assert_eq!(pos.depth_extrema(&p), expected);
+    assert_eq!(expected, (8.0, 35.0));
+}
+
+#[test]
+fn xyz_and_adjusted_station_coords_bytes_match_wire_bit_for_bit() {
+    let (mut p, _a1, _b1) = closed_loop(12.0, ClosureStrategy::Tie);
+    let first_line = p.lines()[0].id;
+    let first_st = at(&p, first_line, 0);
+    p.line_mut(first_line)
+        .unwrap()
+        .hand_moves
+        .insert(first_st, [0.0, 0.0, 1.25]);
+
+    let raw = p.raw_positions();
+    for (st, coords) in raw.iter() {
+        assert_eq!(raw.xyz(st), Some(coords));
+    }
+    assert_eq!(raw.xyz(999_999), None);
+
+    let adjusted =
+        p.adjusted_positions_from(&raw, &crate::config::ClosureAdjustmentConfig::default());
+    let wire = p.adjusted_stations_wire(&adjusted);
+    let bytes = p.adjusted_station_coords_bytes(&adjusted);
+    assert_eq!(bytes.len(), wire.len() * 24);
+    for (i, station) in wire.iter().enumerate() {
+        let base = i * 24;
+        let x = f64::from_le_bytes(bytes[base..base + 8].try_into().unwrap());
+        let y = f64::from_le_bytes(bytes[base + 8..base + 16].try_into().unwrap());
+        let z = f64::from_le_bytes(bytes[base + 16..base + 24].try_into().unwrap());
+        assert_eq!(x.to_bits(), station.coordinates.x.to_bits());
+        assert_eq!(y.to_bits(), station.coordinates.y.to_bits());
+        assert_eq!(z.to_bits(), station.coordinates.z.to_bits());
+    }
+}

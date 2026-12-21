@@ -16,7 +16,8 @@ import { selectActiveStations, selectActiveSurveyData } from '../../store/geomet
 import { mapHiddenLines } from '../../store/sectionVisibility';
 import { surveyFrameBounds } from '../../utils/surveyFrame';
 import { findLineById, findStation, getStationsForLines } from '../../utils/findStation';
-import { findShotIndexInSurvey } from '../../types/survey-index';
+import { findShotGlobalIndex, findShotIndexInSurvey } from '../../types/survey-index';
+import { shotKindFromFlags } from '../../types/survey-data';
 import { withHiddenColocated } from './hiddenColocated';
 import { heldSnapStation, nearestSnapStation, type SnapCandidate } from './dragSnapTarget';
 import { isMutatingTool, shouldResetNavigationTool, toolCursor } from '../../utils/toolUtils';
@@ -672,18 +673,30 @@ function MapCanvas() {
     }
     const shotIds = new Set<number>();
     if (activeTool === 'move_shot') {
-      for (const line of project?.lines ?? []) {
-        for (let i = 0; i < line.shots.length; i++) {
-          const fromKey = `${line.id}:${i}`;
-          const toKey = `${line.id}:${i + 1}`;
-          if (immovableStationKeys.has(fromKey) || immovableStationKeys.has(toKey)) {
-            shotIds.add(line.id * FEATURE_ID_STRIDE + line.shots[i]!.id);
+      if (activeSurveyData) {
+        for (const meta of activeSurveyData.lines) {
+          for (let i = 0; i < meta.shotCount; i++) {
+            const fromKey = `${meta.id}:${i}`;
+            const toKey = `${meta.id}:${i + 1}`;
+            if (immovableStationKeys.has(fromKey) || immovableStationKeys.has(toKey)) {
+              shotIds.add(meta.id * FEATURE_ID_STRIDE + activeSurveyData.shotIds[meta.shotOffset + i]!);
+            }
+          }
+        }
+      } else {
+        for (const line of project?.lines ?? []) {
+          for (let i = 0; i < line.shots.length; i++) {
+            const fromKey = `${line.id}:${i}`;
+            const toKey = `${line.id}:${i + 1}`;
+            if (immovableStationKeys.has(fromKey) || immovableStationKeys.has(toKey)) {
+              shotIds.add(line.id * FEATURE_ID_STRIDE + line.shots[i]!.id);
+            }
           }
         }
       }
     }
     return { stationIds, shotIds };
-  }, [immovableStationKeys, activeTool, project?.lines]);
+  }, [immovableStationKeys, activeTool, activeSurveyData, project?.lines]);
 
   // Clear selection from both the Zustand store and the SurveyLayer map visuals.
   // The direct SurveyLayer calls are needed because the useEffect that syncs
@@ -909,14 +922,18 @@ function MapCanvas() {
       setMeasureSnapShot(null);
       return;
     }
-    if (showShots && showJumps && showReferenceShots) return;
-    const kind = project?.lines
-      .find((s) => s.id === snap.line_id)
-      ?.shots.find((sh) => sh.id === snap.shot_id)?.kind;
+    let kind;
+    if (activeSurveyData && findLineById(activeSurveyData.lines, snap.line_id)) {
+      const globalIdx = findShotGlobalIndex(activeSurveyData, snap.line_id, snap.shot_id);
+      kind = globalIdx !== null ? shotKindFromFlags(activeSurveyData.shotFlags[globalIdx]!) : undefined;
+    } else {
+      kind = findLineById(project?.lines, snap.line_id)
+        ?.shots.find((sh) => sh.id === snap.shot_id)?.kind;
+    }
     if (!isShotKindVisible(kind, showShots, showJumps, showReferenceShots)) {
       setMeasureSnapShot(null);
     }
-  }, [showShots, showJumps, showReferenceShots, mapHiddenKey, project?.lines, setMeasureSnapShot]);
+  }, [showShots, showJumps, showReferenceShots, activeSurveyData, mapHiddenKey, project?.lines, setMeasureSnapShot]);
 
   // Handle move drag start from SurveyLayer
   const handleMoveDragStart = useCallback(
@@ -2507,13 +2524,19 @@ function MapCanvas() {
     if ((showReferenceShots && showJumps) || !project?.lines) return;
     filterSelection((s) => {
       if (s.type !== 'shot') return true;
-      const line = findLineById(project.lines, s.lineId);
-      const shot = line?.shots.find((sh) => sh.id === s.shotId);
-      return isShotKindVisible(shot?.kind, showShots, showJumps, showReferenceShots);
+      let kind;
+      if (s.lineId !== undefined && s.shotId !== undefined && activeSurveyData && findLineById(activeSurveyData.lines, s.lineId)) {
+        const globalIdx = findShotGlobalIndex(activeSurveyData, s.lineId, s.shotId);
+        kind = globalIdx !== null ? shotKindFromFlags(activeSurveyData.shotFlags[globalIdx]!) : undefined;
+      } else {
+        const line = findLineById(project.lines, s.lineId);
+        kind = line?.shots.find((sh) => sh.id === s.shotId)?.kind;
+      }
+      return isShotKindVisible(kind, showShots, showJumps, showReferenceShots);
     });
     surveyLayerRef.current?.clearShotHover();
     setHoveredShot(null);
-  }, [showShots, showJumps, showReferenceShots, project?.lines, filterSelection, setHoveredShot]);
+  }, [showShots, showJumps, showReferenceShots, activeSurveyData, mapHiddenKey, project?.lines, filterSelection, setHoveredShot]);
 
   // The scale bar is always shown. Add the control once the map is loaded.
   useEffect(() => {
@@ -3270,6 +3293,16 @@ function MapCanvas() {
         }
       };
       for (const lineId of ids) {
+        const meta = findLineById(activeSurveyData?.lines, lineId);
+        if (meta && activeSurveyData) {
+          for (let i = 0; i < meta.shotCount; i++) {
+            const kind = shotKindFromFlags(activeSurveyData.shotFlags[meta.shotOffset + i]!);
+            if (!isShotKindVisible(kind, showShots, showJumps, showReferenceShots)) continue;
+            includeIdx(meta.id, i);
+            includeIdx(meta.id, i + 1);
+          }
+          continue;
+        }
         const line = findLineById(project?.lines, lineId);
         if (!line) continue;
         line.shots.forEach((shot, i) => {
@@ -3348,7 +3381,7 @@ function MapCanvas() {
         maxZoom: config.map.zoom_max ?? 22,
       });
     },
-    [activeStations, project?.lines, config, gpsOrigin, showShots, showJumps, showReferenceShots, calcPadding]
+    [activeStations, activeSurveyData, project?.lines, config, gpsOrigin, showShots, showJumps, showReferenceShots, calcPadding]
   );
 
   // Pan to a shot's midpoint (used when double-clicking a row in DataTable)

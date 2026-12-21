@@ -771,9 +771,36 @@ impl AppState {
         }
         let cancel_token = self.start_new_load();
         let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
-        let result = self.load_full(&path, &mut progress, None);
+        let result = self.load_full(&path, &mut progress, None, LoadFormat::Wire);
+        let result = result.and_then(LoadedOutput::into_wire);
         self.clear_active_load(&cancel_token);
         result
+    }
+
+    /// Binary counterpart to [`Self::do_load_project_full`] (the
+    /// `load_project_full_binary` IPC): packs directly from the opened
+    /// `Project` and its raw layout into the msgpack binary envelope without
+    /// building an intermediate `ProjectWire` (`Vec<Shot>`) or `Vec<Station>`.
+    pub fn do_load_project_full_binary(&self, path: PathBuf) -> Result<Vec<u8>, LoadError> {
+        let sink = self
+            .get_event_sink()
+            .ok_or_else(|| LoadError::internal("EventSink not initialized"))?;
+        tracing::info!(path = ?path, purpose = "load project for workspace", "Starting full binary project load");
+        if self
+            .open_file_path()
+            .as_deref()
+            .is_some_and(|open| super::project_io::same_file(open, &path))
+        {
+            return Err(LoadError::already_open());
+        }
+        let cancel_token = self.start_new_load();
+        let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
+        let envelope = self.load_full(&path, &mut progress, None, LoadFormat::Binary);
+        let envelope = envelope.and_then(LoadedOutput::into_binary);
+        self.clear_active_load(&cancel_token);
+        let envelope = envelope?;
+        crate::core::load_binary::encode_envelope(&envelope)
+            .map_err(|e| LoadError::internal(format!("encode binary: {e}")))
     }
 
     /// Open the open project's own file again as it is on disk now, in place
@@ -792,6 +819,54 @@ impl AppState {
     /// dropped the edits (pre-PR delta review finding 2). A SpeleoDB copy is
     /// refused: its reload belongs to the sync.
     pub fn do_reload_project_full(&self) -> Result<LoadProjectFullResult, LoadError> {
+        let (sink, path, session) = self.prepare_reload()?;
+        let cancel_token = self.start_new_load();
+        let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
+        let result = self
+            .load_full(&path, &mut progress, Some(session), LoadFormat::Wire)
+            .and_then(LoadedOutput::into_wire);
+        self.clear_active_load(&cancel_token);
+        if let Err(e) = &result {
+            tracing::warn!(
+                code = %e.code,
+                purpose = "never drop unsaved changes for a reload that would fail",
+                "The open project's file was not opened again: {}",
+                e.message
+            );
+        }
+        result
+    }
+
+    /// Binary counterpart to [`Self::do_reload_project_full`] (the
+    /// `reload_project_full_binary` IPC): packs directly from the reloaded
+    /// `Project` and its raw layout without building intermediate
+    /// `ProjectWire` / `Vec<Station>` copies.
+    pub fn do_reload_project_full_binary(&self) -> Result<Vec<u8>, LoadError> {
+        let (sink, path, session) = self.prepare_reload()?;
+        let cancel_token = self.start_new_load();
+        let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
+        let envelope = self.load_full(&path, &mut progress, Some(session), LoadFormat::Binary);
+        let envelope = envelope.and_then(LoadedOutput::into_binary);
+        self.clear_active_load(&cancel_token);
+        let envelope = match envelope {
+            Ok(envelope) => envelope,
+            Err(e) => {
+                tracing::warn!(
+                    code = %e.code,
+                    purpose = "never drop unsaved changes for a reload that would fail",
+                    "The open project's file was not opened again: {}",
+                    e.message
+                );
+                return Err(e);
+            }
+        };
+        crate::core::load_binary::encode_envelope(&envelope)
+            .map_err(|e| LoadError::internal(format!("encode binary: {e}")))
+    }
+
+    fn prepare_reload(
+        &self,
+    ) -> Result<(Arc<dyn crate::core::events::EventSink>, PathBuf, u64), LoadError> {
         let sink = self
             .get_event_sink()
             .ok_or_else(|| LoadError::internal("EventSink not initialized"))?;
@@ -816,19 +891,7 @@ impl AppState {
             ));
         }
         tracing::info!(path = ?path, purpose = "use the file's version", "Reloading the open project's file");
-        let cancel_token = self.start_new_load();
-        let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
-        let result = self.load_full(&path, &mut progress, Some(session));
-        self.clear_active_load(&cancel_token);
-        if let Err(e) = &result {
-            tracing::warn!(
-                code = %e.code,
-                purpose = "never drop unsaved changes for a reload that would fail",
-                "The open project's file was not opened again: {}",
-                e.message
-            );
-        }
-        result
+        Ok((sink, path, session))
     }
 
     /// `replacing`: a reload's session ([`Opened::replacing`]).
@@ -837,7 +900,8 @@ impl AppState {
         path: &Path,
         progress: &mut ProgressEmitter,
         replacing: Option<u64>,
-    ) -> Result<LoadProjectFullResult, LoadError> {
+        format: LoadFormat,
+    ) -> Result<LoadedOutput, LoadError> {
         progress.start_phase(LoadingPhase::OpeningFile);
         use super::speleodb_foreign::LinkedSpelling;
         let path = match self.foreign_link(path) {
@@ -852,7 +916,9 @@ impl AppState {
         let mut attempt = 1;
         loop {
             let if_changed = IfChanged::of_attempt(attempt);
-            if let Some(result) = self.load_full_once(&path, progress, if_changed, replacing)? {
+            if let Some(result) =
+                self.load_full_once(&path, progress, if_changed, replacing, format)?
+            {
                 return Ok(result);
             }
             attempt += 1;
@@ -867,7 +933,8 @@ impl AppState {
         progress: &mut ProgressEmitter,
         if_changed: IfChanged,
         replacing: Option<u64>,
-    ) -> Result<Option<LoadProjectFullResult>, LoadError> {
+        format: LoadFormat,
+    ) -> Result<Option<LoadedOutput>, LoadError> {
         let cancelled = |progress: &ProgressEmitter| {
             if progress.is_cancelled() {
                 Err(LoadError::cancelled())
@@ -883,9 +950,6 @@ impl AppState {
         progress.start_phase(LoadingPhase::ComputingStations);
         let include_reference_legs = self.get_config().gas.include_reference_legs;
         let raw = Arc::new(opened.project.raw_positions());
-        let envelope = opened
-            .project
-            .load_envelope_input_with(&raw, include_reference_legs);
         cancelled(progress)?;
         progress.complete_phase(LoadingPhase::ComputingStations);
         progress.start_phase(LoadingPhase::ValidatingData);
@@ -906,6 +970,31 @@ impl AppState {
         progress.complete_phase(LoadingPhase::LoadingSettings);
         progress.start_phase(LoadingPhase::Finalizing);
         cancelled(progress)?;
+        let output = match format {
+            LoadFormat::Wire => {
+                let envelope = opened
+                    .project
+                    .load_envelope_input_with(&raw, include_reference_legs);
+                LoadedOutput::Wire(Box::new(LoadProjectFullResult::from_envelope(
+                    progress.loading_id(),
+                    envelope,
+                    warnings,
+                    display_settings,
+                    is_remote,
+                )))
+            }
+            LoadFormat::Binary => LoadedOutput::Binary(Box::new(
+                crate::core::load_binary::pack_from_project_with_meta(
+                    &opened.project,
+                    &raw,
+                    include_reference_legs,
+                    warnings,
+                    progress.loading_id(),
+                    display_settings,
+                    is_remote,
+                ),
+            )),
+        };
         // The raw layout of the committed revision, keyed by the revision the
         // commit made: the load does not take `command_lock`, so an edit may
         // land before the seed, and keyed by the revision read now the opened
@@ -940,12 +1029,35 @@ impl AppState {
         self.note_recent_project(path);
         progress.complete_phase(LoadingPhase::Finalizing);
         tracing::info!(path = ?path, purpose = "load project for workspace", "Project loaded via load_project_full");
-        Ok(Some(LoadProjectFullResult::from_envelope(
-            progress.loading_id(),
-            envelope,
-            warnings,
-            display_settings,
-            is_remote,
-        )))
+        Ok(Some(output))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LoadFormat {
+    Wire,
+    Binary,
+}
+
+enum LoadedOutput {
+    Wire(Box<LoadProjectFullResult>),
+    Binary(Box<crate::core::load_binary::LoadProjectFullBinaryResult>),
+}
+
+impl LoadedOutput {
+    fn into_wire(self) -> Result<LoadProjectFullResult, LoadError> {
+        match self {
+            Self::Wire(result) => Ok(*result),
+            Self::Binary(_) => Err(LoadError::internal("unexpected binary load output")),
+        }
+    }
+
+    fn into_binary(
+        self,
+    ) -> Result<crate::core::load_binary::LoadProjectFullBinaryResult, LoadError> {
+        match self {
+            Self::Binary(result) => Ok(*result),
+            Self::Wire(_) => Err(LoadError::internal("unexpected wire load output")),
+        }
     }
 }

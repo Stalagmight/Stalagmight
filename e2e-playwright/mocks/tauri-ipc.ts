@@ -40,7 +40,7 @@ declare global {
 // production-code fallbacks.
 // ----------------------------------------------------------------------------
 let cachedMsgpackUmd: string | null = null;
-function loadMsgpackUmd(): string {
+export function loadMsgpackUmd(): string {
   if (cachedMsgpackUmd !== null) return cachedMsgpackUmd;
   const req = createRequire(import.meta.url);
   const cjsPath = req.resolve('@msgpack/msgpack');
@@ -2059,6 +2059,282 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         'reload_project_full_binary',
       ]);
 
+      type MockBinaryPackInput = {
+        loadingId: number;
+        project: {
+          id?: number; name?: string; location?: string | null;
+          created_at?: string; modified_at?: string; file_path?: string | null;
+          next_line_id?: number; next_closure_id?: number;
+          lines: Array<{
+            id: number; name?: string | null; surveyor?: string | null;
+            date?: string | null; color?: string; direction?: string; quality?: number;
+            azimuth_reference?: unknown | null;
+            cave_section_id?: number | null;
+            shots?: Array<{
+              id: number; azimuth_in?: number; azimuth_out?: number;
+              length?: number; depth_in?: number; depth_out?: number;
+              pitch_in?: number | null; pitch_out?: number | null;
+              left?: number | null; right?: number | null;
+              up?: number | null; down?: number | null;
+              temperature?: number | null;
+              comment?: string | null;
+              kind?: string;
+              marker_index?: number | null;
+              credit?: MockCredit;
+            }>;
+          }>;
+          station_merges?: unknown[]; zero_datums?: unknown[];
+          loop_closures?: unknown[];
+          validation?: Record<string, number>;
+          surface_elevation?: number | null;
+          default_azimuth_reference?: unknown | null;
+          cave_sections?: Array<{ id: number; name: string; color: string }>;
+          next_cave_section_id?: number;
+          imported_file_hashes?: string[];
+          imported_line_hashes?: string[];
+        };
+        stations: Array<{
+          station_ref: { line_id: number; station_index: number };
+          coordinates?: { x: number; y: number; z: number };
+          is_zero_datum?: boolean;
+          gps_coordinates?: unknown | null;
+          merged_with?: unknown[];
+          closures_with?: unknown[];
+          comment?: string | null;
+          name?: string | null;
+          id?: number;
+          archived?: unknown[];
+          shown?: unknown;
+        }>;
+        stats: Record<string, unknown>;
+        warnings: unknown[];
+        displaySettings: Record<string, unknown>;
+        frozen_shots?: unknown[];
+      };
+
+      const packBinaryEnvelope = (jsonResult: MockBinaryPackInput): number[] => {
+        const totalShots = jsonResult.project.lines.reduce(
+          (n, s) => n + (s.shots?.length ?? 0),
+          0,
+        );
+        const SHOT_FLOAT_STRIDE = 48;
+        const SHOT_UINT_STRIDE = 12;
+        const shotsFloats = new Uint8Array(totalShots * SHOT_FLOAT_STRIDE);
+        const shotsUints = new Uint8Array(totalShots * SHOT_UINT_STRIDE);
+        const shotsFlags = new Uint8Array(totalShots);
+        const shotsFloatsView = new DataView(shotsFloats.buffer);
+        const shotsUintsView = new DataView(shotsUints.buffer);
+        const linesMeta: Array<Record<string, unknown>> = [];
+        const shotComments: Array<[number, string]> = [];
+        const creditPeople: MockPerson[] = [];
+        const personIndex = new Map<string, number>();
+        const internPerson = (p: MockPerson): number => {
+          const key = JSON.stringify([p.name, p.email ?? null]);
+          let idx = personIndex.get(key);
+          if (idx === undefined) {
+            idx = creditPeople.length;
+            creditPeople.push(p);
+            personIndex.set(key, idx);
+          }
+          return idx;
+        };
+        const shotsCreditIdx = new Uint32Array(totalShots).fill(0xffffffff);
+        let anyCredit = false;
+        let shotCursor = 0;
+
+        for (const line of jsonResult.project.lines) {
+          const shot_offset = shotCursor;
+          const shot_count = line.shots?.length ?? 0;
+          const lineCredits: Array<{ surveyors: number[]; explorers: number[]; date: string | null }> = [];
+          const creditKey = new Map<string, number>();
+          for (const shot of line.shots ?? []) {
+            if (shot.credit) {
+              const key = JSON.stringify(shot.credit);
+              let ci = creditKey.get(key);
+              if (ci === undefined) {
+                ci = lineCredits.length;
+                lineCredits.push({
+                  surveyors: shot.credit.surveyors.map(internPerson),
+                  explorers: shot.credit.explorers.map(internPerson),
+                  date: shot.credit.date,
+                });
+                creditKey.set(key, ci);
+              }
+              shotsCreditIdx[shotCursor] = ci;
+              anyCredit = true;
+            }
+            const fOff = shotCursor * SHOT_FLOAT_STRIDE;
+            const nullToNaN = (v: number | null | undefined): number =>
+              v === null || v === undefined ? NaN : v;
+            shotsFloatsView.setFloat32(fOff + 0,  shot.azimuth_in ?? 0, true);
+            shotsFloatsView.setFloat32(fOff + 4,  shot.azimuth_out ?? 0, true);
+            shotsFloatsView.setFloat32(fOff + 8,  shot.length ?? 0, true);
+            shotsFloatsView.setFloat32(fOff + 12, shot.depth_in ?? 0, true);
+            shotsFloatsView.setFloat32(fOff + 16, shot.depth_out ?? 0, true);
+            shotsFloatsView.setFloat32(fOff + 20, nullToNaN(shot.pitch_in), true);
+            shotsFloatsView.setFloat32(fOff + 24, nullToNaN(shot.pitch_out), true);
+            shotsFloatsView.setFloat32(fOff + 28, nullToNaN(shot.left), true);
+            shotsFloatsView.setFloat32(fOff + 32, nullToNaN(shot.right), true);
+            shotsFloatsView.setFloat32(fOff + 36, nullToNaN(shot.up), true);
+            shotsFloatsView.setFloat32(fOff + 40, nullToNaN(shot.down), true);
+            shotsFloatsView.setFloat32(fOff + 44, nullToNaN(shot.temperature), true);
+            const uOff = shotCursor * SHOT_UINT_STRIDE;
+            shotsUintsView.setUint32(uOff + 0, line.id >>> 0, true);
+            shotsUintsView.setUint32(uOff + 4, shot.id >>> 0, true);
+            shotsUintsView.setUint32(
+              uOff + 8,
+              shot.marker_index === null || shot.marker_index === undefined
+                ? 0xffffffff
+                : shot.marker_index >>> 0,
+              true,
+            );
+            shotsFlags[shotCursor] =
+              shot.kind === 'Jump' ? 1 : shot.kind === 'Reference' ? 2 : 0;
+            if (shot.comment) shotComments.push([shotCursor, shot.comment]);
+            shotCursor++;
+          }
+          linesMeta.push({
+            id: line.id,
+            name: line.name ?? null,
+            color: line.color ?? '#888888',
+            direction: line.direction ?? 'Forward',
+            quality: line.quality ?? 1.0,
+            shot_offset,
+            shot_count,
+            next_shot_id: mockShotId(line.id as number, shot_count),
+            azimuth_reference: line.azimuth_reference ?? null,
+            credits: lineCredits,
+            cave_section_id: line.cave_section_id ?? null,
+          });
+        }
+        const shotsCredit = anyCredit
+          ? new Uint8Array(shotsCreditIdx.buffer)
+          : new Uint8Array(0);
+
+        const STATION_FLOAT_STRIDE = 24;
+        const STATION_UINT_STRIDE = 8;
+        const totalStations = jsonResult.stations.length;
+        const stationsFloats = new Uint8Array(totalStations * STATION_FLOAT_STRIDE);
+        const stationsUints = new Uint8Array(totalStations * STATION_UINT_STRIDE);
+        const stationsFlags = new Uint8Array(totalStations);
+        const stationsFloatsView = new DataView(stationsFloats.buffer);
+        const stationsUintsView = new DataView(stationsUints.buffer);
+        const stationGps: Array<[number, unknown]> = [];
+        const stationMergedWith: Array<[number, unknown[]]> = [];
+        const stationClosuresWith: Array<[number, unknown[]]> = [];
+        const stationCommentsArr: Array<[number, string]> = [];
+        const stationNamesArr: Array<[number, string]> = [];
+        const stationArchivedArr: Array<[number, unknown[]]> = [];
+        const stationShownArr: Array<[number, unknown]> = [];
+        const stationsIds = new Uint8Array(totalStations * 4);
+        const stationsIdsView = new DataView(stationsIds.buffer);
+
+        jsonResult.stations.forEach((station, idx) => {
+          const fOff = idx * STATION_FLOAT_STRIDE;
+          stationsFloatsView.setFloat64(fOff + 0,  station.coordinates?.x ?? 0, true);
+          stationsFloatsView.setFloat64(fOff + 8,  station.coordinates?.y ?? 0, true);
+          stationsFloatsView.setFloat64(fOff + 16, station.coordinates?.z ?? 0, true);
+          const uOff = idx * STATION_UINT_STRIDE;
+          stationsUintsView.setUint32(uOff + 0, station.station_ref.line_id >>> 0, true);
+          stationsUintsView.setUint32(uOff + 4, station.station_ref.station_index >>> 0, true);
+          stationsFlags[idx] = station.is_zero_datum ? 1 : 0;
+          if (station.gps_coordinates) stationGps.push([idx, station.gps_coordinates]);
+          if (station.merged_with?.length) stationMergedWith.push([idx, station.merged_with]);
+          if (station.closures_with?.length) stationClosuresWith.push([idx, station.closures_with]);
+          if (station.comment) stationCommentsArr.push([idx, station.comment]);
+          if (station.name) stationNamesArr.push([idx, station.name]);
+          if (station.archived?.length) stationArchivedArr.push([idx, station.archived]);
+          if (station.shown) stationShownArr.push([idx, station.shown]);
+          stationsIdsView.setUint32(idx * 4, (station.id ?? idx) >>> 0, true);
+        });
+
+        const envelope = {
+          version: 9,
+          loading_id: jsonResult.loadingId,
+          is_remote: projectIsRemote,
+          project_header: {
+            name: jsonResult.project.name ?? 'Test Project',
+            location: jsonResult.project.location ?? null,
+            created_at: jsonResult.project.created_at ?? new Date().toISOString(),
+            modified_at: jsonResult.project.modified_at ?? new Date().toISOString(),
+            file_path: jsonResult.project.file_path ?? null,
+            next_line_id: jsonResult.project.next_line_id
+              ?? (linesMeta.length + 1),
+            next_closure_id: jsonResult.project.next_closure_id ?? 1,
+            lines: linesMeta,
+            station_merges: jsonResult.project.station_merges ?? [],
+            zero_datums: jsonResult.project.zero_datums ?? [],
+            loop_closures: jsonResult.project.loop_closures ?? [],
+            station_offsets: [],
+            station_comments_map: [],
+            imported_file_hashes: jsonResult.project.imported_file_hashes ?? [],
+            imported_line_hashes: jsonResult.project.imported_line_hashes ?? [],
+            validation: jsonResult.project.validation ?? {
+              warn_shot_length_min: 0.3,
+              warn_shot_length_max: 50.0,
+              warn_depth_change_per_shot_max: 10.0,
+              warn_azimuth_deviation_max: 30.0,
+              azimuth_diff_threshold: 20.0,
+              pitch_diff_threshold: 10.0,
+              inclination_depth_diff_threshold: 15.0,
+            },
+            surface_elevation: jsonResult.project.surface_elevation ?? null,
+            default_azimuth_reference:
+              jsonResult.project.default_azimuth_reference ?? null,
+            credit_people: creditPeople,
+            cave_sections: jsonResult.project.cave_sections ?? [],
+            next_cave_section_id: jsonResult.project.next_cave_section_id ?? 0,
+          },
+          shot_count: totalShots,
+          shots_floats: shotsFloats,
+          shots_uints: shotsUints,
+          shots_flags: shotsFlags,
+          shot_comments: shotComments,
+          shots_credit: shotsCredit,
+          station_count: totalStations,
+          stations_floats: stationsFloats,
+          stations_uints: stationsUints,
+          stations_flags: stationsFlags,
+          station_gps: stationGps,
+          station_merged_with: stationMergedWith,
+          station_closures_with: stationClosuresWith,
+          station_comments: stationCommentsArr,
+          station_names: stationNamesArr,
+          stations_ids: stationsIds,
+          station_archived: stationArchivedArr,
+          station_shown: stationShownArr,
+          stats: jsonResult.stats,
+          warnings: jsonResult.warnings,
+          display_settings: jsonResult.displaySettings,
+          frozen_shots: jsonResult.frozen_shots ?? [],
+        };
+
+        const MessagePack = (window as unknown as {
+          MessagePack?: { encode: (v: unknown) => Uint8Array };
+        }).MessagePack;
+        if (!MessagePack) {
+          throw new Error(
+            'load_project_full_binary mock: window.MessagePack missing - setupTauriMocks must inject the msgpack UMD',
+          );
+        }
+        // Mock closures store `id`/`closure_id` as JS BigInts while Rust's
+        // rmp_serde writes u64 as standard msgpack integers; convert BigInts
+        // to Numbers before encoding so @msgpack/msgpack never throws on them.
+        const sanitizeBigInts = (value: unknown): unknown => {
+          if (typeof value === 'bigint') return Number(value);
+          if (value === null || typeof value !== 'object' || value instanceof Uint8Array) {
+            return value;
+          }
+          if (Array.isArray(value)) return value.map(sanitizeBigInts);
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+            out[k] = sanitizeBigInts(v);
+          }
+          return out;
+        };
+        return Array.from(MessagePack.encode(sanitizeBigInts(envelope)));
+      };
+
       return function mockCommand(
         cmd: string,
         args?: Record<string, unknown>
@@ -2414,333 +2690,45 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           }
 
           case 'load_project_full_binary': {
-            // Mirror the binary IPC wire format that the Rust backend
-            // emits from `src-tauri/src/core/load_binary.rs::encode`:
-            // build the same JSON fixture the legacy `load_project_full`
-            // case produces, pack shots / stations into Uint8Array byte
-            // buffers, msgpack-encode the BinaryEnvelope, and return
-            // bytes as a number array (the frontend's `Array.isArray`
-            // fallback in loadProjectBinary.ts converts that to a real
-            // Uint8Array). The msgpack UMD was injected by the wrapping
-            // setupTauriMocks before this script ran, so
-            // `window.MessagePack.encode` is available synchronously.
-            const jsonResult = mockHandler('load_project_full', args) as {
-              loadingId: number;
-              project: {
-                id?: number; name?: string; location?: string | null;
-                created_at?: string; modified_at?: string; file_path?: string | null;
-                next_line_id?: number; next_closure_id?: number;
-                lines: Array<{
-                  id: number; name?: string | null; surveyor?: string | null;
-                  date?: string | null; color?: string; direction?: string; quality?: number;
-                  // The line's north reference (#438); undefined until an
-                  // importer declares one.
-                  azimuth_reference?: unknown | null;
-                  // The line's Section (#327); undefined while ungrouped.
-                  cave_section_id?: number | null;
-                  shots?: Array<{
-                    id: number; azimuth_in?: number; azimuth_out?: number;
-                    length?: number; depth_in?: number; depth_out?: number;
-                    pitch_in?: number | null; pitch_out?: number | null;
-                    left?: number | null; right?: number | null;
-                    up?: number | null; down?: number | null;
-                    temperature?: number | null;
-                    comment?: string | null;
-                    kind?: string;
-                    marker_index?: number | null;
-                    credit?: MockCredit;
-                  }>;
-                }>;
-                station_merges?: unknown[]; zero_datums?: unknown[];
-                loop_closures?: unknown[];
-                // Present once `update_project_settings` has stored per-project
-                // thresholds on the mock project (#57).
-                validation?: Record<string, number>;
-                // Entrance elevation (#431); undefined until an import sets it.
-                surface_elevation?: number | null;
-                // The project-level north reference (#438); undefined until one
-                // is declared.
-                default_azimuth_reference?: unknown | null;
-                // Sections, named groupings of lines (#327).
-                cave_sections?: Array<{ id: number; name: string; color: string }>;
-                next_cave_section_id?: number;
-              };
-              stations: Array<{
-                station_ref: { line_id: number; station_index: number };
-                coordinates?: { x: number; y: number; z: number };
-                is_zero_datum?: boolean;
-                gps_coordinates?: unknown | null;
-                merged_with?: unknown[];
-                closures_with?: unknown[];
-                comment?: string | null;
-                name?: string | null;
-                id?: number;
-                archived?: unknown[];
-                shown?: unknown;
-              }>;
-              stats: Record<string, unknown>;
-              warnings: unknown[];
-              displaySettings: Record<string, unknown>;
-            };
+            const jsonResult = mockHandler('load_project_full', args) as MockBinaryPackInput;
+            return packBinaryEnvelope(jsonResult);
+          }
 
-            const totalShots = jsonResult.project.lines.reduce(
-              (n, s) => n + (s.shots?.length ?? 0),
-              0,
-            );
-            const SHOT_FLOAT_STRIDE = 48;
-            const SHOT_UINT_STRIDE = 12;
-            const shotsFloats = new Uint8Array(totalShots * SHOT_FLOAT_STRIDE);
-            const shotsUints = new Uint8Array(totalShots * SHOT_UINT_STRIDE);
-            const shotsFlags = new Uint8Array(totalShots);
-            const shotsFloatsView = new DataView(shotsFloats.buffer);
-            const shotsUintsView = new DataView(shotsUints.buffer);
-            const linesMeta: Array<Record<string, unknown>> = [];
-            const shotComments: Array<[number, string]> = [];
-            // Binary wire v7: one project-wide people table, each line's
-            // distinct credits as indices into it, one u32 per shot (empty
-            // buffer when no shot is credited) - `load_binary.rs::encode`.
-            const creditPeople: MockPerson[] = [];
-            const personIndex = new Map<string, number>();
-            const internPerson = (p: MockPerson): number => {
-              const key = JSON.stringify([p.name, p.email ?? null]);
-              let idx = personIndex.get(key);
-              if (idx === undefined) {
-                idx = creditPeople.length;
-                creditPeople.push(p);
-                personIndex.set(key, idx);
-              }
-              return idx;
-            };
-            const shotsCreditIdx = new Uint32Array(totalShots).fill(0xffffffff);
-            let anyCredit = false;
-            let shotCursor = 0;
-
-            for (const line of jsonResult.project.lines) {
-              const shot_offset = shotCursor;
-              const shot_count = line.shots?.length ?? 0;
-              const lineCredits: Array<{ surveyors: number[]; explorers: number[]; date: string | null }> = [];
-              const creditKey = new Map<string, number>();
-              for (const shot of line.shots ?? []) {
-                if (shot.credit) {
-                  const key = JSON.stringify(shot.credit);
-                  let ci = creditKey.get(key);
-                  if (ci === undefined) {
-                    ci = lineCredits.length;
-                    lineCredits.push({
-                      surveyors: shot.credit.surveyors.map(internPerson),
-                      explorers: shot.credit.explorers.map(internPerson),
-                      date: shot.credit.date,
-                    });
-                    creditKey.set(key, ci);
-                  }
-                  shotsCreditIdx[shotCursor] = ci;
-                  anyCredit = true;
-                }
-                const fOff = shotCursor * SHOT_FLOAT_STRIDE;
-                const nullToNaN = (v: number | null | undefined): number =>
-                  v === null || v === undefined ? NaN : v;
-                shotsFloatsView.setFloat32(fOff + 0,  shot.azimuth_in ?? 0, true);
-                shotsFloatsView.setFloat32(fOff + 4,  shot.azimuth_out ?? 0, true);
-                shotsFloatsView.setFloat32(fOff + 8,  shot.length ?? 0, true);
-                shotsFloatsView.setFloat32(fOff + 12, shot.depth_in ?? 0, true);
-                shotsFloatsView.setFloat32(fOff + 16, shot.depth_out ?? 0, true);
-                shotsFloatsView.setFloat32(fOff + 20, nullToNaN(shot.pitch_in), true);
-                shotsFloatsView.setFloat32(fOff + 24, nullToNaN(shot.pitch_out), true);
-                shotsFloatsView.setFloat32(fOff + 28, nullToNaN(shot.left), true);
-                shotsFloatsView.setFloat32(fOff + 32, nullToNaN(shot.right), true);
-                shotsFloatsView.setFloat32(fOff + 36, nullToNaN(shot.up), true);
-                shotsFloatsView.setFloat32(fOff + 40, nullToNaN(shot.down), true);
-                shotsFloatsView.setFloat32(fOff + 44, nullToNaN(shot.temperature), true);
-                const uOff = shotCursor * SHOT_UINT_STRIDE;
-                shotsUintsView.setUint32(uOff + 0, line.id >>> 0, true);
-                shotsUintsView.setUint32(uOff + 4, shot.id >>> 0, true);
-                shotsUintsView.setUint32(
-                  uOff + 8,
-                  shot.marker_index === null || shot.marker_index === undefined
-                    ? 0xffffffff
-                    : shot.marker_index >>> 0,
-                  true,
-                );
-                // Binary wire v3: bits 0-1 carry the ShotKind discriminant (#27).
-                shotsFlags[shotCursor] =
-                  shot.kind === 'Jump' ? 1 : shot.kind === 'Reference' ? 2 : 0;
-                if (shot.comment) shotComments.push([shotCursor, shot.comment]);
-                shotCursor++;
-              }
-              linesMeta.push({
-                id: line.id,
-                name: line.name ?? null,
-                color: line.color ?? '#888888',
-                direction: line.direction ?? 'Forward',
-                quality: line.quality ?? 1.0,
-                shot_offset,
-                shot_count,
-                // The band this line's shot ids actually live in - a flat
-                // cursor here would advertise an id the backend could never mint.
-                next_shot_id: mockShotId(line.id as number, shot_count),
-                // This line's own north reference (#438); `null` inherits the
-                // project default above, which is what a line that declares
-                // nothing carries on disk.
-                azimuth_reference: line.azimuth_reference ?? null,
-                credits: lineCredits,
-                // The line's Section (#327); `null` is ungrouped.
-                cave_section_id: line.cave_section_id ?? null,
-              });
+          case 'get_project_state_binary': {
+            const state = mockHandler('get_project_state', args) as {
+              project?: MockBinaryPackInput['project'] | null;
+              stations?: MockBinaryPackInput['stations'];
+              stats?: Record<string, unknown>;
+              frozen_shots?: unknown[];
+            } | null;
+            if (!state || !state.project) {
+              return [];
             }
-            const shotsCredit = anyCredit
-              ? new Uint8Array(shotsCreditIdx.buffer)
-              : new Uint8Array(0);
-
-            const STATION_FLOAT_STRIDE = 24;
-            const STATION_UINT_STRIDE = 8;
-            const totalStations = jsonResult.stations.length;
-            const stationsFloats = new Uint8Array(totalStations * STATION_FLOAT_STRIDE);
-            const stationsUints = new Uint8Array(totalStations * STATION_UINT_STRIDE);
-            const stationsFlags = new Uint8Array(totalStations);
-            const stationsFloatsView = new DataView(stationsFloats.buffer);
-            const stationsUintsView = new DataView(stationsUints.buffer);
-            const stationGps: Array<[number, unknown]> = [];
-            const stationMergedWith: Array<[number, unknown[]]> = [];
-            const stationClosuresWith: Array<[number, unknown[]]> = [];
-            const stationCommentsArr: Array<[number, string]> = [];
-            const stationNamesArr: Array<[number, string]> = [];
-            const stationArchivedArr: Array<[number, unknown[]]> = [];
-            const stationShownArr: Array<[number, unknown]> = [];
-            const stationsIds = new Uint8Array(totalStations * 4);
-            const stationsIdsView = new DataView(stationsIds.buffer);
-
-            jsonResult.stations.forEach((station, idx) => {
-              const fOff = idx * STATION_FLOAT_STRIDE;
-              stationsFloatsView.setFloat64(fOff + 0,  station.coordinates?.x ?? 0, true);
-              stationsFloatsView.setFloat64(fOff + 8,  station.coordinates?.y ?? 0, true);
-              stationsFloatsView.setFloat64(fOff + 16, station.coordinates?.z ?? 0, true);
-              const uOff = idx * STATION_UINT_STRIDE;
-              stationsUintsView.setUint32(uOff + 0, station.station_ref.line_id >>> 0, true);
-              stationsUintsView.setUint32(uOff + 4, station.station_ref.station_index >>> 0, true);
-              stationsFlags[idx] = station.is_zero_datum ? 1 : 0;
-              if (station.gps_coordinates) stationGps.push([idx, station.gps_coordinates]);
-              if (station.merged_with?.length) stationMergedWith.push([idx, station.merged_with]);
-              if (station.closures_with?.length) stationClosuresWith.push([idx, station.closures_with]);
-              if (station.comment) stationCommentsArr.push([idx, station.comment]);
-              if (station.name) stationNamesArr.push([idx, station.name]);
-              if (station.archived?.length) stationArchivedArr.push([idx, station.archived]);
-              if (station.shown) stationShownArr.push([idx, station.shown]);
-              stationsIdsView.setUint32(idx * 4, (station.id ?? idx) >>> 0, true);
+            const warnings = (mockHandler('get_project_warnings', undefined) as unknown[]) ?? [];
+            return packBinaryEnvelope({
+              loadingId: 0,
+              project: state.project,
+              stations: state.stations ?? [],
+              stats: state.stats ?? {},
+              warnings,
+              displaySettings: {},
+              frozen_shots: state.frozen_shots ?? [],
             });
+          }
 
-            const envelope = {
-              // Must match `core/load_binary.rs::BINARY_FORMAT_VERSION` and
-              // `EXPECTED_VERSION` in `src/utils/loadProjectBinary.ts`; the
-              // binaryFormatVersion tripwire pins the other two to each other.
-              // Bumped from 3 to 4 when Ariane collaboration mode was removed:
-              // the header no longer carries a `collab` field; 4 to 5 for the
-              // #438 north references (a project-level default plus one per
-              // line header); 6 to 7 for per-shot survey credit; 7 to 8 for
-              // station identity (dense `stations_ids`, every station named);
-              // 8 to 9 for the station graph (no `line_offsets`; a junction's
-              // slots share one Station ID and comment, each slot its line's
-              // own name).
-              version: 9,
-              loading_id: jsonResult.loadingId,
-              // Added to the envelope at v3 alongside the ShotKind bits
-              // (`load_binary.rs`): the decoder reads it unvalidated, so omitting
-              // it here made every mocked load resolve `isRemote: undefined` and
-              // open the SpeleoDB read-only gate. The version tripwire pins the
-              // NUMBER, not the field set, so it stayed green.
-              is_remote: projectIsRemote,
-              project_header: {
-                name: jsonResult.project.name ?? 'Test Project',
-                location: jsonResult.project.location ?? null,
-                created_at: jsonResult.project.created_at ?? new Date().toISOString(),
-                modified_at: jsonResult.project.modified_at ?? new Date().toISOString(),
-                file_path: jsonResult.project.file_path ?? null,
-                next_line_id: jsonResult.project.next_line_id
-                  ?? (linesMeta.length + 1),
-                next_closure_id: jsonResult.project.next_closure_id ?? 1,
-                lines: linesMeta,
-                station_merges: jsonResult.project.station_merges ?? [],
-                zero_datums: jsonResult.project.zero_datums ?? [],
-                loop_closures: jsonResult.project.loop_closures ?? [],
-                // The mock has no `station_offsets` state: no mocked command ever
-                // writes one, so there is nothing for a reverse to mirror either
-                // (the backend's `for_each_station_ref` does mirror them). Give
-                // one a home here and `reverse_line` must mirror it too.
-                station_offsets: [],
-                station_comments_map: [],
-                imported_file_hashes: [],
-                imported_line_hashes: [],
-                // Per-project validation thresholds (#57), sourced like every
-                // sibling above: whatever `update_project_settings` last stored
-                // on the mock project, else `ValidationConfig::default()` - what
-                // a project that never customised its thresholds carries on
-                // disk. Rust always sends this; omitting it made every mocked
-                // load resolve `project.validation` as `undefined`, which the UI
-                // quietly papers over with the GLOBAL config instead
-                // (`ShotTableEditor` prefers the project's own thresholds), so
-                // per-project thresholds stopped applying with nothing red.
-                validation: jsonResult.project.validation ?? {
-                  warn_shot_length_min: 0.3,
-                  warn_shot_length_max: 50.0,
-                  warn_depth_change_per_shot_max: 10.0,
-                  warn_azimuth_deviation_max: 30.0,
-                  azimuth_diff_threshold: 20.0,
-                  pitch_diff_threshold: 10.0,
-                  inclination_depth_diff_threshold: 15.0,
-                },
-                // Entrance elevation (#431), same provenance as `validation`
-                // above: whatever the mock project currently carries, else
-                // `null` (unknown) - what a project that never imported one
-                // has on disk.
-                surface_elevation: jsonResult.project.surface_elevation ?? null,
-                // The project-level north reference (#438), same provenance as
-                // the two above. `null` is "nothing recorded", which is what a
-                // project that never declared one carries - and what every
-                // line that declares none inherits.
-                default_azimuth_reference:
-                  jsonResult.project.default_azimuth_reference ?? null,
-                // Every distinct person any shot credits, once (v7).
-                credit_people: creditPeople,
-                // Sections, named groupings of lines (#327), in panel order.
-                cave_sections: jsonResult.project.cave_sections ?? [],
-                next_cave_section_id: jsonResult.project.next_cave_section_id ?? 0,
-              },
-              shot_count: totalShots,
-              shots_floats: shotsFloats,
-              shots_uints: shotsUints,
-              shots_flags: shotsFlags,
-              shot_comments: shotComments,
-              shots_credit: shotsCredit,
-              station_count: totalStations,
-              stations_floats: stationsFloats,
-              stations_uints: stationsUints,
-              stations_flags: stationsFlags,
-              station_gps: stationGps,
-              station_merged_with: stationMergedWith,
-              station_closures_with: stationClosuresWith,
-              station_comments: stationCommentsArr,
-              station_names: stationNamesArr,
-              stations_ids: stationsIds,
-              station_archived: stationArchivedArr,
-              station_shown: stationShownArr,
-              stats: jsonResult.stats,
-              warnings: jsonResult.warnings,
-              display_settings: jsonResult.displaySettings,
-              frozen_shots: [],
-            };
-
-            const MessagePack = (window as unknown as {
-              MessagePack?: { encode: (v: unknown) => Uint8Array };
-            }).MessagePack;
-            if (!MessagePack) {
-              throw new Error(
-                'load_project_full_binary mock: window.MessagePack missing - setupTauriMocks must inject the msgpack UMD',
-              );
-            }
-            const bytes = MessagePack.encode(envelope);
-            // Return as plain number[] so the frontend's
-            // `Array.isArray` fallback converts to Uint8Array without
-            // any extra cross-realm dance.
-            return Array.from(bytes);
+          case 'get_adjusted_stations_binary': {
+            const adjusted = (mockHandler('get_adjusted_stations', args) as Array<{
+              coordinates?: { x: number; y: number; z: number };
+            }>) ?? [];
+            const buf = new Uint8Array(adjusted.length * 24);
+            const view = new DataView(buf.buffer);
+            adjusted.forEach((station, idx) => {
+              const off = idx * 24;
+              view.setFloat64(off + 0, station.coordinates?.x ?? 0, true);
+              view.setFloat64(off + 8, station.coordinates?.y ?? 0, true);
+              view.setFloat64(off + 16, station.coordinates?.z ?? 0, true);
+            });
+            return Array.from(buf);
           }
 
           case 'save_project':

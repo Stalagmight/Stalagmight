@@ -8,6 +8,7 @@ vi.mock('../../utils/ipc', () => ({
 }));
 
 import { useProjectStore } from '../projectStore';
+import { encodeBinaryProjectState } from '../../test/encodeBinaryState';
 import { useSpeleoStore } from '../speleoStore';
 import { useUIStore } from '../uiStore';
 
@@ -340,7 +341,7 @@ describe('issue #841 C2 - no_change results, session guards, and closed-project 
       const warningsReply = deferred<unknown[]>();
 
       invokeIpcMock.mockImplementation(async (cmd: string) => {
-        if (cmd === 'get_project_state') return stateReply.promise;
+        if (cmd === 'get_project_state_binary') return stateReply.promise;
         if (cmd === 'can_undo' || cmd === 'can_redo') return undoReply.promise;
         if (cmd === 'get_project_warnings') return warningsReply.promise;
         return null;
@@ -351,7 +352,7 @@ describe('issue #841 C2 - no_change results, session guards, and closed-project 
       const p3 = useProjectStore.getState().refreshWarnings();
 
       await vi.waitFor(() => {
-        expect(invokeIpcMock).toHaveBeenCalledWith('get_project_state', undefined, expect.anything());
+        expect(invokeIpcMock).toHaveBeenCalledWith('get_project_state_binary', undefined, expect.anything());
         expect(invokeIpcMock).toHaveBeenCalledWith('can_undo', undefined, expect.anything());
         expect(invokeIpcMock).toHaveBeenCalledWith('get_project_warnings', undefined, expect.anything());
       });
@@ -366,12 +367,13 @@ describe('issue #841 C2 - no_change results, session guards, and closed-project 
         warnings: [],
       } as never);
 
-      stateReply.resolve({
+      stateReply.resolve(encodeBinaryProjectState({
         project: { ...(makeProject('A') as Record<string, unknown>), name: 'STALE A' },
         stations: [],
         stats: null,
         frozen_shots: [],
-      });
+        warnings: [{ line_id: 1, shot_id: 1, warning_code: 'SHORT_SHOT' }],
+      }));
       undoReply.resolve(true);
       warningsReply.resolve([{ line_id: 1, shot_id: 1, warning_code: 'SHORT_SHOT' }]);
       await Promise.all([p1, p2, p3]);

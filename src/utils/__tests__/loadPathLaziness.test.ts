@@ -19,10 +19,16 @@ import { buildResult, type BinaryEnvelope } from '../loadProjectBinary';
 import { buildDistanceFeatureState } from '../distanceGradient';
 import { buildGasReachFeatureState } from '../gasReach';
 import {
+  lineShotCount,
   shotMaterialization,
+  surveyDataWithAdjustedCoords,
   surveyDataWithAdjustedStations,
   getStation,
 } from '../../types/survey-data';
+import { beforeSurveyEdit, applyEditAftermath } from '../reverseAftermath';
+import { nearestReachableStationRef } from '../../hooks/useMapTools';
+import { registerLazyStationArray } from '../../types/survey-index';
+import type { Station } from '../../types/project';
 import type { DistanceField } from '../../types/project';
 import type { GasReachField } from '../../types/ipc.generated';
 
@@ -240,5 +246,118 @@ describe('load-path laziness', () => {
         'function',
       );
     }
+  });
+
+  it('lineShotCount and edit-aftermath helpers never materialize lazy line.shots', async () => {
+    const { project, surveyData } = buildResult(makeEnvelope(25, 8), 0);
+    shotMaterialization.count = 0;
+
+    for (const line of project.lines) {
+      expect(lineShotCount(line)).toBe(8);
+    }
+    for (const meta of surveyData.lines) {
+      expect(lineShotCount(meta)).toBe(8);
+    }
+
+    const edit = await beforeSurveyEdit(project.lines);
+    applyEditAftermath(undefined, project.lines, edit);
+    expect(shotMaterialization.count).toBe(0);
+    for (const s of project.lines) {
+      expect(typeof Object.getOwnPropertyDescriptor(s, 'shots')!.get).toBe('function');
+    }
+  });
+
+  it('surveyDataWithAdjustedCoords shares all buffers except stationCoords and validates length', () => {
+    const { surveyData } = buildResult(makeEnvelope(4, 3), 0);
+    const coords = new Float64Array(surveyData.stationCount * 3);
+    coords.fill(42.5);
+    const adjusted = surveyDataWithAdjustedCoords(surveyData, coords);
+
+    expect(adjusted.shotIds).toBe(surveyData.shotIds);
+    expect(adjusted.stationNames).toBe(surveyData.stationNames);
+    expect(adjusted.stationFlags).toBe(surveyData.stationFlags);
+    expect(adjusted.stationCoords).toBe(coords);
+    expect(shotMaterialization.count).toBe(0);
+
+    expect(() => surveyDataWithAdjustedCoords(surveyData, new Float64Array(3))).toThrow(RangeError);
+  });
+
+  it('materializing a lazy line preserves shot fields, comments, and credits from surveyData', () => {
+    const env = makeEnvelope(2, 3);
+    env.shot_comments = [[1, 'tight squeeze']];
+    env.project_header.credit_people = [{ name: 'Alice' }];
+    env.project_header.lines[0]!.credits = [{ surveyors: [0], explorers: [], date: '2026-04-01' }];
+    const creditIdx = new Uint32Array(env.shot_count).fill(0xffffffff);
+    creditIdx[1] = 0;
+    env.shots_credit = new Uint8Array(creditIdx.buffer);
+
+    const { project } = buildResult(env, 0);
+    shotMaterialization.count = 0;
+
+    const shots = project.lines[0]!.shots;
+    expect(shotMaterialization.count).toBe(1);
+    expect(shots).toHaveLength(3);
+    expect(shots[1]!.id).toBe(2);
+    expect(shots[1]!.length).toBe(2);
+    expect(shots[1]!.comment).toBe('tight squeeze');
+    expect(shots[1]!.credit).toEqual({
+      surveyors: [{ name: 'Alice' }],
+      explorers: [],
+      date: '2026-04-01',
+    });
+    expect(shots[0]!.credit).toBeUndefined();
+    // Second line remains unmaterialized.
+    expect(typeof Object.getOwnPropertyDescriptor(project.lines[1]!, 'shots')!.get).toBe('function');
+  });
+
+  it('nearestReachableStationRef reads SoA columns directly without materializing lazy Station proxies', () => {
+    const { surveyData, stations } = buildResult(makeEnvelope(4, 3), 0);
+    // Wrap a proxy registered with `surveyData` that throws on any indexed element read
+    // or iterator access, proving `nearestReachableStationRef` stays purely on typed arrays.
+    let stationReads = 0;
+    const guarded = new Proxy([] as Station[], {
+      get(_t, prop) {
+        if (prop === 'length') return surveyData.stationCount;
+        if (prop === Symbol.iterator) {
+          stationReads++;
+          throw new Error('must not iterate lazy Station[]');
+        }
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          stationReads++;
+          throw new Error(`must not read lazy Station[${prop}]`);
+        }
+        return undefined;
+      },
+    });
+    registerLazyStationArray(guarded, surveyData);
+
+    const reachable = new Set(['2:1', '3:2']);
+    const hidden = new Set([2]);
+    // Station 3:2 is global index 2*4 + 2 = 10 -> coords (10, 10, -10).
+    const picked = nearestReachableStationRef({ x: 9.8, y: 10.1 }, guarded, reachable, hidden);
+    expect(picked).toEqual({ line_id: 3, station_index: 2 });
+    expect(stationReads).toBe(0);
+
+    // Matches the plain array result verbatim.
+    const plain = Array.from({ length: stations.length }, (_, i) => getStation(surveyData, i));
+    expect(nearestReachableStationRef({ x: 9.8, y: 10.1 }, plain, reachable, hidden)).toEqual(picked);
+  });
+
+  it('buildResult rejects truncated stations_flags, non-multiple byte buffers, and out-of-range line shot spans', () => {
+    const badFlags = makeEnvelope(2, 3);
+    badFlags.stations_flags = badFlags.stations_flags.subarray(0, badFlags.station_count - 1);
+    expect(() => buildResult(badFlags, 0)).toThrow(/stations_flags length mismatch/);
+
+    const badFloatLen = makeEnvelope(2, 3);
+    badFloatLen.shots_floats = new Uint8Array(badFloatLen.shots_floats.byteLength - 1);
+    expect(() => buildResult(badFloatLen, 0)).toThrow(/not a multiple of 4/);
+
+    const badStationFloatLen = makeEnvelope(2, 3);
+    badStationFloatLen.stations_floats = new Uint8Array(badStationFloatLen.stations_floats.byteLength - 2);
+    expect(() => buildResult(badStationFloatLen, 0)).toThrow(/not a multiple of 8/);
+
+    const badLineSpan = makeEnvelope(2, 3);
+    badLineSpan.project_header.lines[1]!.shot_count = 99;
+    expect(() => buildResult(badLineSpan, 0)).toThrow(/exceeds shot_count/);
   });
 });

@@ -46,6 +46,37 @@ impl AppState {
         Some(project.project_state_wire_with(&raw, include_reference_legs))
     }
 
+    /// `get_project_state_binary`'s IPC payload: the open project's state,
+    /// stats, frozen shots and validation warnings packed directly from the
+    /// open `Project` and its memoised raw layout in one snapshot (no
+    /// `ProjectWire` shot clones, no intermediate `Vec<Station>`, and msgpack
+    /// encoding runs after the project lock is released). Returns `Ok(None)`
+    /// when no project is open.
+    pub fn project_state_binary(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        // Read config before locking `self.project` (strict lock ordering).
+        let config = self.get_config();
+        let include_reference_legs = config.gas.include_reference_legs;
+        let config_key = super::app_state::adjusted_config_hash(&config.closure_adjustment);
+        let envelope = {
+            let guard = self
+                .project
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(project) = guard.as_ref() else {
+                return Ok(None);
+            };
+            let raw = self.raw_positions_of(project);
+            let warnings = self.slot_warnings_with_raw(project, &raw, config_key);
+            crate::core::load_binary::pack_from_project(
+                project,
+                &raw,
+                include_reference_legs,
+                warnings,
+            )
+        };
+        crate::core::load_binary::encode_envelope(&envelope).map(Some)
+    }
+
     /// Get recent projects list.
     ///
     /// Hot path on every navigation to the global view, so it never decodes

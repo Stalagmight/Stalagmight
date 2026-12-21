@@ -261,6 +261,23 @@ impl Bench {
         let wire = self.state.project_state_wire().unwrap();
         serde_json::to_vec(&wire).unwrap().len()
     }
+
+    /// The msgpack binary envelope the `get_project_state_binary` IPC sends
+    /// (includes validation warnings from the same snapshot).
+    fn project_state_binary(&self) -> usize {
+        self.state.project_state_binary().unwrap().unwrap().len()
+    }
+
+    /// The JSON the `get_adjusted_stations` IPC sends.
+    fn adjusted_stations_json(&self) -> usize {
+        let stations = self.state.get_adjusted_stations().unwrap();
+        serde_json::to_vec(&stations).unwrap().len()
+    }
+
+    /// The flat f64 buffer the `get_adjusted_stations_binary` IPC sends.
+    fn adjusted_stations_binary(&self) -> usize {
+        self.state.get_adjusted_stations_binary().unwrap().len()
+    }
 }
 
 // ----- the actions --------------------------------------------------------------
@@ -468,7 +485,10 @@ fn measure_actions(b: &Bench, label: &str, report: &mut Report) {
 }
 
 fn measure_reads(b: &Bench, label: &str, report: &mut Report) {
-    let mut state = Vec::new();
+    let mut state_json = Vec::new();
+    let mut state_bin = Vec::new();
+    let mut adj_json = Vec::new();
+    let mut adj_bin = Vec::new();
     let mut gas = Vec::new();
     let diver = Diver::new(20.0, None).unwrap();
     let cylinders = vec![Cylinder::new(
@@ -490,12 +510,15 @@ fn measure_reads(b: &Bench, label: &str, report: &mut Report) {
             line_id: b.mid(),
             shot_id: b.shot_ids(b.mid())[3],
             updates: ShotUpdates {
-                comment: Some(Some(format!("rev {}", state.len()))),
+                comment: Some(Some(format!("rev {}", state_json.len()))),
                 ..Default::default()
             },
         });
         assert!(r.success);
-        state.push(millis(|| b.project_state_json()).1);
+        state_json.push(millis(|| b.project_state_json()).1);
+        state_bin.push(millis(|| b.project_state_binary()).1);
+        adj_json.push(millis(|| b.adjusted_stations_json()).1);
+        adj_bin.push(millis(|| b.adjusted_stations_binary()).1);
         gas.push(
             millis(|| {
                 b.state
@@ -516,7 +539,19 @@ fn measure_reads(b: &Bench, label: &str, report: &mut Report) {
     }
     report.add(
         &format!("{label} get_project_state (+ JSON)"),
-        [median(state), 0.0, 0.0],
+        [median(state_json), 0.0, 0.0],
+    );
+    report.add(
+        &format!("{label} get_project_state_binary (+ warnings)"),
+        [median(state_bin), 0.0, 0.0],
+    );
+    report.add(
+        &format!("{label} get_adjusted_stations (+ JSON)"),
+        [median(adj_json), 0.0, 0.0],
+    );
+    report.add(
+        &format!("{label} get_adjusted_stations_binary"),
+        [median(adj_bin), 0.0, 0.0],
     );
     report.add(&format!("{label} gas reach field"), [median(gas), 0.0, 0.0]);
 }
@@ -949,6 +984,114 @@ fn perf_parts_combine_open_20k() {
             drop(black_box(state.read_project_file(&b.path).unwrap()));
         }),
     );
+    report.write();
+}
+
+/// Focused P1 refresh / adjusted-coords / depth-extrema benchmark on the
+/// 5,000- and 20,000-shot gate surveys, reporting both median ms and wire bytes.
+#[test]
+#[ignore = "a release-build benchmark: cargo test --release ... perf_bench_p1_refresh -- --ignored --nocapture"]
+fn perf_bench_p1_refresh() {
+    use std::hint::black_box;
+    let mut report = Report::default();
+    for (lines, label) in [(100, "5k"), (400, "20k")] {
+        let b = Bench::open(lines);
+        let p = b.state.get_project_state().unwrap();
+        let raw = p.raw_positions();
+
+        let mut json_state_ms = Vec::new();
+        let mut json_state_bytes = 0usize;
+        let mut bin_state_ms = Vec::new();
+        let mut bin_state_bytes = 0usize;
+        let mut json_adj_ms = Vec::new();
+        let mut json_adj_bytes = 0usize;
+        let mut bin_adj_ms = Vec::new();
+        let mut bin_adj_bytes = 0usize;
+        let mut slots_depth_ms = Vec::new();
+        let mut extrema_depth_ms = Vec::new();
+
+        for i in 0..runs().max(7) {
+            let r = b.state.execute(Command::UpdateShot {
+                line_id: b.mid(),
+                shot_id: b.shot_ids(b.mid())[3],
+                updates: ShotUpdates {
+                    comment: Some(Some(format!("p1-rev-{i}"))),
+                    ..Default::default()
+                },
+            });
+            assert!(r.success);
+
+            let (jb, ms) = millis(|| {
+                let wire = b.state.project_state_wire().unwrap();
+                let w = b.state.open_project_warnings();
+                serde_json::to_vec(&wire).unwrap().len() + serde_json::to_vec(&w).unwrap().len()
+            });
+            json_state_bytes = jb;
+            json_state_ms.push(ms);
+
+            let (bb, ms) = millis(|| b.project_state_binary());
+            bin_state_bytes = bb;
+            bin_state_ms.push(ms);
+
+            let (ajb, ms) = millis(|| b.adjusted_stations_json());
+            json_adj_bytes = ajb;
+            json_adj_ms.push(ms);
+
+            let (abb, ms) = millis(|| b.adjusted_stations_binary());
+            bin_adj_bytes = abb;
+            bin_adj_ms.push(ms);
+
+            let (_, ms) = millis(|| {
+                let slots = raw.slots(&p);
+                let mut lo = f64::INFINITY;
+                let mut hi = f64::NEG_INFINITY;
+                for s in slots {
+                    lo = lo.min(s.z);
+                    hi = hi.max(s.z);
+                }
+                black_box((lo, hi))
+            });
+            slots_depth_ms.push(ms);
+
+            let (_, ms) = millis(|| black_box(raw.depth_extrema(&p)));
+            extrema_depth_ms.push(ms);
+        }
+
+        let shot_count: usize = p.lines().iter().map(|l| l.shots.len()).sum();
+        println!("=== P1 ({label}, shots={shot_count}) ===");
+        println!(
+            "  state wire bytes: JSON(+warnings)={json_state_bytes} vs binary={bin_state_bytes} ({:.2}x smaller)",
+            json_state_bytes as f64 / bin_state_bytes as f64
+        );
+        println!(
+            "  adjusted wire bytes: JSON={json_adj_bytes} vs binary={bin_adj_bytes} ({:.2}x smaller)",
+            json_adj_bytes as f64 / bin_adj_bytes as f64
+        );
+        report.add(
+            &format!("{label} BEFORE: get_project_state + warnings (JSON)"),
+            [median(json_state_ms), 0.0, 0.0],
+        );
+        report.add(
+            &format!("{label} AFTER:  get_project_state_binary (+ warnings)"),
+            [median(bin_state_ms), 0.0, 0.0],
+        );
+        report.add(
+            &format!("{label} BEFORE: get_adjusted_stations (JSON)"),
+            [median(json_adj_ms), 0.0, 0.0],
+        );
+        report.add(
+            &format!("{label} AFTER:  get_adjusted_stations_binary"),
+            [median(bin_adj_ms), 0.0, 0.0],
+        );
+        report.add(
+            &format!("{label} BEFORE: depth extrema via RawPositions::slots"),
+            [median(slots_depth_ms), 0.0, 0.0],
+        );
+        report.add(
+            &format!("{label} AFTER:  depth extrema via RawPositions::depth_extrema"),
+            [median(extrema_depth_ms), 0.0, 0.0],
+        );
+    }
     report.write();
 }
 

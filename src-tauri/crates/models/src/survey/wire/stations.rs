@@ -217,8 +217,14 @@ impl SlotRelations {
         }
     }
 
-    /// The wire stations with coordinates from `positions`.
-    fn stations(self, project: &Project, positions: &impl StationPositions) -> Vec<crate::Station> {
+    /// Stream every wire station in slot order to `visit`, without collecting
+    /// a `Vec<crate::Station>` (used by the binary IPC encoder).
+    fn visit_stations(
+        self,
+        project: &Project,
+        positions: &impl StationPositions,
+        mut visit: impl FnMut(usize, crate::Station),
+    ) {
         let topology = project.topology();
         // One resolution of the closure archives, the records naming each
         // slot's line and each shown identity's home line for every slot.
@@ -234,35 +240,35 @@ impl SlotRelations {
             closures,
             ..
         } = self;
-        slots
-            .into_iter()
-            .zip(datum)
-            .zip(closures)
-            .map(|(((slot, station), datum), closures)| {
-                let line = match current_line {
-                    Some((id, line)) if id == slot.line_id => Some(line),
-                    _ => {
-                        let found = project.line(slot.line_id);
-                        current_line = found.map(|l| (slot.line_id, l));
-                        found
-                    }
-                };
-                let identity = project.stations.get(&station);
-                let shown = project.stations.get(&shown_of.index.shown(station));
-                let gps = datum.and_then(|d| project.datums.get(d)).map(|d| d.gps);
-                let station_slots = topology.slots_of(station);
-                let archived = identity.filter(|s| !s.archived.is_empty()).map(|s| {
-                    if station_slots.len() > 1 {
-                        archived_cache
-                            .entry(station)
-                            .or_insert_with(|| {
-                                s.archived.iter().map(|r| record_wire(project, r)).collect()
-                            })
-                            .clone()
-                    } else {
-                        s.archived.iter().map(|r| record_wire(project, r)).collect()
-                    }
-                });
+        for (idx, (((slot, station), datum), closures)) in
+            slots.into_iter().zip(datum).zip(closures).enumerate()
+        {
+            let line = match current_line {
+                Some((id, line)) if id == slot.line_id => Some(line),
+                _ => {
+                    let found = project.line(slot.line_id);
+                    current_line = found.map(|l| (slot.line_id, l));
+                    found
+                }
+            };
+            let identity = project.stations.get(&station);
+            let shown = project.stations.get(&shown_of.index.shown(station));
+            let gps = datum.and_then(|d| project.datums.get(d)).map(|d| d.gps);
+            let station_slots = topology.slots_of(station);
+            let archived = identity.filter(|s| !s.archived.is_empty()).map(|s| {
+                if station_slots.len() > 1 {
+                    archived_cache
+                        .entry(station)
+                        .or_insert_with(|| {
+                            s.archived.iter().map(|r| record_wire(project, r)).collect()
+                        })
+                        .clone()
+                } else {
+                    s.archived.iter().map(|r| record_wire(project, r)).collect()
+                }
+            });
+            visit(
+                idx,
                 crate::Station {
                     station_ref: slot,
                     coordinates: slot_coordinates(line, positions, station),
@@ -279,9 +285,16 @@ impl SlotRelations {
                     name: shown.map(|s| s.name.clone()).unwrap_or_default(),
                     archived,
                     shown: shown_of.slot(project, slot, station),
-                }
-            })
-            .collect()
+                },
+            );
+        }
+    }
+
+    /// The wire stations with coordinates from `positions`.
+    fn stations(self, project: &Project, positions: &impl StationPositions) -> Vec<crate::Station> {
+        let mut out = Vec::with_capacity(self.slots.len());
+        self.visit_stations(project, positions, |_, station| out.push(station));
+        out
     }
 }
 
@@ -382,8 +395,7 @@ fn slot_coordinates(
     positions: &impl StationPositions,
     station: StationId,
 ) -> Coordinates {
-    let (Some([x, y]), Some(z)) = (positions.station_xy(station), positions.station_z(station))
-    else {
+    let Some([x, y, z]) = positions.station_xyz(station) else {
         return Coordinates::default();
     };
     let z = line
@@ -393,6 +405,21 @@ fn slot_coordinates(
 }
 
 impl Project {
+    /// Total number of per-line station slots in wire order (`sum(line.shots.len() + 1)`).
+    pub fn slot_count(&self) -> usize {
+        self.lines().iter().map(|line| line.shots.len() + 1).sum()
+    }
+
+    /// Stream every per-slot wire station of the raw layout `raw` in slot
+    /// order without allocating a `Vec<crate::Station>`.
+    pub fn visit_stations_wire(
+        &self,
+        raw: &RawPositions,
+        visit: impl FnMut(usize, crate::Station),
+    ) {
+        SlotRelations::of(self).visit_stations(self, raw, visit);
+    }
+
     /// The per-slot stations of the raw (measured) layout `raw` of this
     /// state: `get_project_state`'s `stations`.
     pub fn stations_wire(&self, raw: &RawPositions) -> Vec<crate::Station> {
@@ -403,5 +430,27 @@ impl Project {
     /// this state: `get_adjusted_stations` (same slots, same relations).
     pub fn adjusted_stations_wire(&self, adjusted: &AdjustedPositions) -> Vec<crate::Station> {
         SlotRelations::of(self).stations(self, adjusted)
+    }
+
+    /// Packed little-endian `[x, y, z]` (`f64`, 24 bytes per slot) of the
+    /// Closures Computed View `adjusted` in wire slot order.
+    ///
+    /// Closure adjustment moves station coordinates only (never topology,
+    /// names, comments, merges, closures or flags), so the binary adjusted
+    /// geometry IPC ships only this flat coordinate buffer instead of
+    /// rebuilding `SlotRelations`, `ShownOf` and a JSON `Vec<Station>`.
+    pub fn adjusted_station_coords_bytes(&self, adjusted: &AdjustedPositions) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.slot_count() * 24);
+        for line in self.lines() {
+            for station in line.stations() {
+                let coords = slot_coordinates(Some(line), adjusted, station);
+                let mut buf = [0u8; 24];
+                buf[0..8].copy_from_slice(&coords.x.to_le_bytes());
+                buf[8..16].copy_from_slice(&coords.y.to_le_bytes());
+                buf[16..24].copy_from_slice(&coords.z.to_le_bytes());
+                out.extend_from_slice(&buf);
+            }
+        }
+        out
     }
 }

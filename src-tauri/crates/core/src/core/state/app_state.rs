@@ -817,6 +817,16 @@ impl AppState {
         })
     }
 
+    /// Packed little-endian `[x, y, z]` (`f64`, 24 bytes/slot) adjusted
+    /// station coordinates for the binary display-mode toggle. Reuses the
+    /// memoised solve without building `SlotRelations`, `ShownOf` or a JSON
+    /// `Vec<Station>`. Returns `None` if no project is open.
+    pub fn get_adjusted_stations_binary(&self) -> Option<Vec<u8>> {
+        self.with_adjusted_positions(|project, _raw, adjusted| {
+            project.adjusted_station_coords_bytes(adjusted)
+        })
+    }
+
     /// The adjustment report (skipped closures, failed components, far GPS
     /// fixes) of the Computed View under the current config.
     pub fn get_adjustment_report(&self) -> Option<AdjustmentReport> {

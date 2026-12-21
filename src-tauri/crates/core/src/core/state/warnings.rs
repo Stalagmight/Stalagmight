@@ -640,9 +640,21 @@ impl AppState {
     /// its lock), under the closure-adjustment config keyed `config_key`.
     fn slot_warnings(&self, project: &Project, config_key: u64) -> Vec<ProjectWarning> {
         let raw = self.raw_positions_of(project);
+        self.slot_warnings_with_raw(project, &raw, config_key)
+    }
+
+    /// [`Self::slot_warnings`] when the caller already holds `raw` for the
+    /// same project lock acquisition (used by `project_state_binary` so state
+    /// and warnings share one consistent snapshot).
+    pub(super) fn slot_warnings_with_raw(
+        &self,
+        project: &Project,
+        raw: &RawPositions,
+        config_key: u64,
+    ) -> Vec<ProjectWarning> {
         let ignores = self.with_file(|file| file.ignored_warnings().to_vec());
         let failures = self.memoised_adjustment_failures(config_key);
-        project_warnings(project, &raw, &ignores, &failures)
+        project_warnings(project, raw, &ignores, &failures)
     }
 
     /// The cache key of the closure-adjustment config in force now. Takes

@@ -29,6 +29,12 @@ pub trait StationPositions {
     fn station_xy(&self, station: StationId) -> Option<[f64; 2]>;
     /// The station's depth, without any line's hand-move z.
     fn station_z(&self, station: StationId) -> Option<f64>;
+    /// The station's `[x, y, z]` in one lookup (avoids two binary searches).
+    fn station_xyz(&self, station: StationId) -> Option<[f64; 3]> {
+        let [x, y] = self.station_xy(station)?;
+        let z = self.station_z(station)?;
+        Some([x, y, z])
+    }
 }
 
 impl StationPositions for RawPositions {
@@ -38,6 +44,10 @@ impl StationPositions for RawPositions {
 
     fn station_z(&self, station: StationId) -> Option<f64> {
         self.z(station)
+    }
+
+    fn station_xyz(&self, station: StationId) -> Option<[f64; 3]> {
+        self.xyz(station)
     }
 }
 
@@ -50,10 +60,7 @@ pub(crate) fn dense_coords(
     topology
         .stations()
         .iter()
-        .map(|&s| {
-            let [x, y] = positions.station_xy(s).unwrap_or([0.0, 0.0]);
-            [x, y, positions.station_z(s).unwrap_or(0.0)]
-        })
+        .map(|&s| positions.station_xyz(s).unwrap_or([0.0, 0.0, 0.0]))
         .collect()
 }
 

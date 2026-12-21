@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
@@ -63,7 +63,12 @@ export default function EditStationDialog() {
   const forceEnableZeroDatum = dialogData.forceEnableZeroDatum === true;
   const focusGpsInput = dialogData.focusGpsInput === true;
 
-  const station = findStation(stations, stationRef?.line_id, stationRef?.station_index);
+  // Lazy station lookups materialize a new object each time. Keep it stable
+  // while typing so the initialization effect does not reset the draft.
+  const station = useMemo(
+    () => findStation(stations, stationRef?.line_id, stationRef?.station_index),
+    [stations, stationRef?.line_id, stationRef?.station_index],
+  );
 
   const lineName = stationRef ? labels.lineName(stationRef.line_id) : '';
   const storedName = stationRef ? labels.stationName(stationRef) : '';

@@ -79,14 +79,7 @@ impl Project {
             shot_count += line.shots.len();
             total_length += line_length;
         }
-        let slots = positions.slots(self);
-        let (min_depth, max_depth) = if slots.is_empty() {
-            (0.0, 0.0)
-        } else {
-            slots.iter().fold((f64::MAX, f64::MIN), |(lo, hi), s| {
-                (lo.min(s.z), hi.max(s.z))
-            })
-        };
+        let (min_depth, max_depth) = positions.depth_extrema(self);
         let topology = self.topology();
         SurveyStats {
             line_count: self.lines().len(),

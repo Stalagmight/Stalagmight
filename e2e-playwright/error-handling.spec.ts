@@ -1,5 +1,5 @@
 import { test, expect, Page } from './fixtures/coverage';
-import { setupTauriMocks } from './mocks/tauri-ipc';
+import { loadMsgpackUmd, setupTauriMocks } from './mocks/tauri-ipc';
 import { setupMockedPage, createProject as createProjectViaApp, openAppMenu } from './helpers/app';
 import { setIpcOverrides, clearIpcOverrideKeys } from './helpers/ipcOverrides';
 
@@ -29,6 +29,7 @@ async function createProject(page: Page, name: string): Promise<void> {
  * Allows triggering specific errors via window.__TAURI_ERROR_MODE__.
  */
 async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
+  await page.addInitScript({ content: loadMsgpackUmd() });
   await page.addInitScript(() => {
     // Error simulation mode - can be set to trigger specific errors
     (window as unknown as { __TAURI_ERROR_MODE__: string | null }).__TAURI_ERROR_MODE__ = null;
@@ -240,6 +241,157 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
               penetration_distance: 0,
             },
           };
+        }
+
+        case 'get_project_state_binary': {
+          const state = mockHandler('get_project_state', args) as {
+            project: typeof currentProject;
+            stations: Array<{
+              station_ref: { line_id: number; station_index: number };
+              coordinates: { x: number; y: number; z: number };
+              is_zero_datum: boolean;
+            }>;
+            stats: Record<string, unknown>;
+          } | null;
+          if (!state || !state.project) return [];
+          const lines = state.project.lines as Array<{
+            id: number;
+            name?: string | null;
+            color?: string;
+            direction?: string;
+            quality?: number;
+            shots?: Array<{
+              id: number;
+              azimuth_in?: number;
+              azimuth_out?: number;
+              length?: number;
+              depth_in?: number;
+              depth_out?: number;
+              comment?: string | null;
+              kind?: string;
+              marker_index?: number | null;
+            }>;
+          }>;
+          const totalShots = lines.reduce((n, l) => n + (l.shots?.length ?? 0), 0);
+          const shotsFloats = new Uint8Array(totalShots * 48);
+          const shotsUints = new Uint8Array(totalShots * 12);
+          const shotsFlags = new Uint8Array(totalShots);
+          const sfv = new DataView(shotsFloats.buffer);
+          const suv = new DataView(shotsUints.buffer);
+          const linesMeta: Array<Record<string, unknown>> = [];
+          let cursor = 0;
+          for (const line of lines) {
+            const offset = cursor;
+            const shots = line.shots ?? [];
+            for (const sh of shots) {
+              const fOff = cursor * 48;
+              sfv.setFloat32(fOff + 0, sh.azimuth_in ?? 0, true);
+              sfv.setFloat32(fOff + 4, sh.azimuth_out ?? 0, true);
+              sfv.setFloat32(fOff + 8, sh.length ?? 0, true);
+              sfv.setFloat32(fOff + 12, sh.depth_in ?? 0, true);
+              sfv.setFloat32(fOff + 16, sh.depth_out ?? 0, true);
+              for (let k = 20; k < 48; k += 4) sfv.setFloat32(fOff + k, NaN, true);
+              const uOff = cursor * 12;
+              suv.setUint32(uOff + 0, line.id >>> 0, true);
+              suv.setUint32(uOff + 4, sh.id >>> 0, true);
+              suv.setUint32(uOff + 8, sh.marker_index ?? 0xffffffff, true);
+              shotsFlags[cursor] = sh.kind === 'Jump' ? 1 : sh.kind === 'Reference' ? 2 : 0;
+              cursor++;
+            }
+            linesMeta.push({
+              id: line.id,
+              name: line.name ?? null,
+              color: line.color ?? '#888888',
+              direction: line.direction ?? 'Forward',
+              quality: line.quality ?? 1.0,
+              shot_offset: offset,
+              shot_count: shots.length,
+              next_shot_id: shots.length + 1,
+              azimuth_reference: null,
+              credits: [],
+              cave_section_id: null,
+            });
+          }
+          const sn = state.stations.length;
+          const stationsFloats = new Uint8Array(sn * 24);
+          const stationsUints = new Uint8Array(sn * 8);
+          const stationsFlags = new Uint8Array(sn);
+          const stationsIds = new Uint8Array(sn * 4);
+          const stfv = new DataView(stationsFloats.buffer);
+          const stuv = new DataView(stationsUints.buffer);
+          const stiv = new DataView(stationsIds.buffer);
+          state.stations.forEach((st, i) => {
+            stfv.setFloat64(i * 24 + 0, st.coordinates.x, true);
+            stfv.setFloat64(i * 24 + 8, st.coordinates.y, true);
+            stfv.setFloat64(i * 24 + 16, st.coordinates.z, true);
+            stuv.setUint32(i * 8 + 0, st.station_ref.line_id >>> 0, true);
+            stuv.setUint32(i * 8 + 4, st.station_ref.station_index >>> 0, true);
+            stationsFlags[i] = st.is_zero_datum ? 1 : 0;
+            stiv.setUint32(i * 4, i + 1, true);
+          });
+          const warnings = (mockHandler('get_project_warnings', undefined) as unknown[]) ?? [];
+          const MessagePack = (window as unknown as {
+            MessagePack?: { encode: (v: unknown) => Uint8Array };
+          }).MessagePack;
+          if (!MessagePack) throw new Error('window.MessagePack missing in error-handling mock');
+          return Array.from(MessagePack.encode({
+            version: 9,
+            loading_id: 0,
+            is_remote: false,
+            project_header: {
+              name: state.project.name,
+              location: state.project.location,
+              created_at: state.project.created_at,
+              modified_at: state.project.modified_at,
+              file_path: state.project.file_path,
+              next_line_id: lines.length + 1,
+              next_closure_id: 1,
+              lines: linesMeta,
+              station_merges: state.project.station_merges ?? [],
+              zero_datums: state.project.zero_datums ?? [],
+              loop_closures: state.project.loop_closures ?? [],
+              station_offsets: [],
+              station_comments_map: [],
+              imported_file_hashes: [],
+              imported_line_hashes: [],
+              validation: {
+                warn_shot_length_min: 0.3,
+                warn_shot_length_max: 50.0,
+                warn_depth_change_per_shot_max: 10.0,
+                warn_azimuth_deviation_max: 30.0,
+                azimuth_diff_threshold: 20.0,
+                pitch_diff_threshold: 10.0,
+                inclination_depth_diff_threshold: 15.0,
+              },
+              surface_elevation: null,
+              default_azimuth_reference: null,
+              credit_people: [],
+              cave_sections: [],
+              next_cave_section_id: 0,
+            },
+            shot_count: totalShots,
+            shots_floats: shotsFloats,
+            shots_uints: shotsUints,
+            shots_flags: shotsFlags,
+            shot_comments: [],
+            shots_credit: new Uint8Array(0),
+            station_count: sn,
+            stations_floats: stationsFloats,
+            stations_uints: stationsUints,
+            stations_flags: stationsFlags,
+            station_gps: [],
+            station_merged_with: [],
+            station_closures_with: [],
+            station_comments: [],
+            station_names: state.stations.map((st, i) => [i, String(st.station_ref.station_index)]),
+            stations_ids: stationsIds,
+            station_archived: [],
+            station_shown: [],
+            stats: state.stats,
+            warnings,
+            display_settings: {},
+            frozen_shots: [],
+          }));
         }
 
         case 'create_line': {
