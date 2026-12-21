@@ -32,7 +32,6 @@ import { useSpeleoStore, syncEditDisabled } from './speleoStore';
 import { useExportStore } from './exportStore';
 import type {
   Project,
-  ProjectState,
   ProjectMetadata,
   Station,
   ProjectStats,
@@ -81,7 +80,8 @@ export interface ImportReceiptProvenance {
 import type { CreateProjectFullResult } from '../types/loading';
 import { askAboutUnrecognisedShotKinds } from './unrecognisedShotKinds';
 import type { SurveyData } from '../types/survey-data';
-import { emptySurveyData, surveyDataFromLegacy, surveyDataWithAdjustedStations, withGpsFixFlags } from '../types/survey-data';
+import { emptySurveyData, lazyStationArray, surveyDataFromLegacy, surveyDataWithAdjustedCoords, withGpsFixFlags } from '../types/survey-data';
+import { getAdjustedStationsBinary, getProjectStateBinary } from '../utils/loadProjectBinary';
 import { createProjectConfigActions, type ProjectConfigActions } from './projectConfigActions';
 import { createProjectShotActions, type ProjectShotActions } from './projectShotActions';
 import { createLineStructureActions, type LineStructureActions } from './lineStructureActions';
@@ -682,7 +682,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     if (lostSession(issued)) return emptyCommandResult(false, PROJECT_CHANGED);
     try {
       // Anchor gas-plan pins against the survey as it stands before this edit.
-      const edit = await beforeSurveyEdit(get().project?.lines);
+      // Pass SoA line metadata when available so `beforeSurveyEdit` never
+      // triggers lazy `line.shots` getters on untouched lines.
+      const edit = await beforeSurveyEdit(get().surveyData?.lines ?? get().project?.lines);
       // Re-checked AFTER the flush: a project can open/close while the flush is in flight.
       if (lostSession(issued)) return emptyCommandResult(false, PROJECT_CHANGED);
       const result = await invokeIpc<CommandResult>(command, args, meta);
@@ -693,7 +695,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         if (lostSession(issued)) return result;
         await get().refreshProjectState();
         if (lostSession(issued)) return result;
-        applyEditAftermath(result.reversed_lines, get().project?.lines ?? [], edit);
+        applyEditAftermath(result.reversed_lines, get().surveyData?.lines ?? get().project?.lines ?? [], edit);
         set({ isDirty: true });
         notifyIdentityChanges(result, (lineId) =>
           lineNameOf({ lines: get().project?.lines, surveyData: get().surveyData }, lineId),
@@ -755,7 +757,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     let edit: SurveyEdit | undefined;
     let shouldRefresh = false;
     try {
-      edit = await beforeSurveyEdit(get().project?.lines); // #310, see executeCommandInner
+      edit = await beforeSurveyEdit(get().surveyData?.lines ?? get().project?.lines); // #310, see executeCommandInner
       if (lostSession(issued)) return result;
       result = await invokeIpc<CommandResult>(command, args, meta);
       if (lostSession(issued)) return result;
@@ -796,7 +798,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
           await get().refreshProjectState();
         }
         if (!lostSession(issued)) {
-          applyEditAftermath(reversedLines, get().project?.lines ?? [], edit);
+          applyEditAftermath(reversedLines, get().surveyData?.lines ?? get().project?.lines ?? [], edit);
         }
       }
     }
@@ -1435,23 +1437,21 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   refreshProjectState: async () => {
     const issued = captureCommandSession(get());
     try {
-      debugLog('[projectStore] refreshProjectState: invoking get_project_state...');
-      const state = await invokeIpc<ProjectState | null>('get_project_state', undefined, {
-        purpose: 'refresh project state in UI',
-      });
+      debugLog('[projectStore] refreshProjectState: invoking get_project_state_binary...');
+      const state = await getProjectStateBinary();
       debugLog('[projectStore] refreshProjectState: got state, lines:', state?.project?.lines?.length);
       if (lostSession(issued)) return;
       if (state) {
-        const surveyData = withGpsFixFlags(surveyDataFromLegacy(state.project.lines, state.stations), state.project.zero_datums);
         set({
           project: state.project,
           projectTreeGeneration: nextProjectTreeGeneration(),
           stations: state.stations,
-          surveyData,
+          surveyData: state.surveyData,
           stationsAdjusted: null,
           surveyDataAdjusted: null,
           stats: state.stats,
           frozenShots: state.frozen_shots,
+          warnings: state.warnings,
         });
         if (!projectSwitched(issued.projectKey, state.project.created_at ?? null)) {
           useUIStore.getState().pruneHiddenSections(state.project.cave_sections);
@@ -1461,7 +1461,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
       debugLog('[projectStore] refreshProjectState: calling refreshUndoState...');
       await get().refreshUndoState();
       if (lostSession(afterInstall)) return;
-      await get().refreshWarnings();
       debugLog('[projectStore] refreshProjectState: done');
     } catch (e) {
       console.error('Failed to refresh project state:', e);
@@ -1745,27 +1744,44 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
 
     set({ adjustedLoading: true });
     try {
-      const adjusted = await invokeIpc<Station[]>('get_adjusted_stations', undefined, {
-        purpose: 'closure-adjusted geometry view',
-      });
-      // Discard if the project OR the closure-adjustment config changed while the
-      // solve was in flight (a refreshProjectState / updateConfig nulled the cache
-      // but the project ref is unchanged on a config-only change), otherwise we'd
-      // cache geometry solved against stale sigmas. The map effect re-fetches once
-      // `adjustedLoading` clears.
-      if (get().project !== project || get().config !== config) {
-        set({ adjustedLoading: false });
-        return true;
+      let surveyDataAdjusted: SurveyData;
+      let stationsAdjusted: Station[];
+      if (surveyData) {
+        const coords = await getAdjustedStationsBinary();
+        if (get().project !== project || get().config !== config) {
+          set({ adjustedLoading: false });
+          return true;
+        }
+        if (coords.length === surveyData.stationCount * 3) {
+          surveyDataAdjusted = withGpsFixFlags(
+            surveyDataWithAdjustedCoords(surveyData, coords),
+            project.zero_datums,
+          );
+          stationsAdjusted = lazyStationArray(surveyDataAdjusted);
+        } else {
+          // Slot-count mismatch (e.g. an out-of-band edit landed before the
+          // store refreshed): fall back to measured coordinates safely and let
+          // the pending refresh supersede this view.
+          surveyDataAdjusted = surveyData;
+          stationsAdjusted = stations;
+        }
+      } else {
+        const adjusted = await invokeIpc<Station[]>('get_adjusted_stations', undefined, {
+          purpose: 'closure-adjusted geometry view',
+        });
+        if (get().project !== project || get().config !== config) {
+          set({ adjustedLoading: false });
+          return true;
+        }
+        surveyDataAdjusted = withGpsFixFlags(
+          surveyDataFromLegacy(project.lines, adjusted),
+          project.zero_datums,
+        );
+        stationsAdjusted = lazyStationArray(surveyDataAdjusted);
       }
-      // Reuse the measured shot columns (identical under closure adjustment) and
-      // rebuild only the station columns, so entering/restoring the adjusted view
-      // never force-materializes the lazy `line.shots` getters (#mem). Fall
-      // back to the full legacy walk only if the measured SoA is somehow absent.
-      const adjustedData = surveyData ? surveyDataWithAdjustedStations(surveyData, adjusted) : surveyDataFromLegacy(project.lines, adjusted);
-      const surveyDataAdjusted = withGpsFixFlags(adjustedData, project.zero_datums);
-      set({ stationsAdjusted: adjusted, surveyDataAdjusted, adjustedLoading: false });
+      set({ stationsAdjusted, surveyDataAdjusted, adjustedLoading: false });
       // What this solve left out (#737); a failed part also has a Warnings entry.
-      void useAdjustmentReportStore.getState().load(adjusted, get().refreshWarnings);
+      void useAdjustmentReportStore.getState().load(stationsAdjusted, get().refreshWarnings);
       return true;
     } catch (e) {
       console.warn('Failed to load adjusted geometry:', e);

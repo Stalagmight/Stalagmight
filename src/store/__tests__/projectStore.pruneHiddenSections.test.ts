@@ -15,6 +15,7 @@ vi.mock('../../utils/ipc', () => ({
 
 import { useProjectStore } from '../projectStore';
 import { useUIStore } from '../uiStore';
+import { encodeBinaryProjectState } from '../../test/encodeBinaryState';
 
 let sections: Array<{ id: number; name: string; color: string }> = [];
 
@@ -23,15 +24,14 @@ function respond(cmd: string): unknown {
     case 'delete_cave_section':
       sections = sections.filter((s) => s.id !== 2);
       return { success: true, line_ids: [], warnings: [] };
-    case 'get_project_state':
-      return {
+    case 'get_project_state_binary':
+      return encodeBinaryProjectState({
         project: { name: 'T', created_at: 'c', lines: [], zero_datums: [], cave_sections: sections },
         stations: [],
         stats: null,
         frozen_shots: [],
-      };
-    case 'get_project_warnings':
-      return [];
+        warnings: [],
+      });
     default:
       return null;
   }

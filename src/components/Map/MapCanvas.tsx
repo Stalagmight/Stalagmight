@@ -654,18 +654,30 @@ function MapCanvas() {
     }
     const shotIds = new Set<number>();
     if (activeTool === 'move_shot') {
-      for (const line of project?.lines ?? []) {
-        for (let i = 0; i < line.shots.length; i++) {
-          const fromKey = `${line.id}:${i}`;
-          const toKey = `${line.id}:${i + 1}`;
-          if (immovableStationKeys.has(fromKey) || immovableStationKeys.has(toKey)) {
-            shotIds.add(line.id * FEATURE_ID_STRIDE + line.shots[i]!.id);
+      if (activeSurveyData) {
+        for (const meta of activeSurveyData.lines) {
+          for (let i = 0; i < meta.shotCount; i++) {
+            const fromKey = `${meta.id}:${i}`;
+            const toKey = `${meta.id}:${i + 1}`;
+            if (immovableStationKeys.has(fromKey) || immovableStationKeys.has(toKey)) {
+              shotIds.add(meta.id * FEATURE_ID_STRIDE + activeSurveyData.shotIds[meta.shotOffset + i]!);
+            }
+          }
+        }
+      } else {
+        for (const line of project?.lines ?? []) {
+          for (let i = 0; i < line.shots.length; i++) {
+            const fromKey = `${line.id}:${i}`;
+            const toKey = `${line.id}:${i + 1}`;
+            if (immovableStationKeys.has(fromKey) || immovableStationKeys.has(toKey)) {
+              shotIds.add(line.id * FEATURE_ID_STRIDE + line.shots[i]!.id);
+            }
           }
         }
       }
     }
     return { stationIds, shotIds };
-  }, [immovableStationKeys, activeTool, project?.lines]);
+  }, [immovableStationKeys, activeTool, activeSurveyData, project?.lines]);
 
   // Clear selection from both the Zustand store and the SurveyLayer map visuals.
   // The direct SurveyLayer calls are needed because the useEffect that syncs

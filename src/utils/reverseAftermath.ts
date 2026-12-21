@@ -62,10 +62,16 @@
 import i18n from '../i18n';
 import type { Line, LineId, StationRef } from '../types/project';
 import type { ReversedLine } from '../types/ipc/ReversedLine';
+import { lineShotCount, type LineMetadata } from '../types/survey-data';
 import { selectHasPins, useGasPlanStore } from '../store/gasPlanStore';
 import { useUIStore } from '../store/uiStore';
 import { planAnchorsForRefs, planRefsForAnchors, type PlanAnchor } from './divePlanApi';
 import { TOAST_KEYS } from './toastKeys';
+
+/** A line entry carrying an `id` and either SoA `shotCount` or `shots`. */
+export type LineShotCountRef =
+  | Pick<LineMetadata, 'id' | 'shotCount'>
+  | Pick<Line, 'id' | 'shots'>;
 
 /**
  * The NET renumbering one line came out of an operation with, as the affine
@@ -196,7 +202,7 @@ export function remapPlanPins(): Promise<void> {
  */
 export function composeReverseTransforms(
   entries: readonly ReversedLine[] | undefined,
-  lines: readonly Pick<Line, 'id' | 'shots'>[]
+  lines: readonly LineShotCountRef[]
 ): Map<LineId, ReverseTransform> {
   const out = new Map<LineId, ReverseTransform>();
   if (entries === undefined || entries.length === 0) return out;
@@ -212,8 +218,9 @@ export function composeReverseTransforms(
 
   for (const line of lines) {
     const transform = composed.get(line.id);
-    if (transform === undefined || line.shots.length === 0) continue;
-    out.set(line.id, { ...transform, maxIndex: line.shots.length });
+    const count = lineShotCount(line);
+    if (transform === undefined || count === 0) continue;
+    out.set(line.id, { ...transform, maxIndex: count });
   }
   return out;
 }
@@ -282,10 +289,10 @@ const sameRef = (a: StationRef | null, b: StationRef | null): boolean =>
  * failure: the origin then falls back to the reverse mirror and the range check.
  */
 export async function beforeSurveyEdit(
-  lines: readonly Pick<Line, 'id' | 'shots'>[] | undefined
+  lines: readonly LineShotCountRef[] | undefined
 ): Promise<SurveyEdit> {
   await flushPlanAnchors();
-  const shape = new Map((lines ?? []).map((s) => [s.id, s.shots.length] as const));
+  const shape = new Map((lines ?? []).map((s) => [s.id, lineShotCount(s)] as const));
   const origin = useUIStore.getState().distanceGradientOrigin;
   let originAnchor: PlanAnchor | null = null;
   if (origin !== null) {
@@ -333,9 +340,9 @@ export async function afterSurveyEdit(edit: SurveyEdit | undefined): Promise<voi
  */
 export function movedShotsBetweenLines(
   before: ReadonlyMap<LineId, number>,
-  after: readonly Pick<Line, 'id' | 'shots'>[]
+  after: readonly LineShotCountRef[]
 ): boolean {
-  const now = new Map(after.map((s) => [s.id, s.shots.length] as const));
+  const now = new Map(after.map((s) => [s.id, lineShotCount(s)] as const));
   if (Array.from(before.keys()).some((id) => !now.has(id))) return true;
   const appeared = Array.from(now.keys()).some((id) => !before.has(id));
   return appeared && Array.from(before).some(([id, count]) => now.get(id) !== count);
@@ -350,7 +357,7 @@ export function movedShotsBetweenLines(
  */
 export function applyEditAftermath(
   reversed: readonly ReversedLine[] | undefined,
-  lines: readonly Pick<Line, 'id' | 'shots'>[],
+  lines: readonly LineShotCountRef[],
   edit: SurveyEdit | undefined
 ): void {
   applyReverseAftermath(composeReverseTransforms(reversed, lines), {
@@ -371,5 +378,5 @@ export function applyEditAftermath(
   const origin = ui.distanceGradientOrigin;
   if (origin === null) return;
   const line = lines.find((s) => s.id === origin.line_id);
-  if (line === undefined || origin.station_index > line.shots.length) dropOrigin();
+  if (line === undefined || origin.station_index > lineShotCount(line)) dropOrigin();
 }

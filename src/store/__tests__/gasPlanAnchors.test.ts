@@ -30,6 +30,7 @@ import {
   useGasPlanStore,
 } from '../gasPlanStore';
 import { useProjectStore } from '../projectStore';
+import { encodeBinaryProjectState } from '../../test/encodeBinaryState';
 import { divePlanSnapshotOf } from '../../utils/divePlan';
 import type { StationRef } from '../../types/project';
 
@@ -410,13 +411,11 @@ describe('projectStore re-resolves the plan pins around every mutation (#310)', 
     invokeIpcMock.mockImplementation(async (command: string) => {
       calls.push(command);
       switch (command) {
-        case 'get_project_state':
-          return projectState();
+        case 'get_project_state_binary':
+          return encodeBinaryProjectState(projectState());
         case 'can_undo':
         case 'can_redo':
           return false;
-        case 'get_project_warnings':
-          return [];
         default:
           order = order.filter((id) => id !== 'b');
           return { success: true, warnings: [], error: null, line_ids: [] };
@@ -463,19 +462,17 @@ describe('projectStore re-resolves the plan pins around every mutation (#310)', 
     // And the refetch the reach-field effect keys on ran after the mutation, so the corrected
     // pins were in place before it could paint anything.
     expect(calls).toContain('delete_shot');
-    expect(calls.indexOf('delete_shot')).toBeLessThan(calls.lastIndexOf('get_project_state'));
+    expect(calls.indexOf('delete_shot')).toBeLessThan(calls.lastIndexOf('get_project_state_binary'));
   });
 
   it('an undo re-resolves too (the numbering flips back)', async () => {
     invokeIpcMock.mockImplementation(async (command: string) => {
       switch (command) {
-        case 'get_project_state':
-          return projectState();
+        case 'get_project_state_binary':
+          return encodeBinaryProjectState(projectState());
         case 'can_undo':
         case 'can_redo':
           return false;
-        case 'get_project_warnings':
-          return [];
         case 'undo':
           order = ['a', 'b', 'c', 'd', 'e'];
           return { success: true, warnings: [], error: null, line_ids: [] };

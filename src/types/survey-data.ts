@@ -165,6 +165,37 @@ export function noteShotMaterialization(): void {
   shotMaterialization.count++;
 }
 
+const lazyLineShotCounts = new WeakMap<object, number>();
+
+/**
+ * Register the shot count of a line whose `shots` property is a lazy getter.
+ * Callers that only need a line's shot count (e.g. edit aftermath, station
+ * detail navigation) read it via {@link lineShotCount} without triggering the
+ * lazy `line.shots` materializer.
+ */
+export function noteLazyLineShotCount(line: object, shotCount: number): void {
+  lazyLineShotCounts.set(line, shotCount);
+}
+
+/**
+ * Read a line's shot count without materializing a binary-loaded lazy
+ * `line.shots` getter. Accepts either a `LineMetadata` (`shotCount`) or a
+ * `Line` (`shots`).
+ */
+export function lineShotCount(
+  line: Pick<LineMetadata, 'shotCount'> | { shots: readonly unknown[] },
+): number {
+  if ('shotCount' in line && typeof line.shotCount === 'number') {
+    return line.shotCount;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(line, 'shots');
+  if (descriptor && typeof descriptor.get === 'function') {
+    const known = lazyLineShotCounts.get(line);
+    if (known !== undefined) return known;
+  }
+  return (line as { shots: readonly unknown[] }).shots.length;
+}
+
 /** Sentinel: `Int32Array`'s representation of "the marker_index is null". */
 export const SHOT_MARKER_NULL = -1;
 /**
@@ -674,6 +705,32 @@ export function surveyDataWithAdjustedStations(
     stationIds,
     stationArchived,
     stationShown,
+  };
+}
+
+/**
+ * Build a `SurveyData` for the closure-adjusted geometry view from the binary
+ * `get_adjusted_stations_binary` coordinate buffer (`Float64Array` of
+ * `[x0, y0, z0, ...]`).
+ *
+ * Closure adjustment moves station coordinates only - shot columns, station
+ * topology, names, comments, merges, closures, GPS coordinates and flags
+ * (including `STATION_FLAG_IS_GPS_FIX`) are identical to `base`, so every
+ * buffer except `stationCoords` is shared verbatim with zero `Station` object
+ * allocations.
+ */
+export function surveyDataWithAdjustedCoords(
+  base: SurveyData,
+  adjustedCoords: Float64Array,
+): SurveyData {
+  if (adjustedCoords.length !== base.stationCount * 3) {
+    throw new RangeError(
+      `adjustedCoords length ${adjustedCoords.length} does not match stationCount * 3 (${base.stationCount * 3})`,
+    );
+  }
+  return {
+    ...base,
+    stationCoords: adjustedCoords,
   };
 }
 

@@ -640,7 +640,7 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
 
 function StationDetail({ station }: { station: Station }) {
   const { t } = useTranslation();
-  const { project, stations } = useProjectStore();
+  const { project, stations, surveyData } = useProjectStore();
   const { openDialog, setSelection, triggerCenterOnStation, announceSelection, setHoveredStation, setHoveredShot, setHoveredLineId } = useUIStore(
     useShallow((s) => ({ openDialog: s.openDialog, setSelection: s.setSelection, triggerCenterOnStation: s.triggerCenterOnStation, announceSelection: s.announceSelection, setHoveredStation: s.setHoveredStation, setHoveredShot: s.setHoveredShot, setHoveredLineId: s.setHoveredLineId }))
   );
@@ -658,6 +658,7 @@ function StationDetail({ station }: { station: Station }) {
   const line = project?.lines.find(
     (s) => s.id === station.station_ref.line_id
   );
+  const lineMeta = surveyData?.lines.find((s) => s.id === station.station_ref.line_id);
 
   const labels = useIdentityLabels();
   const stationIndex = station.station_ref.station_index;
@@ -679,13 +680,26 @@ function StationDetail({ station }: { station: Station }) {
   const prevShotPosition = stationIndex; // station_index for display
   const nextShotPosition = stationIndex + 1; // station_index + 1 for display
 
+  // Read shot count and adjacent shot IDs from `surveyData` when available so
+  // selecting a station never triggers the lazy `line.shots` materializer on
+  // large lines (#844 P1).
+  const lineShotTotal = lineMeta ? lineMeta.shotCount : (line ? line.shots.length : 0);
+  const shotIdAt = (shotIdx: number): number | undefined => {
+    if (lineMeta && surveyData) {
+      return shotIdx >= 0 && shotIdx < lineMeta.shotCount
+        ? surveyData.shotIds[lineMeta.shotOffset + shotIdx]
+        : undefined;
+    }
+    return line?.shots[shotIdx]?.id;
+  };
+
   // Check if shots exist
-  const prevShotExists = line ? prevShotIndex >= 0 && prevShotIndex < line.shots.length : false;
-  const nextShotExists = line ? nextShotIndex >= 0 && nextShotIndex < line.shots.length : false;
+  const prevShotExists = (lineMeta !== undefined || line !== undefined) && prevShotIndex >= 0 && prevShotIndex < lineShotTotal;
+  const nextShotExists = (lineMeta !== undefined || line !== undefined) && nextShotIndex >= 0 && nextShotIndex < lineShotTotal;
 
   // Determine if we should show prev/next shot links
   const isFirstStation = stationIndex === 0;
-  const isLastStation = line ? stationIndex >= line.shots.length : true;
+  const isLastStation = (lineMeta !== undefined || line !== undefined) ? stationIndex >= lineShotTotal : true;
 
   const handleEdit = () => {
     setSource('detail-panel');
@@ -693,21 +707,21 @@ function StationDetail({ station }: { station: Station }) {
   };
 
   const handleSelectPrevShot = () => {
-    if (line && prevShotExists) {
-      const shot = line.shots[prevShotIndex];
-      if (shot) {
+    if (prevShotExists) {
+      const shotId = shotIdAt(prevShotIndex);
+      if (shotId !== undefined) {
         setSource('detail-panel');
-        setSelection({ type: 'shot', lineId, shotId: shot.id });
+        setSelection({ type: 'shot', lineId, shotId });
       }
     }
   };
 
   const handleSelectNextShot = () => {
-    if (line && nextShotExists) {
-      const shot = line.shots[nextShotIndex];
-      if (shot) {
+    if (nextShotExists) {
+      const shotId = shotIdAt(nextShotIndex);
+      if (shotId !== undefined) {
         setSource('detail-panel');
-        setSelection({ type: 'shot', lineId, shotId: shot.id });
+        setSelection({ type: 'shot', lineId, shotId });
       }
     }
   };
@@ -835,8 +849,8 @@ function StationDetail({ station }: { station: Station }) {
                     isMissing={!prevShotExists}
                     onAnnounce={announceSelection}
                     onHoverStart={() => {
-                      const shot = line?.shots[prevShotIndex];
-                      if (shot) setHoveredShot({ lineId, shotId: shot.id });
+                      const shotId = prevShotExists ? shotIdAt(prevShotIndex) : undefined;
+                      if (shotId !== undefined) setHoveredShot({ lineId, shotId });
                     }}
                     onHoverEnd={() => setHoveredShot(null)}
                   />
@@ -854,8 +868,8 @@ function StationDetail({ station }: { station: Station }) {
                     isMissing={!nextShotExists}
                     onAnnounce={announceSelection}
                     onHoverStart={() => {
-                      const shot = line?.shots[nextShotIndex];
-                      if (shot) setHoveredShot({ lineId, shotId: shot.id });
+                      const shotId = nextShotExists ? shotIdAt(nextShotIndex) : undefined;
+                      if (shotId !== undefined) setHoveredShot({ lineId, shotId });
                     }}
                     onHoverEnd={() => setHoveredShot(null)}
                   />
