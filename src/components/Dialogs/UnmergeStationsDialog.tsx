@@ -549,9 +549,19 @@ export default function UnmergeStationsDialog() {
             </p>
 
             {previewsLoading && (
-              <p className="text-sm text-text-secondary" role="status" data-testid="unmerge-stations-loading">
-                {t('dialogs.detachLine.checkingPreviews')}
-              </p>
+              <div
+                className="flex items-center gap-2 text-sm text-text-secondary"
+                role="status"
+                aria-live="polite"
+                aria-busy="true"
+                data-testid="unmerge-stations-loading"
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-4 w-4 shrink-0 border-2 border-accent border-t-transparent rounded-full animate-spin"
+                />
+                <span>{t('dialogs.detachLine.checkingPreviews')}</span>
+              </div>
             )}
 
             {showOptions && (
