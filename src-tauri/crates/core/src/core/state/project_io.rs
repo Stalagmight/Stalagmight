@@ -1,6 +1,7 @@
 use super::AppState;
 use crate::core::CommandResult;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use super::conversion_notice::ConversionFile;
 use super::legacy_upgrade::{self, UpgradeError};
@@ -659,14 +660,16 @@ impl AppState {
                 recent.truncate(config.general.recent_projects_max);
                 // OPT-03: skip redundant `config.save()` (2 `sync_all()` fsyncs)
                 // when `path` is already head of `recent_projects` in config.
-                if config.general.recent_projects == *recent {
+                if config.general.recent_projects == *recent
+                    && !self.recents_save_pending.load(Ordering::Relaxed)
+                {
                     return;
                 }
-                let prev = std::mem::replace(&mut config.general.recent_projects, recent.clone());
-                if let Err(e) = config.save() {
-                    // M8: restore previous config list on transient save error
-                    // so the next save retries persisting `recent_projects`.
-                    config.general.recent_projects = prev;
+                config.general.recent_projects.clone_from(&recent);
+                let result = config.save();
+                self.recents_save_pending
+                    .store(result.is_err(), Ordering::Relaxed);
+                if let Err(e) = result {
                     tracing::warn!(
                         error = %e,
                         purpose = "persist recent projects list",
