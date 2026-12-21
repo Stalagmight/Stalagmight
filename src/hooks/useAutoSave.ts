@@ -1,6 +1,7 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { useProjectStore } from '../store/projectStore';
 import { useUIStore } from '../store/uiStore';
+import type { CommandResult } from '../types/commands';
 import { classifySaveError, type SaveErrorKind } from '../utils/saveErrors';
 
 export type AutoSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
@@ -25,19 +26,22 @@ function isPausingFailure(kind: SaveErrorKind | null): boolean {
 }
 
 export function useAutoSave(): AutoSaveState {
-  const [status, setStatus] = useState<AutoSaveStatus>('idle');
+  const [status, setStatus] = useState<AutoSaveStatus>(() => {
+    const initial = useProjectStore.getState();
+    return initial.isDirty && initial.autosaveFailure !== null ? 'error' : 'idle';
+  });
   const [countdown, setCountdown] = useState(0);
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const flashRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Track whether we initiated the save so we can distinguish our own
-  // isDirty→false from a manual Ctrl+S save.
+  // isDirty->false from a manual Ctrl+S save.
   const savingRef = useRef(false);
-  // Paused after a save-blocking failure (unresolvable cross-references): retrying
-  // on every edit is futile and noisy, so we stop attempting until the project is
-  // no longer save-blocked (e.g. the user runs Repair), then resume automatically.
-  const pausedRef = useRef(false);
+  // Paused after a failure no retry can fix (externally modified / read-only):
+  // retrying on every edit is futile and noisy, so stop attempting until the
+  // failure clears (save lands, replacement session commits, or banner dismissed).
+  const pausedRef = useRef(isPausingFailure(useProjectStore.getState().autosaveFailureKind));
 
   const clearAllTimers = useCallback(() => {
     if (debounceRef.current) {
@@ -88,19 +92,18 @@ export function useAutoSave(): AutoSaveState {
       // Auto-save pauses itself after a failure no retry can fix (see the fire
       // handler below). Resume once that failure is gone: a file another program
       // changed (the `.stalx` v2 guard, resolved in the save prompt) or a
-      // read-only file. A save that lands clears `autosaveFailureKind`, and so
-      // does dismissing the banner (the next edit then tries again and, if the
-      // file is still changed, brings the banner back).
-      if (
-        pausedRef.current &&
-        isPausingFailure(prevState.autosaveFailureKind) &&
-        !isPausingFailure(state.autosaveFailureKind)
-      ) {
+      // read-only file. A save that lands, a committed replacement session, or
+      // dismissing the banner clears `autosaveFailureKind`.
+      if (pausedRef.current && !isPausingFailure(state.autosaveFailureKind)) {
         pausedRef.current = false;
       }
 
-      // --- Project closed ---
-      if (!hasProject) {
+      // --- Project closed or replaced ---
+      // A committed open, reload, new project, close, or in-place tree swap
+      // advances `projectOpenGeneration` (failed loads never do), so clear
+      // timers, pause state, and any error status from the previous session
+      // without flashing "Saved" over discarded edits.
+      if (!hasProject || state.projectOpenGeneration !== prevState.projectOpenGeneration) {
         pausedRef.current = false;
         clearAllTimers();
         savingRef.current = false;
@@ -120,15 +123,34 @@ export function useAutoSave(): AutoSaveState {
 
       // --- isDirty is true (change happened) ---
       if (isDirty) {
+        // Suspend autosave while a load, reload, or new-project transition is
+        // in flight: drop any armed countdown so no retry fires behind the
+        // transition, while keeping an existing `'error'` status intact.
+        if (state.loading.isLoading) {
+          clearAllTimers();
+          setStatus((prev) => (prev === 'pending' ? 'idle' : prev));
+          return;
+        }
+
+        // Paused after a failure no retry can fix - stop any armed countdown
+        // immediately (even when another caller recorded the failure directly)
+        // and reflect the error status rather than letting a timer tick down.
+        if (isPausingFailure(state.autosaveFailureKind)) {
+          pausedRef.current = true;
+          clearAllTimers();
+          if (!savingRef.current) {
+            setStatus(state.autosaveFailure !== null ? 'error' : 'idle');
+          }
+          return;
+        }
+
         // Guard: skip if auto-save disabled, no project, or never saved
         if (!autoSave || !filePath) return;
 
         // If we're already executing a save, don't restart timers
         if (savingRef.current) return;
 
-        // Paused after a save-blocking failure - don't keep retrying a save that
-        // will just fail again. The status stays "didn't run - not saved" until
-        // the resume check above fires (issues resolved).
+        // Already paused on a previous pausing failure.
         if (pausedRef.current) return;
         // The save prompt for a changed, moved or deleted file is open: the user
         // is deciding where the changes go, so no countdown runs behind it.
@@ -167,50 +189,84 @@ export function useAutoSave(): AutoSaveState {
           const store = useProjectStore.getState();
           // Re-check guards at fire time
           if (
+            store.loading.isLoading ||
+            isPausingFailure(store.autosaveFailureKind) ||
             saveConflictPromptOpen() ||
             !store.isDirty ||
             !store.project?.file_path ||
             !store.config?.general?.auto_save
           ) {
-            setStatus('idle');
+            setStatus((prev) => (prev === 'pending' ? 'idle' : prev));
             return;
           }
 
+          const openGen = store.projectOpenGeneration;
+          const clientOpId = store.loading.clientOpId;
           savingRef.current = true;
           setStatus('saving');
-          const result = await store.saveProject(undefined, true);
-          // saveProject sets isDirty=false on success, which triggers the
-          // subscriber above to flash "saved".  On failure we handle here.
-          if (!result.success) {
+          let result: CommandResult;
+          try {
+            result = await store.saveProject(undefined, true);
+          } catch {
+            const after = useProjectStore.getState();
+            if (after.projectOpenGeneration !== openGen) return;
             savingRef.current = false;
-            // Surface that auto-save did NOT run *persistently* (not a transient
-            // flash) so the user knows their changes are not on disk (the
-            // autosave banner says why).
-            // PAUSE auto-save rather than retry on every edit for a file another
-            // program changed, or a read-only one: retrying would fail the same
-            // way until the user decides. It resumes via the check at the top of
-            // the subscriber once that failure clears - which needs the store to
-            // hold it. The save action records it only while the project is
-            // still dirty (a save that landed meanwhile made it moot), so pause
-            // only on what it recorded: a pause with nothing recorded showed no
-            // banner and never resumed, for the rest of the session.
-            if (
-              isPausingFailure(classifySaveError(result.error)) &&
-              isPausingFailure(useProjectStore.getState().autosaveFailureKind)
-            ) {
-              pausedRef.current = true;
-            }
-            if (flashRef.current) {
-              clearTimeout(flashRef.current);
-              flashRef.current = null;
-            }
-            // A save that landed WHILE this one was in flight (a manual Ctrl+S,
-            // a Save As to a working folder) already put the changes on disk,
-            // so this failure is moot - and painting it red anyway leaves the
-            // Save menu item red with nothing to save, for as long as the
-            // project stays clean (#429).
-            setStatus(useProjectStore.getState().isDirty ? 'error' : 'idle');
+            setStatus(after.isDirty && after.autosaveFailure !== null ? 'error' : 'idle');
+            return;
           }
+          const after = useProjectStore.getState();
+          // A project switch, tree replacement, or close landed while this
+          // autosave was in flight: its result belongs to the previous session
+          // and must not touch this one.
+          if (after.projectOpenGeneration !== openGen) {
+            return;
+          }
+          savingRef.current = false;
+          // A load/reload/create started while this autosave was in flight, so
+          // `saveProject` dropped its reply on `loading.clientOpId`. Restore
+          // status from live store state instead of stranding 'saving' or
+          // painting 'error' with no recorded banner.
+          if (after.loading.clientOpId !== clientOpId) {
+            setStatus(after.isDirty && after.autosaveFailure !== null ? 'error' : 'idle');
+            return;
+          }
+          // saveProject sets isDirty=false on success, which triggers the
+          // subscriber above to flash "saved". If the project stayed dirty
+          // (e.g. an edit landed mid-save or a detached copy was written),
+          // leave 'saving' cleanly.
+          if (result.success) {
+            if (after.isDirty) {
+              setStatus('idle');
+            }
+            return;
+          }
+          // Surface that auto-save did NOT run *persistently* (not a transient
+          // flash) so the user knows their changes are not on disk (the
+          // autosave banner says why).
+          // PAUSE auto-save rather than retry on every edit for a file another
+          // program changed, or a read-only one: retrying would fail the same
+          // way until the user decides. It resumes via the check at the top of
+          // the subscriber once that failure clears - which needs the store to
+          // hold it. The save action records it only while the project is
+          // still dirty (a save that landed meanwhile made it moot), so pause
+          // only on what it recorded: a pause with nothing recorded showed no
+          // banner and never resumed, for the rest of the session.
+          if (
+            isPausingFailure(classifySaveError(result.error)) &&
+            isPausingFailure(after.autosaveFailureKind)
+          ) {
+            pausedRef.current = true;
+          }
+          if (flashRef.current) {
+            clearTimeout(flashRef.current);
+            flashRef.current = null;
+          }
+          // A save that landed WHILE this one was in flight (a manual Ctrl+S,
+          // a Save As to a working folder) already put the changes on disk,
+          // so this failure is moot - and painting it red anyway leaves the
+          // Save menu item red with nothing to save, for as long as the
+          // project stays clean.
+          setStatus(after.isDirty ? 'error' : 'idle');
         }, seconds * 1000);
       }
     });
