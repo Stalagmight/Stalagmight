@@ -1028,7 +1028,7 @@ export default function UndoHistoryDropdown({
     >
       {chevronTestId ? (
         <>
-          <span className={`inline-flex items-center ${compact ? 'pl-1.5 py-1' : 'pl-3 pr-0.5 py-1.5'}`}>
+          <span className={`inline-flex items-center ${compact ? 'pl-1.5 pr-1 py-1' : 'pl-2.5 pr-1.5 py-1.5'}`}>
             {children}
           </span>
           {/* Always occupy the chevron slot so toggling availability, placement
