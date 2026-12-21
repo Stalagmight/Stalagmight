@@ -3940,10 +3940,40 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const placementMap = new Map<number, typeof linePlacements[number]>();
             for (const placement of linePlacements) {
               const lineIndex = placement.line_index;
-              if (typeof lineIndex === 'number') {
+              if (typeof lineIndex === 'number' && !placementMap.has(lineIndex)) {
                 placementMap.set(lineIndex, placement);
               }
             }
+
+            const takenNames = new Set<string>(
+              ((currentProject?.lines as Array<{ name?: unknown }> | undefined) ?? [])
+                .map((l) => (typeof l.name === 'string' ? l.name.trim() : ''))
+                .filter((n) => n.length > 0),
+            );
+            let nextAutoLineNumber = 1;
+            const claimLineName = (raw: string | null): string => {
+              const trimmed = raw?.trim() ?? '';
+              if (!trimmed) {
+                while (takenNames.has(`Line ${nextAutoLineNumber}`)) {
+                  nextAutoLineNumber += 1;
+                }
+                const generated = `Line ${nextAutoLineNumber}`;
+                nextAutoLineNumber += 1;
+                takenNames.add(generated);
+                return generated;
+              }
+              if (!takenNames.has(trimmed)) {
+                takenNames.add(trimmed);
+                return trimmed;
+              }
+              let suffix = 2;
+              while (takenNames.has(`${trimmed} (${suffix})`)) {
+                suffix += 1;
+              }
+              const deduped = `${trimmed} (${suffix})`;
+              takenNames.add(deduped);
+              return deduped;
+            };
 
             const createdLineIds: number[] = [];
             let backendLineIndex = 0;
@@ -3993,9 +4023,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             };
 
             if (importWaypoints) {
-              gpxFile.waypoints.forEach((wpt, index) => {
+              gpxFile.waypoints.forEach((wpt) => {
                 appendLine(
-                  wpt.name ?? `Waypoint ${index + 1}`,
+                  claimLineName(wpt.name),
                   [],
                   '#4a90d9',
                   {
@@ -4012,8 +4042,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             }
 
             if (importTracks) {
-              gpxFile.tracks.forEach((track, trackIndex) => {
+              gpxFile.tracks.forEach((track) => {
+                const trimmedTrackName = track.name?.trim() || null;
                 track.segments.forEach((segment, segmentIndex) => {
+                  if (segment.points.length < 2) {
+                    backendLineIndex += 1;
+                    return;
+                  }
                   const shots = segment.points.slice(1).map((point, idx) =>
                     toShot(segment.points[idx]!, point, idx + 1, depthInverted)
                   );
@@ -4035,10 +4070,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                           }
                         : null;
 
+                  const overrideName = placement?.name?.trim() || null;
+                  const defaultName =
+                    track.segments.length === 1
+                      ? trimmedTrackName
+                      : `${trimmedTrackName ?? 'Track'} seg ${segmentIndex + 1}`;
                   appendLine(
-                    placement?.name ??
-                      track.name ??
-                      `Track ${trackIndex + 1}${track.segments.length > 1 ? ` - Seg ${segmentIndex + 1}` : ''}`,
+                    claimLineName(overrideName ?? defaultName),
                     shots,
                     placement?.color ?? '#3b82f6',
                     placementDatum
@@ -4049,7 +4087,11 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             }
 
             if (importRoutes) {
-              gpxFile.routes.forEach((route, routeIndex) => {
+              gpxFile.routes.forEach((route) => {
+                if (route.points.length < 2) {
+                  backendLineIndex += 1;
+                  return;
+                }
                 const shots = route.points.slice(1).map((point, idx) =>
                   toShot(route.points[idx]!, point, idx + 1, depthInverted)
                 );
@@ -4071,8 +4113,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                         }
                       : null;
 
+                const overrideName = placement?.name?.trim() || null;
+                const defaultName = route.name?.trim() || null;
                 appendLine(
-                  placement?.name ?? route.name ?? `Route ${routeIndex + 1}`,
+                  claimLineName(overrideName ?? defaultName),
                   shots,
                   placement?.color ?? '#22c55e',
                   placementDatum

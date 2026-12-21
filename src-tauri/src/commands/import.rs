@@ -1117,6 +1117,7 @@ mod receipt_tests {
             reverse: false,
             azimuth_reference: None,
             cave_section: None,
+            landed_warnings: Vec::new(),
         };
         let imported = state.execute_import_lines(
             vec![line],

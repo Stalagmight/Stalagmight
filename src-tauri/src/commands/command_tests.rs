@@ -1958,6 +1958,7 @@ fn test_import_lines_persists_deferred_new_project() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
         let result =
             import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
@@ -2107,6 +2108,7 @@ fn test_import_lines_provenance_params_decorate_receipt() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
 
         let result = import::import_lines(
@@ -2172,6 +2174,7 @@ fn test_import_lines_sanitizes_hostile_zero_datum_line_name() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
 
         let result = import::import_lines(
@@ -2235,6 +2238,7 @@ fn test_import_lines_without_provenance_params_leaves_receipt_defaults() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
 
         let result =
@@ -2296,6 +2300,127 @@ fn test_execute_gpx_import_decorates_receipt() {
         assert_eq!(receipt.source_format, "GPX");
         assert_eq!(receipt.lines_found, 1);
         assert_eq!(receipt.unit_conversion, None);
+    });
+}
+
+/// `execute_gpx_import` preserves track names when placement carries
+/// `name: None`, applies explicit overrides to routes (including deduplicating
+/// colliding overrides), offsets placement indices past imported waypoints,
+/// and leaves unnamed tracks/routes to normal generated naming.
+#[test]
+fn test_execute_gpx_import_name_precedence_for_tracks_and_routes() {
+    with_config_lock(|| {
+        let app = app_with_state();
+        state(&app).execute(Command::CreateProject {
+            name: "Test".to_string(),
+            location: None,
+        });
+
+        let gpx_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <wpt lat="45.5" lon="-90.5"><name>Cave Entrance</name><ele>350.0</ele></wpt>
+  <trk>
+    <name>Surface Path</name>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"><ele>350.0</ele></trkpt>
+      <trkpt lat="45.5005" lon="-90.4995"><ele>351.0</ele></trkpt>
+    </trkseg>
+  </trk>
+  <trk>
+    <trkseg>
+      <trkpt lat="45.501" lon="-90.499"><ele>350.0</ele></trkpt>
+      <trkpt lat="45.5015" lon="-90.4985"><ele>351.0</ele></trkpt>
+    </trkseg>
+  </trk>
+  <rte>
+    <name>Original Route</name>
+    <rtept lat="45.502" lon="-90.498"><ele>350.0</ele></rtept>
+    <rtept lat="45.5025" lon="-90.4975"><ele>349.0</ele></rtept>
+  </rte>
+  <rte>
+    <name>Second Route</name>
+    <rtept lat="45.503" lon="-90.497"><ele>350.0</ele></rtept>
+    <rtept lat="45.5035" lon="-90.4965"><ele>349.0</ele></rtept>
+  </rte>
+</gpx>"#;
+        let mut file = NamedTempFile::with_suffix(".gpx").unwrap();
+        use std::io::Write;
+        file.write_all(gpx_xml.as_bytes()).unwrap();
+
+        // line_index 0 is the waypoint; tracks/routes start at index 1.
+        let placements = vec![
+            crate::parsers::gpx::GpxLinePlacement {
+                line_index: 1,
+                placement: crate::models::ImportPlacement::ZeroDatum {
+                    coordinates: GpsCoordinates::new(45.5, -90.5, 0.0).unwrap(),
+                    station_index: 0,
+                },
+                name: None,
+                color: "#2ecc71".to_string(),
+            },
+            crate::parsers::gpx::GpxLinePlacement {
+                line_index: 2,
+                placement: crate::models::ImportPlacement::ZeroDatum {
+                    coordinates: GpsCoordinates::new(45.501, -90.499, 0.0).unwrap(),
+                    station_index: 0,
+                },
+                name: None,
+                color: "#3498db".to_string(),
+            },
+            crate::parsers::gpx::GpxLinePlacement {
+                line_index: 3,
+                placement: crate::models::ImportPlacement::ZeroDatum {
+                    coordinates: GpsCoordinates::new(45.502, -90.498, 0.0).unwrap(),
+                    station_index: 0,
+                },
+                name: Some("North".to_string()),
+                color: "#9b59b6".to_string(),
+            },
+            crate::parsers::gpx::GpxLinePlacement {
+                line_index: 4,
+                placement: crate::models::ImportPlacement::ZeroDatum {
+                    coordinates: GpsCoordinates::new(45.503, -90.497, 0.0).unwrap(),
+                    station_index: 0,
+                },
+                name: Some("North".to_string()),
+                color: "#e67e22".to_string(),
+            },
+        ];
+
+        let result = import::execute_gpx_import(
+            state(&app),
+            file.path().to_path_buf(),
+            None,
+            true,
+            true,
+            true,
+            placements,
+            false,
+        );
+        assert_success(&result);
+
+        let project = project::get_project_state(state(&app)).unwrap();
+        let names: Vec<_> = project
+            .project
+            .lines
+            .iter()
+            .map(|l| l.name.as_deref())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                Some("Cave Entrance"),
+                Some("Surface Path"),
+                Some("Line 1"),
+                Some("North"),
+                Some("North (2)"),
+            ]
+        );
+        let receipt = result.import_receipt.as_ref().unwrap();
+        assert_eq!(
+            receipt.zero_datum_created.as_deref(),
+            Some("Cave Entrance (and 4 more)")
+        );
     });
 }
 
@@ -2396,6 +2521,7 @@ fn test_import_lines_deferred_save_failure_warns_no_phantom() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
         let result =
             import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
@@ -2519,6 +2645,7 @@ fn test_import_lines_deferred_save_permission_denied_humanizes_no_marker_leak() 
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
         let result =
             import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
@@ -2590,6 +2717,7 @@ fn test_import_lines_deferred_save_generic_open_failure_is_not_a_denial() {
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         }];
         let result =
             import::import_lines(state(&app), lines, None, None, None, None, None, None, None);

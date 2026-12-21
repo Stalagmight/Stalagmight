@@ -703,6 +703,7 @@ fn import_config(index: u32, name: &str, section: Option<String>) -> ImportLineC
         station_external: Vec::new(),
         reverse: false,
         azimuth_reference: None,
+        landed_warnings: Vec::new(),
     }
 }
 

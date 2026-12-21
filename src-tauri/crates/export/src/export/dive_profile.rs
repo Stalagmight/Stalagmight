@@ -27,6 +27,8 @@ use crate::models::config::GasUnits;
 use crate::models::{GasReachField, RouteProfilePoint, StationRef};
 use crate::parsers::geo::FEET_TO_METERS;
 
+use super::xml::{is_xml_illegal_char, write_sanitized_text_element};
+
 /// What this file is, on every export, in both formats.
 const DISCLAIMER: &str =
     "Planned penetration profile from Stalagmight. NOT a decompression schedule: \
@@ -78,6 +80,7 @@ impl ProfileFormat {
 /// visual order of everything after it, in a document whose entire purpose is to be read literally.
 fn is_forbidden(c: char) -> bool {
     c.is_control()
+        || is_xml_illegal_char(c)
         || matches!(c,
             '\u{200B}'..='\u{200F}'   // zero-width space/joiners, LTR/RTL marks
             | '\u{2028}' | '\u{2029}' // line and paragraph separators
@@ -298,9 +301,7 @@ fn write_text_element<W: std::io::Write>(
     tag: &str,
     text: &str,
 ) -> Result<()> {
-    writer.write_event(Event::Start(BytesStart::new(tag)))?;
-    writer.write_event(Event::Text(BytesText::new(text)))?;
-    writer.write_event(Event::End(BytesEnd::new(tag)))?;
+    write_sanitized_text_element(writer, tag, text)?;
     Ok(())
 }
 
@@ -595,12 +596,44 @@ mod tests {
             );
         }
 
-        // XML: markup is escaped by quick-xml, and control characters (which XML 1.0 forbids
-        // outright, so they would make the file unparseable) are gone.
-        let xml = render_dive_profile(&field(), ProfileFormat::SubsurfaceXml, &ctx("A<b>&\u{7}c"))
-            .unwrap();
-        assert!(xml.contains("<location>A&lt;b&gt;&amp; c</location>"));
+        // XML: markup is escaped by quick-xml, and XML 1.0 illegal characters (both C0 controls
+        // and U+FFFE/U+FFFF noncharacters) are replaced with spaces by `sanitize_name` so strict
+        // XML readers accept the file.
+        let xml = render_dive_profile(
+            &field(),
+            ProfileFormat::SubsurfaceXml,
+            &ctx("A<b>&\u{7}\u{FFFE}\u{FFFF}c"),
+        )
+        .unwrap();
+        assert!(
+            xml.contains("<location>A&lt;b&gt;&amp;   c</location>"),
+            "{xml}"
+        );
         assert!(!xml.contains("<b>"));
+        assert!(!xml.contains('\u{FFFE}'));
+        assert!(!xml.contains('\u{FFFF}'));
+        usvg::roxmltree::Document::parse(&xml)
+            .expect("Subsurface XML must be accepted by a strict XML 1.0 parser");
+
+        // Defense-in-depth: `write_text_element` strips XML 1.0 illegal characters even if a
+        // caller bypasses `sanitize_name`.
+        let mut buf = Vec::new();
+        let mut writer = Writer::new(Cursor::new(&mut buf));
+        write_text_element(&mut writer, "location", "Alpha\u{000B}\u{FFFE}Beta").unwrap();
+        let elem = String::from_utf8(buf).unwrap();
+        assert_eq!(elem, "<location>AlphaBeta</location>");
+        usvg::roxmltree::Document::parse(&elem).unwrap();
+
+        // Plain text also replaces U+FFFE/U+FFFF noncharacters with spaces in the project name.
+        let nonchar_text = render_dive_profile(
+            &field(),
+            ProfileFormat::PlainText,
+            &ctx("Cave\u{FFFE}\u{FFFF}Name"),
+        )
+        .unwrap();
+        assert!(nonchar_text.contains("Cave  Name"), "{nonchar_text}");
+        assert!(!nonchar_text.contains('\u{FFFE}'));
+        assert!(!nonchar_text.contains('\u{FFFF}'));
 
         // And the name is bounded rather than pasted in at arbitrary length.
         let long = "x".repeat(500);
