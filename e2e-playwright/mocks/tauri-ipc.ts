@@ -3729,11 +3729,17 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'apply_cave_section_color': {
             const section = currentProject?.cave_sections?.find((s) => s.id === args?.caveSectionId);
-            if (section) {
-              structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
-              for (const line of (currentProject?.lines ?? []) as Array<{ cave_section_id?: number; color?: string }>) {
-                if (line.cave_section_id === section.id) line.color = section.color;
-              }
+            if (!section) {
+              return { success: false, warnings: [], error: 'Section not found', line_ids: [] };
+            }
+            const lines = (currentProject?.lines ?? []) as Array<{ cave_section_id?: number; color?: string }>;
+            const changed = lines.some((l) => l.cave_section_id === section.id && l.color !== section.color);
+            if (!changed) {
+              return { success: true, warnings: [], error: null, line_ids: [], no_change: true };
+            }
+            structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
+            for (const line of lines) {
+              if (line.cave_section_id === section.id) line.color = section.color;
             }
             return { success: true, warnings: [], error: null, line_ids: [] };
           }
@@ -6428,9 +6434,17 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'set_project_name_for_path': {
             const p = String(args?.path ?? '');
             const name = String(args?.name ?? '').trim();
-            if (!name) return { success: false, error: 'Project name cannot be empty' };
+            if (!name) return { success: false, warnings: [], error: 'Project name cannot be empty', line_ids: [] };
             recentNameOverrides[p] = name;
-            return { success: true, line_ids: [] };
+            const openPath = currentProject?.file_path ?? null;
+            if (!currentProject || openPath !== p) {
+              return { success: true, warnings: [], error: null, line_ids: [], no_change: true };
+            }
+            if (currentProject.name === name) {
+              return { success: true, warnings: [], error: null, line_ids: [], no_change: true };
+            }
+            currentProject.name = name;
+            return { success: true, warnings: [], error: null, line_ids: [] };
           }
 
           // Display settings (per-project) - uses in-memory storage for persistence testing

@@ -163,7 +163,7 @@ impl AppState {
         }
         let result = match failure {
             Some(message) => CommandResult::failure(message),
-            None => CommandResult::success(),
+            None => CommandResult::success().with_changed(applied > 0),
         };
         if reversed.is_empty() {
             result

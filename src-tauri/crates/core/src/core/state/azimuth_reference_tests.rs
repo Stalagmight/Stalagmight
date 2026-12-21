@@ -86,7 +86,7 @@ fn run_model(
         |p, _| f(p),
     );
     match recorded {
-        Ok(()) => crate::core::CommandResult::success(),
+        Ok(r) => r.into_result(|()| crate::core::CommandResult::success()),
         Err(failure) => failure,
     }
 }

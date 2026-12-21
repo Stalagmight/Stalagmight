@@ -648,7 +648,7 @@ impl AppState {
                 );
             };
             if project.name == name {
-                return CommandResult::success();
+                return CommandResult::success().with_no_change();
             }
             let mut file = self
                 .file
@@ -712,7 +712,7 @@ impl AppState {
                     }
                 };
                 match write_atomic(path, &renamed, Guard::Expect(&fingerprint)) {
-                    Ok(_) => CommandResult::success(),
+                    Ok(_) => CommandResult::success().with_no_change(),
                     Err(e) => rename_write_failure(&e),
                 }
             }
@@ -759,7 +759,7 @@ impl AppState {
                     "Upgraded a legacy project to version 2 to rename it"
                 );
                 self.finish_closed_upgrade(path, &project, parity.as_ref(), notice);
-                CommandResult::success()
+                CommandResult::success().with_no_change()
             }
             Err(failure) => match &failure.error {
                 UpgradeError::Write(e) => rename_write_failure(e),
