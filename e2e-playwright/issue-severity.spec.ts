@@ -99,6 +99,7 @@ interface MockWarning {
   message: string;
   severity: 'warning' | 'error';
   isResolved: boolean;
+  datumStationIndex?: number;
 }
 
 async function injectWarnings(page: Page, warnings: MockWarning[]): Promise<void> {
@@ -513,5 +514,181 @@ test.describe('Survey Issues gradient', () => {
       const shots = await shotColorsById(page);
       return [isColor(shots[shotIds[3]!], SEV_CLEAR), isColor(shots[shotIds[4]!], SEV_ERROR)].join(',');
     }, { timeout: 4000 }).toBe('true,true');
+  });
+});
+
+test.describe('Survey Issues junction and co-located warning visibility (#843 U6)', () => {
+  test('merged junction warning stays visible in Average mode even when the healthy sibling line draws last', async ({ page }) => {
+    await setupMockedPage(page);
+    await createProject(page, 'U6 Merged Junction');
+    // Two lines starting at (0, 0), heading east and north, then merged at their
+    // station 1 slots so West draws first and healthy East draws second.
+    await seedProjectWithLines(page, [
+      {
+        name: 'West',
+        direction: 'in',
+        shots: [
+          { azimuth_in: 90, azimuth_out: 90, length: 12, depth_in: 4, depth_out: 4 },
+          { azimuth_in: 90, azimuth_out: 90, length: 12, depth_in: 4, depth_out: 4 },
+        ],
+      },
+      {
+        name: 'East',
+        direction: 'in',
+        shots: [
+          { azimuth_in: 0, azimuth_out: 0, length: 12, depth_in: 7, depth_out: 7 },
+          { azimuth_in: 0, azimuth_out: 0, length: 12, depth_in: 7, depth_out: 7 },
+        ],
+      },
+    ]);
+    await waitForMapIdle(page);
+    const [westId, eastId] = await getLineIds(page);
+    expect(westId).toBeDefined();
+    expect(eastId).toBeDefined();
+
+    // Merge West:1 with East:1 through the real store command.
+    await page.evaluate(async ([a, b]) => {
+      const stores = (window as unknown as {
+        __E2E_TEST__?: {
+          projectStore: {
+            getState: () => {
+              mergeStations: (
+                sa: { line_id: number; station_index: number },
+                sb: { line_id: number; station_index: number },
+              ) => Promise<boolean>;
+            };
+          };
+        };
+      }).__E2E_TEST__;
+      await stores?.projectStore.getState().mergeStations(
+        { line_id: a, station_index: 1 },
+        { line_id: b, station_index: 1 },
+      );
+    }, [westId!, eastId!] as const);
+    await waitForDrawnShots(page, 4);
+    await zoomIn(page);
+
+    const westShots = await getShotIds(page, westId!);
+    const depthWarn: MockWarning = {
+      lineId: westId!,
+      shotId: westShots[0]!,
+      shotIndex: 0,
+      code: 'JUNCTION_DEPTH_SPREAD',
+      message: 'The depth readings differ by 3.0 m.',
+      severity: 'warning',
+      isResolved: false,
+      datumStationIndex: 1,
+    };
+    await injectWarnings(page, [depthWarn]);
+
+    await openDisplayMenu(page);
+    await toggleDisplayOption(page, 'showIssueSeverity');
+    await page.keyboard.press('Escape');
+
+    // Switch Survey Issues combine mode to Average via the legend cog.
+    await page.getByTestId('issues-legend-settings-button').click();
+    await expect(page.getByTestId('color-scale-popover-issues')).toBeVisible();
+    await page.getByTestId('issue-scale-combine-average').click();
+    await expect(page.getByTestId('issue-scale-combine-average')).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+
+    const junctionAndEnd = async () => {
+      const stations = await getStationScreenPositions(page);
+      const junc = stations.find((s) => s.lineId === westId && s.stationIndex === 1);
+      const eastEnd = stations.find((s) => s.lineId === eastId && s.stationIndex === 2);
+      return {
+        junction: junc ? describeSeverity(await readCanvasPixel(page, junc.x, junc.y)) : 'missing',
+        eastEnd: eastEnd ? describeSeverity(await readCanvasPixel(page, eastEnd.x, eastEnd.y)) : 'missing',
+      };
+    };
+
+    // Junction paints yellow (warning) even though healthy East draws last;
+    // independent station East:2 stays green (clear).
+    await expect.poll(junctionAndEnd, { timeout: 4000 }).toEqual({
+      junction: 'warning',
+      eastEnd: 'clear',
+    });
+
+    // Resolving (ignoring) the warning clears the junction back to green.
+    await injectWarnings(page, [{ ...depthWarn, isResolved: true }]);
+    await expect.poll(junctionAndEnd, { timeout: 4000 }).toEqual({
+      junction: 'clear',
+      eastEnd: 'clear',
+    });
+  });
+
+  test('co-located healthy station drawn last (or raised) cannot paint over a flagged station in Survey Issues mode', async ({ page }) => {
+    await setupMockedPage(page);
+    await createProject(page, 'U6 Co-located Draw Order');
+    // Both lines start at (0, 0) without being merged (co-located distinct
+    // stations, matching aligned closures or Closures Computed View). Line 1
+    // ("Flagged") draws before Line 2 ("Healthy").
+    await seedProjectWithLines(page, [
+      {
+        name: 'Flagged',
+        direction: 'in',
+        shots: [
+          { azimuth_in: 90, azimuth_out: 90, length: 12, depth_in: 5, depth_out: 5 },
+        ],
+      },
+      {
+        name: 'Healthy',
+        direction: 'in',
+        shots: [
+          { azimuth_in: 180, azimuth_out: 180, length: 12, depth_in: 5, depth_out: 5 },
+          { azimuth_in: 180, azimuth_out: 180, length: 12, depth_in: 5, depth_out: 5 },
+        ],
+      },
+    ]);
+    await waitForMapIdle(page);
+    await waitForDrawnShots(page, 3);
+    await expect.poll(async () => (await getStationScreenPositions(page)).length, { timeout: 4000 }).toBe(5);
+    await zoomIn(page);
+
+    const [flaggedId, healthyId] = await getLineIds(page);
+    const flaggedShots = await getShotIds(page, flaggedId!);
+    await injectWarnings(page, [
+      {
+        lineId: flaggedId!,
+        shotId: flaggedShots[0]!,
+        shotIndex: 0,
+        code: 'datum_gps_gap_start',
+        message: 'GPS gap on station 0',
+        severity: 'warning',
+        isResolved: false,
+        datumStationIndex: 0,
+      },
+    ]);
+
+    await openDisplayMenu(page);
+    await toggleDisplayOption(page, 'showIssueSeverity');
+    await page.keyboard.press('Escape');
+
+    const probeSharedAndHealthyEnd = async () => {
+      const stations = await getStationScreenPositions(page);
+      const shared = stations.find((s) => s.lineId === flaggedId && s.stationIndex === 0);
+      const healthyEnd = stations.find((s) => s.lineId === healthyId && s.stationIndex === 2);
+      return {
+        shared: shared ? describeSeverity(await readCanvasPixel(page, shared.x, shared.y)) : 'missing',
+        healthyEnd: healthyEnd ? describeSeverity(await readCanvasPixel(page, healthyEnd.x, healthyEnd.y)) : 'missing',
+      };
+    };
+
+    // Flagged:0 (yellow) draws on top of Healthy:0 (green) at (0, 0);
+    // Healthy:1 remains green.
+    await expect.poll(probeSharedAndHealthyEnd, { timeout: 4000 }).toEqual({
+      shared: 'warning',
+      healthyEnd: 'clear',
+    });
+
+    // Selecting the healthy line raises it in draw order, yet the co-located
+    // warning dot at (0, 0) must still stay visible above Healthy:0's green dot.
+    await page.getByTestId(`line-row-${healthyId!}`).click();
+    await expect(page.getByTestId(`line-row-${healthyId!}`)).toHaveAttribute('aria-selected', 'true');
+
+    await expect.poll(probeSharedAndHealthyEnd, { timeout: 4000 }).toEqual({
+      shared: 'warning',
+      healthyEnd: 'clear',
+    });
   });
 });
