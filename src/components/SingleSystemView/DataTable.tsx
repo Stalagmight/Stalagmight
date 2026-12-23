@@ -18,6 +18,7 @@ import { getNumberFormatLocale } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useGridLabels } from '../../hooks/useGridLabels';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
+import { useCursorMenuPosition } from '../../hooks/useCursorMenuPosition';
 import { ShotColumnsMenu } from '../common/ShotColumnsMenu';
 import { ANGLE_FAMILY_KEYS, reorderForAngleMode } from '../Dialogs/newLineRows';
 import { useAnchoredFixedMenu } from '../../hooks/useAnchoredFixedMenu';
@@ -636,16 +637,11 @@ function ProjectDataTable({ lines }: DataTableProps) {
   // scope: they are fixed siblings of the grid, so a grid scroll strands them
   // without being an ancestor of anything in their `contains`.
   const panelRef = useRef<HTMLDivElement | null>(null);
-  // Flip the menu above/left of the cursor when it would cross a viewport edge.
-  useLayoutEffect(() => {
-    const el = headerMenuRef.current;
-    if (!el || !headerMenu) return;
-    const r = el.getBoundingClientRect();
-    let { x, y } = headerMenu;
-    if (y + r.height > window.innerHeight) y = Math.max(4, y - r.height);
-    if (x + r.width > window.innerWidth) x = Math.max(4, x - r.width);
-    if (x !== headerMenu.x || y !== headerMenu.y) setHeaderMenu({ ...headerMenu, x, y });
-  }, [headerMenu]);
+  const headerMenuStyle = useCursorMenuPosition(
+    headerMenu ? { x: headerMenu.x, y: headerMenu.y } : null,
+    headerMenuRef,
+    { zIndex: 50, remeasureKey: headerMenu?.colKey ?? '' },
+  );
   // Close on outside mousedown / external scroll / resize (shared hook): the
   // menu is position:fixed at captured cursor coords, so any scroll/resize would
   // otherwise leave it floating at a stale spot. Escape stays separate below.
@@ -1966,8 +1962,8 @@ function ProjectDataTable({ lines }: DataTableProps) {
       {headerMenu && (
         <div
           ref={headerMenuRef}
-          className="fixed z-50 w-44 rounded border border-border bg-panel p-1 text-xs shadow-lg"
-          style={{ left: headerMenu.x, top: headerMenu.y }}
+          className="fixed z-50 w-44 rounded border border-border bg-panel p-1 text-xs shadow-lg overflow-y-auto"
+          style={headerMenuStyle}
           onMouseDown={(e) => e.stopPropagation()}
           data-dropdown-open
           data-testid="data-table-header-menu"

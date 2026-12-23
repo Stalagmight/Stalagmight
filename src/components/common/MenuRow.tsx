@@ -26,11 +26,6 @@ export const MENU_ROW_HINT_CLASS = 'text-xs leading-4 h-4 truncate';
  *  flyout's rows): as tall as the text, up to three lines. */
 export const MENU_ROW_HINT_WRAP_CLASS = 'text-xs leading-4 line-clamp-3 whitespace-normal';
 
-/** Pixel heights the menus position themselves with: a plain row, and the
- *  extra a hint adds (`h-4`). */
-export const MENU_ROW_HEIGHT_PX = 36;
-export const MENU_ROW_HINT_HEIGHT_PX = 16;
-
 /** How long the pointer rests on a disabled row before its reason shows
  *  ({@link DISABLED_REASON_DELAY_MS}). */
 export const MENU_ROW_REASON_DELAY_MS = DISABLED_REASON_DELAY_MS;
@@ -76,7 +71,7 @@ interface MenuRowProps extends ButtonHTMLAttributes<HTMLButtonElement> {
  * onClick, disabled, data-testid, aria-*, onMouseEnter, …) pass straight through.
  */
 export const MenuRow = forwardRef<HTMLButtonElement, MenuRowProps>(function MenuRow(
-  { label, icon, showIcons, iconStyle, className, children, hint, hintWraps, reason, 'data-testid': testId, ...buttonProps },
+  { label, icon, showIcons, iconStyle, className, children, hint, hintWraps, reason, 'data-testid': testId, title, ...buttonProps },
   ref,
 ) {
   const hintId = useId();
@@ -94,6 +89,9 @@ export const MenuRow = forwardRef<HTMLButtonElement, MenuRowProps>(function Menu
       {...buttonProps}
       {...hintProps}
       ref={ref}
+      // Never emit a native `title` alongside `DisabledReason`: on an
+      // `aria-disabled` button the browser would draw both tooltips at once.
+      title={explained ? undefined : title}
       disabled={explained ? undefined : buttonProps.disabled}
       aria-disabled={explained ? true : buttonProps['aria-disabled']}
       data-testid={testId}

@@ -7,6 +7,7 @@ import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { useProject } from '../../hooks/useProject';
 import { useGlobalViewShortcuts } from '../../hooks/useGlobalViewShortcuts';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
+import { useCursorMenuPosition } from '../../hooks/useCursorMenuPosition';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import { useGlobalViewStore } from '../../store/globalViewStore';
@@ -643,6 +644,11 @@ export default function GlobalView() {
 
   // Get selected projects count
   const selectedCount = selectedProjects.length;
+  const contextMenuStyle = useCursorMenuPosition(
+    contextMenu.visible ? { x: contextMenu.x, y: contextMenu.y } : null,
+    contextMenuRef,
+    { zIndex: 50, remeasureKey: `${contextMenu.projectPath ?? ''}:${selectedCount}:${speleoLoggedIn}` },
+  );
 
   // Recent-projects sort preference (persisted) and the sorted list for the
   // list view. The map view is intentionally unaffected by this.
@@ -1277,8 +1283,8 @@ export default function GlobalView() {
       {contextMenu.visible && (
         <div
           ref={contextMenuRef}
-          className="fixed z-50 bg-panel border border-border rounded-lg shadow-xl py-1 min-w-[180px]"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className="fixed z-50 bg-panel border border-border rounded-lg shadow-xl py-1 min-w-[180px] overflow-y-auto"
+          style={contextMenuStyle}
           role="menu"
           aria-label={t('globalView.contextMenu.aria')}
           data-testid="project-context-menu"
