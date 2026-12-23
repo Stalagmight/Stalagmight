@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergedStationLabels } from '../labelMergeGroups';
+import { canonicalStationCommentReps, mergedStationLabels } from '../labelMergeGroups';
 import { emptySurveyData, type SurveyData } from '../../../../../types/survey-data';
 
 /**
@@ -50,5 +50,19 @@ describe('merge groups are built once per SoA', () => {
     expect([...one.members.entries()]).toEqual([[10, [10, 40]]]);
     expect([...two.members.entries()]).toEqual([[10, [10, 40]]]);
     expect(two.representative[40]).toBe(10);
+  });
+
+  it('canonicalStationCommentReps caches its representative array per SoA', () => {
+    const { data, reads } = chain(50, [[10, 40]]);
+    data.stationComments = new Map([
+      [10, 'Junction note'],
+      [40, 'Junction note'],
+    ]);
+    const firstReps = canonicalStationCommentReps(data)!;
+    const afterFirst = reads();
+    const secondReps = canonicalStationCommentReps(data)!;
+    expect(secondReps).toBe(firstReps);
+    expect(reads()).toBe(afterFirst);
+    expect(firstReps[40]).toBe(10);
   });
 });

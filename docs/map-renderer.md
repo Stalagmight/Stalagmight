@@ -255,10 +255,11 @@ Names mode still deduplicate, and skipping `loop_end` slots). Its virtual-shot
 flags merge across visible members like `STATION_LABEL`, and `stationGroup` /
 `stationId` carry the group identity so `labelController.ts` hides that single
 comment during `move_comment` pickup from any member slot or archived loop end
-(and during any member or line drag). In `move_comment` tint mode, both
-`labelTessellate.ts` and `colorResolvers.ts` derive the palette key from the
-junction's canonical full-graph representative (`canonicalStationCommentReps`),
-keeping the station dot and comment label colour identical across line draw
+(and during any member or line drag). In `move_comment` tint mode,
+`labelTessellate.ts`, `colorResolvers.ts`, and `interactOverlayFeatures.ts` all
+derive the palette key from the junction's cached canonical full-graph
+representative (`canonicalStationCommentReps`), keeping bulk dots, hovered or
+selected overlay dots, and comment labels colour-matched across line draw
 orders, selection raising, loop ends, and Section toggles.
 
 ## Hit-testing

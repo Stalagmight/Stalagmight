@@ -15,10 +15,10 @@ import { commentColorForKey } from '../src/components/Map/surveyLayer/displayCol
 import { LABEL_KIND } from '../src/components/Map/surveyLayer/customRender/labelShaders';
 
 /**
- * E2E regression for #843 U3: moving a junction station comment must emit ONE
- * comment label at the junction, hide it for every member slot during pickup
- * (with Station Names on or off, pickup from either line, cancellation,
- * placement, and final label + dot colour).
+ * E2E regression: moving a junction station comment must emit ONE comment label
+ * at the junction, hide it for every member slot during pickup (with Station
+ * Names on or off, pickup from either line, cancellation, placement, and final
+ * label + dot colour).
  */
 
 interface LabelSnapEntry {
@@ -144,7 +144,7 @@ async function zoomToLabels(page: Page): Promise<void> {
     .toBeGreaterThan(0);
 }
 
-test.describe('Junction station comment deduplication and Move Comment (#843 U3)', () => {
+test.describe('Junction station comment deduplication and Move Comment', () => {
   let mainId = 0;
   let sideId = 0;
 
@@ -214,6 +214,8 @@ test.describe('Junction station comment deduplication and Move Comment (#843 U3)
     await setActiveTool(page, 'move_comment');
     await waitForActiveTool(page, 'move_comment');
     const canonicalHex = commentColorForKey(`${mainId}:st2`);
+    const sideSlotHex = commentColorForKey(`${sideId}:st0`);
+    expect(canonicalHex).not.toBe(sideSlotHex);
     const canonicalRgba = hexRgba(canonicalHex);
 
     await expect
@@ -250,7 +252,8 @@ test.describe('Junction station comment deduplication and Move Comment (#843 U3)
       })
       .toBe(true);
 
-    // 4. Clicking the same junction again cancels pickup cleanly (no SwapCommentsDialog).
+    // 4. Clicking the same junction again cancels pickup cleanly (no SwapCommentsDialog),
+    // and the selected interact-overlay dot preserves the canonical tint colour.
     await clickCanvasAt(page, jPos.x, jPos.y);
     await expect(page.getByTestId('move-comment-cursor-tag')).toBeHidden();
     await expect(page.getByTestId('swap-comments-dialog')).toHaveCount(0);
@@ -258,6 +261,12 @@ test.describe('Junction station comment deduplication and Move Comment (#843 U3)
       .poll(async () => {
         const comments = await countComments();
         return comments.length === 1 && comments[0]!.commentHidden === false;
+      })
+      .toBe(true);
+    await expect
+      .poll(async () => {
+        const px = await readCanvasPixel(page, jPos.x, jPos.y);
+        return isColor(px, canonicalHex);
       })
       .toBe(true);
 

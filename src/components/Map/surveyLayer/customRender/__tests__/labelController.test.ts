@@ -11,6 +11,8 @@ import { ShapeCache } from '../labelLayout';
 import { CUSTOM_LABELS_SYNC_HOOK } from '../labelsGate';
 import { REVEAL_CEILING } from '../labelReveal';
 import { computeMercatorAnchor } from '../mercator';
+import { packCssColor } from '../colorPack';
+import { commentColorForKey } from '../../displayColor';
 import { projectStationsRel } from '../tessellate';
 
 /** A minimal truthy rasterizer (one 10x18 quad per non-space char) so the
@@ -1435,6 +1437,7 @@ describe('SurveyLabelController hidden-comment parity (COMMENT_HIDE flag, C3)', 
     c.sync(makeJunctionParams({ hiddenLineIds: new Set([1]) }));
     expect(commentSnap()).toHaveLength(1);
     expect(commentSnap()[0]!.commentHidden).toBe(true);
+    expect(commentSnap()[0]!.color).toEqual(packCssColor(commentColorForKey('1:st1')));
     expect(anyKindHasBit(layer, LABEL_KIND.STATION_COMMENT, LABEL_FLAG.COMMENT_HIDE)).toBe(true);
 
     // Restore Main and pick up via the archived loop end (Side / 1): hides kept station's comment!

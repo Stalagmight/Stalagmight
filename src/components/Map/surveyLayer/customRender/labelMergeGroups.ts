@@ -1,5 +1,5 @@
 /**
- * One station label / station comment per merge group (SPEC 4.2, Labels).
+ * One station label / station comment per merge group.
  *
  * Merged stations are one physical point, so Station IDs, Station names, and
  * Station comments draw ONE label there, for the group's representative: a
@@ -7,8 +7,10 @@
  * merged onto the main line; the main line's station is the junction's name),
  * then one that is not its line's last station, ties broken by the line's
  * order in the project and then by station index. A station that is not merged
- * is its own representative. The image export picks by the same rule
- * (`point_representatives` in `image_labels.rs`); keep the two in step.
+ * is its own representative. For Station IDs and Station names, image export
+ * picks by the same rule (`point_representatives` in `image_labels.rs`; keep
+ * the two in step); image export deduplicates station comments once per station
+ * node when building its sketch (`export/survey/image.rs`).
  *
  * A merge group is the slots that share one Station ID: on the station graph a
  * junction is ONE station, so every slot of it carries the same `stationIds`
@@ -167,6 +169,24 @@ export function shownStationIdAt(data: SurveyData, g: number): number | undefine
   return g < data.stationIds.length ? data.stationIds[g] : undefined;
 }
 
+interface CanonicalCommentRepsCacheEntry {
+  stationIds: Uint32Array;
+  stationShown: SurveyData['stationShown'];
+  stationCount: number;
+  commentSize: number;
+  reps: Int32Array | null;
+}
+
+/** Per-SoA cache for {@link canonicalStationCommentReps}, keyed on
+ *  `data.stationComments` and verified against `stationIds` / `stationShown` /
+ *  `stationCount` / `commentSize` so hover/selection overlays and pan/zoom
+ *  rebuilds stay O(1) while synthetic tests that mutate a map in place never
+ *  observe stale entries. */
+const canonicalCommentRepsCache = new WeakMap<
+  Map<number, string>,
+  CanonicalCommentRepsCacheEntry
+>();
+
 /**
  * Per-station canonical representative for `move_comment` palette tinting
  * (`commentColorForKey`). Computed over ALL lines (ignoring `hiddenLines`) so:
@@ -183,6 +203,17 @@ export function canonicalStationCommentReps(
   lineFirst?: ReadonlyMap<number, number>,
   lineLast?: ReadonlyMap<number, number>,
 ): Int32Array | null {
+  const cached = canonicalCommentRepsCache.get(data.stationComments);
+  if (
+    cached &&
+    cached.stationIds === data.stationIds &&
+    cached.stationShown === data.stationShown &&
+    cached.stationCount === data.stationCount &&
+    cached.commentSize === data.stationComments.size
+  ) {
+    return cached.reps;
+  }
+
   const junctions = junctionsOf(data);
   const shownMap = data.stationShown;
   let hasCommentedLoopEnd = false;
@@ -194,7 +225,16 @@ export function canonicalStationCommentReps(
       }
     }
   }
-  if (junctions.length === 0 && !hasCommentedLoopEnd) return null;
+  if (junctions.length === 0 && !hasCommentedLoopEnd) {
+    canonicalCommentRepsCache.set(data.stationComments, {
+      stationIds: data.stationIds,
+      stationShown: data.stationShown,
+      stationCount: data.stationCount,
+      commentSize: data.stationComments.size,
+      reps: null,
+    });
+    return null;
+  }
 
   let rep: Int32Array;
   if (junctions.length > 0) {
@@ -256,6 +296,13 @@ export function canonicalStationCommentReps(
     }
   }
 
+  canonicalCommentRepsCache.set(data.stationComments, {
+    stationIds: data.stationIds,
+    stationShown: data.stationShown,
+    stationCount: data.stationCount,
+    commentSize: data.stationComments.size,
+    reps: rep,
+  });
   return rep;
 }
 

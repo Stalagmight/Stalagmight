@@ -892,7 +892,7 @@ export class SurveyLabelController {
    * member in `desc.stationGroup`, or the resolved shown `StationId` (which
    * also covers hidden-section representative handoffs and loop-end pickups).
    * Only comment kinds can match, so a station/shot LABEL sharing the anchor
-   * never hides. (C3)
+   * never hides.
    */
   private commentHideBitFor(
     desc: LabelDescriptor,
