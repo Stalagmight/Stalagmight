@@ -5344,7 +5344,75 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // the junction's representative slot, and a clear clears them all.
             const slots = mockJunctionSlots(stationRef);
             for (const slot of slots) delete mockStationComments[mockSlotKey(slot)];
-            if (comment !== null) mockStationComments[mockSlotKey(slots[0]!)] = comment;
+            if (comment !== null && comment !== '') {
+              mockStationComments[mockSlotKey(slots[0]!)] = comment;
+            }
+            return { success: true, line_ids: [] };
+          }
+
+          case 'move_comment': {
+            console.log('[Mock IPC] move_comment called with:', args);
+            type Holder =
+              | { type: 'station'; station_ref: { line_id: number; station_index: number } }
+              | { type: 'shot'; line_id: number; shot_id: number };
+            const source = args?.source as Holder | undefined;
+            const target = args?.target as Holder | undefined;
+            const swap = Boolean(args?.swap);
+            if (!source || !target) return { success: false, error: 'Missing source or target' };
+
+            const readHolder = (h: Holder): string | null => {
+              if (h.type === 'station') {
+                const slots = mockJunctionSlots(h.station_ref);
+                for (const s of slots) {
+                  const text = mockStationComments[mockSlotKey(s)];
+                  if (text) return text;
+                }
+                return null;
+              }
+              const lines = (currentProject?.lines ?? []) as Array<{
+                id: number;
+                shots: Array<{ id: number; comment?: string | null }>;
+              }>;
+              const line = lines.find((l) => l.id === h.line_id);
+              const shot = line?.shots.find((s) => s.id === h.shot_id);
+              return shot?.comment || null;
+            };
+
+            const writeHolder = (h: Holder, text: string | null): void => {
+              const normalized = text && text.length > 0 ? text : null;
+              if (h.type === 'station') {
+                const slots = mockJunctionSlots(h.station_ref);
+                for (const s of slots) delete mockStationComments[mockSlotKey(s)];
+                if (normalized !== null) mockStationComments[mockSlotKey(slots[0]!)] = normalized;
+                return;
+              }
+              const lines = (currentProject?.lines ?? []) as Array<{
+                id: number;
+                shots: Array<{ id: number; comment?: string | null }>;
+              }>;
+              const line = lines.find((l) => l.id === h.line_id);
+              const shot = line?.shots.find((s) => s.id === h.shot_id);
+              if (shot) shot.comment = normalized;
+            };
+
+            const sameHolder = (a: Holder, b: Holder): boolean => {
+              if (a.type !== b.type) return false;
+              if (a.type === 'shot' && b.type === 'shot') {
+                return a.line_id === b.line_id && a.shot_id === b.shot_id;
+              }
+              if (a.type === 'station' && b.type === 'station') {
+                const slots = mockJunctionSlots(a.station_ref);
+                return slots.some((s) => mockSlotKey(s) === mockSlotKey(b.station_ref));
+              }
+              return false;
+            };
+
+            const moved = readHolder(source);
+            if (!moved) return { success: false, error: 'Source has no comment to move' };
+            if (sameHolder(source, target)) return { success: true, line_ids: [] };
+            const replaced = readHolder(target);
+            writeHolder(target, moved);
+            writeHolder(source, swap ? replaced : null);
             return { success: true, line_ids: [] };
           }
 

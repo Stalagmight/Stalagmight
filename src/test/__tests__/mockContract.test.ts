@@ -288,11 +288,6 @@ const UNMOCKED_COMMAND_REASONS: Record<string, string> = {
   get_line_relationships:
     'ConfirmDialog calls it when deleting a line, but no seeded e2e project has merges/closures/offsets on the deleted line, so a null fallback renders identically to a real empty response',
   get_recent_logs_since: 'no frontend caller (only get_recent_logs, the unbounded variant, is used)',
-
-  // Real, wired feature with genuinely zero e2e coverage today (not a
-  // silent-failure risk yet since no spec touches it, but worth a follow-up
-  // issue: e2e-playwright has no spec for the comment-move tool at all).
-  move_comment: 'move-comment tool + swap-comments dialog have no e2e-playwright coverage of any kind yet',
 };
 
 // ----------------------------------------------------------------------------
