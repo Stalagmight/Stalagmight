@@ -3598,6 +3598,10 @@ export default class SurveyLayer {
       this.cachedIssueRender = resolveIssueRender(this.cachedSurveyData, next, this.cachedLoopClosures);
       // Paint the data the scores index (a pending update() repaints the store's).
       if (this.customRender) this.syncCustomRender(this.cachedSurveyData);
+      if (this.selectedStationId || this.hoveredStationId || this.selectedShotId || this.hoveredShotId) {
+        this.lastInteractKey = null;
+        this.refreshInteractOverlay();
+      }
       this.publishLoopClosures();
     });
   }

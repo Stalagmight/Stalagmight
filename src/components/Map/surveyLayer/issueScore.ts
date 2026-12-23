@@ -128,16 +128,30 @@ export function computeIssueScores(
   }
 
   // (5) Share the score across each transitive merge group: the highest, or
-  //     the average over every shot touching any member.
+  //     the average over every shot touching any member. Walk transitively via
+  //     `visited` so duplicates or asymmetric adjacency can never double-count
+  //     or drop a member.
   const visited = new Uint8Array(data.stationCount);
   for (let g = 0; g < data.stationCount; g++) {
     if (visited[g]) continue;
     visited[g] = 1;
     const group = data.stationMergedWith.get(g);
+    if (!group || group.length === 0) {
+      if (posSum && posCount) {
+        stationScore[g] = posCount[g]! > 0 ? positionToScore(posSum[g]! / posCount[g]!) : 0;
+      }
+      continue;
+    }
     const members = [g];
-    for (const ref of group ?? []) {
-      const mg = stationLookup.get(ref.line_id)?.get(ref.station_index);
-      if (mg !== undefined) members.push(mg);
+    for (let qi = 0; qi < members.length; qi++) {
+      const cur = members[qi]!;
+      for (const ref of data.stationMergedWith.get(cur) ?? []) {
+        const mg = stationLookup.get(ref.line_id)?.get(ref.station_index);
+        if (mg !== undefined && !visited[mg]) {
+          visited[mg] = 1;
+          members.push(mg);
+        }
+      }
     }
     let shared = 0;
     if (posSum && posCount) {
@@ -151,10 +165,7 @@ export function computeIssueScores(
     } else {
       for (const mg of members) shared = Math.max(shared, stationScore[mg]!);
     }
-    for (const mg of members) {
-      stationScore[mg] = shared;
-      visited[mg] = 1;
-    }
+    for (const mg of members) stationScore[mg] = shared;
   }
 
   // (6) A station-targeted warning (datum GPS gap or depth spread) attaches to
@@ -188,10 +199,21 @@ export function computeIssueScores(
       if (visitedMerge[g] || peers.length === 0) continue;
       visitedMerge[g] = 1;
       const rep: StationRef = { line_id: data.stationLineIds[g]!, station_index: data.stationIndices[g]! };
-      for (const ref of peers) {
-        const mg = stationLookup.get(ref.line_id)?.get(ref.station_index);
-        if (mg !== undefined) visitedMerge[mg] = 1;
-        addEdge(mergeAdj, rep, ref);
+      const stack = [g];
+      const seenRefs = new Set<string>([refKey(rep)]);
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        for (const ref of data.stationMergedWith.get(cur) ?? []) {
+          const rk = refKey(ref);
+          if (seenRefs.has(rk)) continue;
+          seenRefs.add(rk);
+          addEdge(mergeAdj, rep, ref);
+          const mg = stationLookup.get(ref.line_id)?.get(ref.station_index);
+          if (mg !== undefined && !visitedMerge[mg]) {
+            visitedMerge[mg] = 1;
+            stack.push(mg);
+          }
+        }
       }
     }
     return mergeAdj;

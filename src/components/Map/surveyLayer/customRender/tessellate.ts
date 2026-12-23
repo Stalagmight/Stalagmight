@@ -751,27 +751,95 @@ function emitStation(
   }
 }
 
+/** Quantization matching `issueColor.ts` (301 ramp steps for scores in [0, 3]). */
+const SEVERITY_STEPS_PER_UNIT = 100;
+const SEVERITY_MAX_STEP = 300;
+const SEVERITY_BUCKET_COUNT = (SEVERITY_MAX_STEP + 1) * 6;
+
+function severityStep(score: number): number {
+  if (!Number.isFinite(score) || score <= 0) return 0;
+  const q = Math.round(score * SEVERITY_STEPS_PER_UNIT);
+  return q >= SEVERITY_MAX_STEP ? SEVERITY_MAX_STEP : q;
+}
+
 /**
  * Write the circle index buffer in draw order: every reference-rank station
  * first, then jump, then real (`stationKindRank` of each slot's kind mask), then
- * the raised stations in the same rank order, slot order within each. The
- * circles draw in one call with no depth test, so a later quad paints over an
- * earlier one: where markers of several lines coincide (a jump or reference
- * line tied in at a real station), the real-line marker ends on top, unless
- * the other line is raised (the selection's). The hit test picks the same one
- * (`SurveyGeometryIndex.nearestStation`).
+ * the raised stations in the same rank order, slot order within each. When
+ * `severity` is supplied (Survey Issues colouring active), quantized severity
+ * (`0..300`, matching `issueColor.ts`'s 301-step ramp) is the primary draw
+ * order so a higher-severity marker ALWAYS paints over a lower-severity one
+ * (co-located closures, Closures Computed View, overlapping nearby stations)
+ * without altering independent stations' own scores; equal-severity markers
+ * keep the exact kind-rank + raised + slot order.
  *
  * Reads the per-vertex kind mask already in `b.allReference`, so it works for
  * the compacted (excluded) build and after an incremental re-emit alike.
  * `raised` is a per-vertex flag array in the same layout (`computeCircleDim`
- * builds one); omitted, nothing is raised. Returns whether any index changed, so
- * a caller re-uploads the index buffer only when a station moved.
+ * builds one); omitted, nothing is raised. `severity` is a per-quad float array
+ * (`stationCount` entries, parallel to the drawn circle slots); omitted, no
+ * severity reordering runs. Returns whether any index changed, so a caller
+ * re-uploads the index buffer only when a station moved.
  */
-export function writeCircleDrawOrder(b: CircleBuffers, raised?: Float32Array | null): boolean {
-  const { allReference } = b;
-  return writeQuadDrawOrder(
-    b.indices, b.stationCount, (s) => stationKindRank(allReference[s * 4]!), raised, CIRCLE_TRIS,
-  );
+export function writeCircleDrawOrder(
+  b: CircleBuffers,
+  raised?: Float32Array | null,
+  severity?: Float32Array | null,
+): boolean {
+  const { allReference, indices, stationCount } = b;
+  if (!severity) {
+    return writeQuadDrawOrder(
+      indices, stationCount, (s) => stationKindRank(allReference[s * 4]!), raised, CIRCLE_TRIS,
+    );
+  }
+  const start = new Uint32Array(SEVERITY_BUCKET_COUNT);
+  for (let s = 0; s < stationCount; s++) {
+    const baseBucket = (raised && raised[s * 4]! > 0.5 ? 3 : 0) + 2 - stationKindRank(allReference[s * 4]!);
+    start[severityStep(severity[s] ?? 0) * 6 + baseBucket]!++;
+  }
+  let acc = 0;
+  for (let k = 0; k < SEVERITY_BUCKET_COUNT; k++) {
+    const n = start[k]!;
+    start[k] = acc;
+    acc += n;
+  }
+  let changed = false;
+  for (let s = 0; s < stationCount; s++) {
+    const baseBucket = (raised && raised[s * 4]! > 0.5 ? 3 : 0) + 2 - stationKindRank(allReference[s * 4]!);
+    const bucket = severityStep(severity[s] ?? 0) * 6 + baseBucket;
+    const io = start[bucket]!++ * 6;
+    const base = s * 4;
+    if (indices[io] !== base) changed = true;
+    for (let k = 0; k < 6; k++) indices[io + k] = base + CIRCLE_TRIS[k]!;
+  }
+  return changed;
+}
+
+/**
+ * Per-drawn-station severity scores for {@link writeCircleDrawOrder}. On the
+ * unexcluded live path returns `stationScore` directly with zero allocation;
+ * when a build-time exclusion compacts `CircleBuffers`, compacts `stationScore`
+ * in the exact same station order.
+ */
+export function compactCircleSeverity(
+  data: SurveyData,
+  stationScore: Float32Array,
+  exclude?: CustomRenderExclusion,
+): Float32Array {
+  const exLines = exclude?.lineIds;
+  const exStations = exclude?.stationGlobalIndices;
+  if (!exLines && !exStations) return stationScore;
+  const skip = (g: number): boolean =>
+    exStations?.has(g) === true || exLines?.has(data.stationLineIds[g]!) === true;
+  let stationCount = 0;
+  for (let g = 0; g < data.stationCount; g++) if (!skip(g)) stationCount++;
+  const out = new Float32Array(stationCount);
+  let slot = 0;
+  for (let g = 0; g < data.stationCount; g++) {
+    if (skip(g)) continue;
+    out[slot++] = stationScore[g] ?? 0;
+  }
+  return out;
 }
 
 /**
