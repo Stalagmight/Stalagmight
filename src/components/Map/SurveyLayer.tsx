@@ -1667,6 +1667,7 @@ export default class SurveyLayer {
       showIssueSeverity: !!this.issueInput?.color && !!this.cachedIssueRender,
       issueScores: this.cachedIssueRender?.scores,
       issuePalette: this.issueInput?.palette ?? null,
+      commentTint: this.activeTool === 'move_comment',
       planIdleTint: this.isPlanIdleActive(),
     };
   }
@@ -1772,7 +1773,6 @@ export default class SurveyLayer {
         overlay: overlayInputFrom(
           this.distanceMode, this.distanceState, this.gasReachMode, this.gasReachState, pending.distance,
         ),
-        commentTint: this.activeTool === 'move_comment',
       };
       if (this.customRender.previewColors(ctx)) this.previewShown = true;
     });
