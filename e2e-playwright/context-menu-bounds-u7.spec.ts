@@ -228,28 +228,32 @@ test.describe('Issue #843 U7: Context menu bounds, scrolling, keyboard access, a
     expect(tipBox!.y + tipBox!.height).toBeLessThanOrEqual(380 - 8 + 1);
   });
 
-  test('nested Combine Lines submenus stay inside a tight viewport and close cleanly level by level with Escape', async ({
+  test('nested Combine Lines submenus stay inside a tight viewport, cascade outward, and close cleanly level by level with Escape', async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 560, height: 380 });
+    await page.setViewportSize({ width: 760, height: 420 });
     const { junctionRef } = await seedFiveLineClosureJunction(page);
 
-    await openStationMenu(page, junctionRef, { x: 480, y: 200 });
+    await openStationMenu(page, junctionRef, { x: 720, y: 200 });
     const menu = page.getByTestId('context-menu');
     const combineBtn = menu.getByRole('button', { name: 'Combine Lines...' });
     await expect(combineBtn).toBeEnabled();
 
-    // Open level-1 submenu via hover, then level-2 via hover; both must stay on-screen.
+    // Open level-1 submenu via hover, then level-2 via hover; both must stay on-screen
+    // and cascade left instead of folding back on top of the main menu.
     await combineBtn.scrollIntoViewIfNeeded();
     await combineBtn.hover();
     const sub1 = page.getByTestId('context-menu-submenu');
     await expect(sub1).toBeVisible();
+    const menuBox = await menu.boundingBox();
     const sub1Box = await sub1.boundingBox();
+    expect(menuBox).not.toBeNull();
     expect(sub1Box).not.toBeNull();
     expect(sub1Box!.x).toBeGreaterThanOrEqual(8 - 1);
     expect(sub1Box!.y).toBeGreaterThanOrEqual(8 - 1);
-    expect(sub1Box!.x + sub1Box!.width).toBeLessThanOrEqual(560 - 8 + 1);
-    expect(sub1Box!.y + sub1Box!.height).toBeLessThanOrEqual(380 - 8 + 1);
+    expect(sub1Box!.x + sub1Box!.width).toBeLessThanOrEqual(760 - 8 + 1);
+    expect(sub1Box!.y + sub1Box!.height).toBeLessThanOrEqual(420 - 8 + 1);
+    expect(sub1Box!.x + sub1Box!.width).toBeLessThanOrEqual(menuBox!.x + 4);
 
     await page.getByTestId('context-menu-subitem-0').hover();
     const sub2 = page.getByTestId('context-menu-submenu-2');
@@ -258,8 +262,9 @@ test.describe('Issue #843 U7: Context menu bounds, scrolling, keyboard access, a
     expect(sub2Box).not.toBeNull();
     expect(sub2Box!.x).toBeGreaterThanOrEqual(8 - 1);
     expect(sub2Box!.y).toBeGreaterThanOrEqual(8 - 1);
-    expect(sub2Box!.x + sub2Box!.width).toBeLessThanOrEqual(560 - 8 + 1);
-    expect(sub2Box!.y + sub2Box!.height).toBeLessThanOrEqual(380 - 8 + 1);
+    expect(sub2Box!.x + sub2Box!.width).toBeLessThanOrEqual(760 - 8 + 1);
+    expect(sub2Box!.y + sub2Box!.height).toBeLessThanOrEqual(420 - 8 + 1);
+    expect(sub2Box!.x + sub2Box!.width).toBeLessThanOrEqual(sub1Box!.x + 4);
 
     // Escape closes level-2, then level-1, then the main menu.
     await page.keyboard.press('Escape');
