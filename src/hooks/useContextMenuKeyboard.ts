@@ -72,6 +72,7 @@ export function useContextMenuKeyboard({
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
   const rowRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
   const seqRef = useRef(0);
+  const appliedSeqRef = useRef(0);
   // Suppress synthetic `mouseenter` events fired when the menu opens or scrolls
   // underneath a stationary mouse pointer, until the pointer physically moves.
   const suppressHoverRef = useRef(false);
@@ -84,13 +85,28 @@ export function useContextMenuKeyboard({
     else rowRefs.current.delete(key);
   }, []);
 
-  const setActiveAt = useCallback((level: number, index: number | null) => {
-    setActivePath((prev) => {
-      const next = prev.slice(0, level);
-      next[level] = index;
-      return next;
-    });
-  }, []);
+  const setActiveAt = useCallback(
+    (level: number, index: number | null) => {
+      // Hover took over from any pending keyboard focus request, so drop it
+      // (otherwise opening a submenu via hover would replay the stale scroll/focus)
+      // and park DOM focus back on the menu container so a previously focused row
+      // can never be activated accidentally by a native Enter/Space keypress.
+      setFocusRequest(null);
+      const activeEl = document.activeElement;
+      if (activeEl instanceof HTMLElement && activeEl !== menuRef.current) {
+        const hoveredEl = index !== null ? rowRefs.current.get(`${level}:${index}`) : null;
+        if (activeEl !== hoveredEl) {
+          menuRef.current?.focus({ preventScroll: true });
+        }
+      }
+      setActivePath((prev) => {
+        const next = prev.slice(0, level);
+        next[level] = index;
+        return next;
+      });
+    },
+    [menuRef],
+  );
 
   const isHoverSuppressed = useCallback((e?: { clientX: number; clientY: number }) => {
     if (suppressHoverRef.current) return true;
@@ -143,12 +159,14 @@ export function useContextMenuKeyboard({
     }
   }, [open, resetKey, menuRef, setSubmenuPath]);
 
-  // Apply DOM focus + scroll-into-view after render (so newly opened flyout
-  // rows exist in `rowRefs` when focused).
+  // Apply DOM focus + scroll-into-view once per focus request (waiting across
+  // `submenuPath` commits so newly opened flyout rows exist in `rowRefs`).
   useEffect(() => {
     if (!open || !focusRequest) return;
+    if (appliedSeqRef.current === focusRequest.seq) return;
     const el = rowRefs.current.get(`${focusRequest.level}:${focusRequest.index}`);
     if (!el) return;
+    appliedSeqRef.current = focusRequest.seq;
     el.scrollIntoView?.({ block: 'nearest' });
     el.focus({ preventScroll: true });
   }, [open, focusRequest, submenuPath]);
@@ -243,10 +261,10 @@ export function useContextMenuKeyboard({
         }
         case 'Enter':
         case ' ': {
+          e.preventDefault();
           if (cur === null) break;
           const item = list[cur];
           if (!item || item.separator) break;
-          e.preventDefault();
           if (item.disabled) {
             if (item.reason !== undefined) showBlockedNotice(item.reason);
             break;

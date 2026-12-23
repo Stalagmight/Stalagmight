@@ -1352,15 +1352,17 @@ function ProjectDataTable({ lines }: DataTableProps) {
   // stations as Detail-panel-style links (click selects, hover highlights).
   const [connMenu, setConnMenu] = useState<{ x: number; y: number; station: Station } | null>(null);
   const connMenuRef = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    const el = connMenuRef.current;
-    if (!el || !connMenu) return;
-    const r = el.getBoundingClientRect();
-    let { x, y } = connMenu;
-    if (y + r.height > window.innerHeight) y = Math.max(4, y - r.height);
-    if (x + r.width > window.innerWidth) x = Math.max(4, x - r.width);
-    if (x !== connMenu.x || y !== connMenu.y) setConnMenu({ ...connMenu, x, y });
-  }, [connMenu]);
+  const connMenuStyle = useCursorMenuPosition(
+    connMenu ? { x: connMenu.x, y: connMenu.y } : null,
+    connMenuRef,
+    {
+      zIndex: 50,
+      maxWidth: 448,
+      remeasureKey: connMenu
+        ? `${connMenu.station.station_ref.line_id}:${connMenu.station.station_ref.station_index}:${connMenu.station.merged_with.length}:${connMenu.station.closures_with?.length ?? 0}`
+        : '',
+    },
+  );
   // Close on outside mousedown / external scroll / resize (shared hook): the
   // menu is position:fixed at captured cursor coords, so scroll/resize would
   // otherwise leave it floating at a stale spot. Escape stays separate below.
@@ -1886,8 +1888,8 @@ function ProjectDataTable({ lines }: DataTableProps) {
         <div
           ref={connMenuRef}
           data-dropdown-open
-          className="fixed z-50 min-w-56 max-w-md w-max overflow-hidden rounded border border-border bg-panel p-2 text-xs shadow-lg"
-          style={{ left: connMenu.x, top: connMenu.y }}
+          className="fixed z-50 min-w-56 max-w-md w-max overflow-y-auto rounded border border-border bg-panel p-2 text-xs shadow-lg"
+          style={connMenuStyle}
           onMouseDown={(e) => e.stopPropagation()}
           data-testid="data-table-conn-menu"
         >

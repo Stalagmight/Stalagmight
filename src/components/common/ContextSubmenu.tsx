@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { MenuRow } from './MenuRow';
+import { MenuRow, MenuSeparator } from './MenuRow';
 import { ChevronRightIcon } from './icons';
 import { setSource } from '../../utils/telemetry';
 import { showBlockedNotice } from '../../utils/blockedNotice';
@@ -130,6 +130,9 @@ export function SubmenuFlyout({
       }
     >
       {items.map((item, index) => {
+        if (item.separator) {
+          return <MenuSeparator key={index} />;
+        }
         const hasSubmenu = item.submenu !== undefined;
         const expanded = path[level]?.index === index;
         const isActive = activeIndex === index;

@@ -33,7 +33,7 @@ describe('positionCursorMenu', () => {
     expect(pos.top + 180).toBeLessThanOrEqual(800 - M);
   });
 
-  it('keeps the U7 160%-zoom station menu (447px in 500px viewport) fully on screen', () => {
+  it('keeps a 447px station menu inside a 500px-tall (160% zoom) viewport', () => {
     const pos = positionCursorMenu(
       { x: 400, y: 350 },
       { width: 288, height: 447 },

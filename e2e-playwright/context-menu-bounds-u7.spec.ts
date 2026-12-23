@@ -33,7 +33,7 @@ interface MockWindow {
 /**
  * Seed a synthetic 5-line junction with a loop closure so the station context
  * menu carries every junction row (Detach Line, Remove Closure, Add Shot,
- * Combine Lines..., Split/Edit/Reverse/Delete) - the exact U7 scenario.
+ * Combine Lines..., Split/Edit/Reverse/Delete).
  */
 async function seedFiveLineClosureJunction(page: Page): Promise<{ junctionRef: StationRef; lineIds: number[] }> {
   await setupMockedPage(page);
@@ -113,7 +113,7 @@ async function openStationMenu(page: Page, ref: StationRef, position: { x: numbe
   await expect(page.getByTestId('context-menu')).toBeVisible();
 }
 
-test.describe('Issue #843 U7: Context menu bounds, scrolling, keyboard access, and tooltips', () => {
+test.describe('Context menu bounds, scrolling, keyboard access, and tooltips', () => {
   test('5-line junction + closure menu stays inside 800x500 (160% zoom) and 640x360 viewports, reaching first & last actions by mouse and keyboard', async ({
     page,
   }) => {

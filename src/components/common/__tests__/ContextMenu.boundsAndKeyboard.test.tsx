@@ -1,5 +1,5 @@
 /**
- * Issue #843 U7 regression tests:
+ * Context menu bounds, scrolling, keyboard navigation, and disabled-reason tests:
  * 1. Station/shot/line context menus constrain both axes to the viewport and
  *    cap maxHeight + scroll when the window is shorter than the menu.
  * 2. First and last actions are reachable by keyboard (ArrowDown/Up, Home/End,
@@ -181,7 +181,7 @@ function openJunctionMenu(position = { x: 400, y: 350 }) {
   render(<ContextMenu />);
 }
 
-describe('ContextMenu viewport bounds, scrolling, keyboard nav, and single-explanation invariant (U7)', () => {
+describe('ContextMenu viewport bounds, scrolling, keyboard nav, and single-explanation invariant', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     toasts.length = 0;
@@ -222,28 +222,71 @@ describe('ContextMenu viewport bounds, scrolling, keyboard nav, and single-expla
   });
 
   it('reaches first and last actions via keyboard (Home/End/Arrow/Enter) and scrolls focused rows into view', () => {
+    const origScrollIntoView = Element.prototype.scrollIntoView;
     const scrollIntoView = vi.fn();
     Element.prototype.scrollIntoView = scrollIntoView;
-    openJunctionMenu();
+    try {
+      openJunctionMenu();
 
-    // First action: Edit Station
-    fireEvent.keyDown(document, { key: 'ArrowDown' });
-    const first = screen.getByRole('button', { name: 'Edit Station' });
-    expect(document.activeElement).toBe(first);
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+      // First action: Edit Station
+      fireEvent.keyDown(document, { key: 'ArrowDown' });
+      const first = screen.getByRole('button', { name: 'Edit Station' });
+      expect(document.activeElement).toBe(first);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
 
-    // Jump to last action: Delete Station
-    fireEvent.keyDown(document, { key: 'End' });
-    const last = screen.getByRole('button', { name: 'Delete Station' });
-    expect(document.activeElement).toBe(last);
+      // Jump to last action: Delete Station
+      fireEvent.keyDown(document, { key: 'End' });
+      const last = screen.getByRole('button', { name: 'Delete Station' });
+      expect(document.activeElement).toBe(last);
 
-    // Jump back to first action with Home and activate with Enter
-    fireEvent.keyDown(document, { key: 'Home' });
-    expect(document.activeElement).toBe(first);
-    fireEvent.keyDown(document, { key: 'Enter' });
-    expect(openDialog).toHaveBeenCalledWith('edit-station', {
-      stationRef: { line_id: 1, station_index: 2 },
-    });
+      // Jump back to first action with Home and activate with Enter
+      fireEvent.keyDown(document, { key: 'Home' });
+      expect(document.activeElement).toBe(first);
+      fireEvent.keyDown(document, { key: 'Enter' });
+      expect(openDialog).toHaveBeenCalledWith('edit-station', {
+        stationRef: { line_id: 1, station_index: 2 },
+      });
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it('does not replay stale keyboard focus or fire a prior row on Enter when hovering a submenu after keyboard nav', async () => {
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      queryCombineCandidates.mockResolvedValue([candidate(2, 1), candidate(3, 1), candidate(3, 2)]);
+      openJunctionMenu();
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Keyboard End focuses Delete Station and sets a focusRequest.
+      fireEvent.keyDown(document, { key: 'End' });
+      const deleteBtn = screen.getByRole('button', { name: 'Delete Station' });
+      expect(document.activeElement).toBe(deleteBtn);
+      scrollIntoView.mockClear();
+
+      // User moves the mouse and hovers Combine Lines... to open its submenu.
+      fireEvent.mouseMove(document, { clientX: 50, clientY: 50 });
+      fireEvent.mouseEnter(screen.getByRole('button', { name: 'Combine Lines...' }), {
+        clientX: 50,
+        clientY: 50,
+      });
+      expect(screen.getByTestId('context-menu-submenu')).toBeInTheDocument();
+      // Opening the submenu must NOT replay the stale scroll/focus for Delete Station.
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(deleteBtn);
+
+      // Pressing Enter while the submenu has no active item must NOT trigger Delete Station.
+      const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+      document.dispatchEvent(enterEvent);
+      expect(enterEvent.defaultPrevented).toBe(true);
+      expect(openDialog).not.toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 
   it('ignores scroll-induced mouseEnter over another row after keyboard navigation until the pointer moves', () => {

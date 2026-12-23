@@ -1051,7 +1051,7 @@ export default function ContextMenu() {
     const gate = (item: ContextMenuItem): ContextMenuItem => {
       const nested = item.submenu ? { ...item, submenu: item.submenu.map(gate) } : item;
       // Strip any secondary hint when read-only takes over so a disabled row
-      // never shows two competing explanations (U7).
+      // never shows two competing explanations.
       return geometryReadOnly && !item.separator && !READ_ONLY_SAFE_LABELS.has(item.label)
         ? { ...nested, disabled: true, hint: undefined, reason: readOnlyReason }
         : nested;
@@ -1187,7 +1187,7 @@ export default function ContextMenu() {
           for (const step of submenuPath.slice(0, level + 1)) list = list?.[step.index]?.submenu;
           return list ? (
             <SubmenuFlyout
-              key={level}
+              key={`${level}:${anchor.index}`}
               level={level + 1}
               anchor={anchor}
               items={list}

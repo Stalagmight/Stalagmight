@@ -27,6 +27,7 @@ import { showBlockedNotice } from '../../utils/blockedNotice';
 import { IconButton } from './Button';
 import { MenuRow, MenuSeparator } from './MenuRow';
 import { MenuIcon, ChevronRightIcon, CheckIcon } from './icons';
+import { positionSubmenuFlyout } from '../../utils/menuPosition';
 
 export interface AppMenuItem {
   /** Stable id; doubles as the data-testid suffix for the row. */
@@ -246,8 +247,8 @@ export function AppMenu({
     // memoize their items array, so this doesn't re-run on unrelated renders.
   }, [isOpen, triggerRect, items]);
 
-  // Position the submenu flyout to the right of its parent row (flip left / clamp),
-  // also capping its height to the viewport so a long submenu scrolls.
+  // Position the submenu flyout beside its parent row (flipping/clamping on
+  // both axes via the shared helper) and capping height so a long submenu scrolls.
   useLayoutEffect(() => {
     if (!openSubmenuId || !submenuParentRect) {
       setSubmenuPos(null);
@@ -256,22 +257,13 @@ export function AppMenu({
     const el = submenuRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const maxWidth = Math.max(0, window.innerWidth - VIEWPORT_MARGIN * 2);
-    const shownWidth = Math.min(rect.width, maxWidth);
-    let left = submenuParentRect.right - 2;
-    if (left + shownWidth > window.innerWidth - VIEWPORT_MARGIN) {
-      left = Math.max(
-        VIEWPORT_MARGIN,
-        Math.min(submenuParentRect.left - shownWidth + 2, window.innerWidth - VIEWPORT_MARGIN - shownWidth),
-      );
-    }
-    const maxHeight = Math.max(0, window.innerHeight - VIEWPORT_MARGIN * 2);
-    const shownHeight = Math.min(Math.max(rect.height, el.scrollHeight), maxHeight);
-    let top = submenuParentRect.top;
-    if (top + shownHeight > window.innerHeight - VIEWPORT_MARGIN) {
-      top = Math.max(VIEWPORT_MARGIN, window.innerHeight - VIEWPORT_MARGIN - shownHeight);
-    }
-    setSubmenuPos({ top, left, maxHeight, maxWidth });
+    const pos = positionSubmenuFlyout(
+      submenuParentRect,
+      { width: rect.width, height: Math.max(rect.height, el.scrollHeight) },
+      { width: window.innerWidth, height: window.innerHeight },
+      { margin: VIEWPORT_MARGIN },
+    );
+    setSubmenuPos({ top: pos.top, left: pos.left, maxHeight: pos.maxHeight, maxWidth: pos.maxWidth });
   }, [openSubmenuId, submenuParentRect]);
 
   // Focus the active row (submenu takes precedence when open).
