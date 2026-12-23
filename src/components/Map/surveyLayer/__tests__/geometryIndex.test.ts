@@ -733,6 +733,46 @@ describe('SurveyGeometryIndex.nearestStation rank priority', () => {
     expect(pick(same, 2.5, 0, [1, 3])).toBe(1);
     expect(pick(same, 2.5, 0, [3, 1])).toBe(1);
   });
+
+  // In Survey Issues mode, higher-severity markers paint on top of lower-severity
+  // ones (`writeCircleDrawOrder`), so `nearestStation` picks the flagged marker
+  // drawn on top (even over a real-line or raised healthy station).
+  it('stationSeverity outranks kind and raised line in Survey Issues mode, matching circle draw order (#843 U6)', () => {
+    const sevPick = (
+      index: SurveyGeometryIndex,
+      xPx: number,
+      yPx: number,
+      ids: number[],
+      stationSeverity: Float32Array | null,
+      raised: number | null = null,
+    ) =>
+      index.nearestStation(project, xPx, -yPx, ids, 10, {
+        visibleKinds: ALL_KINDS,
+        stationDiscPx: DISC,
+        raisedLineId: raised,
+        stationSeverity,
+      })?.ref.line_id ?? null;
+
+    // `tieIn` stations: globals 0-1 on line 1 (Ref), 2-3 on line 2 (Jump), 4-5 on line 3 (Normal).
+    // Flagged Reference (line 1, global 0 -> score 1) beats healthy Real (line 3) even when line 3 is raised.
+    const refWarn = Float32Array.from([1, 0, 0, 0, 0, 0]);
+    expect(sevPick(tieIn, 0, 0, [1, 2, 3], refWarn, 3)).toBe(1);
+    expect(sevPick(tieIn, 0, 0, [3, 2, 1], refWarn, 3)).toBe(1);
+    // Error (score 3) on Jump (line 2, global 2) beats Warning (score 1) on Ref (line 1).
+    const jumpErr = Float32Array.from([1, 0, 3, 0, 0, 0]);
+    expect(sevPick(tieIn, 0, 0, [1, 2, 3], jumpErr, 3)).toBe(2);
+    // Equal severity (all 1): falls back to normal (raised, kindRank) tie-break.
+    const equalWarn = Float32Array.from([1, 1, 1, 1, 1, 1]);
+    expect(sevPick(tieIn, 0, 0, [1, 2, 3], equalWarn, null)).toBe(3);
+    expect(sevPick(tieIn, 0, 0, [1, 2, 3], equalWarn, 2)).toBe(2);
+    // Offset discs: cursor on flagged Ref's disc picks Ref over nearer healthy Real,
+    // while the Real disc's visible edge outside Ref's disc still picks Real.
+    const offsetRefWarn = Float32Array.from([1, 0, 0, 0]);
+    expect(sevPick(offset, 0.5, 0, [1, 3], offsetRefWarn, 3)).toBe(1);
+    expect(sevPick(offset, -4, 0, [1, 3], offsetRefWarn, 3)).toBe(3);
+    // Clearing stationSeverity restores standard raised/kind priority.
+    expect(sevPick(tieIn, 0, 0, [1, 2, 3], null, 3)).toBe(3);
+  });
 });
 
 /**

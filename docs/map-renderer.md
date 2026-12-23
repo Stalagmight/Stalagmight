@@ -300,20 +300,26 @@ changes no order, and labels ignore the selection. The single selected station o
 again above everything by the interact overlay, as before.
 
 **Survey Issues severity on top.** While Survey Issues paints station fills
-(`showIssueSeverity` with active `issueScores`, and no analytical overlay, Plan
-idle tint, or Move Comment tint overriding it), `writeCircleDrawOrder` uses the
-quantized station score (`0..300`, matching `issueColor.ts`'s 301-step ramp) as
-its primary draw-order key and keeps `(raised, kindRank, slotOrder)` as the
-tie-breaker among equal-severity stations. Merged junctions already share their
-station-level severity across every slot in `issueScore.ts` (and merged GPS
-fixes share `STATION_FLAG_IS_GPS_FIX` across every slot in `withGpsFixFlags`),
-so severity ordering guarantees that even distinct co-located or overlapping
-stations (aligned closures with a shot error or `datum_gps_gap`, unaligned
-closures pulled together in Closures Computed View, or nearby stations at low
-zoom) never let a green/lower-severity marker cover a warning or error dot
-without mutating independent stations' own scores. Entering, updating, or
-leaving Survey Issues updates the circle index buffer in `tryColorOnly`,
-`tryIncremental`, `setRaisedLine`, and full `build()`.
+(`activeStationSeverity`: `showIssueSeverity` with active `issueScores`, and no
+analytical overlay, Plan idle tint, or Move Comment tint overriding it),
+`writeCircleDrawOrder` uses the quantized station score (`severityStep`,
+`0..300`, matching `issueColor.ts`'s 301-step ramp) as its primary draw-order
+key and keeps `(raised, kindRank, slotOrder)` as the tie-breaker among
+equal-severity stations. Merged junctions already share their station-level
+severity across every slot in `issueScore.ts` (and merged GPS fixes share
+`STATION_FLAG_IS_GPS_FIX` across every slot in `withGpsFixFlags`), so severity
+ordering guarantees that even distinct co-located or overlapping stations
+(aligned closures with a shot error or `datum_gps_gap`, unaligned closures
+pulled together in Closures Computed View, or nearby stations at low zoom) never
+let a green/lower-severity marker cover a warning or error dot without mutating
+independent stations' own scores. Entering, updating, or leaving Survey Issues
+updates the circle index buffer in `tryColorOnly`, `tryIncremental`,
+`setRaisedLine`, and full `build()`. `SurveyGeometryIndex.nearestStation`
+applies the same `severityStep` rank shift via `ResolveOptions.stationSeverity`
+(passed from `SurveyLayer.resolveStationAt` through the same
+`activeStationSeverity` gate), so hovering or clicking a topmost warning or
+error dot picks and highlights that flagged station rather than a healthy
+station hidden beneath it.
 
 Every pick is a single nearest-within-tolerance resolve; the box in step 2 is
 only the candidate prefilter. The index's multi-hit box resolver went away with

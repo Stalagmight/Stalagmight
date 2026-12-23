@@ -756,10 +756,38 @@ const SEVERITY_STEPS_PER_UNIT = 100;
 const SEVERITY_MAX_STEP = 300;
 const SEVERITY_BUCKET_COUNT = (SEVERITY_MAX_STEP + 1) * 6;
 
-function severityStep(score: number): number {
+/** Quantize a Survey Issues score to its 0..300 ramp bucket (matching `issueColor.ts`).
+ *  Shared by {@link writeCircleDrawOrder} and `SurveyGeometryIndex.nearestStation`
+ *  so draw order and hit-testing quantize identically. */
+export function severityStep(score: number): number {
   if (!Number.isFinite(score) || score <= 0) return 0;
   const q = Math.round(score * SEVERITY_STEPS_PER_UNIT);
   return q >= SEVERITY_MAX_STEP ? SEVERITY_MAX_STEP : q;
+}
+
+/**
+ * Active per-station Survey Issues severity array when Survey Issues is actually
+ * painting station fills (no analytical overlay, Plan idle tint, or Move Comment
+ * tint overriding it), else null. Shared by the custom-render controller and
+ * `SurveyLayer.resolveStationAt` so draw order and hit-testing use one gate.
+ */
+export function activeStationSeverity(colorCtx: {
+  showIssueSeverity: boolean;
+  issueScores?: { stationScore: Float32Array } | undefined;
+  overlay?: unknown;
+  planIdleTint?: boolean | undefined;
+  commentTint?: boolean | undefined;
+}): Float32Array | null {
+  if (
+    !colorCtx.showIssueSeverity ||
+    !colorCtx.issueScores ||
+    colorCtx.overlay ||
+    colorCtx.planIdleTint === true ||
+    colorCtx.commentTint === true
+  ) {
+    return null;
+  }
+  return colorCtx.issueScores.stationScore;
 }
 
 /**
@@ -771,7 +799,8 @@ function severityStep(score: number): number {
  * order so a higher-severity marker ALWAYS paints over a lower-severity one
  * (co-located closures, Closures Computed View, overlapping nearby stations)
  * without altering independent stations' own scores; equal-severity markers
- * keep the exact kind-rank + raised + slot order.
+ * keep the exact kind-rank + raised + slot order. The hit test picks the same
+ * one (`SurveyGeometryIndex.nearestStation`).
  *
  * Reads the per-vertex kind mask already in `b.allReference`, so it works for
  * the compacted (excluded) build and after an incremental re-emit alike.

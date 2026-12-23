@@ -546,8 +546,8 @@ test.describe('Survey Issues junction and co-located warning visibility (#843 U6
     expect(westId).toBeDefined();
     expect(eastId).toBeDefined();
 
-    // Merge West:1 with East:1 through the real store command.
-    await page.evaluate(async ([a, b]) => {
+    // Merge West:1 with East:1 through the real store command and verify it succeeded.
+    const merged = await page.evaluate(async ([a, b]) => {
       const stores = (window as unknown as {
         __E2E_TEST__?: {
           projectStore: {
@@ -555,16 +555,18 @@ test.describe('Survey Issues junction and co-located warning visibility (#843 U6
               mergeStations: (
                 sa: { line_id: number; station_index: number },
                 sb: { line_id: number; station_index: number },
-              ) => Promise<boolean>;
+              ) => Promise<{ success?: boolean }>;
             };
           };
         };
       }).__E2E_TEST__;
-      await stores?.projectStore.getState().mergeStations(
+      const res = await stores?.projectStore.getState().mergeStations(
         { line_id: a, station_index: 1 },
         { line_id: b, station_index: 1 },
       );
+      return res?.success === true;
     }, [westId!, eastId!] as const);
+    expect(merged).toBe(true);
     await waitForDrawnShots(page, 4);
     await zoomIn(page);
 
@@ -675,7 +677,7 @@ test.describe('Survey Issues junction and co-located warning visibility (#843 U6
     };
 
     // Flagged:0 (yellow) draws on top of Healthy:0 (green) at (0, 0);
-    // Healthy:1 remains green.
+    // Healthy:2 remains green.
     await expect.poll(probeSharedAndHealthyEnd, { timeout: 4000 }).toEqual({
       shared: 'warning',
       healthyEnd: 'clear',

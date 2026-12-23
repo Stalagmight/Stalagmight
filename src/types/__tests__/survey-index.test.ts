@@ -440,6 +440,20 @@ describe('survey-index: withGpsFixFlags, lines, shots, closures, and frozen shot
     expect(coLocatedPlacement.stationFlags[1]).toBe(STATION_FLAG_IS_ZERO_DATUM);
     expect(coLocatedPlacement.stationFlags[3]).toBe(STATION_FLAG_IS_ZERO_DATUM);
     expect(coLocatedPlacement.stationFlags[5]).toBe(STATION_FLAG_IS_ZERO_DATUM);
+
+    // Defensive: even with an asymmetric merge map (GpsFix 1:1 -> Placement 2:1
+    // without the reverse edge), the Placement datum junction is never overwritten.
+    const asym = buildSyntheticSurvey(2, 1);
+    asym.stationMergedWith.set(1, [{ line_id: 2, station_index: 1 }]);
+    asym.stationFlags[1] = STATION_FLAG_IS_ZERO_DATUM;
+    asym.stationFlags[3] = STATION_FLAG_IS_ZERO_DATUM;
+    const asymResult = withGpsFixFlags(asym, [
+      { station_ref: { line_id: 2, station_index: 1 }, role: 'Placement' },
+      { station_ref: { line_id: 1, station_index: 1 }, role: 'GpsFix' },
+    ]);
+    expect(asymResult).toBe(asym);
+    expect(asymResult.stationFlags[1]).toBe(STATION_FLAG_IS_ZERO_DATUM);
+    expect(asymResult.stationFlags[3]).toBe(STATION_FLAG_IS_ZERO_DATUM);
   });
 
   it('findLineById, findShotGlobalIndex, findShotIndexInSurvey, and lineNameOf/shotIndexOf handle large counts', () => {

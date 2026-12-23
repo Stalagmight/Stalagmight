@@ -331,6 +331,17 @@ describe('computeIssueScores: levels, switched-off errors, average', () => {
     // Step (6) station warning on 1:1 still reaches 3:1 across the chain.
     const sAsym = scores(asym, [w], avg);
     expect([sAsym.station[1], sAsym.station[3], sAsym.station[5]]).toEqual([1, 1, 1]);
+
+    // Backward/incoming-only asymmetric edge: slot 5 points to slot 3 (2:1),
+    // while slot 3 omits slot 5. Both step (5) and step (6) must still include
+    // slot 5 in the shared merge component.
+    asym.stationMergedWith.set(3, [{ line_id: 1, station_index: 1 }]);
+    const sBackNoWarn = scores(asym, [], avg);
+    expect(sBackNoWarn.station[1]).toBeCloseTo(0.667, 3);
+    expect(sBackNoWarn.station[3]).toBeCloseTo(0.667, 3);
+    expect(sBackNoWarn.station[5]).toBeCloseTo(0.667, 3);
+    const sBackWarn = scores(asym, [w], avg);
+    expect([sBackWarn.station[1], sBackWarn.station[3], sBackWarn.station[5]]).toEqual([1, 1, 1]);
   });
 });
 

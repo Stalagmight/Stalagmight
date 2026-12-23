@@ -782,9 +782,6 @@ describe('SurveyCustomController raised line', () => {
     fresh.sync(issueParams);
     expect(drawnCircles()).toEqual([4, 5, 0, 1, 2, 3]);
     fresh.destroy();
-    // Re-sync `c` back as last layer for assertions below.
-    c.sync({ ...issueParams, colorCtx: { ...issueParams.colorCtx } });
-    // Restore active layer handle: fresh replaced h.layerState.last, so re-test on a dedicated controller.
     c.destroy();
 
     const c2 = new SurveyCustomController(makeFakeMap().map);
@@ -814,10 +811,25 @@ describe('SurveyCustomController raised line', () => {
     expect(drawnCircles()).toEqual([2, 4, 0, 1, 5, 3]);
     expect(layer().circleIndexUploads).toBe(2);
 
-    // 5. Entering an analytical overlay (or Plan idle tint) overrides Survey
-    //    Issues and restores standard rank + raised draw order; exiting it
-    //    restores severity draw order.
+    // 5. Entering Plan idle tint, an analytical overlay, or Move Comment tint
+    //    overrides Survey Issues and restores standard rank + raised draw order;
+    //    exiting each restores severity draw order.
     c2.sync({ ...resolvedParams, colorCtx: { ...resolvedParams.colorCtx, planIdleTint: true } });
+    expect(drawnCircles()).toEqual([2, 3, 4, 0, 1, 5]);
+    c2.sync(resolvedParams);
+    expect(drawnCircles()).toEqual([2, 4, 0, 1, 5, 3]);
+    c2.sync({
+      ...resolvedParams,
+      colorCtx: {
+        ...resolvedParams.colorCtx,
+        themeColors: { ...resolvedParams.colorCtx.themeColors, grayLine: '#808080' },
+        overlay: { mode: 'distance', shots: new Map(), stations: new Map(), max: 10 },
+      },
+    });
+    expect(drawnCircles()).toEqual([2, 3, 4, 0, 1, 5]);
+    c2.sync(resolvedParams);
+    expect(drawnCircles()).toEqual([2, 4, 0, 1, 5, 3]);
+    c2.sync({ ...resolvedParams, colorCtx: { ...resolvedParams.colorCtx, commentTint: true } });
     expect(drawnCircles()).toEqual([2, 3, 4, 0, 1, 5]);
     c2.sync(resolvedParams);
     expect(drawnCircles()).toEqual([2, 4, 0, 1, 5, 3]);

@@ -384,15 +384,40 @@ export function withGpsFixFlags(
   data: SurveyData,
   zeroDatums: ReadonlyArray<{ station_ref: StationRef; role: DatumRole }>,
 ): SurveyData {
+  // Build undirected adjacency over the sparse merged-slot map only when both
+  // datums and merges exist, so asymmetric merge maps cannot let a GpsFix cross
+  // into (or overwrite) a Placement datum's junction.
+  let mergeAdj: Map<number, number[]> | null = null;
+  if (zeroDatums.length > 0 && data.stationMergedWith.size > 0) {
+    mergeAdj = new Map();
+    for (const [g, peers] of data.stationMergedWith) {
+      for (const peer of peers) {
+        const mg = findStationGlobalIndex(data, peer.line_id, peer.station_index);
+        if (mg === null || mg === g) continue;
+        let la = mergeAdj.get(g);
+        if (!la) {
+          la = [];
+          mergeAdj.set(g, la);
+        }
+        la.push(mg);
+        let lb = mergeAdj.get(mg);
+        if (!lb) {
+          lb = [];
+          mergeAdj.set(mg, lb);
+        }
+        lb.push(g);
+      }
+    }
+  }
   const expandMerged = (seed: number, into: Set<number>) => {
     if (into.has(seed)) return;
     into.add(seed);
+    if (!mergeAdj) return;
     const stack = [seed];
     while (stack.length > 0) {
       const cur = stack.pop()!;
-      for (const peer of data.stationMergedWith.get(cur) ?? []) {
-        const mg = findStationGlobalIndex(data, peer.line_id, peer.station_index);
-        if (mg !== null && !into.has(mg)) {
+      for (const mg of mergeAdj.get(cur) ?? []) {
+        if (!into.has(mg)) {
           into.add(mg);
           stack.push(mg);
         }

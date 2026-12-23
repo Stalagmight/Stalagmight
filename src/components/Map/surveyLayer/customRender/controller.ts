@@ -44,6 +44,7 @@ import {
   recomputeLineAllReference,
   writeCircleDrawOrder,
   writeLineDrawOrder,
+  activeStationSeverity,
   compactCircleSeverity,
   recomputeLineColors,
   recomputeCircleColors,
@@ -1081,16 +1082,8 @@ export class SurveyCustomController {
     colorCtx: DisplayColorContext,
     exclude?: CustomRenderExclusion,
   ): Float32Array | null {
-    if (
-      !colorCtx.showIssueSeverity ||
-      !colorCtx.issueScores ||
-      colorCtx.overlay ||
-      colorCtx.planIdleTint === true ||
-      colorCtx.commentTint === true
-    ) {
-      return null;
-    }
-    return compactCircleSeverity(survey, colorCtx.issueScores.stationScore, exclude);
+    const scores = activeStationSeverity(colorCtx);
+    return scores ? compactCircleSeverity(survey, scores, exclude) : null;
   }
 
   /** Per-vertex raised flags for the draw-order writers (the raised line's

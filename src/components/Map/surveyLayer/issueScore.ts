@@ -128,15 +128,34 @@ export function computeIssueScores(
   }
 
   // (5) Share the score across each transitive merge group: the highest, or
-  //     the average over every shot touching any member. Walk transitively via
-  //     `visited` so duplicates or asymmetric adjacency can never double-count
-  //     or drop a member.
+  //     the average over every shot touching any member. Symmetrize the sparse
+  //     visible merge edges first so duplicate or asymmetric adjacency (in
+  //     either direction) can never double-count or drop a member.
+  const visibleMergeAdj = new Map<number, number[]>();
+  for (const [g, peers] of data.stationMergedWith) {
+    for (const ref of peers) {
+      const mg = stationLookup.get(ref.line_id)?.get(ref.station_index);
+      if (mg === undefined || mg === g) continue;
+      let la = visibleMergeAdj.get(g);
+      if (!la) {
+        la = [];
+        visibleMergeAdj.set(g, la);
+      }
+      la.push(mg);
+      let lb = visibleMergeAdj.get(mg);
+      if (!lb) {
+        lb = [];
+        visibleMergeAdj.set(mg, lb);
+      }
+      lb.push(g);
+    }
+  }
   const visited = new Uint8Array(data.stationCount);
   for (let g = 0; g < data.stationCount; g++) {
     if (visited[g]) continue;
     visited[g] = 1;
-    const group = data.stationMergedWith.get(g);
-    if (!group || group.length === 0) {
+    const neighbors = visibleMergeAdj.get(g);
+    if (!neighbors || neighbors.length === 0) {
       if (posSum && posCount) {
         stationScore[g] = posCount[g]! > 0 ? positionToScore(posSum[g]! / posCount[g]!) : 0;
       }
@@ -145,9 +164,8 @@ export function computeIssueScores(
     const members = [g];
     for (let qi = 0; qi < members.length; qi++) {
       const cur = members[qi]!;
-      for (const ref of data.stationMergedWith.get(cur) ?? []) {
-        const mg = stationLookup.get(ref.line_id)?.get(ref.station_index);
-        if (mg !== undefined && !visited[mg]) {
+      for (const mg of visibleMergeAdj.get(cur) ?? []) {
+        if (!visited[mg]) {
           visited[mg] = 1;
           members.push(mg);
         }
