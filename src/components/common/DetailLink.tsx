@@ -299,7 +299,7 @@ export function DetailLink({
   const fromLoopEnd = marked && labels.shown(endRef(shotIndex))?.loop_end === true;
   const toLoopEnd = marked && labels.shown(endRef(shotIndex + 1))?.loop_end === true;
   const shotEnds =
-    shotIndex !== null && (fromMark || toMark || fromLoopEnd || toLoopEnd || tone)
+    marked && (fromMark || toMark || fromLoopEnd || toLoopEnd || tone || (!pillLabel && displayText === labels.shotAt(target.lineId, shotIndex)))
       ? {
           from: labels.stationPill(endRef(shotIndex)),
           to: labels.stationPill(endRef(shotIndex + 1)),

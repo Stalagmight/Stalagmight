@@ -431,32 +431,50 @@ export function PillParts({
     );
   };
   if (shotEnds && tone) {
-    // Two-tone (RS-OWNERSHIP): the head (the dot and the context) stays in
-    // the shot's colour when the from end's half is another line's; the
-    // arrow is its own segment, the blend between the halves (RS-ARROW).
+    // Two-tone (RS-OWNERSHIP): the head (the dot and any context) sits on its
+    // own when the from end's half is another line's, or whenever a line
+    // prefix is present so the prefix can shrink ahead of both station names
+    // without penalising the from end (U4). The arrow is its own segment, the
+    // blend between the halves (RS-ARROW).
+    const hasHead = Boolean(tone.head || context);
+    const sameHead = hasHead && !tone.head;
+    const headStyle = tone.head ?? tone.from;
     return (
       <>
-        {tone.head && (
-          <span className="sh-lpill-seg" style={tone.head} data-testid={part('head')}>
+        {hasHead && (
+          <span
+            className={`sh-lpill-seg sh-lpill-seg--start sh-lpill-seg--head${context ? ' sh-lpill-seg--ctx' : ''}${sameHead ? ' sh-lpill-seg--same-next' : ''}`}
+            style={headStyle}
+            data-testid={part('head')}
+          >
             {dot}
             {ctx}
           </span>
         )}
-        <span className="sh-lpill-seg sh-lpill-seg--to-arrow" style={tone.from} data-testid={part('from')}>
-          {!tone.head && dot}
-          {!tone.head && ctx}
-          <span className="sh-lpill-main">{end('from')}</span>
-          {tone.ends.from && home('from-home-dot')}
-        </span>{' '}
-        {/* The spaces between the segments are not drawn (flex items), but
-            keep the pill's words those of the plain shot. */}
-        <span className="sh-lpill-seg sh-lpill-seg--arrow" style={tone.arrow} data-testid={part('arrow')}>
-          <span className="sh-lpill-main">{SHOT_ARROW}</span>
-        </span>{' '}
-        <span className="sh-lpill-seg sh-lpill-seg--from-arrow" style={tone.to} data-testid={part('to')}>
-          <span className="sh-lpill-main">{end('to')}</span>
-          {tone.ends.to && home('to-home-dot')}
-          {trailing}
+        <span className={`sh-lpill-body${hasHead ? ' sh-lpill-body--after-head' : ''}`}>
+          <span
+            className={`sh-lpill-seg sh-lpill-seg--to-arrow${!hasHead ? ' sh-lpill-seg--start sh-lpill-seg--has-dot' : ''}${sameHead ? ' sh-lpill-seg--same-prev' : ''}`}
+            style={tone.from}
+            data-testid={part('from')}
+          >
+            {!hasHead && dot}
+            <span className="sh-lpill-main">{end('from')}</span>
+            {tone.ends.from && home('from-home-dot')}
+          </span>{' '}
+          {/* The spaces between the segments are not drawn (flex items), but
+              keep the pill's words those of the plain shot. */}
+          <span className="sh-lpill-seg sh-lpill-seg--arrow" style={tone.arrow} data-testid={part('arrow')}>
+            <span className="sh-lpill-main">{SHOT_ARROW}</span>
+          </span>{' '}
+          <span
+            className="sh-lpill-seg sh-lpill-seg--from-arrow sh-lpill-seg--end"
+            style={tone.to}
+            data-testid={part('to')}
+          >
+            <span className="sh-lpill-main">{end('to')}</span>
+            {tone.ends.to && home('to-home-dot')}
+            {trailing}
+          </span>
         </span>
       </>
     );
@@ -465,17 +483,15 @@ export function PillParts({
     <>
       {dot}
       {ctx}
-      <span className="sh-lpill-main">
-        {shotEnds ? (
-          <>
-            {end('from')}
-            {` ${SHOT_ARROW} `}
-            {end('to')}
-          </>
-        ) : (
-          main
-        )}
-      </span>
+      {shotEnds ? (
+        <span className="sh-lpill-shot">
+          <span className="sh-lpill-main sh-lpill-shot-end">{end('from')}</span>{' '}
+          <span className="sh-lpill-shot-arrow">{SHOT_ARROW}</span>{' '}
+          <span className="sh-lpill-main sh-lpill-shot-end">{end('to')}</span>
+        </span>
+      ) : (
+        <span className="sh-lpill-main">{main}</span>
+      )}
       {homeDot && !shotEnds && !missing && home('home-dot')}
       {ownerWords && (
         <span className="sr-only" data-testid={part('owner')}>

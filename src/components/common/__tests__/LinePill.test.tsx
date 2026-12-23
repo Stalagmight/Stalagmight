@@ -442,14 +442,96 @@ describe('ownership (RS-OWNERSHIP): a station of another line takes its colour, 
   });
 });
 
-describe('the narrow-panel truncation (RS-OWNERSHIP)', () => {
+describe('the narrow-panel truncation (RS-OWNERSHIP, #843 U4)', () => {
   it('the context shrinks first: it may ellipsize, the name and Station ID are never squeezed out', () => {
     // jsdom does no layout: this pins the CSS contract the fix rests on.
     const css = readFileSync(resolve(__dirname, '../../../index.css'), 'utf8');
-    const rule = (sel: string) => new RegExp(`\\n${sel.replace('.', '\\.')} \\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+    const rule = (sel: string) =>
+      new RegExp(`\\n${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`).exec(css)?.[1] ?? '';
     expect(rule('.sh-lpill-ctx')).toMatch(/flex: 0 1000 auto/);
     expect(rule('.sh-lpill-ctx')).toMatch(/text-overflow: ellipsis/);
     expect(rule('.sh-lpill-main')).toMatch(/flex: 0 1 auto/);
     expect(rule('.sh-lpill-sid')).toMatch(/flex: none/);
+    // U4: aggressive shrinking must be scoped to an actual context prefix head,
+    // never to a positional :first-child segment (which would crush a native
+    // from-end or a dot-only head).
+    expect(rule('.sh-lpill-seg:first-child')).toBe('');
+    expect(rule('.sh-lpill-seg--head')).toMatch(/flex: none/);
+    expect(rule('.sh-lpill-seg--ctx')).toMatch(/flex: 0 1000 auto/);
+    expect(rule('.sh-lpill-seg--ctx')).toMatch(/min-width:/);
+    expect(rule('.sh-lpill-seg.sh-lpill-seg--to-arrow')).toMatch(/max-width: max-content/);
+    expect(rule('.sh-lpill-seg.sh-lpill-seg--from-arrow')).toMatch(/max-width: max-content/);
+    expect(rule('.sh-lpill-shot-end')).toMatch(/max-width: max-content/);
+    expect(rule('.sh-lpill-shot-arrow')).toMatch(/flex: none/);
+  });
+
+  it('scopes the prefix-shrinking class strictly to heads carrying a context prefix (U4)', () => {
+    render(
+      <>
+        {/* Native from + foreign to, no context (exact U4 case): no head, from is not --ctx. */}
+        <EntityBlob
+          entity="shot"
+          lineId={MAIN}
+          shotEnds={{ from: 'StartRoom', to: 'JunctionNorth', toHomeLineId: SIDE, toOwnerLineId: SIDE }}
+          testId="u4-bare"
+        >
+          StartRoom → JunctionNorth
+        </EntityBlob>
+        {/* Reversed colours (foreign from + native to), no context: dot-only head is not --ctx. */}
+        <EntityBlob
+          entity="shot"
+          lineId={MAIN}
+          shotEnds={{ from: 'StartRoom', to: 'JunctionNorth', fromHomeLineId: SIDE, fromOwnerLineId: SIDE }}
+          testId="u4-rev"
+        >
+          StartRoom → JunctionNorth
+        </EntityBlob>
+        {/* Foreign from + native to, WITH context: head carries --ctx. */}
+        <EntityBlob
+          entity="shot"
+          lineId={MAIN}
+          context="Main Line"
+          shotEnds={{ from: 'StartRoom', to: 'JunctionNorth', fromHomeLineId: SIDE, fromOwnerLineId: SIDE }}
+          testId="u4-rev-ctx"
+        >
+          StartRoom → JunctionNorth
+        </EntityBlob>
+        {/* Native from + foreign to, WITH context: same-colour head carries --ctx so prefix shrinks without crushing StartRoom. */}
+        <EntityBlob
+          entity="shot"
+          lineId={MAIN}
+          context="Main Line"
+          shotEnds={{ from: 'StartRoom', to: 'JunctionNorth', toHomeLineId: SIDE, toOwnerLineId: SIDE }}
+          testId="u4-ctx"
+        >
+          StartRoom → JunctionNorth
+        </EntityBlob>
+      </>,
+    );
+
+    expect(screen.queryByTestId('u4-bare-head')).toBeNull();
+    expect(screen.getByTestId('u4-bare-from')).toHaveClass('sh-lpill-seg--start', 'sh-lpill-seg--has-dot');
+    expect(screen.getByTestId('u4-bare-from')).not.toHaveClass('sh-lpill-seg--ctx');
+    expect(screen.getByTestId('u4-bare-to')).toHaveClass('sh-lpill-seg--end');
+
+    const revHead = screen.getByTestId('u4-rev-head');
+    expect(revHead).toHaveClass('sh-lpill-seg--start', 'sh-lpill-seg--head');
+    expect(revHead).not.toHaveClass('sh-lpill-seg--ctx');
+    expect(screen.getByTestId('u4-rev-from')).not.toHaveClass('sh-lpill-seg--start', 'sh-lpill-seg--has-dot');
+
+    const revCtxHead = screen.getByTestId('u4-rev-ctx-head');
+    expect(revCtxHead).toHaveClass('sh-lpill-seg--start', 'sh-lpill-seg--head', 'sh-lpill-seg--ctx');
+    expect(revCtxHead).not.toHaveClass('sh-lpill-seg--same-next');
+    expect(revCtxHead).toContainElement(screen.getByTestId('u4-rev-ctx-dot'));
+    expect(revCtxHead).toContainElement(screen.getByTestId('u4-rev-ctx-id'));
+
+    const ctxHead = screen.getByTestId('u4-ctx-head');
+    expect(ctxHead).toHaveClass('sh-lpill-seg--start', 'sh-lpill-seg--head', 'sh-lpill-seg--ctx', 'sh-lpill-seg--same-next');
+    expect(ctxHead).toContainElement(screen.getByTestId('u4-ctx-dot'));
+    expect(ctxHead).toContainElement(screen.getByTestId('u4-ctx-id'));
+    expect(screen.getByTestId('u4-ctx-from')).toHaveClass('sh-lpill-seg--same-prev');
+    expect(screen.getByTestId('u4-ctx-from')).not.toHaveClass('sh-lpill-seg--has-dot');
+    expect(screen.getByTestId('u4-ctx-from')).not.toContainElement(screen.getByTestId('u4-ctx-id'));
+    expect(screen.getByTestId('u4-ctx').textContent).toBe('Main Line: StartRoom \u2192 JunctionNorth (Side)');
   });
 });
