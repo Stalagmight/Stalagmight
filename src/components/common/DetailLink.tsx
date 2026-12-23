@@ -88,8 +88,9 @@ export interface DetailLinkProps {
    * station's bare name (`17`, `labels.stationPill`: the pill's colour says
    * whose station a dotted slot shows, its tooltip and words say it and a
    * loop end), the shot (`4 → 5`) or the line name. Defaults to
-   * `displayText`. A shot pill with an end of another line's station or a
-   * loop end draws each end's bare name, with its tooltip and words, instead.
+   * `displayText`. A shot pill draws each end's bare name separately (with
+   * its tooltip and words when foreign or a loop end) so both endpoints share
+   * space evenly when truncated.
    */
   pillLabel?: string;
   /**
@@ -278,11 +279,10 @@ export function DetailLink({
     : `underline ${isMissing ? 'text-warning' : 'text-accent'} ${focusClasses} ${cursorClass} ${className}`;
   const style = showPill ? (isMissing ? missingStyle : pillStyle(pill.colors)) : undefined;
 
-  // A shot with an end of another line's station or a loop end shows its
-  // two ends separately, so each end's tooltip and words sit on its bare
-  // name (they say what the plain text's qualifier says); with an end of
-  // another line it is two-tone, that end's half in that line's colour
-  // (RS-OWNERSHIP).
+  // A shot pill renders its two ends separately so both endpoints share space
+  // evenly when truncated, and so a foreign or loop end can carry its tooltip
+  // and words on its bare name; with an end of another line it is two-tone,
+  // that end's half in that line's colour (RS-OWNERSHIP).
   const shotIndex = type === 'shot' && position !== null ? position - 1 : null;
   const marked = showPill && shotIndex !== null && !isMissing;
   const endRef = (index: number) => ({ line_id: target.lineId, station_index: index });
@@ -298,8 +298,13 @@ export function DetailLink({
   const toMark = marked ? markOf(pill, endHome(shotHomeLineIds?.to, shotIndex + 1)) : null;
   const fromLoopEnd = marked && labels.shown(endRef(shotIndex))?.loop_end === true;
   const toLoopEnd = marked && labels.shown(endRef(shotIndex + 1))?.loop_end === true;
+  const matchesShotLabel =
+    marked &&
+    (pillLabel !== undefined
+      ? pillLabel === labels.shotPillAt(target.lineId, shotIndex)
+      : displayText === labels.shotAt(target.lineId, shotIndex));
   const shotEnds =
-    marked && (fromMark || toMark || fromLoopEnd || toLoopEnd || tone || (!pillLabel && displayText === labels.shotAt(target.lineId, shotIndex)))
+    marked && (fromMark || toMark || fromLoopEnd || toLoopEnd || tone || matchesShotLabel)
       ? {
           from: labels.stationPill(endRef(shotIndex)),
           to: labels.stationPill(endRef(shotIndex + 1)),

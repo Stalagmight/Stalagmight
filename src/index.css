@@ -1792,7 +1792,7 @@ button.sh-apill {
 }
 /* Holds the from, arrow and to segments of a two-tone shot pill so an optional
    prefix head shrinks first at the pill level, and once space is tight the two
-   station halves split the remaining text budget evenly (U4). */
+   station halves split the remaining text budget evenly. */
 .sh-lpill-body {
   display: inline-flex;
   align-items: baseline;
@@ -1839,7 +1839,7 @@ button.sh-apill {
   margin-left: -1px;
 }
 /* A dot-only head never shrinks; only a head carrying an actual line prefix
-   shrinks ahead of the station names, stopping before it crushes the dot (U4). */
+   shrinks ahead of the station names, stopping before it crushes the dot. */
 .sh-lpill-seg--head {
   flex: none;
 }

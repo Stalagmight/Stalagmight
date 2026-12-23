@@ -592,7 +592,7 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
                           setSelection({ type: 'shot', lineId: warning.lineId, shotId: warning.shotId });
                           setDetailPanelTab('details');
                         }}
-                        className="inline max-w-full align-middle p-0 cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+                        className="inline-flex max-w-full align-middle p-0 cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
                         aria-label={t('detailPanel.warnings.openShotDetails', {
                           shot: labels.shotAt(warning.lineId, warning.shotIndex, true),
                         })}

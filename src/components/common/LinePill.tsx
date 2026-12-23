@@ -431,11 +431,10 @@ export function PillParts({
     );
   };
   if (shotEnds && tone) {
-    // Two-tone (RS-OWNERSHIP): the head (the dot and any context) sits on its
-    // own when the from end's half is another line's, or whenever a line
-    // prefix is present so the prefix can shrink ahead of both station names
-    // without penalising the from end (U4). The arrow is its own segment, the
-    // blend between the halves (RS-ARROW).
+    // Two-tone: the head (the dot and any context) sits on its own when the
+    // from end's half is another line's, or whenever a line prefix is present
+    // so the prefix can shrink ahead of both station names without penalising
+    // the from end. The arrow is its own segment, the blend between the halves.
     const hasHead = Boolean(tone.head || context);
     const sameHead = hasHead && !tone.head;
     const headStyle = tone.head ?? tone.from;
