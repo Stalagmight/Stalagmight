@@ -1740,7 +1740,7 @@ button.sh-apill {
    shrinks to an ellipsis long before the name does, so the station's name
    and its Station ID stay in the pill. */
 .sh-lpill-ctx {
-  flex: 0 1000 auto;
+  flex: 0 100000 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1844,7 +1844,7 @@ button.sh-apill {
   flex: none;
 }
 .sh-lpill-seg--ctx {
-  flex: 0 1000 auto;
+  flex: 0 100000 auto;
   min-width: calc(1.4em + 1px);
 }
 .sh-lpill-seg--same-next {

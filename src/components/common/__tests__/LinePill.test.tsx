@@ -448,7 +448,7 @@ describe('the narrow-panel truncation (RS-OWNERSHIP, #843 U4)', () => {
     const css = readFileSync(resolve(__dirname, '../../../index.css'), 'utf8');
     const rule = (sel: string) =>
       new RegExp(`\\n${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`).exec(css)?.[1] ?? '';
-    expect(rule('.sh-lpill-ctx')).toMatch(/flex: 0 1000 auto/);
+    expect(rule('.sh-lpill-ctx')).toMatch(/flex: 0 100000 auto/);
     expect(rule('.sh-lpill-ctx')).toMatch(/text-overflow: ellipsis/);
     expect(rule('.sh-lpill-main')).toMatch(/flex: 0 1 auto/);
     expect(rule('.sh-lpill-sid')).toMatch(/flex: none/);
@@ -457,7 +457,7 @@ describe('the narrow-panel truncation (RS-OWNERSHIP, #843 U4)', () => {
     // from-end or a dot-only head).
     expect(rule('.sh-lpill-seg:first-child')).toBe('');
     expect(rule('.sh-lpill-seg--head')).toMatch(/flex: none/);
-    expect(rule('.sh-lpill-seg--ctx')).toMatch(/flex: 0 1000 auto/);
+    expect(rule('.sh-lpill-seg--ctx')).toMatch(/flex: 0 100000 auto/);
     expect(rule('.sh-lpill-seg--ctx')).toMatch(/min-width:/);
     expect(rule('.sh-lpill-seg.sh-lpill-seg--to-arrow')).toMatch(/max-width: max-content/);
     expect(rule('.sh-lpill-seg.sh-lpill-seg--from-arrow')).toMatch(/max-width: max-content/);
