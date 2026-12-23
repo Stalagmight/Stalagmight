@@ -114,15 +114,27 @@ describe('positionSubmenuFlyout', () => {
     expect(pos.top).toBe(196);
   });
 
-  it('flips left when the parent row sits near the right edge', () => {
-    const pos = positionSubmenuFlyout(
-      { left: 1000, right: 1240, top: 200 },
-      { width: 220, height: 160 },
-      { width: 1280, height: 800 },
+  it('flips left when the parent row sits near the right edge and cascades nested flyouts left', () => {
+    const sub1 = positionSubmenuFlyout(
+      { left: 548, right: 760, top: 380 },
+      { width: 180, height: 190 },
+      { width: 800, height: 600 },
       { maxWidth: 288 },
     );
-    expect(pos.left).toBe(1000 - 220 + 2);
-    expect(pos.left).toBeGreaterThanOrEqual(M);
+    expect(sub1.side).toBe('left');
+    expect(sub1.left).toBe(548 - 180 + 2);
+
+    // Level 2 inherits preferSide='left' so it cascades cleanly left of level 1
+    // instead of folding back over the main menu on the right.
+    const sub2 = positionSubmenuFlyout(
+      { left: sub1.left, right: sub1.left + 180, top: sub1.top },
+      { width: 180, height: 190 },
+      { width: 800, height: 600 },
+      { maxWidth: 288, preferSide: sub1.side },
+    );
+    expect(sub2.side).toBe('left');
+    expect(sub2.left).toBe(sub1.left - 180 + 2);
+    expect(sub2.left + 180).toBeLessThanOrEqual(sub1.left + 2);
   });
 
   it('clamps both axes and caps maxHeight/maxWidth in a tight window', () => {

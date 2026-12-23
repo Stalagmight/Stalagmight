@@ -6,7 +6,7 @@ import { showBlockedNotice } from '../../utils/blockedNotice';
 import {
   MENU_VIEWPORT_MARGIN_PX,
   positionSubmenuFlyout,
-  type PositionedMenu,
+  type PositionedSubmenu,
 } from '../../utils/menuPosition';
 
 /** A context-menu row that can open a nested flyout (`submenu`). */
@@ -26,12 +26,23 @@ export interface SubmenuAnchor {
   left: number;
   right: number;
   top: number;
+  /** Preferred side inherited from the parent flyout so cascaded levels keep
+   *  opening outward instead of folding back over the main menu. */
+  preferSide?: 'right' | 'left';
 }
 
 /** The anchor for `row`, the `index`-th row of its list. */
-export function anchorOf(row: HTMLElement, index: number): SubmenuAnchor {
+export function anchorOf(row: HTMLElement, index: number, preferSide?: 'right' | 'left'): SubmenuAnchor {
   const r = row.getBoundingClientRect();
-  return { index, left: r.left, right: r.right, top: r.top };
+  const sideAttr = row.closest<HTMLElement>('[data-flyout-side]')?.dataset.flyoutSide;
+  const inherited = preferSide ?? (sideAttr === 'left' || sideAttr === 'right' ? sideAttr : undefined);
+  return {
+    index,
+    left: r.left,
+    right: r.right,
+    top: r.top,
+    ...(inherited !== undefined ? { preferSide: inherited } : {}),
+  };
 }
 
 const MAX_WIDTH_PX = 288;
@@ -70,7 +81,7 @@ export function SubmenuFlyout({
   isHoverSuppressed?: (e?: { clientX: number; clientY: number }) => boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<PositionedMenu | null>(null);
+  const [pos, setPos] = useState<PositionedSubmenu | null>(null);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -81,10 +92,13 @@ export function SubmenuFlyout({
         anchor,
         { width: rect.width, height: naturalHeight },
         { width: window.innerWidth, height: window.innerHeight },
-        { maxWidth: MAX_WIDTH_PX },
+        {
+          maxWidth: MAX_WIDTH_PX,
+          ...(anchor.preferSide !== undefined ? { preferSide: anchor.preferSide } : {}),
+        },
       ),
     );
-  }, [anchor.left, anchor.right, anchor.top, items]);
+  }, [anchor.left, anchor.right, anchor.top, anchor.preferSide, items]);
 
   const id = (base: string) => (level === 1 ? base : `${base}-${level}`);
   return (
@@ -93,6 +107,7 @@ export function SubmenuFlyout({
       role="menu"
       className="fixed bg-panel border border-border rounded-lg shadow-xl py-1 min-w-[180px] overflow-y-auto"
       data-testid={id('context-menu-submenu')}
+      data-flyout-side={pos?.side}
       onScroll={() => {
         if (path.length > level) setPath(path.slice(0, level));
       }}

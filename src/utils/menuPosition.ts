@@ -47,6 +47,14 @@ export interface SubmenuFlyoutOptions {
   maxWidth?: number;
   /** Slight horizontal overlap (px) with the parent menu so the pointer crosses seamlessly. */
   overlap?: number;
+  /** Preferred side to open on (`'left'` keeps nested flyouts cascading left
+   *  once an outer flyout flipped left, instead of folding back over the parent). */
+  preferSide?: 'right' | 'left';
+}
+
+export interface PositionedSubmenu extends PositionedMenu {
+  /** Which side of the anchor this flyout actually opened on. */
+  side: 'right' | 'left';
 }
 
 function clampAxis(
@@ -104,9 +112,10 @@ export function positionSubmenuFlyout(
   size: MenuSize,
   viewport: ViewportSize,
   options?: SubmenuFlyoutOptions,
-): PositionedMenu {
+): PositionedSubmenu {
   const rawMargin = options?.margin ?? MENU_VIEWPORT_MARGIN_PX;
   const overlap = options?.overlap ?? 2;
+  const preferSide = options?.preferSide ?? 'right';
   const marginX = Math.min(rawMargin, Math.max(0, viewport.width / 2));
   const marginY = Math.min(rawMargin, Math.max(0, viewport.height / 2));
   const availW = Math.max(0, viewport.width - 2 * marginX);
@@ -119,21 +128,39 @@ export function positionSubmenuFlyout(
   const rightCandidate = anchor.right - overlap;
   const leftCandidate = anchor.left - shownW + overlap;
   const maxLeft = viewport.width - marginX - shownW;
+  const fitsRight = rightCandidate >= marginX && rightCandidate + shownW <= viewport.width - marginX;
+  const fitsLeft = leftCandidate >= marginX && leftCandidate + shownW <= viewport.width - marginX;
 
   let left: number;
-  if (rightCandidate >= marginX && rightCandidate + shownW <= viewport.width - marginX) {
+  let side: 'right' | 'left';
+  if (preferSide === 'left') {
+    if (fitsLeft) {
+      left = leftCandidate;
+      side = 'left';
+    } else if (fitsRight) {
+      left = rightCandidate;
+      side = 'right';
+    } else {
+      const roomRight = viewport.width - marginX - rightCandidate;
+      const roomLeft = anchor.left + overlap - marginX;
+      side = roomLeft >= roomRight ? 'left' : 'right';
+      left = Math.max(marginX, Math.min(side === 'left' ? leftCandidate : rightCandidate, maxLeft));
+    }
+  } else if (fitsRight) {
     left = rightCandidate;
-  } else if (leftCandidate >= marginX && leftCandidate + shownW <= viewport.width - marginX) {
+    side = 'right';
+  } else if (fitsLeft) {
     left = leftCandidate;
+    side = 'left';
   } else {
     const roomRight = viewport.width - marginX - rightCandidate;
     const roomLeft = anchor.left + overlap - marginX;
-    const preferred = roomLeft > roomRight ? leftCandidate : rightCandidate;
-    left = Math.max(marginX, Math.min(preferred, maxLeft));
+    side = roomLeft > roomRight ? 'left' : 'right';
+    left = Math.max(marginX, Math.min(side === 'left' ? leftCandidate : rightCandidate, maxLeft));
   }
 
   const maxTop = viewport.height - marginY - shownH;
   const top = Math.max(marginY, Math.min(anchor.top - 4, maxTop));
 
-  return { left, top, maxWidth, maxHeight };
+  return { left, top, maxWidth, maxHeight, side };
 }
