@@ -31,7 +31,13 @@ import { metersToMapCoords } from '../../../../utils/coordinates';
 import { lngLatToMercator } from '../mercatorCoords';
 import { packCssColor, type Rgba8 } from './colorPack';
 import { buildStationLookup, computeStationAllReference, projectStationsRel, type StationRel } from './tessellate';
-import { junctionSlots, mergedStationLabels } from './labelMergeGroups';
+import {
+  canonicalStationCommentReps,
+  commentOwnerKeyForStation,
+  junctionSlots,
+  mergedStationLabels,
+  shownStationIdAt,
+} from './labelMergeGroups';
 import { LABEL_KIND, LABEL_FLAG, type LabelKind } from './labelShaders';
 import { shapeLabel, type ShapedLabel, type ShapeCache } from './labelLayout';
 import type { GlyphAtlas } from './glyphAtlas';
@@ -102,9 +108,15 @@ export interface LabelDescriptor {
   /** Station index within its line (station label + station comment) - the
    *  immovable feature id is `lineId * FEATURE_ID_STRIDE + stationIndex`. */
   stationIndex?: number;
-  /** Station label of a merge group's representative: every member's global
-   *  index (the representative's own included), so dragging any member hides
-   *  the one label the group draws. Absent for a station that is not merged. */
+  /** Owning station's shown Station ID (station label + station comment). All
+   *  slots of a junction share one ID, and a loop end's `stationShown.id`
+   *  points to its kept station's ID, so comment pickup from any member or
+   *  loop end matches the one emitted comment. */
+  stationId?: number;
+  /** Station label or station comment of a merge group's representative: every
+   *  visible member's global index (the representative's own included), so
+   *  dragging any member or picking up its comment hides the one label the
+   *  group draws. Absent for a station that is not merged. */
   stationGroup?: readonly number[];
   /** Global shot index (shot label + shot comment) - keys shot drag-hide. */
   shotGlobal?: number;
@@ -470,11 +482,14 @@ export function buildLabelDescriptors(
       const stationId = shownSlots?.get(g)?.id ?? data.stationIds[g];
       return stationId === undefined ? null : formatStationLabel(stationId);
     };
-    // A junction is one station: ONE label per Station ID, drawn for its
-    // representative slot (`labelMergeGroups.ts`); the other slots draw none.
+    // A junction is one station: ONE station label and ONE station comment per
+    // Station ID, drawn for its representative slot (`labelMergeGroups.ts`);
+    // the other slots draw none. Station comments elect their representative
+    // independently of `wantStationLabel` and `namesMode` so unnamed junctions
+    // in Station Names mode (or comment-only builds) still emit one comment.
     // When scoped by line, lazily populate min/max for any line touched by a
     // junction before electing representatives.
-    if (scopedByLine && wantStationLabel) {
+    if (scopedByLine && (wantStationLabel || wantStationComment)) {
       for (const g of junctionSlots(data, hidden ?? undefined)) {
         ensureLineExtrema(data.stationLineIds[g]!);
       }
@@ -482,6 +497,19 @@ export function buildLabelDescriptors(
     const merged = wantStationLabel
       ? mergedStationLabels(data, lineMinIndex, lineMaxIndex, (m) => labelText(m) !== null, hidden ?? undefined)
       : null;
+    const mergedComments = wantStationComment
+      ? mergedStationLabels(
+          data,
+          lineMinIndex,
+          lineMaxIndex,
+          (m) => !loopEnd(m) && data.stationComments.has(m),
+          hidden ?? undefined,
+        )
+      : null;
+    const canonicalCommentReps =
+      wantStationComment && ctx.commentColor && data.stationComments.size > 0
+        ? canonicalStationCommentReps(data, lineMinIndex, lineMaxIndex)
+        : null;
 
     const visitStation = (g: number): void => {
       const sid = data.stationLineIds[g]!;
@@ -491,6 +519,7 @@ export function buildLabelDescriptors(
       if (!inView(ax, ay)) return;
       ensureLineExtrema(sid);
       const stationIndex = data.stationIndices[g]!;
+      const shownStationId = shownStationIdAt(data, g);
       const z = data.stationCoords[g * 3 + 2]!;
       const group = merged?.members.get(g);
       let flags = 0;
@@ -524,24 +553,41 @@ export function buildLabelDescriptors(
         lineId: sid,
         stationGlobal: g,
         stationIndex,
+        ...(shownStationId !== undefined ? { stationId: shownStationId } : {}),
         ...(group !== undefined ? { stationGroup: group } : {}),
       });
+      const representsComment = mergedComments === null || mergedComments.representative[g] === g;
       const stationComment =
-        wantStationComment && !loopEnd(g) ? data.stationComments.get(g) : undefined;
+        wantStationComment && representsComment && !loopEnd(g) ? data.stationComments.get(g) : undefined;
       if (stationComment !== undefined) {
+        const commentGroup = mergedComments?.members.get(g);
+        let commentFlags = 0;
+        if (commentGroup === undefined) {
+          commentFlags = stationKindFlags(g);
+        } else {
+          let mask = 0;
+          let normal = false;
+          for (const m of commentGroup) {
+            if (allRef[m] === 0) normal = true;
+            mask |= allRef[m]!;
+          }
+          commentFlags = kindFlagsOfMask(normal ? 0 : mask);
+        }
         descriptors.push({
           kind: LABEL_KIND.STATION_COMMENT,
           text: formatCommentLabel(stationComment),
           anchorX: ax,
           anchorY: ay,
           color: ctx.commentColor
-            ? ctx.commentColor(`${sid}:st${stationIndex}`)
+            ? ctx.commentColor(commentOwnerKeyForStation(data, g, canonicalCommentReps))
             : packCssColor(colorCtx.labelColor),
           ordinal: 0,
-          flags: stationKindFlags(g),
+          flags: commentFlags,
           lineId: sid,
           stationGlobal: g,
           stationIndex,
+          ...(shownStationId !== undefined ? { stationId: shownStationId } : {}),
+          ...(commentGroup !== undefined ? { stationGroup: commentGroup } : {}),
         });
       }
     };

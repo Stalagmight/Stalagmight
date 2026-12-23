@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { buildLabelDescriptors, type LabelBuildContext, type LabelDescriptor } from '../labelTessellate';
 import { LABEL_FLAG, LABEL_KIND } from '../labelShaders';
+import { packCssColor } from '../colorPack';
+import { buildStationLookup, computeStationAllReference, projectStationsRel } from '../tessellate';
+import { commentColorForKey } from '../../displayColor';
 import { emptySurveyData, shotKindToFlags, type SurveyData } from '../../../../../types/survey-data';
 import type { StationRef } from '../../../../../types/project';
 
@@ -225,14 +228,141 @@ describe('one station label per merge group', () => {
     expect(labels.find((l) => l.lineId === 1 && l.stationIndex === 2)).toBeUndefined();
   });
 
-  it('leaves the station comments of every member alone', () => {
+  it('emits one station comment per merge group across all label modes, including unnamed junctions and comment-only builds', () => {
+    // Main 0..4 (globals 0..4), Side 0..2 (globals 5..7), Branch 0..2 (globals 8..10)
+    // share one 3-way junction at Main:2, Side:0, Branch:1.
     const d = survey(
-      [{ id: 1, name: 'Main', shots: 4 }, { id: 2, name: 'Side', shots: 2 }],
-      [[ref(1, 2), ref(2, 0)]],
+      [
+        { id: 1, name: 'Main', shots: 4 },
+        { id: 2, name: 'Side', shots: 2 },
+        { id: 3, name: 'Branch', shots: 2 },
+      ],
+      [[ref(1, 2), ref(2, 0), ref(3, 1)]],
+      // Blank/bidi-only names so Station Names mode emits no STATION_LABEL at
+      // the junction: the shared comment must STILL deduplicate to one label.
+      { '1:2': '⁦⁩', '2:0': '⁦⁩', '3:1': '⁦⁩' },
     );
-    d.stationComments = new Map([[2, 'main note'], [5, 'side note']]);
-    const comments = buildLabelDescriptors(d, null, 0, 0, CTX).filter((x) => x.kind === LABEL_KIND.STATION_COMMENT);
-    expect(comments.map((c) => c.text)).toEqual(['main note', 'side note']);
+    d.stationComments = new Map([
+      [2, 'Tie-off note'],
+      [5, 'Tie-off note'],
+      [9, 'Tie-off note'],
+    ]);
+    const colorCtx: LabelBuildContext = {
+      ...CTX,
+      commentColor: (key) => packCssColor(commentColorForKey(key)),
+    };
+
+    // Station IDs mode: one comment, owned by Main:2 (not first, not last, earliest line).
+    const idComments = buildLabelDescriptors(d, null, 0, 0, { ...colorCtx, stationLabelText: 'id' })
+      .filter((x) => x.kind === LABEL_KIND.STATION_COMMENT);
+    expect(idComments).toHaveLength(1);
+    expect(idComments[0]).toMatchObject({
+      text: 'Tie-off note',
+      lineId: 1,
+      stationIndex: 2,
+      stationGlobal: 2,
+      stationId: 102,
+      stationGroup: [2, 5, 9],
+      color: packCssColor(commentColorForKey('1:st2')),
+    });
+
+    // Station Names mode with unnamed junction: still exactly one comment.
+    const nameComments = buildLabelDescriptors(d, null, 0, 0, { ...colorCtx, stationLabelText: 'name' })
+      .filter((x) => x.kind === LABEL_KIND.STATION_COMMENT);
+    expect(nameComments).toHaveLength(1);
+    expect(nameComments[0]).toMatchObject({
+      text: 'Tie-off note',
+      lineId: 1,
+      stationIndex: 2,
+      stationId: 102,
+      stationGroup: [2, 5, 9],
+      color: packCssColor(commentColorForKey('1:st2')),
+    });
+
+    // Comment-only kinds filter (STATION_LABEL not requested): still deduplicated.
+    const onlyComments = buildLabelDescriptors(
+      d, null, 0, 0, colorCtx, new Set([LABEL_KIND.STATION_COMMENT]),
+    );
+    expect(onlyComments).toHaveLength(1);
+    expect(onlyComments[0]!.stationGroup).toEqual([2, 5, 9]);
+
+    // Hidden Section hides Main (line 1): Side and Branch remain visible;
+    // Branch:1 (middle) becomes the visible representative, while the tint
+    // colour key stays pinned to canonical Main:2 (`1:st2`).
+    const hiddenMain = buildLabelDescriptors(d, null, 0, 0, {
+      ...colorCtx,
+      hiddenLines: new Set([1]),
+    }).filter((x) => x.kind === LABEL_KIND.STATION_COMMENT);
+    expect(hiddenMain).toHaveLength(1);
+    expect(hiddenMain[0]).toMatchObject({
+      text: 'Tie-off note',
+      lineId: 3,
+      stationIndex: 1,
+      stationId: 102,
+      stationGroup: [5, 9],
+      color: packCssColor(commentColorForKey('1:st2')),
+    });
+
+    // Scoped-by-line viewport build with precomputed lineBounds: still emits one comment.
+    const lookup = buildStationLookup(d);
+    const stationRel = projectStationsRel(d, null, 0, 0);
+    const allReference = computeStationAllReference(d, lookup);
+    const lineBounds = new Float32Array([-1, -1, 1, 1, -1, -1, 1, 1, -1, -1, 1, 1]);
+    const scoped = buildLabelDescriptors(
+      d,
+      null,
+      0,
+      0,
+      {
+        ...colorCtx,
+        precomputed: { anchorX: 0, anchorY: 0, stationRel, lookup, allReference, lineBounds },
+      },
+      new Set([LABEL_KIND.STATION_COMMENT]),
+      { minX: -1, minY: -1, maxX: 1, maxY: 1 },
+    );
+    expect(scoped).toHaveLength(1);
+    expect(scoped[0]!.lineId).toBe(1);
+    expect(scoped[0]!.stationIndex).toBe(2);
+  });
+
+  it('merges virtual-shot flags across junction members for station comments', () => {
+    // Side (all Jump) continues through the junction while Main (Normal) ends
+    // there, so Side:1 wins representative election - yet Main's normal shots
+    // touch the junction, so the comment must NOT carry ALL_JUMP.
+    const d = survey(
+      [
+        { id: 1, name: 'Main', shots: 2, kinds: ['Normal', 'Normal'] },
+        { id: 2, name: 'Side', shots: 2, kinds: ['Jump', 'Jump'] },
+      ],
+      [[ref(1, 2), ref(2, 1)]],
+    );
+    d.stationComments = new Map([
+      [2, 'Shared note'],
+      [4, 'Shared note'],
+    ]);
+    const comments = buildLabelDescriptors(d, null, 0, 0, CTX)
+      .filter((x) => x.kind === LABEL_KIND.STATION_COMMENT);
+    expect(comments).toHaveLength(1);
+    expect(comments[0]!.lineId).toBe(2);
+    expect(comments[0]!.flags & (LABEL_FLAG.ALL_JUMP | LABEL_FLAG.ALL_REFERENCE)).toBe(0);
+
+    // Jump + Reference junction: comment carries both bits (hides only when both off).
+    const virtual = survey(
+      [
+        { id: 1, name: 'Jumps', shots: 2, kinds: ['Jump', 'Jump'] },
+        { id: 2, name: 'Refs', shots: 2, kinds: ['Reference', 'Reference'] },
+      ],
+      [[ref(1, 1), ref(2, 1)]],
+    );
+    virtual.stationComments = new Map([
+      [1, 'Virtual junction'],
+      [4, 'Virtual junction'],
+    ]);
+    const vComments = buildLabelDescriptors(virtual, null, 0, 0, CTX)
+      .filter((x) => x.kind === LABEL_KIND.STATION_COMMENT);
+    expect(vComments).toHaveLength(1);
+    expect(vComments[0]!.flags & LABEL_FLAG.ALL_JUMP).not.toBe(0);
+    expect(vComments[0]!.flags & LABEL_FLAG.ALL_REFERENCE).not.toBe(0);
   });
 
   it('groups the slots that share a Station ID, whatever merged_with says', () => {

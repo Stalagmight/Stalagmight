@@ -236,4 +236,73 @@ describe('the Move Comment tool on a loop end', () => {
     expect(useUIStore.getState().moveCommentSource).toMatchObject({ stationRef: LOOP_END });
     expect(updateStationComment).not.toHaveBeenCalled();
   });
+
+  it('clicking the same station, a sibling junction slot, or its loop end cancels pickup without a self-swap dialog', async () => {
+    // Main / 4 (id 14) and Side / 0 (id 14) form a junction; LOOP_END (Side / 3)
+    // is shown as id 14.
+    const JUNCTION_MAIN = slot(MAIN, 4);
+    const JUNCTION_SIDE = slot(SIDE, 0);
+    useProjectStore.setState({
+      stations: [
+        ...useProjectStore.getState().stations,
+        station(JUNCTION_SIDE, 14, {
+          name: '14',
+          comment: 'Arch',
+          merged_with: [JUNCTION_MAIN],
+        }),
+      ],
+    } as never);
+
+    const { result } = renderHook(() => useMapTools());
+
+    // Pick up from Main / 4, then click Main / 4 again -> puts it back down.
+    await act(async () => {
+      await result.current.onStationClick?.(JUNCTION_MAIN, clickEvent);
+    });
+    expect(useUIStore.getState().moveCommentSource).toMatchObject({ stationRef: JUNCTION_MAIN });
+    await act(async () => {
+      await result.current.onStationClick?.(JUNCTION_MAIN, clickEvent);
+    });
+    expect(useUIStore.getState().moveCommentSource).toBeNull();
+    expect(openDialog).not.toHaveBeenCalled();
+    expect(moveComment).not.toHaveBeenCalled();
+
+    // Pick up from Main / 4, then click sibling slot Side / 0 -> cancels cleanly.
+    await act(async () => {
+      await result.current.onStationClick?.(JUNCTION_MAIN, clickEvent);
+    });
+    await act(async () => {
+      await result.current.onStationClick?.(JUNCTION_SIDE, clickEvent);
+    });
+    expect(useUIStore.getState().moveCommentSource).toBeNull();
+    expect(openDialog).not.toHaveBeenCalled();
+    expect(moveComment).not.toHaveBeenCalled();
+
+    // Pick up from Main / 4, then click its loop end Side / 3 -> cancels cleanly
+    // without prompting or opening swap-comments.
+    await act(async () => {
+      await result.current.onStationClick?.(JUNCTION_MAIN, clickEvent);
+    });
+    await act(async () => {
+      await result.current.onStationClick?.(LOOP_END, clickEvent);
+    });
+    expect(useUIStore.getState().moveCommentSource).toBeNull();
+    expect(openDialog).not.toHaveBeenCalled();
+    expect(moveComment).not.toHaveBeenCalled();
+
+    // Pick up from Main / 4, then click a DIFFERENT commented station (PLAIN) -> opens swap dialog!
+    await act(async () => {
+      await result.current.onStationClick?.(JUNCTION_MAIN, clickEvent);
+    });
+    await act(async () => {
+      await result.current.onStationClick?.(PLAIN, clickEvent);
+    });
+    expect(openDialog).toHaveBeenCalledWith(
+      'swap-comments',
+      expect.objectContaining({
+        source: expect.objectContaining({ stationRef: JUNCTION_MAIN }),
+        target: expect.objectContaining({ stationRef: PLAIN, comment: 'Plain note' }),
+      }),
+    );
+  });
 });

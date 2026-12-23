@@ -1356,6 +1356,102 @@ describe('SurveyLabelController hidden-comment parity (COMMENT_HIDE flag, C3)', 
     c.sync(commentParams()); // a geometry flush during pickup
     expect(anyKindHasBit(layer, LABEL_KIND.SHOT_COMMENT, LABEL_FLAG.COMMENT_HIDE)).toBe(true);
   });
+
+  it('hides a junction station comment when picked up from ANY member line or an archived loop end, with names on or off', () => {
+    const cam = zoomOnlyMap(18);
+    const c = cameraController(cam.map);
+    // Line 1 (Main): g0=1:0, g1=1:1, g2=1:2. Line 2 (Side): g3=2:0, g4=2:1.
+    // Junction at Main:1 (g1) and Side:0 (g3) sharing Station ID 8; loop end at
+    // Side:1 (g4) shown as Station ID 8.
+    const makeJunctionParams = (
+      extra: Partial<LabelSyncParams> = {},
+    ): LabelSyncParams => {
+      const p = makeParams();
+      const d = p.surveyData;
+      d.lines[1]!.shotCount = 1;
+      d.shotCount = 3;
+      d.shotIds = new Uint32Array([0, 1, 2]);
+      d.shotLineIds = new Uint32Array([1, 1, 2]);
+      d.shotFlags = new Uint8Array([0, 0, 0]);
+      d.shotAzimuthIn = new Float32Array([0, 0, 90]);
+      d.shotLength = new Float32Array([10, 10, 10]);
+      d.shotDepthIn = new Float32Array([0, -1, -1]);
+      d.shotDepthOut = new Float32Array([-1, -2, -2]);
+      d.stationCount = 5;
+      d.stationLineIds = new Uint32Array([1, 1, 1, 2, 2]);
+      d.stationIndices = new Uint32Array([0, 1, 2, 0, 1]);
+      d.stationIds = new Uint32Array([7, 8, 9, 8, 10]);
+      d.stationCoords = new Float64Array([0, 0, 0, 10, 0, -1, 20, 0, -2, 10, 0, -1, 10, 10, -2]);
+      d.stationFlags = new Uint8Array(5);
+      d.stationComments = new Map([
+        [1, 'Tie-off note'],
+        [3, 'Tie-off note'],
+        [4, 'Tie-off note'],
+      ]);
+      d.stationNames = new Map([
+        [0, 'Start'],
+        [2, 'End'],
+      ]); // Junction deliberately unnamed!
+      d.stationShown = new Map([
+        [4, { id: 8, home_line: 1, foreign: true, loop_end: true, loop_closure: 1n }],
+      ]);
+      return { ...p, commentTint: true, ...extra };
+    };
+
+    const params = makeJunctionParams();
+    c.sync(params);
+    const layer = h.layerState.last!;
+
+    // Exactly ONE STATION_COMMENT emitted for the junction (not 2 or 3).
+    const commentSnap = () =>
+      c.snapshot().filter((s) => s.kind === LABEL_KIND.STATION_COMMENT);
+    expect(commentSnap()).toHaveLength(1);
+    expect(commentSnap()[0]!.commentHidden).toBe(false);
+
+    // Pickup from the representative line (Main / 1): hidden.
+    c.setHiddenComment({ type: 'station', lineId: 1, id: 1 });
+    expect(anyKindHasBit(layer, LABEL_KIND.STATION_COMMENT, LABEL_FLAG.COMMENT_HIDE)).toBe(true);
+    expect(commentSnap()[0]!.commentHidden).toBe(true);
+
+    // Cancel -> visible again.
+    c.setHiddenComment(null);
+    expect(anyKindHasBit(layer, LABEL_KIND.STATION_COMMENT, LABEL_FLAG.COMMENT_HIDE)).toBe(false);
+    expect(commentSnap()[0]!.commentHidden).toBe(false);
+
+    // Pickup from the non-representative line (Side / 0): STILL hides the single comment!
+    c.setHiddenComment({ type: 'station', lineId: 2, id: 0 });
+    expect(anyKindHasBit(layer, LABEL_KIND.STATION_COMMENT, LABEL_FLAG.COMMENT_HIDE)).toBe(true);
+    expect(commentSnap()[0]!.commentHidden).toBe(true);
+
+    // Switch to Station Names mode while carrying (junction is unnamed!): still 1 comment, still hidden.
+    c.setStationLabelMode('name');
+    expect(commentSnap()).toHaveLength(1);
+    expect(anyKindHasBit(layer, LABEL_KIND.STATION_COMMENT, LABEL_FLAG.COMMENT_HIDE)).toBe(true);
+    expect(commentSnap()[0]!.commentHidden).toBe(true);
+
+    // Hide Main's Section while carrying from Main / 1: Side / 0 takes over as
+    // representative, yet the comment stays hidden AND keeps Main:1's tint colour.
+    c.setHiddenComment({ type: 'station', lineId: 1, id: 1 });
+    c.sync(makeJunctionParams({ hiddenLineIds: new Set([1]) }));
+    expect(commentSnap()).toHaveLength(1);
+    expect(commentSnap()[0]!.commentHidden).toBe(true);
+    expect(anyKindHasBit(layer, LABEL_KIND.STATION_COMMENT, LABEL_FLAG.COMMENT_HIDE)).toBe(true);
+
+    // Restore Main and pick up via the archived loop end (Side / 1): hides kept station's comment!
+    c.sync(makeJunctionParams());
+    c.setHiddenComment({ type: 'station', lineId: 2, id: 1 });
+    expect(anyKindHasBit(layer, LABEL_KIND.STATION_COMMENT, LABEL_FLAG.COMMENT_HIDE)).toBe(true);
+    expect(commentSnap()[0]!.commentHidden).toBe(true);
+
+    // Drag-hide via non-representative member station OR its line hides the junction comment too.
+    c.setHiddenComment(null);
+    c.setDragHide({ stationGlobalIndices: new Set([3]) });
+    expect(anyKindHasBit(layer, LABEL_KIND.STATION_COMMENT, LABEL_FLAG.DRAG_HIDE)).toBe(true);
+    c.setDragHide({ lineIds: new Set([2]) });
+    expect(anyKindHasBit(layer, LABEL_KIND.STATION_COMMENT, LABEL_FLAG.DRAG_HIDE)).toBe(true);
+    c.setDragHide(null);
+    expect(anyKindHasBit(layer, LABEL_KIND.STATION_COMMENT, LABEL_FLAG.DRAG_HIDE)).toBe(false);
+  });
 });
 
 describe('SurveyLabelController synchronous placement (undo/redo)', () => {

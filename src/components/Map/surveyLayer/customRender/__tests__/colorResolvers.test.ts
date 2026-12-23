@@ -103,6 +103,44 @@ describe('move-comment tint in the custom color resolvers', () => {
     expect(res.colorForShot(0, 1)).toEqual(grey);
     expect(res.fillForStation(2)).toEqual(grey);
   });
+
+  it('gives every slot of a commented junction and its loop end the same canonical tint colour', () => {
+    // Main 0..3 (globals 0..3, line 1) and Side 0..2 (globals 4..6, line 2).
+    // Junction at Main:2 (g=2) and Side:0 (g=4) sharing Station ID 102.
+    // Loop end at Side:2 (g=6) shown as Station ID 102.
+    const d = emptySurveyData();
+    d.lines = [
+      { id: 1, name: 'Main', color: '#ff0000', direction: 'in' as never, quality: 0, next_shot_id: 3, shotOffset: 0, shotCount: 3 },
+      { id: 2, name: 'Side', color: '#00ff00', direction: 'in' as never, quality: 0, next_shot_id: 2, shotOffset: 3, shotCount: 2 },
+    ];
+    d.shotCount = 5;
+    d.shotIds = new Uint32Array([0, 1, 2, 0, 1]);
+    d.shotLineIds = new Uint32Array([1, 1, 1, 2, 2]);
+    d.shotFlags = new Uint8Array(5);
+    d.stationCount = 7;
+    d.stationLineIds = new Uint32Array([1, 1, 1, 1, 2, 2, 2]);
+    d.stationIndices = new Uint32Array([0, 1, 2, 3, 0, 1, 2]);
+    d.stationIds = new Uint32Array([100, 101, 102, 103, 102, 105, 106]);
+    d.stationCoords = new Float64Array(21);
+    d.stationFlags = new Uint8Array(7);
+    d.stationComments = new Map([
+      [2, 'Tie-off note'],
+      [4, 'Tie-off note'],
+      [6, 'Tie-off note'],
+    ]);
+    d.stationShown = new Map([
+      [6, { id: 102, home_line: 1, foreign: true, loop_end: true, loop_closure: 1n }],
+    ]);
+
+    const expected = packCssColor(commentColorForKey('1:st2'));
+    const res = makeColorResolvers(d, ctx({ commentTint: true }));
+    expect(res.fillForStation(2)).toEqual(expected);
+    expect(res.fillForStation(4)).toEqual(expected);
+    expect(res.fillForStation(6)).toEqual(expected);
+    // Uncommented stations keep their own line colour.
+    expect(res.fillForStation(1)).toEqual(packCssColor('#ff0000'));
+    expect(res.fillForStation(5)).toEqual(packCssColor('#00ff00'));
+  });
 });
 
 /**
