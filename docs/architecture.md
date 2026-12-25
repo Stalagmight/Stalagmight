@@ -15,7 +15,7 @@ crates sit under `src-tauri/crates/`:
 | `stalagmight-models` | The data model: the station-graph survey (`survey.rs`, `survey/`: stations, lines, shots, datums, placements, closures, the derived views, the changeset undo engine, the wire projection), the shared DTOs, geometry (`geo.rs`), `app_dirs`, gas config | - (base crate) |
 | `stalagmight-telemetry` | Telemetry collector + event registry (`telemetry/`), tracing/logging setup (`logging/`); its `build.rs` owns `TELEMETRY_ENDPOINT` validation and `APP_VERSION` | models |
 | `stalagmight-parsers` | Import parsers: DMP, Ariane TML/TMLU, Compass, Walls, GPX | models |
-| `stalagmight-legacy` | A frozen copy of the 0.6.0 model, SQLite reader and load pipeline: opens every old SQLite `.stalx` exactly as the 0.6.0 app did. Read-only in production; the `writer` feature (tests only) is the 0.6.0 save path. Published to crates.io with persistence and stalx-reader, as an internal crate | - (standalone) |
+| `stalagmight-legacy` | A frozen copy of the pre-v2 SQLite model, reader and load pipeline (copied from `release/0.6.0` at `745946507`, before the station-graph / JSON v2 rewrite, plus targeted release fixes ported since - see `crates/legacy/src/lib.rs`): opens every old SQLite `.stalx` as pre-v2 0.6.0 did. Read-only in production; the `writer` feature (tests only) is the legacy SQLite save path. Published to crates.io with persistence and stalx-reader, as an internal crate | - (standalone) |
 | `stalagmight-persistence` | The `.stalx` version 2 codec (`persistence/stalx_v2/`), the legacy migration (`persistence/migrate/`), the legacy recovery dialog's SQLite repair and salvage (`persistence/recovery.rs`), the `.plnx` dive-plan store, tile caches (`cache/`, `tilemap_cache`) | models, legacy |
 | `stalagmight-export` | CSV / JSON / image (SVG->PNG/PDF) / TML export, dive profile | models, parsers |
 | `stalagmight-speleodb` | SpeleoDB client: HTTP surface, auth/token storage, project file transfer, sync, TLS policy, metrics | models, telemetry |
@@ -112,7 +112,9 @@ sibling `<stem>.plnx` file.
 | Field | What |
 |---|---|
 | `project: Mutex<Option<survey::Project>>` | the survey in memory, the authority |
-| `file: Mutex<FileState>` | everything else the file holds (`core/state/open_file.rs`) |
+| `file_io_lock: Arc<Mutex<()>>` | serializes open-file disk writes while dropping `file` across fsync (background display persistence holds only `file_io_lock`; full saves still hold `project` across fsync) |
+| `file: Arc<Mutex<FileState>>` | everything else the file holds (`core/state/open_file.rs`) |
+| `display_persist: DisplayPersistHandle` | coalesced background persistence for display-setting toggles (`core/state/display_persist.rs`) |
 | `revision: AtomicU64` | bumped on every change of the project slot (session-consent tokens, SpeleoDB `OpenProjectToken`) |
 | `raw_revision`, `adjusted_revision`, `gas_revision: AtomicU64` | granular derived-view revisions bumped only when `Changeset::derived_impact()` proves that view can change |
 | `derived: Mutex<Option<DerivedCache>>` | memoised raw layout, Closures Computed View, gas reach field, and lock-free snapshot, each keyed by its own revision |
@@ -133,9 +135,11 @@ legacy record parity the dive-plan resolver reads. It reaches the disk two
 ways: a normal save writes everything, and the **local-only durable save**
 (`AppState::persist_local_state`, `persist_local_state_at` for a caller holding
 the `project` guard) rewrites `speleodb`, `local` and `history` and copies
-every other member of the file verbatim. SpeleoDB state changes and display
-toggles use it, so they are durable at once. [Saving](saving.md) has the
-whole save side.
+every other member of the file verbatim. SpeleoDB state changes use it
+synchronously so they are durable at once; display toggles update memory
+immediately and coalesce onto the background writer (`display_persist.rs`,
+120 ms debounce / 400 ms max wait) using the same indexed slice rewrite without
+taking `project`. [Saving](saving.md) has the whole save side.
 
 **The pipeline** (`core/state/commands.rs`). `AppState::execute` takes
 `command_lock`, handles the lifecycle commands itself (create, open, save,
@@ -184,9 +188,12 @@ continue reading the current `&Project`. The adjustment report (passing the
 cached raw layout for `far_gps_fixes_from`) and the ruler read the Computed
 View; the distance field and `get_project_state` read the raw layout.
 
-**Lock order:** `project` -> `file` -> `undo_stack` -> `derived` (`file` took the
-place the database handle had). `command_lock` is outermost and
-`speleodb_lock_ops` sits outside even that; see
+**Lock order:** `project` -> `file_io_lock` -> `file` -> `undo_stack` ->
+`derived` (`file` took the place the database handle had; `file_io_lock`
+serializes open-file disk I/O so `file` can be dropped across I/O).
+`command_lock` is outermost and `speleodb_lock_ops` sits outside even that;
+coalesced display persistence skips `project`, `command_lock`, and `undo_stack`
+entirely (holding only `file_io_lock`, `file`, and its leaf `coord` lock). See
 [Undo/Redo, Lock Ordering](undo-redo.md#lock-ordering).
 
 ## Subsystems
@@ -379,20 +386,30 @@ let value = self.config.lock().map(|c| c.some_field).unwrap_or(default);
 self.do_something_with(value);
 ```
 
-Where several are held, the order is `project` -> `file` -> `undo_stack` ->
-`derived`. `std::sync::Mutex` is not reentrant: a caller that already holds the
-`project` guard uses the `_at` / `_held` variants
-(`persist_local_state_at`, `speleodb_mutate_link_held`) instead of the ones that
-take it. The full rules are in [Undo/Redo, Lock Ordering](undo-redo.md#lock-ordering).
+Where several are held, the order is `command_lock` -> `project` ->
+`file_io_lock` -> `file` -> `undo_stack` -> `derived`. `std::sync::Mutex` is
+not reentrant: a caller that already holds the `project` guard uses the `_at` /
+`_held` variants (`persist_local_state_at`, `speleodb_mutate_link_held`)
+instead of the ones that take it. Coalesced display persistence
+(`display_persist.rs`) skips `project`, `command_lock`, and `undo_stack`
+entirely, holding only `file_io_lock`, `file`, and its leaf `coord` lock (and
+holding only `file_io_lock` across disk I/O). The full rules are in
+[Undo/Redo, Lock Ordering](undo-redo.md#lock-ordering).
 
 ### Safe File Save
 
-Every write of a project file goes through `stalx_v2::write_atomic`
-(`persistence/stalx_v2/atomic.rs`):
-1. Write `<file>.tmp` beside the destination and `sync_all` it
-2. Check the external-modification guard (the file on disk must still be the one last read or written)
-3. Rename the temp over the destination, then sync the folder
-4. On any failure, delete the temp; the destination is untouched
+Every write of a project file goes through `stalx_v2::write_atomic` /
+`write_atomic_slices` (`persistence/stalx_v2/atomic.rs`):
+1. Pre-check destination metadata against the guard and write a length-bounded
+   unique sibling temp file (`<prefix>.<pid>.<seq>.<rand>.tmp`, at most 255
+   bytes, opened `create_new`) beside the destination and `sync_all` it
+2. Check the external-modification guard (the file on disk must still be the
+   one last read or written)
+3. Place the temp onto the destination (atomic rename, or hard-link + unlink on
+   Unix for a first save), sweep stale temp siblings (including any legacy
+   `<file>.tmp`), and sync the folder
+4. On any failure before placement, delete the temp; the destination is
+   untouched
 
 The file on disk is always either the old or the new version. See
 [Saving](saving.md).

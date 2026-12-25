@@ -72,8 +72,10 @@ that its zero datum becomes a GPS fix.
     says. The zero datum of the piece that moves stays, as a
     [GPS fix](../concepts/zero-datums-and-gps-fixes.md): it no longer moves the
     Raw Data View, and the Closures Computed View bends the survey toward it.
-- When the merge comes from dragging a station onto another with a move tool,
-  the note says that the piece moves, but not how far.
+- When the merge comes from dropping a picked-up station onto another with a
+  move tool (click to pick up, click on the target to drop; dragging pans the
+  map and leaves the move active), the note says that the piece moves, but not
+  how far.
 - If a loop closure joined the two stations you merge, the merge removes it and
   says so.
 - If a station you picked is already where several lines meet, the dialog

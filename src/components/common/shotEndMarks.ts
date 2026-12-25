@@ -66,3 +66,28 @@ export function shotEndMarks(
     toOwnerLineId,
   };
 }
+
+/**
+ * Always returns a shot pill's two ends (including plain native shots) so
+ * single-colour and two-colour shot pills share the same balanced truncation
+ * in narrow containers. Preserves {@link shotEndMarks} for callers/tests that
+ * check whether either end carries ownership or loop-end metadata.
+ */
+export function shotPillEnds(
+  labels: Pick<IdentityLabels, 'stationPill' | 'homeMark' | 'shown' | 'ownerLine'>,
+  lineId: number,
+  shotIndex: number,
+): Required<ShotEndMarks> {
+  return (
+    shotEndMarks(labels, lineId, shotIndex) ?? {
+      from: labels.stationPill({ line_id: lineId, station_index: shotIndex }),
+      to: labels.stationPill({ line_id: lineId, station_index: shotIndex + 1 }),
+      fromHomeLineId: null,
+      toHomeLineId: null,
+      fromLoopEnd: false,
+      toLoopEnd: false,
+      fromOwnerLineId: null,
+      toOwnerLineId: null,
+    }
+  );
+}

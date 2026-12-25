@@ -39,10 +39,12 @@ file rather than restating it, because a copy here rots silently.
 
 ## SpeleoDB project workspace
 
-All project editors expose a full logo + SpeleoDB toolbar button in every mode.
-Survey opens on Sections and offers Sections | SpeleoDB tabs in one left dock.
-Plan and Export reveal SpeleoDB only on request unless it was already selected;
-returning to Survey restores its tab. Tab navigation preserves map, selection,
+The SpeleoDB workspace lives in the left dock's **SpeleoDB** tab (there is no
+dedicated toolbar button or menu item). Survey opens on Sections and offers
+Sections | SpeleoDB tabs in one left dock. Plan and Export keep the left dock
+hidden unless the SpeleoDB tab was already selected and visible before leaving
+Survey, or opened programmatically (for example from a SpeleoDB status or
+push-failure banner); returning to Survey restores its previous tab. Tab navigation preserves map, selection,
 section expansion, scroll and unfinished drafts, without changing lock ownership.
 A local project's SpeleoDB tab contains a centered explanation of version history
 and team collaboration and one Convert to a SpeleoDB project action. It opens the
@@ -55,9 +57,10 @@ After that limit the indicator expires, a timeout explanation appears, and the
 dialog can be closed while the original request finishes; duplicate submission
 remains disabled.
 
-The dock retains resize/pin/hover behavior, uses a 320px SpeleoDB minimum within the
-400px maximum, and floats at constrained widths. Programmatic opening focuses the
-selected tab and exits fullscreen table mode while preserving table state.
+The dock retains resize/pin/hover behavior, reuses Sections' saved width with a
+230px minimum (`LEFT_WORKSPACE_MIN_WIDTH`) within the 400px maximum, and floats
+at constrained widths. Programmatic opening focuses the selected tab and exits
+fullscreen table mode while preserving table state.
 
 The persistent project header and everyday Save Changes, Switch to Read Only Mode/Resume editing, Reload Project
 and web controls sit above an expandable Revision History section. Close Project sits below Reload Project and returns
@@ -91,8 +94,13 @@ loss, permission loss or sign-out closes the editing gate. Backend direct mutati
 and upload calls enforce the same ownership requirements.
 
 Explicit Save, its shortcut and Save Changes share a dispatcher: local Save for
-local projects, upload confirmation for linked ones, and a blocked explanation
-without the lock. Upload needs a description, local save and fresh server ownership
+local projects; for linked projects that can upload right now (editing with
+write access while signed in), the upload dialog; and when upload is unavailable
+(not holding the lock, signed out, locked by another user, or lacking write
+access), a local save first so work is never left discard-only - followed by
+the upload dialog to acquire and upload if the lock can be taken, or a warning
+toast explaining why the work stayed on this computer (in which case Save and
+Close proceeds to close). Upload needs a description, local save and fresh server ownership
 verification; ordinary upload keeps the lock. Clean projects do not upload empty
 revisions. Unuploaded changes are decided by content: a copy holding exactly the
 survey of the revision it is based on has none, whatever its mark says (an edit lost
@@ -124,10 +132,18 @@ An upload that landed on top of a revision pushed between that check and the upl
 names it on a banner of its own that stays until dismissed (it stays in the
 Revision History), and every close that ran the upload (the exit and sign-out
 prompts, Save and Close, the older-version confirmation) stops so the banner is
-read. Autosave and autosave retry remain local-only. Save and Close continues
-only after confirmed upload and release, with no newer unuploaded changes. Other
-exits automatically release without upload, protecting unsaved survey and form
-drafts with Discard changes / Cancel. A release that fails or is uncertain never
+read. Autosave and autosave retry remain local-only. On the upload path, Save
+and Close closes only after confirmed upload and release, with no newer
+unuploaded changes (when upload is unavailable, the local-fallback save above
+allows Save and Close to close without uploading). For plain Close, project
+switches, and Quit: a clean session hands the lock back automatically
+(holder-checked); when the lock is held over un-uploaded work (unsaved edits or
+saved un-uploaded edits), the in-app exit prompt offers Upload, Keep the lock
+(saving unsaved edits locally), Discard (removing the local copy and releasing
+the lock), or Cancel; without the lock, unsaved survey edits get the
+unsaved-changes prompt (Save on this computer / Discard / Cancel) and unsent
+SpeleoDB form drafts (including an active upload description, though not one
+parked with Resolve now) are asked about first, in-app. A release that fails or is uncertain never
 leaves silently: Close, project switches and Quit stay put and ask "Couldn't hand
 back the lock" (Retry / Close and keep the lock / Cancel), saying what went wrong in
 the words of its cause, never the raw network diagnostic. Dirtiness is independent of validity.
@@ -604,8 +620,9 @@ following; the old identity becomes history, and its comment and external id
 move to the restored station when that one has none (the delete's confirm names
 a comment this hides; Undo restores it exactly).
 
-**Conversion.** Converting a 0.6.0 file, and opening a version 2 file an earlier
-build wrote (its `requires` lacks `archived-stations`), keep at each junction
+**Conversion.** Converting a legacy SQLite `.stalx` file (written by pre-v2
+builds, such as the SQLite 0.6.0 era captured in `crates/legacy`), and opening
+a version 2 file an earlier build wrote (its `requires` lacks `archived-stations`), keep at each junction
 the station on its longest line (rule K) and archive the others; each loop
 closure archives the end rule K does not keep when no other closure archives
 that end and no chain of closure archives would loop, else none; rule L settles
@@ -1158,7 +1175,7 @@ Primary view for survey work.
 
 | Panel | Default State | Behavior |
 |-------|---------------|----------|
-| Left workspace | Sections open, 250px | Resizable, collapsible; linked projects also offer SpeleoDB (320px minimum, 400px maximum, overlay when constrained) |
+| Left workspace | Sections open, 250px | Resizable, collapsible; offers Sections and SpeleoDB tabs (230px minimum `LEFT_WORKSPACE_MIN_WIDTH`, 400px maximum, overlay when constrained) |
 | Detail Panel | Open, 300px | Resizable, collapsible |
 | Data Table | Collapsed | Resizable (height), collapsible |
 
@@ -1474,8 +1491,8 @@ The Undo and Redo toolbar buttons feature dropdown menus showing recent actions 
 #### Trigger Behavior
 
 - **Hover**: Dropdown opens after 300ms delay when hovering over Undo/Redo buttons
-- **Chevron Indicator**: A small `▾` chevron appears next to the button text when history is available
-- **Click**: Single click on button performs standard undo/redo (one step)
+- **Chevron Toggle**: A clickable `▾` chevron segment (`HISTORY_TOGGLE_ATTR`) inside the button opens the history dropdown without performing an undo or redo step (clicking it while the dropdown is already open leaves it open)
+- **Click**: Single click on the main button label/icon performs standard undo/redo (one step); when the dropdown is open, it executes one step and refreshes the list while staying open
 - **Empty State**: The button stays disabled and hover opens nothing. SpeleoDB revision inspection and restore actions live in the left workspace Revision History section.
 
 #### Dropdown Layout
@@ -1507,7 +1524,7 @@ The Undo and Redo toolbar buttons feature dropdown menus showing recent actions 
 
 Each item shows:
 - **Icon**: Inline SVG icon component chosen by command type (`getCommandIcon`, same icon set as the toolbar): plus (create line/shot), pencil (update shot/line metadata), trash (delete line/shot), link (merge) / link-off (unmerge), target (set zero datum) / circle (remove zero datum), move (move station/line) and move-horizontal (move segment), dashed line (set shot kind), layers (batch), dot (default)
-- **Description**: Truncated at ~40 characters with ellipsis
+- **Description**: Wraps to at most 3 lines (`line-clamp-3`, no fixed character truncation) and renders station, shot, and line names as prose pills (`BackendProse`) from optional `descriptionParts`, with plain `description` in the hover tooltip
 - **Timestamp**: Smart hybrid format
   - Less than 1 day: relative (e.g., "2 minutes ago")
   - 1 day or older: absolute (e.g., "Jan 12, 3:45 PM")
@@ -1523,8 +1540,7 @@ Hovering an item shows a preview popup with diff information (where available):
 
 #### Scrolling
 
-- Fixed height: 5 items visible (~220px)
-- Uses `height` (not `maxHeight`) to maintain consistent container size regardless of item count
+- Fixed viewport height of 220px (uses `height`, not `maxHeight`, to maintain consistent container size regardless of item count; the number of visible rows varies because descriptions wrap up to 3 lines)
 - Auto-hide scrollbar (appears on hover)
 - Smooth scroll behavior
 
@@ -1536,17 +1552,15 @@ Hovering an item shows a preview popup with diff information (where available):
 
 #### Close Behavior
 
-The dropdown stays open when performing actions (button click, item click, keyboard shortcut) to allow rapid sequential operations with visual feedback.
-
 - Dropdown **stays open** on:
-  - Clicking the undo/redo button (performs action and refreshes item list)
-  - Clicking a dropdown item (performs action and refreshes item list)
-  - Global undo/redo shortcuts while open (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z)
+  - Clicking the main undo/redo button (performs one step and refreshes the item list)
+  - Global undo/redo keyboard shortcuts while open (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`, or configured bindings), unless the stack empties or becomes unavailable
 - Dropdown **closes** on:
+  - Clicking a dropdown item (executes `undo_to`/`redo_to` and closes immediately)
   - Mouse leaving the button/dropdown area (100ms buffer)
   - Pressing Escape key
   - Clicking outside the dropdown
-  - Stack becoming empty after an action (auto-close)
+  - Stack becoming empty or unavailable after an action (auto-close)
 
 #### Action Behavior
 
@@ -1572,13 +1586,13 @@ defaults from `src-tauri/crates/core/src/config/defaults.rs` and are all rebinda
 | **Select** | S | Open detail panel | Open shot details | Deselect | Pan map |
 | **Pan** *(hidden by default; `map.controls.show_navigation_tools`)* | P | Pan | Pan | Pan | Pan map |
 | **Zoom** *(hidden by default; `map.controls.show_navigation_tools`)* | Z | Zoom in | Zoom in | Zoom in | Zoom area |
-| **Merge** | M | Select for merge | - | - | - |
-| **Measure** | R | Start measurement | Measure from/to a point along the shot | Start measurement | - |
+| **Merge** | M | Select for merge | - | - | Pan map |
+| **Measure** | R | Start measurement | Measure from/to a point along the shot | Start measurement | Pan map |
 | **Move Station** | T | Pick up an unanchored station | - | Drop what is being carried | Pan map |
 | **Move Shot** | G | - | Pick up one shot: both endpoints plus any co-located stations | Drop what is being carried | Pan map |
 | **Move Segment** | V | Pick up the whole connected branch (lines joined by merges and aligned closures) | Same, grabbed on a shot | Drop what is being carried, else deselect | Pan map |
-| **Comment** | C | Open the comment editor on the station | Open the comment editor on the shot | Close the editor | - |
-| **Move Comment** | Shift+C | Pick up the comment; second click moves it (swap dialog if the target already has one) | Same, for shot comments | Cancel | - |
+| **Comment** | C | Open the comment editor on the station | Open the comment editor on the shot | Close the editor | Pan map |
+| **Move Comment** | Shift+C | Pick up the comment; second click moves it (swap dialog if the target already has one) | Same, for shot comments | Cancel | Pan map |
 
 There is no Draw or Delete tool. Shots are added from the map context menu:
 **Add Shot Before/After** at the ends of a line, or **Insert Station...** on
@@ -2639,11 +2653,12 @@ The undo/redo stacks are exposed to the frontend via Tauri IPC commands:
 **UndoHistoryItem DTO:**
 ```typescript
 interface UndoHistoryItem {
-  index: number;           // Position in stack (0 = most recent)
-  description: string;     // Human-readable command description
-  timestamp: string | null; // ISO 8601 or null for legacy
-  commandType: string;     // For icon mapping: "create_line", etc.
-  previewData: {           // Diff preview (or null)
+  index: number;                // Position in stack (0 = most recent)
+  description: string;          // Human-readable command description
+  descriptionParts?: ProsePart[]; // Optional prose parts for name pills (absent when plain)
+  timestamp: string | null;     // ISO 8601 or null for legacy
+  commandType: string;          // For icon mapping: "create_line", etc.
+  previewData: {                // Diff preview (or null)
     changes: Array<{ field: string; oldValue: string; newValue: string }>;
     additionalChanges: number;
   } | null;
@@ -2671,7 +2686,7 @@ interface UndoHistoryItem {
 point; the recipes have their own `execute_*` methods alongside it, and
 `undo()`/`redo()`/`undo_to()`/`redo_to()` live in
 `src-tauri/crates/core/src/core/state/undo.rs`. Lock ordering
-(`command_lock`, then `project` -> `file` -> `undo_stack` -> `derived`) and the
+(`command_lock`, then `project` -> `file_io_lock` -> `file` -> `undo_stack` -> `derived`) and the
 batch rollback rules are documented in [undo-redo.md](undo-redo.md).
 
 ### 8.6 Transient Operations
@@ -2742,7 +2757,7 @@ Modal dialog with sidebar navigation, accessible via the Settings button in the 
 - Scroll position resets to top on category switch
 - Short-content categories show content top-aligned with empty space below
 - Inner container minimum width: `min(500px, 100%)`
-- Footer with Save/Cancel buttons
+- Footer with About on left and Save/Cancel on right (on the SpeleoDB category, Connect/Disconnect act immediately and the footer shows Close instead of Save/Cancel)
 
 ### 10.2 Categories
 
@@ -2758,7 +2773,7 @@ The sidebar displays 12 settings categories, with a visual separator before the 
 | Map | Satellite provider/toggle/GPS origin, zoom settings, pan/zoom controls, station/shot appearance, snap settings, animation settings |
 | Validation | Shot length min/max warnings, depth change warnings, azimuth deviation warnings, in/out difference thresholds |
 | Export | Default image format (PNG/SVG/PDF), default DPI, default layer includes (satellite, grid, labels) |
-| Shortcuts | Searchable shortcut editor with categories (Tools, Edit, View, Panels), primary/secondary binding slots, conflict detection, reserved shortcuts display |
+| Shortcuts | Searchable shortcut editor with categories (File - 7 actions: New, Open, Save, Save As, Import, Export, Quit; Tools; Edit; View; Panels), primary/secondary binding slots, conflict detection, reserved shortcuts display |
 | Cache | Tile cache statistics, clear cache button, cache enable toggle, max size, TTL days |
 | SpeleoDB | Account Connect / Disconnect, API endpoint, token authentication, automatic transport policy, startup and manual refresh, "Purge all cached files" (keeps copies with un-uploaded changes unless their deletion is confirmed twice) |
 | Advanced | Debug settings (hitboxes, hit detection logging), logging level/max size, placement suggestion heuristic constants, panel dimensions, reload config from disk |
@@ -2786,12 +2801,12 @@ Focus is indicated with a ring outline. Active category has highlighted backgrou
 
 ### 10.4 Behavior
 
-- **Deferred save**: Changes are stored locally until Save button is clicked
+- **Deferred save (ordinary categories)**: Changes are staged locally until Save is clicked. On the **SpeleoDB** category, Connect and Disconnect act immediately, and clicking **Close** validates and commits preference changes across categories without connecting (or switches to the first category with validation errors)
 - **Dirty state tracking**: Tracks which fields have changed from original values
 - **Save button disabled** when no changes or validation errors exist
 - **Reset to Defaults**: Per-category reset button in content header; shows confirmation dialog
 - **Modal**: Blocks background interaction; backdrop does not close dialog
-- **Unsaved changes dialog**: When closing with unsaved changes, shows confirmation with Save/Discard/Cancel options
+- **Unsaved changes dialog**: When closing from a non-SpeleoDB category with unsaved changes, shows confirmation with **Cancel** and **Discard Changes** only (no Save button)
 
 #### Validation
 
@@ -2836,10 +2851,10 @@ Two nested confirmation dialogs may appear:
 
 #### Unsaved Changes Dialog
 
-Shown when closing the settings dialog with unsaved changes:
+Shown when closing the settings dialog from a non-SpeleoDB category with unsaved changes:
 - Title: "Unsaved Changes"
-- Message: "You have unsaved changes. What would you like to do?"
-- Buttons: Cancel (stay), Discard Changes (close without saving), Save (save and close)
+- Message: "You have unsaved changes. What would you like to do?" (with note: "Your changes will be lost if you discard them.")
+- Buttons: Cancel (danger variant; stay in Settings), Discard Changes (primary variant; close without saving) - no Save button
 - Role: `alertdialog` with `aria-modal="true"`
 
 #### Reset to Defaults Dialog
@@ -2971,18 +2986,38 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
 import en from './locales/en.json';
+import { proseValue } from '../utils/proseTokenCore';
 
-i18n
+const isDev = import.meta.env.DEV;
+
+void i18n
   .use(LanguageDetector)
   .use(initReactI18next)
   .init({
     resources: { en: { translation: en } },
     fallbackLng: 'en',
-    interpolation: { escapeValue: false },
+    interpolation: {
+      escapeValue: false,
+      alwaysFormat: true,
+      format: (value: unknown) => (typeof value === 'string' ? proseValue(value) : value) as string,
+    },
+    returnNull: false,
+    returnEmptyString: false,
+    saveMissing: true,
+    parseMissingKeyHandler: isDev ? (key) => `[${key}]` : () => '',
+    missingKeyHandler: (_lngs, _ns, key) => {
+      console.warn(isDev ? `[i18n] Missing key: ${key}` : `[i18n] Missing key in production: ${key}`);
+    },
+    detection: {
+      order: ['navigator'],
+      caches: [],
+    },
   });
 ```
 
 ### 12.2 Namespace Structure
+
+Representative excerpt from `src/i18n/locales/en.json`:
 
 ```json
 {
@@ -2991,12 +3026,19 @@ i18n
     "labels": { "name": "Name" }
   },
   "dialogs": {
-    "import": { "title": "Import DMP File" },
-    "export": { "title": "Export Project" },
+    "dmpSelection": { "title": "Import DMP File (Step 1)" },
+    "export": {
+      "succeeded": "Exported to {{file}}",
+      "failed": "Export failed - try a different folder or file name"
+    },
     "settings": { "title": "Settings" }
   },
-  "tools": { "select": "Select (S)", "pan": "Pan (P)" },
-  "validation": { "required": "This field is required" },
+  "toolbar": {
+    "tools": { "comment": "Comment", "moveComment": "Move comment", "measure": "Measure" }
+  },
+  "validation": {
+    "section": { "duplicateMarker": "Duplicate marker {{marker}}." }
+  },
   "status": { "saved": "Project saved", "saving": "Saving..." }
 }
 ```
@@ -3080,12 +3122,24 @@ grid virtualizes its rows at `ROW_HEIGHT` = 33 px (defined in
 
 ### 13.5 Tile Caching
 
-Satellite tiles are cached in SQLite strictly under the provider's own
-`Cache-Control`. Imagery is never stored for offline use or for any other
-purpose: a tile is kept only where the response grants it, for no longer than it
-grants, and is revalidated with the provider's validator once that runs out. A
-stored copy is served only as a last resort, when the provider cannot be reached
-at all (`stale-if-error`, RFC 5861):
+Satellite tiles are cached in SQLite under two independent clocks
+(`src-tauri/crates/persistence/src/cache/tiles.rs`). A tile is stored only when
+the provider's response grants it via `Cache-Control` (`max-age` or `no-cache`;
+responses without a directive are served without writing to disk):
+
+- **Freshness** (`get`): a fresh cached hit is served immediately without
+  contacting the provider, bounded by **both** the provider's `Cache-Control:
+  max-age` (`expires_at`) and the effective retention TTL (`tile_ttl_days`, or
+  `[cache.providers.<id>].ttl_days` when set), whichever expires first (entries
+  marked `no-cache` are never served without revalidation).
+- **Retention** (`get_stale`, eviction): a stored tile remains eligible past its
+  provider `max-age` freshness window up to its effective retention TTL
+  (physical deletion of expired rows happens at startup and on subsequent cache
+  writes). Past `max-age`, requests go to the network and revalidate with the
+  stored `etag`; the stored copy is served as a last resort (`stale-if-error`,
+  RFC 5861) only when the provider fails with a transport error or HTTP 5xx
+  (never on 4xx refusals, and never for `no-cache` entries on a failed
+  revalidation):
 
 ```
 ~/.cache/com.stalagmight.desktop/tile_cache.db
@@ -3110,16 +3164,26 @@ CREATE TABLE tiles (
 ```
 
 **Cache Flow:**
-1. MapLibre requests tile via `stalagmight-tiles://esri/{z}/{y}/{x}` protocol
-2. Frontend calls `invoke('fetch_tile', {provider, z, y, x})`
-3. Backend checks SQLite cache → returns if fresh
-4. On cache miss: fetch from ESRI servers → store in cache → return
-5. LRU eviction when cache exceeds max size
+1. **Desktop**: MapLibre requests tiles directly through Tauri's native custom
+   protocol (`register_asynchronous_uri_scheme_protocol`):
+   `stalagmight-tiles://{provider}/{z}/{y}/{x}` on macOS/Linux, and
+   `http://stalagmight-tiles.localhost/{provider}/{z}/{y}/{x}` on Windows
+   (WebView2 cannot navigate a bare custom scheme; `src/utils/tileConfig.ts`).
+2. **Android**: A JS-side MapLibre protocol (`registerTileProtocol` in
+   `src/utils/tileProtocol.ts`) intercepts `stalagmight-tiles://{provider}/{z}/{y}/{x}`
+   and calls `invoke('fetch_tile', { provider, z, y, x })` so tile requests run
+   concurrently on the async runtime instead of serializing on WebView's IO
+   thread.
+3. Backend checks SQLite cache (`get`) -> returns immediately if fresh.
+4. On miss or expired freshness: fetch/revalidate from the provider (falling
+   back to a retained stale entry on network error when permitted) -> update
+   cache if `Cache-Control` grants storage -> return.
+5. LRU eviction when cache exceeds max size.
 
 **Configuration** (in `[cache]` section):
 - `tile_cache_enabled`: Enable/disable caching (default: true)
 - `tile_cache_max_mb`: Maximum cache size (default: 500 MB)
-- `tile_ttl_days`: Days before tiles considered stale (default: 30)
+- `tile_ttl_days`: Default maximum local retention days (default: 30; freshness is still bounded by the provider's `Cache-Control: max-age`, whichever expires first). Per-provider retention overrides live at `[cache.providers.<id>].ttl_days`
 
 **IPC Commands:**
 - `get_cache_stats`: Returns tile count, size, per-provider breakdown
@@ -3195,7 +3259,9 @@ kind (`BackupInfo.kind`):
 - the files beside the project named after it plus a suffix that contains
   `.backup` ("Backup": `cave.stalx.backup`, `cave.stalx.backup.1`, the copy
   Attempt Repair keeps) or ends in `.tmp` ("Copy from a save that was
-  interrupted": `cave.stalx.tmp`, the temp a version 2 save writes through);
+  interrupted": both the legacy `cave.stalx.tmp` and unique sibling temp files
+  `<file>.<pid>.<seq>.<rand>.tmp` written by the current atomic writer, when
+  not truncated for `NAME_MAX`);
 - the copy the last restore kept, `<project>.stalx.pre-restore` ("The file as
   it was before the last restore"), so a restore can be undone;
 - the SQLite original a project's first version 2 save kept in the app-data
@@ -3372,7 +3438,7 @@ All dialogs must have:
 | **ERROR** | Operation failed, requires attention | "Failed to save project: permission denied" |
 | **WARN** | Suspicious but recoverable | "Shot length 0.05m below threshold" |
 | **INFO** | Normal operations, audit trail | "Command: CreateLine { name: 'Main' }" |
-| **DEBUG** | Detailed execution info | "Generated undo data: StateDelta with 5 entities" |
+| **DEBUG** | Detailed execution info | "Captured undo changeset: 5 entities modified" |
 | **TRACE** | Very verbose, performance debugging | "Rendering 45000 line segments" |
 
 ### 16.2 Log File Management
@@ -3380,7 +3446,13 @@ All dialogs must have:
 - **Location**: see the Logging section of [configuration.md](configuration.md)
   (not the bundle-identifier dir - logging initialises before Tauri's path API)
 - **Naming**: `stalagmight.log.YYYY-MM-DD`, rotated daily (not per session)
-- **Level and size cap**: the `[logging]` config settings
+- **Filter level**: logging initializes in `lib.rs` before `config.toml` is
+  loaded (`logging::init`), so the active filter comes from `RUST_LOG` or
+  defaults to `info,stalagmight=debug`. The `[logging].level` setting is stored
+  in config and editable in Settings, but does not drive the active tracing
+  filter.
+- **Size cap**: `[logging].max_directory_size_mb` is read from config and
+  enforced during startup log cleanup.
 
 ### 16.3 Log Format
 
@@ -3388,7 +3460,7 @@ Structured JSON for machine parsing:
 
 ```json
 {"timestamp":"2024-01-12T14:32:15.123456Z","level":"INFO","fields":{"message":"Command executed","command":"CreateLine","line_name":"Main Line","shots":24},"target":"stalagmight::commands"}
-{"timestamp":"2024-01-12T14:32:15.125789Z","level":"DEBUG","fields":{"message":"Undo data generated","type":"InverseCommand","inverse":"DeleteLine"},"target":"stalagmight::commands"}
+{"timestamp":"2024-01-12T14:32:15.125789Z","level":"DEBUG","fields":{"message":"Recorded undo changeset","kind":"create_line"},"target":"stalagmight::commands"}
 {"timestamp":"2024-01-12T14:32:15.130421Z","level":"INFO","fields":{"message":"Project saved","path":"/home/user/caves/sistema.stalx","size_kb":245},"target":"stalagmight::persistence"}
 ```
 
@@ -3447,9 +3519,12 @@ specified for outside readers in [file-format.md](file-format.md): recognising a
 file, the encoding and canonical rules, versioning (`version`, `requires`,
 `conventions`), every member, the validity rules, unknown content, how to
 derive positions, a Python reader, the limits. Saving builds the whole file in
-memory, writes `<name>.stalx.tmp`, syncs it, checks that the file on disk is
-still the one last read or written, and renames the temp over it, so an
-interrupted save never leaves a half-written project - see
+memory, writes a length-bounded unique sibling temp file
+(`<prefix>.<pid>.<seq>.<rand>.tmp`, at most 255 bytes), syncs it, checks that
+the file on disk is still the one last read or written, places the temp over it
+(atomic rename, or hard-link + unlink on Unix for a first save), sweeps stale
+temp siblings (including any legacy `<name>.stalx.tmp`), and syncs the folder,
+so an interrupted save never leaves a half-written project - see
 [saving.md](saving.md).
 
 - `requires` lists features a reader must understand: a file naming one this
@@ -3461,8 +3536,10 @@ interrupted save never leaves a half-written project - see
 - `summary` is a non-authoritative header (name, counts, length, bounds,
   SpeleoDB id) that Recents and Global View read without parsing the body.
 - `speleodb` (the link, rides uploads) and `local` (per-machine state: display
-  toggles, the SpeleoDB sync state) are rewritten at once by the local-only
-  durable save; `history` holds the undo and redo entries.
+  toggles, the SpeleoDB sync state) persist without rewriting the survey:
+  SpeleoDB sync state is written synchronously by the local-only save, while
+  display toggles update memory immediately and coalesce onto the background
+  writer (`display_persist.rs`); `history` holds the undo and redo entries.
 - The SpeleoDB server and its Python reader must accept version 2 before a
   managed project's upload can land (the rollout prerequisite of
   [plan 12.1](plans/2026-11-20_station-graph-model.md#121-rollout-prerequisites-outside-this-repository-called-out-in-the-pr));
@@ -3733,9 +3810,9 @@ not live co-editing), and floating/dockable panels.
 | Open Settings | Ctrl+, (Cmd+, on macOS) |
 | Keyboard Shortcuts Overlay | ? |
 
-**Note**: Import (Ctrl+I) and Export (Ctrl+E) shortcuts are user-configurable via the Settings dialog. Open (Ctrl+O) offers every supported file and routes it to the right open/import flow by extension (#407). Import (Ctrl+I) follows what "import" means at the time (#508): with a project open it offers `.dmp` only - the one format that adds to the open project - and with no project open it is the same unified picker as Open. The defaults shown above can be reassigned to any available key combination.
+**Note**: Import (Ctrl+I) and Export (Ctrl+E) shortcuts are user-configurable via the Settings dialog. Open (Ctrl+O) offers every supported file and routes it to the right open/import flow by extension (#407). Import (Ctrl+I) follows what "import" means at the time (#508, #674): with a project open it offers `.dmp` and `.stalx` (`inProjectImportFilters`: `.dmp` adds lines via the DMP wizard, and `.stalx` asks whether to open it as a project or add its data to the open project in one undoable step); with no project open it is the same unified picker as Open. The defaults shown above can be reassigned to any available key combination.
 
-**Note**: P and Z act only when `map.controls.show_navigation_tools` is on (Settings -> Map -> Controls). The Pan and Zoom tools are hidden by default, and while they are hidden both keys behave like unbound keys. The map still pans on a plain drag and zooms on the wheel under every tool.
+**Note**: P and Z act only when `map.controls.show_navigation_tools` is on (Settings -> Map -> Controls). The Pan and Zoom tools are hidden by default, and while they are hidden both keys behave like unbound keys. The scroll wheel zooms the map under every tool, and a plain drag pans under most tools except **Zoom** (dragging draws a zoom box) and **placement mode** (pressing drops the line; hold `Ctrl` and drag, or middle-drag, to pan while placing).
 
 **Note**: When Pan (P) or Zoom (Z) tools are active, selection-related shortcuts (Ctrl+A, Delete/Backspace) are disabled to prevent accidental modifications while navigating the map. Hover effects and click selection are also disabled.
 
@@ -3752,7 +3829,7 @@ When the Undo or Redo dropdown is open:
 | Select item | Enter |
 | Close dropdown | Escape |
 
-The dropdown also closes when pressing Ctrl+Z or Ctrl+Y (global undo/redo shortcuts), allowing quick keyboard-driven workflows.
+Pressing Ctrl+Z or Ctrl+Y (or configured undo/redo bindings) while the dropdown is open executes the step and keeps the dropdown open (refreshing the list), closing only if the stack becomes empty or unavailable. Selecting an item from the dropdown list closes the dropdown immediately.
 
 ### Global View Keyboard Shortcuts
 
@@ -3857,6 +3934,8 @@ allowed. For HTTP, other private ranges, IPv6, localhost aliases/subdomains, pub
 missing schemes and malformed addresses are rejected, without any DNS lookup. An
 endpoint the policy refuses produces an error dialog when connecting, or when saving
 a new server. `insecure_http` lifts only the HTTP rule (never certificate
-verification); it stays in the file so existing configurations load, Settings has
-no control for it, and its development-build-only handling is being finalised by a
-follow-up commit. Certificate verification and redirect restrictions remain.
+verification) and is honored only in development builds (`cfg!(debug_assertions)`,
+`INSECURE_HTTP_HONOURED`): release builds (betas and release candidates
+included) hide the Settings switch and ignore any stored or passed
+`insecure_http = true`, while keeping the field in the config file so existing
+configurations load in every build. Certificate verification and redirect restrictions remain.

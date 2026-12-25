@@ -219,10 +219,10 @@ export default function TmlImportDialog({ tmlFile, filePath }: TmlImportDialogPr
    * `root`: the root line's own first shot carries them, which is exactly
    * what the importer picks with no override - choosing this option changes
    * nothing but makes it visible.
-   * `elsewhere`: the file has a georeference, but on a line that is not the
-   * root. The importer IGNORES that today (`determine_placement` only ever
-   * looks at the line's own first shot), so offering it is new reach, not a
-   * restatement.
+   * `elsewhere`: the file has a georeference, but at a station other than the
+   * root's first. For placement the importer IGNORES that today
+   * (`determine_placement` only ever looks at the line's own first shot), so
+   * offering it is new reach, not a restatement.
    */
   const fileAnchor: TmlFileAnchor | null = useMemo(() => {
     const first = rootLine ? tmlFile.lines[rootLine.index]?.shots[0] : undefined;

@@ -19,9 +19,9 @@ the editing and planning workflows that come after the dive.
 
 Stalagmight is an open source project because we believe in transparency,
 accessibility, and freedom for users to manipulate their tools. Stalagmight
-does not store your data on our servers - everything stays local to your
-machine - and the only tracking is opt-in telemetry, meant to help developers
-fix issues.
+does not store your data on our servers - projects stay local to your machine
+unless you choose to sync them with a SpeleoDB server you configure - and the
+only tracking is opt-in telemetry, meant to help developers fix issues.
 
 Stalagmight use is meant for certified cave survey divers who
 understand that cave surveying is risky, all software has bugs, and
@@ -47,7 +47,7 @@ replacement for, cave survey training.
   over satellite imagery, with snapping, measurement, a distance-gradient overlay,
   and hover/selection highlighting.
 - **Edit** - move stations / segments / shots, merge stations, adjust lines,
-  edit comments and LRUD, bulk-delete shots - all with hybrid undo/redo.
+  edit comments and LRUD, bulk-delete shots - all with changeset undo/redo.
 - **Loop closure** - least-squares loop adjustment to distribute survey error.
 - **Plan** - a dive/gas planning mode: gas-weighted reachability over the survey
   graph, with turnaround and stage-drop points along the chosen route.
@@ -57,9 +57,10 @@ replacement for, cave survey training.
 ## Tech stack
 
 [Tauri 2](https://tauri.app/) desktop shell with a **Rust** backend
-(survey model, parsers, geometry, persistence in SQLite) and a **React 18 +
-TypeScript** frontend (MapLibre map, Zustand state, i18n). IPC types are
-generated from the Rust types via `ts-rs`.
+(survey model, parsers, geometry, canonical JSON v2 `.stalx` persistence, plus
+SQLite for legacy `.stalx` reads, `.plnx` dive plans, and tile caches) and a
+**React 18 + TypeScript** frontend (MapLibre map, Zustand state, i18n). IPC
+types are generated from the Rust types via `ts-rs`.
 
 ## Getting started
 
@@ -117,10 +118,12 @@ To report a security issue, see **[SECURITY.md](SECURITY.md)**.
 Stalagmight is licensed under the **GNU Affero General Public License v3.0 or
 later** (AGPL-3.0-or-later). See [LICENSE](LICENSE).
 
-It bundles a locally-patched copy of
+It bundles locally-patched copies of
 [`compass_data`](https://github.com/zheylmun/compass_data) by Zach Heylmun
-(MIT OR Apache-2.0) under `src-tauri/vendor/compass_data/`; changes are recorded
-in that directory's `MODIFICATIONS.md`. The map's colour palettes include
+(MIT OR Apache-2.0) under `src-tauri/vendor/compass_data/` and
+[`igrf`](https://github.com/rkusa/igrf) by Markus Ast (MIT, updated to IGRF-14)
+under `src-tauri/vendor/igrf/`; changes are recorded in each directory's
+`MODIFICATIONS.md`. The map's colour palettes include
 tables derived from matplotlib's colormaps; their licences are in
 `third_party/palettes/`. Third-party dependency licenses are
 permissive (MIT / Apache-2.0 / BSD / ISC / MPL-2.0) and compatible with the

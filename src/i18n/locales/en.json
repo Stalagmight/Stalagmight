@@ -1450,7 +1450,7 @@
         "appliesToNothing": "Nothing is selected to import yet.",
         "useFile": "Use the position in the file",
         "useFileHint": "{{latitude}}, {{longitude}} - recorded on this line.",
-        "useFileElsewhereHint": "{{latitude}}, {{longitude}} - recorded elsewhere in the file, and not normally used on import.",
+        "useFileElsewhereHint": "{{latitude}}, {{longitude}} - recorded at another station in the file. The start of this line will be placed there.",
         "origin": "Place at the origin",
         "originHint": "Local coordinates. You can georeference the survey later.",
         "manual": "Enter coordinates",

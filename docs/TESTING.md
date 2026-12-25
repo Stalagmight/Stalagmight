@@ -117,12 +117,15 @@ workflows, and is not repeated here.
 Three workflows gate `master` and `release/**` branches.
 
 - **`ci.yml` (`check`)** collects the [parallel job results](releasing.md#ci-githubworkflowsciyml).
-  The offline Rust tests run on Linux, macOS and Windows. CI checks `cargo fmt --check`
-  (root package + every workspace member), `cargo clippy --workspace` at deny
-  level, `cargo test --workspace --features telemetry`, `tsc`, the
-  agent-harness typecheck, the Vitest suite, and the file-size / read-only-gating
-  tripwires. Each tripwire runs its own `:test` fixture first, so the rule itself
-  is pinned.
+  GitHub-hosted Linux, macOS and Windows runners run the offline Rust workspace
+  tests with telemetry enabled, the bundled SQLite compile options test and
+  `--locked` tests for both excluded vendors (`compass_data` and `igrf`).
+  Linux also checks the generated `src-tauri/bindings/` tree for modified or
+  untracked files. Other jobs run `cargo fmt --check` (root and workspace members),
+  deny-level Clippy, release-profile `cargo check`, `cargo package --no-verify`
+  for `stalx-reader` and its internal crates, `./scripts/test-release.sh`, `tsc`,
+  the agent-harness typecheck, Vitest, and the UI test ID, file-size and
+  read-only checks with their fixture suites. Live SpeleoDB tests run on pushes.
 - **`e2e-smoke.yml` (`smoke`)** - in order: `pnpm lint:e2e-parallel` (the
   Playwright parallel-safety scanner), `pnpm typecheck:playwright`,
   `pnpm test:mock-contract`, `pnpm lint:pw-timing:test`, then the `@smoke`
@@ -132,8 +135,11 @@ Three workflows gate `master` and `release/**` branches.
   steps live here rather than in `check` because `check` path-ignores
   `e2e-playwright/**` - the very changes they guard.
 - **`leak-scan.yml`** - `lint:private-leaks` + `lint:no-em-dash` over the whole
-  tracked tree, plus `lint:third-party` (THIRD-PARTY-LICENSES.md against the
-  hashes of the two lockfiles, the generator and its cargo-about config). It is
+  tracked tree, `lint:third-party` (`THIRD-PARTY-LICENSES.md` against the
+  hashes of the two lockfiles, the generator and its cargo-about config),
+  `lint:updater-pubkey` (updater public-key/endpoint guard), and
+  `gen:updater-manifest:test` (updater manifest generator fixtures), with every
+  guard running its `:test` fixture suite first. It is
   the one workflow with **no** `paths-ignore`, because `check` and `smoke` both
   skip `**/*.md` and `docs/**` - exactly where a leak, a Unicode dash or a stale
   attribution bundle lands.

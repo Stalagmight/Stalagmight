@@ -21,6 +21,8 @@ import '../../../i18n';
 import { DetailLink } from '../DetailLink';
 import { EntityBlob, StationBlob } from '../EntityBlob';
 import { PillParts } from '../LinePill';
+import { shotPillEnds } from '../shotEndMarks';
+import { identityLabels } from '../../../utils/stationIdentity';
 import { useProjectStore } from '../../../store/projectStore';
 import { useUIStore } from '../../../store/uiStore';
 import { missingPillColorsOf, pillColorsOf } from '../../../theme/pillColors';
@@ -442,14 +444,157 @@ describe('ownership (RS-OWNERSHIP): a station of another line takes its colour, 
   });
 });
 
-describe('the narrow-panel truncation (RS-OWNERSHIP)', () => {
+describe('the narrow-panel truncation', () => {
   it('the context shrinks first: it may ellipsize, the name and Station ID are never squeezed out', () => {
     // jsdom does no layout: this pins the CSS contract the fix rests on.
     const css = readFileSync(resolve(__dirname, '../../../index.css'), 'utf8');
-    const rule = (sel: string) => new RegExp(`\\n${sel.replace('.', '\\.')} \\{([^}]*)\\}`).exec(css)?.[1] ?? '';
-    expect(rule('.sh-lpill-ctx')).toMatch(/flex: 0 1000 auto/);
+    const rule = (sel: string) =>
+      new RegExp(`\\n${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+    expect(rule('.sh-lpill-ctx')).toMatch(/flex: 0 100000 auto/);
     expect(rule('.sh-lpill-ctx')).toMatch(/text-overflow: ellipsis/);
     expect(rule('.sh-lpill-main')).toMatch(/flex: 0 1 auto/);
     expect(rule('.sh-lpill-sid')).toMatch(/flex: none/);
+    // Aggressive shrinking must be scoped to an actual context prefix head,
+    // never to a positional :first-child segment (which would crush a native
+    // from-end or a dot-only head).
+    expect(rule('.sh-lpill-seg:first-child')).toBe('');
+    expect(rule('.sh-lpill-body')).toMatch(/flex: 0 1 auto/);
+    expect(rule('.sh-lpill-seg--head')).toMatch(/flex: none/);
+    expect(rule('.sh-lpill-seg--ctx')).toMatch(/flex: 0 100000 auto/);
+    expect(rule('.sh-lpill-seg--ctx')).toMatch(/min-width: calc\(1\.4em \+ 1px\)/);
+    expect(rule('.sh-lpill-seg.sh-lpill-seg--to-arrow')).toMatch(/max-width: max-content/);
+    expect(rule('.sh-lpill-seg.sh-lpill-seg--to-arrow.sh-lpill-seg--has-dot')).toMatch(/min-width: calc\(1\.45em \+ 1px\)/);
+    expect(rule('.sh-lpill-seg.sh-lpill-seg--from-arrow')).toMatch(/max-width: max-content/);
+    expect(rule('.sh-lpill-shot-end')).toMatch(/max-width: max-content/);
+    expect(rule('.sh-lpill-shot-arrow')).toMatch(/flex: none/);
+  });
+
+  it('scopes the prefix-shrinking class strictly to heads carrying a context prefix', () => {
+    render(
+      <>
+        {/* Native from + foreign to, no context: no head, from is not --ctx. */}
+        <EntityBlob
+          entity="shot"
+          lineId={MAIN}
+          shotEnds={{ from: 'StartRoom', to: 'JunctionNorth', toHomeLineId: SIDE, toOwnerLineId: SIDE }}
+          testId="bare-split"
+        >
+          StartRoom → JunctionNorth
+        </EntityBlob>
+        {/* Reversed colours (foreign from + native to), no context: dot-only head is not --ctx. */}
+        <EntityBlob
+          entity="shot"
+          lineId={MAIN}
+          shotEnds={{ from: 'StartRoom', to: 'JunctionNorth', fromHomeLineId: SIDE, fromOwnerLineId: SIDE }}
+          testId="rev-split"
+        >
+          StartRoom → JunctionNorth
+        </EntityBlob>
+        {/* Foreign from + native to, WITH context: head carries --ctx. */}
+        <EntityBlob
+          entity="shot"
+          lineId={MAIN}
+          context="Main Line"
+          shotEnds={{ from: 'StartRoom', to: 'JunctionNorth', fromHomeLineId: SIDE, fromOwnerLineId: SIDE }}
+          testId="rev-ctx-split"
+        >
+          StartRoom → JunctionNorth
+        </EntityBlob>
+        {/* Native from + foreign to, WITH context: same-colour head carries --ctx so prefix shrinks without crushing StartRoom. */}
+        <EntityBlob
+          entity="shot"
+          lineId={MAIN}
+          context="Main Line"
+          shotEnds={{ from: 'StartRoom', to: 'JunctionNorth', toHomeLineId: SIDE, toOwnerLineId: SIDE }}
+          testId="same-ctx-split"
+        >
+          StartRoom → JunctionNorth
+        </EntityBlob>
+      </>,
+    );
+
+    expect(screen.queryByTestId('bare-split-head')).toBeNull();
+    expect(screen.getByTestId('bare-split-from')).toHaveClass('sh-lpill-seg--start', 'sh-lpill-seg--has-dot');
+    expect(screen.getByTestId('bare-split-from')).not.toHaveClass('sh-lpill-seg--ctx');
+    expect(screen.getByTestId('bare-split-to')).toHaveClass('sh-lpill-seg--end');
+
+    const revHead = screen.getByTestId('rev-split-head');
+    expect(revHead).toHaveClass('sh-lpill-seg--start', 'sh-lpill-seg--head');
+    expect(revHead).not.toHaveClass('sh-lpill-seg--ctx');
+    expect(screen.getByTestId('rev-split-from')).not.toHaveClass('sh-lpill-seg--start', 'sh-lpill-seg--has-dot');
+
+    const revCtxHead = screen.getByTestId('rev-ctx-split-head');
+    expect(revCtxHead).toHaveClass('sh-lpill-seg--start', 'sh-lpill-seg--head', 'sh-lpill-seg--ctx');
+    expect(revCtxHead).not.toHaveClass('sh-lpill-seg--same-next');
+    expect(revCtxHead).toContainElement(screen.getByTestId('rev-ctx-split-dot'));
+    expect(revCtxHead).toContainElement(screen.getByTestId('rev-ctx-split-id'));
+
+    const ctxHead = screen.getByTestId('same-ctx-split-head');
+    expect(ctxHead).toHaveClass('sh-lpill-seg--start', 'sh-lpill-seg--head', 'sh-lpill-seg--ctx', 'sh-lpill-seg--same-next');
+    expect(ctxHead).toContainElement(screen.getByTestId('same-ctx-split-dot'));
+    expect(ctxHead).toContainElement(screen.getByTestId('same-ctx-split-id'));
+    expect(screen.getByTestId('same-ctx-split-from')).toHaveClass('sh-lpill-seg--same-prev');
+    expect(screen.getByTestId('same-ctx-split-from')).not.toHaveClass('sh-lpill-seg--has-dot');
+    expect(screen.getByTestId('same-ctx-split-from')).not.toContainElement(screen.getByTestId('same-ctx-split-id'));
+    expect(screen.getByTestId('same-ctx-split').textContent).toBe('Main Line: StartRoom \u2192 JunctionNorth (Side)');
+  });
+
+  it('renders balanced single-colour shot endpoints via shotPillEnds and DetailLink, while keeping custom displayText fallback', () => {
+    const labels = identityLabels({
+      surveyData: useProjectStore.getState().surveyData,
+      stations: useProjectStore.getState().stations,
+      lines: useProjectStore.getState().project?.lines,
+    });
+    const nativeEnds = shotPillEnds(labels, MAIN, 0);
+    expect(nativeEnds).toEqual({
+      from: 'St0',
+      to: 'St1',
+      fromHomeLineId: null,
+      toHomeLineId: null,
+      fromLoopEnd: false,
+      toLoopEnd: false,
+      fromOwnerLineId: null,
+      toOwnerLineId: null,
+    });
+
+    render(
+      <>
+        <EntityBlob entity="shot" lineId={MAIN} shotEnds={nativeEnds} testId="single-blob">
+          St0 → St1
+        </EntityBlob>
+        <DetailLink
+          type="shot"
+          target={{ lineId: MAIN, position: 1 }}
+          displayText="Main Line: St0 → St1"
+          pillLabel="St0 → St1"
+          pillContext="Main Line"
+          onSelect={() => {}}
+          testId="single-link-prefixed"
+        />
+        <DetailLink
+          type="shot"
+          target={{ lineId: MAIN, position: 1 }}
+          displayText="Custom Shot Label"
+          onSelect={() => {}}
+          testId="single-link-custom"
+        />
+      </>,
+    );
+
+    const blob = screen.getByTestId('single-blob');
+    expect(blob).not.toHaveClass('sh-lpill--split');
+    expect(blob.querySelectorAll('.sh-lpill-shot-end')).toHaveLength(2);
+    expect(blob.querySelector('.sh-lpill-shot-arrow')?.textContent).toBe('\u2192');
+    expect(blob.textContent).toBe('St0 \u2192 St1');
+
+    const prefixed = screen.getByTestId('single-link-prefixed');
+    expect(prefixed).not.toHaveClass('sh-lpill--split');
+    expect(prefixed.querySelector('.sh-lpill-ctx')?.textContent).toBe('Main Line:');
+    expect(prefixed.querySelectorAll('.sh-lpill-shot-end')).toHaveLength(2);
+    expect(prefixed.textContent).toBe('Main Line: St0 \u2192 St1');
+
+    const custom = screen.getByTestId('single-link-custom');
+    expect(custom.querySelector('.sh-lpill-shot')).toBeNull();
+    expect(custom.textContent).toBe('Custom Shot Label');
   });
 });
