@@ -94,7 +94,8 @@ jobs:
       # The flags above only take effect if libsqlite3-sys reads them; this pins
       # the compiled-in options. Ignored in a plain local `cargo test` (#608).
       - name: Bundled SQLite compile options
-        run: cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-persistence --lib -- --ignored --exact persistence::sqlite::tests::bundled_sqlite_omits_virtual_table_modules_and_extension_loading
+        shell: bash
+        run: ./scripts/test-sqlite-build.sh
       # Release-profile compile check (#541): the debug-profile test run above
       # cannot see a call whose only target is cfg(debug_assertions)-gated
       # (debug_assert! arguments still type-check in release), and this job is
@@ -326,7 +327,7 @@ jobs:
       # compiler before anything ships (#608).
       - name: Bundled SQLite compile options (this platform)
         shell: bash
-        run: cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-persistence --lib -- --ignored --exact persistence::sqlite::tests::bundled_sqlite_omits_virtual_table_modules_and_extension_loading
+        run: ./scripts/test-sqlite-build.sh
       # v0.5.0-rc1 shipped a .app that macOS refused to open as "damaged". The
       # cause was an absent signature rather than a corrupt download: with no
       # signing identity Tauri skips codesign entirely, leaving only the Rust

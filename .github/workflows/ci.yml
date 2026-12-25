@@ -192,7 +192,8 @@ jobs:
       # The flags above only take effect if libsqlite3-sys reads them; this pins
       # the compiled-in options. Ignored in a plain local `cargo test` (#608).
       - name: Bundled SQLite compile options
-        run: cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-persistence --lib -- --ignored --exact persistence::sqlite::tests::bundled_sqlite_omits_virtual_table_modules_and_extension_loading
+        shell: bash
+        run: ./scripts/test-sqlite-build.sh
       # Vendored compass_data is [workspace]-excluded, so `cargo test --workspace`
       # compiles it (as a path dep) but never runs its tests (#494). Test it
       # directly. No telemetry feature or TELEMETRY_ENDPOINT - the crate defines
@@ -312,7 +313,8 @@ jobs:
         # Pass the separator literally so PowerShell forwards it to cargo.
         run: ./scripts/test.ps1 '--' '--skip' 'speleodb::client::tests::live_used_api_calls_with_email_and_token'
       - name: Bundled SQLite compile options
-        run: cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-persistence --lib -- --ignored --exact persistence::sqlite::tests::bundled_sqlite_omits_virtual_table_modules_and_extension_loading
+        shell: bash
+        run: ./scripts/test-sqlite-build.sh
       # Passing a workspace filter skips the wrapper's vendored tests.
       - name: Vendored compass_data tests
         run: cargo test --locked --manifest-path src-tauri/vendor/compass_data/Cargo.toml
