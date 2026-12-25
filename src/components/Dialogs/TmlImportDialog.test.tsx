@@ -781,6 +781,23 @@ describe('TmlImportDialog line selection and placement (#425)', () => {
     });
   });
 
+  it('says a position recorded at another station is applied to the start of this line (#636)', async () => {
+    executeTmlImport.mockResolvedValue(ok([], [1]));
+    const file: TmlFile = {
+      ...twoLines(),
+      geo_coding: { latitude: 21.5, longitude: -85.5, altitude: 0 },
+    };
+    render(<TmlImportDialog tmlFile={file} filePath="/tmp/cave.tml" />);
+
+    expect((await screen.findByTestId('tml-placement-file')) as HTMLInputElement).toBeChecked();
+    // Preselected, so the hint must say what it will do.
+    expect(screen.getByTestId('tml-placement-step')).toHaveTextContent(
+      '21.500000, -85.500000 - recorded at another station in the file. The start of this line will be placed there.'
+    );
+    await clickImport();
+    expect(lastImportArgs()[6]).toEqual({ type: 'zero_datum', latitude: 21.5, longitude: -85.5 });
+  });
+
   it('holds Import while typed coordinates do not parse, and releases it when they do', async () => {
     executeTmlImport.mockResolvedValue(ok([], [1]));
     render(<TmlImportDialog tmlFile={twoLines()} filePath="/tmp/cave.tml" />);
