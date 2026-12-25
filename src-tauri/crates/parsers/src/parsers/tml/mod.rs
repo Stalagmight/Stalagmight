@@ -28,6 +28,7 @@ pub use import_options::{TmlImportOptions, TmlRootPlacement};
 
 mod azimuth;
 mod decode;
+mod geo_coding;
 mod import_options;
 mod linearize;
 mod people;
@@ -1060,22 +1061,20 @@ pub fn parse_tml(path: &Path) -> Result<TmlFile> {
     let mut anomalies = metadata.anomalies;
     anomalies.duplicate_shot_ids = count_duplicate_shot_ids(&raw_shots);
 
+    // From the raw shots, before they are sectioned (#636).
+    let georeference = geo_coding::pick(&raw_shots);
+
     let (mut lines, closures) = build_lines(raw_shots);
 
     // Apply unit conversion before returning
     let mut first_start_absolute_elevation = metadata.first_start_absolute_elevation;
     apply_unit_conversion(&mut lines, &mut first_start_absolute_elevation, unit);
 
-    // Extract geo coding from first shot with non-zero lat/lng
-    let geo_coding = lines
-        .iter()
-        .flat_map(|s| &s.shots)
-        .find(|shot| shot.latitude.abs() > f64::EPSILON || shot.longitude.abs() > f64::EPSILON)
-        .map(|shot| TmlGeoCoding {
-            latitude: shot.latitude,
-            longitude: shot.longitude,
-            altitude: first_start_absolute_elevation,
-        });
+    let geo_coding = georeference.map(|(latitude, longitude)| TmlGeoCoding {
+        latitude,
+        longitude,
+        altitude: first_start_absolute_elevation,
+    });
 
     tracing::info!(
         lines = lines.len(),
@@ -2345,33 +2344,7 @@ mod tests {
             .join("\n"),
         );
 
-        let (raw_shots, metadata) =
-            parse_raw_shots(&xml).unwrap_or_else(|_| (Vec::new(), FileMetadata::default()));
-        let (lines, closures) = build_lines(raw_shots);
-
-        // geo_coding should be populated from propagated GPS
-        let geo_coding = lines
-            .iter()
-            .flat_map(|s| &s.shots)
-            .find(|shot| shot.latitude.abs() > f64::EPSILON || shot.longitude.abs() > f64::EPSILON)
-            .map(|shot| TmlGeoCoding {
-                latitude: shot.latitude,
-                longitude: shot.longitude,
-                altitude: metadata.first_start_absolute_elevation,
-            });
-
-        let tml = TmlFile {
-            cave_name: metadata.cave_name,
-            unit: TmlUnit::Metric,
-            use_magnetic_azimuth: true,
-            first_start_absolute_elevation: 100.0,
-            unrecognized_unit: None,
-            parse_anomalies: None,
-            encoding_warning: None,
-            geo_coding,
-            lines,
-            closures,
-        };
+        let tml = parse_synthetic_tmlu(&xml);
 
         let (configs, _, _) = convert_tml_to_import_configs(&tml, false, false)
             .unwrap_or_else(|_| (Vec::new(), Vec::new(), Vec::new()));
@@ -2388,39 +2361,6 @@ mod tests {
             other => {
                 assert!(false, "Expected ZeroDatum, got {other:?}");
             }
-        }
-    }
-
-    #[test]
-    fn test_geo_coding_extracted_from_propagated_gps() {
-        // TmlFile.geo_coding should be populated from GPS that was on a START shot
-        let xml = wrap_xml(
-            &[
-                tml_shot_xml_gps(0, -1, "START", "Entrance", 20.2, -87.5),
-                tml_shot_xml(1, 0, "REAL", "Entrance"),
-            ]
-            .join("\n"),
-        );
-
-        let (raw_shots, _) =
-            parse_raw_shots(&xml).unwrap_or_else(|_| (Vec::new(), FileMetadata::default()));
-        let (lines, _) = build_lines(raw_shots);
-
-        // geo_coding extraction (same logic as parse_tml)
-        let geo_coding = lines
-            .iter()
-            .flat_map(|s| &s.shots)
-            .find(|shot| shot.latitude.abs() > f64::EPSILON || shot.longitude.abs() > f64::EPSILON)
-            .map(|shot| TmlGeoCoding {
-                latitude: shot.latitude,
-                longitude: shot.longitude,
-                altitude: 100.0,
-            });
-
-        assert!(geo_coding.is_some());
-        if let Some(gc) = &geo_coding {
-            assert!((gc.latitude - 20.2).abs() < f64::EPSILON);
-            assert!((gc.longitude - (-87.5)).abs() < f64::EPSILON);
         }
     }
 

@@ -996,13 +996,24 @@ fn collect_linear_chain(
 /// to still count as "comparable", handing the decision to azimuth continuity.
 const COMPARABLE_LENGTH_RATIO: f64 = 0.8;
 
+/// Relative slack on that comparison, so that rounding never decides it (#636).
+///
+/// A side passage of four 2.0 m shots against a 10.0 m one is exactly at the
+/// limit in metres, but the same shots written in feet add up to a hair under
+/// it: the junction went to a different passage, and the file split into
+/// different lines, by the unit it was saved in. A sum of n terms is off by at
+/// most about n * 1.1e-16 of itself, so this covers rounding on any file while
+/// staying far below any difference a tape can measure (10 nm in 10 m).
+const COMPARABLE_LENGTH_SLACK: f64 = 1e-9;
+
 /// Decide which successor continues the current chain at a branch point (#412).
 ///
 /// The continuation should be the mainline; every other successor defers into
 /// its own "(branch N)" line. The rule is elimination, THEN azimuth - length
 /// never decides on its own:
 /// 1. Eliminate: a candidate below `COMPARABLE_LENGTH_RATIO` (80%) of the
-///    longest downstream length is out. Being longest is not itself a win, so
+///    longest downstream length is out (one AT the limit stays, whatever the
+///    unit rounds it to: `COMPARABLE_LENGTH_SLACK`). Being longest is not itself a win, so
 ///    a candidate 1% longer than its rival does not take the junction on that
 ///    alone.
 /// 2. Choose among the survivors by azimuth continuity: smallest angular
@@ -1056,7 +1067,7 @@ fn choose_continuation(
         .iter()
         .map(|&id| length_of(id))
         .fold(0.0_f64, f64::max);
-    let threshold = longest * COMPARABLE_LENGTH_RATIO;
+    let threshold = longest * COMPARABLE_LENGTH_RATIO * (1.0 - COMPARABLE_LENGTH_SLACK);
 
     let current_azimuth = shot_by_id.get(&current_id).map(|s| s.azimuth);
     let turn_of = |id: i64| -> f64 {
