@@ -121,7 +121,9 @@ impl AppState {
     /// an unanswered upload. An earlier one still unanswered stays recorded too:
     /// the retry's HEAD check can read HEAD == BASE while the server has yet to
     /// land the earlier upload, which can then land under the retry, and it is
-    /// still ours (F4R3-locks-push-5). The oldest go past [`UNANSWERED_KEPT`].
+    /// still ours (F4R3-locks-push-5). The oldest go past [`UNANSWERED_KEPT`],
+    /// counted before this one: an attempt that turns out to have sent nothing is
+    /// taken back, and must not have pushed out one that may have landed (S8).
     pub(super) fn speleodb_note_upload_sent(
         &self,
         generation: u64,
@@ -131,18 +133,18 @@ impl AppState {
     ) {
         self.speleodb_own_uploads_edit(generation, project_id, |record| {
             let unanswered = &mut record.uploads.unanswered;
+            let excess = unanswered.len().saturating_sub(UNANSWERED_KEPT);
+            unanswered.drain(..excess);
             unanswered.push(UnansweredUpload {
                 base,
                 message: message.to_owned(),
             });
-            let excess = unanswered.len().saturating_sub(UNANSWERED_KEPT);
-            unanswered.drain(..excess);
         });
     }
 
     /// The outcome of the upload just sent is known: it made `landed` (a 200
     /// that named it, or a revision the push adopted as its landing), or nothing
-    /// (a 304, a refusal). A landing settles every unanswered upload: BASE moves
+    /// (a 304, a refusal, or a request that was never sent: S8). A landing settles every unanswered upload: BASE moves
     /// to it, and whatever an earlier one made is below it now. Nothing landed
     /// settles only the upload just sent (the last one recorded): an earlier
     /// one may still land, or may be what a 304 matched.

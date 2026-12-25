@@ -801,6 +801,7 @@ mod tests {
         ] {
             let error = SpeleoDbError::Transport {
                 cause,
+                nothing_sent: false,
                 detail: "offline".into(),
             };
             let result = offline_open_result(
@@ -859,10 +860,12 @@ mod tests {
             SpeleoDbError::Io("unreadable".into()),
             SpeleoDbError::Transport {
                 cause: TransportCause::Tls,
+                nothing_sent: false,
                 detail: "certificate".into(),
             },
             SpeleoDbError::Transport {
                 cause: TransportCause::Unknown,
+                nothing_sent: false,
                 detail: "unknown".into(),
             },
         ];
@@ -887,6 +890,7 @@ mod tests {
             &cached_link.project_id,
             &SpeleoDbError::Transport {
                 cause: TransportCause::Refused,
+                nothing_sent: true,
                 detail: "offline".into()
             },
             None
