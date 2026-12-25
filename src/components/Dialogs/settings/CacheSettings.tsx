@@ -13,6 +13,8 @@ import { defaultConfig } from '../../../types/config';
 import { formatNumber } from '../../../i18n/format';
 import { formatCacheBytes as formatBytes } from '../../../utils/formatCacheBytes';
 import { clamp } from '../../../utils/clamp';
+import { cacheProviderRows } from '../../../utils/cacheProviderRows';
+import { useBuiltinTileProviders } from '../../../hooks/useSatelliteImagery';
 
 const MIN_CACHE_SIZE_MB = 100;
 const MAX_CACHE_SIZE_MB = 10000;
@@ -30,6 +32,7 @@ export function CacheSettings({
   panelIdBase,
 }: SettingsCategoryProps) {
   const { t } = useTranslation();
+  const builtins = useBuiltinTileProviders();
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [isLoadingStats, setIsLoadingStats] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
@@ -195,13 +198,18 @@ export function CacheSettings({
               {Object.entries(cacheStats.providers).length > 0 && (
                 <div className="pt-2 border-t border-border">
                   <span className="text-xs text-text-secondary">{t('settings.cache.stats.byProvider')}</span>
-                  {Object.entries(cacheStats.providers).map(([provider, stats]) => (
-                    <div key={provider} className="flex justify-between text-sm mt-1">
-                      <span className="text-text-secondary capitalize">{provider}:</span>
+                  {cacheProviderRows(
+                    cacheStats.providers,
+                    builtins,
+                    config.map.custom_providers ?? [],
+                    t('settings.map.providers.panel.unnamed'),
+                  ).map((row) => (
+                    <div key={row.id} className="flex justify-between text-sm mt-1" data-testid={`cache-provider-${row.id}`}>
+                      <span className="text-text-secondary">{row.label}:</span>
                       <span>
                         {t('settings.cache.stats.providerTiles', {
-                          tiles: formatNumber(Number(stats.tiles)),
-                          size: formatBytes(stats.bytes),
+                          tiles: formatNumber(row.tiles),
+                          size: formatBytes(row.bytes),
                         })}
                       </span>
                     </div>

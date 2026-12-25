@@ -118,7 +118,7 @@ export function ImageryProviders({
           onChange={(value) => (value === ADD_PROVIDER_OPTION ? setAdding(true) : setMap({ satellite_provider: value }))}
           options={options}
           showSelectedIcon
-          className="w-60"
+          className="w-72"
           aria-label={t('settings.map.satellite.provider.aria')}
           data-testid="select-satellite-provider"
           disabled={builtins === null}

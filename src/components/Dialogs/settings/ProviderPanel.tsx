@@ -205,10 +205,9 @@ export function CustomProviderPanel({
           </p>
         </>
       ) : (
-        <>
-          <EndpointFields entry={entry} onChange={edit('url')} error={fieldError('url')} />
+        <EndpointFields entry={entry} onChange={edit('url')} error={fieldError('url')}>
           <KeyField entry={entry} onChange={edit('key')} error={fieldError('key')} help={t('settings.map.providers.editor.key.help')} />
-        </>
+        </EndpointFields>
       )}
 
       <ProviderTest entry={entry} origin={testOrigin} blockedReason={problemText} />

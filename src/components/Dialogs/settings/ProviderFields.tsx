@@ -216,9 +216,10 @@ export function KeyField({
 /**
  * The endpoint of a custom provider: its tile URL, credit, tile size, zoom
  * range and the ArcGIS extras. A preset never shows these: they are its
- * service's.
+ * service's. `children` (the key field) goes above the collapsed extras, so
+ * it never reads as one of them.
  */
-export function EndpointFields({ entry, onChange, error }: EntryFieldProps) {
+export function EndpointFields({ entry, onChange, error, children }: EntryFieldProps & { children?: ReactNode }) {
   const { t } = useTranslation();
   const idBase = useId();
   const [advancedOpen, setAdvancedOpen] = useState(
@@ -340,6 +341,8 @@ export function EndpointFields({ entry, onChange, error }: EntryFieldProps) {
           <p className="text-xs text-text-secondary">{t('settings.map.providers.editor.zoom.help')}</p>
         </div>
       </div>
+
+      {children}
 
       <details
         open={advancedOpen}

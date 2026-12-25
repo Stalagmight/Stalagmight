@@ -985,7 +985,7 @@
           "addOwnKey": "Add {{service}} with your own key",
           "credit": "Credit on the map: {{credit}}",
           "keyHelp": "Sent only to {{host}}, with each tile request. Kept in Stalagmight's settings file on this computer, and never shown on the map or written to the logs.",
-          "getKey": "Get a {{service}} key",
+          "getKey": "Get a key from {{service}}",
           "presetEndpoint": "Tiles come from {{host}}. The endpoint, zoom levels and credit are set for {{service}}, so only the name and key are yours to change."
         },
         "cache": {
@@ -996,8 +996,8 @@
           "builtinDays": "Tiles are kept for up to {{days}} days, the longest {{service}} allows, so the imagery is downloaded as rarely as possible.",
           "builtinHeaders": "Tiles are kept as long as {{service}} allows: until each tile's response says it expires, so the imagery is downloaded as rarely as possible.",
           "presetDays": "{{service}} allows tiles to be kept for up to {{days}} days. You can keep them for less.",
-          "presetHeaders": "{{service}} allows a tile to be kept only until its response says it expires, so a tile can go sooner than the days below. You can keep tiles for less.",
-          "endpoint": "Keep tiles for no longer than the provider's terms allow. A tile is also only stored if its response allows it, and never for longer than it says.",
+          "presetHeaders": "{{service}} tiles are kept only until each tile's response says it expires, which can be sooner than the days below. You can keep tiles for less.",
+          "endpoint": "Keep tiles for no longer than the provider's terms allow. A tile its response says not to store is never stored. One older than its response allows is checked with the provider before it is shown again, or shown as it is while offline.",
           "terms": "{{service}} terms",
           "days": {
             "label": "Keep tiles for at most",
