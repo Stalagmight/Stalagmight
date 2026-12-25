@@ -149,9 +149,14 @@ fn reverify_due(last_verify_at: Option<&str>, now: chrono::DateTime<chrono::Utc>
 /// #202: does `holder` (the project's `active_mutex.user`, if any) match our
 /// authenticated email? Case-insensitive, mirroring the ancestry-recovery email
 /// comparison in `sync.rs` (SpeleoDB may normalise case). A missing holder (lock
-/// cleared) or a missing self-email never matches - i.e. the lock is not ours.
+/// cleared) or a missing self-email never matches - i.e. the lock is not ours. A
+/// blank address is a missing one, and surrounding blanks are ignored, as the
+/// frontend's `emailsMatch` does (#840 S3): the two sides must never disagree on
+/// whose lock it is.
 pub(super) fn lock_held_by_me(holder: Option<&str>, me: Option<&str>) -> bool {
-    matches!((holder, me), (Some(h), Some(m)) if h.eq_ignore_ascii_case(m))
+    let named = |email: &str| !email.trim().is_empty();
+    matches!((holder, me), (Some(h), Some(m))
+        if named(h) && h.trim().to_lowercase() == m.trim().to_lowercase())
 }
 
 /// Is this failure the local-edits refusal - i.e. does it say there is un-pushed
@@ -650,7 +655,7 @@ impl AppState {
         let my_email = self.speleodb_my_email().unwrap_or_default();
         let we_hold_the_lock = self.speleodb_lock_acquired_here(&link.project_id)
             && self.edit_enabled()
-            && lock_holder.is_some_and(|holder| holder.eq_ignore_ascii_case(&my_email));
+            && lock_held_by_me(lock_holder, Some(&my_email));
         match head_with_empty_retry(link.base_commit_sha.as_deref(), || {
             self.speleodb_server_head(endpoint, token, insecure_http, &link.project_id)
         }) {
@@ -2197,6 +2202,20 @@ mod tests {
         assert!(!lock_held_by_me(None, Some("me@example.com")));
         assert!(!lock_held_by_me(Some("me@example.com"), None));
         assert!(!lock_held_by_me(None, None));
+    }
+
+    #[test]
+    fn lock_held_by_me_never_matches_a_blank_address() {
+        // #840 S3: two missing addresses are not the same account. The releases
+        // pass an empty email when none is known, and must then match no holder.
+        assert!(!lock_held_by_me(Some(""), Some("")));
+        assert!(!lock_held_by_me(Some("  "), Some("")));
+        assert!(!lock_held_by_me(Some("me@example.com"), Some(" ")));
+        // Blanks around an address are not part of it (the frontend trims too).
+        assert!(lock_held_by_me(
+            Some(" me@example.com "),
+            Some("ME@example.com")
+        ));
     }
 
     #[test]

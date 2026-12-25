@@ -840,6 +840,34 @@ describe('useSpeleoActions - startEditing falls to the REFUSING answer (#270)', 
   });
 });
 
+// #840 S3: Resume editing told the user that their own address was "currently
+// editing this project". The notice now knows the account, as the one after an open
+// does, and whoever holds the lock is asked again unless somebody else was named.
+describe('useSpeleoActions - whose lock refused Resume editing', () => {
+  it.each([
+    ['our own account, in another case', 'ME@Example.com', 'speleodb.readOnlyNotice.heldByYourAccountRetry', false, 1],
+    ['another account', 'other@example.com', 'speleodb.readOnlyNotice.lockedBy', true, 0],
+    ['nobody it could name', null, 'speleodb.readOnlyNotice.unavailable', true, 1],
+  ] as const)('%s', async (_name, email, key, lockedByOther, asked) => {
+    const refreshLinkStatus = vi.fn(async () => {});
+    useSpeleoReadOnlyNotice.setState({ notice: null });
+    useSpeleoStore.setState({ ...useSpeleoStore.getInitialState(), refreshLinkStatus,
+      session: { loggedIn: true, userEmail: 'me@example.com', endpoint: null } });
+    useSpeleoStore.getState().syncProjectLink(true, '/remote.stalx');
+    invokeIpcMock.mockResolvedValue({ kind: 'locked_by', email });
+    const { result } = renderHook(() => useSpeleoActions());
+    let editing: boolean | undefined;
+    await act(async () => { editing = await result.current.startEditing(); });
+
+    expect(editing).toBe(false);
+    const notice = useSpeleoReadOnlyNotice.getState().notice;
+    expect(notice).toMatchObject({ kind: 'stillReadOnly', message: i18n.t(key, { email }) });
+    expect(notice?.message.toLowerCase()).not.toContain('me@example.com');
+    expect(useSpeleoStore.getState().link).toMatchObject({ editState: 'read-only', lockedByOther });
+    expect(refreshLinkStatus).toHaveBeenCalledTimes(asked);
+  });
+});
+
 /**
  * [#303] The guard that makes every push route safe at once.
  *

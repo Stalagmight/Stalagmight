@@ -1003,6 +1003,29 @@ Resume editing, Start editing and the prompt's Continue editing take the lock as
 before; a lock this run claims (taken here, kept by a close) is resumed by the open
 too.
 
+A refused Resume editing can name the account too: whoever held the lock let go and
+the account's other session took it between the refusal and the holder read. Every
+surface compares the holder with the signed-in address the same way
+(`utils/speleoLockHolder` over `emailsMatch`: case and surrounding blanks ignored;
+`lock_held_by_me` in the backend), so the account is never shown as another editor
+(#840 S3). `lockedByOther` in the link state means exactly "somebody else, or a
+refusal that named nobody", and it is what stops Save Changes from asking for the
+lock:
+
+| Refusal names | `lockHolder` | `lockedByOther` | Save Changes |
+| --- | --- | --- | --- |
+| This account | the address | false | saves here, then asks for the lock again |
+| Another account | the address | true | saves here and says who is editing |
+| Nobody | the last known other editor, else none | true, until a status answers | saves here and says someone else is editing |
+
+A matching address opens nothing: the project stays read-only, with no lock claim,
+until an acquire succeeds. When the session's address is learned after the holder,
+the store decides again. After a refusal that named this account or nobody, the app
+reads the status once, so the tab shows what SpeleoDB says now. A status that did not
+hear from SpeleoDB (offline, a server error) is no answer: what was known about the
+holder stands, worded as last known while offline, and a server error never reads as
+"Ready for editing".
+
 ## Edit gate and lock claims
 
 The edit gate is not a stored flag. It is derived, on every read, from what is
