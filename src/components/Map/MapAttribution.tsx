@@ -143,6 +143,12 @@ interface MapAttributionProps {
    */
   unavailable?: ProviderProblem | null;
   /**
+   * Whether the unavailable chip opens Settings > Map. Off inside a dialog (the
+   * import Line Preview): opening Settings there would replace the dialog and
+   * lose its progress, so the chip only says where to fix it.
+   */
+  linkToSettings?: boolean;
+  /**
    * Whether imagery is currently drawn. Attribution is required exactly as long
    * as the imagery is visible, so this must track the layer, not the map.
    */
@@ -176,6 +182,7 @@ interface MapAttributionProps {
 export function MapAttribution({
   provider = DEFAULT_PROVIDER,
   unavailable = null,
+  linkToSettings = true,
   visible,
   variant = 'auto',
   className = '',
@@ -248,17 +255,27 @@ export function MapAttribution({
     const reason = t(`map.attribution.unavailable.${unavailable}`, {
       defaultValue: t('map.attribution.unavailable.generic'),
     });
+    const next = t(linkToSettings
+      ? 'map.attribution.unavailable.openSettings'
+      : 'map.attribution.unavailable.laterInSettings');
+    const chipClass = `flex h-5 items-center gap-1 rounded-tl border-l border-t px-2 ${CHIP_SURFACE} ${CHIP_TEXT}`;
     return (
       <div ref={wrapperRef} className={className} style={style} data-testid="map-attribution">
-        <Tooltip content={<span data-testid="map-imagery-unavailable-reason">{reason}</span>} openDelayMs={HOVER_OPEN_MS} closeDelayMs={HOVER_CLOSE_MS}>
-          <button
-            type="button"
-            onClick={() => openDialog('settings', { initialCategory: 'map' })}
-            className={`flex h-5 items-center gap-1 rounded-tl border-l border-t px-2 ${CHIP_SURFACE} ${CHIP_TEXT} hover:text-text-primary`}
-            data-testid="map-imagery-unavailable"
-          >
-            {t('map.attribution.unavailable.label')}
-          </button>
+        <Tooltip content={<span data-testid="map-imagery-unavailable-reason">{`${reason} ${next}`}</span>} openDelayMs={HOVER_OPEN_MS} closeDelayMs={HOVER_CLOSE_MS}>
+          {linkToSettings ? (
+            <button
+              type="button"
+              onClick={() => openDialog('settings', { initialCategory: 'map' })}
+              className={`${chipClass} hover:text-text-primary`}
+              data-testid="map-imagery-unavailable"
+            >
+              {t('map.attribution.unavailable.label')}
+            </button>
+          ) : (
+            <span className={chipClass} data-testid="map-imagery-unavailable" tabIndex={0}>
+              {t('map.attribution.unavailable.label')}
+            </span>
+          )}
         </Tooltip>
       </div>
     );

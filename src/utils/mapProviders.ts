@@ -59,7 +59,9 @@ export function customProviderProblem(entry: CustomTileProviderConfig): Provider
 
 /** The host a template points at, for display (never includes the query). */
 export function providerHost(urlTemplate: string): string {
-  return /^https?:\/\/([^/?#]*)/i.exec(urlTemplate.trim())?.[1] ?? '';
+  const authority = /^https?:\/\/([^/?#]*)/i.exec(urlTemplate.trim())?.[1] ?? '';
+  // Never show `user:password@`: the host is printed in the provider list.
+  return authority.slice(authority.lastIndexOf('@') + 1);
 }
 
 /** A fresh, collision-free custom provider id. */
@@ -92,7 +94,7 @@ export function blankCustomProvider(id: string): CustomTileProviderConfig {
 }
 
 /**
- * A starting point the Add form offers. `licenseNotice` marks a service the
+ * A starting point the Add form offers. `licensor` marks a service the
  * app may not use on the user's behalf: the form then asks the user to confirm
  * they are licensed before the provider can be added.
  */
@@ -104,6 +106,8 @@ export interface ProviderTemplate {
   fields: Omit<CustomTileProviderConfig, 'id'>;
   /** The licensor whose terms the user must confirm, or `null`. */
   licensor: string | null;
+  /** i18n key of what the license box says, when `licensor` is set. */
+  licenseKey: string | null;
   /** Where the user can read those terms. */
   termsUrl: string | null;
 }
@@ -134,6 +138,7 @@ const ESRI_WORLD_IMAGERY: ProviderTemplate = {
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tilemap/{z}/{y}/{x}/128/128?f=json',
   },
   licensor: 'Esri',
+  licenseKey: 'settings.map.providers.license.esri',
   termsUrl: 'https://www.esri.com/en-us/legal/terms/full-master-agreement',
 };
 
@@ -142,6 +147,7 @@ const BLANK: ProviderTemplate = {
   labelKey: 'settings.map.providers.templates.blank',
   fields: (({ id: _id, ...rest }) => rest)(blankCustomProvider('')),
   licensor: null,
+  licenseKey: null,
   termsUrl: null,
 };
 

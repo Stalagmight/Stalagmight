@@ -114,9 +114,12 @@ test.describe('Imagery providers', () => {
     await expect(page.getByTestId('map-provider-url')).toHaveValue(/server\.arcgisonline\.com/);
     await expect(page.getByTestId('map-provider-license')).toContainText('Stalagmight does not include Esri World Imagery');
     await expect(page.getByTestId('map-provider-save')).toBeDisabled();
+    // Test would contact Esri too, so it waits for the same confirmation.
+    await expect(page.getByTestId('map-provider-test')).toBeDisabled();
 
     await page.getByTestId('map-provider-license-confirm').check();
     await expect(page.getByTestId('map-provider-save')).toBeEnabled();
+    await expect(page.getByTestId('map-provider-test')).toBeEnabled();
     await page.getByTestId('map-provider-save').click();
     await expect(page.locator('[data-testid^="map-provider-row-custom-"]')).toContainText('Esri World Imagery');
   });

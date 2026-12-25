@@ -516,6 +516,21 @@ describe('MapAttribution', () => {
       expect(openDialog).toHaveBeenCalledWith('settings', { initialCategory: 'map' });
     });
 
+    it('inside a dialog, does not open Settings over it and says where to fix it instead', async () => {
+      const user = userEvent.setup();
+      const openDialog = vi.fn();
+      useUIStore.setState({ openDialog } as Partial<ReturnType<typeof useUIStore.getState>>);
+      render(<MapAttribution visible unavailable="no_token" linkToSettings={false} />);
+      const chip = screen.getByTestId('map-imagery-unavailable');
+      expect(chip.tagName).not.toBe('BUTTON');
+      await user.click(chip);
+      expect(openDialog).not.toHaveBeenCalled();
+      await user.hover(chip);
+      expect(await screen.findByTestId('map-imagery-unavailable-reason')).toHaveTextContent(
+        'after closing this dialog',
+      );
+    });
+
     it('renders nothing while satellite is off', () => {
       render(<MapAttribution visible={false} unavailable="no_token" />);
       expect(screen.queryByTestId('map-attribution')).not.toBeInTheDocument();

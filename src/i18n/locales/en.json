@@ -973,7 +973,7 @@
         "inUse": "In use",
         "incomplete": "Incomplete",
         "unavailable": "Unavailable",
-        "empty": "No providers added.",
+        "empty": "No providers of your own yet.",
         "add": "Add provider",
         "edit": "Edit",
         "remove": "Remove",
@@ -996,7 +996,7 @@
           "esri": "Esri World Imagery"
         },
         "license": {
-          "body": "Stalagmight does not include {{name}}. Add it only if you have a {{licensor}} license, such as an ArcGIS account or agreement, that covers using its imagery in Stalagmight.",
+          "esri": "Stalagmight does not include Esri World Imagery. Add it only if you have an Esri license, such as an ArcGIS account or agreement, that covers using its imagery in Stalagmight.",
           "terms": "{{licensor}} terms",
           "confirm": "My {{licensor}} license covers this use"
         },
@@ -1005,10 +1005,11 @@
           "titleEdit": "Edit imagery provider",
           "name": {
             "label": "Name",
-            "placeholder": "Agency orthophotos"
+            "placeholder": "e.g. Agency orthophotos"
           },
           "url": {
             "label": "Tile URL",
+            "placeholder": "e.g. https://tiles.example.com/{z}/{x}/{y}.jpg?key={api_key}",
             "help": "Use {z}, {x} and {y} for the tile, or {-y} for a TMS service. Put {api_key} where the key goes."
           },
           "key": {
@@ -1020,7 +1021,7 @@
           "attribution": {
             "label": "Credit on the map",
             "help": "Shown on the map over the imagery. Most providers require one.",
-            "placeholder": "© Imagery provider"
+            "placeholder": "e.g. © Imagery provider"
           },
           "tileSize": {
             "label": "Tile size",
@@ -1058,7 +1059,11 @@
           "saveAdd": "Add provider",
           "saveEdit": "Done",
           "confirmLicenseFirst": "Confirm your license first.",
-          "testAt": "Tile {{z}}/{{x}}/{{y}}, at {{latitude}}, {{longitude}}",
+          "testAt": "Tested one tile at zoom {{z}}, over {{latitude}}, {{longitude}} ({{where}}).",
+          "testWhere": {
+            "project": "the open project",
+            "origin": "the satellite GPS origin"
+          },
           "previewAlt": "Test tile from {{name}}",
           "testResult": {
             "ok": "The provider sent imagery.",
@@ -2815,13 +2820,15 @@
       "collapsed": "by {{source}}",
       "unavailable": {
         "label": "Satellite imagery unavailable",
-        "generic": "The selected imagery provider cannot be used. Click to choose another in Settings > Map.",
-        "no_token": "This build of Stalagmight has no Mapbox access token. Click to add an imagery provider you may use in Settings > Map.",
-        "missing_name": "The selected imagery provider is incomplete. Click to fix it in Settings > Map.",
-        "missing_url": "The selected imagery provider has no tile URL. Click to fix it in Settings > Map.",
-        "bad_scheme": "The selected imagery provider's tile URL is not a web address. Click to fix it in Settings > Map.",
-        "missing_placeholders": "The selected imagery provider's tile URL lacks {z}, {x} or {y}. Click to fix it in Settings > Map.",
-        "missing_key": "The selected imagery provider needs an API key. Click to add it in Settings > Map."
+        "openSettings": "Click to open Settings > Map.",
+        "laterInSettings": "You can fix this in Settings > Map after closing this dialog.",
+        "generic": "The selected imagery provider cannot be used.",
+        "no_token": "This build of Stalagmight has no Mapbox access token, so Mapbox imagery cannot load. You can add an imagery provider you are allowed to use.",
+        "missing_name": "The selected imagery provider has no name.",
+        "missing_url": "The selected imagery provider has no tile URL.",
+        "bad_scheme": "The selected imagery provider's tile URL is not a web address.",
+        "missing_placeholders": "The selected imagery provider's tile URL lacks {z}, {x} or {y}.",
+        "missing_key": "The selected imagery provider needs an API key."
       }
     },
     "readOnlyPill": {

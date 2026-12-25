@@ -44,11 +44,43 @@ export function resetBuiltinTileProviders(): void {
   builtinsValue = null;
 }
 
+/**
+ * What a surface assumes when the backend could not be asked: the default
+ * built-in provider, available. The map already draws it on that assumption
+ * while the answer is pending (`resolveSatelliteImagery`); this keeps Settings
+ * usable too. Not stored, so the next mount asks again.
+ */
+function assumedBuiltins(): TileProviderInfo[] {
+  const tiles = getTileConfig(DEFAULT_PROVIDER);
+  const credit = PROVIDER_ATTRIBUTION[DEFAULT_PROVIDER];
+  return [{
+    name: DEFAULT_PROVIDER,
+    display_label: 'Mapbox Satellite',
+    attribution: tiles.attribution,
+    attribution_links: credit?.links ?? [],
+    attribution_logo: credit?.logo ?? null,
+    attribution_notice: credit?.notice ?? null,
+    attribution_url: credit?.noticeUrl ?? null,
+    tile_size: tiles.tileSize,
+    min_zoom: tiles.minZoom,
+    max_zoom: tiles.maxZoom,
+    content_type_hint: 'image/jpeg',
+    custom: false,
+    available: true,
+    problem: null,
+  }];
+}
+
 /** The built-in providers, or `null` until the backend has answered. */
 export function useBuiltinTileProviders(): TileProviderInfo[] | null {
   const [providers, setProviders] = useState<TileProviderInfo[] | null>(builtinsValue);
   useEffect(() => {
-    if (builtinsValue) return;
+    // Answered between the first render and this effect (another surface
+    // asked): take it, or this instance would wait for nothing.
+    if (builtinsValue) {
+      setProviders(builtinsValue);
+      return;
+    }
     let active = true;
     loadBuiltinTileProviders()
       .then((value) => {
@@ -56,6 +88,7 @@ export function useBuiltinTileProviders(): TileProviderInfo[] | null {
       })
       .catch((error) => {
         console.error('[useBuiltinTileProviders] Failed to load tile providers:', error);
+        if (active) setProviders(assumedBuiltins());
       });
     return () => {
       active = false;
@@ -110,12 +143,13 @@ export function resolveSatelliteImagery(
   }
 
   const info = builtins?.find((p) => p.name === providerId) ?? null;
-  if (!builtins) {
-    // Not answered yet (or the call failed). A compiled-in provider draws
-    // straight away from the compiled-in defaults, so the first paint does not
-    // wait on the IPC and a failed call does not leave the map blank; if this
-    // build turns out to have no token, the backend answers its tile requests
-    // locally with a 401 and the answer, once in, removes the layer.
+  // Not answered yet (or the call failed), or - never in a real build - an
+  // answer without the default provider. A compiled-in provider draws straight
+  // away from the compiled-in defaults, so the first paint does not wait on the
+  // IPC and a failed call does not leave the map blank; if this build turns
+  // out to have no token, the backend answers its tile requests locally with a
+  // 401 and the answer, once in, removes the layer.
+  if (!builtins || (!info && providerId === DEFAULT_PROVIDER)) {
     const known = providerId in PROVIDER_ATTRIBUTION;
     return {
       providerId,

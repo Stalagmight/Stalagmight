@@ -48,8 +48,8 @@ export function MapProvidersSection({
   const selected = config.map.satellite_provider;
   const atLimit = custom.length >= MAX_CUSTOM_PROVIDERS;
   const testOrigin = zeroDatumGps
-    ? { latitude: zeroDatumGps.latitude, longitude: zeroDatumGps.longitude }
-    : config.map.satellite_gps_origin;
+    ? { latitude: zeroDatumGps.latitude, longitude: zeroDatumGps.longitude, source: 'project' as const }
+    : { ...config.map.satellite_gps_origin, source: 'origin' as const };
 
   const setProviders = (next: CustomTileProviderConfig[], provider = selected) => {
     onChange({ map: { ...config.map, custom_providers: next, satellite_provider: provider } });

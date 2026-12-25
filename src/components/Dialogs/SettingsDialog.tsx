@@ -118,6 +118,9 @@ export function getCategoryDefaults(
           shot: { ...defaultConfig.map.shot },
           snap: { ...defaultConfig.map.snap },
           animation: { ...defaultConfig.map.animation },
+          // The user's own imagery providers (and their API keys) are data,
+          // not preferences, like the DPV rig above: a reset keeps them.
+          custom_providers: (current?.map.custom_providers ?? []).map((p) => ({ ...p })),
         },
       };
     case 'validation':

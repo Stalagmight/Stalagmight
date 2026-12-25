@@ -107,9 +107,13 @@ Rules (enforced on save by `normalize_custom_providers`, mirrored in the form by
 - An unknown `satellite_provider` (a removed provider, or `esri` from an older
   config) falls back to Mapbox on load.
 
-**Privacy.** The key lives in `config.toml`, which the app writes with mode
-`0600` on Linux and macOS (and keeps whatever mode the file already had). It
-is never sent to the frontend's map layers: MapLibre only sees
+**Privacy.** The key lives in `config.toml`. On Linux and macOS the app
+creates that file with mode `0600`, and otherwise keeps the mode an existing
+file has; while any provider holds a key it writes the file `0600` even over a
+wider one (`save_with_general`'s `private_general`), so a config an older build
+left `0664` stops being group-readable at the first save. On Windows the file
+inherits the per-user profile directory's ACL. The key is never sent to the
+frontend's map layers: MapLibre only sees
 `stalagmight-tiles://<id>/{z}/{y}/{x}?r=<revision>`, and the backend resolves
 the URL and key per request. Logs carry the host only, and errors are redacted
 (`TileProvider::redact`, raw and percent-encoded). Telemetry reports every
@@ -117,10 +121,16 @@ custom provider under the one name `custom`, never its id, host or name.
 
 **Editing.** `?r=<revision>` is a hash of the fields that change what tiles a
 provider returns (URL, key, size, zoom range, tilemap), so an edit gives
-MapLibre a new URL and it drops the tiles it holds. On save the backend also
-deletes the cached tiles and tilemaps of every provider that was removed or
-whose tiles changed, and at startup it drops cache rows of providers that no
-longer exist.
+MapLibre a new URL and it drops the tiles it holds. The backend's tile and
+tilemap caches key a custom provider on its *namespace*, `<id>@<revision>`
+(`CustomTileProviderConfig::tile_namespace`; the same fields without the key,
+so no hash of a key is stored), not on its id. A re-pointed provider therefore
+starts empty, and a tile fetched for the old definition is never served for
+the new one: not when the cache was off at the edit, not for a request still
+in flight, and not after a hand edit and Reload. Old namespaces are only disk
+space; a settings save or reload deletes them right away
+(`retired_tile_namespaces`), and every startup drops every namespace no
+provider uses (`known_cache_namespaces`).
 
 **Testing.** The editor's Test button calls `test_tile_provider` with the
 entry as typed. It fetches one tile at zoom 15 (clamped to the entry's range)

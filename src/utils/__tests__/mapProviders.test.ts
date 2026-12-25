@@ -97,6 +97,11 @@ describe('helpers', () => {
 });
 
 describe('resolveSatelliteImagery', () => {
+  it('terminates on an answer that lists no provider at all', () => {
+    expect(resolveSatelliteImagery('mapbox', [], []).tileConfig).not.toBeNull();
+    expect(resolveSatelliteImagery('gone', [], []).providerId).toBe('mapbox');
+  });
+
   it('draws Mapbox from the compiled-in defaults before the backend answers', () => {
     const imagery = resolveSatelliteImagery('mapbox', [], null);
     expect(imagery.available).toBe(true);

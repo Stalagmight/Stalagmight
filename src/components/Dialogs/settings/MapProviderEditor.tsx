@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { DialogWrapper } from '../DialogWrapper';
@@ -27,7 +27,15 @@ const PROBLEM_FIELD: Record<Exclude<ProviderProblem, 'no_token'>, 'name' | 'url'
 };
 
 const INPUT_CLASS =
-  'w-full px-2 py-1 bg-panel border border-border rounded text-sm focus:outline-none focus:ring-1 focus:ring-accent';
+  'w-full px-2 py-1 bg-panel border border-border rounded text-sm placeholder:text-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent';
+
+/** Where Test asks for a tile, and what that place is. */
+export interface TestOrigin {
+  latitude: number;
+  longitude: number;
+  /** `project`: the open project's zero datum; `origin`: the satellite GPS origin. */
+  source: 'project' | 'origin';
+}
 
 type TestState =
   | { kind: 'idle' }
@@ -41,7 +49,7 @@ export interface MapProviderEditorProps {
   /** `true` when adding: offers the templates and "use this provider". */
   isNew: boolean;
   /** Where the Test button asks for a tile (the project's location, else the GPS origin). */
-  testOrigin: { latitude: number; longitude: number };
+  testOrigin: TestOrigin;
   onCancel: () => void;
   /** `useNow`: also select the provider for satellite imagery. */
   onSave: (entry: CustomTileProviderConfig, useNow: boolean) => void;
@@ -74,6 +82,56 @@ function Field({
         help && <p className="text-xs text-text-secondary">{help}</p>
       )}
     </div>
+  );
+}
+
+/**
+ * A zoom level box. It keeps what is typed and only commits (clamped to
+ * `min`..`max`) on blur or Enter: clamping each keystroke turned "18" typed
+ * over a lowest level of 5 into 5, then 24.
+ */
+function ZoomInput({
+  id,
+  value,
+  min,
+  max,
+  onCommit,
+  ariaLabel,
+  testId,
+}: {
+  id?: string;
+  value: number;
+  min: number;
+  max: number;
+  onCommit: (value: number) => void;
+  ariaLabel: string;
+  testId: string;
+}) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const commit = () => {
+    const n = Number.parseInt(text, 10);
+    const next = Number.isNaN(n) ? value : Math.max(min, Math.min(n, max));
+    setText(String(next));
+    if (next !== value) onCommit(next);
+  };
+  return (
+    <input
+      id={id}
+      type="number"
+      inputMode="numeric"
+      min={min}
+      max={max}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
+        if (e.key === 'Enter') commit();
+      }}
+      className={`${INPUT_CLASS} w-16 text-right`}
+      aria-label={ariaLabel}
+      data-testid={testId}
+    />
   );
 }
 
@@ -118,6 +176,11 @@ export function MapProviderEditor({ initial, isNew, testOrigin, onCancel, onSave
     if (!previewUrl) return;
     return () => URL.revokeObjectURL(previewUrl);
   }, [previewUrl]);
+  // A Test still running when the form closes must not mint a Blob URL that
+  // nothing would revoke: its answer no longer belongs to any run.
+  useEffect(() => () => {
+    testRun.current += 1;
+  }, []);
 
   /** Edit one field. The last test result no longer describes the entry. */
   const update = (patch: Partial<CustomTileProviderConfig>, field?: string) => {
@@ -232,7 +295,7 @@ export function MapProviderEditor({ initial, isNew, testOrigin, onCancel, onSave
               {needsLicense && template.licensor && (
                 <div className="p-3 bg-warning-10 border border-warning-20 rounded text-sm space-y-2" data-testid="map-provider-license">
                   <p className="text-text-primary">
-                    {t('settings.map.providers.license.body', { name: template.fields.name, licensor: template.licensor })}{' '}
+                    {template.licenseKey && t(template.licenseKey)}{' '}
                     {template.termsUrl && (
                       <a
                         href={template.termsUrl}
@@ -282,7 +345,7 @@ export function MapProviderEditor({ initial, isNew, testOrigin, onCancel, onSave
               id={ids.url}
               type="url"
               value={entry.url_template}
-              placeholder="https://tiles.example.com/{z}/{x}/{y}.jpg?key={api_key}"
+              placeholder={t('settings.map.providers.editor.url.placeholder')}
               onChange={(e) => update({ url_template: e.target.value }, 'url')}
               className={`${INPUT_CLASS} font-mono text-xs`}
               autoComplete="off"
@@ -354,35 +417,23 @@ export function MapProviderEditor({ initial, isNew, testOrigin, onCancel, onSave
                 {t('settings.map.providers.editor.zoom.label')}
               </label>
               <div className="flex items-center gap-2 text-sm">
-                <input
+                <ZoomInput
                   id={ids.minZoom}
-                  type="number"
-                  inputMode="numeric"
+                  value={entry.min_zoom}
                   min={0}
                   max={entry.max_zoom}
-                  value={entry.min_zoom}
-                  onChange={(e) => {
-                    const n = Number.parseInt(e.target.value, 10);
-                    if (!Number.isNaN(n)) update({ min_zoom: Math.max(0, Math.min(n, entry.max_zoom)) });
-                  }}
-                  className={`${INPUT_CLASS} w-16 text-right`}
-                  aria-label={t('settings.map.providers.editor.zoom.minAria')}
-                  data-testid="map-provider-min-zoom"
+                  onCommit={(n) => update({ min_zoom: n })}
+                  ariaLabel={t('settings.map.providers.editor.zoom.minAria')}
+                  testId="map-provider-min-zoom"
                 />
                 <span className="text-text-secondary">{t('settings.map.providers.editor.zoom.to')}</span>
-                <input
-                  type="number"
-                  inputMode="numeric"
+                <ZoomInput
+                  value={entry.max_zoom}
                   min={entry.min_zoom}
                   max={MAX_CUSTOM_ZOOM}
-                  value={entry.max_zoom}
-                  onChange={(e) => {
-                    const n = Number.parseInt(e.target.value, 10);
-                    if (!Number.isNaN(n)) update({ max_zoom: Math.max(entry.min_zoom, Math.min(n, MAX_CUSTOM_ZOOM)) });
-                  }}
-                  className={`${INPUT_CLASS} w-16 text-right`}
-                  aria-label={t('settings.map.providers.editor.zoom.maxAria')}
-                  data-testid="map-provider-max-zoom"
+                  onCommit={(n) => update({ max_zoom: n })}
+                  ariaLabel={t('settings.map.providers.editor.zoom.maxAria')}
+                  testId="map-provider-max-zoom"
                 />
               </div>
               <p className="text-xs text-text-secondary">{t('settings.map.providers.editor.zoom.help')}</p>
@@ -461,30 +512,35 @@ export function MapProviderEditor({ initial, isNew, testOrigin, onCancel, onSave
             </label>
           )}
 
-          <TestOutcome state={test} name={entry.name} origin={testOrigin} />
+          {/* Pinned to the bottom of the scrolling body, with the last Test
+              result above the buttons: the form is taller than most windows,
+              and a result that landed below the fold looked like no answer. */}
+          <div className="sticky -bottom-4 -mx-4 -mb-4 space-y-3 border-t border-border bg-panel px-4 py-3" data-testid="map-provider-footer">
+            <TestOutcome state={test} name={entry.name} origin={testOrigin} />
 
-          <div className="flex flex-wrap justify-end gap-2 pt-4 border-t border-border">
-            <Button variant="secondary" onClick={requestClose} data-testid="map-provider-cancel">
-              {t('settings.map.providers.editor.cancel')}
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => void runTest()}
-              disabled={!!problem || test.kind === 'testing'}
-              title={problemText ?? undefined}
-              data-testid="map-provider-test"
-            >
-              {test.kind === 'testing' ? t('settings.map.providers.editor.testing') : t('settings.map.providers.editor.test')}
-            </Button>
-            <Button
-              variant="primary"
-              onClick={save}
-              disabled={!!blockedReason}
-              title={blockedReason ?? undefined}
-              data-testid="map-provider-save"
-            >
-              {t(isNew ? 'settings.map.providers.editor.saveAdd' : 'settings.map.providers.editor.saveEdit')}
-            </Button>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="secondary" onClick={requestClose} data-testid="map-provider-cancel">
+                {t('settings.map.providers.editor.cancel')}
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => void runTest()}
+                disabled={!!blockedReason || test.kind === 'testing'}
+                title={blockedReason ?? undefined}
+                data-testid="map-provider-test"
+              >
+                {test.kind === 'testing' ? t('settings.map.providers.editor.testing') : t('settings.map.providers.editor.test')}
+              </Button>
+              <Button
+                variant="primary"
+                onClick={save}
+                disabled={!!blockedReason}
+                title={blockedReason ?? undefined}
+                data-testid="map-provider-save"
+              >
+                {t(isNew ? 'settings.map.providers.editor.saveAdd' : 'settings.map.providers.editor.saveEdit')}
+              </Button>
+            </div>
           </div>
         </div>
       )}
@@ -500,7 +556,7 @@ function TestOutcome({
 }: {
   state: TestState;
   name: string;
-  origin: { latitude: number; longitude: number };
+  origin: TestOrigin;
 }) {
   const { t } = useTranslation();
   if (state.kind === 'idle' || state.kind === 'testing') return null;
@@ -528,7 +584,7 @@ function TestOutcome({
         <img
           src={previewUrl}
           alt={t('settings.map.providers.editor.previewAlt', { name })}
-          className="h-32 w-32 shrink-0 rounded border border-border object-cover"
+          className="h-24 w-24 shrink-0 rounded border border-border object-cover"
           data-testid="map-provider-test-preview"
         />
       )}
@@ -537,10 +593,9 @@ function TestOutcome({
         <p className="text-xs text-text-secondary">
           {t('settings.map.providers.editor.testAt', {
             z: result.z,
-            x: result.x,
-            y: result.y,
             latitude: origin.latitude.toFixed(4),
             longitude: origin.longitude.toFixed(4),
+            where: t(`settings.map.providers.editor.testWhere.${origin.source}`),
           })}
         </p>
       </div>

@@ -1161,6 +1161,7 @@ export default function LinePreview({
         visible={!!gpsOrigin}
         provider={imagery.providerId}
         unavailable={imagery.available ? null : imagery.problem}
+        linkToSettings={false}
         variant="compact"
         className="absolute bottom-1 right-1 z-10"
       />
