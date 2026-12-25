@@ -1540,9 +1540,10 @@ inducer silently passes. Use uid-independent inducers instead:
 
 - **Generic "cannot save":** point `file_path` at a **missing parent directory**:
   the save refuses with `FS_PATH_NOT_FOUND` before it writes anything.
-- **A failing write:** squat a **directory at the `<file>.tmp` path** (parent
-  present): `write_atomic` cannot remove or create its temp, the save fails at
-  its first step, and the file is untouched.
+- **A failing write:** squat a **directory at the legacy `<file>.tmp` path**
+  (parent present): `write_atomic` checks for an obstacle directory at that
+  legacy path before creating its unique sibling temp, refuses immediately with
+  a `CreateTemp` error, and leaves the file untouched.
 - **A changed file:** rewrite the project file behind the app (other bytes, or
   truncate it, or delete it): the guard refuses with `EXTERNALLY_MODIFIED`.
 

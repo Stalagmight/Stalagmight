@@ -50,10 +50,12 @@ pnpm exec vitest run                                      # not "pnpm test": it 
 pnpm test:ui                                              # only the specs your change affects
 pnpm lint:e2e-parallel
 pnpm lint:pw-timing:test
-pnpm lint:rust-file-size
-pnpm lint:ts-file-size
-pnpm lint:private-leaks
+pnpm lint:rust-file-size:test && pnpm lint:rust-file-size
+pnpm lint:ts-file-size:test && pnpm lint:ts-file-size
+pnpm lint:private-leaks:test && pnpm lint:private-leaks
 pnpm lint:third-party:test && pnpm lint:third-party      # regen: pnpm gen:third-party
+pnpm lint:updater-pubkey:test && pnpm lint:updater-pubkey
+pnpm gen:updater-manifest:test
 pnpm lint:readonly-gates:test && pnpm lint:readonly-gates
 pnpm lint:test-ids:test && pnpm lint:test-ids
 pnpm lint:no-em-dash:test && pnpm lint:no-em-dash
@@ -61,6 +63,7 @@ cargo fmt --manifest-path src-tauri/Cargo.toml --check
 for m in src-tauri/crates/*/Cargo.toml; do cargo fmt --manifest-path "$m" --check; done   # CI runs this loop, not --all
 TELEMETRY_ENDPOINT=http://localhost/dummy cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --features telemetry --all-targets
 TELEMETRY_ENDPOINT=http://localhost/dummy cargo test --manifest-path src-tauri/Cargo.toml --workspace --features telemetry
+git diff --exit-code src-tauri/bindings && test -z "$(git ls-files --others --exclude-standard src-tauri/bindings)"
 for v in compass_data igrf; do cargo test --locked --manifest-path src-tauri/vendor/$v/Cargo.toml; done
 ```
 

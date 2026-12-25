@@ -17,13 +17,17 @@ User action → telemetry.ts (batch counts) → IPC → Rust TelemetryCollector
 **Frontend** (`src/utils/telemetry.ts`): Batches event counts in memory, flushes
 to Rust every 60 seconds.
 
-**Backend** (`src-tauri/crates/telemetry/src/telemetry/mod.rs`): Aggregates counts per session, flushes
-to the configured telemetry endpoint every 60 seconds. Buffers to
-`<app-local-data-dir>/telemetry-buffer/*.json` when offline (the per-app data
-dir - see the path tables in [configuration.md](configuration.md)). The buffer
-is capped at 100 payload files; beyond that the oldest are dropped, so a very
-long offline stretch loses its oldest usage counts rather than growing the
-directory without bound.
+**Backend** (`src-tauri/crates/telemetry/src/telemetry/mod.rs`): Aggregates counts
+per session on a 60-second background tick (`start_periodic_flush`). It flushes
+every 60 seconds when action events are pending (or while retrying after an
+earlier buffered failure), whereas batches containing only low-frequency events
+(`dwell.*` timers and `command.get_network_status` polling) wait up to 10
+minutes (10 ticks) before flushing. Buffers to
+`<app-local-data-dir>/telemetry-buffer/<millis>-<n>.json` (uncompressed JSON,
+mode `0600` on Unix) when offline (the per-app data dir - see the path tables
+in [configuration.md](configuration.md)). The buffer is capped at 100 payload
+files; beyond that the oldest are dropped, so a very long offline stretch loses
+its oldest usage counts rather than growing the directory without bound.
 
 **Feature-gated**: All Rust telemetry is behind `#[cfg(feature = "telemetry")]`.
 When disabled, all methods are zero-cost no-ops eliminated by the compiler.
@@ -39,8 +43,10 @@ prompted on first launch via `TelemetryOptInDialog`.
 Sent with `Content-Type: application/json` and `Content-Encoding: gzip`. Event
 names are sent **verbatim** as a `{name: count}` map - there is no numeric ID
 registry on the wire, so a new event can never be silently dropped by an older
-worker. This is also the on-disk buffer format, so the wire and buffer formats
-are identical (no re-encoding on retry).
+worker. On disk, offline buffers store the same v3 schema as **uncompressed**
+JSON (`<millis>-<n>.json`); on retry (`send_buffered`), each buffered file is
+parsed back into `TelemetryPayload` and re-serialized and gzipped by
+`send_payload` for transmission.
 
 ```json
 {

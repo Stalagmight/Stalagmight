@@ -15,8 +15,9 @@ at the bottom.
 **Top bar**
 
 1. **Menu**: see [the menu](#the-menu) below.
-2. **Import**: add data from a `.dmp` file from an MNemo. See
-   [DMP import](dmp-import.md).
+2. **Import**: add data from a `.dmp` file from an MNemo, or pick a `.stalx`
+   project to open it or add its data to the current project in one undoable
+   step. See [DMP import](dmp-import.md).
 3. **Undo** (`Ctrl+Z`)
 4. **Redo** (`Ctrl+Y` or `Ctrl+Shift+Z`)
 5. **Survey** / **Plan** / **Export**: edit the survey, plan a dive, or export
@@ -95,23 +96,28 @@ SpeleoDB project**.
   it with **Choose visible columns** (the eye icon). The **Line** and **Shot**
   columns of the **Shots** view, also hidden at first, show the line's name
   and `from → to`.
-- Hover over **Undo** or **Redo** to list recent steps; click one to undo or
-  redo back to it.
-- The map pans when you drag it and zooms with the scroll wheel, whatever the
-  tool. **Pan** and **Zoom** tools can be added to the toolbar with **Show
-  navigation tools** in Settings.
+- Hover over **Undo** or **Redo**, or click its small arrow, to list recent
+  steps; click one to undo or redo back to it.
+- The scroll wheel zooms the map under every tool. Dragging pans the map under
+  most tools, except in two modes: **Zoom** draws a zoom box, and
+  [placement mode](placement-mode.md) drops the line on press (hold `Ctrl` and
+  drag, or drag with the middle mouse button, to pan while placing). **Pan** and
+  **Zoom** tools can be added to the toolbar with **Show navigation tools** in
+  Settings.
 - In the Closures Computed View, or on a SpeleoDB project you are not editing,
   the editing tools and **Import** are disabled.
 - An unpinned panel slides out when you hover its edge. `Ctrl+1`, `Ctrl+2` and
   `Ctrl+3` show or hide the left panel, **Details** and **Data**.
-- Status bar: number of lines and shots, total length, save state. It reads
-  **Old format: converted when you save** for a project from an earlier
-  version that has not been saved yet, and **Read-only** for a project made
-  with a newer version of Stalagmight, which this version opens to view,
-  measure and export only: **Save**, **Save As**, **Save and Close**,
-  **Import** and **Import from MNemo...** are off, and say why when you point
-  at them or click them (**Save and Close**: use **Close Project**). The
-  toolbar's **Import**, **Undo** and **Redo** say why the same way.
+- Status bar: number of lines and shots, total length, and save state. It reads
+  **Old format: converted when you save** for a project from an earlier version
+  that has not been saved yet, and **Read-only** for a project that uses
+  features from a newer version of Stalagmight.
+- Projects opened **Read-only** can be viewed, measured, and exported, but not
+  edited or saved: **Save**, **Save As**, **Save and Close**, **Import**, and
+  **Import from MNemo...** are off and say why when you point at or click them
+  (**Save and Close**: use **Close Project**). The toolbar's **Import**,
+  **Undo**, and **Redo** say why the same way. Some projects from a newer
+  version cannot be opened at all until you update Stalagmight.
 - A project without data opens the map on the default location from Settings.
 - Satellite imagery by Esri.
 - Shortcuts can be changed in Settings. On macOS, use `Cmd` for `Ctrl`.

@@ -507,11 +507,11 @@ back to back on one session.
 | `seed-large-project` | A fractal fixture opens cleanly into a multi-line single-system view. |
 | `undo-redo-churn` | Create N lines, undo N + redo N; the cheap state signature returns to baseline. |
 | `undo-redo-fuzz` | Seeded random mutations interleaved with random undo/redo walks; an EXACT normalized `get_project_state` roundtrip at every history depth (see below). |
-| `undo-persistence-fuzz` | Builds an undo stack covering every reachable `UndoData` variant, saves/closes/reopens it, then walks the whole RESTORED history down and back up (see below). |
+| `undo-persistence-fuzz` | Builds an undo stack across a fixed multi-command coverage plan (keyed to the historical `UndoData`-era command map), saves/closes/reopens it, then walks the whole RESTORED history down and back up (see below). |
 | `dialog-cycling` | Opening/closing dialogs leaves no residue and no DOM growth. |
 | `tool-switch-spam` | `activeTool` tracks every switch. |
 | `map-storm` | A seeded `jumpTo` barrage does not stall the main thread. |
-| `save-under-churn` | Mutate+save leaves `isDirty=false`, no `.tmp`, and reopens clean. |
+| `save-under-churn` | Mutate+save leaves `isDirty=false`, checks for leftover `*.stalx.tmp` (known gap, #890: does not match the unique `<prefix>.<pid>.<seq>.<rand>.tmp` names of the current atomic writer), and reopens clean. |
 | `import-repeatedly` | Re-importing a `.tml` keeps the undo stack at or under 100. |
 | `import-dialog-fuzz` | Generates DMP/Ariane/Compass/Walls/GPX files and walks the real import UI at random; per-step coherence plus a per-flow undo-roundtrip / residue / accounting / receipt / temp-file contract (see below). |
 | `export-roundtrip-fuzz` | Exports every format through the modal, the Export-mode panel and the raw store action at hostile destination paths; file/result agreement, refusal parity, a svg/png/pdf differential, byte identity, round-trip convergence and shot survival (see below). |
@@ -622,8 +622,9 @@ STALAGMIGHT_FUZZ_STREAM=v3 pnpm agent:fuzz-matrix --seeds 1..4 --workers 1 --ite
 `import_lines` and the four `execute_*_import` commands push ONE undo entry
 covering an arbitrary number of new lines, placements, station comments and
 in-place edits to shots that were already there. That is the widest single
-command in the app, and it is a `ProjectSnapshotPair` - the entry family findings
-8 and 11 both lived in. v3 adds fifteen generators for it
+command in the app - historically a `ProjectSnapshotPair` on the pre-changeset
+engine (the entry family findings 8 and 11 both lived in), and now a single
+multi-line `HistoryEntry` / `Changeset` recorded through `run_recorded`. v3 adds fifteen generators for it
 (`e2e/agent/scenarios/undoRedoFuzzImportActions.ts`), about 24% of a balanced
 run's draws:
 
@@ -639,10 +640,9 @@ run's draws:
 - **`importLinesWithOverlap`** - `existing_shot_updates`, the DMP wizard's
   overlap interpolation, aimed at the doubly-anchored range the wizard's
   `useMemo` greys out. The backend refuses it independently
-  (`command_import.rs` collects zero datums, datum-backed merges and aligned
-  closures into `anchor_indices` and skips the line when one sits on each
-  side), and that parity is only testable if something sends the payload the UI
-  will not.
+  (`core/state/import_overlap.rs` skips a line whose updated shots sit between
+  two anchored stations), and that parity is only testable if something sends
+  the payload the UI will not.
 - **The four file importers** plus the parse-only `importDmp`, on files built by
   `surveyFileSpecs.ts` / `surveyFileCorrupt.ts` - the same writers
   `import-dialog-fuzz` uses, never a fixture.
@@ -777,8 +777,14 @@ Every iteration is one complete, independent cycle:
 
 1. open a fresh copy of the fixture with its persisted undo history stripped;
 2. run a fixed COVERAGE PLAN (`undoPersistenceCoverage.ts`) whose targets and
-   values are seeded but whose SET and ORDER are not, so the stack carries every
-   `UndoData` variant a live command can produce;
+   values are seeded but whose SET and ORDER are not. **Staleness note (#890)**: the
+   live Rust backend replaced per-command `UndoData` enum variants with a single
+   uniform `HistoryEntry` / `Changeset` model (`core/undo.rs`,
+   `models/src/survey/changeset/entry.rs`), while `undoPersistenceCoverage.ts`
+   still retains its historical `UndoData`-era command-type mapping; its
+   "variant coverage" check therefore exercises that broad set of command types
+   across save/reopen, but does **not** establish exhaustive coverage of all
+   live `HistoryEntry` / `Changeset` shapes;
 3. assert the shot ids really have diverged from positional order (the collision
    precondition), rather than assuming the plan produced it;
 4. undo a few entries so the REDO stack is non-empty at save time;
@@ -787,21 +793,23 @@ Every iteration is one complete, independent cycle:
    top, **through the restored redo entries**, which nothing else in the harness
    had ever exercised.
 
-The plan's order is the load-bearing part, and it is not the obvious one.
-`Shot::id` is serialized inside a project snapshot, so `UndoData::ProjectSnapshotPair`
-restores the PRE-SAVE id space wholesale and heals every stale id beyond it: a
-snapshot-pair entry is a WALL, and the exposed window is exactly "from the depth
-the reload lands on, down to the first pair beneath it". The first arrangement put
-all the pairs above the id-bearing entries and 60 iterations found nothing new;
-inverted - pairs as low as their preconditions allow, every id-bearing entry
-contiguous at the top - two defects fell out on the third iteration.
+Historically (on the pre-changeset `UndoData` engine), the plan's order was
+load-bearing because `Shot::id` was serialized inside whole-project snapshots:
+`UndoData::ProjectSnapshotPair` restored the pre-save id space wholesale and
+acted as a wall hiding stale-id bugs beneath it, so putting snapshot-pair
+commands low and id-bearing entries contiguous at the top exposed two defects on
+the third iteration. On the current changeset engine, every entry is a uniform
+`HistoryEntry` with uuid-keyed shot runs, so that wall no longer exists, though
+the scenario keeps the same step ordering.
 
 Beyond the main fuzzer's three oracles it adds two of its own: COVERAGE (every
-variant a guaranteed plan step promises must be present on the RESTORED stack)
-and STACK SURVIVAL (both lengths must equal what they were at save time).
-`ProjectSnapshotPair` is reported once per run as out of scope: it still has
-restore arms in `undo()`, but every pair is stored as a compact `Delta` before
-it is pushed, so no live entry holds one.
+restored entry's `commandType` must be recognized by the historical
+`VARIANT_BY_COMMAND_TYPE` table, and on full non-replay runs every guaranteed
+historical variant group must appear on the RESTORED stack - note several
+commands map to `Delta`, and shrinker replay skips the guarantee) and STACK
+SURVIVAL (both lengths must equal what they were at save time). The harness
+still reports legacy `ProjectSnapshotPair` once per run as out of scope from
+the pre-changeset mapping.
 
 | Env var | Effect |
 |---|---|
@@ -1258,11 +1266,14 @@ consumed, which is what resolves it there.)
   lines since an internal cursor. A `dropped`/`ring-overflow` warning means the
   500-entry ring rotated past the cursor.
 - **Full sweep** (`check_problems`): cheap sweep plus leftover write-staging
-  files (`*.stalx.tmp`, `*.download.tmp`, `*.vacuum.tmp`) beside
-  `projectStore.projectPath`, `get_memory_stats` vs a session baseline
-  (total RSS > baseline*1.5 + 300MB = warning, with per-process breakdown), and
-  a read-only responsiveness probe (a hung IPC = possible command-lock deadlock,
-  fatal).
+  files (`*.stalx.tmp`, `*.download.tmp`, `*.vacuum.tmp` via
+  `isLeftoverTempName` in `e2e/agent/lib/oracles.ts` - **known coverage gap,
+  #890**: like `saveUnderChurn.ts`, this suffix allowlist misses the unique
+  `<prefix>.<pid>.<seq>.<rand>.tmp` staging names written by the current
+  `stalx_v2::write_atomic_slices` writer) beside `projectStore.projectPath`,
+  `get_memory_stats` vs a session baseline (total RSS > baseline*1.5 + 300MB =
+  warning, with per-process breakdown), and a read-only responsiveness probe (a
+  hung IPC = possible command-lock deadlock, fatal).
 
 Findings are deduped by kind+message. The first fatal/error occurrence captures
 a screenshot + `finding.json` + any crash markers into `findings/<n>/` and emits
