@@ -813,3 +813,99 @@ fn a_lost_lock_request_says_the_lock_may_be_held_only_while_nothing_can_tell() {
         ));
     });
 }
+
+/// `url` (`http://127.0.0.1:<port>`) as `http://localhost:<port>`: a host name, so
+/// its letter case can vary.
+fn by_name(url: &str) -> String {
+    url.replace("127.0.0.1", "localhost")
+}
+
+#[test]
+fn a_copy_linked_under_another_spelling_of_the_server_opens_offline() {
+    // The session holds the address typed at the last sign-in, the copy's link the
+    // one typed when it was downloaded.
+    // Injection: `link.endpoint != endpoint` in `offline_open_result` fails every
+    // spelling but the first.
+    for dirty in [false, true] {
+        for spell in [
+            (|name| name) as fn(String) -> String,
+            |name| format!("{name}/"),
+            |name| format!("{name}//"),
+            |name| name.replace("localhost", "LOCALHOST"),
+            |name| name.replace("http://", "HTTP://"),
+            |name| format!(" \u{200B}{name}/ \n"),
+        ] {
+            crate::test_helpers::with_isolated_config(|| {
+                let (url, _) = server(Lost::Closed, project_reads);
+                let session = by_name(&url);
+                let linked = spell(session.clone());
+                let temp = tempfile::tempdir().expect("temp");
+                let copy = seed(temp.path(), &linked, dirty);
+                let state = AppState::new().expect("state");
+                sign_in(&state, &session);
+                state.speleodb_record_cache_owner(&copy, &linked, ME, "Remote");
+                let before = std::fs::read(&copy).expect("copy");
+
+                let opened = open(&state, &copy, LocalEditsPolicy::Protect)
+                    .unwrap_or_else(|e| panic!("{linked:?} is the same server: {e:?}"));
+                assert_eq!(opened.offline, Some(true), "{linked:?}");
+                assert_eq!(opened.has_unpushed_edits, Some(dirty), "{linked:?}");
+                assert_eq!(opened.other_owner, None, "{linked:?}: still mine");
+                assert_eq!(opened.read_only, None, "{linked:?}");
+                assert_eq!(
+                    std::fs::read(&copy).expect("copy"),
+                    before,
+                    "{linked:?}: an offline open writes nothing"
+                );
+
+                // Another spelling of the server is no way around the account rule.
+                if dirty {
+                    state.speleodb_record_cache_owner(
+                        &copy,
+                        &linked,
+                        "someone@example.com",
+                        "Remote",
+                    );
+                    let theirs =
+                        open(&state, &copy, LocalEditsPolicy::Protect).expect("offline open");
+                    assert_eq!(
+                        theirs.read_only,
+                        Some(SpeleoReadOnlyOpen::OtherAccount),
+                        "{linked:?}"
+                    );
+                    assert_eq!(theirs.other_owner.as_deref(), Some("someone@example.com"));
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn a_copy_of_another_server_never_opens_in_place_of_this_one() {
+    // Scheme, host, port and path each name another deployment, which may hold the
+    // very same project id (a restored or cloned one).
+    // Injection: `normalize_endpoint` dropping the path fails the last case.
+    crate::test_helpers::with_isolated_config(|| {
+        let (url, _) = server(Lost::Closed, project_reads);
+        let session = by_name(&url);
+        for other in [
+            session.replace("http://", "https://"),
+            session.replace("localhost", "other.example"),
+            "http://localhost:1".to_owned(),
+            "http://localhost".to_owned(),
+            format!("{session}/another-deployment"),
+        ] {
+            let temp = tempfile::tempdir().expect("temp");
+            let copy = seed(temp.path(), &other, false);
+            let state = AppState::new().expect("state");
+            sign_in(&state, &session);
+            let refused = open(&state, &copy, LocalEditsPolicy::Protect)
+                .expect_err("another server's copy is no fallback");
+            assert_eq!(
+                refused.transport,
+                Some(TransportCause::Dropped),
+                "{other:?}"
+            );
+        }
+    });
+}

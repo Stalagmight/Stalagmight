@@ -895,6 +895,21 @@ function StationDetail({ station }: { station: Station }) {
 }
 
 /**
+ * A label and the link pill it names, on one line: the label never wraps and
+ * the pill keeps its own height, so a long name is cut off inside the pill
+ * instead of stretching it. Below Full highlighting the link is plain text and
+ * a long name wraps inside the row.
+ */
+function LinkRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between gap-2 [&>button]:min-w-0 [&>button]:text-right [&>button]:[overflow-wrap:anywhere]">
+      <span className="shrink-0 text-text-secondary">{label}:</span>
+      {children}
+    </div>
+  );
+}
+
+/**
  * Compute inclination from depth change and shot length.
  * Positive = downward (depth increases), negative = upward, the same frame
  * the stored pitch is in, so this sits directly beside the recorded value
@@ -1046,8 +1061,7 @@ function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations
           <div className="pt-2 border-t border-border">
             <span className="text-sm text-text-secondary">{t('detailPanel.shot.connected')}:</span>
             <div className="mt-1 space-y-1 text-sm">
-              <div className="flex justify-between">
-                <span className="text-text-secondary">{t('detailPanel.shot.startStation')}:</span>
+              <LinkRow label={t('detailPanel.shot.startStation')}>
                 <DetailLink
                   type="station"
                   target={{ lineId: line.id, position: startStationPosition }}
@@ -1060,9 +1074,8 @@ function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations
                   onHoverStart={() => setHoveredStation({ line_id: line.id, station_index: startStationIndex })}
                   onHoverEnd={() => setHoveredStation(null)}
                 />
-              </div>
-              <div className="flex justify-between">
-                <span className="text-text-secondary">{t('detailPanel.shot.endStation')}:</span>
+              </LinkRow>
+              <LinkRow label={t('detailPanel.shot.endStation')}>
                 <DetailLink
                   type="station"
                   target={{ lineId: line.id, position: endStationPosition }}
@@ -1075,9 +1088,8 @@ function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations
                   onHoverStart={() => setHoveredStation({ line_id: line.id, station_index: endStationIndex })}
                   onHoverEnd={() => setHoveredStation(null)}
                 />
-              </div>
-              <div className="flex justify-between">
-                <span className="text-text-secondary">{t('detailPanel.labels.section')}:</span>
+              </LinkRow>
+              <LinkRow label={t('detailPanel.labels.section')}>
                 <DetailLink
                   type="line"
                   target={{ lineId: line.id }}
@@ -1087,7 +1099,7 @@ function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations
                   onHoverStart={() => setHoveredLineId(line.id)}
                   onHoverEnd={() => setHoveredLineId(null)}
                 />
-              </div>
+              </LinkRow>
             </div>
           </div>
 
@@ -1285,8 +1297,7 @@ function LineDetail({ line, stations, totalProjectLength }: LineDetailProps) {
               <div className="space-y-1 text-sm">
                 {hasSingleStation ? (
                   // Single station case
-                  <div className="flex justify-between">
-                    <span className="text-text-secondary">{t('detailPanel.section.onlyStation')}:</span>
+                  <LinkRow label={t('detailPanel.section.onlyStation')}>
                     <DetailLink
                       type="station"
                       target={{ lineId: line.id, position: firstStationPosition }}
@@ -1299,12 +1310,11 @@ function LineDetail({ line, stations, totalProjectLength }: LineDetailProps) {
                       onHoverStart={() => setHoveredStation({ line_id: line.id, station_index: firstStationIndex })}
                       onHoverEnd={() => setHoveredStation(null)}
                     />
-                  </div>
+                  </LinkRow>
                 ) : (
                   // Multiple stations case
                   <>
-                    <div className="flex justify-between">
-                      <span className="text-text-secondary">{t('detailPanel.section.firstStation')}:</span>
+                    <LinkRow label={t('detailPanel.section.firstStation')}>
                       <DetailLink
                         type="station"
                         target={{ lineId: line.id, position: firstStationPosition }}
@@ -1317,9 +1327,8 @@ function LineDetail({ line, stations, totalProjectLength }: LineDetailProps) {
                         onHoverStart={() => setHoveredStation({ line_id: line.id, station_index: firstStationIndex })}
                         onHoverEnd={() => setHoveredStation(null)}
                       />
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-text-secondary">{t('detailPanel.section.lastStation')}:</span>
+                    </LinkRow>
+                    <LinkRow label={t('detailPanel.section.lastStation')}>
                       <DetailLink
                         type="station"
                         target={{ lineId: line.id, position: lastStationPosition }}
@@ -1332,7 +1341,7 @@ function LineDetail({ line, stations, totalProjectLength }: LineDetailProps) {
                         onHoverStart={() => setHoveredStation({ line_id: line.id, station_index: lastStationIndex })}
                         onHoverEnd={() => setHoveredStation(null)}
                       />
-                    </div>
+                    </LinkRow>
                   </>
                 )}
               </div>

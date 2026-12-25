@@ -233,6 +233,20 @@ next open of that project shows "SpeleoDB is unreachable. Opened the last downlo
 copy; it may be out of date." and the copy opens read-only. Never do this against a
 shared or real SpeleoDB server.
 
+### One server, several spellings
+
+Which addresses name one server is a rule of its own ([SpeleoDB.md](SpeleoDB.md),
+Server identity). `speleodb/auth.rs` and `src/utils/__tests__/speleoEndpoint.test.ts`
+run the same table of spellings; change both together.
+`speleodb_offline_open_tests.rs` opens a copy linked under each spelling offline, and
+refuses the copy of another scheme, host, port or path.
+`speleodb_server_identity_tests.rs` covers the release consent, the BASE digest and
+the source check that no comparison uses the text.
+
+By hand, on the proxy above: sign in to `http://localhost:<port>/`, open a project,
+disconnect, sign in to `http://localhost:<port>` (no slash), then lose the replies.
+Opening the project opens the downloaded copy.
+
 ### Un-uploaded work is decided by content
 
 An edit marks the copy un-uploaded at once; the edit itself reaches the file
@@ -299,6 +313,25 @@ test account in two app instances (two machines, or two config and cache roots),
 open the same project in both, upload from one, then upload from the other: the
 second shows the conflict prompt and SpeleoDB's history gains nothing.
 
+An upload that never reached the server must leave nothing behind (#840 S8). The
+same suite stops the loopback server between the push's last read and its upload, so
+the upload's connection is refused, then brings it back on the same port:
+`an_upload_that_was_never_sent_is_no_licence_to_adopt_an_identical_looking_revision`
+(the other session pushes with the same description meanwhile: the status and the
+retry report the conflict),
+`a_retry_after_an_upload_that_was_never_sent_just_uploads`,
+`an_upload_that_was_never_sent_keeps_an_earlier_one_that_may_have_landed`,
+`attempts_that_sent_nothing_never_push_out_one_that_may_have_landed` and
+`only_an_upload_proven_to_have_landed_nothing_is_taken_back` (every outcome). The
+proof itself is pinned through the real client in
+`speleodb/client/tests/transport_causes.rs`: a refused connection, an unresolved name,
+a failed TLS handshake and a timeout while connecting sent nothing; a lost reply and a
+timeout waiting for one may have. By hand: with two sessions as above, put a
+forwarding proxy you control in front of one of them, make it close its listener
+before answering the project read that follows the revisions read of a Save Changes,
+and that upload is refused. Upload from the other session with the same description,
+bring the proxy back and retry: the conflict prompt opens.
+
 ### Where the sync fixes meet
 
 The F1, F2, F4 and R3 fixes above each have their suite;
@@ -310,7 +343,9 @@ lose its replies: an offline open of a copy whose mark is stale opens it clean,
 a saved edit still marked (`an_offline_open_decides_un_uploaded_work_by_content`);
 an edit taken back after an upload whose answer was lost is still uploaded, on
 top of our own revision, because every upload drops the BASE digest
-(`an_edit_taken_back_after_an_unconfirmed_upload_is_still_uploaded`); a stale
+(`an_edit_taken_back_after_an_unconfirmed_upload_is_still_uploaded`), while one
+that certainly landed nothing puts the digest back
+(`an_edit_taken_back_after_an_upload_that_landed_nothing_is_clean`); a stale
 mark is no conflict when another session of the account pushed
 (`a_stale_mark_is_no_conflict_when_another_session_of_the_account_pushed`); an
 exit upload refused for another session's revision keeps the lock through the

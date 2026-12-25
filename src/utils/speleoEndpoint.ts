@@ -27,35 +27,34 @@ export function cleanEndpointInput(input: string): string {
 }
 
 /**
- * "Are these two spellings the same SpeleoDB deployment?" - the frontend half of
- * the identity the backend keys credentials by.
+ * The one spelling of the SpeleoDB server `endpoint` names: what to compare and key
+ * by, never the text. Scheme, host, port and path each name another deployment;
+ * everything else is spelling (docs/SpeleoDB.md, Server identity).
  *
- * `src-tauri/src/speleodb/auth.rs::normalize_endpoint` collapses a trailing
- * slash, host case and a default port so that one server entered several ways
- * resolves to one server identity. Anywhere the UI compares an endpoint it has to
- * collapse the same forms, or it reports a mismatch between two names for the
- * one server the user is already signed in to - and, in the managed-file prompt,
- * refuses to open a canonical copy that is sitting right there.
- *
- * Mirrors the Rust rather than sharing it: this comparison runs before any IPC
- * (that is the point of it), and it is small enough that a round trip to ask the
- * backend would cost more than the duplication. Keep the two in step - the same
- * bargain `emailsMatch` makes with `lock_held_by_me`.
+ * Mirrors `auth.rs::normalize_endpoint` rather than asking it: the comparison runs
+ * before any IPC. Keep the two in step - both test the same table.
  */
-function normalizeEndpoint(endpoint: string): string {
+export function normalizeEndpoint(endpoint: string): string {
   const trimmed = cleanEndpointInput(endpoint);
   try {
-    const url = new URL(trimmed);
-    // `URL` already drops a port that is its scheme's default, so `:443` on
-    // https and the implicit form arrive here identical.
-    const scheme = url.protocol.replace(/:$/, '').toLowerCase();
-    const port = url.port ? `:${url.port}` : '';
-    return `${scheme}://${url.hostname.toLowerCase()}${port}`;
+    // Without a scheme `URL` refuses a bare host, and reads `host:8000` as the
+    // scheme `host:`.
+    const url = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
+    // `URL` already lowercases the scheme and host and drops a port that is its
+    // scheme's default, so `:443` on https and the implicit form are identical.
+    return `${url.protocol}//${url.host}${withoutTrailingSlashes(url.pathname)}`;
   } catch {
-    // A bare host, or anything `URL` will not parse: the same lightweight
-    // fallback the Rust takes, rather than an error the caller cannot act on.
-    return trimmed.replace(/\/+$/, '').toLowerCase();
+    // Anything `URL` will not parse: the same lightweight fallback the Rust
+    // takes, rather than an error the caller cannot act on.
+    return withoutTrailingSlashes(trimmed).toLowerCase();
   }
+}
+
+/** A scan, not a `/\/+$/` regex, for the reason {@link cleanEndpointInput} gives. */
+function withoutTrailingSlashes(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charAt(end - 1) === '/') end -= 1;
+  return text.slice(0, end);
 }
 
 /** Whether `a` and `b` name the same deployment. */
