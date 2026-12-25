@@ -679,7 +679,7 @@ fn a_reverify_that_confirms_the_lock_changes_nothing() {
 }
 
 #[test]
-fn a_reverify_from_an_ended_session_is_ignored() {
+fn a_reverify_that_found_the_lock_gone_stops_a_session_a_reload_carried_on() {
     let dir = tempfile::tempdir().expect("temp dir");
     with_isolated_config(|| {
         let server = ScriptedServer::start(vec![reply(
@@ -704,12 +704,16 @@ fn a_reverify_from_an_ended_session_is_ignored() {
             state.speleodb_commit_open_gate(&mut session, Some(&link), Some(from));
         }
         assert!(state.edit_enabled(), "the reload carried the session");
-        let next = state.execute(an_edit("new session"));
+        // It hangs on the very acquisition the probe found gone (#840 S2): the
+        // reload carried the claim, it did not take the lock again.
+        let next = state.execute(an_edit("under the lost lock"));
         assert!(
-            next.success,
-            "a verdict about an ended session must not refuse this one: {next:?}"
+            next.error
+                .as_deref()
+                .is_some_and(|e| e.starts_with(EDIT_REVERIFY_DIVERGED_CODE)),
+            "{next:?}"
         );
-        assert!(state.edit_enabled());
+        assert!(!state.edit_enabled());
     });
 }
 

@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::speleodb_cache::LocalEditsPolicy;
+use super::speleodb_lock_loss::{holder_of, LockWatch};
 // [#275] The push half (fence, snapshot, upload, Done/Push/Update) lives in
 // `speleodb_push`; the lock + edit gate here still consults its outcome type and
 // its empty-tip-tolerant head read.
@@ -55,7 +56,7 @@ pub(crate) struct SpeleoDbSession {
     /// acquisition - two acquisitions leave a gap a fresh acquisition can land in and
     /// be erased from (each site's doc says which gap it is closing): the edit gate
     /// (`speleodb_edit_gate`: bind, carry, shut, the provisional claim of an
-    /// ambiguous acquire), [`AppState::speleodb_forget_lock_acquired_for`] (clear
+    /// ambiguous acquire), the confirmed lock loss (`speleodb_lock_loss`), [`AppState::speleodb_forget_lock_acquired_for`] (clear
     /// the one that names a given project), the restore of a claim whose release
     /// failed, and the stranded-claim janitor
     /// (`AppState::speleodb_janitor_stranded_claim`, which additionally holds the
@@ -483,12 +484,11 @@ impl AppState {
             }
             Err(e) => return Err(local_dto(e)),
         };
-        // No claim bookkeeping here any more. A shut gate used to mean "drop the
-        // open project's claim" (a catch-all for the release paths that ran no
-        // release verb), because a claim on its own licensed the authorship
-        // shortcut. Now the gate IS a bound claim (`speleodb_edit_gate`) and the
-        // shortcut reads it, so an unbound claim licenses nothing, and it stays as
-        // the pointer a later holder-checked release needs.
+        // A shut gate is no reason to end a claim: the gate IS a bound claim
+        // (`speleodb_edit_gate`) and the authorship shortcut reads it, so an unbound
+        // claim licenses nothing and stays as the pointer a later holder-checked
+        // release needs. What ends it here is SpeleoDB itself answering, below, that
+        // the lock is gone (`speleodb_lock_loss`).
         let has_unpushed_edits = link.has_unpushed_edits;
 
         // Best-effort network enrichment: the user's permission tier + lock holder
@@ -514,21 +514,22 @@ impl AppState {
                                 self.speleodb_disable_editing_if_current(status_generation);
                                 return Err(local_dto(SpeleoDbError::SessionMoved));
                             }
+                            let watch =
+                                self.speleodb_watch_lock(&endpoint, &token, &link.project_id);
                             let result = client::get_project_probe(
                                 &endpoint,
                                 &token,
                                 insecure_http,
                                 &link.project_id,
                             );
-                            let lost = match &result {
+                            let stop_editing = match &result {
                                 Ok(remote) => {
-                                    !lock_held_by_me(
-                                        remote
-                                            .active_mutex
-                                            .as_ref()
-                                            .map(|mutex| mutex.user.as_str()),
-                                        self.speleodb_my_email().as_deref(),
-                                    ) || !remote.permission.is_some_and(|permission| {
+                                    // A lock SpeleoDB says is gone ends the claim, which
+                                    // shuts the gate with it (`speleodb_lock_loss`). A
+                                    // lost permission only shuts the gate: the lock may
+                                    // still be ours to hand back.
+                                    self.speleodb_settle_lock_watch(&watch, holder_of(remote));
+                                    !remote.permission.is_some_and(|permission| {
                                         permission >= crate::speleodb::Permission::ReadAndWrite
                                     })
                                 }
@@ -537,7 +538,7 @@ impl AppState {
                                 }) => true,
                                 Err(_) => false,
                             };
-                            if lost {
+                            if stop_editing {
                                 self.speleodb_disable_editing_if_current(status_generation);
                             }
                             result
@@ -1133,6 +1134,8 @@ impl AppState {
             email: me.clone().unwrap_or_default(),
             insecure_http,
             project_id: link.project_id.clone(),
+            // Aimed at the lock this call has just asked for, not at an earlier one.
+            claim: None,
         };
         let release_unless_kept = |failure: Option<&SpeleoDbError>| {
             self.speleodb_unwind_unless_kept(
@@ -1149,6 +1152,9 @@ impl AppState {
             Endpoint::Acquire,
             client::acquire_lock(&endpoint, &token, insecure_http, &link.project_id),
         );
+        // A claim left from before now stands for the lock this request asked for
+        // (`speleodb_lock_loss`): a slower read sent before it must not end it.
+        self.speleodb_renew_claim_tag(&link.project_id);
         // We only need the acquire to confirm we hold the lock; its `latest_commit`
         // is unreliable (see speleodb_server_head) so it is intentionally dropped.
         match acquired {
@@ -1440,7 +1446,12 @@ impl AppState {
     /// held by someone else shuts the gate, the reload comes back read-only, and
     /// the result says why (`editing_stopped`; farm finding
     /// P2-take-remote-editable).
+    ///
+    /// One lock-ops span over all of it, as Reload Project has: a Start Editing that
+    /// acquires between that holder read and the reload would otherwise be answered
+    /// with a verdict about the lock before its own.
     pub fn speleodb_take_remote(&self) -> Result<TakeRemoteResult, SpeleoErrorDto> {
+        let _lock_ops = self.speleodb_lock_ops_guard();
         let (generation, link) = self.speleodb_session_snapshot()?;
         let consented_revision = {
             let _project = self
@@ -1476,11 +1487,8 @@ impl AppState {
 
         // An edit session is carried only over a lock SpeleoDB still records as
         // this account's (see the doc above).
-        let editing_stopped = self.speleodb_confirm_lock_for_reload(
-            (&endpoint, &token, insecure_http),
-            &link.project_id,
-            generation,
-        );
+        let editing_stopped = self
+            .speleodb_confirm_lock_for_reload((&endpoint, &token, insecure_http), &link.project_id);
 
         // Re-pull + reset to the tip: BASE = tip, dirty cleared, last_edit_at reset,
         // and the in-place reload starts the undo/redo stacks empty (the server
@@ -1515,20 +1523,20 @@ impl AppState {
     /// - No edit session (`!edit_enabled`): nothing to carry, nothing read.
     /// - The holder is this account: the session goes on (`None`).
     /// - No holder, or another account: the lock was handed back elsewhere (the
-    ///   account's other session's Close) or taken since. The gate is shut for
-    ///   the session that asked (the claim stays as the pointer a later
-    ///   holder-checked release needs), so the reload opens read-only, and the
-    ///   answer says why.
+    ///   account's other session's Close) or taken since. The read ends the claim
+    ///   (`speleodb_lock_loss`) and the gate with it, so the reload opens
+    ///   read-only, and the answer says why.
     /// - The holder cannot be read (no reply, a 5xx), or there is no email to
     ///   compare it with: the session goes on, as before this check. A blip must
     ///   not end a live session, and nothing is lost by carrying it: every upload
     ///   reads the holder again before it sends (`speleodb_require_owned_lock_locked`)
     ///   and shuts the gate then, and the next status refresh does too.
+    ///
+    /// The caller holds the lock-ops span, through the reload.
     pub(super) fn speleodb_confirm_lock_for_reload(
         &self,
         (endpoint, token, insecure_http): (&str, &str, bool),
         project_id: &str,
-        generation: u64,
     ) -> Option<EditingStopped> {
         if !self.edit_enabled() {
             return None;
@@ -1556,7 +1564,6 @@ impl AppState {
                 purpose = "never carry an edit session over a lock SpeleoDB no longer records",
                 "speleodb: the lock is no longer this account's; the reload opens read-only"
             );
-            self.speleodb_disable_editing_if_current(generation);
         }
         stopped
     }
@@ -1592,6 +1599,7 @@ impl AppState {
                         email,
                         insecure_http: self.speleodb_insecure_http(),
                         project_id: project_id.clone(),
+                        claim: None,
                     },
                 ),
             )
@@ -1646,6 +1654,9 @@ impl AppState {
     /// [`Self::speleodb_start_editing`]'s acquisition provenance, where reading a
     /// failed GET as "unheld" would MINT a record on a network blip. Both views
     /// share this one implementation so they cannot drift.
+    ///
+    /// An answer that names somebody else, or nobody, also ends the claim this
+    /// account had when the read was sent (`speleodb_lock_loss`).
     pub(super) fn speleodb_lock_holder_checked(
         &self,
         endpoint: &str,
@@ -1653,8 +1664,10 @@ impl AppState {
         insecure_http: bool,
         project_id: &str,
     ) -> Result<Option<String>, SpeleoDbError> {
-        client::get_project(endpoint, token, insecure_http, project_id)
-            .map(|p| p.active_mutex.map(|m| m.user))
+        let watch = self.speleodb_watch_lock(endpoint, token, project_id);
+        let project = client::get_project(endpoint, token, insecure_http, project_id)?;
+        self.speleodb_settle_lock_watch(&watch, holder_of(&project));
+        Ok(project.active_mutex.map(|m| m.user))
     }
 
     /// Re-GET the project to report who holds the contended lock. Best-effort: a
@@ -1706,6 +1719,9 @@ impl AppState {
         // (the janitor's retry after a transient failure). This releases one
         // project's lock, so it may end one project's claim.
         let claim = self.speleodb_forget_claim_released_by(params);
+        if params.lock_is_over() {
+            return true;
+        }
         if let Err(e) = super::speleodb_lock_release::release_if_held_by_us(params) {
             tracing::warn!(
                 error = %e,
@@ -1858,7 +1874,7 @@ impl AppState {
         if !reverify_due(link.last_verify_at.as_deref(), now) {
             return;
         }
-        let Ok((endpoint, token, me)) = self.speleodb_active_account() else {
+        let Ok((endpoint, token)) = self.speleodb_active_token() else {
             return; // logged out: the close/logout path already drops the gate
         };
         let generation = self.speleodb_session_generation();
@@ -1882,12 +1898,10 @@ impl AppState {
         }
         let insecure_http = self.speleodb_insecure_http();
         let project_id = link.project_id;
+        let watch = self.speleodb_watch_lock(&endpoint, &token, &project_id);
         let probe = std::thread::spawn(move || {
             match client::get_project_probe(&endpoint, &token, insecure_http, &project_id) {
-                Ok(project) => !lock_held_by_me(
-                    project.active_mutex.as_ref().map(|m| m.user.as_str()),
-                    Some(&me),
-                ),
+                Ok(project) => Some(project.active_mutex.map(|mutex| mutex.user)),
                 Err(e) => {
                     // Transient / offline: #202 is not a correctness guard, so the
                     // edit stands (the release-time fence is the backstop).
@@ -1896,15 +1910,18 @@ impl AppState {
                         purpose = "lazy lock re-verify (#202)",
                         "speleodb re-verify GET failed; allowing edits (release fence is the backstop)"
                     );
-                    false
+                    None
                 }
             }
         });
         *self
             .speleodb_reverify
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(PendingReverify { generation, probe });
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(PendingReverify {
+            generation,
+            watch,
+            probe,
+        });
     }
 
     /// Collect a finished background re-verify (see
@@ -1915,9 +1932,9 @@ impl AppState {
     /// taken by another session) drops the edit gate - so further edits are cleanly
     /// read-only until resolved - and fails THIS edit with
     /// `EDIT_REVERIFY_DIVERGED`, which the frontend routes to the divergence prompt.
-    /// Only for the session that started the probe, and only while its gate is still
-    /// open: a verdict about an earlier session, or a gate something else has already
-    /// shut, says nothing about the edit in hand.
+    /// Only while the gate still hangs on the acquisition the probe asked about: a
+    /// verdict about an earlier one, or a gate something else has already shut, says
+    /// nothing about the edit in hand.
     pub(super) fn speleodb_collect_reverify(&self) -> Result<(), crate::core::CommandResult> {
         let finished = {
             let mut pending = self
@@ -1932,24 +1949,28 @@ impl AppState {
             }
             pending.take()
         };
-        let Some(PendingReverify { generation, probe }) = finished else {
+        let Some(PendingReverify { watch, probe, .. }) = finished else {
             return Ok(());
         };
-        // Finished, so `join` returns at once. A probe that panicked proved nothing.
-        if !probe.join().unwrap_or(false) {
+        // Finished, so `join` returns at once. A probe that panicked, or that got no
+        // answer, proved nothing.
+        let Ok(Some(holder)) = probe.join() else {
             return Ok(());
-        }
+        };
         let _project = self
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.speleodb_session_generation() != generation || !self.edit_enabled() {
+        let was_editing = self.edit_enabled();
+        // The lock is not ours any more: the claim it was acquired under is over, and
+        // the gate that claim held open with it (`speleodb_lock_loss`), an edit
+        // session a reload has carried on since included. A session that has acquired
+        // the lock again since the probe left has a claim of its own, and keeps its
+        // gate whatever the probe saw.
+        self.speleodb_settle_lock_watch(&watch, holder.as_deref());
+        if !was_editing || self.edit_enabled() {
             return Ok(());
         }
-        // The lock is not ours any more: the session is over. Shutting the gate
-        // keeps the claim as a pointer - the next close asks the server who holds
-        // it (lock#4) and just drops it when that is somebody else.
-        self.speleodb_shut_edit_gate();
         Err(crate::core::CommandResult::failure(format!(
             "{}: the SpeleoDB write lock is no longer held - reconcile before editing.",
             crate::core::command::EDIT_REVERIFY_DIVERGED_CODE
@@ -1962,10 +1983,12 @@ impl AppState {
 pub(super) struct PendingReverify {
     /// The session generation the probe was started in.
     pub(super) generation: u64,
-    /// The probe thread. It returns `true` when it saw the write lock held by
-    /// someone else (or by nobody), `false` when it is still ours or the probe failed
-    /// offline. Polled with `is_finished`, so collecting it never blocks.
-    pub(super) probe: std::thread::JoinHandle<bool>,
+    /// The claim the probe is about, taken before it was sent.
+    pub(super) watch: LockWatch,
+    /// The probe thread. It returns who holds the lock (`Some(None)`: nobody), or
+    /// `None` when SpeleoDB did not answer. Polled with `is_finished`, so collecting
+    /// it never blocks.
+    pub(super) probe: std::thread::JoinHandle<Option<Option<String>>>,
 }
 
 #[cfg(test)]
@@ -3515,6 +3538,7 @@ mod tests {
             r#"{"id":"11111111-1111-1111-1111-111111111111","name":"Restricted","permission":"READ_ONLY","active_mutex":{"user":"other@x"}}"#,
         );
         let (temp, state) = editing_fixture(&base);
+        let generation = state.speleodb_session_generation();
         let access = state
             .speleodb_project_access_at(
                 temp.path()
@@ -3531,8 +3555,13 @@ mod tests {
         );
         assert_eq!(access.project.lock_holder.as_deref(), Some("other@x"));
         assert!(
-            state.edit_enabled(),
+            state.get_project_state().is_some()
+                && state.speleodb_session_generation() == generation,
             "preflight must not close the current project"
+        );
+        assert!(
+            !state.edit_enabled() && !state.speleodb_holds_claim(REMOTE_ID),
+            "but the lock it was edited under is somebody else's now (#840 S2)"
         );
         assert!(seen
             .lock()
@@ -4286,7 +4315,9 @@ mod tests {
         // needed because a claim on its own licensed the authorship shortcut. The
         // gate is now the claim bound to the session, so a shut gate already
         // withdraws the licence, and the claim is the pointer a later holder-checked
-        // release needs. Nothing in the refresh may end it.
+        // release needs. The refresh may end it on ONE ground only: SpeleoDB
+        // answering that the lock is gone, through `speleodb_settle_lock_watch`,
+        // which matches the claim the request was about (#840 S2).
         let status = prod_source()
             .split_once("fn speleodb_link_status")
             .map(|(_, rest)| rest)
@@ -4302,6 +4333,14 @@ mod tests {
                 "the status refresh must not touch the claims (`{clear}`)"
             );
         }
+        let watch = status.find("speleodb_watch_lock(").expect("the watch");
+        let probe = status
+            .find("client::get_project_probe(")
+            .expect("the probe");
+        assert!(
+            watch < probe,
+            "the claim is taken down before the request that may end it is sent"
+        );
     }
 
     #[test]
@@ -4694,6 +4733,7 @@ mod tests {
             email: "u@x".to_owned(),
             insecure_http: true,
             project_id: GUARD_ID.to_owned(),
+            claim: None,
         };
 
         // `false`: the probe found the mutex free, so this call took the lock.

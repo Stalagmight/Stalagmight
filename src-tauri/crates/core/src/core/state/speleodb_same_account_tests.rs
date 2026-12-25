@@ -1026,8 +1026,8 @@ fn taking_the_speleodb_version_after_the_lock_was_handed_back_elsewhere_stops_ed
         "the SpeleoDB version opens read-only: SpeleoDB records no lock"
     );
     assert!(
-        b.run(|state| state.speleodb_holds_claim(ID)),
-        "the claim stays as the pointer a later holder-checked release needs"
+        !b.run(|state| state.speleodb_holds_claim(ID)),
+        "and the claim is over: it must not stand for the account's next lock (#840 S2)"
     );
     {
         let remote = remote.lock().expect("remote");

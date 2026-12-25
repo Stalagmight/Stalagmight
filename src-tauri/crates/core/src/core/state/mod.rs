@@ -49,6 +49,7 @@ mod speleodb_credentials;
 mod speleodb_edit_gate;
 mod speleodb_foreign;
 mod speleodb_local_state;
+mod speleodb_lock_loss;
 mod speleodb_lock_release;
 mod speleodb_logout;
 mod speleodb_own_uploads;
@@ -543,6 +544,13 @@ mod speleodb_foreign_claim_tests;
     reason = "test module: panics on a failed assumption are the point"
 )]
 mod speleodb_install_sidecar_tests;
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod speleodb_lock_loss_tests;
 #[cfg(test)]
 #[expect(
     clippy::expect_used,

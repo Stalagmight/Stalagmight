@@ -113,6 +113,7 @@ impl AppState {
         {
             return Ok(Some(unavailable()));
         }
+        let watch = self.speleodb_watch_lock(&endpoint, &token, &link.project_id);
         Ok(Some(
             match client::get_project_probe(
                 &endpoint,
@@ -120,12 +121,18 @@ impl AppState {
                 self.speleodb_insecure_http(),
                 &link.project_id,
             ) {
-                Ok(project) => SpeleoFileAccess {
-                    project: SpeleoProjectSummary::from_project(project),
-                    endpoint: link.endpoint,
-                    verification: SpeleoAccessVerification::Verified,
-                    release_context: release_context.clone(),
-                },
+                Ok(project) => {
+                    self.speleodb_settle_lock_watch(
+                        &watch,
+                        super::speleodb_lock_loss::holder_of(&project),
+                    );
+                    SpeleoFileAccess {
+                        project: SpeleoProjectSummary::from_project(project),
+                        endpoint: link.endpoint,
+                        verification: SpeleoAccessVerification::Verified,
+                        release_context: release_context.clone(),
+                    }
+                }
                 Err(_) => unavailable(),
             },
         ))

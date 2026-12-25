@@ -783,6 +783,7 @@ impl AppState {
             return LockHandBack::Unknown(reason.clone());
         }
         let insecure_http = self.speleodb_insecure_http();
+        let watch = self.speleodb_watch_lock(&endpoint, &token, project_id);
         match crate::speleodb::client::get_project_probe(
             &endpoint,
             &token,
@@ -790,7 +791,8 @@ impl AppState {
             project_id,
         ) {
             Ok(remote) => {
-                let holder = remote.active_mutex.as_ref().map(|m| m.user.as_str());
+                let holder = super::speleodb_lock_loss::holder_of(&remote);
+                self.speleodb_settle_lock_watch(&watch, holder);
                 if !super::speleodb::lock_held_by_me(holder, Some(&email)) {
                     return LockHandBack::NotHeld;
                 }

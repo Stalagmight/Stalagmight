@@ -208,6 +208,10 @@ pub struct Project {
     /// Present only while the project is locked.
     #[serde(default)]
     pub active_mutex: Option<ActiveMutex>,
+    /// The project listing carried a lock this build could not read. `active_mutex`
+    /// is `None` then, which must not pass for "unlocked".
+    #[serde(skip)]
+    pub lock_unreadable: bool,
     /// Null on an empty (never-committed) repo.
     #[serde(default)]
     pub latest_commit: Option<Commit>,
