@@ -5,20 +5,18 @@ import { speleoProjectSessionIssuedFor, useSpeleoStore } from '../store/speleoSt
 import { useUIStore } from '../store/uiStore';
 import { runProjectSwitch } from './projectTransition';
 import { applySpeleoTreeReplacement } from './speleoTreeReplacement';
+import { TOAST_KEYS } from './toastKeys';
 
 let refreshProjectState: ReturnType<typeof vi.fn>;
-let checkProjectIntegrity: ReturnType<typeof vi.fn>;
 let checkHistoryDiscarded: ReturnType<typeof vi.fn>;
 let refreshLinkStatus: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   refreshProjectState = vi.fn(async () => {});
-  checkProjectIntegrity = vi.fn(async () => []);
   checkHistoryDiscarded = vi.fn(async () => {});
   refreshLinkStatus = vi.fn(async () => {});
   useProjectStore.setState({
     refreshProjectState,
-    checkProjectIntegrity,
     checkHistoryDiscarded,
     historyDiscardedDismissed: true,
     isDirty: true,
@@ -32,28 +30,41 @@ beforeEach(() => {
   useUIStore.setState({
     view: 'global',
     activeTool: 'merge',
-    selection: { type: 'station', stationRef: { section_id: 1, station_index: 2 } },
+    selection: { type: 'station', stationRef: { line_id: 1, station_index: 2 } },
     multiSelection: [
-      { type: 'station', stationRef: { section_id: 1, station_index: 2 } },
+      { type: 'station', stationRef: { line_id: 1, station_index: 2 } },
     ],
-    mergeStationA: { section_id: 1, station_index: 2 },
-    mergeStationB: { section_id: 1, station_index: 3 },
+    mergeStationA: { line_id: 1, station_index: 2 },
+    mergeStationB: { line_id: 1, station_index: 3 },
     commentTarget: {
       type: 'shot',
-      sectionId: 1,
+      lineId: 1,
       shotId: 7,
       screenPos: { x: 10, y: 20 },
       currentComment: 'old tree',
     },
     measureStart: { kind: 'point', x: 1, y: 2, z: 3 },
-    distanceGradientOrigin: { section_id: 1, station_index: 2 },
+    distanceGradientOrigin: { line_id: 1, station_index: 2 },
     distanceField: {} as never,
   });
   useGasPlanStore.getState().reset();
-  useGasPlanStore.getState().setEndpoint({ section_id: 1, station_index: 2 });
+  useGasPlanStore.getState().setEndpoint({ line_id: 1, station_index: 2 });
 });
 
 describe('applySpeleoTreeReplacement', () => {
+  // sdbdemo2 P3: the open's "SpeleoDB has a newer revision ... which is older"
+  // toast stayed up after Resume editing had downloaded that revision.
+  it('dismisses the offline-open toast once a revision replaced the copy, and nothing else', async () => {
+    useUIStore.setState({ toasts: [] });
+    useUIStore.getState().showToast('Synthetic: the copy is older', TOAST_KEYS.SPELEODB_OFFLINE_OPEN, 'warning');
+    useUIStore.getState().showToast('Synthetic: unrelated', TOAST_KEYS.SPELEODB_UP_TO_DATE, 'info');
+
+    await applySpeleoTreeReplacement(speleoProjectSessionIssuedFor('p1'), true);
+
+    const leaving = Object.fromEntries(useUIStore.getState().toasts.map((t) => [t.key, t.leaving === true]));
+    expect(leaving).toEqual({ [TOAST_KEYS.SPELEODB_OFFLINE_OPEN]: true, [TOAST_KEYS.SPELEODB_UP_TO_DATE]: false });
+  });
+
   it('reconciles every store that owns per-tree state', async () => {
     const applied = await applySpeleoTreeReplacement(speleoProjectSessionIssuedFor('p1'), true);
 
@@ -73,7 +84,6 @@ describe('applySpeleoTreeReplacement', () => {
     expect(useGasPlanStore.getState().endpoint).toBeNull();
     expect(refreshProjectState).toHaveBeenCalledOnce();
     expect(useProjectStore.getState().isDirty).toBe(false);
-    expect(checkProjectIntegrity).toHaveBeenCalledOnce();
     expect(refreshLinkStatus).toHaveBeenCalledOnce();
   });
 
@@ -87,7 +97,6 @@ describe('applySpeleoTreeReplacement', () => {
     expect(useUIStore.getState().selection).not.toBeNull();
     expect(useGasPlanStore.getState().endpoint).not.toBeNull();
     expect(refreshProjectState).not.toHaveBeenCalled();
-    expect(checkProjectIntegrity).not.toHaveBeenCalled();
     expect(refreshLinkStatus).not.toHaveBeenCalled();
     expect(useProjectStore.getState().isDirty).toBe(true);
   });
@@ -164,5 +173,43 @@ describe('applySpeleoTreeReplacement', () => {
       historyDiscarded: true,
       historyDiscardedDismissed: true,
     });
+  });
+
+  it('clears autosave failure and advances projectOpenGeneration when a tree is replaced', async () => {
+    const beforeGen = useProjectStore.getState().projectOpenGeneration;
+    useProjectStore.setState({
+      isDirty: true,
+      autosaveFailure: 'The project file was changed by another program.',
+      autosaveFailureKind: 'externally-modified',
+    });
+
+    const applied = await applySpeleoTreeReplacement(speleoProjectSessionIssuedFor('p1'), true);
+
+    expect(applied).toBe(true);
+    expect(useProjectStore.getState()).toMatchObject({
+      isDirty: false,
+      autosaveFailure: null,
+      autosaveFailureKind: null,
+    });
+    expect(useProjectStore.getState().projectOpenGeneration).toBeGreaterThan(beforeGen);
+  });
+
+  it('clears autosave failure alongside isDirty even when no tree was replaced', async () => {
+    const beforeGen = useProjectStore.getState().projectOpenGeneration;
+    useProjectStore.setState({
+      isDirty: true,
+      autosaveFailure: 'Disk full',
+      autosaveFailureKind: 'other',
+    });
+
+    const applied = await applySpeleoTreeReplacement(speleoProjectSessionIssuedFor('p1'), false);
+
+    expect(applied).toBe(true);
+    expect(useProjectStore.getState()).toMatchObject({
+      isDirty: false,
+      autosaveFailure: null,
+      autosaveFailureKind: null,
+    });
+    expect(useProjectStore.getState().projectOpenGeneration).toBe(beforeGen);
   });
 });

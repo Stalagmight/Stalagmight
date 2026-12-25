@@ -122,11 +122,12 @@ the docked data table, the Warnings-tab visit).
 
 **There is no server backstop for this half of the predicate.** The backend's
 `AppState::guard_mutation` rejects a mutation only when `edit_enabled()` is
-false. That is not a stored flag: it is derived from the lock claim, and it is
-false only for a SpeleoDB project whose signed-in account holds no claim bound to
-the current session (`src-tauri/crates/core/src/core/state/speleodb_edit_gate.rs`). A local
-project in Plan or Export is always editable server-side, so read-only there
-rests entirely on UI gating - which is why the gating is linted.
+false (a SpeleoDB project whose signed-in account holds no claim bound to the
+current session, `src-tauri/crates/core/src/core/state/speleodb_edit_gate.rs`).
+(A newer-format local `.stalx` opened read-only has its own separate backend
+backstop, `READ_ONLY_FILE`, in `commands.rs` and `state/undo.rs`.) An ordinary
+local project in Plan or Export is always editable server-side, so read-only
+there rests entirely on UI gating - which is why the gating is linted.
 
 ### The one sanctioned gate
 
@@ -134,12 +135,42 @@ Every mutation entry point goes through `src/hooks/useEditingBlocked.ts`:
 `useEditingBlocked()` inside a component, `isEditingBlockedNow()` outside React
 (raw keydown handlers, plain utilities).
 
-Both compose `isMapReadOnly` with `selectSpeleoReadOnly`. Do not write that
-composition inline. `useUIStore(isMapReadOnly) || useSpeleoStore(selectSpeleoReadOnly)`
+They compose three terms:
+
+| Term | Store | Read-only when | Backend backstop |
+|---|---|---|---|
+| `isMapReadOnly` | `uiStore` | the Closures Computed View, or Plan / Export | none (above) |
+| `selectSpeleoReadOnly` | `speleoStore` | a SpeleoDB project open without the write lock (fails closed while the link kind is unknown) | `guard_mutation` refuses without the lock |
+| the file term (`fileReadOnlyReason !== null`) | `projectStore` | the open `.stalx` was made with a newer Stalagmight: an unknown `requires` feature or unknown survey content (file format 6.4) | every edit, undo, redo and save is refused with `READ_ONLY_FILE` |
+
+`notifyIfFileReadOnly()` (the same module) is how a frontend-side refusal
+says why when the file term blocks: the `READ_ONLY_FILE` notice, not stacked
+while it is on screen (the Delete key, the data table's `onLockedEdit`); the
+other terms have their badge or banner and stay silent there.
+
+`useEditingBlockedReason()` / `editingBlockedReasonNow()` say which term
+blocks, for copy: `'project'` for the SpeleoDB and file terms, `'view'` for the
+map term (the project wins, since leaving the view would not unblock it). The
+file's reason comes from `project_read_only_reason` after a load
+(`projectFileStatusActions.ts`) and is cleared with the rest of the file
+status (`FILE_STATUS_CLEARED`) at every reset site; the read-only banner shows
+it.
+
+Do not write the composition inline.
+`useUIStore(isMapReadOnly) || useSpeleoStore(selectSpeleoReadOnly)`
 is a Rules-of-Hooks violation: `||` short-circuits, so the second hook is skipped
 on any render where the first term is already true, and React throws "Rendered
-fewer hooks than expected" when it flips back. The hook calls both
+fewer hooks than expected" when it flips back. The hook calls every store hook
 unconditionally; `src/store/__tests__/mapReadOnlyComposition.test.tsx` pins that.
+
+### Placing a line on the map
+
+A map placement is not a mode, but it keeps the same contract from the other
+side: the view cannot turn read-only under it. `startPlacementMode` leaves Plan
+and Export and switches to the Raw Data View, and the mode carousel and the
+geometry switch are off until the line is in the project
+([dmp-import.md](dmp-import.md#the-project-is-shut-while-the-wizard-is-away)).
+The DMP wizard still checks `editingBlockedReasonNow()` before it imports a drop.
 
 ### What the lint enforces
 
@@ -265,10 +296,16 @@ Only Start Editing can open the remote edit gate, after acquiring the lock and
 verifying live revision history: the gate is the lock claim bound to the editing
 session, so editing without a held lock cannot happen. Releasing or losing the
 lock shuts it, and an in-place reload keeps a session only while its claim is
-bound - Take remote releases first, so it comes back read-only. Status refresh can
-close a lost session but cannot resume one. Switch to Read Only Mode requires locally saved and uploaded work.
+bound - Take remote releases nothing, so an editing session goes on editing the
+server version and a read-only one stays read-only (the frontend reconciles an
+in-place reload without a project switch, which would end the session). Status
+refresh can close a lost session, saying "Editing stopped" and why, but cannot
+resume one. A sign-in shuts it as well, for the same account too, and another account
+starts read-only with no permission or lock carried over until SpeleoDB answers it
+([SpeleoDB.md](SpeleoDB.md)). Switch to Read Only Mode requires locally saved and uploaded work.
 Reload Project preserves the existing mode and does not acquire a lock; pending
-work requires Discard changes / Cancel. Local settings retains validation and
+work requires Discard changes / Cancel, and an edit made after that question was
+asked is never discarded by its answer: the question comes back (docs/SpeleoDB.md). Local settings retains validation and
 elevation gates, while linked names remain immutable. Account and connection forms
 exist only in application Settings. Local project editors expose only the centered conversion prompt in their SpeleoDB tab.
 The creation form saves, uploads and opens a fresh remote copy; successful conversion

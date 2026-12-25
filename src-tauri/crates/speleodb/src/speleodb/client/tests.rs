@@ -5,6 +5,7 @@
     reason = "test setup and assertions"
 )]
 mod sdk_dates;
+mod transport_causes;
 
 use super::*;
 use serde_json::{json, Value};
@@ -266,6 +267,25 @@ fn revisions_and_native_file_routes_are_exact() {
     assert!(r[0].contains("filename=\"project.stalx\""));
     assert!(r[0].contains("My commit"));
     assert!(r[0].contains("SQLite format 3\0synthetic bytes"));
+    assert!(r[0].contains("application/vnd.sqlite3"));
+}
+
+#[test]
+fn a_version_2_upload_is_sent_as_json() {
+    let f = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        f.path(),
+        b"{\"format\":\"stalx\",\"version\":2,\"end\":true}\n",
+    )
+    .unwrap();
+    let s = Server::json(
+        json!({"project":project_json(),"hexsha":SHA,"files":["project.stalx"],"message":"Saved","browser_url":null}),
+    );
+    upload_stalx(&s.base, "t", false, ID, f.path(), "My commit").unwrap();
+    let r = s.finish();
+    assert!(r[0].contains("filename=\"project.stalx\""));
+    assert!(r[0].contains("Content-Type: application/json"), "{}", r[0]);
+    assert!(!r[0].contains("vnd.sqlite3"));
 }
 
 #[test]
@@ -649,15 +669,18 @@ fn live_used_api_calls_with_email_and_token() {
                     acquire_lock(&base, &token, false, id)?;
                     let dir = tempfile::tempdir().unwrap();
                     let path = dir.path().join("project.stalx");
-                    {
-                        let mut db =
-                            stalagmight_persistence::persistence::Database::open(&path).unwrap();
-                        db.save_project(&crate::models::Project::new(
-                            "Synthetic first revision".into(),
-                            None,
-                        ))
-                        .unwrap();
-                    }
+                    std::fs::write(
+                        &path,
+                        stalagmight_legacy::write_v18(
+                            &stalagmight_legacy::LegacyProject::new(
+                                "Synthetic first revision".into(),
+                                None,
+                            ),
+                            &stalagmight_legacy::LegacyExtras::default(),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
                     let first_bytes = std::fs::read(&path).unwrap();
                     eprintln!("{label}: uploading first native file");
                     let first =
@@ -673,15 +696,18 @@ fn live_used_api_calls_with_email_and_token() {
                         upload_stalx(&base, &token, false, id, &path, "No changes"),
                         Err(SpeleoDbError::Status { status: 304, .. })
                     ));
-                    {
-                        let mut db =
-                            stalagmight_persistence::persistence::Database::open(&path).unwrap();
-                        db.save_project(&crate::models::Project::new(
-                            "Synthetic second revision".into(),
-                            None,
-                        ))
-                        .unwrap();
-                    }
+                    std::fs::write(
+                        &path,
+                        stalagmight_legacy::write_v18(
+                            &stalagmight_legacy::LegacyProject::new(
+                                "Synthetic second revision".into(),
+                                None,
+                            ),
+                            &stalagmight_legacy::LegacyExtras::default(),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
                     eprintln!("{label}: uploading second native file");
                     let second =
                         upload_stalx(&base, &token, false, id, &path, "Second synthetic revision")?
@@ -811,6 +837,21 @@ fn list_only_projection_tolerates_unknown_enums_without_granting_permissions() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].permission, Some(Permission::Admin));
     assert_eq!(rows[1].permission, None);
+    assert!(rows.iter().all(|row| !row.lock_unreadable));
+    s.finish();
+    // "No lock" is a null lock. One left out, or of an unknown shape, says nothing.
+    let mut left_out = future.clone();
+    left_out
+        .as_object_mut()
+        .expect("a project")
+        .remove("active_mutex");
+    let mut unknown_shape = future.clone();
+    unknown_shape["active_mutex"] = json!({"holder": 7});
+    let s = Server::json(json!([left_out, unknown_shape]));
+    let rows = list_projects(&s.base, "t", false).unwrap();
+    assert!(rows
+        .iter()
+        .all(|row| row.active_mutex.is_none() && row.lock_unreadable));
     s.finish();
     for invalid in [
         json!({"not":"an array"}),
@@ -1227,6 +1268,7 @@ fn a_parse_failure_is_its_own_metrics_outcome() {
     assert_eq!(attempt_outcome(&status), Outcome::ClientError);
     let transport: Result<(), _> = Err(SpeleoDbError::Transport {
         cause: TransportCause::Tls,
+        nothing_sent: false,
         detail: "handshake".into(),
     });
     assert_eq!(attempt_outcome(&transport), Outcome::NetworkError);
@@ -1739,4 +1781,56 @@ fn collaborator_name_lookups_stop_at_their_time_budget() {
     assert_eq!(got.len(), 2);
     assert!(got.iter().all(|c| c.name.is_none()));
     worker.join().expect("server");
+}
+
+/// Pre-PR review of the X3 round, nit 6: the arm for a middleware failure kept
+/// the error's text, which (unlike every other arm, which strips the URL) may
+/// carry the request URL with the project id in its path. No middleware is
+/// installed, so nothing else is known of such a failure either.
+#[test]
+fn a_middleware_failure_keeps_no_url() {
+    let failure = std::io::Error::other(
+        "GET https://synthetic.example/api/v2/projects/11111111-1111-1111-1111-111111111111/ failed",
+    );
+    let error = api_error::<()>(ApiOpError::Transport(HttpError::Middleware(
+        reqwest_middleware::Error::middleware(failure),
+    )));
+    assert!(
+        matches!(
+            &error,
+            SpeleoDbError::Transport { cause: TransportCause::Unknown, nothing_sent: false, detail }
+                if !detail.contains("https://") && !detail.contains("11111111-1111")
+        ),
+        "a transport failure with no URL in its detail: {error:?}"
+    );
+}
+
+/// Delta review of X4, nit 3: the history always came back with
+/// `message: Some(..)`, so the "server keeps no descriptions" rule
+/// (`sync::history_records_descriptions`) only ever ran in tests. An older
+/// server that keeps no descriptions sends an empty one: that, or one of
+/// whitespace alone, is no description.
+#[test]
+fn an_empty_revision_description_reaches_the_history_as_none() {
+    let mut empty = pre_iso_commit(SHA, "2026-11-10T08:18:23Z");
+    empty["message"] = json!("");
+    let mut blank = pre_iso_commit(SHA, "2026-11-10T08:18:23Z");
+    blank["message"] = json!(" \n\t");
+    let described = pre_iso_commit(SHA, "2026-11-10T08:18:23Z");
+    let s = Server::json(json!({"project":pre_iso_project(),"commits":[empty, blank, described]}));
+    let history = get_revisions(&s.base, "t", false, ID).unwrap();
+    s.finish();
+    let messages: Vec<_> = history
+        .commits
+        .iter()
+        .map(|c| c.message.as_deref())
+        .collect();
+    assert_eq!(messages, [None, None, Some("Synthetic")]);
+    // A history of such revisions keeps no descriptions: the fallback runs.
+    assert!(!super::super::sync::history_records_descriptions(
+        &history.commits[..2]
+    ));
+    assert!(super::super::sync::history_records_descriptions(
+        &history.commits
+    ));
 }

@@ -1,6 +1,6 @@
 /**
  * Mirror the store's persisted view slice (column order / hidden / widths, tint,
- * map pane open + width, section headers) to config.toml `[panels]`
+ * map pane open + width, line headers) to config.toml `[panels]`
  * `data_workspace_*` via `update_data_workspace_view`.
  *
  * Same contract as `useDataTableViewPersistence` (the four behaviours #357 paid
@@ -57,7 +57,7 @@ const VIEW_KEYS: readonly ViewKey[] = [
   'tintMode',
   'mapPaneOpen',
   'mapPaneWidth',
-  'showSectionHeaders',
+  'showLineHeaders',
 ];
 
 type Snapshot = Record<ViewKey, string>;
@@ -105,8 +105,8 @@ export function normalizeDataWorkspaceView(raw: Partial<Record<ViewKey, unknown>
       typeof width === 'number' && Number.isFinite(width)
         ? Math.min(MAP_PANE_MAX_WIDTH, Math.max(MAP_PANE_MIN_WIDTH, Math.round(width)))
         : MAP_PANE_DEFAULT_WIDTH,
-    showSectionHeaders:
-      typeof raw.showSectionHeaders === 'boolean' ? raw.showSectionHeaders : DEFAULT_VIEW.showSectionHeaders,
+    showLineHeaders:
+      typeof raw.showLineHeaders === 'boolean' ? raw.showLineHeaders : DEFAULT_VIEW.showLineHeaders,
   };
 }
 
@@ -119,7 +119,7 @@ function viewFromPanels(panels: Record<string, unknown>): DataWorkspaceViewState
     tintMode: panels.data_workspace_tint_mode,
     mapPaneOpen: panels.data_workspace_map_pane_open,
     mapPaneWidth: panels.data_workspace_map_pane_width,
-    showSectionHeaders: panels.data_workspace_section_headers,
+    showLineHeaders: panels.data_workspace_line_headers,
   });
 }
 
@@ -133,7 +133,7 @@ function snapshotOf(view: DataWorkspaceViewState): Snapshot {
     tintMode: view.tintMode,
     mapPaneOpen: String(view.mapPaneOpen),
     mapPaneWidth: String(view.mapPaneWidth),
-    showSectionHeaders: String(view.showSectionHeaders),
+    showLineHeaders: String(view.showLineHeaders),
   };
 }
 
@@ -233,7 +233,7 @@ export function useDataWorkspaceViewPersistence(): void {
               data_workspace_tint_mode: view.tintMode,
               data_workspace_map_pane_open: view.mapPaneOpen,
               data_workspace_map_pane_width: view.mapPaneWidth,
-              data_workspace_section_headers: view.showSectionHeaders,
+              data_workspace_line_headers: view.showLineHeaders,
             },
           },
         });
@@ -248,7 +248,7 @@ export function useDataWorkspaceViewPersistence(): void {
           tintMode: view.tintMode,
           mapPaneOpen: view.mapPaneOpen,
           mapPaneWidth: view.mapPaneWidth,
-          sectionHeaders: view.showSectionHeaders,
+          lineHeaders: view.showLineHeaders,
         },
         { purpose: 'persist Data workspace view' },
       ).then(

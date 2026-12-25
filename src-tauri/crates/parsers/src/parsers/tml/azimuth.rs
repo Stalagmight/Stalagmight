@@ -7,11 +7,12 @@ use chrono::Datelike;
 
 use crate::models::{AzimuthReference, CorrectionSource};
 
-use super::TmlFile;
+use super::linearize::is_station_shot;
+use super::{TmlFile, TmlShot};
 
-/// The north reference to record on every section of this file (#438).
+/// The north reference to record on every line of this file (#438).
 ///
-/// One reference per FILE, not per section: `useMagneticAzimuth` is a file-level
+/// One reference per FILE, not per line: `useMagneticAzimuth` is a file-level
 /// flag in this format, unlike Compass, where the declination is per survey.
 ///
 /// The magnetic case wants a declination, and the reproducible source is the
@@ -52,7 +53,7 @@ pub(super) fn tml_azimuth_reference(tml: &TmlFile, warnings: &mut Vec<String>) -
         return AzimuthReference::magnetic(0.0, CorrectionSource::Unknown);
     };
 
-    // The EARLIEST dated section: the earliest survey date this format records,
+    // The EARLIEST dated shot: the earliest survey date this format records,
     // and the one the declination should be evaluated at.
     //
     // An undated file gets no model call at all. Substituting today's date made
@@ -60,7 +61,7 @@ pub(super) fn tml_azimuth_reference(tml: &TmlFile, warnings: &mut Vec<String>) -
     // (IGRF-13 stopped short of 2025), every undated file took the failure branch and printed
     // whatever today happened to be into its receipt. The same file has to
     // import to the same project on any two days.
-    let Some(epoch_date) = tml.sections.iter().filter_map(|section| section.date).min() else {
+    let Some(epoch_date) = earliest_survey_date(tml) else {
         tracing::info!(
             purpose = "record the file's north reference",
             "The file declares magnetic azimuths and is georeferenced, but carries no survey \
@@ -105,6 +106,23 @@ pub(super) fn tml_azimuth_reference(tml: &TmlFile, warnings: &mut Vec<String>) -
             AzimuthReference::magnetic(0.0, CorrectionSource::Unknown)
         }
     }
+}
+
+/// The earliest date on any shot the default import keeps, or on any shot at
+/// all when none of those is dated.
+///
+/// Read off the shots: a line's own date is only its first shot's, so the
+/// earliest of those followed how the file splits into lines (#636).
+fn earliest_survey_date(tml: &TmlFile) -> Option<chrono::NaiveDate> {
+    let earliest = |counts: fn(&TmlShot) -> bool| {
+        tml.lines
+            .iter()
+            .flat_map(|line| &line.shots)
+            .filter(|shot| counts(shot))
+            .filter_map(|shot| shot.date)
+            .min()
+    };
+    earliest(is_station_shot).or_else(|| earliest(|_| true))
 }
 
 #[cfg(test)]
@@ -166,7 +184,7 @@ mod tests {
             "premise: the fixture must be georeferenced, or the date is never reached"
         );
         assert!(
-            tml.sections.iter().all(|s| s.date.is_none()),
+            tml.lines.iter().all(|s| s.date.is_none()),
             "premise: the fixture must carry no survey date"
         );
 
@@ -214,7 +232,7 @@ mod tests {
             undated_georeferenced_magnetic().replace("<Date></Date>", "<Date>2030-04-01</Date>");
         let tml = parse_synthetic_tmlu(&xml);
         assert!(
-            tml.sections.iter().any(|s| s.date.is_some()),
+            tml.lines.iter().any(|s| s.date.is_some()),
             "premise: the fixture must carry a survey date"
         );
 

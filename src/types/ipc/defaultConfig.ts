@@ -42,7 +42,7 @@ export const defaultConfig: Config = {
     "font_color": "#f5f5f5",
     "measure_path_color": "#22d3ee"
   },
-  "section_colors": {
+  "line_colors": {
     "palette": [
       "#4ecdc4",
       "#ff6b6b",
@@ -55,7 +55,7 @@ export const defaultConfig: Config = {
     ]
   },
   "map": {
-    "satellite_provider": "esri",
+    "satellite_provider": "mapbox",
     "satellite_enabled": true,
     "satellite_gps_origin": {
       "latitude": 24.55,
@@ -93,7 +93,8 @@ export const defaultConfig: Config = {
       "duration": 300,
       "point_zoom": 18
     },
-    "highlight_warnings_on_tab_switch": true
+    "highlight_warnings_on_tab_switch": true,
+    "custom_providers": []
   },
   "validation": {
     "warn_shot_length_min": 0.3,
@@ -112,8 +113,6 @@ export const defaultConfig: Config = {
   "export": {
     "default_image_format": "png",
     "default_dpi": 300,
-    "default_include_satellite": true,
-    "default_include_grid": false,
     "default_include_labels": true
   },
   "logging": {
@@ -173,7 +172,7 @@ export const defaultConfig: Config = {
     "toggle_shot_labels": [
       "Shift+L"
     ],
-    "toggle_section_labels": [
+    "toggle_line_labels": [
       "Ctrl+L"
     ],
     "fit_to_bounds": [
@@ -224,7 +223,7 @@ export const defaultConfig: Config = {
     "wizard_map_panel_width": 480,
     "data_table_shot_column_order": [],
     "data_table_shot_hidden_columns": [
-      "section_id",
+      "line_id",
       "shot_id",
       "surveyors",
       "explorers",
@@ -250,8 +249,8 @@ export const defaultConfig: Config = {
       "name"
     ],
     "data_table_station_column_widths": {},
-    "new_section_column_order": [],
-    "new_section_hidden_columns": [
+    "new_line_column_order": [],
+    "new_line_hidden_columns": [
       "azimuth_in",
       "azimuth_out",
       "_pitch_avg",
@@ -262,16 +261,16 @@ export const defaultConfig: Config = {
       "up",
       "down"
     ],
-    "new_section_column_widths": {},
-    "edit_section_column_order": [],
-    "edit_section_hidden_columns": [
+    "new_line_column_widths": {},
+    "edit_line_column_order": [],
+    "edit_line_hidden_columns": [
       "azimuth_in",
       "azimuth_out",
       "_pitch_avg",
       "pitch_in",
       "pitch_out"
     ],
-    "edit_section_column_widths": {},
+    "edit_line_column_widths": {},
     "import_shots_column_order": [],
     "import_shots_hidden_columns": [
       "azimuth_in",
@@ -284,7 +283,7 @@ export const defaultConfig: Config = {
     "data_workspace_column_order": [],
     "data_workspace_hidden_columns": [
       "type",
-      "section",
+      "line",
       "name",
       "fromTo",
       "azimuth_in",
@@ -306,7 +305,7 @@ export const defaultConfig: Config = {
     "data_workspace_tint_mode": "none",
     "data_workspace_map_pane_open": false,
     "data_workspace_map_pane_width": 480,
-    "data_workspace_section_headers": true,
+    "data_workspace_line_headers": true,
     "sections_panel_open": true,
     "sections_panel_mode": "pin",
     "detail_panel_open": true,

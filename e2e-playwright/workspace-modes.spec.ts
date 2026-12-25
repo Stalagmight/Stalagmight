@@ -10,7 +10,7 @@
  * Parallel-safe: all state is per-page (mocked IPC + `window.__E2E_TEST__` stores).
  */
 import { test, expect, type Page } from './fixtures/coverage';
-import { setupMockedPage, createProject, seedProjectWithSections, waitForMapIdle } from './helpers/app';
+import { setupMockedPage, createProject, seedProjectWithLines, waitForMapIdle } from './helpers/app';
 
 type Win = {
   __E2E_TEST__: {
@@ -25,7 +25,7 @@ type Win = {
         closeDialog: () => void;
       };
     };
-    projectStore: { getState: () => { project: { sections: Array<{ id: number }> } | null } };
+    projectStore: { getState: () => { project: { lines: Array<{ id: number }> } | null } };
     dataWorkspaceStore: {
       getState: () => { mapPaneOpen: boolean; mapPaneWidth: number };
       setState: (s: Record<string, unknown>) => void;
@@ -47,7 +47,7 @@ test.describe('Workspace modes', () => {
   test.beforeEach(async ({ page }) => {
     await setupMockedPage(page);
     await createProject(page, 'Synthetic modes');
-    await seedProjectWithSections(page, [{
+    await seedProjectWithLines(page, [{
       name: 'Synthetic passage', direction: 'in',
       shots: [
         { azimuth_in: 45, azimuth_out: 225, length: 10, depth_in: -1, depth_out: -3 },
@@ -147,8 +147,8 @@ test.describe('Workspace modes', () => {
   test('Plan stays read-only', async ({ page }) => {
     const selectStation = () => page.evaluate(() => {
       const e2e = (window as unknown as Win).__E2E_TEST__;
-      const sectionId = e2e.projectStore.getState().project!.sections[0]!.id;
-      e2e.uiStore.getState().setSelection({ type: 'station', stationRef: { section_id: sectionId, station_index: 1 } });
+      const lineId = e2e.projectStore.getState().project!.lines[0]!.id;
+      e2e.uiStore.getState().setSelection({ type: 'station', stationRef: { line_id: lineId, station_index: 1 } });
     });
     const activeDialog = () => page.evaluate(() => (window as unknown as Win).__E2E_TEST__.uiStore.getState().activeDialog);
     // Positive control: Delete on a selected station asks to delete it in Survey.

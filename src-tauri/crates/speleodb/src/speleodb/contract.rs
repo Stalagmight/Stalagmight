@@ -12,7 +12,10 @@
 //! `map_status` reads the parsed message string. The `SpeleoDbError::Status`
 //! variant stays `{status, message}` with no action field; the action is derived
 //! here, at the IPC boundary, where the endpoint context is known, so the error
-//! enum is not coupled to call-site context.
+//! enum is not coupled to call-site context. The one reader of the message is
+//! [`upload_refusal`], which tells a server that does not take version 2 from
+//! a refusal with the server's own reason (review finding O3); it picks the
+//! error, not the action.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -56,31 +59,89 @@ pub enum SpeleoDbAction {
 
 /// Why a transport attempt never reached (or never finished with) the server.
 ///
-/// [#270] Derived from the TYPED `reqwest::Error` / `io::ErrorKind` /
-/// `rustls::Error` at the point of failure (`client::network_error` /
-/// `client::api_error`, and `tls::enforce` for an unresolvable `http://` host),
-/// never from the error's Display text -
-/// `io::Error`'s message comes from `strerror`, so it is OS- and locale-
-/// dependent and unusable as a discriminant. Crosses IPC on
+/// [#270] Derived from the TYPED error tree at the point of failure
+/// (`client::transport_cause`, the one classifier of the SDK's send and body
+/// failures: `reqwest::Error`, `hyper::Error`, `io::ErrorKind`, `rustls::Error`;
+/// and `tls::enforce` for an unresolvable `http://` host), never from the
+/// error's Display text - `io::Error`'s message comes from `strerror`, so it is
+/// OS- and locale-dependent and unusable as a discriminant. Crosses IPC on
 /// [`SpeleoErrorDto::transport`] so the frontend renders a translated,
 /// actionable line ("could not reach SpeleoDB at <endpoint> …") instead of
 /// surfacing a bare errno like "Invalid argument". The raw cause is kept in the
 /// error's `detail` (and logged) so bug reports stay actionable.
+///
+/// The cause does not say whether the request was sent (S8): a [`Self::Timeout`]
+/// or a [`Self::Tls`] failure can end the attempt to connect, or follow a request
+/// already sent. A WRITE therefore never decides from the cause. It asks
+/// [`SpeleoDbError::nothing_sent`], the transport's own proof: with it the write
+/// did not happen (an upload is not recorded as possibly delivered, an acquire
+/// took no lock); without it the outcome is unknown (an upload stays unconfirmed
+/// and dirty, an acquire asks the server who holds the lock). A READ that failed with a cause [`Self::got_no_reply`] names
+/// got no complete reply, so it learnt nothing from the server, and an open then
+/// opens the cached copy offline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../bindings/")]
 pub enum TransportCause {
-    /// The connection was refused, dropped, or the network/host was unreachable.
+    /// The connection could not be made: the connector failed, refused, the
+    /// network or host unreachable, or any other failure to connect (a
+    /// blackholed address's EINVAL, the case #270 was found through). Nothing
+    /// was sent.
     Refused,
+    /// The connection was made, then closed, reset or reported unreachable
+    /// before the whole reply arrived: closed before any reply, a reply head cut
+    /// short, or a body shorter than its length (F1). The request may have
+    /// reached the server. A JSON reply whose body was cut short is this whatever
+    /// its status said, since the SDK reads the body before the status (a
+    /// download's refusal cut short is [`Self::Unknown`]: the SDK reads that
+    /// body only for a status that is not 200).
+    Dropped,
     /// A configured timeout elapsed (dial, response, or body read).
     Timeout,
     /// The hostname could not be resolved.
     Dns,
-    /// The TLS handshake / certificate validation failed.
+    /// The TLS handshake / certificate validation failed, or a TLS error ended
+    /// the connection after it.
     Tls,
-    /// Anything else - a blackholed address (the EINVAL this fix was
-    /// found through), an unclassified transport failure. Fails to the generic
-    /// "could not reach the server" line rather than showing the raw errno.
+    /// Anything else: an unclassified transport failure, such as a reply that is
+    /// not HTTP at all. Fails to the generic "could not reach the server" line
+    /// rather than showing the raw error.
     Unknown,
+}
+
+impl TransportCause {
+    /// Whether a request that failed this way got no complete reply from the
+    /// server: the connection could not be made, the name did not resolve, the
+    /// time ran out, or the connection closed or reset before the whole reply
+    /// arrived. A read without a reply learnt nothing about the project, so an
+    /// open may fall back to the cached copy (`offline_open_result`).
+    ///
+    /// Not [`Self::Tls`]: the peer did not prove it is the server, which the user
+    /// has to see and fix. Not [`Self::Unknown`]: an unclassified failure fails
+    /// closed. A write never asks this (see the type).
+    #[must_use]
+    pub const fn got_no_reply(self) -> bool {
+        matches!(
+            self,
+            Self::Refused | Self::Dropped | Self::Timeout | Self::Dns
+        )
+    }
+
+    /// The cause in plain words, for a sentence the backend builds itself (a
+    /// warning that a lock could not be handed back). Never the raw diagnostic,
+    /// which stays in the error's `detail` and the log. The frontend words a
+    /// failure it holds the cause of from its own translated lines instead
+    /// (`humanizeSpeleoError`).
+    #[must_use]
+    pub const fn plain_reason(self) -> &'static str {
+        match self {
+            Self::Refused => "could not connect to SpeleoDB",
+            Self::Dropped => "the connection to SpeleoDB was lost before it finished answering",
+            Self::Timeout => "SpeleoDB did not respond in time",
+            Self::Dns => "could not find the SpeleoDB server",
+            Self::Tls => "could not set up a secure connection to SpeleoDB",
+            Self::Unknown => "could not reach SpeleoDB",
+        }
+    }
 }
 
 /// Why the endpoint policy (`tls::validate_endpoint`) refused a server address
@@ -210,6 +271,80 @@ pub fn map_status(endpoint: Endpoint, status: u16) -> SpeleoDbAction {
     }
 }
 
+/// What a refused upload of a version 2 file says about the format (plan 12.1).
+///
+/// A server that does not take version 2 yet refuses this build's every push,
+/// and once servers take it, a refusal is the server's verdict on this file.
+/// The two read the same from the status alone (both are a 400 from SpeleoDB),
+/// so the push reads the status AND the server's reason (`message`, the
+/// `error` / `detail` text of the reply), and only for a body it knows is a
+/// version 2 file. SpeleoDB's upload view answers a refused file with a 400
+/// whose `error` is "An error occurred processing the file: [...]" around
+/// the file processor's reason (`speleodb/api/v2/views/file.py`):
+///
+/// - a server without version 2 refuses the JSON part's type ("Invalid file
+///   type received: `application/json`, expected one of: [...]", the list
+///   naming the SQLite types), or, for a body sent as another type, its
+///   content ("Invalid STALAGMIGHT file:
+///   expected a valid SQLite database."; SQLite itself says "file is not a
+///   database");
+/// - a server that reads version 2 refuses a file it finds invalid with its
+///   own reason ("Invalid STALAGMIGHT version 2 file: `conventions` must be
+///   exactly the version 2 conventions."), which the user is shown as it is.
+///
+/// Hence:
+///
+/// - [`UploadRefusal::Content`]: a 400, 406 or 422 whose reason names the file
+///   type or SQLite ([`names_the_file_format`]), and any 415 (the media type
+///   refused, by definition). Every other cause of those this app can produce
+///   is checked before a byte is sent (the size limit, the commit message), so
+///   for a version 2 body the format is what was refused. Nothing landed.
+/// - [`UploadRefusal::IfNotLanded`]: a server error (5xx, except 503 and 504)
+///   whose reason names the format. It refuses the file only when nothing
+///   landed, which the push checks in the server's history before it says so;
+///   a 5xx after a commit stays the ambiguous "could not be confirmed".
+/// - [`UploadRefusal::Other`]: everything else keeps its own meaning: a
+///   refusal with another reason shows that reason, a 5xx without one stays
+///   unconfirmed, 401 is sign-in, 403 the fence, 404 gone, 304 up to date, 413
+///   or 429 a proxy's limit, and 503 (try later) and 504 (still working: it
+///   may yet land).
+///
+/// Pure, like [`map_status`]: it chooses between two errors, and the action of
+/// each is unchanged by it (the format refusal is Fatal; the server's own
+/// reason keeps the action `map_status` gives its status).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadRefusal {
+    Content,
+    IfNotLanded,
+    Other,
+}
+
+/// See [`UploadRefusal`]. `message` is the server's reason as the client
+/// parsed it (`SpeleoDbError::Status::message`; "HTTP <status>" when the
+/// reply had none).
+#[must_use]
+pub fn upload_refusal(status: u16, message: &str) -> UploadRefusal {
+    match status {
+        415 => UploadRefusal::Content,
+        _ if !names_the_file_format(message) => UploadRefusal::Other,
+        400 | 406 | 422 => UploadRefusal::Content,
+        503 | 504 => UploadRefusal::Other,
+        500..=599 => UploadRefusal::IfNotLanded,
+        _ => UploadRefusal::Other,
+    }
+}
+
+/// Whether a refusal's reason says the server does not take the file's format:
+/// it names the file (or media) type it refused, or the SQLite database it
+/// expected (see [`UploadRefusal`]). Case-insensitive. A server that reads
+/// version 2 names neither for a version 2 body.
+#[must_use]
+pub fn names_the_file_format(message: &str) -> bool {
+    const SIGNS: [&str; 4] = ["file type", "media type", "sqlite", "not a database"];
+    let message = message.to_lowercase();
+    SIGNS.iter().any(|sign| message.contains(sign))
+}
+
 /// Convert a [`SpeleoDbError`] into the IPC [`SpeleoErrorDto`], deriving the
 /// typed action from the endpoint the call came from (D-B2). This is the single
 /// conversion the IPC boundary uses; it needs the `endpoint` context, so it is a
@@ -253,6 +388,7 @@ pub fn dto_for_error(endpoint: Endpoint, err: &SpeleoDbError) -> SpeleoErrorDto 
         SpeleoDbError::InsecureEndpoint { refusal, .. } => Some(*refusal),
         _ => None,
     };
+    let format_refused = matches!(err, SpeleoDbError::UploadFormatRefused { .. }).then_some(true);
     let (action, status, message) = match err {
         // Status: carry the parsed human detail WITHOUT the "SpeleoDB returned HTTP
         // N:" wrapper - the frontend frames it per operation ("Login to SpeleoDB
@@ -277,6 +413,11 @@ pub fn dto_for_error(endpoint: Endpoint, err: &SpeleoDbError) -> SpeleoErrorDto 
         // its network window) and nothing was committed. Retryable by definition -
         // a retry runs in the successor world and does the right thing there.
         SpeleoDbError::SessionMoved => (SpeleoDbAction::Retry, None, err.to_string()),
+        // The server refused this build's file format (plan 12.1): surface it and
+        // keep the copy dirty, with the status the server answered.
+        SpeleoDbError::UploadFormatRefused { status, .. } => {
+            (SpeleoDbAction::Fatal, Some(*status), err.to_string())
+        }
         // Everything below fails closed; each Display is already user-facing.
         //
         // ENUMERATED, not a `_` catch-all. Two of the arms above (`AdoptAriane`,
@@ -294,6 +435,7 @@ pub fn dto_for_error(endpoint: Endpoint, err: &SpeleoDbError) -> SpeleoErrorDto 
         | SpeleoDbError::Io(_)
         | SpeleoDbError::InvalidProjectId
         | SpeleoDbError::InvalidRevision
+        | SpeleoDbError::NoSingleLatestRevision
         | SpeleoDbError::InsecureEndpoint { .. }
         | SpeleoDbError::UploadTooLarge { .. }
         | SpeleoDbError::OtherAccountsCopy { .. }
@@ -307,6 +449,10 @@ pub fn dto_for_error(endpoint: Endpoint, err: &SpeleoDbError) -> SpeleoErrorDto 
         unpushed_local,
         newer_schema,
         endpoint_refusal,
+        format_refused,
+        replaced_revisions: None,
+        lock_may_be_held: None,
+        project_changed: matches!(err, SpeleoDbError::SessionMoved).then_some(true),
     }
 }
 
@@ -317,6 +463,86 @@ pub fn dto_for_error(endpoint: Endpoint, err: &SpeleoDbError) -> SpeleoErrorDto 
 )]
 mod tests {
     use super::{dto_for_error, map_status, Endpoint, SpeleoDbAction, SpeleoDbError};
+
+    #[test]
+    fn only_proof_that_nothing_was_sent_counts_as_nothing_sent() {
+        // S8: the transport's own proof decides, whatever the cause says, and a
+        // call refused on this computer sent nothing either. A reply (a status, a
+        // body that could not be read) is never "nothing sent".
+        // Injection: deciding from the cause fails the two loops.
+        use super::TransportCause::{Dns, Dropped, Refused, Timeout, Tls, Unknown};
+        for cause in [Refused, Dropped, Timeout, Dns, Tls, Unknown] {
+            for nothing_sent in [true, false] {
+                let error = SpeleoDbError::Transport {
+                    cause,
+                    nothing_sent,
+                    detail: "synthetic".to_owned(),
+                };
+                assert_eq!(error.nothing_sent(), nothing_sent, "{cause:?}");
+            }
+        }
+        for local in [
+            SpeleoDbError::Io("synthetic".to_owned()),
+            SpeleoDbError::UploadTooLarge { size: 2, limit: 1 },
+            SpeleoDbError::InsecureEndpoint {
+                endpoint: "http://synthetic.invalid".to_owned(),
+                refusal: super::EndpointRefusal::PlainHttp,
+            },
+        ] {
+            assert!(local.nothing_sent(), "{local:?}");
+        }
+        for answered in [
+            SpeleoDbError::Parse("synthetic".to_owned()),
+            SpeleoDbError::Status {
+                status: 400,
+                message: "synthetic".to_owned(),
+            },
+            SpeleoDbError::Status {
+                status: 503,
+                message: "synthetic".to_owned(),
+            },
+        ] {
+            assert!(!answered.nothing_sent(), "{answered:?}");
+        }
+    }
+
+    #[test]
+    fn a_transport_failure_reads_in_plain_words() {
+        // Demo item 4: the backend's own sentences name a transport failure by its
+        // cause, never "Network error talking to SpeleoDB: <raw>".
+        use super::TransportCause::{Dns, Dropped, Refused, Timeout, Tls, Unknown};
+        let mut reasons = Vec::new();
+        for cause in [Refused, Dropped, Timeout, Dns, Tls, Unknown] {
+            let error = SpeleoDbError::Transport {
+                cause,
+                nothing_sent: false,
+                detail: "error sending request".to_owned(),
+            };
+            let reason = error.user_reason();
+            assert_eq!(reason, cause.plain_reason(), "{cause:?}");
+            assert!(
+                !reason.contains("Network error") && !reason.contains("error sending request"),
+                "{cause:?}: {reason}"
+            );
+            let dto = dto_for_error(Endpoint::Release, &error);
+            assert_eq!(dto.user_reason(), reason, "{cause:?}: the IPC shape agrees");
+            reasons.push(reason);
+        }
+        reasons.sort();
+        reasons.dedup();
+        assert_eq!(reasons.len(), 6, "each cause has its own words");
+        let other = SpeleoDbError::Status {
+            status: 503,
+            message: "Synthetic".to_owned(),
+        };
+        assert_eq!(other.user_reason(), other.to_string());
+        let dto = dto_for_error(Endpoint::Release, &other);
+        assert_eq!(
+            dto.user_reason(),
+            dto.message,
+            "anything else is its message"
+        );
+    }
 
     #[test]
     fn map_status_per_row() {
@@ -524,6 +750,119 @@ mod tests {
         let json = serde_json::to_string(&other).expect("serialize dto");
         assert!(
             !json.contains("endpoint_refusal"),
+            "absent unless refused: {json}"
+        );
+    }
+
+    /// What SpeleoDB answers (see `UploadRefusal`): a server without version
+    /// 2 names the type it refused or the SQLite it expected; one that reads
+    /// version 2 gives its own reason.
+    const NO_V2_TYPE: &str = "An error occurred processing the file: [\"Invalid file type \
+        received: `application/json`, expected one of: ['application/octet-stream', \
+        'application/vnd.sqlite3']\"]";
+    const NO_V2_SQLITE: &str = "An error occurred processing the file: ['Invalid STALAGMIGHT \
+        file: expected a valid SQLite database.']";
+    const NO_V2_SERVER_ERROR: &str =
+        "There has been a problem committing the files: file is not a database";
+    const V2_REASON: &str = "An error occurred processing the file: ['Invalid STALAGMIGHT \
+        version 2 file: `conventions` must be exactly the version 2 conventions.']";
+
+    /// Review finding O3 (package U5): a refusal is the format refusal only
+    /// when the server's reason says so; any other reason is the server's
+    /// own, with any status, so a real validation error never reads as a
+    /// version problem. Injection: answer `Content` for a 400 whatever the
+    /// reason (the status-only rule) and the `V2_REASON` rows fail.
+    #[test]
+    fn upload_refusal_reads_the_status_and_the_servers_reason() {
+        use super::{names_the_file_format, upload_refusal, UploadRefusal};
+        for reason in [NO_V2_TYPE, NO_V2_SQLITE, NO_V2_SERVER_ERROR] {
+            assert!(names_the_file_format(reason), "{reason}");
+        }
+        for status in [400, 406, 415, 422] {
+            for reason in [NO_V2_TYPE, NO_V2_SQLITE] {
+                assert_eq!(
+                    upload_refusal(status, reason),
+                    UploadRefusal::Content,
+                    "{status} {reason}"
+                );
+            }
+        }
+        // The server's own reason, or none at all, is not a format refusal...
+        for status in [400, 406, 422] {
+            for reason in [
+                V2_REASON,
+                "HTTP 400",
+                "Synthetic refusal of the uploaded file.",
+            ] {
+                assert_eq!(
+                    upload_refusal(status, reason),
+                    UploadRefusal::Other,
+                    "{status} {reason}"
+                );
+            }
+        }
+        // ...except a 415, which refuses the media type by definition.
+        assert_eq!(upload_refusal(415, V2_REASON), UploadRefusal::Content);
+        assert_eq!(upload_refusal(415, "HTTP 415"), UploadRefusal::Content);
+        for status in [500, 501, 502, 505, 599] {
+            assert_eq!(
+                upload_refusal(status, NO_V2_SERVER_ERROR),
+                UploadRefusal::IfNotLanded,
+                "{status}"
+            );
+            for reason in [V2_REASON, "HTTP 500"] {
+                assert_eq!(
+                    upload_refusal(status, reason),
+                    UploadRefusal::Other,
+                    "{status} {reason}"
+                );
+            }
+        }
+        // Their own meanings whatever the reason: sign-in, fence, gone, up to
+        // date, a proxy's size or rate limit, try later, and a gateway timeout
+        // that may still land.
+        for status in [304, 401, 403, 404, 409, 413, 429, 503, 504] {
+            assert_eq!(
+                upload_refusal(status, NO_V2_TYPE),
+                UploadRefusal::Other,
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_format_refusal_is_fatal_says_one_thing_and_keeps_its_status() {
+        let refused = SpeleoDbError::UploadFormatRefused {
+            status: 415,
+            detail: "Unsupported media type".to_owned(),
+        };
+        let dto = dto_for_error(Endpoint::UploadStalx, &refused);
+        assert_eq!(dto.action, SpeleoDbAction::Fatal);
+        assert_eq!(dto.status, Some(415));
+        assert_eq!(dto.format_refused, Some(true));
+        assert!(
+            dto.message.starts_with(
+                "This SpeleoDB server does not accept projects saved by this version yet."
+            ),
+            "{}",
+            dto.message
+        );
+        assert!(
+            !dto.message.contains("Unsupported media type"),
+            "the server's text is for the log"
+        );
+        // Only the refusal carries it, so it is a sound discriminant.
+        let other = dto_for_error(
+            Endpoint::UploadStalx,
+            &SpeleoDbError::Status {
+                status: 400,
+                message: "bad".to_owned(),
+            },
+        );
+        assert_eq!(other.format_refused, None);
+        let json = serde_json::to_string(&other).expect("serialize dto");
+        assert!(
+            !json.contains("format_refused"),
             "absent unless refused: {json}"
         );
     }

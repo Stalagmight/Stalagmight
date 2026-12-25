@@ -17,11 +17,17 @@ import { AppMenu, type AppMenuItem } from '../common/AppMenu';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
 import { ToolGlyph, toolAccentVar } from '../common/toolIcons';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
+import { DisabledReason } from '../common/DisabledReason';
+import { showBlockedNotice } from '../../utils/blockedNotice';
 import DisplayMenu from './DisplayMenu';
 import { ModeCarousel } from './ModeCarousel';
 import TableSelectDropdown from './TableSelectDropdown';
-import { useEditingBlocked } from '../../hooks/useEditingBlocked';
+import {
+  useEditingBlocked,
+  useProjectEditRestriction,
+  projectRestrictionReason,
+} from '../../hooks/useEditingBlocked';
 import UndoHistoryDropdown from './UndoHistoryDropdown';
 import { TOOL_GROUPS, isNavigationTool, type ToolGroupDef } from '../../utils/toolGroups';
 import { isMutatingTool, navigationToolsEnabled } from '../../utils/toolUtils';
@@ -227,6 +233,17 @@ export function toolbarCondenseLayout(condense: number): ToolbarCondenseLayout {
   };
 }
 
+/** The toolbar Import button's read-only reason ({@link DisabledReason},
+ *  below the button), or the button alone. */
+function ImportReason({ reason, children }: { reason: string | undefined; children: ReactNode }) {
+  if (reason === undefined) return <>{children}</>;
+  return (
+    <DisabledReason reason={reason} placement="below" testId="toolbar-import-button-reason">
+      {children}
+    </DisabledReason>
+  );
+}
+
 export default function Toolbar({
   menuItems,
   saveFailed = false,
@@ -266,9 +283,19 @@ export default function Toolbar({
   // the mutating tools + Import exactly like closure-adjusted mode (T2a). The
   // backend edit gate is the real enforcement; this is the visual parity.
   const editingBlocked = useEditingBlocked();
-  // Survey and Data show the full toolbar; Plan and Export show only the non-mutating
-  // tools. On top of that, the navigate group (Pan/Zoom) is hidden unless the user
-  // opted in (#409) - the map pans on a plain drag and zooms on the wheel under every
+  // A file made with a newer Stalagmight or a linked SpeleoDB project open
+  // without the write lock refuses project mutations, including Undo and Redo.
+  const projectRestriction = useProjectEditRestriction();
+  const projectReadOnly = projectRestriction !== null;
+  // Why Import, Undo and Redo are off under a project-level read-only state,
+  // shown on hover as the menu rows show theirs, and as the notice a click gives.
+  // Placement mode, which disables them too, says nothing here.
+  const readOnlyReason = !placementModeActive
+    ? projectRestrictionReason(projectRestriction, t)
+    : undefined;
+  // Survey shows the full toolbar; Plan/Export show only the non-mutating tools.
+  // On top of that, the navigate group (Pan/Zoom) is hidden unless the user opted
+  // in (#409) - the map pans on a plain drag and zooms on the wheel under every
   // tool, so the tools are redundant for anyone who can do both. Filtering the
   // ALREADY-filtered read-only layout is why filterToolbarItems re-tidies
   // separators on every pass: Plan with navigation off is Select | Measure.
@@ -477,74 +504,66 @@ export default function Toolbar({
                 {t('dataTable.fullScreen.exit')}
               </Button>
             ) : (
+              <ImportReason reason={readOnlyReason}>
               <Button
-                onClick={() => onImport()}
-                disabled={placementModeActive || editingBlocked}
+                onClick={() => {
+                  if (readOnlyReason !== undefined) {
+                    showBlockedNotice(readOnlyReason);
+                    return;
+                  }
+                  onImport();
+                }}
+                disabled={readOnlyReason === undefined && (placementModeActive || editingBlocked)}
+                aria-disabled={readOnlyReason !== undefined ? true : undefined}
                 size="sm"
-                // Tighten the padding + drop the left margin at the final stage.
-                className={tight ? '!px-1' : 'ml-1'}
+                // Tighten the padding + drop the left margin at the final stage;
+                // an explained (`aria-disabled`) button reads as off as a
+                // `disabled` one does.
+                className={`${tight ? '!px-1' : 'ml-1'}${readOnlyReason !== undefined ? ' opacity-50 cursor-not-allowed' : ''}`}
                 // The yellow import icon shows at the toolbar syntactic level, and is
                 // forced on when condensed (icon-only) so the button is never empty.
                 icon={showToolbarIcons || importCondensed ? <span style={{ color: 'var(--sh-comment)' }}><DownloadIcon size={18} /></span> : undefined}
                 aria-label={importCondensed ? t('common.actions.import') : undefined}
-                title={importCondensed ? t('common.actions.import') : undefined}
+                title={importCondensed && readOnlyReason === undefined ? t('common.actions.import') : undefined}
                 data-testid="toolbar-import-button"
               >
                 {importCondensed ? null : t('common.actions.import')}
               </Button>
+              </ImportReason>
             )}
             <div className={`w-px h-6 bg-border ${tight ? 'mx-1' : 'mx-2'}`} />
             <UndoHistoryDropdown
               mode="undo"
-              disabled={placementModeActive || !canUndo}
+              disabled={placementModeActive || projectReadOnly || !canUndo}
               // [#303] An empty undo stack still has something to show on a linked
               // project: the Unwind entry that continues the walk past the commit
               // boundary. The button stays disabled (Undo / Ctrl+Z must keep doing
               // nothing); only HOVER opens the panel. Placement mode is excluded - that
               // reason for `disabled` must still suppress the panel entirely.
               onSingleAction={onUndo}
+              reason={readOnlyReason}
               testId="toolbar-undo-button"
+              chevronTestId="undo-chevron"
               ariaLabel={t('common.actions.undo')}
               compact={tight}
             >
-              <span className="inline-flex items-center gap-0.5">
-                {historyCondensed ? <UndoIcon size={16} /> : t('common.actions.undo')}
-                {/* Always occupy the chevron slot so toggling canUndo/placement never
-                    changes the button width (a width change would re-trigger the
-                    carousel-fit compaction). `invisible` hides paint but keeps layout. */}
-                <span
-                  className={`text-[10px] opacity-60 ${canUndo && !placementModeActive ? '' : 'invisible'}`}
-                  aria-hidden="true"
-                  data-testid="undo-chevron"
-                >
-                  <ChevronDownIcon size={10} />
-                </span>
-              </span>
+              {historyCondensed ? <UndoIcon size={16} /> : t('common.actions.undo')}
             </UndoHistoryDropdown>
             <UndoHistoryDropdown
               mode="redo"
-              disabled={placementModeActive || !canRedo}
+              disabled={placementModeActive || projectReadOnly || !canRedo}
               // [#303] The same reason as the undo side, in the other direction: an empty
               // redo stack still has the forward chain step to show ("Redo into next
               // SpeleoDB version"), and hover is the only way to reach it while the button
               // itself stays correctly disabled.
               onSingleAction={onRedo}
+              reason={readOnlyReason}
               testId="toolbar-redo-button"
+              chevronTestId="redo-chevron"
               ariaLabel={t('common.actions.redo')}
               compact={tight}
             >
-              <span className="inline-flex items-center gap-0.5">
-                {historyCondensed ? <RedoIcon size={16} /> : t('common.actions.redo')}
-                {/* See the undo chevron: constant-width slot so redo availability
-                    never nudges the layout into a compaction step. */}
-                <span
-                  className={`text-[10px] opacity-60 ${canRedo && !placementModeActive ? '' : 'invisible'}`}
-                  aria-hidden="true"
-                  data-testid="redo-chevron"
-                >
-                  <ChevronDownIcon size={10} />
-                </span>
-              </span>
+              {historyCondensed ? <RedoIcon size={16} /> : t('common.actions.redo')}
             </UndoHistoryDropdown>
           </>
         )}

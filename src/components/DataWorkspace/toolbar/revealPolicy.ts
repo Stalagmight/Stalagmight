@@ -14,8 +14,8 @@ let installed = false;
 export function sameFilters(a: FilterState, b: FilterState): boolean {
   if (a === b) return true;
   if (a.rowTypes !== b.rowTypes) return false;
-  const sa = a.sectionIds;
-  const sb = b.sectionIds;
+  const sa = a.lineIds;
+  const sb = b.lineIds;
   if (sa !== sb && (sa === null || sb === null || sa.length !== sb.length || sa.some((id, i) => id !== sb[i]))) {
     return false;
   }

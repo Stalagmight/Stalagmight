@@ -1,16 +1,16 @@
 /**
  * Semantic test ids for the Data workspace grid. A row is named by what it is,
  * never by its position in the (filtered, sorted) view:
- *   station  `st-<sectionId>-<stationIndex>`  (0-based, as formatStationId)
- *   shot     `sh-<sectionId>-<position>`      (1-based, as formatShotId)
- *   header   `sec-<sectionId>`
+ *   station  `st-<lineId>-<stationIndex>`  (0-based, as formatStationId)
+ *   shot     `sh-<lineId>-<position>`      (1-based, as formatShotId)
+ *   header   `sec-<lineId>`
  */
 import type { DataRow } from './types';
 
 export function dataRowPart(row: DataRow): string {
-  if (row.kind === 'station') return `st-${row.sectionId}-${row.stationIndex}`;
-  if (row.kind === 'shot') return `sh-${row.sectionId}-${row.position}`;
-  return `sec-${row.sectionId}`;
+  if (row.kind === 'station') return `st-${row.lineId}-${row.stationIndex}`;
+  if (row.kind === 'shot') return `sh-${row.lineId}-${row.position}`;
+  return `sec-${row.lineId}`;
 }
 
 /** The gutter label of a row (`rowTestId`). */

@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { confirmSpeleoFileOpen } from '../confirmSpeleoOpen';
+import { useSpeleoStore } from '../../store/speleoStore';
 import type { SpeleoProjectSummary } from '../../types/ipc.generated';
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), invoke: vi.fn() }));
@@ -18,6 +19,20 @@ it('retains local metadata preflight without showing an advance lock warning', a
   expect(await confirmSpeleoFileOpen('/synthetic.stalx', () => true, true)).toBe(true);
   expect(mocks.invoke).toHaveBeenCalledWith('speleodb_project_access_at', { path: '/synthetic.stalx', localOnly: true });
   expect(mocks.confirm).not.toHaveBeenCalled();
+});
+it('ends the edit session on screen when a verified answer says its lock is gone (#840 S2)', async () => {
+  const link = { editState: 'editing' };
+  const refreshLinkStatus = vi.fn(async () => {});
+  useSpeleoStore.setState({
+    link: link as never, remoteProjectId: project.id, refreshLinkStatus,
+    session: { loggedIn: true, userEmail: 'me@example.com', endpoint: 'https://x/' },
+  });
+  mocks.invoke.mockResolvedValue({ project: { ...project, lock_holder: null }, verification: 'unavailable' });
+  await confirmSpeleoFileOpen('/synthetic.stalx');
+  expect(refreshLinkStatus, 'nobody was asked').not.toHaveBeenCalled();
+  mocks.invoke.mockResolvedValue({ project, verification: 'verified' });
+  await confirmSpeleoFileOpen('/synthetic.stalx');
+  expect(refreshLinkStatus).toHaveBeenCalledTimes(1);
 });
 it('suppresses a probe that lost request ownership', async () => {
   mocks.invoke.mockResolvedValue({ project });

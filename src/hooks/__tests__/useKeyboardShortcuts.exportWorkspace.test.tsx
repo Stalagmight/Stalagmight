@@ -25,7 +25,7 @@ function pressEscape(): void {
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 }
 
-const STATION_SELECTION = { type: 'station' as const, stationRef: { section_id: 0, station_index: 1 } };
+const STATION_SELECTION = { type: 'station' as const, stationRef: { line_id: 0, station_index: 1 } };
 
 beforeEach(() => {
   useUIStore.setState({
@@ -43,7 +43,7 @@ beforeEach(() => {
     measureEnd: null,
   });
   useUIStore.setState({ exportReturnMode: null });
-  useProjectStore.setState({ project: { file_path: '/synthetic.stalx', sections: [] } as never });
+  useProjectStore.setState({ project: { file_path: '/synthetic.stalx', lines: [] } as never });
 });
 
 describe('Ctrl+E toggles the Export workspace', () => {

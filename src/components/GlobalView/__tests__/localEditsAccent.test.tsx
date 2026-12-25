@@ -22,7 +22,9 @@ import SystemCard from '../SystemCard';
 import { resolveSpeleoLock } from '../SpeleoLockBadge';
 import type { RecentListItem } from '../recentListItems';
 import type { ProjectMetadata } from '../../../types/project';
+import type { SpeleoProjectSummary } from '../../../types/ipc.generated';
 import { useSpeleoLocalStates } from '../../../hooks/useSpeleoLocalStates';
+import { useSpeleoStore } from '../../../store/speleoStore';
 import { UNPUSHED_ACCENT, type SpeleoLocalStateMap } from '../../../utils/speleoLocalState';
 import { testIdPart } from '../../../utils/testId';
 
@@ -34,7 +36,7 @@ const project = (id: string, name: string): ProjectMetadata => ({
   location: null,
   file_path: `/p/${name}.stalx`,
   modified_at: '2026-07-26T00:00:00Z',
-  section_count: 1,
+  line_count: 1,
   total_length: 10,
   station_count: 2,
   gps_center: null,
@@ -53,6 +55,7 @@ const STATES: SpeleoLocalStateMap = {
     last_edit_at: '2026-07-26T00:00:00Z',
     is_open: false,
     state_unknown: false,
+    lock_claimed_here: false, edits_on_other_server: false,
   },
   [CLEAN]: {
     has_local_copy: true,
@@ -60,6 +63,7 @@ const STATES: SpeleoLocalStateMap = {
     last_edit_at: null,
     is_open: false,
     state_unknown: false,
+    lock_claimed_here: false, edits_on_other_server: false,
   },
 };
 
@@ -68,10 +72,13 @@ const ITEMS: RecentListItem[] = [
   { kind: 'available', filePath: CLEAN_PROJECT.file_path, project: CLEAN_PROJECT },
 ];
 
-function renderTable(localStates: SpeleoLocalStateMap) {
+function renderTable(
+  localStates: SpeleoLocalStateMap,
+  items = ITEMS,
+) {
   render(
     <SystemTable
-      items={ITEMS}
+      items={items}
       selectedProjectId={null}
       multiSelectedIds={new Set()}
       sortField="name"
@@ -128,7 +135,7 @@ describe('recents local-edit accent (#270)', () => {
         location={null}
         filePath={DIRTY_PROJECT.file_path}
         modifiedAt={DIRTY_PROJECT.modified_at}
-        sectionCount={1}
+        lineCount={1}
         totalLength={10}
         speleoLock={resolveSpeleoLock(DIRTY_PROJECT, {}, null, {}, STATES)}
       />,
@@ -232,5 +239,57 @@ describe('useSpeleoLocalStates (#270)', () => {
     });
     await waitFor(() => expect(result.current.states).toEqual(STATES));
     expect(callsOf()).toBe(2);
+  });
+});
+
+describe('edits of a copy linked to another server', () => {
+  const states: SpeleoLocalStateMap = { [DIRTY]: { ...STATES[DIRTY]!, edits_on_other_server: true } };
+  const summaries = { [DIRTY]: { id: DIRTY } as SpeleoProjectSummary };
+  const edits = (map: SpeleoLocalStateMap, listed: Record<string, SpeleoProjectSummary>) =>
+    resolveSpeleoLock({ is_remote: true, speleodb_project_id: DIRTY }, {}, null, {}, map, listed).hasLocalEdits;
+
+  it("do not mark this server's project of the same id", () => {
+    expect(edits(states, summaries)).toBe(false);
+    expect(edits(STATES, summaries)).toBe(true);
+  });
+
+  it('still mark a recent file of a project this server does not list', () => {
+    expect(edits(states, {})).toBe(true);
+  });
+
+  it.each([['listed', summaries, 'none'], ['not listed', {}, 'unpushed']] as const)(
+    'reads the same in the table: %s by this server',
+    (_name, listed, marked) => {
+      const summary: SpeleoProjectSummary = {
+        id: DIRTY, name: 'Dirty', permission: null,
+        lock_holder: null, type_tag: 'STALAGMIGHT', latest_commit_sha: null,
+      };
+      useSpeleoStore.setState({ remoteSummaries: listed });
+      renderTable(states, [{ kind: 'remote', projectId: DIRTY, summary }]);
+      expect(screen.getByTestId(`system-row-remote-${DIRTY}`)).toHaveAttribute('data-recent-accent', marked);
+      act(() => useSpeleoStore.setState({ remoteSummaries: {} }));
+    },
+  );
+});
+
+describe('useSpeleoLocalStates and the signed-in server', () => {
+  it('asks again on another server, not for another spelling of the same one', async () => {
+    invokeIpcMock.mockReset();
+    invokeIpcMock.mockResolvedValue({});
+    const signIn = (endpoint: string) => act(() => useSpeleoStore.setState({
+      session: { loggedIn: true, userEmail: 'me@caves.example', endpoint },
+    }));
+    signIn('https://survey.example');
+    const ids = [DIRTY];
+    const { result } = renderHook(() => useSpeleoLocalStates(ids));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(invokeIpcMock).toHaveBeenCalledTimes(1);
+    signIn('https://SURVEY.example:443/');
+    expect(result.current.loaded).toBe(true);
+    expect(invokeIpcMock).toHaveBeenCalledTimes(1);
+    signIn('https://other.example');
+    await waitFor(() => expect(invokeIpcMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    act(() => useSpeleoStore.setState({ session: null }));
   });
 });

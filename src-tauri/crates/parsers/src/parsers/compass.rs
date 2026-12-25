@@ -12,7 +12,7 @@
 //! - station elevations are integrated from `length * sin(inclination)` along the
 //!   station graph (anchored at the `.MAK` fixed station's UTM elevation, or 0)
 //!   and stored as Stalagmight absolute depth (positive = down);
-//! - the station-name graph is split into linear sections joined by
+//! - the station-name graph is split into linear lines joined by
 //!   `FromImporting` merges + loop closures;
 //! - a `.MAK` fixed station becomes a GPS zero datum (UTM → WGS84 via `proj4rs`).
 
@@ -30,19 +30,23 @@ use compass_data::{
 };
 
 use crate::models::azimuth_reference::{AzimuthReference, CorrectionSource};
-use crate::models::section::{ImportClosure, ImportPlacement, ImportSectionConfig};
+use crate::models::import_receipt::ImportReceipt;
+use crate::models::line::{ImportClosure, ImportLineConfig, ImportPlacement};
 use crate::models::shot::{ShotData, ShotKind};
 use crate::models::station::GpsCoordinates;
 use crate::parsers::encoding::{read_latin1, reject_bom};
-use crate::parsers::geo::{non_empty, FEET_TO_METERS};
+use crate::parsers::geo::{
+    is_coincident_tie_length, non_empty, round_survey_azimuth, round_survey_degrees,
+    round_survey_length, round_survey_meters, FEET_TO_METERS,
+};
 
 /// Distances/LRUD at or above this are Compass "missing data" sentinels.
 const MISSING_VALUE_THRESHOLD: f64 = 990.0;
 /// Angles at or below this are Compass "missing data" sentinels.
 const MISSING_ANGLE_THRESHOLD: f64 = -900.0;
 
-/// Section colors cycled across imported sections (matches the app palette feel).
-const SECTION_COLORS: &[&str] = &[
+/// Line colors cycled across imported lines (matches the app palette feel).
+const LINE_COLORS: &[&str] = &[
     "#4ecdc4", "#ff6b6b", "#ffd93d", "#6bcB77", "#4d96ff", "#c780fa", "#ff9f45", "#9bdeac",
 ];
 
@@ -70,7 +74,13 @@ pub struct CompassFile {
     /// arithmetic; it is exact in all four `(include_excluded,
     /// apply_corrections)` toggle states, unlike a single count computed
     /// under one fixed pair of assumptions (#437 follow-up, review of #550).
+    /// A shot from a station to itself is not counted here but in
+    /// `skipped_shot_counts`.
     pub invalid_shot_counts: InvalidShotCounts,
+    /// Shots with no length from a station to itself (`A2 A2 0 0 0`): they
+    /// connect nothing, so the converter skips them and they never land.
+    /// Same four-way split as `invalid_shot_counts`.
+    pub skipped_shot_counts: InvalidShotCounts,
     pub has_backsights: bool,
     pub datum: Option<String>,
     pub utm_zone: Option<i32>,
@@ -98,6 +108,9 @@ pub struct CompassSurveySummary {
     /// See `CompassFile::invalid_shot_counts`; same accounting, scoped to
     /// this survey.
     pub invalid_shot_counts: InvalidShotCounts,
+    /// See `CompassFile::skipped_shot_counts`; same accounting, scoped to
+    /// this survey.
+    pub skipped_shot_counts: InvalidShotCounts,
     pub declination: f64,
 }
 
@@ -501,10 +514,12 @@ fn excluded_shot_count(survey: &Survey) -> u32 {
 ///   one fixed corrections setting, went stale the moment the user flipped
 ///   that checkbox.
 ///
-/// Since #818 these shots land, so the landed count is
-/// `shot_count - (include_excluded ? 0 : excluded_shot_count)`; the four
-/// counters, picking the pair matching the live `apply_corrections` toggle,
-/// are how many of those landed shots are ties, exact in all four toggle
+/// Since #818 these shots land, except one from a station to itself, which
+/// the converter skips. So the landed count is
+/// `shot_count - (include_excluded ? 0 : excluded_shot_count) - skipped`,
+/// where `skipped` picks the counters of `skipped_shot_counts` matching the
+/// live toggles; the four `invalid_shot_counts` counters, picked the same
+/// way, are how many of the landed shots are ties, exact in all four toggle
 /// states.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../bindings/")]
@@ -522,13 +537,30 @@ pub struct InvalidShotCounts {
     pub excluded_uncorrected: u32,
 }
 
+/// Whether a resolved length is eligible for a 1 mm coincident tie (zero or
+/// negative within `MAX_MEASUREMENT_M`). Lengths below `-MAX_MEASUREMENT_M`
+/// are out-of-bounds measurements that the import funnel refuses rather than
+/// ties. Shared with the import funnel so the preview and converter agree on
+/// every boundary.
+fn has_no_length(length_m: f64) -> bool {
+    is_coincident_tie_length(length_m)
+}
+
+/// A survey's shots with no length (`has_no_length`), in two sets of
+/// counters: the ties (`CompassFile::invalid_shot_counts`), then the shots
+/// from a station to itself the converter skips
+/// (`CompassFile::skipped_shot_counts`).
+///
 /// `anchor_lat_lng` is deliberately `None` here rather than resolving the
 /// real GPS anchor: it only feeds `Auto`-mode declination, which affects
 /// azimuth, never length, so it cannot change these counts. Any warnings
 /// `build_ctx` would emit are scratch - `build_preview` already carries the
 /// parser's own warnings and must not duplicate conversion-time ones it
 /// isn't otherwise running.
-fn invalid_shot_counts(survey: &Survey, file_state: &CompassFileState) -> InvalidShotCounts {
+fn no_length_shot_counts(
+    survey: &Survey,
+    file_state: &CompassFileState,
+) -> (InvalidShotCounts, InvalidShotCounts) {
     let opts_corrected = CompassImportOptions {
         include_excluded: false,
         apply_corrections: true,
@@ -543,28 +575,34 @@ fn invalid_shot_counts(survey: &Survey, file_state: &CompassFileState) -> Invali
     scratch.clear();
     let ctx_uncorrected = build_ctx(survey, file_state, None, &opts_uncorrected, &mut scratch);
 
-    let mut counts = InvalidShotCounts::default();
+    let mut ties = InvalidShotCounts::default();
+    let mut skipped = InvalidShotCounts::default();
     for shot in &survey.shots {
         let excluded = parse_flags(shot.flags.as_ref()).exclude_all;
         let (_, length_corrected, _) = shot_geometry(shot, &ctx_corrected);
         let (_, length_uncorrected, _) = shot_geometry(shot, &ctx_uncorrected);
+        let counts = if shot.from == shot.to {
+            &mut skipped
+        } else {
+            &mut ties
+        };
         if excluded {
-            if length_corrected <= 0.0 {
+            if has_no_length(length_corrected) {
                 counts.excluded_corrected += 1;
             }
-            if length_uncorrected <= 0.0 {
+            if has_no_length(length_uncorrected) {
                 counts.excluded_uncorrected += 1;
             }
         } else {
-            if length_corrected <= 0.0 {
+            if has_no_length(length_corrected) {
                 counts.non_excluded_corrected += 1;
             }
-            if length_uncorrected <= 0.0 {
+            if has_no_length(length_uncorrected) {
                 counts.non_excluded_uncorrected += 1;
             }
         }
     }
-    counts
+    (ties, skipped)
 }
 
 fn add_invalid_shot_counts(a: InvalidShotCounts, b: InvalidShotCounts) -> InvalidShotCounts {
@@ -587,15 +625,20 @@ pub fn build_preview(parsed: &ParsedCompass) -> CompassFile {
         .iter()
         .map(|s| excluded_shot_count(&s.survey))
         .sum::<u32>();
-    let per_survey_invalid_counts: Vec<InvalidShotCounts> = parsed
+    let per_survey_counts: Vec<(InvalidShotCounts, InvalidShotCounts)> = parsed
         .surveys
         .iter()
-        .map(|s| invalid_shot_counts(&s.survey, &s.state))
+        .map(|s| no_length_shot_counts(&s.survey, &s.state))
         .collect();
-    let invalid_shot_counts_total = per_survey_invalid_counts
-        .iter()
-        .copied()
-        .fold(InvalidShotCounts::default(), add_invalid_shot_counts);
+    let (invalid_shot_counts_total, skipped_shot_counts_total) = per_survey_counts.iter().fold(
+        (InvalidShotCounts::default(), InvalidShotCounts::default()),
+        |(ties, skipped), &(t, k)| {
+            (
+                add_invalid_shot_counts(ties, t),
+                add_invalid_shot_counts(skipped, k),
+            )
+        },
+    );
     let has_backsights = parsed
         .surveys
         .iter()
@@ -604,18 +647,21 @@ pub fn build_preview(parsed: &ParsedCompass) -> CompassFile {
     let surveys = parsed
         .surveys
         .iter()
-        .zip(per_survey_invalid_counts)
-        .map(|(s, invalid_counts)| CompassSurveySummary {
-            name: s.survey.name.clone(),
-            date: s.survey.date.to_string(),
-            team: non_empty(&s.survey.team),
-            shot_count: s.survey.shots.len() as u32,
-            excluded_shot_count: excluded_shot_count(&s.survey),
-            invalid_shot_counts: invalid_counts,
-            // Preview-only field, but it crosses IPC as a ts-rs `number`;
-            // a NaN would serialize as JSON null (#275).
-            declination: finite_or_zero(s.survey.parameters.declination),
-        })
+        .zip(per_survey_counts)
+        .map(
+            |(s, (invalid_counts, skipped_counts))| CompassSurveySummary {
+                name: s.survey.name.clone(),
+                date: s.survey.date.to_string(),
+                team: non_empty(&s.survey.team),
+                shot_count: s.survey.shots.len() as u32,
+                excluded_shot_count: excluded_shot_count(&s.survey),
+                invalid_shot_counts: invalid_counts,
+                skipped_shot_counts: skipped_counts,
+                // Preview-only field, but it crosses IPC as a ts-rs `number`;
+                // a NaN would serialize as JSON null (#275).
+                declination: finite_or_zero(s.survey.parameters.declination),
+            },
+        )
         .collect();
     CompassFile {
         cave_name: parsed.cave_name.clone(),
@@ -623,6 +669,7 @@ pub fn build_preview(parsed: &ParsedCompass) -> CompassFile {
         shot_count,
         excluded_shot_count: excluded_shot_count_total,
         invalid_shot_counts: invalid_shot_counts_total,
+        skipped_shot_counts: skipped_shot_counts_total,
         has_backsights,
         datum: parsed.datum.map(|d| format!("{d:?}")),
         utm_zone: parsed.utm_zone.map(i32::from),
@@ -645,7 +692,7 @@ struct SurveyCtx {
     ///
     /// Replaces the old `declination` / `convergence_angle` pair, which
     /// `shot_geometry` folded into every azimuth. The readings now land in the
-    /// project exactly as the file recorded them and this rides on the section.
+    /// project exactly as the file recorded them and this rides on the line.
     /// The correction is the declination ALONE: the UTM grid convergence is
     /// reported as a warning instead of being folded in, because geometry is
     /// drawn in true north and Compass's own display frame is the grid.
@@ -709,8 +756,8 @@ fn lrud_meters(raw: f64, length_to_m: f64) -> Option<f64> {
     if !raw.is_finite() || raw <= -1.0 || raw >= MISSING_VALUE_THRESHOLD {
         return None;
     }
-    let value = raw * length_to_m;
-    if value.abs() < f64::EPSILON {
+    let value = round_survey_meters(raw * length_to_m);
+    if value == 0.0 {
         None
     } else {
         Some(value)
@@ -780,13 +827,20 @@ fn shot_geometry(shot: &Shot, ctx: &SurveyCtx) -> (f64, f64, f64) {
     // depth reading) so the ratio is dimensionless.
     let inclination_deg = inclination_to_degrees(inclination, &ctx.inclination_units, length);
     // Backstop only: build_ctx sanitizes declination/convergence/corrections
-    // and inclination_to_degrees clamps the DepthGauge asin ratio, so with
-    // finite raw inputs these are already finite. 0.0 carries the same
-    // missing semantics the raw sentinel guards above produce; the per-shot
-    // corruption warning fires at the pass-1 scan, not here.
+    // and inclination_to_degrees clamps the DepthGauge asin ratio. If adding a
+    // finite correction to a finite length overflows to +/-inf, keep it out of
+    // bounds (+/- 2 * MAX_MEASUREMENT_M) rather than collapsing to 0.0 so
+    // import_funnel refuses it instead of silently turning it into a 1 mm tie.
+    let length_m_safe = if length_m.is_finite() {
+        length_m
+    } else if length_m.is_infinite() {
+        length_m.signum() * (crate::models::survey::MAX_MEASUREMENT_M * 2.0)
+    } else {
+        0.0
+    };
     (
         finite_or_zero(azimuth_final),
-        finite_or_zero(length_m),
+        length_m_safe,
         finite_or_zero(inclination_deg),
     )
 }
@@ -907,17 +961,29 @@ fn shot_to_shot_data(
         Some((back_az, back_pitch)) => (back_az, back_pitch),
         None => (azimuth, None),
     };
+    // Round at the importer output boundary (0.1 mm / 0.001 deg) AFTER graph
+    // depth integration has completed in full f64 precision, so feet->meter
+    // multiplication and trig elevation steps do not serialize 17-digit IEEE 754
+    // dust into `.stalx` JSON without accumulating rounding drift along chains.
+    let raw_dz = (depth_out - depth_in).abs();
+    let depth_in = round_survey_meters(depth_in);
+    let depth_out = round_survey_meters(depth_out);
+    // Rounded so the horizontal leg stays put: a plumb leg stays plumb, and a
+    // valid steep shot cannot become `LENGTH_BELOW_DEPTH_CHANGE`.
+    let length = round_survey_length(length_m, raw_dz, depth_in, depth_out);
     ShotData {
         // Compass files carry no shot identity; every shot gets a fresh mint.
         uuid: None,
-        azimuth_in: azimuth,
-        azimuth_out,
-        length: length_m,
+        azimuth_in: round_survey_azimuth(azimuth),
+        azimuth_out: round_survey_azimuth(azimuth_out),
+        length,
         depth_in,
         depth_out,
         // Stalagmight pitch is positive downward; Compass inclination is positive up.
-        pitch_in: Some(-inclination),
-        pitch_out,
+        // Do NOT clamp to [-90, 90]: out-of-range inclinations must reach Validator
+        // so non-ignorable INVALID_PITCH errors are preserved (H2).
+        pitch_in: Some(round_survey_degrees(-inclination)),
+        pitch_out: pitch_out.map(round_survey_degrees),
         left: lrud_meters(shot.left, ctx.length_to_m),
         right: lrud_meters(shot.right, ctx.length_to_m),
         up: lrud_meters(shot.up, ctx.length_to_m),
@@ -1093,8 +1159,8 @@ fn inclination_to_degrees(raw: f64, units: &InclinationUnits, slope_length_raw: 
 }
 
 /// The survey's declination and where the number came from (#438: the
-/// provenance is recorded on the section, so the UI can explain the value and a
-/// later policy change knows which sections it may recompute).
+/// provenance is recorded on the line, so the UI can explain the value and a
+/// later policy change knows which lines it may recompute).
 fn survey_declination(
     mode: DeclinationMode,
     survey: &Survey,
@@ -1294,7 +1360,7 @@ fn resolve_anchor(parsed: &ParsedCompass, warnings: &mut Vec<String>) -> Option<
     })
 }
 
-/// Kept shot with its survey context, retained for graph + section building.
+/// Kept shot with its survey context, retained for graph + line building.
 struct KeptSurvey<'a> {
     survey: &'a Survey,
     ctx: SurveyCtx,
@@ -1389,7 +1455,7 @@ fn build_elevation(
 pub fn convert_compass_to_import_configs(
     parsed: &ParsedCompass,
     opts: &CompassImportOptions,
-) -> Result<(Vec<ImportSectionConfig>, Vec<ImportClosure>, Vec<String>)> {
+) -> Result<(Vec<ImportLineConfig>, Vec<ImportClosure>, Vec<String>)> {
     let mut warnings = parsed.warnings.clone();
 
     let anchor = resolve_anchor(parsed, &mut warnings);
@@ -1448,29 +1514,20 @@ pub fn convert_compass_to_import_configs(
             // tape, or a correction that takes it to zero or below) is KEPT:
             // dropping it cut the survey in two at that point. The import
             // gives it a negligible length and counts it in the receipt
-            // (#818; `execute_import_sections`). `shot_geometry` has already
-            // turned a non-finite length into 0, with the warning above.
+            // (#818; the import funnel's `import_lines`). `shot_geometry` has
+            // already turned a non-finite length into 0, with the warning
+            // above.
             let (_, length_m, inclination) = shot_geometry(shot, &ctx);
-            // A station tied to itself carries no connection and would put a
-            // station twice into one chain. It used to be dropped with the
-            // other zero-length shots; it still is, and says so (#275).
-            if shot.from == shot.to && (!length_m.is_finite() || length_m <= 0.0) {
+            // A station tied to itself with an eligible tie length carries no
+            // connection and would put a station twice into one chain. Out-of-
+            // bounds negative lengths (`< -MAX_MEASUREMENT_M`) are NOT skipped
+            // as self-ties so the import funnel refuses them consistently.
+            if shot.from == shot.to && has_no_length(length_m) {
                 warnings.push(format!(
                     "Shot {} -> {}: skipped (a station tied to itself).",
                     shot.from, shot.to
                 ));
                 continue;
-            }
-            // An explicit 0 is an equate and is meant; anything else with no
-            // usable length (a missing-tape sentinel, a negative reading, or a
-            // correction that takes it to zero or below) was a real leg, so
-            // name it: the import ties it to 1 mm and moves what follows (#275).
-            // A non-finite length already has its own warning above.
-            if length_m <= 0.0 && shot.length.is_finite() && shot.length != 0.0 {
-                warnings.push(format!(
-                    "Shot {} -> {}: no usable length, imported as a 1 mm tie.",
-                    shot.from, shot.to
-                ));
             }
             edges.push((
                 shot.from.clone(),
@@ -1493,7 +1550,7 @@ pub fn convert_compass_to_import_configs(
     let depth_of = |station: &str| depth_ref - elevation.get(station).copied().unwrap_or(0.0);
 
     // Pass 2a: split every kept survey into head-to-tail chains and build the
-    // per-section data (names, shots, label). Placement is decided in pass 2b
+    // per-line data (names, shots, label). Placement is decided in pass 2b
     // by a spanning-tree walk over chain connectivity, so it doesn't depend on
     // survey/file order (the previous one-pass first-occurrence registration
     // mis-placed every chain whose shared station was first defined in a
@@ -1501,42 +1558,72 @@ pub fn convert_compass_to_import_configs(
     // private real-cave corpus the spanning-tree placement was first
     // validated against).
     struct PendingChain {
-        section_index: u32,
+        line_index: u32,
         names: Vec<String>,
         shots: Vec<ShotData>,
         station_comments: Vec<(u32, String)>,
         label: String,
         surveyor: Option<String>,
         date: chrono::NaiveDate,
-        /// The survey's north reference (#438). Per-SECTION because Compass
+        /// The survey's north reference (#438). Per-LINE because Compass
         /// declares the declination per survey and can change mode mid-file.
         azimuth_reference: AzimuthReference,
+        /// The Section the line is grouped into (#327): the survey's name
+        /// when the survey produced two lines or more.
+        section: Option<String>,
+        /// Per-shot tie and placement warnings emitted only if this line
+        /// actually lands in the project.
+        landed_warnings: Vec<String>,
     }
     let mut chains: Vec<PendingChain> = Vec::new();
     for kept_survey in &kept {
         let split = split_into_chains(&kept_survey.shots);
         let multi = split.len() > 1;
+        let section = (split.iter().filter(|chain| !chain.is_empty()).count() > 1)
+            .then(|| line_label(kept_survey.survey, false, 0));
         for (chain_idx, chain) in split.iter().enumerate() {
             if chain.is_empty() {
                 continue;
             }
-            let section_index = chains.len() as u32;
+            let line_index = chains.len() as u32;
             let mut names: Vec<String> = Vec::with_capacity(chain.len() + 1);
             names.push(kept_survey.shots[chain[0]].from.clone());
             for &idx in chain {
                 names.push(kept_survey.shots[idx].to.clone());
             }
             let mut shots_data = Vec::with_capacity(chain.len());
+            let mut landed_warnings = Vec::new();
             for &idx in chain {
                 let shot = kept_survey.shots[idx];
                 let flags = parse_flags(shot.flags.as_ref());
-                shots_data.push(shot_to_shot_data(
+                let shot_data = shot_to_shot_data(
                     shot,
                     &kept_survey.ctx,
                     depth_of(&shot.from),
                     depth_of(&shot.to),
                     flags.exclude_all,
-                ));
+                );
+                // An explicit 0 is an equate and is meant; anything else that
+                // resolves to an eligible tie length (a missing-tape sentinel,
+                // a negative reading within MAX_MEASUREMENT_M, or a correction
+                // that takes it into [-MAX_MEASUREMENT_M, 0]) was a real leg,
+                // so name it - but attach the warning to the line so it is only
+                // emitted if the line actually lands. A non-finite length
+                // already has its own warning above, and a length below
+                // -MAX_MEASUREMENT_M is refused instead of tied.
+                if is_coincident_tie_length(shot_data.length)
+                    && shot.length.is_finite()
+                    && shot.length != 0.0
+                {
+                    ImportReceipt::push_capped_warning(
+                        &mut landed_warnings,
+                        format!(
+                            "Shot {} -> {}: no usable length, imported as a 1 mm tie.",
+                            shot.from, shot.to
+                        ),
+                    );
+                }
+                shots_data.push(shot_data);
             }
             // Compass convention: comments describe the FROM station (where the
             // surveyor was standing). When the option is on, promote each
@@ -1553,14 +1640,16 @@ pub fn convert_compass_to_import_configs(
                 }
             }
             chains.push(PendingChain {
-                section_index,
+                line_index,
                 names,
                 shots: shots_data,
                 station_comments,
-                label: section_label(kept_survey.survey, multi, chain_idx),
+                label: line_label(kept_survey.survey, multi, chain_idx),
                 surveyor: non_empty(&kept_survey.survey.team),
                 date: kept_survey.survey.date,
                 azimuth_reference: kept_survey.ctx.azimuth_reference,
+                section: section.clone(),
+                landed_warnings,
             });
         }
     }
@@ -1613,8 +1702,6 @@ pub fn convert_compass_to_import_configs(
         .and_then(|a| chains.iter().position(|ch| ch.names.iter().any(|n| n == a)));
 
     let mut placement: Vec<Option<ImportPlacement>> = vec![None; chains.len()];
-    let mut placement_merge_station: Vec<Option<u32>> = vec![None; chains.len()];
-    let mut placement_parent: Vec<Option<usize>> = vec![None; chains.len()];
     let mut visited = vec![false; chains.len()];
     let mut creation_order: Vec<usize> = Vec::with_capacity(chains.len());
     let mut queue: VecDeque<usize> = VecDeque::new();
@@ -1649,11 +1736,9 @@ pub fn convert_compass_to_import_configs(
                 {
                     placement[nb] = Some(ImportPlacement::FromImporting {
                         import_station: child_st,
-                        target_section_index: chains[parent_idx].section_index,
+                        target_line_index: chains[parent_idx].line_index,
                         target_station_index: parent_st,
                     });
-                    placement_merge_station[nb] = Some(child_st);
-                    placement_parent[nb] = Some(parent_idx);
                 }
                 visited[nb] = true;
                 creation_order.push(nb);
@@ -1666,10 +1751,13 @@ pub fn convert_compass_to_import_configs(
             Some(seed) => {
                 placement[seed] = Some(ImportPlacement::Origin);
                 if next_root_warns {
-                    warnings.push(format!(
-                        "Section '{}' starts a separate component not connected to the georeferenced survey; placed at origin",
+                    // Attach to the chain so a refused line never claims on
+                    // the receipt that it was "placed at origin".
+                    let warning = format!(
+                        "Line '{}' starts a separate component not connected to the georeferenced survey; placed at origin",
                         chains[seed].label
-                    ));
+                    );
+                    ImportReceipt::push_capped_warning(&mut chains[seed].landed_warnings, warning);
                 }
                 next_root_warns = true;
                 visited[seed] = true;
@@ -1680,58 +1768,28 @@ pub fn convert_compass_to_import_configs(
         }
     }
 
-    // Pass 2c: emit loop closures for shared stations that aren't the
-    // spanning-tree merge edge - pin each chain's other shared station to the
-    // canonical (earliest by section_index) occurrence.
-    let mut canonical: HashMap<&str, (u32, u32)> = HashMap::new();
-    for chain in &chains {
-        for (k, name) in chain.names.iter().enumerate() {
-            canonical
-                .entry(name.as_str())
-                .and_modify(|prev| {
-                    if chain.section_index < prev.0 {
-                        *prev = (chain.section_index, k as u32);
-                    }
-                })
-                .or_insert((chain.section_index, k as u32));
-        }
-    }
-    let mut closures: Vec<ImportClosure> = Vec::new();
-    let mut closure_keys: std::collections::HashSet<(u32, u32, u32, u32)> =
-        std::collections::HashSet::new();
-    for (ci, chain) in chains.iter().enumerate() {
-        let merge_st = placement_merge_station[ci];
-        let parent_section = placement_parent[ci].map(|p| chains[p].section_index);
-        for (k, name) in chain.names.iter().enumerate() {
-            if let Some(&(canon_sec, canon_st)) = canonical.get(name.as_str()) {
-                if canon_sec == chain.section_index {
-                    continue; // This chain owns the canonical occurrence.
-                }
-                // Skip the spanning-tree merge edge for THIS chain.
-                if Some(k as u32) == merge_st && parent_section == Some(canon_sec) {
-                    continue;
-                }
-                let key = (chain.section_index, k as u32, canon_sec, canon_st);
-                if closure_keys.insert(key) {
-                    closures.push(ImportClosure {
-                        from_section_index: chain.section_index,
-                        from_station_index: k as u32,
-                        to_section_index: canon_sec,
-                        to_station_index: canon_st,
-                    });
-                }
-            }
-        }
-    }
+    // Pass 2c: emit loop closures for shared stations not already unified by
+    // spanning-tree placement (including intra-line loops where one chain
+    // revisits an earlier station on itself).
+    let closures = crate::parsers::chain_closures::build_chain_closures(
+        chains.iter().enumerate().map(|(ci, chain)| {
+            (
+                chain.line_index,
+                chain.names.as_slice(),
+                placement[ci].as_ref(),
+            )
+        }),
+    );
 
     // Emit configs in BFS creation order so FromImporting targets always
     // precede their dependents at create time.
-    let mut configs: Vec<ImportSectionConfig> = Vec::with_capacity(chains.len());
+    let mut configs: Vec<ImportLineConfig> = Vec::with_capacity(chains.len());
     for ci in creation_order {
+        let landed_warnings = std::mem::take(&mut chains[ci].landed_warnings);
         let chain = &chains[ci];
         let p = placement[ci].clone().unwrap_or(ImportPlacement::Origin);
         // The team are the surveyors of every shot of the survey, on its date;
-        // the credit rides on the shots, so the section template stays empty.
+        // the credit rides on the shots, so the line template stays empty.
         // One allocation for the whole survey: every shot shares it
         // (`ShotData::credit`), however long the team line and the survey.
         let credit =
@@ -1747,23 +1805,26 @@ pub fn convert_compass_to_import_configs(
                 shot
             })
             .collect();
-        configs.push(ImportSectionConfig {
+        configs.push(ImportLineConfig {
+            cave_section: chain.section.clone(),
             reverse: false,
-            section_index: chain.section_index,
+            line_index: chain.line_index,
             name: Some(chain.label.clone()),
             surveyor: None,
             date: None,
-            color: SECTION_COLORS[chain.section_index as usize % SECTION_COLORS.len()].to_string(),
+            color: LINE_COLORS[chain.line_index as usize % LINE_COLORS.len()].to_string(),
             direction: None,
             quality: 1.0,
             shots,
             placement: p,
             station_comments: chain.station_comments.clone(),
             station_names: Vec::new(),
+            station_external: external_names(&chain.names),
             azimuth_reference: Some(chain.azimuth_reference),
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings,
         });
     }
 
@@ -1772,9 +1833,20 @@ pub fn convert_compass_to_import_configs(
     Ok((configs, closures, warnings))
 }
 
-fn section_label(survey: &Survey, multi: bool, chain_idx: usize) -> String {
+/// A chain's station names as the stations' external ids, by chain index
+/// (plan 10.5): the identity the Compass file gives each station.
+fn external_names(names: &[String]) -> Vec<(u32, String)> {
+    names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| !name.is_empty())
+        .map(|(i, name)| (u32::try_from(i).unwrap_or(u32::MAX), name.clone()))
+        .collect()
+}
+
+fn line_label(survey: &Survey, multi: bool, chain_idx: usize) -> String {
     // Prefer the survey name; fall back to the cave name; and if both
-    // are blank, label as "Unnamed section" so the SectionsPanel never
+    // are blank, label as "Unnamed line" so the SectionsPanel never
     // renders an empty row (Compass files with empty header lines do
     // happen - partial exports, hand-edited DATs, etc.).
     let trimmed_name = survey.name.trim();
@@ -1785,7 +1857,7 @@ fn section_label(survey: &Survey, multi: bool, chain_idx: usize) -> String {
         if !trimmed_cave.is_empty() {
             trimmed_cave.to_string()
         } else {
-            "Unnamed section".to_string()
+            "Unnamed line".to_string()
         }
     };
     if multi {
@@ -1795,25 +1867,24 @@ fn section_label(survey: &Survey, multi: bool, chain_idx: usize) -> String {
     }
 }
 
-/// Reorder configs so that any section referenced by a `FromImporting` placement
+/// Reorder configs so that any line referenced by a `FromImporting` placement
 /// is created before its dependent (Kahn's algorithm; cycles fall back to
 /// original order).
-fn topological_sort_configs(configs: &mut Vec<ImportSectionConfig>) {
+fn topological_sort_configs(configs: &mut Vec<ImportLineConfig>) {
     if configs.len() <= 1 {
         return;
     }
     let pos_of: HashMap<u32, usize> = configs
         .iter()
         .enumerate()
-        .map(|(i, c)| (c.section_index, i))
+        .map(|(i, c)| (c.line_index, i))
         .collect();
     let dep: Vec<Option<usize>> = configs
         .iter()
         .map(|c| match &c.placement {
             ImportPlacement::FromImporting {
-                target_section_index,
-                ..
-            } => pos_of.get(target_section_index).copied(),
+                target_line_index, ..
+            } => pos_of.get(target_line_index).copied(),
             _ => None,
         })
         .collect();
@@ -1821,7 +1892,7 @@ fn topological_sort_configs(configs: &mut Vec<ImportSectionConfig>) {
     // Ready-queue Kahn's: build a reverse-dependency adjacency list so
     // each placed config can directly enqueue the configs that were
     // waiting on it.  Replaces an outer-loop-scan-everything version
-    // that ran O(N²) for deeply-chained surveys (one section per pass
+    // that ran O(N²) for deeply-chained surveys (one line per pass
     // dependency).
     //
     // children[i] = indices of configs whose `dep` is Some(i).
@@ -1858,7 +1929,7 @@ fn topological_sort_configs(configs: &mut Vec<ImportSectionConfig>) {
         }
     }
 
-    let mut reordered: Vec<Option<ImportSectionConfig>> = configs.drain(..).map(Some).collect();
+    let mut reordered: Vec<Option<ImportLineConfig>> = configs.drain(..).map(Some).collect();
     for idx in order {
         if let Some(config) = reordered[idx].take() {
             configs.push(config);
@@ -1915,7 +1986,7 @@ mod tests {
             .join(name)
     }
 
-    fn total_shots(configs: &[ImportSectionConfig]) -> usize {
+    fn total_shots(configs: &[ImportLineConfig]) -> usize {
         configs.iter().map(|c| c.shots.len()).sum()
     }
 
@@ -1955,7 +2026,7 @@ mod tests {
         let anchor_config = configs
             .iter()
             .find(|c| matches!(c.placement, ImportPlacement::ZeroDatum { .. }))
-            .expect("a section anchored by zero datum");
+            .expect("a line anchored by zero datum");
         if let ImportPlacement::ZeroDatum { station_index, .. } = anchor_config.placement {
             assert_eq!(station_index, 0);
         }
@@ -2089,13 +2160,20 @@ mod tests {
     ///   non-excluded with `LENGTH 0.15`, valid uncorrected but invalid once
     ///   `-0.20` lands (-> `non_excluded_corrected`).
     ///
+    /// Each survey also ties stations to themselves, which the converter
+    /// skips when they have no length (`skipped_shot_counts`, not ties):
+    /// `A6 A6 0.00` has no length only uncorrected, `A7 A7 -1.00 #|X#` has
+    /// none either way, and `B2 B2 0.15` has none only corrected. With a
+    /// length, a station tied to itself lands like any shot.
+    ///
     /// The landed count is asserted against the preview in all four toggle
     /// combinations.
     ///
-    /// Injection: zero any ONE of the four `InvalidShotCounts` fields and its
-    /// pinned value above goes red; drop `excluded_shot_count` and the
-    /// default-toggle landed count goes red. Re-dropping zero-length shots in
-    /// the converter reds every toggle state's landed count (#818).
+    /// Injection: zero any ONE of the eight counters and its pinned value
+    /// above goes red, and so does at least one toggle state's landed count;
+    /// drop `excluded_shot_count` and the default-toggle landed count goes
+    /// red. Re-dropping zero-length shots in the converter, or counting a
+    /// skipped station tied to itself as a tie, reds the landed counts (#818).
     #[test]
     fn preview_shot_counts_match_the_landed_count_in_all_four_toggle_states() {
         let dir = tempfile::tempdir().unwrap();
@@ -2112,7 +2190,9 @@ mod tests {
              A2 A3 10.00 90.00 0.00 1.00 2.00 3.00 4.00 #|X#\r\n\
              A3 A4 10.00 90.00 0.00 1.00 2.00 3.00 4.00\r\n\
              A4 A5 0.00 90.00 0.00 1.00 2.00 3.00 4.00\r\n\
-             A5 A6 -1.00 90.00 0.00 1.00 2.00 3.00 4.00 #|X#\r\n";
+             A5 A6 -1.00 90.00 0.00 1.00 2.00 3.00 4.00 #|X#\r\n\
+             A6 A6 0.00 90.00 0.00 1.00 2.00 3.00 4.00\r\n\
+             A7 A7 -1.00 90.00 0.00 1.00 2.00 3.00 4.00 #|X#\r\n";
         let survey_b = "Synthetic Cave\r\n\
              SURVEY NAME: B\r\n\
              SURVEY DATE: 7 10 1979\r\n\
@@ -2122,17 +2202,18 @@ mod tests {
              \r\n\
              FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
              \r\n\
-             B1 B2 0.15 90.00 0.00 1.00 2.00 3.00 4.00\r\n";
+             B1 B2 0.15 90.00 0.00 1.00 2.00 3.00 4.00\r\n\
+             B2 B2 0.15 90.00 0.00 1.00 2.00 3.00 4.00\r\n";
         let dat = format!("{survey_a}\x0c\r\n{survey_b}\x0c\r\n");
         let path = dir.path().join("excluded.dat");
         std::fs::write(&path, &dat).unwrap();
 
         let parsed = parse_compass(&path).unwrap();
         let preview = build_preview(&parsed);
-        assert_eq!(preview.shot_count, 6, "raw shot count across both surveys");
+        assert_eq!(preview.shot_count, 9, "raw shot count across both surveys");
         assert_eq!(
-            preview.excluded_shot_count, 2,
-            "shots 2 and 5 in survey A are #|X#-flagged"
+            preview.excluded_shot_count, 3,
+            "shots 2, 5 and 7 in survey A are #|X#-flagged"
         );
         let counts = preview.invalid_shot_counts;
         assert_eq!(
@@ -2151,11 +2232,30 @@ mod tests {
             counts.excluded_uncorrected, 1,
             "survey A shot 5's raw -1.00 is invalid without corrections"
         );
+        assert_eq!(
+            preview.skipped_shot_counts,
+            InvalidShotCounts {
+                non_excluded_corrected: 1,
+                non_excluded_uncorrected: 1,
+                excluded_corrected: 1,
+                excluded_uncorrected: 1,
+            },
+            "B2 B2 corrected, A6 A6 uncorrected, A7 A7 either way"
+        );
         assert_eq!(preview.surveys.len(), 2);
         assert_eq!(preview.surveys[0].name, "A");
-        assert_eq!(preview.surveys[0].excluded_shot_count, 2);
+        assert_eq!(preview.surveys[0].excluded_shot_count, 3);
         assert_eq!(
             preview.surveys[0].invalid_shot_counts,
+            InvalidShotCounts {
+                non_excluded_corrected: 0,
+                non_excluded_uncorrected: 1,
+                excluded_corrected: 1,
+                excluded_uncorrected: 1,
+            }
+        );
+        assert_eq!(
+            preview.surveys[0].skipped_shot_counts,
             InvalidShotCounts {
                 non_excluded_corrected: 0,
                 non_excluded_uncorrected: 1,
@@ -2174,18 +2274,36 @@ mod tests {
                 excluded_uncorrected: 0,
             }
         );
+        assert_eq!(
+            preview.surveys[1].skipped_shot_counts,
+            InvalidShotCounts {
+                non_excluded_corrected: 1,
+                non_excluded_uncorrected: 0,
+                excluded_corrected: 0,
+                excluded_uncorrected: 0,
+            }
+        );
 
         // Exact landing arithmetic for the given toggles, mirroring what the
         // dialog computes from these same fields. Since #818 a shot with no
-        // length lands (as a 1 mm tie), so only the exclusion toggle removes
-        // shots; `invalid_shot_counts` names the ties, pinned above.
-        let landing = |include_excluded: bool, _apply_corrections: bool| -> u32 {
-            preview.shot_count
-                - if include_excluded {
-                    0
-                } else {
-                    preview.excluded_shot_count
-                }
+        // length lands (as a 1 mm tie) unless it ties a station to itself,
+        // so the exclusion toggle and the skipped counters remove shots;
+        // `invalid_shot_counts` names the ties, pinned above.
+        let landing = |include_excluded: bool, apply_corrections: bool| -> u32 {
+            let skipped = preview.skipped_shot_counts;
+            let (non_excluded, excluded) = if apply_corrections {
+                (skipped.non_excluded_corrected, skipped.excluded_corrected)
+            } else {
+                (
+                    skipped.non_excluded_uncorrected,
+                    skipped.excluded_uncorrected,
+                )
+            };
+            if include_excluded {
+                preview.shot_count - non_excluded - excluded
+            } else {
+                preview.shot_count - preview.excluded_shot_count - non_excluded
+            }
         };
 
         for include_excluded in [false, true] {
@@ -2469,14 +2587,14 @@ mod tests {
         // station_comment at station_index = shot index, and the shot's own
         // comment should be cleared.  The private fixture's first shot
         // carries an entrance note on its FROM station; this test asserts
-        // that note migrates to station 0 of the anchor section.
+        // that note migrates to station 0 of the anchor line.
         let parsed = parse_compass(&fixture("PrivateCave.MAK")).unwrap();
         let (promoted, _, _) =
             convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
         let anchor = promoted
             .iter()
             .find(|c| matches!(c.placement, ImportPlacement::ZeroDatum { .. }))
-            .expect("zero datum section");
+            .expect("zero datum line");
         assert!(
             anchor.shots[0].comment.is_none(),
             "first shot's comment should be promoted off the shot, got {:?}",
@@ -2493,7 +2611,7 @@ mod tests {
         );
 
         // With the option off, comments stay on the shot and station_comments
-        // is empty for the section.
+        // is empty for the line.
         let (kept_on_shots, _, _) = convert_compass_to_import_configs(
             &parsed,
             &CompassImportOptions {
@@ -2506,7 +2624,7 @@ mod tests {
         let anchor_raw = kept_on_shots
             .iter()
             .find(|c| matches!(c.placement, ImportPlacement::ZeroDatum { .. }))
-            .expect("zero datum section");
+            .expect("zero datum line");
         assert!(anchor_raw.station_comments.is_empty());
         assert!(
             anchor_raw.shots[0]
@@ -2519,12 +2637,12 @@ mod tests {
 
     #[test]
     #[ignore = "uses private cave survey data; fixtures kept outside the repo"]
-    fn private_cave_every_section_connects_to_the_zero_datum() {
+    fn private_cave_every_line_connects_to_the_zero_datum() {
         // Regression guard for the spanning-tree placement: every Compass
-        // section in the private corpus must attach to the network through a
+        // line in the private corpus must attach to the network through a
         // station-name path back to the zero datum (1 ZeroDatum + the rest
         // FromImporting), with no chains stranded at origin.  A one-pass
-        // first-occurrence placement previously left ~20 sections detached
+        // first-occurrence placement previously left ~20 lines detached
         // because their connection station was first defined in a
         // later-processed survey.
         let parsed = parse_compass(&fixture("PrivateCave.MAK")).unwrap();
@@ -2540,10 +2658,17 @@ mod tests {
             }
         }
         assert_eq!(zero, 1, "exactly one zero datum expected");
-        assert_eq!(origin, 0, "no section should be stranded at origin");
+        assert_eq!(origin, 0, "no line should be stranded at origin");
         assert!(
-            warnings.iter().all(|w| !w.contains("origin")),
-            "no 'placed at origin' warnings expected, got: {warnings:?}"
+            warnings
+                .iter()
+                .chain(configs.iter().flat_map(|c| c.landed_warnings.iter()))
+                .all(|w| !w.contains("origin")),
+            "no 'placed at origin' warnings expected, got top-level: {warnings:?}, landed: {:?}",
+            configs
+                .iter()
+                .flat_map(|c| c.landed_warnings.iter())
+                .collect::<Vec<_>>()
         );
     }
 
@@ -2557,7 +2682,7 @@ mod tests {
         let (configs, _closures, _warnings) =
             convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
         assert!(!configs.is_empty());
-        // Every section is linear and non-empty.
+        // Every line is linear and non-empty.
         assert!(configs.iter().all(|c| !c.shots.is_empty()));
     }
 
@@ -2692,6 +2817,23 @@ mod tests {
         assert!((shots[1].pitch_out.unwrap() - 30.0).abs() < 1e-9);
     }
 
+    /// Each station carries its Compass name as its external id (plan 10.5).
+    #[test]
+    fn every_station_carries_its_compass_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("names.dat");
+        std::fs::write(&path, synthetic_dat("Synthetic Cave")).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        let names: Vec<(u32, &str)> = configs[0]
+            .station_external
+            .iter()
+            .map(|(i, name)| (*i, name.as_str()))
+            .collect();
+        assert_eq!(names, [(0, "A1"), (1, "A2")]);
+    }
+
     /// One survey record - cave name first line - in the smallest shape the
     /// vendored parser accepts, with its own two stations so records can be
     /// concatenated into a multi-survey file. Synthetic - no fixture data.
@@ -2726,10 +2868,7 @@ mod tests {
         )
     }
 
-    fn convert_rows(
-        rows: &str,
-        length_correction: &str,
-    ) -> (Vec<ImportSectionConfig>, Vec<String>) {
+    fn convert_rows(rows: &str, length_correction: &str) -> (Vec<ImportLineConfig>, Vec<String>) {
         let dir = tempfile::tempdir().unwrap();
         let dat = dir.path().join("rows.dat");
         std::fs::write(&dat, survey_with_rows(rows, length_correction)).unwrap();
@@ -2784,26 +2923,186 @@ mod tests {
         );
     }
 
-    /// A real leg with no usable length (here a negative reading) is named,
-    /// since tying it moves everything after it; a deliberate equate (an
-    /// explicit 0) is not.
+    /// A real leg with no usable length (here a negative reading within the
+    /// measurement bound) is named on its line's `landed_warnings` so it only
+    /// reaches the receipt if the line lands; a deliberate equate (an explicit
+    /// 0) is not.
     #[test]
     fn only_a_leg_with_no_usable_length_is_named() {
-        let (_, warnings) = convert_rows(
+        let (configs, warnings) = convert_rows(
             "A1 A2 10.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
              A2 A3 -4.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
              A3 A4 0.00 0.00 0.00 1.00 1.00 1.00 1.00\r\n",
             "0.00",
         );
         assert!(
-            warnings
+            !warnings
+                .iter()
+                .any(|w| w.contains("imported as a 1 mm tie")),
+            "tie claims must ride on the line until accepted, not top-level warnings: {warnings:?}"
+        );
+        let landed = &configs[0].landed_warnings;
+        assert!(
+            landed
                 .iter()
                 .any(|w| w == "Shot A2 -> A3: no usable length, imported as a 1 mm tie."),
+            "{landed:?}"
+        );
+        assert!(
+            !landed.iter().any(|w| w.starts_with("Shot A3 -> A4")),
+            "{landed:?}"
+        );
+    }
+
+    /// Lengths below `-MAX_MEASUREMENT_M` are out-of-bounds measurements that
+    /// `import_funnel` refuses, never 1 mm ties. The preview must not count
+    /// them as ties (nor skip self-shots as same-station ties), and conversion
+    /// must not claim they were imported as 1 mm ties. The exact
+    /// `-MAX_MEASUREMENT_M` boundary stays tie-eligible.
+    #[test]
+    fn compass_length_below_measurement_bound_is_not_counted_or_warned_as_a_tie() {
+        let dat = "Test Cave\r\n\
+                   SURVEY NAME: Bound\r\n\
+                   SURVEY DATE: 7 10 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Tester\r\n\
+                   DECLINATION: 0.00  FORMAT: DMMMLUDRLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 -1000010.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                   A2 A2 -1000010.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                   A3 A4 -1000000.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                   \x0c\r\n";
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("bound.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+
+        let preview = build_preview(&parsed);
+        assert_eq!(
+            preview.invalid_shot_counts.non_excluded_corrected, 1,
+            "only the exact -1,000,000 m shot is tie-eligible: {:?}",
+            preview.invalid_shot_counts
+        );
+        assert_eq!(
+            preview.skipped_shot_counts.non_excluded_corrected, 0,
+            "an out-of-bounds self-shot must not be counted as a skipped same-station tie: {:?}",
+            preview.skipped_shot_counts
+        );
+
+        let (configs, _, warnings) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| w.contains("imported as a 1 mm tie")),
             "{warnings:?}"
         );
         assert!(
-            !warnings.iter().any(|w| w.starts_with("Shot A3 -> A4")),
-            "{warnings:?}"
+            !warnings.iter().any(|w| w.contains("A2 -> A2")),
+            "out-of-bounds self-shot must reach import_funnel to be refused: {warnings:?}"
+        );
+        let all_tie_landed: Vec<&str> = configs
+            .iter()
+            .flat_map(|c| c.landed_warnings.iter().map(String::as_str))
+            .filter(|w| w.contains("1 mm tie"))
+            .collect();
+        assert_eq!(
+            all_tie_landed,
+            vec!["Shot A3 -> A4: no usable length, imported as a 1 mm tie."],
+            "only the in-bound -1,000,000 m tie should carry a landed tie warning"
+        );
+        // The -1,000,010 m shots keep their negative length so import_funnel refuses them.
+        assert!(configs
+            .iter()
+            .flat_map(|c| &c.shots)
+            .any(|s| (s.length - (-1_000_010.0)).abs() < 1e-6));
+    }
+
+    /// Adding a large negative length correction to a large negative shot
+    /// length overflows f64 to -inf; that overflow must stay out of bounds so
+    /// import_funnel refuses the line rather than collapsing to 0.0 (a tie).
+    #[test]
+    fn compass_correction_overflow_is_refused_not_converted_to_tie() {
+        let dat = "Test Cave\r\n\
+                   SURVEY NAME: Overflow\r\n\
+                   SURVEY DATE: 7 10 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Tester\r\n\
+                   DECLINATION: 0.00  FORMAT: DMMMLUDRLADN  CORRECTIONS: 0.00 0.00 -1e308\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 -1e308 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                   \x0c\r\n";
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("overflow.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+
+        let preview = build_preview(&parsed);
+        assert_eq!(
+            preview.invalid_shot_counts.non_excluded_corrected, 0,
+            "overflowed negative length must not be previewed as a tie: {:?}",
+            preview.invalid_shot_counts
+        );
+
+        let (configs, _, warnings) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        assert_eq!(configs.len(), 1);
+        assert!(
+            configs[0].shots[0].length < -crate::models::survey::MAX_MEASUREMENT_M,
+            "overflowed length must remain below -MAX_MEASUREMENT_M for refusal, got {}",
+            configs[0].shots[0].length
+        );
+        assert!(
+            !warnings
+                .iter()
+                .chain(configs[0].landed_warnings.iter())
+                .any(|w| w.contains("1 mm tie")),
+            "overflowed length must not emit a tie warning"
+        );
+    }
+
+    /// A hostile multi-thousand-shot survey with missing/negative lengths caps
+    /// per-line `landed_warnings` at `MAX_WARNINGS` + 1 overflow tail.
+    #[test]
+    fn compass_landed_warnings_are_bounded_for_large_surveys() {
+        let mut dat = String::from(
+            "Test Cave\r\n\
+             SURVEY NAME: Huge\r\n\
+             SURVEY DATE: 7 10 2024\r\n\
+             SURVEY TEAM:\r\n\
+             Tester\r\n\
+             DECLINATION: 0.00  FORMAT: DMMMLUDRLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+             \r\n\
+             FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+             \r\n",
+        );
+        for i in 0..5_000 {
+            dat.push_str(&format!(
+                "S{i} S{} -1.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n",
+                i + 1
+            ));
+        }
+        dat.push_str("\x0c\r\n");
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("huge.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+
+        assert_eq!(configs.len(), 1);
+        assert_eq!(
+            configs[0].landed_warnings.len(),
+            ImportReceipt::MAX_WARNINGS + 1
+        );
+        assert_eq!(
+            configs[0].landed_warnings.last().map(String::as_str),
+            Some("... and 4950 more warnings")
         );
     }
 
@@ -3109,14 +3408,14 @@ mod tests {
     /// #438: Compass used to fold `declination - convergence` into every shot at
     /// import (`azimuth + ctx.declination - ctx.convergence_angle`), destroying
     /// the measured reading. It now keeps the reading and declares the
-    /// correction on the section.
+    /// correction on the line.
     ///
     /// Both halves are asserted because either alone is satisfiable by a wrong
     /// implementation: keeping the reading without recording the correction
     /// silently drops the declination (the cave rotates), and recording it while
     /// still baking it in applies it twice.
     #[test]
-    fn a_declared_declination_lands_on_the_section_not_on_the_shots() {
+    fn a_declared_declination_lands_on_the_line_not_on_the_shots() {
         let dir = tempfile::tempdir().unwrap();
         let dat = dir.path().join("declination.dat");
         std::fs::write(&dat, synthetic_dat_with_declination(5.0)).unwrap();
@@ -3136,7 +3435,7 @@ mod tests {
             .expect("Compass always declares a reference");
         assert!(
             (reference.applied_correction() - 5.0).abs() < 1e-9,
-            "the declared declination must land on the section, got {}",
+            "the declared declination must land on the line, got {}",
             reference.applied_correction()
         );
         assert_eq!(reference.north, crate::models::NorthReference::Magnetic);
@@ -3330,6 +3629,386 @@ mod tests {
         assert!(
             err.contains("byte-order mark"),
             "the error must name the mark, got {err:?}"
+        );
+    }
+    /// Auto-grouping (#327): a survey that produced two lines or more puts
+    /// them in a Section named after the survey; a one-line survey stays
+    /// ungrouped.
+    #[test]
+    fn a_survey_split_into_several_lines_becomes_a_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let header = |name: &str| {
+            format!(
+                "Synthetic Cave\r\n\
+                 SURVEY NAME: {name}\r\n\
+                 SURVEY DATE: 7 10 1979\r\n\
+                 SURVEY TEAM:\r\n\
+                 Ann\r\n\
+                 DECLINATION: 0.00  FORMAT: DMMDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+                 \r\n\
+                 FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                 \r\n"
+            )
+        };
+        let dat = format!(
+            "{}A1 A2 10.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+             A2 A3 10.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+             A2 A4 10.00 0.00 0.00 1.00 1.00 1.00 1.00\r\n\x0c\r\n\
+             {}A3 B1 10.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\
+             B1 B2 10.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n\x0c\r\n",
+            header("Upper"),
+            header("Lower"),
+        );
+        let path = dir.path().join("groups.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        let mut grouped: Vec<(String, Option<String>)> = configs
+            .iter()
+            .map(|c| (c.name.clone().unwrap(), c.cave_section.clone()))
+            .collect();
+        grouped.sort();
+        assert_eq!(
+            grouped,
+            [
+                ("Lower".to_string(), None),
+                ("Upper (branch 1)".to_string(), Some("Upper".to_string())),
+                ("Upper (branch 2)".to_string(), Some("Upper".to_string())),
+            ]
+        );
+    }
+
+    #[test]
+    fn feet_and_trig_output_floats_round_to_tenth_mm_and_millidegree() {
+        let dir = tempfile::tempdir().unwrap();
+        // Feet survey (`DDDD...`) with non-zero inclination so both `* 0.3048`
+        // and `length * sin(inc)` produce 17-digit binary floats before rounding.
+        let dat = "Synthetic Cave\r\n\
+                   SURVEY NAME: FT\r\n\
+                   SURVEY DATE: 01 01 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Nobody\r\n\
+                   DECLINATION: 0.00  FORMAT: DDDDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 17.30 123.4567 -14.25 3.10 4.20 5.30 6.40\r\n";
+        let path = dir.path().join("feet_round.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        let s = &configs[0].shots[0];
+        // 17.3 * 0.3048 = 5.27304 -> 5.273
+        assert_eq!(s.length.to_bits(), 5.273_f64.to_bits());
+        // 3.1 * 0.3048 = 0.94488 -> 0.9449
+        assert_eq!(s.left.map(f64::to_bits), Some(0.9449_f64.to_bits()));
+        // 6.4 * 0.3048 = 1.95072 -> 1.9507
+        assert_eq!(s.right.map(f64::to_bits), Some(1.9507_f64.to_bits()));
+        // 4.2 * 0.3048 = 1.28016 -> 1.2802
+        assert_eq!(s.up.map(f64::to_bits), Some(1.2802_f64.to_bits()));
+        // 5.3 * 0.3048 = 1.61544 -> 1.6154
+        assert_eq!(s.down.map(f64::to_bits), Some(1.6154_f64.to_bits()));
+        // Azimuth rounded to 0.001 deg
+        assert_eq!(s.azimuth_in.to_bits(), 123.457_f64.to_bits());
+        // Depth rounded to 0.1 mm (<= 4 fractional digits in canonical JSON)
+        let depth_str = format!("{}", s.depth_out);
+        let frac_len = depth_str.split('.').nth(1).map_or(0, str::len);
+        assert!(
+            frac_len <= 4,
+            "expected <= 4 decimal places for depth_out, got {depth_str}"
+        );
+    }
+
+    /// A plumb leg in a feet survey imports plumb, and a near-vertical one
+    /// keeps its horizontal leg: rounding the length and both depths
+    /// independently drew the 98.70 ft pit 7.8 cm off vertical.
+    #[test]
+    fn rounding_keeps_plumb_and_near_vertical_legs_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let dat = "Synthetic Cave\r\n\
+                   SURVEY NAME: PIT\r\n\
+                   SURVEY DATE: 01 01 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Nobody\r\n\
+                   DECLINATION: 0.00  FORMAT: DDDDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 10.00 0.00 -35.00 1.00 1.00 1.00 1.00\r\n\
+                   A2 A3 98.70 0.00 -90.00 1.00 1.00 1.00 1.00\r\n\
+                   A3 A4 98.70 0.00 -89.90 1.00 1.00 1.00 1.00\r\n";
+        let path = dir.path().join("pit.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        let shots = &configs[0].shots;
+        let plumb = shots[1].horizontal_length();
+        assert!(plumb < 1e-4, "plumb leg drawn {plumb} m off vertical");
+        assert_eq!(shots[1].length.to_bits(), 30.0837_f64.to_bits());
+        let want = 98.70 * FEET_TO_METERS * 89.9_f64.to_radians().cos();
+        let steep = shots[2].horizontal_length();
+        assert!(
+            (steep - want).abs() < 1e-4,
+            "steep leg {steep} m, want {want}"
+        );
+    }
+
+    /// H2: rounding output floats must NOT clamp out-of-range inclinations to
+    /// [-90, 90], so `Validator` still surfaces non-ignorable `INVALID_PITCH`.
+    #[test]
+    fn out_of_range_pitch_is_preserved_not_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let dat = "Synthetic Cave\r\n\
+                   SURVEY NAME: PITCH\r\n\
+                   SURVEY DATE: 01 01 2024\r\n\
+                   SURVEY TEAM:\r\n\
+                   Nobody\r\n\
+                   DECLINATION: 0.00  FORMAT: DMMDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+                   \r\n\
+                   FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+                   \r\n\
+                   A1 A2 10.00 90.00 95.00 1.00 1.00 1.00 1.00\r\n";
+        let path = dir.path().join("bad_pitch.dat");
+        std::fs::write(&path, dat).unwrap();
+        let parsed = parse_compass(&path).unwrap();
+        let (configs, _, _) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        let pitch = configs[0].shots[0].pitch_in.unwrap();
+        assert!(
+            pitch.abs() > 90.0,
+            "out-of-range pitch must not be clamped to [-90, 90], got {pitch}"
+        );
+    }
+
+    fn synthetic_metric_survey(name: &str, rows: &str) -> String {
+        format!(
+            "Synthetic Cave\r\n\
+             SURVEY NAME: {name}\r\n\
+             SURVEY DATE: 7 10 2026\r\n\
+             SURVEY TEAM:\r\n\
+             Tester\r\n\
+             DECLINATION: 0.00  FORMAT: DMMDLRUDLADN  CORRECTIONS: 0.00 0.00 0.00\r\n\
+             \r\n\
+             FROM TO LENGTH BEARING INC LEFT UP DOWN RIGHT FLAGS COMMENTS\r\n\
+             \r\n\
+             {rows}\x0c\r\n"
+        )
+    }
+
+    /// A single continuous Compass line that returns to its starting station
+    /// must emit an intra-line loop closure; an open chain must emit 0.
+    #[test]
+    fn i1_single_line_loop_emits_intra_line_closure() {
+        let dir = tempfile::tempdir().unwrap();
+        let loop_dat = dir.path().join("loop.dat");
+        std::fs::write(
+            &loop_dat,
+            synthetic_metric_survey(
+                "Loop",
+                "A1 A2 20.00 30.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                 A2 A3 20.00 150.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                 A3 A1 19.00 270.00 0.00 1.00 1.00 1.00 1.00\r\n",
+            ),
+        )
+        .unwrap();
+
+        let parsed = parse_compass(&loop_dat).unwrap();
+        let (configs, closures, warnings) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        assert_eq!(configs.len(), 1);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(closures.len(), 1, "expected 1 closure, got {closures:?}");
+        assert_eq!(
+            (
+                closures[0].from_line_index,
+                closures[0].from_station_index,
+                closures[0].to_line_index,
+                closures[0].to_station_index,
+            ),
+            (0, 3, 0, 0)
+        );
+
+        let open_dat = dir.path().join("open.dat");
+        std::fs::write(
+            &open_dat,
+            synthetic_metric_survey(
+                "Open",
+                "A1 A2 20.00 30.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                 A2 A3 20.00 150.00 0.00 1.00 1.00 1.00 1.00\r\n",
+            ),
+        )
+        .unwrap();
+        let open_parsed = parse_compass(&open_dat).unwrap();
+        let (open_configs, open_closures, open_warnings) =
+            convert_compass_to_import_configs(&open_parsed, &CompassImportOptions::default())
+                .unwrap();
+        assert_eq!(open_configs.len(), 1);
+        assert!(open_warnings.is_empty(), "{open_warnings:?}");
+        assert!(
+            open_closures.is_empty(),
+            "open chain must emit 0 closures, got {open_closures:?}"
+        );
+    }
+
+    /// When placement starts from an anchored later line and joins an earlier
+    /// line at a shared junction, Compass must emit 0 redundant closures in
+    /// both survey orders and for 3-way junctions.
+    #[test]
+    fn i2_anchored_junction_emits_zero_closures_in_both_orders_and_three_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = synthetic_metric_survey("Left", "A B 20.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n");
+        let right =
+            synthetic_metric_survey("Right", "B C 20.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n");
+        let branch =
+            synthetic_metric_survey("Branch", "B D 15.00 0.00 0.00 1.00 1.00 1.00 1.00\r\n");
+
+        for (tag, dat_body, fixed_station, expected_lines) in [
+            ("left_then_right", format!("{left}{right}"), "C", 2usize),
+            ("right_then_left", format!("{right}{left}"), "C", 2usize),
+            (
+                "three_way_fix_c",
+                format!("{left}{right}{branch}"),
+                "C",
+                3usize,
+            ),
+            (
+                "three_way_fix_d",
+                format!("{left}{right}{branch}"),
+                "D",
+                3usize,
+            ),
+        ] {
+            let dat_name = format!("{tag}.dat");
+            std::fs::write(dir.path().join(&dat_name), dat_body).unwrap();
+            let mak_path = dir.path().join(format!("{tag}.mak"));
+            std::fs::write(
+                &mak_path,
+                format!(
+                    "@500000.0,2200000.0,10.0,16,0.0;\r\n\
+                     &WGS 1984;\r\n\
+                     $16;\r\n\
+                     #{dat_name}, {fixed_station}[m,500000.0,2200000.0,10.0];\r\n"
+                ),
+            )
+            .unwrap();
+
+            let parsed = parse_compass(&mak_path).unwrap();
+            let (configs, closures, warnings) =
+                convert_compass_to_import_configs(&parsed, &CompassImportOptions::default())
+                    .unwrap();
+            assert_eq!(configs.len(), expected_lines, "{tag}: line count");
+            assert!(
+                closures.is_empty(),
+                "{tag}: already-joined junction must emit 0 closures, got {closures:?}"
+            );
+            assert!(
+                warnings.is_empty(),
+                "{tag}: unexpected warnings {warnings:?}"
+            );
+        }
+    }
+
+    /// A genuine loop back to a free endpoint or an intra-line loop joined to
+    /// an anchored line still emits 1 closure (and 0 for the placement-merged
+    /// junction), keeping an intra-line loop's endpoints on its own line.
+    #[test]
+    fn i1_and_i2_real_loops_with_anchored_second_line_emit_single_closure() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Cross-line loop: Left (A -> B), Right (B -> C -> A) with C fixed on Right.
+        let cross_dat = dir.path().join("cross.dat");
+        std::fs::write(
+            &cross_dat,
+            format!(
+                "{}{}",
+                synthetic_metric_survey("Left", "A B 20.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n",),
+                synthetic_metric_survey(
+                    "Right",
+                    "B C 20.00 180.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                     C A 28.00 315.00 0.00 1.00 1.00 1.00 1.00\r\n",
+                ),
+            ),
+        )
+        .unwrap();
+        let cross_mak = dir.path().join("cross.mak");
+        std::fs::write(
+            &cross_mak,
+            "@500000.0,2200000.0,10.0,16,0.0;\r\n\
+             &WGS 1984;\r\n\
+             $16;\r\n\
+             #cross.dat, C[m,500000.0,2200000.0,10.0];\r\n",
+        )
+        .unwrap();
+        let parsed = parse_compass(&cross_mak).unwrap();
+        let (configs, closures, warnings) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        assert_eq!(configs.len(), 2);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // `shared_station(Left, Right)` merges Left's first shared station `A`
+        // (`(0, 0)` -> `(1, 2)`), leaving `B` (`(0, 1)` and `(1, 0)`) as the
+        // one unmerged loop closure.
+        assert_eq!(
+            closures.len(),
+            1,
+            "expected 1 real loop closure, got {closures:?}"
+        );
+        assert_eq!(
+            (
+                closures[0].from_line_index,
+                closures[0].from_station_index,
+                closures[0].to_line_index,
+                closures[0].to_station_index,
+            ),
+            (1, 0, 0, 1)
+        );
+
+        // Intra-line loop attached to an anchored line: Loop (B -> X -> Y -> B), Right (B -> C) fixed at C.
+        let combo_dat = dir.path().join("combo.dat");
+        std::fs::write(
+            &combo_dat,
+            format!(
+                "{}{}",
+                synthetic_metric_survey(
+                    "Loop",
+                    "B X 20.00 30.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                     X Y 20.00 150.00 0.00 1.00 1.00 1.00 1.00\r\n\
+                     Y B 19.00 270.00 0.00 1.00 1.00 1.00 1.00\r\n",
+                ),
+                synthetic_metric_survey("Right", "B C 15.00 0.00 0.00 1.00 1.00 1.00 1.00\r\n",),
+            ),
+        )
+        .unwrap();
+        let combo_mak = dir.path().join("combo.mak");
+        std::fs::write(
+            &combo_mak,
+            "@500000.0,2200000.0,10.0,16,0.0;\r\n\
+             &WGS 1984;\r\n\
+             $16;\r\n\
+             #combo.dat, C[m,500000.0,2200000.0,10.0];\r\n",
+        )
+        .unwrap();
+        let combo_parsed = parse_compass(&combo_mak).unwrap();
+        let (combo_configs, combo_closures, combo_warnings) =
+            convert_compass_to_import_configs(&combo_parsed, &CompassImportOptions::default())
+                .unwrap();
+        assert_eq!(combo_configs.len(), 2);
+        assert!(combo_warnings.is_empty(), "{combo_warnings:?}");
+        assert_eq!(
+            combo_closures.len(),
+            1,
+            "expected 1 intra-line closure on Loop, got {combo_closures:?}"
+        );
+        assert_eq!(
+            (
+                combo_closures[0].from_line_index,
+                combo_closures[0].from_station_index,
+                combo_closures[0].to_line_index,
+                combo_closures[0].to_station_index,
+            ),
+            (0, 3, 0, 0)
         );
     }
 }

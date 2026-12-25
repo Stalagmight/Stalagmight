@@ -5,18 +5,18 @@ import { COLORS, makeCtx, ref } from '../../__tests__/dataFixtures';
 import type { DataRow } from '../../types';
 
 const ctx = makeCtx();
-const rows = buildDataRows(ctx.data, { showSectionHeaders: true });
+const rows = buildDataRows(ctx.data, { showLineHeaders: true });
 const row = (key: string): DataRow => rows.find((r) => r.key === key)!;
 const base = (mode: TintInputs['mode'], extra: Partial<TintInputs> = {}): TintInputs => ({ mode, ctx, ...extra });
 
 describe('rowTint', () => {
-  it('none tints nothing, section tints by section colour', () => {
+  it('none tints nothing, line tints by line colour', () => {
     expect(rowTint(row('st:1:1'), base('none'))).toBeNull();
     expect(rowTint(row('sec:1'), base('none'))).toBeNull();
-    expect(rowTint(row('sh:2:201'), base('section'))).toBe(COLORS[2]);
+    expect(rowTint(row('sh:2:201'), base('line'))).toBe(COLORS[2]);
   });
 
-  it('gives header rows their section colour in every active mode', () => {
+  it('gives header rows their line colour in every active mode', () => {
     for (const mode of ['type', 'issues', 'depth', 'distance'] as const) {
       expect(rowTint(row('sec:3'), base(mode))).toBe(COLORS[3]);
     }
@@ -78,9 +78,9 @@ describe('depthExtent / tintLegend', () => {
     expect(issues).toMatchObject({ kind: 'gradient', min: 'dataWorkspace.tint.legend.clear' });
   });
 
-  it('gives swatches for type and nothing for none / section', () => {
+  it('gives swatches for type and nothing for none / line', () => {
     expect(tintLegend('type', base('type'), fmt)!.swatches).toHaveLength(2);
     expect(tintLegend('none', base('none'), fmt)).toBeNull();
-    expect(tintLegend('section', base('section'), fmt)).toBeNull();
+    expect(tintLegend('line', base('line'), fmt)).toBeNull();
   });
 });

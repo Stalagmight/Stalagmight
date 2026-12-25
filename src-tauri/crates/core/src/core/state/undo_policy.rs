@@ -7,7 +7,6 @@
 //! answer has three inputs (is there a link, has its legacy NULL been initialized,
 //! what is the global default) and three chances to get the transition wrong.
 
-use crate::core::undo::MAX_PERSISTED_HISTORY_ROWS;
 use crate::models::{SpeleoLink, UndoMode, UndoPolicy};
 #[cfg(test)]
 use crate::speleodb::{SpeleoDbError, SpeleoErrorDto};
@@ -17,32 +16,24 @@ use super::AppState;
 impl AppState {
     /// The effective [`UndoPolicy`] for the OPEN project.
     ///
-    /// Reads the `speleo_link` row through the live database handle, so a project
-    /// that is not linked (or not open at all) reads as local - the fixed window.
+    /// Reads the open project's in-memory link (`FileState`), so a project that is
+    /// not linked (or not open at all) reads as local - the fixed window.
     ///
-    /// Takes the `database` lock, so it must NOT be called from a site that already
-    /// holds it, or from `save_project`'s persist block (where the live handle has
-    /// been swapped out for a local one mid-save). Those pass the link they already
-    /// have to [`Self::undo_policy_for`] instead.
+    /// Takes the `file` lock, so it must NOT be called from a site that already
+    /// holds it. Such a site passes the link it already has to
+    /// [`Self::undo_policy_for`] instead.
     pub(crate) fn undo_policy(&self) -> UndoPolicy {
-        // Recover a poisoned guard rather than falling back: `.ok()` here answered
-        // `UndoPolicy::local()`, which makes `keep_undo` false and strips a Full-mode
-        // project's history from the push - silently, with no log line - because some
-        // unrelated thread panicked. This is a plain read of a link row, so taking the
-        // value is the same judgement `project_io.rs` already makes at its own acquisitions.
-        let link = self
-            .database
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(|db| db.load_speleo_link().ok())
-            .flatten();
+        // `speleo_link` recovers a poisoned guard rather than falling back: `.ok()`
+        // here once answered `UndoPolicy::local()`, which makes `keep_undo` false and
+        // strips a Full-mode project's history from the push - silently, with no log
+        // line - because some unrelated thread panicked.
+        let link = self.speleo_link();
         self.undo_policy_for(link.as_ref())
     }
 
-    /// [`Self::undo_policy`] over a link the caller has ALREADY read - for
-    /// `save_project`, which holds a database handle this state's `database` field
-    /// does not yet point at, and for the unit tests.
+    /// [`Self::undo_policy`] over a link the caller has ALREADY read - for the
+    /// load path, which arms the bound before the file state is committed, and for
+    /// the unit tests.
     ///
     /// `None` means "no link", i.e. a local-only project, not a legacy NULL mode.
     pub(crate) fn undo_policy_for(&self, link: Option<&SpeleoLink>) -> UndoPolicy {
@@ -68,9 +59,9 @@ impl AppState {
     /// the count window without waiting for a reload.
     #[cfg(test)]
     pub fn speleodb_set_undo_mode(&self, mode: UndoMode) -> Result<(), SpeleoErrorDto> {
-        // Save rewrites the whole database while holding `project`, then renames the
-        // fresh file over the live one. Hold the same lock through this database edit so
-        // a save cannot snapshot the old mode and overwrite a successful setting change.
+        // The checks run under `project`, so no open or close lands between them;
+        // the change itself is a local-only durable save, which takes `project` on
+        // its own, so the guard is dropped first.
         let project_guard = self.project.lock().map_err(|_| {
             super::speleodb::local_dto(SpeleoDbError::Io("project lock poisoned".to_owned()))
         })?;
@@ -82,17 +73,23 @@ impl AppState {
                 "start editing before changing the undo-history setting".to_owned(),
             )));
         }
-        let db_guard = self.database.lock().map_err(|_| {
-            super::speleodb::local_dto(SpeleoDbError::Io("database lock poisoned".to_owned()))
-        })?;
-        let db = db_guard
-            .as_ref()
-            .ok_or_else(|| super::speleodb::local_dto(SpeleoDbError::NoRemoteProject))?;
-        let now = chrono::Utc::now().to_rfc3339();
-        db.set_speleo_undo_mode_and_mark_forward_edit(mode, &now)
-            .map_err(|e| super::speleodb::local_dto(SpeleoDbError::Io(e.to_string())))?;
-        drop(db_guard);
         drop(project_guard);
+        // The mode, the dirty stamp and the Unwind chain clear are ONE change of
+        // the file state and ONE durable save: the setting is a forward edit
+        // (see `mark_remote_forward_edit`), so it invalidates an Unwind position,
+        // and a half-write could leave the dirt excused by a stale pointer.
+        self.with_file(|file| {
+            let Some(mut link) = file.speleo_link() else {
+                return;
+            };
+            link.undo_mode = Some(mode);
+            link.has_unpushed_edits = true;
+            link.last_edit_at = Some(chrono::Utc::now().to_rfc3339());
+            file.set_speleo_link(Some(&link));
+            file.extras.local.speleodb.unwound_from = None;
+        });
+        self.persist_local_state()
+            .map_err(|e| super::speleodb::local_dto(SpeleoDbError::Io(e.to_string())))?;
         self.sync_undo_depth_limit();
         tracing::info!(
             mode = ?mode,
@@ -102,55 +99,65 @@ impl AppState {
         Ok(())
     }
 
-    /// [#303] Re-arm the undo stack's depth bound from the current policy.
+    /// Re-arm the undo stack's depth bound from the current policy without
+    /// changing `history_limit`. Production config writes and reloads go through
+    /// [`Self::sync_undo_limits_from_config`], which updates both atomically.
     ///
-    /// Must be called wherever the policy can change: a project opening or closing, a
-    /// mode flip, a config reload. Full mode on a linked project goes onto the byte
-    /// budget; everything else goes back onto the configured entry-count window.
-    ///
-    /// Takes the `database` lock (via [`Self::undo_policy`]) and then `undo_stack`, so
+    /// Takes the `file` lock (via [`Self::undo_policy`]) and then `undo_stack`, so
     /// it must not be called while either is held. Callers that already hold a link pass
     /// it to [`Self::sync_undo_depth_limit_for`].
+    #[cfg(test)]
     pub(crate) fn sync_undo_depth_limit(&self) {
         let policy = self.undo_policy();
         self.apply_undo_depth_limit(policy);
     }
 
-    /// [`Self::sync_undo_depth_limit`] over a link the caller has ALREADY read - for the
-    /// two load paths, which hold the just-opened database handle directly and have to
-    /// arm the bound BEFORE the persisted stack is restored into it.
+    /// Apply `history_limit` and re-arm the depth bound on `undo_stack`.
     ///
-    /// Takes only the `undo_stack` lock, never `database`, so it is safe at a point where
-    /// the live handle is mid-swap.
+    /// Shared by `update_config_locked` and `reload_config_locked`. Holds `file`
+    /// across `undo_stack` (`project -> file -> undo_stack`; `global_mode` is
+    /// passed in so `config` is never acquired under `file`) to serialize against
+    /// concurrent open/close/create. Full-mode linked projects arm the byte budget
+    /// before recording `history_limit` so protected history is never count-trimmed;
+    /// count-window projects enforce the new limit immediately. Must not be called
+    /// while `file` or `undo_stack` is held.
+    pub(crate) fn sync_undo_limits_from_config(&self, history_limit: usize, global_mode: UndoMode) {
+        let file = self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let policy = match file.speleo_link() {
+            None => UndoPolicy::local(),
+            Some(link) => UndoPolicy {
+                linked: true,
+                mode: match link.undo_mode {
+                    Some(mode) => mode.resolved(),
+                    None => global_mode.resolved(),
+                },
+            },
+        };
+        let mut undo = self
+            .undo_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if policy.unlimited_depth() {
+            undo.set_byte_budget(crate::core::undo::UNDO_BYTE_BUDGET_BYTES);
+            undo.set_history_limit(history_limit);
+        } else {
+            undo.set_history_limit(history_limit);
+            undo.use_count_limit();
+        }
+    }
+
+    /// Re-arm the undo stack's depth bound over a link the caller has ALREADY read -
+    /// for the load path, which holds the just-read file state and has to arm the
+    /// bound BEFORE the persisted stack is restored into it.
+    ///
+    /// Takes only the `undo_stack` lock, never `file`, so it is safe at a point where
+    /// the file state is mid-swap.
     pub(crate) fn sync_undo_depth_limit_for(&self, link: Option<&SpeleoLink>) {
         let policy = self.undo_policy_for(link);
         self.apply_undo_depth_limit(policy);
-    }
-
-    /// [#469] How many persisted history rows the load paths may read for a project
-    /// whose link is `link`, per stack.
-    ///
-    /// The mirror of [`Self::sync_undo_depth_limit_for`], answered BEFORE the rows are
-    /// read rather than after they are in memory. A count-window project reads its own
-    /// window, because that is exactly what survives the restore's `enforce_depth_limit`;
-    /// a Full-mode linked project has no count window, so it reads the derived ceiling
-    /// [`MAX_PERSISTED_HISTORY_ROWS`], past which the byte budget would evict anyway.
-    ///
-    /// The window comes off the undo stack rather than the config because it is the
-    /// stack's own `history_limit` that `use_count_limit` re-arms moments later; reading
-    /// the config here would let the two disagree if a reload landed between them.
-    /// Takes only the `undo_stack` lock, so it is safe wherever
-    /// `sync_undo_depth_limit_for` is.
-    pub(crate) fn history_load_row_cap(&self, link: Option<&SpeleoLink>) -> usize {
-        if self.undo_policy_for(link).unlimited_depth() {
-            return MAX_PERSISTED_HISTORY_ROWS;
-        }
-        let window = self
-            .undo_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .history_limit();
-        window.min(MAX_PERSISTED_HISTORY_ROWS)
     }
 
     fn apply_undo_depth_limit(&self, policy: UndoPolicy) {
@@ -196,40 +203,22 @@ impl AppState {
     /// setting the global default disagrees with. This answers the narrower question
     /// the control asks - which value is in force for this project's undo history.
     pub(crate) fn undo_mode_status(&self) -> UndoMode {
-        let stored_mode = self
-            .database
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(|db| db.load_speleo_link().ok())
-            .flatten()
-            .and_then(|l| l.undo_mode);
+        let stored_mode = self.speleo_link().and_then(|l| l.undo_mode);
         self.effective_undo_mode(stored_mode)
     }
 
     /// Materialize a legacy NULL undo mode using this machine's global default.
     ///
     /// NULL is only an initialization marker. Once a linked project is opened, its
-    /// resolved Full/Disabled choice is written into the shared `.stalx` and no later
-    /// config change can alter that project's policy.
-    pub(super) fn materialize_undo_mode(
-        &self,
-        db: &crate::persistence::Database,
-        link: &mut SpeleoLink,
-    ) {
+    /// resolved Full/Disabled choice is written into the shared `.stalx` (`speleodb`)
+    /// and no later config change can alter that project's policy.
+    pub(super) fn materialize_undo_mode(&self, link: &mut SpeleoLink) -> bool {
         let mode = self.effective_undo_mode(link.undo_mode);
         if link.undo_mode == Some(mode) {
-            return;
+            return false;
         }
         link.undo_mode = Some(mode);
-        if let Err(e) = db.save_speleo_link(Some(link)) {
-            tracing::warn!(
-                error = %e,
-                mode = ?mode,
-                purpose = "initialize a legacy SpeleoDB undo policy (#303)",
-                "Could not materialize the project's undo mode; this session will keep the resolved value in memory"
-            );
-        }
+        true
     }
 }
 
@@ -240,9 +229,9 @@ impl AppState {
     reason = "poisoned-lock tests must panic while holding the mutex guard"
 )]
 mod tests {
+    use super::super::stalx_fixtures::{link_on_disk, write_v2};
     use super::*;
     use crate::core::state::AppState;
-    use crate::persistence::Database;
     use crate::test_helpers::with_isolated_config;
     use tempfile::TempDir;
 
@@ -338,8 +327,8 @@ mod tests {
         });
     }
 
-    /// The serde sentinel still resolves to the documented default. Database parsing
-    /// handles malformed stored strings separately and fails closed to `Disabled`.
+    /// The serde sentinel still resolves to the documented default. The file readers
+    /// handle malformed stored strings separately and fail closed to `Disabled`.
     #[test]
     fn an_unknown_override_resolves_to_full() {
         with_isolated_config(|| {
@@ -384,6 +373,33 @@ mod tests {
         });
     }
 
+    /// In an edit session the setting is an edit of the project: it dirties the
+    /// link and reaches the file at once (the local-only durable save), so it
+    /// rides the next push and survives a crash.
+    #[test]
+    fn setting_the_undo_mode_is_durable_at_once_and_dirties_the_link() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("linked.stalx");
+            write_v2(&path, "Linked", Some(&link_with(Some(UndoMode::Full))));
+            let state = state();
+            assert!(state.open_project(path.clone()).success);
+            state.set_edit_enabled(true);
+
+            state
+                .speleodb_set_undo_mode(UndoMode::Disabled)
+                .expect("an edit session may change the policy");
+
+            let on_disk = link_on_disk(&path).expect("still linked");
+            assert_eq!(on_disk.undo_mode, Some(UndoMode::Disabled));
+            assert!(
+                on_disk.has_unpushed_edits,
+                "the change is an un-pushed edit"
+            );
+            assert_eq!(state.undo_policy().mode, UndoMode::Disabled);
+        });
+    }
+
     /// With no linked project open, status reports the application default.
     #[test]
     fn undo_mode_status_reports_the_global_value_without_a_project() {
@@ -401,55 +417,13 @@ mod tests {
     }
 
     #[test]
-    fn poisoned_database_lock_preserves_the_project_override_status() {
+    fn poisoned_file_lock_preserves_the_project_override_status() {
         with_isolated_config(|| {
-            let temp_dir = TempDir::new().expect("temp dir");
-            let path = temp_dir.path().join("undo-mode-status.stalx");
-            let db = Database::open(&path).expect("open database");
-            db.save_speleo_link(Some(&link_with(Some(UndoMode::Disabled))))
-                .expect("save link");
-
             let state = state();
-            *state.database.lock().expect("database lock") = Some(db);
-            poison_mutex(&state.database);
+            state.set_speleo_link_for_tests(Some(&link_with(Some(UndoMode::Disabled))));
+            poison_mutex(&state.file);
 
             assert_eq!(state.undo_mode_status(), UndoMode::Disabled);
-        });
-    }
-
-    /// [#469] The load cap is the bound the restore is ABOUT to apply, resolved one step
-    /// earlier so the rows past it are never read at all.
-    #[test]
-    fn the_history_load_cap_matches_the_bound_the_restore_will_apply() {
-        with_isolated_config(|| {
-            let state = state();
-
-            // A Full-mode linked project has no count window - its bound is the byte
-            // budget - so it reads the ceiling derived from that budget.
-            assert_eq!(
-                state.history_load_row_cap(Some(&link_with(Some(UndoMode::Full)))),
-                MAX_PERSISTED_HISTORY_ROWS
-            );
-
-            // Everything else reads exactly the window `use_count_limit` re-arms.
-            state
-                .undo_stack
-                .lock()
-                .expect("undo stack lock")
-                .set_history_limit(7);
-            assert_eq!(state.history_load_row_cap(None), 7);
-            assert_eq!(
-                state.history_load_row_cap(Some(&link_with(Some(UndoMode::Disabled)))),
-                7
-            );
-
-            // ...and never more than the ceiling, whatever the config asks for.
-            state
-                .undo_stack
-                .lock()
-                .expect("undo stack lock")
-                .set_history_limit(usize::MAX);
-            assert_eq!(state.history_load_row_cap(None), MAX_PERSISTED_HISTORY_ROWS);
         });
     }
 
@@ -468,32 +442,17 @@ mod tests {
         with_isolated_config(|| {
             let temp_dir = TempDir::new().expect("temp dir");
             let path = temp_dir.path().join("broken-history.stalx");
-            {
-                let mut db = Database::open(&path).expect("open database");
-                db.save_project(&crate::models::Project::new("Broken".to_owned(), None))
-                    .expect("save project");
-            }
-            {
-                // A blob whose gzip trailer claims far more than one row may inflate to.
-                // Refused on the DECLARED size, which the loader reads straight from the
-                // last four bytes - so the decoder is never invoked and the bytes in
-                // between never have to be a valid deflate stream. Hand-assembled rather
-                // than produced with `flate2`, which this crate does not depend on: a
-                // gzip magic pair, filler, and a forged ISIZE is the entire hostile
-                // shape, and writing it out makes that explicit. Written through a bare
-                // connection because it is precisely what `Database`'s own writers will
-                // not produce.
-                let mut liar = vec![0x1f, 0x8b, 0x08, 0x00];
-                liar.extend_from_slice(&[0_u8; 8]);
-                liar.extend_from_slice(&u32::MAX.to_le_bytes());
-                let conn = rusqlite::Connection::open(&path).expect("raw connection");
-                conn.execute(
-                    "INSERT INTO undo_stack (sequence, command_json, undo_data_json, \
-                     executed_at) VALUES (?1, ?2, ?3, ?4)",
-                    rusqlite::params![0_i64, liar.clone(), liar, "2026-08-08T00:00:00+00:00"],
-                )
-                .expect("insert hostile row");
-            }
+            write_v2(&path, "Broken", None);
+            // An entry that is not an undo entry at all: the file is readable, its
+            // history is not (tier 3: dropped whole, never making the project
+            // unopenable).
+            let bytes = std::fs::read(&path).expect("bytes");
+            let text = String::from_utf8(bytes).expect("utf-8");
+            let text = text.replace(
+                "\"end\":true}",
+                "\"history\":{\"undo\":[{\"v\":1,\"t\":\"2026-08-08T00:00:00Z\",\"k\":42}]},\n\"end\":true}",
+            );
+            std::fs::write(&path, text).expect("write the hostile history");
 
             let state = state();
             assert!(state.open_project(path).success, "the project still opens");
@@ -510,11 +469,7 @@ mod tests {
         with_isolated_config(|| {
             let temp_dir = TempDir::new().expect("temp dir");
             let path = temp_dir.path().join("intact-history.stalx");
-            {
-                let mut db = Database::open(&path).expect("open database");
-                db.save_project(&crate::models::Project::new("Intact".to_owned(), None))
-                    .expect("save project");
-            }
+            write_v2(&path, "Intact", None);
 
             let state = state();
             state.set_history_discarded(true);
@@ -526,316 +481,485 @@ mod tests {
         });
     }
 
-    /// [#469, #473] Both load paths read the persisted history through the row-capped,
-    /// budget-sharing loader, resolve the cap before they read, and share ONE budget
-    /// across the two stacks.
-    ///
-    /// Structural because both failures are invisible in behaviour: an uncapped read
-    /// produces the same restored stack as a capped one - the trim afterwards sees to
-    /// that - and a per-stack budget produces the same stack as a shared one, on every
-    /// file except a hostile one. They differ only in how much of that hostile file
-    /// reaches memory. `do_load_project_full` needs an `AppHandle`, so it has no
-    /// unit-test entry point of its own; this is what keeps the two paths from drifting.
-    #[test]
-    fn both_load_paths_read_the_history_under_a_cap() {
-        let src = include_str!("project_load.rs");
-        assert_eq!(
-            src.matches("load_undo_stack_with_timestamps_within(")
-                .count(),
-            2,
-            "both load paths read the undo table through the capped, budget-sharing loader"
-        );
-        assert_eq!(
-            src.matches("load_redo_stack_with_timestamps_within(")
-                .count(),
-            2,
-            "both load paths read the redo table through the capped, budget-sharing loader"
-        );
-        assert!(
-            !src.contains("load_undo_stack_with_timestamps()")
-                && !src.contains("load_redo_stack_with_timestamps()"),
-            "an unwindowed history read is exactly what #469 removed from this file"
-        );
-        // [#473] Exactly one budget per load path. Two would mean the undo and redo
-        // stacks each got a full one, bounding an open at 2x the constant while every
-        // comment says 1x - the defect this pins.
-        assert_eq!(
-            src.matches("Database::load_history_budget()").count(),
-            2,
-            "each load path creates ONE budget and hands it to both stacks"
-        );
-
-        // [#473] BOTH project-slot commits in project_create.rs clear the discarded-
-        // history flag. Only `create_project` has a behavioural test - the other,
-        // `do_create_project_full`, needs an `AppHandle` and so has no unit-test entry
-        // point, which is exactly the asymmetry that let the flag be forgotten in the
-        // first place. A stale `true` here puts a data-loss banner over a new project.
-        let create_src = include_str!("project_create.rs");
-        assert_eq!(
-            create_src.matches("set_history_discarded(false)").count(),
-            2,
-            "every project-slot commit in project_create.rs must clear the flag"
-        );
-        // [#473] ...and BOTH load paths write it from what their own load actually did.
-        // `a_history_that_cannot_be_read_sets_the_discarded_flag` covers `open_project`
-        // behaviourally; `do_load_project_full` needs an `AppHandle` and cannot be unit
-        // tested, so this count is what keeps it from silently losing the write.
-        assert_eq!(
-            src.matches("set_history_discarded(history_discarded)")
-                .count(),
-            2,
-            "both load paths must record whether their history survived"
-        );
-
-        for func in [
-            "fn open_project_prepared_inner",
-            "pub fn do_load_project_full",
-        ] {
-            // Slice at the NEXT item in the `impl AppState` block rather than at the end
-            // of the file. Both are 4-space-indented methods, so the next `///`, `pub` or
-            // `fn` at that indent ends this one. Without the cut, `open_project`'s slice
-            // ran through `do_load_project_full` and would have passed on ITS cap and read
-            // even if `open_project` had lost both - the check has to be scoped to one
-            // function to mean anything.
-            let start = src
-                .find(func)
-                .unwrap_or_else(|| panic!("{func} is present"))
-                + func.len();
-            let rest = &src[start..];
-            let end = ["\n    /// ", "\n    pub ", "\n    pub(", "\n    fn "]
-                .iter()
-                .filter_map(|boundary| rest.find(boundary))
-                .min()
-                .unwrap_or(rest.len());
-            let body = &rest[..end];
-            let cap = body
-                .find("history_load_row_cap(")
-                .unwrap_or_else(|| panic!("{func} resolves a load cap"));
-            let read = body
-                .find("load_undo_stack_with_timestamps_within(")
-                .unwrap_or_else(|| panic!("{func} reads the undo table"));
-            assert!(
-                cap < read,
-                "{func} must resolve the cap BEFORE the read - the whole point is that \
-                 the rows past it are never fetched"
-            );
-        }
-    }
-
-    /// [#473] No PRODUCTION code anywhere in this crate calls a history loader that mints
-    /// its own `InflationBudget`.
-    ///
-    /// Six `Database::load_*` loaders do, and each bounds only itself - so two of them in
-    /// one open is 2x the documented ceiling. While the backend was a single crate they
-    /// carried `#[cfg(test)]`, which made a production caller a COMPILE error. The
-    /// workspace split ended that (`cfg(test)` is per-crate, and other crates' tests call
-    /// them across the boundary), and the first replacement was a source scan of
-    /// `project_load.rs` alone - blind to a new caller in any other file, which is exactly
-    /// what the compile error had covered.
-    ///
-    /// So this walks the whole crate's source, cutting each file at its `#[cfg(test)]`
-    /// boundary so test code may keep using them. Still weaker than a compile error - it
-    /// cannot see the other crates - but it covers every file a history reader would
-    /// plausibly be added to.
-    /// Does this `#[cfg(test)]` gate a `mod`, rather than a gated `use` or fn?
-    ///
-    /// `from` starts AT the attribute. Skips its own line, then any blank or attribute
-    /// lines, and answers on the first line that is neither. This crate puts `#[expect]`
-    /// lint waivers between the gate and the module, and those waivers are usually
-    /// MULTI-LINE, so the skip has to balance brackets rather than test for a `#[` prefix:
-    /// a waiver's continuation line (`clippy::unwrap_used,`) looks like ordinary code and
-    /// ended the scan early, which is what made a first version of this report every
-    /// `#[expect]`-waivered test module in the crate as production.
-    fn gates_a_module(from: &str) -> bool {
-        let bracket_delta = |line: &str| -> i32 {
-            let opens = i32::try_from(line.matches('[').count()).unwrap_or(0);
-            let closes = i32::try_from(line.matches(']').count()).unwrap_or(0);
-            opens - closes
-        };
-        let mut depth = 0_i32;
-        for line in from.lines().skip(1) {
-            if depth > 0 {
-                depth += bracket_delta(line);
-                continue;
-            }
-            let trimmed = line.trim_start();
-            // Blank, comment, or attribute lines all sit BETWEEN the gate and the module.
-            // The comment case is not hypothetical: `speleodb/sync.rs` explains its
-            // `#[expect]` waiver in three `//` lines between the two, and leaving them out
-            // meant that file was never cut - its whole test module counted as production,
-            // which both risks a false offender and inflates `production_bytes`, the one
-            // number that is supposed to notice a bad cut.
-            if trimmed.is_empty() || trimmed.starts_with("//") {
-                continue;
-            }
-            if trimmed.starts_with("#[") {
-                depth += bracket_delta(line);
-                continue;
-            }
-            // An INLINE module (`mod tests {`) ends the production region. A DECLARATION
-            // (`mod adversarial_tests;`) does not: its body is a separate file the walk
-            // visits on its own, while the rest of THIS file is still production.
-            // `core/state/mod.rs` opens with fourteen such declarations and closes with
-            // `pub use app_state::AppState;` - treating the first one as the boundary
-            // discarded every production line after it, in the module root of the very
-            // directory this guard exists to watch.
-            let is_mod = trimmed.starts_with("mod ") || trimmed.starts_with("pub mod ");
-            return is_mod && !trimmed.trim_end().ends_with(';');
-        }
-        false
-    }
-
-    #[test]
-    fn no_production_caller_mints_its_own_history_budget() {
-        // The bare names. The trailing `(` in each form below separates them from the
-        // budget-SHARING `_within(` variants, which share every one of these prefixes.
-        const BUDGET_MINTING: [&str; 6] = [
-            "load_undo_stack",
-            "load_undo_stack_capped",
-            "load_undo_stack_with_timestamps",
-            "load_undo_stack_with_timestamps_capped",
-            "load_redo_stack_with_timestamps",
-            "load_redo_stack_with_timestamps_capped",
-        ];
-        // BOTH call syntaxes. Method position (`db.load_undo_stack(`) is what anyone
-        // writes, but UFCS (`Database::load_undo_stack(&db, ..)`) is the same function
-        // with the same 2x-budget consequence and matched nothing while the needle
-        // required a leading dot. Neither form matches the `pub fn` that DEFINES a
-        // loader, which is what keeps the workspace-wide walk from reporting the
-        // persistence crate against itself.
-        let call_forms = |name: &str| [format!(".{name}("), format!("Database::{name}(")];
-        // POSITIVE CONTROL, first, because everything below is a negative assertion and a
-        // negative assertion over stale needles passes forever while guarding nothing.
-        // These names live in another crate, so renaming one there is not a compile error
-        // here - it would just quietly retire this test. Pinning them against the defining
-        // source makes that rename fail loudly instead.
-        let defining_src = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../persistence/src/persistence/sqlite/undo.rs"
-        ));
-        for needle in BUDGET_MINTING {
-            assert!(
-                defining_src.contains(&format!("pub fn {needle}(")),
-                "{needle} no longer names a loader in persistence/sqlite/undo.rs - this \
-                 test is guarding a symbol that does not exist"
-            );
-        }
-
-        let mut offenders = Vec::new();
-        let mut scanned = 0_usize;
-        let mut production_bytes = 0_usize;
-        let mut total_bytes = 0_usize;
-        // The WHOLE workspace, not this crate. Rooting at `CARGO_MANIFEST_DIR/src` covered
-        // `crates/core` alone, which left the entire Tauri command surface in
-        // `src-tauri/src/` unwatched - and that is where a new IPC command reading history
-        // would land. Two levels up is `src-tauri/`, whose `crates/*/src` and `src` are
-        // every Rust source that can reach these loaders.
-        let workspace = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..");
-        let mut stack = vec![workspace.join("src"), workspace.join("crates")];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).expect("read crate source dir") {
-                let path = entry.expect("dir entry").path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().is_none_or(|ext| ext != "rs") {
-                    continue;
-                }
-                // WHOLE-file test modules carry no inner `#[cfg(test)]` - the attribute is
-                // on the `mod` declaration in the parent - so the split below cannot see
-                // they are test code. Same set `scripts/check-rust-file-size.mjs` excludes,
-                // and leaving it out is not theoretical: it fired on `core/state/tests.rs`
-                // the first time this test ran.
-                // The loaders' OWN module delegates among them (`load_undo_stack` calls
-                // `self.load_undo_stack_capped`), which is the family's internal business,
-                // not a caller minting a stray budget. The positive control above already
-                // pins this file, so skipping it here costs no coverage.
-                if path.ends_with("persistence/sqlite/undo.rs") {
-                    continue;
-                }
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if name == "tests.rs"
-                    || name == "test_helpers.rs"
-                    || name.ends_with("_tests.rs")
-                    || name.ends_with("_fuzz.rs")
-                {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path).expect("read source file");
-                // Cut at the test MODULE, not at the first `#[cfg(test)]` of any kind.
-                // Splitting on the bare attribute looks equivalent and is catastrophically
-                // not: a `#[cfg(test)] use ...;` at the top of a file ends the scan there.
-                // `commands.rs` has one on LINE 2 of 1425, so the whole `AppState` command
-                // surface - the likeliest place a new history read lands - was invisible,
-                // and `speleodb_push.rs` was cut at line 308 of 1159.
-                //
-                // The module is not always the NEXT line either: this crate's convention
-                // puts `#[expect(...)]` lint waivers between the gate and the `mod`, so the
-                // cut walks forward over any further attribute lines and requires a `mod`
-                // at the end of them. Anything else (a gated `use`, a gated fn) is not a
-                // module boundary and does not end the production region.
-                let production = text
-                    .match_indices("#[cfg(test)]")
-                    .find(|&(at, _)| gates_a_module(&text[at..]))
-                    .map_or(text.as_str(), |(at, _)| &text[..at]);
-                scanned += 1;
-                production_bytes += production.len();
-                total_bytes += text.len();
-                for name in BUDGET_MINTING {
-                    for needle in call_forms(name) {
-                        if production.contains(&needle) {
-                            offenders.push(format!("{}: {needle}", path.display()));
-                        }
-                    }
-                }
-            }
-        }
-        assert!(scanned > 50, "the walk must actually reach the sources");
-        // ...and actually reach their CONTENT. `scanned` counts files OPENED, so it stayed
-        // happy while the cut was throwing away 99% of the bytes it was counting. A RATIO
-        // rather than a floor, because a floor is satisfied by whatever the tree happens
-        // to be big enough to leak: the first version asserted 500 KB while the real
-        // figure was ~1.6 MB, so a regression discarding two thirds of production would
-        // still have passed.
-        assert!(
-            production_bytes * 10 > total_bytes * 6,
-            "the walk retained {production_bytes} of {total_bytes} bytes across {scanned} \
-             files - the test-module cut is discarding real code"
-        );
-        assert!(
-            offenders.is_empty(),
-            "production code must share the open's budget through the `_within` loaders \
-             (see Database::load_history_budget), never mint its own: {offenders:?}"
-        );
-    }
-
     #[test]
     fn opening_materializes_a_legacy_null_from_the_global_default() {
         with_isolated_config(|| {
             let temp_dir = TempDir::new().expect("temp dir");
             let path = temp_dir.path().join("legacy-null.stalx");
-            {
-                let mut db = Database::open(&path).expect("open database");
-                db.save_project(&crate::models::Project::new("Legacy".to_owned(), None))
-                    .expect("save project");
-                db.save_speleo_link(Some(&link_with(None)))
-                    .expect("save link");
+            write_v2(&path, "Legacy", Some(&link_with(None)));
+
+            let state = state();
+            state.config.lock().expect("config lock").speleodb.undo_mode = UndoMode::Disabled;
+            assert!(state.open_project(path.clone()).success);
+            let link = state.speleo_link().expect("link exists");
+            assert_eq!(link.undo_mode, Some(UndoMode::Disabled));
+            assert_eq!(
+                link_on_disk(&path).and_then(|link| link.undo_mode),
+                Some(UndoMode::Disabled),
+                "and the materialized value is durable at once"
+            );
+        });
+    }
+
+    fn create_single_shot_line(state: &AppState) -> crate::models::LineId {
+        let shot = crate::models::ShotData {
+            azimuth_in: 45.0,
+            azimuth_out: 225.0,
+            length: 10.0,
+            depth_in: 5.0,
+            depth_out: 5.0,
+            ..Default::default()
+        };
+        let res = state.execute(crate::core::Command::CreateLine {
+            name: Some("Main".to_owned()),
+            surveyor: None,
+            date: None,
+            color: "#2563eb".to_owned(),
+            direction: None,
+            shots: vec![shot],
+            cave_section_id: None,
+        });
+        assert!(res.success, "create line failed: {:?}", res.error);
+        res.line_id.expect("created line id")
+    }
+
+    fn rename_station(state: &AppState, line_id: crate::models::LineId, name: &str) {
+        let res = state.execute(crate::core::Command::SetStationName {
+            station_ref: crate::models::StationRef {
+                line_id,
+                station_index: 1,
+            },
+            name: name.to_owned(),
+        });
+        assert!(res.success, "rename station failed: {:?}", res.error);
+    }
+
+    /// Lowering `undo_history_limit` via `update_config` takes effect
+    /// immediately on the open local project without waiting for a reload.
+    #[test]
+    fn update_config_lowering_limit_applies_immediately_and_caps_future_edits() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("local-c4.stalx");
+            write_v2(&path, "Local C4", None);
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            let line_id = create_single_shot_line(&state);
+            assert_eq!(state.get_undo_stack().len(), 1);
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 10;
+            cfg.general.undo_persist_limit = 10;
+            state.update_config(cfg).expect("update config");
+
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").depth_limit(),
+                crate::core::undo::DepthLimit::Count(10)
+            );
+
+            for i in 1..=12 {
+                rename_station(&state, line_id, &format!("Bend {i}"));
             }
+
+            let stack = state.get_undo_stack();
+            assert_eq!(
+                stack.len(),
+                10,
+                "local history must cap at the saved limit of 10"
+            );
+            assert!(
+                stack[0].description.contains("Bend 12"),
+                "newest step should be Bend 12, got: {}",
+                stack[0].description
+            );
+            assert!(
+                stack[9].description.contains("Bend 3"),
+                "oldest surviving step should be Bend 3 (Bend 1, Bend 2, and setup evicted), got: {}",
+                stack[9].description
+            );
+        });
+    }
+
+    /// Lowering the limit below the live undo and redo depths trims
+    /// both stacks immediately on Save (before any further edit).
+    #[test]
+    fn update_config_lowering_limit_trims_existing_undo_and_redo_immediately() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("local-trim.stalx");
+            write_v2(&path, "Local Trim", None);
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=14 {
+                rename_station(&state, line_id, &format!("S{i}"));
+            }
+            for _ in 0..5 {
+                assert!(state.undo().success);
+            }
+            assert_eq!(state.get_undo_stack().len(), 10);
+            assert_eq!(state.get_redo_stack().len(), 5);
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 3;
+            cfg.general.undo_persist_limit = 3;
+            state.update_config(cfg).expect("update config");
+
+            assert_eq!(state.get_undo_stack().len(), 3);
+            assert_eq!(state.get_redo_stack().len(), 3);
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").history_limit(),
+                3
+            );
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").depth_limit(),
+                crate::core::undo::DepthLimit::Count(3)
+            );
+        });
+    }
+
+    /// Increasing the limit via `update_config` allows the active stack
+    /// to grow past the previous limit immediately without a reload.
+    #[test]
+    fn update_config_increasing_limit_allows_stack_to_grow_immediately() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("local-grow.stalx");
+            write_v2(&path, "Local Grow", None);
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            let line_id = create_single_shot_line(&state);
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 4;
+            cfg.general.undo_persist_limit = 4;
+            state.update_config(cfg).expect("lower limit");
+
+            for i in 1..=6 {
+                rename_station(&state, line_id, &format!("A{i}"));
+            }
+            assert_eq!(state.get_undo_stack().len(), 4);
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 12;
+            state.update_config(cfg).expect("raise limit");
+
+            for i in 1..=5 {
+                rename_station(&state, line_id, &format!("B{i}"));
+            }
+            assert_eq!(
+                state.get_undo_stack().len(),
+                9,
+                "existing 4 entries plus 5 new entries must survive under the raised limit"
+            );
+        });
+    }
+
+    /// `update_config` and `reload_config` enforce the exact same count
+    /// policy on the live undo stack.
+    #[test]
+    fn update_config_and_reload_config_enforce_same_count_policy() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("parity.stalx");
+            write_v2(&path, "Parity", None);
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=12 {
+                rename_station(&state, line_id, &format!("P{i}"));
+            }
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 7;
+            cfg.general.undo_persist_limit = 7;
+            state.update_config(cfg).expect("update config");
+
+            let after_update = {
+                let (limit, depth) = {
+                    let stack = state.undo_stack.lock().expect("undo lock");
+                    (stack.history_limit(), stack.depth_limit())
+                };
+                (limit, depth, state.get_undo_stack().len())
+            };
+
+            state.reload_config().expect("reload config");
+
+            let after_reload = {
+                let (limit, depth) = {
+                    let stack = state.undo_stack.lock().expect("undo lock");
+                    (stack.history_limit(), stack.depth_limit())
+                };
+                (limit, depth, state.get_undo_stack().len())
+            };
+
+            assert_eq!(
+                after_update,
+                (7, crate::core::undo::DepthLimit::Count(7), 7)
+            );
+            assert_eq!(after_update, after_reload);
+        });
+    }
+
+    /// A failed `update_config` save must not trim or alter the live
+    /// undo stack.
+    #[test]
+    fn failed_update_config_leaves_live_undo_stack_untouched() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("failed-save.stalx");
+            write_v2(&path, "Failed Save", None);
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=8 {
+                rename_station(&state, line_id, &format!("F{i}"));
+            }
+            let before_limit = state.undo_stack.lock().expect("undo lock").history_limit();
+            let before_len = state.get_undo_stack().len();
+            assert_eq!(before_len, 9);
+
+            // Force `Config::save()` to fail by blocking `config.toml` with a directory.
+            let cfg_dir = crate::test_helpers::current_config_dir().expect("isolated config dir");
+            let cfg_file = cfg_dir.join("config.toml");
+            if cfg_file.exists() {
+                std::fs::remove_file(&cfg_file).expect("remove existing config.toml");
+            }
+            std::fs::create_dir(&cfg_file).expect("block config.toml with dir");
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 3;
+            assert!(state.update_config(cfg).is_err());
+
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").history_limit(),
+                before_limit
+            );
+            assert_eq!(state.get_undo_stack().len(), before_len);
+        });
+    }
+
+    /// A Full-mode SpeleoDB-linked project keeps its byte-budget
+    /// boundary and all protected history (plus inherited watermark) when
+    /// Settings lowers `undo_history_limit` or flips global `speleodb.undo_mode`.
+    /// Once the linked project closes, the newly recorded count limit takes effect.
+    #[test]
+    fn update_config_preserves_full_mode_linked_boundary_and_history() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("linked-full.stalx");
+            write_v2(&path, "Linked Full", Some(&link_with(Some(UndoMode::Full))));
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            state.set_edit_enabled(true);
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=14 {
+                rename_station(&state, line_id, &format!("L{i}"));
+            }
+            let watermark = "2026-11-09T10:00:00Z";
+            state.speleodb_set_inherited_through(Some(watermark));
+            let expected_watermark = state
+                .undo_stack
+                .lock()
+                .expect("undo lock")
+                .inherited_through();
+            assert!(expected_watermark.is_some());
+            assert_eq!(state.get_undo_stack().len(), 15);
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 5;
+            cfg.general.undo_persist_limit = 5;
+            cfg.speleodb.undo_mode = UndoMode::Disabled;
+            state.update_config(cfg).expect("update config");
+
+            {
+                let stack = state.undo_stack.lock().expect("undo lock");
+                assert_eq!(stack.history_limit(), 5);
+                assert_eq!(
+                    stack.depth_limit(),
+                    crate::core::undo::DepthLimit::Bytes(crate::core::undo::UNDO_BYTE_BUDGET_BYTES),
+                    "Full-mode linked project must stay on its byte-budget boundary"
+                );
+                assert_eq!(stack.inherited_through(), expected_watermark);
+            }
+            assert_eq!(
+                state.get_undo_stack().len(),
+                15,
+                "protected Full-mode linked history must not be discarded"
+            );
+
+            // Closing the linked project returns to the count window, now at 5.
+            assert!(state.execute(crate::core::Command::CloseProject).success);
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").depth_limit(),
+                crate::core::undo::DepthLimit::Count(5)
+            );
+        });
+    }
+
+    /// A Disabled-mode linked project stays on the count window when
+    /// Settings flips global `speleodb.undo_mode` to Full, and trims immediately
+    /// to the newly saved `undo_history_limit`.
+    #[test]
+    fn update_config_trims_disabled_linked_project_and_keeps_explicit_mode() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("linked-disabled.stalx");
+            write_v2(
+                &path,
+                "Linked Disabled",
+                Some(&link_with(Some(UndoMode::Disabled))),
+            );
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            state.set_edit_enabled(true);
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=11 {
+                rename_station(&state, line_id, &format!("D{i}"));
+            }
+            assert_eq!(state.get_undo_stack().len(), 12);
+
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = 6;
+            cfg.general.undo_persist_limit = 6;
+            cfg.speleodb.undo_mode = UndoMode::Full;
+            state.update_config(cfg).expect("update config");
+
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").depth_limit(),
+                crate::core::undo::DepthLimit::Count(6)
+            );
+            assert_eq!(state.get_undo_stack().len(), 6);
+        });
+    }
+
+    /// Switching an unmaterialized linked project (`undo_mode = None`)
+    /// from global `Disabled` to `Full` while simultaneously lowering
+    /// `undo_history_limit` arms the byte budget before recording the count
+    /// limit so no history is discarded under the outgoing count bound.
+    #[test]
+    fn update_config_switching_unmaterialized_link_to_full_while_lowering_limit_keeps_history() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("unmaterialized.stalx");
+            write_v2(&path, "Unmaterialized", None);
 
             let state = state();
             state.config.lock().expect("config lock").speleodb.undo_mode = UndoMode::Disabled;
             assert!(state.open_project(path).success);
-            let db_guard = state.database.lock().expect("database lock");
-            let db = db_guard.as_ref().expect("open database installed");
-            let link = db
-                .load_speleo_link()
-                .expect("load link")
-                .expect("link exists");
+            // Simulate an unmaterialized legacy link in memory on the count bound.
+            state.set_speleo_link_for_tests(Some(&link_with(None)));
+            state.set_edit_enabled(true);
+            state.sync_undo_depth_limit();
 
-            assert_eq!(link.undo_mode, Some(UndoMode::Disabled));
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=11 {
+                rename_station(&state, line_id, &format!("U{i}"));
+            }
+            assert_eq!(state.get_undo_stack().len(), 12);
+
+            let mut cfg = state.get_config();
+            cfg.speleodb.undo_mode = UndoMode::Full;
+            cfg.general.undo_history_limit = 5;
+            cfg.general.undo_persist_limit = 5;
+            state.update_config(cfg).expect("update config");
+
+            {
+                let stack = state.undo_stack.lock().expect("undo lock");
+                assert_eq!(stack.history_limit(), 5);
+                assert_eq!(
+                    stack.depth_limit(),
+                    crate::core::undo::DepthLimit::Bytes(crate::core::undo::UNDO_BYTE_BUDGET_BYTES)
+                );
+            }
+            assert_eq!(
+                state.get_undo_stack().len(),
+                12,
+                "entries must not be truncated under the outgoing count bound"
+            );
+        });
+    }
+
+    /// A partial config write (`modify_config`) that changes
+    /// `undo_history_limit` also syncs the live stack immediately.
+    #[test]
+    fn modify_config_changing_undo_history_limit_syncs_live_stack() {
+        with_isolated_config(|| {
+            let temp_dir = TempDir::new().expect("temp dir");
+            let path = temp_dir.path().join("partial.stalx");
+            write_v2(&path, "Partial", None);
+
+            let state = state();
+            assert!(state.open_project(path).success);
+            let line_id = create_single_shot_line(&state);
+            for i in 1..=7 {
+                rename_station(&state, line_id, &format!("M{i}"));
+            }
+            assert_eq!(state.get_undo_stack().len(), 8);
+
+            state
+                .modify_config(|c| {
+                    c.general.undo_history_limit = 4;
+                    Ok(())
+                })
+                .expect("modify config");
+
+            assert_eq!(state.get_undo_stack().len(), 4);
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").depth_limit(),
+                crate::core::undo::DepthLimit::Count(4)
+            );
+        });
+    }
+
+    /// Hostile or oversized `undo_history_limit` / `undo_persist_limit` values
+    /// are clamped on both `update_config` and `reload_config` so a payload
+    /// cannot disable eviction or persist more steps than the in-memory ceiling.
+    #[test]
+    fn update_and_reload_config_clamp_oversized_undo_limits() {
+        with_isolated_config(|| {
+            let state = state();
+            let mut cfg = state.get_config();
+            cfg.general.undo_history_limit = usize::MAX;
+            cfg.general.undo_persist_limit = usize::MAX;
+            state.update_config(cfg).expect("update config");
+
+            let saved = state.get_config();
+            assert_eq!(saved.general.undo_history_limit, 1000);
+            assert_eq!(saved.general.undo_persist_limit, 1000);
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").depth_limit(),
+                crate::core::undo::DepthLimit::Count(1000)
+            );
+
+            // Exceeding undo_history_limit with undo_persist_limit is also clamped.
+            let mut uneven = state.get_config();
+            uneven.general.undo_history_limit = 15;
+            uneven.general.undo_persist_limit = 50;
+            state.update_config(uneven).expect("update config uneven");
+            let after_uneven = state.get_config();
+            assert_eq!(after_uneven.general.undo_history_limit, 15);
+            assert_eq!(after_uneven.general.undo_persist_limit, 15);
+
+            // A hand-edited disk file with oversized values is clamped on reload too.
+            let mut on_disk = state.get_config();
+            on_disk.general.undo_history_limit = 50_000;
+            on_disk.general.undo_persist_limit = 99_999;
+            on_disk.save().expect("write raw oversized config");
+            let (reloaded, _) = state.reload_config().expect("reload config");
+            assert_eq!(reloaded.general.undo_history_limit, 1000);
+            assert_eq!(reloaded.general.undo_persist_limit, 1000);
+            assert_eq!(
+                state.undo_stack.lock().expect("undo lock").depth_limit(),
+                crate::core::undo::DepthLimit::Count(1000)
+            );
         });
     }
 }

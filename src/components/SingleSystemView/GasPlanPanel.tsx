@@ -2,10 +2,13 @@ import { Fragment, useCallback, useEffect, useId, useState, type ReactNode } fro
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useGasPlanStore } from '../../store/gasPlanStore';
+import { hasStation } from '../../utils/findStation';
 import { useProjectStore } from '../../store/projectStore';
 import { defaultConfig } from '../../types/config';
 import { flushGasConfigWrite, queueGasConfigWrite } from '../../utils/gasConfigDisk';
-import { formatStationId } from '../../utils/formatters';
+import { useIdentityLabels } from '../../hooks/useIdentityLabels';
+import { useProse } from '../../hooks/useProse';
+import { Prose } from '../common/Prose';
 import { formatFixed } from '../../i18n/format';
 import { gasAssumptionsSummary } from '../../utils/gasAssumptionsSummary';
 import { formatGasLength, formatPressure, formatVolume } from '../../utils/formatGas';
@@ -34,6 +37,12 @@ function formatRouteRuntime(min: number): string {
  */
 export function GasPlanPanel() {
   const { t } = useTranslation();
+  // Stations are shown by name with their line (`Main Line / 17`): names are only line-unique.
+  const identity = useIdentityLabels();
+  // The out-of-reach sentence names its turn station as a prose pill
+  // (RS-PROSE); the origin, endpoint, way-point and marked-point readouts are
+  // values in rows, plain labels.
+  const prose = useProse();
   const {
     originChosen,
     originPickArmed,
@@ -146,11 +155,7 @@ export function GasPlanPanel() {
   const entranceHasNoZeroDatum = useProjectStore((s) => {
     const zeroDatums = s.project?.zero_datums ?? [];
     return !zeroDatums.some((zd) =>
-      s.stations.some(
-        (st) =>
-          st.station_ref.section_id === zd.station_ref.section_id &&
-          st.station_ref.station_index === zd.station_ref.station_index
-      )
+      hasStation(s.stations, zd.station_ref.line_id, zd.station_ref.station_index)
     );
   });
 
@@ -183,7 +188,7 @@ export function GasPlanPanel() {
 
   const units = gasConfig.units;
   const originLabel = origin
-    ? formatStationId(origin.section_id, origin.station_index)
+    ? identity.planStation(origin)
     : t('gasPanel.origin.entrance');
 
   // Way-point readouts, all from the engine (#298) - the panel never re-derives a
@@ -227,7 +232,7 @@ export function GasPlanPanel() {
   const endpointOutOfReach =
     endpoint != null &&
     turn != null &&
-    (turn.section_id !== endpoint.section_id || turn.station_index !== endpoint.station_index)
+    (turn.line_id !== endpoint.line_id || turn.station_index !== endpoint.station_index)
       ? turn
       : null;
 
@@ -492,7 +497,7 @@ export function GasPlanPanel() {
             <div className="flex items-center gap-2">
               <span data-testid="gas-endpoint-readout" className="font-mono text-xs">
                 {endpoint
-                  ? formatStationId(endpoint.section_id, endpoint.station_index)
+                  ? identity.planStation(endpoint)
                   : t('gasPanel.route.endpointAuto')}
               </span>
               <button
@@ -511,17 +516,14 @@ export function GasPlanPanel() {
               rather than leaving the diver to wonder where their endpoint went. */}
           {endpointOutOfReach && (
             <p className="text-xs opacity-70" data-testid="gas-endpoint-out-of-reach">
-              {t(
-                turnTowardEndpoint
-                  ? 'gasPanel.route.endpointOutOfReach'
-                  : 'gasPanel.route.endpointUnusable',
-                {
-                  id: formatStationId(
-                    endpointOutOfReach.section_id,
-                    endpointOutOfReach.station_index
-                  ),
-                }
-              )}
+              <Prose
+                text={t(
+                  turnTowardEndpoint
+                    ? 'gasPanel.route.endpointOutOfReach'
+                    : 'gasPanel.route.endpointUnusable',
+                  { station: prose.planStation(endpointOutOfReach) }
+                )}
+              />
             </p>
           )}
 
@@ -535,13 +537,13 @@ export function GasPlanPanel() {
               <ol className="space-y-0.5 mt-0.5" data-testid="gas-waypoint-list">
                 {waypoints.map((w, i) => (
                   <li
-                    key={`${w.section_id}:${w.station_index}:${i}`}
+                    key={`${w.line_id}:${w.station_index}:${i}`}
                     className="flex items-center gap-2 text-xs"
                     data-testid={`gas-waypoint-row-${i}`}
                   >
                     <span className="opacity-60 w-4 text-right">{i + 1}.</span>
                     <span className="font-mono flex-1">
-                      {formatStationId(w.section_id, w.station_index)}
+                      {identity.planStation(w)}
                     </span>
                     {unresolved.waypoints[i] && (
                       <span className="text-error" data-testid={`gas-waypoint-unresolved-${i}`}>
@@ -629,12 +631,12 @@ export function GasPlanPanel() {
             <ul className="space-y-0.5" data-testid="gas-marked-list">
               {markedPoints.map((m, i) => (
                 <li
-                  key={`${m.station.section_id}:${m.station.station_index}:${i}`}
+                  key={`${m.station.line_id}:${m.station.station_index}:${i}`}
                   className="flex items-center gap-2 text-xs"
                   data-testid={`gas-marked-row-${i}`}
                 >
                   <span className="font-mono">
-                    {formatStationId(m.station.section_id, m.station.station_index)}
+                    {identity.planStation(m.station)}
                   </span>
                   <input
                     type="text"

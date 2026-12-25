@@ -1,4 +1,9 @@
-import { showSpeleoReadOnlyNotice } from '../utils/autoAcquireSpeleoLock';
+import {
+  forgetLastKnownLockIfMayBeHeld,
+  showLockRefusedNotice,
+  showSpeleoReadOnlyNotice,
+  startEditingFailureNotice,
+} from '../utils/autoAcquireSpeleoLock';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../store/uiStore';
@@ -8,22 +13,67 @@ import {
   asPushKind,
   asDoneKind,
   isUnwoundNotEdited,
+  markOwnReleaseEnded,
   speleoProjectSessionIssuedFor,
   speleoProjectSessionStillCurrent,
 } from '../store/speleoStore';
 import { invokeIpc } from '../utils/ipc';
 import { openExitPrompt, type PendingExit } from '../utils/quit';
-import { speleoErrorAction, humanizeSpeleoError } from '../utils/speleoError';
+import { describeSpeleoError, speleoErrorAction, humanizeSpeleoError } from '../utils/speleoError';
+import { projectChangedSinceAsked, readDiscardConsent } from '../utils/speleoDiscardConsent';
+import { askReleaseFailure } from '../utils/speleoReleaseFailure';
+import { reportedHolder } from '../utils/speleoLockHolder';
+import { replacedRevisionsOf } from '../utils/speleoReplacedRevisions';
 import { applySpeleoTreeReplacement } from '../utils/speleoTreeReplacement';
+import { editingStoppedMessage, ownSpeleoRelease } from '../utils/speleoLockLost';
 import { confirmSpeleoReloadDiscard } from '../utils/speleoReloadConfirm';
 import { TOAST_KEYS } from '../utils/toastKeys';
 import type {
+  DiscardResult,
   DoneResult,
+  EditingStopped,
   PushResult,
-  SpeleoFileAccess,
+  SpeleoReleaseContext,
   StartEditingResult,
+  TakeRemoteResult,
   UpdateResult,
 } from '../types/ipc.generated';
+
+/**
+ * How a Discard ended. A thrown error, `diverged` (the divergence dialog is up) and
+ * `stale` (the user moved on) aside, the changes are gone in every one of them, and
+ * the outcome says what became of the write lock. The two that left it other than
+ * asked have already said so: `discarded_without_lock` in the read-only notice,
+ * `hand_back_failed` in "Couldn't hand back the lock".
+ */
+export type DiscardOutcome =
+  | 'editing' | 'released' | 'not_held' | 'discarded_without_lock' | 'hand_back_failed'
+  | 'diverged' | 'stale';
+
+/** How Take the SpeleoDB version ended; `changed` is the refusal to ask again over. */
+export type TakeRemoteOutcome = 'taken' | 'changed' | 'failed';
+
+/**
+ * The changes are discarded, but the lock could not be handed back: ask, with the
+ * same prompt a close raises. Not awaited by the discard, which is over.
+ */
+async function askAboutLockAfterDiscard(
+  issuedFor: ReturnType<typeof speleoProjectSessionIssuedFor>,
+  detail: string,
+): Promise<void> {
+  const { projectId } = issuedFor;
+  if (!projectId) return;
+  await askReleaseFailure('discard', detail, async () => {
+    // Another project or account by now: the lock is its close's to settle.
+    if (!speleoProjectSessionStillCurrent(issuedFor)) return { ok: true };
+    try {
+      await useSpeleoStore.getState().releaseLock(projectId);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, detail: describeSpeleoError(error) };
+    }
+  });
+}
 
 /**
  * The single-writer hand-off verbs (#204), with backend-result routing. Keeps
@@ -37,9 +87,10 @@ export interface SpeleoActions {
   busy: boolean;
   /** Acquire the write lock + reconcile. Resolves `true` only when we actually
       hold the lock afterwards AND the view is showing it (`editing`, or
-      `fast_forwarded` whose reload landed); `false` on a contended lock, a
-      reported divergence, a reload that was superseded or failed, or a thrown
-      call - all of which already surface their own toast / routing. Callers that
+      `fast_forwarded` whose reload landed and whose re-read status says
+      editing); `false` on a contended lock, a reported divergence, a reload that
+      was superseded or left the project read-only, or a thrown call - all of
+      which already surface their own toast / notice / routing. Callers that
       hand the shell over on success (the held-lock prompt) MUST check it:
       treating a refusal as success there dismisses the prompt and discards the
       remaining locks. */
@@ -48,7 +99,8 @@ export interface SpeleoActions {
       when the caller asks to keep editing. The discard error is left to the caller. */
   discardChanges: (
     keepLock: boolean,
-  ) => Promise<'editing' | 'released' | 'discarded_without_lock' | 'stale'>;
+    expected: SpeleoReleaseContext | null,
+  ) => Promise<DiscardOutcome>;
   update: () => Promise<void>;
   /** Push edits without releasing the lock (T2d); uploading UI requires a message.
       Returns the backend outcome (or `null` if the call threw) so callers can keep
@@ -73,9 +125,11 @@ export interface SpeleoActions {
     opts?: { acceptOlderVersion?: boolean; pendingExit?: PendingExit; isCurrent?: () => boolean },
   ) => Promise<DoneResult | null>;
   /** #198 "Take remote": DISCARD local unpushed edits and reset to the server
-      tip. Returns `true` once the tree is reloaded, `false` if the call threw.
-      The caller must gate this behind a destroy-confirmation. */
-  takeRemote: () => Promise<boolean>;
+      tip, keeping the lock (an edit session goes on editing the server version).
+      The caller must gate this behind a destroy-confirmation, and `expected` is
+      what that confirmation was about (`useDiscardConsent`): `changed` means the
+      project is not that any more, nothing was taken, and the caller asks again. */
+  takeRemote: (expected: SpeleoReleaseContext | null) => Promise<TakeRemoteOutcome>;
 }
 
 export function useSpeleoActions(): SpeleoActions {
@@ -90,7 +144,6 @@ export function useSpeleoActions(): SpeleoActions {
   const endBusy = useSpeleoStore((s) => s.endBusy);
   const showToast = useUIStore((s) => s.showToast);
   const openDialog = useUIStore((s) => s.openDialog);
-  const loadProject = useProjectStore((s) => s.loadProject);
   const applyStartEditing = useSpeleoStore((s) => s.applyStartEditing);
   const applyUpdate = useSpeleoStore((s) => s.applyUpdate);
   const applyDone = useSpeleoStore((s) => s.applyDone);
@@ -152,6 +205,46 @@ export function useSpeleoActions(): SpeleoActions {
     [humanizeError, showToast],
   );
 
+  /** A verb that checks the lock failed. The check may be what failed it: SpeleoDB
+      says the lock is gone, and the backend has ended the edit session with it
+      (#840 S2). Re-read the status, so the shell offers Resume editing and says why
+      instead of still showing "Editing" beside the error. */
+  const recheckEditingAfterFailure = useCallback((): void => {
+    if (useSpeleoStore.getState().link?.editState === 'editing') void refreshLinkStatus();
+  }, [refreshLinkStatus]);
+
+  /** The backend ended the edit session before an in-place reload because
+      SpeleoDB no longer records this account's lock (`editing_stopped`, farm
+      finding P2-take-remote-editable). The session is read-only from here, so the
+      tree replacement's status re-read has no edit session to call lost (whose
+      generic words would say the discarded changes are kept). */
+  const stopEditingBeforeReload = useCallback((stopped: EditingStopped | undefined): void => {
+    if (!stopped) return;
+    useSpeleoStore.setState((state) => (state.link?.editState === 'editing'
+      ? { link: {
+        ...state.link,
+        editState: 'read-only',
+        ...reportedHolder(stopped.kind === 'held_by' ? stopped.email : null, state.session?.userEmail),
+      } }
+      : {}));
+  }, []);
+
+  /** After an in-place reload that should have kept or started an edit session
+      (a Start Editing that downloaded a newer revision first, Take the SpeleoDB
+      version while editing): whether the re-read status says editing. When it
+      does not, the read-only notice says so, so the action never ends in silence
+      on a read-only project (sdbdemo2 issues 1 and 2). */
+  const editingAfterReload = useCallback(
+    (issuedFor: ReturnType<typeof speleoProjectSessionIssuedFor>): boolean => {
+      if (useSpeleoStore.getState().link?.editState === 'editing') return true;
+      if (speleoProjectSessionStillCurrent(issuedFor)) {
+        showSpeleoReadOnlyNotice(t('speleodb.readOnlyNotice.reloadedNotEditing'), 'stillReadOnly');
+      }
+      return false;
+    },
+    [t],
+  );
+
   const routeStartEditingResult = useCallback(
     async (
       result: StartEditingResult,
@@ -168,19 +261,21 @@ export function useSpeleoActions(): SpeleoActions {
             showToast(t('speleodb.editBar.toasts.editing'), TOAST_KEYS.SPELEODB_EDITING, 'success');
           }
           return { editing: true, treeReplaced: false, landed: true };
-        case 'fast_forwarded': {
-          const loaded = await loadProject(result.local_path, { acquireLock: false });
-          if (!speleoProjectSessionStillCurrent(issuedFor)) {
-            return { editing: false, treeReplaced: false, landed: false };
-          }
-          return {
-            editing: loaded.success,
-            treeReplaced: true,
-            landed: loaded.success,
-          };
-        }
+        case 'fast_forwarded':
+          // The backend already reopened the newer revision in place and bound
+          // the edit session to it; the caller reconciles the view through
+          // `applySpeleoTreeReplacement`, as the automatic Start Editing after an
+          // open does. Never `loadProject` here: it is a project switch, whose
+          // `cancel_loading` moves the backend's session on and so ends the edit
+          // session the reload just started (sdbdemo2 issues 1 and 2: one click
+          // downloaded and took the lock, and the project stayed read-only).
+          return { editing: true, treeReplaced: true, landed: true };
         case 'locked_by':
-          showSpeleoReadOnlyNotice(t(result.email ? 'speleodb.readOnlyNotice.lockedBy' : 'speleodb.readOnlyNotice.unavailable', { email: result.email }));
+          showLockRefusedNotice(result.email, 'stillReadOnly');
+          // Nobody else is named: our own account, or no name at all. Ask who holds
+          // the lock now, as the automatic Start Editing does, so the tab does not
+          // go on showing a guess.
+          if (!useSpeleoStore.getState().link?.lockedByOther || !result.email) void refreshLinkStatus();
           return { editing: false, treeReplaced: false, landed: true };
         case 'divergence_needed':
           return { editing: false, treeReplaced: false, landed: true };
@@ -192,7 +287,7 @@ export function useSpeleoActions(): SpeleoActions {
         }
       }
     },
-    [applyStartEditing, loadProject, showToast, t],
+    [applyStartEditing, refreshLinkStatus, showToast, t],
   );
 
   const startEditing = useCallback(async (): Promise<boolean> => {
@@ -204,79 +299,125 @@ export function useSpeleoActions(): SpeleoActions {
       const result = await invokeIpc<StartEditingResult>('speleodb_start_editing');
       const routed = await routeStartEditingResult(result, true, issuedFor);
       if (!routed.landed) return false;
-      if (routed.treeReplaced && !(await applySpeleoTreeReplacement(issuedFor, true))) {
-        return false;
+      if (routed.treeReplaced) {
+        if (!(await applySpeleoTreeReplacement(issuedFor, true))) return false;
+        // The status re-read after the reload is the backend's own answer. A
+        // reload that left the project read-only must say so, never end in
+        // silence (sdbdemo2 issue 2).
+        if (!editingAfterReload(issuedFor)) return false;
+        showToast(t('speleodb.editBar.toasts.editing'), TOAST_KEYS.SPELEODB_EDITING, 'success');
       }
       return routed.editing;
     } catch (e) {
       if (speleoProjectSessionStillCurrent(issuedFor)) {
-        showSpeleoReadOnlyNotice(humanizeError(e, 'speleodb.readOnlyNotice.failed'));
+        forgetLastKnownLockIfMayBeHeld(e);
+        showSpeleoReadOnlyNotice(
+          startEditingFailureNotice(humanizeError(e, 'speleodb.readOnlyNotice.failed'), e),
+          'stillReadOnly',
+        );
       }
       return false;
     } finally {
       endBusy(busyToken);
     }
-  }, [routeStartEditingResult, humanizeError, beginBusy, endBusy]);
+  }, [routeStartEditingResult, humanizeError, beginBusy, endBusy, editingAfterReload, showToast, t]);
 
   const discardChanges = useCallback(
-    async (
-      keepLock: boolean,
-    ): Promise<'editing' | 'released' | 'discarded_without_lock' | 'stale'> => {
+    async (keepLock: boolean, expected: SpeleoReleaseContext | null): Promise<DiscardOutcome> => {
       const issuedFor = speleoProjectSessionIssuedFor(
         useSpeleoStore.getState().remoteProjectId,
       );
       const busyToken = beginBusy();
       try {
-        const result = await invokeIpc<StartEditingResult | null>('speleodb_discard_changes', {
+        const result = await ownSpeleoRelease(issuedFor.projectId, () => invokeIpc<DiscardResult>('speleodb_discard_changes', {
           keepLock,
           acknowledged: true,
-        });
-        const routed = result
-          ? await routeStartEditingResult(result, false, issuedFor)
+          expected,
+        }));
+        if (!speleoProjectSessionStillCurrent(issuedFor)) return 'stale';
+        if (result.kind === 'divergence_needed') {
+          // Nothing was discarded: SpeleoDB's history has no single latest version.
+          applyUpdate(result);
+          showToast(t('speleodb.discardConsent.noSingleVersion'), TOAST_KEYS.SPELEODB_ACTION_ERROR, 'warning');
+          return 'diverged';
+        }
+        // [#473] The local copy WAS replaced, whatever `lock` says about the lock, so
+        // the view is always reconciled from here on.
+        const { lock } = result;
+        // The edit session is over by this session's hand, so the status the tree
+        // replacement re-reads below is not "Editing stopped" (pre-PR review of the
+        // X3 round, must-fix 1).
+        if (!keepLock) markOwnReleaseEnded();
+        const routed = lock.kind === 'start_editing'
+          ? await routeStartEditingResult(lock.result, false, issuedFor)
           : null;
         if (routed && !routed.landed) return 'stale';
-        // [#473] ALWAYS a tree replacement, whatever `result` is. Discard runs
-        // `speleodb_return_to_tip_discarding` - "replace the local copy with the server
-        // tip, throwing away whatever it held" - UNCONDITIONALLY, and only afterwards
-        // decides whether to hand the lock back (`speleodb_push.rs`). So a `null` result
-        // means "released AND swapped", not "nothing happened": gating on `result !== null`
-        // here skipped the discarded-history re-read on the very flow that replaced the
-        // bytes, which is silent loss of the banner in one direction and a stale banner
-        // over the new tip in the other.
         if (!(await applySpeleoTreeReplacement(issuedFor, true))) return 'stale';
-        if (!result) return 'released';
-        return routed?.editing ? 'editing' : 'discarded_without_lock';
+        switch (lock.kind) {
+          case 'editing':
+            return editingAfterReload(issuedFor) ? 'editing' : 'discarded_without_lock';
+          case 'start_editing':
+            return routed?.editing ? 'editing' : 'discarded_without_lock';
+          case 'start_editing_failed':
+            forgetLastKnownLockIfMayBeHeld(lock.error);
+            showSpeleoReadOnlyNotice(
+              startEditingFailureNotice(
+                humanizeError(lock.error, 'speleodb.discardChanges.startEditingFailed'), lock.error),
+              'stillReadOnly',
+            );
+            return 'discarded_without_lock';
+          case 'released':
+            return 'released';
+          case 'not_held':
+            return 'not_held';
+          case 'hand_back_failed':
+            void askAboutLockAfterDiscard(issuedFor, describeSpeleoError(lock.error));
+            return 'hand_back_failed';
+        }
+      } catch (e) {
+        // A failure for an account that is gone (or a project left since) is not
+        // news for the one on screen, as for every other verb here.
+        if (!speleoProjectSessionStillCurrent(issuedFor)) return 'stale';
+        throw e;
       } finally {
         endBusy(busyToken);
       }
     },
-    [routeStartEditingResult, beginBusy, endBusy],
+    [applyUpdate, routeStartEditingResult, editingAfterReload, humanizeError, showToast, t, beginBusy, endBusy],
   );
 
   const update = useCallback(async () => {
     const issuedFor = speleoProjectSessionIssuedFor(
       useSpeleoStore.getState().remoteProjectId,
     );
-    const project = useProjectStore.getState();
-    const path = project.project?.file_path;
-    const tree = project.projectTreeGeneration;
+    const path = useProjectStore.getState().project?.file_path;
+    // The project and login this reload is for. Edits are the backend's to judge,
+    // against what was on screen when the question was asked (`expected`).
     const current = () => speleoProjectSessionStillCurrent(issuedFor) &&
-      useProjectStore.getState().project?.file_path === path &&
-      useProjectStore.getState().projectTreeGeneration === tree;
-    const pending = project.isDirty || useSpeleoStore.getState().link?.hasUnpushedEdits;
+      useProjectStore.getState().project?.file_path === path;
+    if (!path) return;
     const busyToken = beginBusy();
-    try {
-      let discardChanges = false;
-      if (pending) {
-        discardChanges = await confirmSpeleoReloadDiscard();
-        if (!discardChanges || !current()) return;
+    /** One request, asked about first when there is work to lose; `null` = stop. */
+    let discarding = false;
+    const reload = async (askedBefore: boolean): Promise<UpdateResult | null> => {
+      const expected = await readDiscardConsent();
+      if (!current()) return null;
+      const pending = useProjectStore.getState().isDirty || useSpeleoStore.getState().link?.hasUnpushedEdits;
+      const discardChanges = pending ? await confirmSpeleoReloadDiscard(askedBefore) : false;
+      if (!current() || (pending && !discardChanges)) return null;
+      discarding = discardChanges;
+      try {
+        return await invokeIpc<UpdateResult>('speleodb_update', { discardChanges, expected });
+      } catch (e) {
+        // Edited since it was asked, so nothing was reloaded: ask about the project
+        // as it is now. A clean project that changed has nothing to ask yet.
+        if (projectChangedSinceAsked(e) && discardChanges && expected && current()) return reload(true);
+        throw e;
       }
-      if (!current() || !path) return;
-      const access = await invokeIpc<SpeleoFileAccess | null>('speleodb_project_access_at', { path, localOnly: true });
-      if (!current()) return;
-      if (!access?.release_context) throw new Error('The project or account changed. Try again.');
-      const result = await invokeIpc<UpdateResult>('speleodb_update', { discardChanges, expected: access.release_context });
-      if (!current()) return;
+    };
+    try {
+      const result = await reload(false);
+      if (!result || !current()) return;
       applyUpdate(result);
       switch (result.kind) {
         case 'up_to_date':
@@ -287,30 +428,36 @@ export function useSpeleoActions(): SpeleoActions {
           showToast(t('speleodb.editBar.toasts.upToDate'), TOAST_KEYS.SPELEODB_UP_TO_DATE, 'info');
           break;
         case 'fast_forwarded':
-          // See startEditing: the FF reload swapped the tree in the backend, but
-          // loadProject short-circuits on the reopened path - pull geometry + link
-          // state in so Update actually resets the view to the new tip. Clear the stale
-          // selection for the same reason as the startEditing arm.
-          {
-            // Same staleness stop as the startEditing arm: a superseded (or
-            // failed) reload means the swapped tree is not on screen, so the
-            // unguarded `refreshProjectState` below - which overwrites
-            // project/stations/surveyData wholesale - must not paint this
-            // project's state over whatever the user actually opened.
-            const loaded = await loadProject(result.local_path, { acquireLock: false });
-            if (!loaded.success) break;
+          // The backend reopened the new tip in place, keeping whatever edit
+          // session there was - unless SpeleoDB no longer records this account's
+          // lock, which it says (`editing_stopped`). Reconcile the view through the
+          // shared seam (it stops when the project or login moved on), never
+          // `loadProject`: its `cancel_loading` would end that edit session (see
+          // startEditing).
+          stopEditingBeforeReload(result.editing_stopped);
+          if (!(await applySpeleoTreeReplacement(issuedFor, true))) break;
+          if (result.editing_stopped) {
+            showSpeleoReadOnlyNotice(editingStoppedMessage(result.editing_stopped), 'lockLost');
           }
-          await applySpeleoTreeReplacement(issuedFor, true);
           break;
         case 'divergence_needed':
+          // A confirmed discard only comes back here when there is no single version
+          // to replace the work with: say that it is all still there.
+          if (discarding) {
+            showToast(t('speleodb.discardConsent.noSingleVersion'), TOAST_KEYS.SPELEODB_ACTION_ERROR, 'warning');
+          }
           break;
       }
     } catch (e) {
-      if (current()) handleError(e, 'speleodb.editBar.toasts.updateFailed');
+      if (current()) {
+        handleError(e, 'speleodb.editBar.toasts.updateFailed');
+        recheckEditingAfterFailure();
+      }
     } finally {
       endBusy(busyToken);
     }
-  }, [applyUpdate, loadProject, refreshLinkStatus, showToast, t, handleError, beginBusy, endBusy]);
+  }, [applyUpdate, refreshLinkStatus, showToast, t, handleError, beginBusy, endBusy, stopEditingBeforeReload,
+    recheckEditingAfterFailure]);
 
   const push = useCallback(
     async (
@@ -343,16 +490,25 @@ export function useSpeleoActions(): SpeleoActions {
         // An edit can land after the backend decides the snapshot is clean but
         // before this reply arrives. Keep those edits pending in the frontend too.
         if (result.kind === 'pushed' && useProjectStore.getState().projectTreeGeneration !== treeGeneration) {
-          result = { kind: 'push_unconfirmed' };
+          // The upload did land: what it replaced (R3) is reported with the
+          // downgraded result, the only copy of it (F4R3-locks-push-2).
+          const replaced = result.replaced_revisions;
+          result = { kind: 'push_unconfirmed', ...(replaced?.length ? { replaced_revisions: replaced } : {}) };
         }
         applyPush(result);
         const kind = asPushKind(result.kind);
         if (kind === 'pushed') {
-          // sdk#3: the upload left its undo history out to fit the server's size
-          // limit. Same event, one surface: the success toast becomes a caveat.
+          // R3: an upload that replaced revisions pushed meanwhile is reported by
+          // the banner `applyPush` raised - this event's one surface, no success
+          // toast.
+          const replaced = result.kind === 'pushed' && !!result.replaced_revisions?.length;
           if (result.kind === 'pushed' && result.undo_history_omitted) {
+            // sdk#3: the upload left its undo history out to fit the server's size
+            // limit. Same event, one surface: the success toast becomes a caveat.
+            // A fact of its own beside a replaced report, so it is said there too
+            // (F4R3-locks-push-8).
             showToast(t('speleodb.editBar.toasts.pushedWithoutHistory'), TOAST_KEYS.SPELEODB_PUSHED, 'warning');
-          } else {
+          } else if (!replaced) {
             showToast(t('speleodb.editBar.toasts.pushed'), TOAST_KEYS.SPELEODB_PUSHED, 'success');
           }
           noteNoAnchorIfNeeded();
@@ -383,6 +539,8 @@ export function useSpeleoActions(): SpeleoActions {
         return result;
       } catch (e) {
         if (!current()) return null;
+        // A failure after a landing names what the landing replaced (R3).
+        useSpeleoStore.getState().raiseReplacedRevisions(replacedRevisionsOf(e));
         // Banner only (durable; inline notice inside the Speleo dialogs while
         // one is open). The old extra toast was pre-#260 redundancy.
         const humanized = humanizeError(e, 'speleodb.editBar.toasts.pushFailed');
@@ -391,6 +549,7 @@ export function useSpeleoActions(): SpeleoActions {
           origin: 'push',
           pushMessage: message ?? null,
         });
+        recheckEditingAfterFailure();
         return null;
       } finally {
         endBusy(busyToken);
@@ -408,6 +567,7 @@ export function useSpeleoActions(): SpeleoActions {
       raisePushFailedBanner,
       clearPushFailedBanner,
       openDialog,
+      recheckEditingAfterFailure,
     ],
   );
 
@@ -461,10 +621,10 @@ export function useSpeleoActions(): SpeleoActions {
       // it BEFORE the call.
       const hadUnpushedEdits = useSpeleoStore.getState().link?.hasUnpushedEdits ?? false;
       try {
-        const result = await invokeIpc<DoneResult>('speleodb_done', {
+        const result = await ownSpeleoRelease(issuedFor.projectId, () => invokeIpc<DoneResult>('speleodb_done', {
           message: message ?? null,
           acceptOlderVersion: opts?.acceptOlderVersion ?? false,
-        });
+        }));
         if (!current()) return null;
         if (result.kind === 'released' && useProjectStore.getState().projectTreeGeneration !== treeGeneration) {
           // The release happened, but newer frontend work is not covered by that
@@ -480,10 +640,12 @@ export function useSpeleoActions(): SpeleoActions {
         applyDone(result);
         switch (asDoneKind(result.kind)) {
           case 'released':
-            // sdk#3: see `push` - an upload that left its undo history out says so.
+            // R3: see `push` - the banner naming the replaced revisions is the
+            // surface, and an upload that left its undo history out still says so.
             if (result.kind === 'released' && result.undo_history_omitted) {
+              // sdk#3: see `push` - an upload that left its undo history out says so.
               showToast(t('speleodb.editBar.toasts.releasedWithoutHistory'), TOAST_KEYS.SPELEODB_RELEASED, 'warning');
-            } else {
+            } else if (!(result.kind === 'released' && result.replaced_revisions?.length)) {
               showToast(
                 hadUnpushedEdits
                   ? t('speleodb.editBar.toasts.released')
@@ -521,12 +683,16 @@ export function useSpeleoActions(): SpeleoActions {
         return result;
       } catch (e) {
         if (!current()) return null;
+        // The upload landed and the release after it failed: the failure carries
+        // what the landing replaced (R3, F4R3-locks-push-3).
+        useSpeleoStore.getState().raiseReplacedRevisions(replacedRevisionsOf(e));
         const humanized = humanizeError(e, 'speleodb.editBar.toasts.doneFailed');
         raisePushFailedBanner({
           message: humanized,
           origin: 'done',
           pushMessage: message ?? null,
         });
+        recheckEditingAfterFailure();
         return null;
       } finally {
         endBusy(busyToken);
@@ -543,39 +709,58 @@ export function useSpeleoActions(): SpeleoActions {
       flushToDiskAfterPush,
       raisePushFailedBanner,
       clearPushFailedBanner,
+      recheckEditingAfterFailure,
     ],
   );
 
-  const takeRemote = useCallback(async (): Promise<boolean> => {
+  const takeRemote = useCallback(async (expected: SpeleoReleaseContext | null): Promise<TakeRemoteOutcome> => {
     const issuedFor = speleoProjectSessionIssuedFor(
       useSpeleoStore.getState().remoteProjectId,
     );
+    // What the confirmation promised: an edit session goes on editing.
+    const wasEditing = useSpeleoStore.getState().link?.editState === 'editing';
     const busyToken = beginBusy();
     try {
-      // Backend releases the lock, re-pulls + resets the tree to the server tip and
-      // returns the reloaded path; loadProject re-seeds the link status (→ read-only:
-      // the backend's edit gate is the lock claim, and Take remote handed it back).
-      const localPath = await invokeIpc<string>('speleodb_take_remote');
-      // If the reload was superseded (the user opened another project mid-pull),
-      // don't claim success: the backend reset already happened, but the view the
-      // caller thinks it reloaded is not showing. Skip the toast + return false so
-      // the divergence dialog doesn't close over a project the user left.
-      //
-      // `acquireLock: false`, like every other in-place reload: the user chose to
-      // end the edit session, so the reopen must not take the lock straight back
-      // (data#3). They resume with Resume editing.
-      const { success } = await loadProject(localPath, { acquireLock: false });
-      if (!success) return false;
-      if (!(await applySpeleoTreeReplacement(issuedFor, true))) return false;
+      // Backend re-pulls + resets the tree to the server tip in place. It hands
+      // no lock back (demo item 2: the lock is the account's, and another session
+      // of it may be editing under it), so an edit session carries over the
+      // reload and a read-only one stays read-only; the link status re-read
+      // below shows which. A read-only project never takes the lock by itself
+      // (data#3): it resumes with Resume editing. The edit session goes on only
+      // while SpeleoDB still records this account's lock: when it does not (the
+      // account's other session handed it back), the backend shuts the gate
+      // before the reload and says why (`editing_stopped`).
+      const took = await invokeIpc<TakeRemoteResult>('speleodb_take_remote', { expected });
+      if (!speleoProjectSessionStillCurrent(issuedFor)) return 'failed';
+      stopEditingBeforeReload(took.editing_stopped);
+      // Reconcile the view through the shared seam, never `loadProject`: that is
+      // a project switch, and its `cancel_loading` moved the backend's session on,
+      // which ended the edit session the reload had just carried (sdbdemo2 issue
+      // 1: "You keep the write lock and go on editing", then read-only). A false
+      // here is a reload the user left (another project, another login): no
+      // success toast, and the divergence dialog does not close over it.
+      if (!(await applySpeleoTreeReplacement(issuedFor, true))) return 'failed';
       showToast(t('speleodb.editBar.toasts.tookRemote'), TOAST_KEYS.SPELEODB_TOOK_REMOTE, 'success');
-      return true;
+      // The confirmation said editing goes on; when it did not, the notice says
+      // why (the lock SpeleoDB no longer records) or at least that it did not,
+      // rather than a silent read-only badge.
+      if (took.editing_stopped) {
+        showSpeleoReadOnlyNotice(editingStoppedMessage(took.editing_stopped), 'lockLost');
+      } else if (wasEditing) {
+        editingAfterReload(issuedFor);
+      }
+      return 'taken';
     } catch (e) {
+      if (!speleoProjectSessionStillCurrent(issuedFor)) return 'failed';
+      if (projectChangedSinceAsked(e)) return 'changed';
       handleError(e, 'speleodb.editBar.toasts.takeRemoteFailed');
-      return false;
+      recheckEditingAfterFailure();
+      return 'failed';
     } finally {
       endBusy(busyToken);
     }
-  }, [loadProject, showToast, t, handleError, beginBusy, endBusy]);
+  }, [showToast, t, handleError, beginBusy, endBusy, editingAfterReload, stopEditingBeforeReload,
+    recheckEditingAfterFailure]);
 
   return { busy, startEditing, discardChanges, update, push, done, takeRemote };
 }

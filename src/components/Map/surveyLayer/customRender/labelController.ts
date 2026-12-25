@@ -15,7 +15,7 @@
  * `setStockLabelVisibility` restore path survives only for the non-fatal
  * `destroy()` teardown (a later stage deletes the stock label layers).
  *
- * SCOPE (Phase 3): ALL FIVE kinds - shot labels, station labels, section names,
+ * SCOPE (Phase 3): ALL FIVE kinds - shot labels, station labels, line names,
  * station comments, shot comments. It builds every kind's descriptors, hides the
  * five stock text layers while active, and drives each kind's visibility via a
  * shader uniform (the `setShow*` setters). Reference-shot hiding and the
@@ -26,7 +26,7 @@
  * (`labelReveal.ts`) that folds the screen-space declutter AND the zoom-band
  * decimation into one float per label - the min live zoom at which it draws.
  * Only anchors inside the padded viewport build; below the label-build zoom
- * (13.5/13 hysteresis) only the cheap section names build (down to their own
+ * (13.5/13 hysteresis) only the cheap line names build (down to their own
  * minzoom 10), below 10 nothing. The reveal pass runs synchronously on every
  * `sync()` (edits stay immediate - the whole point of this project); labels are
  * emitted up to `buildZoom + EMIT_SLACK` so a modest zoom-in needs no rebuild at
@@ -50,6 +50,7 @@
 import type { Map as MaplibreMap } from 'maplibre-gl';
 import type { GpsOrigin, DecimalPrecision } from '../../../../types/config';
 import type { SurveyData } from '../../../../types/survey-data';
+import { findStationGlobalIndex } from '../../../../types/survey-index';
 import type { MapThemeColors } from '../../../../utils/themeColors';
 import { debugLog } from '../../../../utils/debugLog';
 import { FEATURE_ID_STRIDE } from '../../../../utils/ids';
@@ -66,6 +67,7 @@ import {
   type LabelDescriptor,
   type ViewportRel,
 } from './labelTessellate';
+import { shownStationIdAt } from './labelMergeGroups';
 import { shapedExtent, ShapeCache, type ExtentEm, type ShapedLabel } from './labelLayout';
 import {
   computeRevealZooms,
@@ -76,6 +78,7 @@ import {
   EMIT_SLACK,
   ADAPTIVE_EMIT_MAX,
   emitSlackFor,
+  shadowedByKind,
   type RevealReservation,
 } from './labelReveal';
 import { labelColorContextFrom, type StationLabelText } from './labelText';
@@ -83,8 +86,15 @@ import type { ColorScaleInput } from '../../../../utils/palettes';
 import { LABEL_KIND, LABEL_KIND_COUNT, LABEL_FLAG, type LabelKind } from './labelShaders';
 import { LABEL_KIND_STYLE, interpolateStops } from './labelStyle';
 import { packCssColor, type Rgba8 } from './colorPack';
-import type { CustomDimState } from './controller';
+import type { CachedCustomGeometry, CustomDimState } from './controller';
 import type { CustomRenderExclusion } from './tessellate';
+import { sameGpsOrigin } from './incremental';
+import { sameColorScaleInput } from '../../../../utils/palettes';
+import {
+  EMPTY_HIDDEN_LINES,
+  diffHiddenLineIds,
+  changedLinesIntersectViewport,
+} from './visibilityMask';
 import type { ErrorLabelInput } from '../issueScore';
 import {
   GlyphAtlas,
@@ -127,10 +137,10 @@ function rectContains(outer: ViewportRel, inner: ViewportRel): boolean {
  *  the band those kinds build NOTHING. */
 const LABEL_BUILD_ZOOM = 13.5;
 const LABEL_DROP_ZOOM = 13;
-/** Section names are cheap (1 per section) and orienting, so they follow their
+/** Line names are cheap (1 per line) and orienting, so they follow their
  *  own `minzoom` (10, the stock `survey-labels` layer) rather than the expensive
  *  band - they still show at z10..13.5. Below 10 the shader hides them anyway. */
-const SECTION_NAME_MIN_ZOOM = LABEL_KIND_STYLE[LABEL_KIND.SECTION_NAME].minzoom;
+const LINE_NAME_MIN_ZOOM = LABEL_KIND_STYLE[LABEL_KIND.LINE_NAME].minzoom;
 /** Padded-viewport margin as a fraction of the viewport span, applied to EACH
  *  side (0.5 → the build box is 2× the viewport per axis, a half-screen margin
  *  all round). Generous enough that a modest pan does not reach blank areas
@@ -141,18 +151,18 @@ const VIEWPORT_PADDING = 0.5;
  *  before the emitted set runs out). Only deep zoom-ins pay a rebuild. */
 const ZOOM_IN_SLACK_REBUILD = EMIT_SLACK / 2;
 
-/** Below the expensive band but at/above section minzoom: only section names. */
-const SECTION_ONLY_KINDS: ReadonlySet<LabelKind> = new Set([LABEL_KIND.SECTION_NAME]);
-/** Below section minzoom: nothing builds. */
+/** Below the expensive band but at/above line minzoom: only line names. */
+const LINE_ONLY_KINDS: ReadonlySet<LabelKind> = new Set([LABEL_KIND.LINE_NAME]);
+/** Below line minzoom: nothing builds. */
 const NO_KINDS: ReadonlySet<LabelKind> = new Set();
-/** The kinds the section-only build leaves out (only built past the band). */
+/** The kinds the line-only build leaves out (only built past the band). */
 const EXPENSIVE_KINDS: readonly LabelKind[] = Array.from(
   { length: LABEL_KIND_COUNT },
   (_, k) => k as LabelKind,
-).filter((k) => !SECTION_ONLY_KINDS.has(k));
+).filter((k) => !LINE_ONLY_KINDS.has(k));
 /** How far (CSS px at the expensive kinds' minzoom, where a label's reach in
- *  map units is largest) past a jump / reference section name's own box the
- *  section-only build looks for labels whose slots the name must leave free:
+ *  map units is largest) past a jump / reference line name's own box the
+ *  line-only build looks for labels whose slots the name must leave free:
  *  wide enough for a shot label (about 20 characters) or a station name or
  *  comment of about a hundred. A longer one anchored further out is missed, and
  *  the name could then still vanish at the band crossing. */
@@ -163,7 +173,7 @@ const RESERVE_REACH_PX = 600;
 /** Anchored / immovable dim set - the SAME shape the geometry controller takes
  *  ({@link CustomDimState}), so SurveyLayer pushes one state to both. */
 const EMPTY_DIM: CustomDimState = {
-  anchoredSectionIds: new Set<number>(),
+  anchoredLineIds: new Set<number>(),
   immovableStationFeatureIds: new Set<number>(),
   immovableShotFeatureIds: new Set<number>(),
   gasDimStationFeatureIds: new Set<number>(),
@@ -176,13 +186,21 @@ const EMPTY_EXCLUSION: CustomRenderExclusion = {};
 
 /** The single comment picked up during `move_comment` (C3). `type` selects the
  *  comment kind; `id` is the station index (station comment) or shot id (shot
- *  comment) within `sectionId` - the exact identity SurveyLayer.setHiddenComment
+ *  comment) within `lineId` - the exact identity SurveyLayer.setHiddenComment
  *  receives. That one comment's label is collapsed (LABEL_FLAG.COMMENT_HIDE) so
  *  only the cursor-following tag shows during pickup. */
 export interface HiddenComment {
   type: 'station' | 'shot';
-  sectionId: number;
+  lineId: number;
   id: number;
+}
+
+/** Resolved station identity for a station-type {@link HiddenComment}, computed
+ *  once per build / flags-only refresh so pickup from ANY slot of a junction
+ *  (or from an archived loop end) hides the station's single emitted comment. */
+interface ResolvedHiddenStation {
+  global: number | null;
+  stationId: number | undefined;
 }
 
 /** The padded viewport rect (anchor-relative mercator) used for the build set,
@@ -212,6 +230,33 @@ export interface LabelSyncParams {
   commentTint?: boolean | undefined;
   /** The Errors labels' input; null / absent while the Errors labels are off. */
   errors?: ErrorLabelInput | null | undefined;
+  /** Lines hidden by hidden Sections: omitted from descriptors
+   *  and declutter, and off-screen visibility toggles skip label rebuilds. */
+  hiddenLineIds?: ReadonlySet<number> | undefined;
+  /** Precomputed geometry products from `SurveyCustomController` when built
+   *  for the same `(surveyData, gpsOrigin)`. */
+  precomputed?: CachedCustomGeometry | null | undefined;
+}
+
+function samePrecision(a: DecimalPrecision | undefined, b: DecimalPrecision | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.azimuth === b.azimuth && a.length === b.length && a.depth === b.depth && a.inclination === b.inclination;
+}
+
+function sameNonVisibilityLabelInputs(a: LabelSyncParams, b: LabelSyncParams): boolean {
+  return (
+    a.surveyData === b.surveyData &&
+    sameGpsOrigin(a.gpsOrigin, b.gpsOrigin) &&
+    a.themeColors === b.themeColors &&
+    a.showDepthGradient === b.showDepthGradient &&
+    a.depthRange.min === b.depthRange.min &&
+    a.depthRange.max === b.depthRange.max &&
+    sameColorScaleInput(a.depthScale, b.depthScale) &&
+    samePrecision(a.precision, b.precision) &&
+    (a.commentTint === true) === (b.commentTint === true) &&
+    a.errors === b.errors
+  );
 }
 
 export interface SurveyLabelControllerOptions {
@@ -257,6 +302,10 @@ export class SurveyLabelController {
   private lastThemeColors: MapThemeColors | null = null;
   /** The most recent sync params, replayed on font-resolve / the runtime hook. */
   private pendingParams: LabelSyncParams | null = null;
+  /** Params of the most recent active sync (for visibility-only / off-screen
+   *  rebuild short-circuits). */
+  private lastSyncedParams: LabelSyncParams | null = null;
+  private lastPushedDpr: number | null = null;
   /** Set once `destroy()` runs. The async font-resolve callback (and any other
    *  deferred path) checks this so it never builds a `GlyphAtlas` or re-adds the
    *  layer on a torn-down controller -- previously this was prevented only
@@ -331,7 +380,7 @@ export class SurveyLabelController {
   /** Whether the last build materialized the expensive kinds (hysteresis latch
    *  snapshot), so a settle can detect a band crossing that changes the set. */
   private lastBuiltWantFull = false;
-  /** The labels the last section-only build reserved ({@link reserveNearVirtualNames}),
+  /** The labels the last line-only build reserved ({@link reserveNearVirtualNames}),
    *  replayed by the reveal-only rerun. */
   private lastReserved: RevealReservation | undefined;
   /** Shape cache shared across builds: a camera-driven re-scope re-projects +
@@ -342,7 +391,7 @@ export class SurveyLabelController {
    *  indexed by {@link LabelKind}. Held so a re-enable / stock restore reproduces
    *  it; drives `u_kind_visible` while active and each stock layer's restored
    *  visibility while inactive. Defaults mirror the stock layers' initial
-   *  `visibility`: section names visible, everything else hidden. */
+   *  `visibility`: line names visible, everything else hidden. */
   private kindVisible: boolean[] = [false, false, true, false, false, false, false];
   /** What station labels say (IDs or names). Their visibility is
    *  `kindVisible[STATION_LABEL]`; this is the text a build bakes in. */
@@ -350,7 +399,7 @@ export class SurveyLabelController {
   /** setShowReferenceShots state (false → collapse reference / all-reference). */
   private referenceShotsVisible = true;
   /** #27: jumps toggle separately. A shot's label carries its own kind's bit and
-   *  hides with that kind; a station / section label hides once every kind
+   *  hides with that kind; a station / line label hides once every kind
    *  touching it is hidden (the `ALL_JUMP` / `ALL_REFERENCE` pair), the same rule
    *  the circle shader uses. A label therefore never disappears while its own
    *  shot is still drawn. */
@@ -389,7 +438,7 @@ export class SurveyLabelController {
           // Building an INERT atlas would enable the layer while drawing ZERO
           // glyphs, so leave `this.atlas` null (sync() stays a no-op), latch fatal
           // so a later sync() bails, and SURFACE the failure - otherwise every
-          // section / station / shot / comment label silently disappears.
+          // line / station / shot / comment label silently disappears.
           console.warn('[customRender] label font unavailable; labels disabled this session');
           this.fatal = true;
           this.emitFatal('label-font-unavailable');
@@ -414,8 +463,64 @@ export class SurveyLabelController {
   sync(params: LabelSyncParams): void {
     // A destroyed (unmounted) or fatal (dead GL) controller never rebuilds.
     if (this.destroyed || this.fatal) return;
+    const prev = this.lastSyncedParams;
     this.pendingParams = params;
     if (!this.atlas) return; // font not resolved yet - build on resolve.
+
+    // Visibility-only / no-op fast path: when only `hiddenLineIds` could have
+    // changed on an already-active layer and the built viewport still covers
+    // the camera, skip the rebuild if nothing changed OR if no changed line
+    // (nor affected closure) touches the built padded viewport. `pendingParams`
+    // is updated above so a later camera settle rebuilds against the new
+    // hidden set, and live DPR changes still refresh the style uniform.
+    if (
+      this.active &&
+      prev &&
+      sameNonVisibilityLabelInputs(prev, params) &&
+      !(this.builtViewport !== null && this.needsRebuild())
+    ) {
+      const prevHidden = prev.hiddenLineIds ?? EMPTY_HIDDEN_LINES;
+      const nextHidden = params.hiddenLineIds ?? EMPTY_HIDDEN_LINES;
+      const changed = diffHiddenLineIds(prevHidden, nextHidden);
+      if (changed.length === 0) {
+        this.lastSyncedParams = params;
+        this.refreshStyleIfDprChanged();
+        return;
+      }
+      if (this.builtViewport !== null) {
+        const changedSet = new Set(changed);
+        const touchedEmitted =
+          this.lastDescriptors?.some(
+            (d) =>
+              (d.lineId !== undefined && changedSet.has(d.lineId)) ||
+              (d.pairLineId !== undefined && changedSet.has(d.pairLineId)),
+          ) ?? false;
+        const pre =
+          params.precomputed &&
+          params.precomputed.anchorX === this.lastAnchorX &&
+          params.precomputed.anchorY === this.lastAnchorY
+            ? params.precomputed
+            : null;
+        if (
+          !touchedEmitted &&
+          !changedLinesIntersectViewport(
+            changed,
+            this.builtViewport,
+            pre?.stationRel ?? null,
+            pre?.lookup ?? null,
+            params.errors?.closures,
+            pre?.lineBounds ?? null,
+            pre?.lineIdxById ?? null,
+          )
+        ) {
+          this.lastSyncedParams = params;
+          this.refreshStyleIfDprChanged();
+          return;
+        }
+      }
+    }
+
+    this.lastSyncedParams = params;
     const data = this.build(params);
     if (!this.active) this.enable(data);
     else {
@@ -450,8 +555,8 @@ export class SurveyLabelController {
       this.pushStyle();
     }
   }
-  setSectionNamesVisible(visible: boolean): void {
-    this.setKindVisible(LABEL_KIND.SECTION_NAME, visible);
+  setLineNamesVisible(visible: boolean): void {
+    this.setKindVisible(LABEL_KIND.LINE_NAME, visible);
   }
   setStationCommentsVisible(visible: boolean): void {
     this.setKindVisible(LABEL_KIND.STATION_COMMENT, visible);
@@ -476,9 +581,9 @@ export class SurveyLabelController {
     // fakes / below-gate), leaving the pure-uniform flip.
     if (this.active) {
       this.pushStyle();
-      // A section-only build reserves the expensive kinds that are shown, so
+      // A line-only build reserves the expensive kinds that are shown, so
       // toggling one changes what it reserves: rebuild (cheap at that zoom).
-      if (this.builtSectionOnly() && EXPENSIVE_KINDS.includes(kind)) {
+      if (this.builtLineOnly() && EXPENSIVE_KINDS.includes(kind)) {
         this.rebuildViewport();
       } else {
         this.rerunReveal();
@@ -486,15 +591,15 @@ export class SurveyLabelController {
     }
   }
 
-  /** Whether the last build was the section-only one below the label band. */
-  private builtSectionOnly(): boolean {
-    return !this.lastBuiltWantFull && this.lastBuildZoom !== undefined && this.lastBuildZoom >= SECTION_NAME_MIN_ZOOM;
+  /** Whether the last build was the line-only one below the label band. */
+  private builtLineOnly(): boolean {
+    return !this.lastBuiltWantFull && this.lastBuildZoom !== undefined && this.lastBuildZoom >= LINE_NAME_MIN_ZOOM;
   }
 
   /**
-   * The labels a section-only build reserves (`labelReveal`'s `reserved`): those
+   * The labels a line-only build reserves (`labelReveal`'s `reserved`): those
    * of the shown expensive kinds whose anchor lies near a jump / reference
-   * section name, shaped. A full build would draw them, and a real-line label
+   * line name, shaped. A full build would draw them, and a real-line label
    * there outranks the name - so leaving their slots free now keeps the name
    * from showing below the band only to vanish when they are built. Undefined
    * when there is nothing to reserve (no such name, or no expensive kind shown -
@@ -514,13 +619,13 @@ export class SurveyLabelController {
     if (shown.length === 0) return undefined;
     const reserveZoom = Math.min(...shown.map((k) => LABEL_KIND_STYLE[k].minzoom));
     const wps = worldPixelScale * 2 ** (reserveZoom - zoom);
-    const nameStyle = LABEL_KIND_STYLE[LABEL_KIND.SECTION_NAME];
+    const nameStyle = LABEL_KIND_STYLE[LABEL_KIND.LINE_NAME];
     const namePx = interpolateStops(reserveZoom, nameStyle.size);
     const rects: ViewportRel[] = [];
     for (let i = 0; i < names.length; i++) {
       const d = names[i]!;
       const e = nameExtents[i];
-      if (d.kind !== LABEL_KIND.SECTION_NAME || !e || labelVirtualRank(d) === VIRTUAL_RANK_REAL) continue;
+      if (d.kind !== LABEL_KIND.LINE_NAME || !e || labelVirtualRank(d) === VIRTUAL_RANK_REAL) continue;
       const own = Math.max(Math.abs(e.minX), Math.abs(e.maxX), Math.abs(e.minY), Math.abs(e.maxY)) * namePx;
       const half = (own + nameStyle.haloWidth + RESERVE_REACH_PX) / wps;
       rects.push({ minX: d.anchorX - half, maxX: d.anchorX + half, minY: d.anchorY - half, maxY: d.anchorY + half });
@@ -533,7 +638,7 @@ export class SurveyLabelController {
   /** Per-kind label hiding (#27). A label is dropped with the geometry of ITS
    *  OWN kind - a single both-off rule left one kind's shot-data and comment
    *  labels floating over the other kind's collapsed lines. The both-off case
-   *  still applies to ALL_REFERENCE station/section labels, and that rule lives
+   *  still applies to ALL_REFERENCE station/line labels, and that rule lives
    *  in the reveal pass + shader where the flag is read. */
   private hideReferenceLabels(): boolean {
     return !this.referenceShotsVisible;
@@ -576,14 +681,28 @@ export class SurveyLabelController {
     };
   }
 
+  /** Clear the zoom-hysteresis latch and force the next `sync()` to rebuild
+   *  from a clean slate at the current camera (e.g. after programmatic fit). */
+  resetZoomHysteresis(): void {
+    this.fullLabelsBuilt = false;
+    this.lastSyncedParams = null;
+  }
+
   private pushStyle(): void {
-    this.layer?.setStyleInputs(this.computeStyle());
+    const style = this.computeStyle();
+    this.lastPushedDpr = style.dpr;
+    this.layer?.setStyleInputs(style);
     if (this.active) this.map.triggerRepaint();
+  }
+
+  private refreshStyleIfDprChanged(): void {
+    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    if (dpr !== this.lastPushedDpr) this.pushStyle();
   }
 
   /**
    * Build the GPU-ready label buffers from SoA, VIEWPORT-SCOPED with the REVEAL
-   * ZOOM baked in. Below the expensive-kinds zoom band only section names build;
+   * ZOOM baked in. Below the expensive-kinds zoom band only line names build;
    * below their minzoom nothing does. Labels are shaped (through the shape cache),
    * their reveal zooms computed once (`labelReveal.ts`), then EMITTED up to
    * `buildZoom + EMIT_SLACK` so a modest zoom-in needs no rebuild. In a unit-test
@@ -594,7 +713,9 @@ export class SurveyLabelController {
     const t0 = performance.now();
     const { surveyData, gpsOrigin } = params;
     this.lastThemeColors = params.themeColors;
-    const [anchorX, anchorY] = computeMercatorAnchor(surveyData, gpsOrigin);
+    const [anchorX, anchorY] = params.precomputed
+      ? [params.precomputed.anchorX, params.precomputed.anchorY]
+      : computeMercatorAnchor(surveyData, gpsOrigin);
     const colorCtx = labelColorContextFrom(
       params.showDepthGradient,
       params.depthRange,
@@ -619,16 +740,19 @@ export class SurveyLabelController {
     const buildCtx: LabelBuildContext = {
       colorCtx, precision: params.precision, commentColor, stationLabelText: this.stationLabelText,
       errors: params.errors, themeColors: params.themeColors,
+      hiddenLines: params.hiddenLineIds,
+      precomputed: params.precomputed,
     };
     let descriptors = buildLabelDescriptors(surveyData, gpsOrigin, anchorX, anchorY, buildCtx, kinds, vpCtx?.viewport);
     const tShape0 = performance.now();
+    this.shapeCache.fit(descriptors.length);
     let shaped = shapeDescriptors(descriptors, this.atlas!, this.shapeCache);
     let extents = shaped.map(shapedExtent);
-    // Section-only build: the labels a full build would draw around a jump /
-    // reference section's name, so the name never shows here only to vanish at
+    // Line-only build: the labels a full build would draw around a jump /
+    // reference line's name, so the name never shows here only to vanish at
     // the band crossing (real-line labels outrank it there).
     const reserved =
-      kinds === SECTION_ONLY_KINDS && vpCtx !== null && zoom !== undefined
+      kinds === LINE_ONLY_KINDS && vpCtx !== null && zoom !== undefined
         ? this.reserveNearVirtualNames(params, anchorX, anchorY, buildCtx, descriptors, extents, vpCtx.worldPixelScale, zoom)
         : undefined;
 
@@ -660,17 +784,22 @@ export class SurveyLabelController {
         reserved,
       });
       // Emit only labels that clear within the horizon (finite reveal) - except
-      // in a section-only build that reserves slots: there a name hidden now may
+      // in a line-only build that reserves slots: there a name hidden now may
       // still hold a slot (labelReveal's held-back rule), so keep every name,
       // hidden ones at an unreachable reveal, and the reveal-only rerun replays
-      // it. Section names are few, so this costs nothing.
+      // it. Line names are few, so this costs nothing. A label a shown line
+      // name beats is kept the same way (hidden), so turning line names off
+      // brings it back on the reveal-only rerun, with no rebuild (RS-FX8, N1).
+      const underNames = this.kindVisible[LABEL_KIND.LINE_NAME]
+        ? shadowedByKind(descriptors, extents, full, LABEL_KIND.LINE_NAME, zoom, vpCtx.worldPixelScale)
+        : null;
       const keptDesc: LabelDescriptor[] = [];
       const keptShaped: ShapedLabel[] = [];
       const keptExtents: (ExtentEm | null)[] = [];
       const keptReveal: number[] = [];
       for (let i = 0; i < descriptors.length; i++) {
         const never = full[i]! === REVEAL_NEVER;
-        if (never && reserved === undefined) continue;
+        if (never && reserved === undefined && underNames?.has(i) !== true) continue;
         keptDesc.push(descriptors[i]!);
         keptShaped.push(shaped[i]!);
         keptExtents.push(extents[i]!);
@@ -701,9 +830,10 @@ export class SurveyLabelController {
     this.lastBuiltWantFull = this.fullLabelsBuilt;
     this.lastReserved = reserved;
 
+    const hiddenStation = this.resolveHiddenStation(surveyData);
     const buffers = buildLabelBuffersFromShaped(
       descriptors, shaped,
-      (i) => this.labelFlagByte(descriptors[i]!),
+      (i) => this.labelFlagByte(descriptors[i]!, hiddenStation, surveyData),
       (i) => reveal[i]!,
     );
     debugLog('[customRender] label build', {
@@ -722,8 +852,19 @@ export class SurveyLabelController {
     return this.lastData;
   }
 
+  /** Resolve the picked-up station comment's global index + shown Station ID
+   *  once per build / flag refresh so `commentHideBitFor` stays O(1). */
+  private resolveHiddenStation(surveyData: SurveyData | null | undefined): ResolvedHiddenStation | null {
+    const hidden = this.hiddenComment;
+    if (hidden === null || hidden.type !== 'station') return null;
+    if (!surveyData) return { global: null, stationId: undefined };
+    const global = findStationGlobalIndex(surveyData, hidden.lineId, hidden.id);
+    const stationId = global !== null ? shownStationIdAt(surveyData, global) : undefined;
+    return { global, stationId };
+  }
+
   /**
-   * The full per-label flag byte = STATIC bits (FIRST_IN_SECTION / REFERENCE /
+   * The full per-label flag byte = STATIC bits (FIRST_IN_LINE / REFERENCE /
    * ALL_REFERENCE, from the descriptor) OR the dynamic interaction bits: DIM
    * (anchored / immovable) and DRAG_HIDE (a move tool is dragging its feature).
    * Decluttering is NOT a flag anymore - it lives in the per-label reveal zoom -
@@ -731,28 +872,60 @@ export class SurveyLabelController {
    * versa. One place both the build emit and the flags-only refresh compute the
    * byte, so they never diverge.
    */
-  private labelFlagByte(desc: LabelDescriptor): number {
+  private labelFlagByte(
+    desc: LabelDescriptor,
+    hiddenStation: ResolvedHiddenStation | null,
+    surveyData: SurveyData | null | undefined,
+  ): number {
     let f = desc.flags;
     if (this.dimBitFor(desc)) f |= LABEL_FLAG.DIM;
-    if (this.dragBitFor(desc)) f |= LABEL_FLAG.DRAG_HIDE;
-    if (this.commentHideBitFor(desc)) f |= LABEL_FLAG.COMMENT_HIDE;
+    if (this.dragBitFor(desc, surveyData)) f |= LABEL_FLAG.DRAG_HIDE;
+    if (this.commentHideBitFor(desc, hiddenStation)) f |= LABEL_FLAG.COMMENT_HIDE;
     return f;
   }
 
   /**
    * Whether a label is the ONE comment picked up during move_comment
-   * (setHiddenComment), keyed on the SAME identity the deleted stock
-   * hidden-comment filter used: a station comment matches by `sectionId` +
-   * `stationIndex`, a shot comment by `sectionId` + `shotId`. Only comment kinds
-   * can match, so a station/shot LABEL sharing the anchor never hides. (C3)
+   * (setHiddenComment). Shot comments match by `lineId` + `shotId`. Station
+   * comments are shared across every slot of a junction (and shown through any
+   * archived loop end), so a station pickup matches the direct slot, any
+   * member in `desc.stationGroup`, or the resolved shown `StationId` (which
+   * also covers hidden-section representative handoffs and loop-end pickups).
+   * Only comment kinds can match, so a station/shot LABEL sharing the anchor
+   * never hides.
    */
-  private commentHideBitFor(desc: LabelDescriptor): boolean {
+  private commentHideBitFor(
+    desc: LabelDescriptor,
+    hiddenStation: ResolvedHiddenStation | null,
+  ): boolean {
     const hidden = this.hiddenComment;
-    if (hidden === null || desc.sectionId !== hidden.sectionId) return false;
-    if (hidden.type === 'station') {
-      return desc.kind === LABEL_KIND.STATION_COMMENT && desc.stationIndex === hidden.id;
+    if (hidden === null) return false;
+    if (hidden.type === 'shot') {
+      return (
+        desc.kind === LABEL_KIND.SHOT_COMMENT &&
+        desc.lineId === hidden.lineId &&
+        desc.shotId === hidden.id
+      );
     }
-    return desc.kind === LABEL_KIND.SHOT_COMMENT && desc.shotId === hidden.id;
+    if (desc.kind !== LABEL_KIND.STATION_COMMENT) return false;
+    if (desc.lineId === hidden.lineId && desc.stationIndex === hidden.id) return true;
+    if (
+      hiddenStation !== null &&
+      hiddenStation.global !== null &&
+      desc.stationGroup !== undefined &&
+      desc.stationGroup.includes(hiddenStation.global)
+    ) {
+      return true;
+    }
+    if (
+      hiddenStation !== null &&
+      hiddenStation.stationId !== undefined &&
+      desc.stationId !== undefined &&
+      desc.stationId === hiddenStation.stationId
+    ) {
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -762,11 +935,11 @@ export class SurveyLabelController {
    *    mirrors the geometry side's "every feature dims" (controller.ts
    *    `dimForStation`/`dimForShot`), so labels don't stay full-bright while the
    *    whole survey underneath them tints.
-   *  - shot label:    anchored(section) OR immovable-shot(section·STRIDE+shotId)
-   *                   OR gas-dim-shot(section·STRIDE+shotId) (#395)
-   *  - station label: anchored(section) OR immovable-station(section·STRIDE+idx)
-   *                   OR gas-dim-station(section·STRIDE+idx) (#395)
-   *  - section name:  anchored(section) only (never immovable- or gas-dimmed)
+   *  - shot label:    anchored(line) OR immovable-shot(line·STRIDE+shotId)
+   *                   OR gas-dim-shot(line·STRIDE+shotId) (#395)
+   *  - station label: anchored(line) OR immovable-station(line·STRIDE+idx)
+   *                   OR gas-dim-station(line·STRIDE+idx) (#395)
+   *  - line name:  anchored(line) only (never immovable- or gas-dimmed)
    *  - comments:      never (stock never dims comment layers), except under the
    *                   plan-idle tint above.
    *
@@ -776,17 +949,17 @@ export class SurveyLabelController {
    */
   private dimBitFor(desc: LabelDescriptor): boolean {
     const {
-      anchoredSectionIds, immovableStationFeatureIds, immovableShotFeatureIds,
+      anchoredLineIds, immovableStationFeatureIds, immovableShotFeatureIds,
       gasDimStationFeatureIds, gasDimShotFeatureIds, planIdleDim,
     } = this.dimState;
     if (planIdleDim) return true;
-    const sid = desc.sectionId;
+    const sid = desc.lineId;
     if (sid === undefined) return false;
-    const anchored = anchoredSectionIds.has(sid);
+    const anchored = anchoredLineIds.has(sid);
     switch (desc.kind) {
       case LABEL_KIND.CLOSURE_ERROR:
-        // Like the closure line: dim only once both ends' sections are anchored.
-        return anchored && desc.pairSectionId !== undefined && anchoredSectionIds.has(desc.pairSectionId);
+        // Like the closure line: dim only once both ends' lines are anchored.
+        return anchored && desc.pairLineId !== undefined && anchoredLineIds.has(desc.pairLineId);
       case LABEL_KIND.SHOT_LABEL:
       case LABEL_KIND.SHOT_ERROR:
         return (
@@ -806,7 +979,7 @@ export class SurveyLabelController {
               (gasDimStationFeatureIds.size > 0 &&
                 gasDimStationFeatureIds.has(sid * FEATURE_ID_STRIDE + desc.stationIndex))))
         );
-      case LABEL_KIND.SECTION_NAME:
+      case LABEL_KIND.LINE_NAME:
         return anchored;
       default:
         return false; // comments: stock leaves them at full opacity
@@ -816,29 +989,43 @@ export class SurveyLabelController {
   /**
    * Whether a label is drag-hidden, keyed on the SAME drag exclusion the geometry
    * controller + the stock drag filters use (excludedStationGlobals /
-   * excludedShotGlobals / whole-section drag): station-owned labels + comments
+   * excludedShotGlobals / whole-line drag): station-owned labels + comments
    * follow the station set, shot-owned follow the shot set, and either follows a
-   * whole-section exclusion.
+   * whole-line exclusion.
    *
-   * SECTION NAMES now drag-hide too, for every AFFECTED section - a DELIBERATE
+   * LINE NAMES now drag-hide too, for every AFFECTED line - a DELIBERATE
    * break from stock parity (stock left `survey-labels` out of the drag
-   * hide-layers, so a section name stayed pinned at the OLD anchor while the
-   * geometry moved, reading as stuck). A whole-section (segment) drag hides the
-   * name via `sectionIds`; a partial station / shot drag hides it via the
-   * `affectedSectionIds` set SurveyLayer threads in (the moved globals mapped
-   * back to their sections). The name reappears at the new anchor on the
+   * hide-layers, so a line name stayed pinned at the OLD anchor while the
+   * geometry moved, reading as stuck). A whole-line (segment) drag hides the
+   * name via `lineIds`; a partial station / shot drag hides it via the
+   * `affectedLineIds` set SurveyLayer threads in (the moved globals mapped
+   * back to their lines). The name reappears at the new anchor on the
    * synchronous commit / cancel rebuild.
    */
-  private dragBitFor(desc: LabelDescriptor): boolean {
-    const { sectionIds, stationGlobalIndices, shotGlobalIndices, affectedSectionIds } = this.hideState;
-    const sid = desc.sectionId;
+  private dragBitFor(desc: LabelDescriptor, surveyData: SurveyData | null | undefined): boolean {
+    const { lineIds, stationGlobalIndices, shotGlobalIndices, affectedLineIds } = this.hideState;
+    const sid = desc.lineId;
     if (sid === undefined) return false;
-    // Whole-section (segment) drag: the entire section translates, so every label
-    // of the section hides - section name included.
-    if (sectionIds?.has(sid) === true) return true;
+    // Whole-line (segment) drag: the entire line translates, so every label
+    // of the line hides - line name included.
+    if (lineIds?.has(sid) === true) return true;
     switch (desc.kind) {
       case LABEL_KIND.STATION_LABEL:
       case LABEL_KIND.STATION_COMMENT:
+        // A merge group draws one label / one comment: it hides when any member
+        // (or any member's line during a whole-line drag) is dragged.
+        if (desc.stationGroup !== undefined) {
+          if (stationGlobalIndices && desc.stationGroup.some((g) => stationGlobalIndices.has(g))) {
+            return true;
+          }
+          if (
+            lineIds &&
+            surveyData &&
+            desc.stationGroup.some((g) => lineIds.has(surveyData.stationLineIds[g]!))
+          ) {
+            return true;
+          }
+        }
         return desc.stationGlobal !== undefined && stationGlobalIndices?.has(desc.stationGlobal) === true;
       case LABEL_KIND.SHOT_LABEL:
       case LABEL_KIND.SHOT_COMMENT:
@@ -847,15 +1034,15 @@ export class SurveyLabelController {
       case LABEL_KIND.CLOSURE_ERROR:
         // Either end moving moves the closure: hide it until the commit rebuild.
         return (
-          (desc.pairSectionId !== undefined &&
-            (sectionIds?.has(desc.pairSectionId) === true || affectedSectionIds?.has(desc.pairSectionId) === true)) ||
-          affectedSectionIds?.has(sid) === true ||
+          (desc.pairLineId !== undefined &&
+            (lineIds?.has(desc.pairLineId) === true || affectedLineIds?.has(desc.pairLineId) === true)) ||
+          affectedLineIds?.has(sid) === true ||
           (desc.stationGlobal !== undefined && stationGlobalIndices?.has(desc.stationGlobal) === true) ||
           (desc.pairStationGlobal !== undefined && stationGlobalIndices?.has(desc.pairStationGlobal) === true)
         );
-      case LABEL_KIND.SECTION_NAME:
-        // Partial station / shot drag: hide the name of every affected section.
-        return affectedSectionIds?.has(sid) === true;
+      case LABEL_KIND.LINE_NAME:
+        // Partial station / shot drag: hide the name of every affected line.
+        return affectedLineIds?.has(sid) === true;
       default:
         return false;
     }
@@ -871,7 +1058,11 @@ export class SurveyLabelController {
   private refreshFlags(): void {
     if (!this.active || !this.layer || !this.lastDescriptors || !this.lastShaped) return;
     const descriptors = this.lastDescriptors;
-    const flags = buildLabelFlags(this.lastShaped, (i) => this.labelFlagByte(descriptors[i]!));
+    const surveyData = this.pendingParams?.surveyData;
+    const hiddenStation = this.resolveHiddenStation(surveyData);
+    const flags = buildLabelFlags(this.lastShaped, (i) =>
+      this.labelFlagByte(descriptors[i]!, hiddenStation, surveyData),
+    );
     this.layer.updateFlags(flags);
     this.map.triggerRepaint?.();
   }
@@ -927,15 +1118,32 @@ export class SurveyLabelController {
   }
 
   /** E2E / harness read-out of the emitted labels: kind, text, the zoom from
-   *  which each draws, and whether its kind is toggled on. Labels have no
+   *  which each draws, whether its kind is toggled on, whether it is currently
+   *  hidden by `move_comment` pickup, and its RGBA8 color. Labels have no
    *  MapLibre features, so this is the only way to assert what is drawn. */
-  snapshot(): { kind: LabelKind; text: string; revealZoom: number; kindVisible: boolean; score?: number }[] {
+  snapshot(): {
+    kind: LabelKind;
+    text: string;
+    revealZoom: number;
+    kindVisible: boolean;
+    commentHidden?: boolean;
+    color?: readonly [number, number, number, number];
+    score?: number;
+  }[] {
     const descriptors = this.lastDescriptors ?? [];
+    const surveyData = this.pendingParams?.surveyData;
+    const hiddenStation = this.resolveHiddenStation(surveyData);
     return descriptors.map((d, i) => ({
       kind: d.kind,
       text: d.text,
       revealZoom: this.lastReveal?.[i] ?? 0,
       kindVisible: this.kindVisible[d.kind] ?? false,
+      ...(d.kind === LABEL_KIND.STATION_COMMENT || d.kind === LABEL_KIND.SHOT_COMMENT
+        ? {
+            commentHidden: this.commentHideBitFor(d, hiddenStation),
+            color: d.color,
+          }
+        : {}),
       ...(d.score !== undefined ? { score: d.score } : {}),
     }));
   }
@@ -989,16 +1197,16 @@ export class SurveyLabelController {
 
   /**
    * Which kinds to build at `zoom` (§4). The expensive kinds (shot/station
-   * labels + comments) follow the 13.5/13 hysteresis; section names follow their
+   * labels + comments) follow the 13.5/13 hysteresis; line names follow their
    * own minzoom (10) so they still show at z10..13.5. Returns `undefined` (=
-   * every kind) once past the band, a section-only set in [10, band), or an
+   * every kind) once past the band, a line-only set in [10, band), or an
    * empty set below 10. Also latches {@link fullLabelsBuilt} for the hysteresis.
    */
   private kindsToBuild(zoom: number, hasData: boolean): ReadonlySet<LabelKind> | undefined {
     const wantFull = this.fullLabelsBuilt ? zoom >= LABEL_DROP_ZOOM : zoom >= LABEL_BUILD_ZOOM;
     this.fullLabelsBuilt = wantFull && hasData;
     if (wantFull) return undefined;
-    if (zoom >= SECTION_NAME_MIN_ZOOM) return SECTION_ONLY_KINDS;
+    if (zoom >= LINE_NAME_MIN_ZOOM) return LINE_ONLY_KINDS;
     return NO_KINDS;
   }
 
@@ -1090,20 +1298,20 @@ export class SurveyLabelController {
     ) {
       return true;
     }
-    // 3. Expensive-kinds hysteresis band crossing (section-only ⇆ full).
+    // 3. Expensive-kinds hysteresis band crossing (line-only ⇆ full).
     const hasData = (this.pendingParams?.surveyData.stationCount ?? 0) > 0;
     const wantFull = this.fullLabelsBuilt ? zoom >= LABEL_DROP_ZOOM : zoom >= LABEL_BUILD_ZOOM;
     if ((wantFull && hasData) !== this.lastBuiltWantFull) return true;
-    // 4. Section-name minzoom crossing (nothing ⇆ section-only). A build below 10
-    //    emits NO section names (empty set); the padded low-zoom viewport still
+    // 4. Line-name minzoom crossing (nothing ⇆ line-only). A build below 10
+    //    emits NO line names (empty set); the padded low-zoom viewport still
     //    covers a zoom-in into [10, band), and wantFull is false on both sides of
-    //    10, so checks 1-3 all miss it. Without this, section names stay absent
+    //    10, so checks 1-3 all miss it. Without this, line names stay absent
     //    until 13.5 / an edit / a large pan. Compare the last build's zoom band
     //    against the live one (last build's zoom is undefined only before any
     //    build, handled by the earlier guards).
     if (
       this.lastBuildZoom !== undefined &&
-      zoom >= SECTION_NAME_MIN_ZOOM !== this.lastBuildZoom >= SECTION_NAME_MIN_ZOOM
+      zoom >= LINE_NAME_MIN_ZOOM !== this.lastBuildZoom >= LINE_NAME_MIN_ZOOM
     ) {
       return true;
     }
@@ -1122,7 +1330,9 @@ export class SurveyLabelController {
   private enable(data: LabelRenderData): void {
     if (!this.map.getStyle) return;
     const layer = new SurveyCustomLabelLayer(this.layerId, data, (reason) => this.handleSelfDisable(reason));
-    layer.setStyleInputs(this.computeStyle());
+    const style = this.computeStyle();
+    this.lastPushedDpr = style.dpr;
+    layer.setStyleInputs(style);
     // No beforeId: the label layer draws on top (labels above geometry + overlays).
     addCustomLayer(this.map, layer);
     if (layer.isDisabled()) {
@@ -1233,6 +1443,7 @@ export class SurveyLabelController {
   }
 
   private runSyncHook(): void {
+    this.lastSyncedParams = null;
     if (this.resync) this.resync();
     else if (this.pendingParams) this.sync(this.pendingParams);
   }
@@ -1255,6 +1466,7 @@ export class SurveyLabelController {
       this.hookInstalled = false;
     }
     this.pendingParams = null;
+    this.lastSyncedParams = null;
     this.lastData = null;
     this.atlas = null;
   }

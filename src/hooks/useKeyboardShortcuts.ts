@@ -9,7 +9,13 @@ import { useProjectStore } from '../store/projectStore';
 import { useGasPlanStore } from '../store/gasPlanStore';
 import { useExportStore } from '../store/exportStore';
 import { useShallow } from 'zustand/react/shallow';
-import { isEditingBlockedNow } from './useEditingBlocked';
+import {
+  isEditingBlockedNow,
+  notifyIfFileReadOnly,
+  projectEditRestrictionNow,
+  projectRestrictionReason,
+} from './useEditingBlocked';
+import { showBlockedNotice } from '../utils/blockedNotice';
 import { isNonInteractiveTool, navigationToolsEnabled } from '../utils/toolUtils';
 import { normalizeShortcut, parseKeyEvent } from '../utils/shortcuts';
 import { runFileShortcutAction } from '../utils/fileShortcutActions';
@@ -19,6 +25,7 @@ import { setSource, trackNav } from '../utils/telemetry';
 import type { ShortcutsConfig, ShortcutFeedback } from '../types/config';
 import { defaultConfig } from '../types/config';
 import { TOAST_KEYS, shortcutToastKey } from '../utils/toastKeys';
+import { surveyDataOfStationArray } from '../types/survey-index';
 
 /**
  * Action types that can be triggered by keyboard shortcuts.
@@ -44,7 +51,7 @@ type ShortcutAction =
   | 'toggle_satellite'
   | 'toggle_station_labels'
   | 'toggle_shot_labels'
-  | 'toggle_section_labels'
+  | 'toggle_line_labels'
   | 'fit_to_bounds'
   | 'zoom_in'
   | 'zoom_out'
@@ -86,7 +93,7 @@ const DISPLAY_TOGGLE_ACTIONS: Partial<Record<ShortcutAction, DisplayToggleKey>> 
   toggle_satellite: 'showSatellite',
   toggle_station_labels: 'showStationLabels',
   toggle_shot_labels: 'showShotData',
-  toggle_section_labels: 'showSectionNames',
+  toggle_line_labels: 'showLineNames',
 };
 
 /**
@@ -100,7 +107,7 @@ const NON_OBVIOUS_ACTIONS: Set<ShortcutAction> = new Set([
   'toggle_satellite',
   'toggle_station_labels',
   'toggle_shot_labels',
-  'toggle_section_labels',
+  'toggle_line_labels',
   // Panel toggles
   'toggle_sections_panel',
   'toggle_detail_panel',
@@ -128,7 +135,7 @@ const ACTION_LABELS: Record<ShortcutAction, string> = {
   toggle_satellite: 'Satellite',
   toggle_station_labels: 'Station IDs',
   toggle_shot_labels: 'Shot labels',
-  toggle_section_labels: 'Section labels',
+  toggle_line_labels: 'Line labels',
   fit_to_bounds: 'Fit to bounds',
   zoom_in: 'Zoom in',
   zoom_out: 'Zoom out',
@@ -156,7 +163,7 @@ const PLACEMENT_MODE_ALLOWED_SHORTCUTS: Set<ShortcutAction> = new Set([
   'toggle_satellite',
   'toggle_station_labels',
   'toggle_shot_labels',
-  'toggle_section_labels',
+  'toggle_line_labels',
   'fit_to_bounds',
   'zoom_in',
   'zoom_out',
@@ -248,7 +255,7 @@ export function buildShortcutMap(shortcuts: ShortcutsConfig): Map<string, Shortc
     'toggle_satellite',
     'toggle_station_labels',
     'toggle_shot_labels',
-    'toggle_section_labels',
+    'toggle_line_labels',
     'fit_to_bounds',
     'zoom_in',
     'zoom_out',
@@ -381,7 +388,15 @@ export function useKeyboardShortcuts() {
     showStations: s.showStations,
     showToast: s.showToast,
   })));
-  const { undo, redo, project, stations, config } = useProjectStore();
+  const { undo, redo, project, stations, config } = useProjectStore(
+    useShallow((s) => ({
+      undo: s.undo,
+      redo: s.redo,
+      project: s.project,
+      stations: s.stations,
+      config: s.config,
+    })),
+  );
 
   // Ref for shortcut map - uses ref to avoid stale closures in event handlers
   // Initialize with defaults to handle first render before useEffect runs
@@ -534,16 +549,22 @@ export function useKeyboardShortcuts() {
         // GUARD: read-only - no deletes in the closure-adjusted view, in Plan/Export
         // (which can fall back to geometryMode 'measured' on a no-closures project, so
         // the appMode check is load-bearing), or on a locked remote SpeleoDB project.
-        if (isEditingBlockedNow()) return;
+        // A read-only FILE says why once, as Ctrl+Z does there, instead of
+        // swallowing the key (demo finding I-10); the other reasons have their
+        // own badge or banner.
+        if (isEditingBlockedNow()) {
+          if (selection) notifyIfFileReadOnly();
+          return;
+        }
         // GUARD: No delete for pan/zoom tools
         const currentToolDel = useUIStore.getState().activeTool;
         if (isNonInteractiveTool(currentToolDel)) return;
 
         if (selection) {
-          if (selection.type === 'shot' && selection.sectionId !== undefined && selection.shotId !== undefined) {
+          if (selection.type === 'shot' && selection.lineId !== undefined && selection.shotId !== undefined) {
             openDialog('confirm-delete', {
               type: 'shot',
-              sectionId: selection.sectionId,
+              lineId: selection.lineId,
               shotId: selection.shotId,
             });
           } else if (selection.type === 'station' && selection.stationRef) {
@@ -551,10 +572,10 @@ export function useKeyboardShortcuts() {
               type: 'station',
               stationRef: selection.stationRef,
             });
-          } else if (selection.type === 'section' && selection.sectionId !== undefined) {
+          } else if (selection.type === 'line' && selection.lineId !== undefined) {
             openDialog('confirm-delete', {
-              type: 'section',
-              sectionId: selection.sectionId,
+              type: 'line',
+              lineId: selection.lineId,
             });
           }
         }
@@ -577,10 +598,19 @@ export function useKeyboardShortcuts() {
           return;
         }
         if (stations.length > 0) {
-          const allStations: Selection[] = stations.map((station) => ({
-            type: 'station' as const,
-            stationRef: station.station_ref,
-          }));
+          const data = surveyDataOfStationArray(stations);
+          const allStations: Selection[] = data
+            ? Array.from({ length: data.stationCount }, (_, g) => ({
+                type: 'station' as const,
+                stationRef: {
+                  line_id: data.stationLineIds[g]!,
+                  station_index: data.stationIndices[g]!,
+                },
+              }))
+            : stations.map((station) => ({
+                type: 'station' as const,
+                stationRef: station.station_ref,
+              }));
           selectAll(allStations);
         }
         return;
@@ -704,26 +734,28 @@ export function useKeyboardShortcuts() {
         // appMode is checked (not geometryMode): the buttons stay available in the
         // closure-adjusted view, so the shortcuts do too.
         case 'undo':
+        case 'redo': {
           event.preventDefault();
           if (!isEditableMode(useUIStore.getState().appMode)) break;
-          undo();
+          const restriction = projectEditRestrictionNow();
+          if (restriction !== null) {
+            const reason = projectRestrictionReason(restriction, t);
+            if (reason !== undefined) showBlockedNotice(reason);
+            break;
+          }
+          const { canUndo, canRedo } = useProjectStore.getState();
+          if (action === 'undo' ? !canUndo : !canRedo) break;
+          if (action === 'undo') undo();
+          else redo();
           maybeShowToast(action);
           break;
-
-        case 'redo':
-          event.preventDefault();
-          if (!isEditableMode(useUIStore.getState().appMode)) break;
-          redo();
-          maybeShowToast(action);
-          break;
-
-        // View toggle actions
+        }
         case 'toggle_depth_gradient':
         case 'toggle_grid':
         case 'toggle_satellite':
         case 'toggle_station_labels':
         case 'toggle_shot_labels':
-        case 'toggle_section_labels': {
+        case 'toggle_line_labels': {
           const toggleKey = DISPLAY_TOGGLE_ACTIONS[action];
           if (toggleKey) {
             event.preventDefault();
@@ -860,6 +892,7 @@ export function useKeyboardShortcuts() {
       toggleSectionsPanel,
       toggleDetailPanel,
       toggleDataTable,
+      t,
     ]
   );
 

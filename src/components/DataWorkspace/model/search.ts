@@ -16,7 +16,7 @@
  *   looped on.
  */
 import type { DataColumnDef, DataColumnKey, DataEntityRow, DataModelCtx, SearchState } from '../types';
-import { sectionLabelOf } from './ctx';
+import { lineLabelOf } from './ctx';
 import { rowIdLabel } from './rowIds';
 
 /** Hard cap on the matches one search collects (memory and highlight cost). */
@@ -204,32 +204,32 @@ export function rowNameText(row: DataEntityRow): string {
 }
 
 /** The row-name pseudo-column's text (`ROW_NAME_KEY`): the row name, a line
- *  break (no literal query spans it), then the section's full name. */
+ *  break (no literal query spans it), then the line's full name. */
 export function rowNameSearchText(ctx: DataModelCtx, row: DataEntityRow): string {
-  return `${rowNameText(row)}\n${ctx.sectionNames.get(row.sectionId) ?? sectionLabelOf(ctx, row.sectionId)}`;
+  return `${rowNameText(row)}\n${ctx.lineNames.get(row.lineId) ?? lineLabelOf(ctx, row.lineId)}`;
 }
 
 /**
  * The row-name match of a row, or null: the first match in its row name, else
- * in its section's full name (offsets into `rowNameSearchText`). One per row,
+ * in its line's full name (offsets into `rowNameSearchText`). One per row,
  * so next / previous never step twice through the same gutter name.
- * `sectionHit` caches the full-name test per section (it is the same for every
- * row of the section).
+ * `lineHit` caches the full-name test per line (it is the same for every
+ * row of the line).
  */
 export function rowNameMatch(
   ctx: DataModelCtx,
   row: DataEntityRow,
   compiled: CompiledSearch,
-  sectionHit: Map<number, [number, number] | null>,
+  lineHit: Map<number, [number, number] | null>,
 ): [number, number] | null {
   const spans: number[] = [];
   const name = rowNameText(row);
   if (findInText(name, compiled, spans, 1) > 0) return [spans[0]!, spans[1]!];
-  let hit = sectionHit.get(row.sectionId);
+  let hit = lineHit.get(row.lineId);
   if (hit === undefined) {
-    const full = ctx.sectionNames.get(row.sectionId) ?? sectionLabelOf(ctx, row.sectionId);
+    const full = ctx.lineNames.get(row.lineId) ?? lineLabelOf(ctx, row.lineId);
     hit = findInText(full, compiled, spans, 1) > 0 ? [spans[0]!, spans[1]!] : null;
-    sectionHit.set(row.sectionId, hit);
+    lineHit.set(row.lineId, hit);
   }
   return hit ? [name.length + 1 + hit[0], name.length + 1 + hit[1]] : null;
 }

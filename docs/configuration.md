@@ -50,9 +50,10 @@ credential bytes (or prior absence) are restored with private permissions. A fai
 rollback is reported explicitly; two files cannot provide crash-atomic updates.
 
 When `speleodb/speleodb.conf` is genuinely absent, the legacy `[speleodb]` table
-supplies endpoint, email, `insecure_http`,
-`poll_interval_seconds` and `undo_mode`. Normalization still applies, including the
-polling floor. Passwords, tokens and obsolete credential-storage options are ignored;
+supplies `endpoint`, `email`, `insecure_http`, and `undo_mode` (a prefilter also
+permits the obsolete `poll_interval_seconds` key so older files still parse,
+but `SpeleoDbConfig` has no polling field or polling floor and ignores it).
+Passwords, tokens and obsolete credential-storage options are ignored;
 sign in again to store a token. The separate file always takes precedence, including
 when damaged or unreadable. Malformed legacy preferences are logged without source
 values and retained on unrelated saves for recovery. A successful two-file save
@@ -112,7 +113,10 @@ font_color = "#f5f5f5"              # Map label color
 measure_path_color = "#22d3ee"      # Along-line tint for the measure tool's path
 
 [section_colors]
-# Colors handed to new sections, in order; wraps around when all are used
+# Colors handed to new lines, in order; wraps around when all are used.
+# The file keeps the pre-rename key names (`line_colors` in code, and
+# `toggle_section_labels`, `new_section_*` / `edit_section_*` and the
+# `section_id` column key below); see src-tauri/crates/core/src/config/toml_names.rs
 palette = ["#4ecdc4", "#ff6b6b", "#95e1d3", "#f38181",
            "#aa96da", "#fcbad3", "#a8d8ea", "#ffcb77"]
 
@@ -130,11 +134,13 @@ preset = "default"                  # "default", "deuteranopia", "protanopia", "
 # Per-preset, per-role color overrides (sparse; only customized colors are stored).
 # Roles: segment, section, shot, station, comment, delete, move,
 #        select, measure, merge, pan, zoom
+# (`section` is the line role, `line` in code; the file keeps the old name,
+# see toml_names.rs)
 # [syntactic_highlighting.overrides.default]
 # station = "#36b96a"
 
 [import]
-# Which data wins where an imported section overlaps existing shots:
+# Which data wins where an imported line overlaps existing shots:
 #   "import_data" (use the orphan's), "existing_data" (use the target's),
 #   "interpolate" (average), "keep_both" (mark the duplicate as reference)
 overlap_mode = "import_data"
@@ -155,7 +161,7 @@ max_reference_shots = 5             # Maximum reference shots to try from each l
 # max_depth_error, max_length_error_*) are in `src-tauri/crates/models/src/config/mod.rs`.
 
 [map]
-satellite_provider = "esri"         # Tile provider (selects from backend registry via get_tile_providers IPC)
+satellite_provider = "mapbox"       # Imagery provider: "mapbox" (built in) or a custom provider's id
 satellite_enabled = true            # Show satellite imagery
 # GPS origin for coordinate alignment (required for satellite tiles)
 satellite_gps_origin = { latitude = 24.55, longitude = -81.78 }
@@ -163,6 +169,18 @@ zoom_default = 15                   # Currently unread - the map always opens at
 zoom_min = 0                        # Zoom range clamp
 zoom_max = 22
 zoom_step = 1.0                     # Zoom delta per +/- keypress
+
+# User-defined imagery providers (Settings > Map > Imagery providers), one table
+# each. Full schema, rules and the Mapbox token: docs/map-providers.md.
+# [[map.custom_providers]]
+# id = "custom-0a1b2c3d"
+# name = "Agency orthophotos"
+# url_template = "https://tiles.example.com/{z}/{x}/{y}.jpg?key={api_key}"
+# api_key = "<your_api_key_here>"
+# attribution = "© Agency"
+# tile_size = 256
+# min_zoom = 0
+# max_zoom = 19
 
 [map.controls]
 show_navigation_tools = false       # Put the Pan/Zoom tools back on the toolbar, with their P/Z shortcuts
@@ -188,7 +206,7 @@ tile_cache_enabled = true           # The one on/off switch for tile caching
 tile_cache_max_mb = 500             # Maximum cache size in MB
 tile_ttl_days = 30                  # Default retention: days a tile stays on disk
 # Per-provider retention override; omit to use tile_ttl_days.
-# [cache.providers.esri]
+# [cache.providers.mapbox]
 # ttl_days = 7
 #
 # Imagery is never stored for offline use, or for any purpose of our own. These
@@ -205,14 +223,14 @@ tile_ttl_days = 30                  # Default retention: days a tile stays on di
 #
 # TTL is RETENTION - how long a tile is kept at all. It is NOT how long a tile
 # may be served as current: that is separately capped by the provider's own
-# `Cache-Control: max-age` (Esri sends `max-age=86400`), recorded per tile when
+# `Cache-Control: max-age` (Mapbox sends `max-age=43200`), recorded per tile when
 # it is cached. Raising ttl_days therefore only lengthens how long a stored copy
 # remains available to answer a request the network could not; it can never make
 # the app show stale imagery as though it were fresh.
 #
 # Past max-age the tile is REVALIDATED, not re-downloaded: the request carries
-# the stored ETag as If-None-Match, and Esri answers an unchanged tile with
-# `304 Not Modified` and no body (~20 KB saved per tile over real imagery).
+# the stored ETag as If-None-Match, and the provider answers an unchanged tile
+# with `304 Not Modified` and no body (tens of KB saved per tile of imagery).
 # A 304 re-stamps the tile as current, so a slow-changing basemap costs one
 # body-less round trip per tile per day rather than a full re-fetch. The stored
 # copy is only served without asking when the network call fails outright -
@@ -234,7 +252,7 @@ tile_ttl_days = 30                  # Default retention: days a tile stays on di
 #
 # `max-age` is counted from when the ORIGIN made the response, not from when we
 # received it, so any `Age` the response carries is subtracted before the
-# deadline is recorded. Esri is behind CloudFront and does send it; without this
+# deadline is recorded. A CDN-fronted provider does send it; without this
 # a tile with an hour of its grant left would be treated as fresh for a further
 # day.
 #
@@ -276,10 +294,14 @@ data_table_open = true
 data_table_mode = "pin"
 # The data table's column layout is persisted here too:
 # data_table_shot_column_order / data_table_station_column_order (empty = declaration
-# order), data_table_shot_hidden_columns (default ["section_id", "shot_id"]),
-# data_table_station_hidden_columns (default ["_x", "_y", "_lat", "_long"]),
-# data_table_azimuth_mode ("avg" | "inout" | "off", default "avg") and
-# data_table_inclination_mode (same values, default "off").
+# order), data_table_shot_hidden_columns (default ["section_id", "shot_id",
+# "surveyors", "explorers", "survey_date"], with "section_id" translated to/from
+# "line_id" in code), data_table_station_hidden_columns (default ["_x", "_y",
+# "_lat", "_long", "name"]), data_table_shot_columns_seen /
+# data_table_station_columns_seen (tracks newly introduced default-hidden columns
+# so existing configs hide them once on load), data_table_azimuth_mode
+# ("avg" | "inout" | "off", default "avg"), and data_table_inclination_mode
+# (same values, default "off").
 #
 # Column widths are two sub-tables rather than scalars, so in a real file they appear
 # AFTER every key above (TOML writes a table's own values before its child tables):
@@ -312,14 +334,15 @@ data_workspace_section_headers = true # A header row before each section
 # load; the key lists and widths get the same bounds as the data table's.
 
 [export]
-default_image_format = "png"        # Default image format for exports
-default_dpi = 300                   # Default raster export DPI
-default_include_satellite = true    # Include satellite imagery
-default_include_grid = false        # Include the grid overlay
-default_include_labels = true       # Include labels
+# What a map image export starts with, in Export mode and in the Export dialog.
+default_image_format = "png"        # "png", "svg" or "pdf"; anything else loads as "png"
+default_dpi = 300                   # PNG resolution: a whole number, clamped to 72-1200
+default_include_labels = true       # Penetration-distance labels
+# default_include_satellite and default_include_grid are also written, with fixed
+# values. Nothing reads them; 0.5.x refuses a file without them.
 
 [logging]
-level = "info"                      # trace, debug, info, warn, error
+level = "info"                      # Stored in config / editable in Settings, but does not drive the active tracing filter (see Logging below)
 max_directory_size_mb = 128         # Log-dir cap; swept once per launch (see below)
 
 [gas]
@@ -341,12 +364,15 @@ recalc_hold_stage2_bar = 100.0      # Back-gas held pressures for the Phase-2 re
 recalc_hold_stage1_bar = 70.0       # recalc (carried now; that path is not implemented yet)
 
 [map_palette]
-# Depth / distance coloring palettes, chosen from the map legend's cog or the
-# Export panel (see docs/color-palettes.md). Ids come from the frontend catalogue;
-# an unknown id loads as-is and draws as "theme". The Levels range is session-only
-# and not stored anywhere.
+# Depth, distance, and Survey Issues coloring palettes, chosen from the map
+# legend's cog or the Export panel (see docs/color-palettes.md). Ids come from
+# the frontend catalogue; an unknown id loads as-is and draws as "theme". The
+# Levels range is session-only and not stored anywhere.
 depth = { id = "theme", reversed = false }
 distance = { id = "theme", reversed = false }
+issues = { id = "theme", reversed = false }
+issues_combine = "worst"            # "worst" or "average"
+issues_hidden = []                  # Error ids excluded from Survey Issues coloring and Errors labels
 pinned = []                         # Palette ids pinned to the top of the picker (at most 64)
 
 [people]
@@ -437,8 +463,8 @@ toggle_data_table = ["Ctrl+3"]
 | | `open_file` | `Ctrl+O` | Open / Import (any supported file) |
 | | `save` | `Ctrl+S` | Save project |
 | | `save_as` | `Ctrl+Shift+S` | Save project as |
-| | `import_dmp` | `Ctrl+I` | Import MNemo `.dmp` into the open project (the unified Open picker when none is open) |
-| | `export` | `Ctrl+E` | Enter the Export workspace; inside it, close it again (back to the mode it was entered from) |
+| | `import_dmp` | `Ctrl+I` | Import MNemo `.dmp` or Stalagmight `.stalx` into the open project (the unified Open picker when none is open) |
+| | `export` | `Ctrl+E` | Export project |
 | | `quit` | `Ctrl+Q` | Quit the application |
 | **Tools** | `select` | `S` | Select tool |
 | | `pan` | `P` | Pan/hand tool (acts only when `map.controls.show_navigation_tools` is on) |
@@ -457,11 +483,11 @@ toggle_data_table = ["Ctrl+3"]
 | | `toggle_satellite` | `B` | Toggle satellite imagery |
 | | `toggle_station_labels` | `L` | Toggle station name labels |
 | | `toggle_shot_labels` | `Shift+L` | Toggle shot distance labels |
-| | `toggle_section_labels` | `Ctrl+L` | Toggle section name labels |
+| | `toggle_section_labels` | `Ctrl+L` | Toggle line name labels |
 | | `fit_to_bounds` | `F` | Fit map to survey bounds |
 | | `zoom_in` | `=`, `+` | Zoom in on map |
 | | `zoom_out` | `-` | Zoom out on map |
-| **Panels** | `toggle_sections_panel` | `Ctrl+1` | Toggle sections panel |
+| **Panels** | `toggle_sections_panel` | `Ctrl+1` | Toggle Sections panel |
 | | `toggle_detail_panel` | `Ctrl+2` | Toggle detail panel |
 | | `toggle_data_table` | `Ctrl+3` | Toggle data table |
 
@@ -596,7 +622,12 @@ fallback at init time and the files land here:
 | macOS | `~/Library/Application Support/com.stalagmight.Stalagmight/logs/` |
 | Windows | `%LOCALAPPDATA%\stalagmight\Stalagmight\data\logs\` |
 
-Level and the directory size cap are the `[logging]` settings above.
+Logging initializes before `config.toml` is loaded, so the active tracing filter
+comes from the `RUST_LOG` environment variable or defaults to
+`info,stalagmight=debug`. The `[logging].level` setting is persisted in config
+and editable in Settings, but does not drive the active filter. The directory
+size cap (`[logging].max_directory_size_mb`) is read from config and enforced
+during startup cleanup.
 
 ### Directory size cap
 
@@ -625,7 +656,9 @@ Connect saves changed preferences and authenticates immediately. Success closes
 Settings and refreshes the project listing. Disconnect first runs the sign-out flow
 (the open project's un-uploaded work: Discard / Keep on this computer / Upload and
 disconnect; other copies with changes are kept on this computer; held locks handed
-back; Try again / Disconnect anyway when a hand-back fails). Cancel there
+back only when this computer took them: any other lock of the account over a copy
+here is listed with Release anyway and left held, and one this computer can never
+have taken is left alone; Try again / Disconnect anyway when a hand-back fails). Cancel there
 leaves you connected with Settings open. Once it goes ahead, Disconnect takes effect immediately,
 clears the remote listing and stays on the SpeleoDB Settings tab. Neither action
 requires a subsequent Save. While connected, the server endpoint and both reset

@@ -3,9 +3,11 @@ mod column_widths;
 pub mod defaults;
 mod general;
 mod map_palette;
+mod map_providers;
 mod panels;
 mod people;
 mod speleodb_file;
+mod toml_names;
 mod types;
 mod webkit;
 
@@ -18,6 +20,7 @@ pub use crate::models::config::*;
 // through this, and they live across the crate boundary now.
 pub use column_widths::normalize_column_widths;
 pub use map_palette::*;
+pub use map_providers::*;
 pub use panels::*;
 pub use people::*;
 // SpeleoDB connection settings live with their runtime consumer

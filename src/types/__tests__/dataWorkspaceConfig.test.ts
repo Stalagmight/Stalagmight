@@ -32,6 +32,6 @@ describe('panels.data_workspace_* defaults (generated) match the Data workspace 
     expect(panels.data_workspace_map_pane_open).toBe(DEFAULT_VIEW.mapPaneOpen);
     expect(panels.data_workspace_map_pane_width).toBe(MAP_PANE_DEFAULT_WIDTH);
     expect(panels.data_workspace_map_pane_width).toBe(DEFAULT_VIEW.mapPaneWidth);
-    expect(panels.data_workspace_section_headers).toBe(DEFAULT_VIEW.showSectionHeaders);
+    expect(panels.data_workspace_line_headers).toBe(DEFAULT_VIEW.showLineHeaders);
   });
 });

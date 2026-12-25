@@ -22,9 +22,22 @@ export interface SystemGeometryState {
 interface GlobalViewStore {
   /**
    * Generation counter for cancellation.
-   * Incremented on clearGeometryCache to invalidate in-flight requests.
+   * Incremented on clearGeometryCache and cancelPendingLoads to invalidate in-flight requests.
    */
   generation: number;
+
+  /**
+   * Per-file generation counters.
+   * Incremented on invalidateGeometry(filePath) so in-flight loads started before
+   * an on-disk replacement discard their stale result without disturbing other systems.
+   */
+  fileGenerations: Map<string, number>;
+
+  /**
+   * Monotonic counter incremented when cached geometry is invalidated so mounted
+   * overview map views re-check visible systems even if metadata references match.
+   */
+  invalidationVersion: number;
 
   /**
    * Geometry state keyed by file_path.
@@ -68,6 +81,13 @@ interface GlobalViewStore {
   clearGeometryCache: () => void;
 
   /**
+   * Drop cached geometry and loading/error state for a single project file,
+   * invalidating any in-flight load for that path without disturbing other
+   * cached systems.
+   */
+  invalidateGeometry: (filePath: string) => void;
+
+  /**
    * Cancel in-flight geometry loads without clearing already-loaded data.
    * Increments generation to invalidate pending requests while preserving
    * geometryData and geometryStates for already-loaded systems.
@@ -101,12 +121,15 @@ interface GlobalViewStore {
 
 export const useGlobalViewStore = create<GlobalViewStore>((set, get) => ({
   generation: 0,
+  fileGenerations: new Map(),
+  invalidationVersion: 0,
   geometryStates: new Map(),
   geometryData: new Map(),
   selectedSystemIds: new Set(),
 
   loadGeometry: async (filePath: string) => {
     const startGeneration = get().generation;
+    const startFileGeneration = get().fileGenerations.get(filePath) ?? 0;
     const { geometryStates } = get();
 
     // Skip if already loading or loaded
@@ -122,13 +145,17 @@ export const useGlobalViewStore = create<GlobalViewStore>((set, get) => ({
       }),
     }));
 
+    const isStale = () =>
+      get().generation !== startGeneration ||
+      (get().fileGenerations.get(filePath) ?? 0) !== startFileGeneration;
+
     try {
       const geometry = await invokeIpc<SurveyGeometry>('get_survey_geometry_for_file', {
         path: filePath,
       }, { purpose: 'load survey geometry for file' });
 
-      // Check if generation changed while in flight (cache was cleared)
-      if (get().generation !== startGeneration) {
+      // Check if generation or this file's generation changed while in flight
+      if (isStale()) {
         return; // Discard result, don't update state
       }
 
@@ -141,8 +168,8 @@ export const useGlobalViewStore = create<GlobalViewStore>((set, get) => ({
         geometryData: new Map(state.geometryData).set(filePath, geometry),
       }));
     } catch (e) {
-      // Check if generation changed while in flight
-      if (get().generation !== startGeneration) {
+      // Check if generation or this file's generation changed while in flight
+      if (isStale()) {
         return; // Discard error, don't update state
       }
 
@@ -195,9 +222,27 @@ export const useGlobalViewStore = create<GlobalViewStore>((set, get) => ({
   clearGeometryCache: () => {
     set((state) => ({
       generation: state.generation + 1,
+      fileGenerations: new Map(),
       geometryStates: new Map(),
       geometryData: new Map(),
     }));
+  },
+
+  invalidateGeometry: (filePath: string) => {
+    set((state) => {
+      const nextStates = new Map(state.geometryStates);
+      nextStates.delete(filePath);
+      const nextData = new Map(state.geometryData);
+      nextData.delete(filePath);
+      const nextFileGenerations = new Map(state.fileGenerations);
+      nextFileGenerations.set(filePath, (nextFileGenerations.get(filePath) ?? 0) + 1);
+      return {
+        geometryStates: nextStates,
+        geometryData: nextData,
+        fileGenerations: nextFileGenerations,
+        invalidationVersion: state.invalidationVersion + 1,
+      };
+    });
   },
 
   cancelPendingLoads: () => {

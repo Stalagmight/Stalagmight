@@ -12,6 +12,7 @@ import { useUIStore } from '../../store/uiStore';
 import { formatDate, formatFixed, formatNumber } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { TOAST_KEYS } from '../../utils/toastKeys';
+import { classifySaveError } from '../../utils/saveErrors';
 
 interface MetadataPanelProps {
   /** The selected project metadata to display (legacy single-selection) */
@@ -130,11 +131,11 @@ const MetadataPanel: FC<MetadataPanelProps> = ({
     setEditingName(false);
   }, []);
 
-  // Leave edit mode when the selection changes so a stale draft can't apply to
-  // a different project.
+  // Leave edit mode when the selection or its loaded name changes so a stale
+  // draft can't apply to a different project or hide a reloaded name.
   useEffect(() => {
     setEditingName(false);
-  }, [singleProject?.file_path]);
+  }, [singleProject?.file_path, singleProject?.name]);
 
   const commitName = useCallback(async () => {
     if (!singleProject?.file_path) return;
@@ -151,6 +152,10 @@ const MetadataPanel: FC<MetadataPanelProps> = ({
       const result = await setProjectNameForPath(singleProject.file_path, next);
       if (result.success) {
         setEditingName(false);
+        await loadRecentProjects();
+      } else if (classifySaveError(result.error) === 'externally-modified') {
+        // Re-sync Recents with disk truth (e.g. file moved/deleted or renamed
+        // by another program while closed).
         await loadRecentProjects();
       }
     } catch (e) {
@@ -383,11 +388,11 @@ const MetadataPanel: FC<MetadataPanelProps> = ({
                 testId="metadata-modified"
               />
 
-              {/* Section Count */}
+              {/* Line Count */}
               <MetadataField
                 label={t('globalView.metadata.fields.sections')}
-                value={formatNumber(singleProject.section_count)}
-                testId="metadata-sections"
+                value={formatNumber(singleProject.line_count)}
+                testId="metadata-lines"
               />
 
               {/* Total Length */}
@@ -404,18 +409,27 @@ const MetadataPanel: FC<MetadataPanelProps> = ({
                 testId="metadata-gps"
               />
 
-              {/* GPS Bounds (if available) */}
-              {singleProject.gps_bounds && (
-                <div className="text-xs text-text-secondary">
-                  <span className="font-medium">{t('globalView.metadata.fields.bounds')}:</span>{' '}
-                  {t('globalView.metadata.boundsValue', {
-                    north: formatFixed(singleProject.gps_bounds.north, undefined, precision.gps),
-                    south: formatFixed(singleProject.gps_bounds.south, undefined, precision.gps),
-                    east: formatFixed(singleProject.gps_bounds.east, undefined, precision.gps),
-                    west: formatFixed(singleProject.gps_bounds.west, undefined, precision.gps),
-                  })}
-                </div>
-              )}
+              {/* GPS Bounds, when they span something. A version 2 file's bounds
+                  are around its datums only (file format 4), so a survey with one
+                  datum has a box of one point, which the GPS center above already
+                  shows: "N 20.41, S 20.41, ..." read as a broken box (demo
+                  finding I-14). Compared as shown, at the GPS precision. */}
+              {singleProject.gps_bounds && (() => {
+                const edge = (v: number) => formatFixed(v, undefined, precision.gps);
+                const { north, south, east, west } = singleProject.gps_bounds;
+                if (edge(north) === edge(south) && edge(east) === edge(west)) return null;
+                return (
+                  <div className="text-xs text-text-secondary" data-testid="metadata-bounds">
+                    <span className="font-medium">{t('globalView.metadata.fields.bounds')}:</span>{' '}
+                    {t('globalView.metadata.boundsValue', {
+                      north: edge(north),
+                      south: edge(south),
+                      east: edge(east),
+                      west: edge(west),
+                    })}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Actions */}

@@ -11,8 +11,11 @@
 //!
 //! The one exception is a release that CARRIES the user's discard decision:
 //! [`AppState::speleodb_close_discarding_local`] (close with `discard_local`) and
-//! the other explicit-abandon verbs (delete, unlink, take-remote), which destroy
-//! the local work before the lock goes back.
+//! the other explicit-abandon verbs (delete, unlink), which destroy the local
+//! work before the lock goes back. Taking the SpeleoDB version also discards
+//! the local work, but it releases nothing: the copy goes on under the same
+//! lock (`speleodb_take_remote`), which another session of the account may be
+//! editing under too.
 //!
 //! Deferred releases remain scoped to the account, project, and session that
 //! initiated them, so they cannot release a successor editing session's lock.
@@ -67,6 +70,32 @@ pub(super) struct LockReleaseParams {
     pub(super) insecure_http: bool,
     /// The project whose write lock is being released.
     pub(super) project_id: String,
+    /// The claim that decided this release, if one did. A release can wait: for
+    /// its thread, or for its turn behind a status read. When SpeleoDB confirms in
+    /// the meantime that THAT lock is gone (`speleodb_lock_loss`), nothing is sent:
+    /// a lock the account holds by then was taken by another of its sessions. `None`
+    /// for a release aimed at whatever lock the account holds now (the explicit
+    /// Release, Done, the unwind of an acquire that has just run).
+    pub(super) claim: Option<super::speleodb_lock_loss::ClaimTag>,
+}
+
+impl LockReleaseParams {
+    /// Whether SpeleoDB has confirmed since that the lock this release is about is
+    /// already gone, so there is nothing to hand back.
+    pub(super) fn lock_is_over(&self) -> bool {
+        let over = self
+            .claim
+            .as_ref()
+            .is_some_and(super::speleodb_lock_loss::ClaimTag::is_over);
+        if over {
+            tracing::info!(
+                project_id = %self.project_id,
+                purpose = "never release a lock taken after ours was lost (#840 S2)",
+                "speleodb: not releasing; SpeleoDB has already confirmed this lock gone"
+            );
+        }
+        over
+    }
 }
 
 /// Whether a release may proceed over un-pushed local edits.
@@ -85,9 +114,9 @@ enum ReleaseIntent {
     /// are decided from the claim, so both may finish an owned claim after the
     /// edit gate has shut; they differ only in what the log says they were.
     Lifecycle,
-    /// A DELIBERATE abandon of the project's SpeleoDB identity (`speleodb_unlink`,
-    /// `speleodb_take_remote`): the user has said outright they are walking away
-    /// from the local work, so there is no future push for the veto to protect.
+    /// A DELIBERATE abandon of the project's SpeleoDB identity (`speleodb_unlink`):
+    /// the user has said outright they are walking away from the local work, so
+    /// there is no future push for the veto to protect.
     Abandon,
 }
 
@@ -99,6 +128,11 @@ enum ReleaseIntent {
 /// (`EXIT_LOCK_RELEASE_TIMEOUT`, 5 s, in the app crate): this leaves the release
 /// POST the rest of it. A healthy round trip takes a fraction of either.
 pub(super) const HOLDER_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The refusal of a close-with-discard whose project or account is no longer what
+/// the user was asked about. The prompt stays up, so the user can answer again.
+const DISCARD_MOVED: &str = "The project changed after you were asked, so nothing was discarded. \
+     Check your changes, then choose again.";
 
 /// What a holder-checked release did. Both are successes: either way this
 /// account holds no lock on the project any more, so its claim is over.
@@ -175,10 +209,23 @@ pub(super) fn release_if_held_by_us(
     Ok(HolderCheckedRelease::Released)
 }
 
-/// The user-facing reason a release of the open project's lock did not happen,
-/// carried as the `error` of a result whose `lock_release` is `Failed`.
-fn release_failure_message(error: &SpeleoDbError) -> String {
-    format!("The SpeleoDB lock could not be handed back: {error}")
+/// The result of a release of the open project's lock that did not happen:
+/// `lock_release: Failed`, the reason as its `error`, and a transport failure's
+/// cause typed (`lock_release_transport`), which the frontend words the "Couldn't
+/// hand back the lock" dialog from. The reason names a transport failure's cause
+/// in plain words, never the raw diagnostic: that is in the log line every
+/// caller writes first (demo item 4).
+fn release_failure(error: &SpeleoDbError) -> CommandResult {
+    let transport = match error {
+        SpeleoDbError::Transport { cause, .. } => Some(*cause),
+        _ => None,
+    };
+    CommandResult::failure(format!(
+        "The SpeleoDB lock could not be handed back: {}",
+        error.user_reason()
+    ))
+    .with_lock_release(Some(LockReleaseOutcome::Failed))
+    .with_lock_release_transport(transport)
 }
 
 impl AppState {
@@ -187,7 +234,7 @@ impl AppState {
     /// Cheap + non-blocking (reads the open link + config, no network), so a caller
     /// that must not block on the OLD project's server - the app-exit path, a
     /// project switch - can hand the actual HTTP release to a bounded / detached
-    /// thread. Reads the link BEFORE the caller tears down or swaps the database.
+    /// thread. Reads the link BEFORE the caller tears down or swaps the open project.
     pub(super) fn speleodb_held_lock_release_params(&self) -> Option<LockReleaseParams> {
         self.speleodb_lock_release_params(ReleaseIntent::Silent)
     }
@@ -223,7 +270,7 @@ impl AppState {
         intent: ReleaseIntent,
     ) -> Result<Option<LockReleaseParams>, SpeleoDbError> {
         // A `.ok()?` here used to collapse REAL failures into the ordinary "nothing
-        // to release" no-op with no trace at all: `speleodb_open_link` returns
+        // to release" no-op with no trace at all: `speleodb_open_link` once returned
         // `Io("database lock poisoned")` as readily as `NoRemoteProject`. A poisoned
         // mutex at close / switch / quit then stranded the server lock permanently
         // and silently - the exact outcome this module exists to prevent, and
@@ -246,8 +293,8 @@ impl AppState {
         // Same reasoning for the claim: an unreadable (poisoned) session cannot say
         // whether this account holds the lock, which is not the same as "it does
         // not".
-        let kept = match self.speleodb_open_claim_kept(&link.project_id) {
-            Ok(Some(kept)) => kept,
+        let (kept, claim) = match self.speleodb_open_claim(&link.project_id) {
+            Ok(Some(claim)) => (claim.is_kept(), claim.tag().clone()),
             Ok(None) => return Ok(None),
             Err(e) => {
                 tracing::warn!(
@@ -325,18 +372,37 @@ impl AppState {
             email,
             insecure_http: self.speleodb_insecure_http(),
             project_id: link.project_id,
+            claim: Some(claim),
         }))
     }
 
-    /// Whether the signed-in account holds a claim on `project_id` (`None` when it
-    /// does not) and whether that claim is kept - or an `Err` when the session
-    /// cannot be read at all, which the two predicates read as "no claim".
-    fn speleodb_open_claim_kept(&self, project_id: &str) -> Result<Option<bool>, SpeleoDbError> {
-        drop(self.speleodb_session_lock()?);
-        if !self.speleodb_holds_claim(project_id) {
-            return Ok(None);
-        }
-        Ok(Some(self.speleodb_claim_is_kept(project_id)))
+    /// The signed-in account's claim on `project_id` (`None` when it has none) - or
+    /// an `Err` when the session cannot be read at all, which
+    /// [`Self::speleodb_holds_claim`] reads as "no claim".
+    fn speleodb_open_claim(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<super::speleodb_session::LockClaim>, SpeleoDbError> {
+        let session = self.speleodb_session_lock()?;
+        Ok(session
+            .locks_acquired_here
+            .iter()
+            .find(|claim| {
+                claim.project_id == project_id
+                    && claim.taken_by(session.endpoint.as_deref(), session.email.as_deref())
+            })
+            .cloned())
+    }
+
+    /// Whether a close of the open project now would try to hand its lock back:
+    /// the signed-in account holds a claim on it that nobody chose to keep. Such a
+    /// close asks SpeleoDB who holds the lock first, and asks "Couldn't hand back
+    /// the lock" when SpeleoDB cannot answer.
+    pub(super) fn speleodb_close_would_hand_back(&self) -> bool {
+        self.speleodb_open_link().is_ok_and(|link| {
+            self.speleodb_open_claim(&link.project_id)
+                .is_ok_and(|claim| claim.is_some_and(|claim| !claim.is_kept()))
+        })
     }
 
     /// Record that the open project's lock is being kept on purpose (the exit
@@ -423,8 +489,7 @@ impl AppState {
             Ok(outcome) => self
                 .execute(Command::CloseProject)
                 .with_lock_release(outcome),
-            Err(error) => CommandResult::failure(release_failure_message(&error))
-                .with_lock_release(Some(LockReleaseOutcome::Failed)),
+            Err(error) => release_failure(&error),
         }
     }
 
@@ -446,8 +511,7 @@ impl AppState {
         }
         match self.speleodb_release_held_lock_on_close() {
             Ok(outcome) => CommandResult::success().with_lock_release(outcome),
-            Err(error) => CommandResult::failure(release_failure_message(&error))
-                .with_lock_release(Some(LockReleaseOutcome::Failed)),
+            Err(error) => release_failure(&error),
         }
     }
 
@@ -651,13 +715,15 @@ impl AppState {
     ) -> Result<(), SpeleoDbError> {
         // The capturing session's own claim was already cleared - by
         // `delete_project`, under the SAME `project` guard that snapshotted these
-        // params and decided the file's identity. So a claim naming this project
-        // when the release finally runs can only be a SUCCESSOR session's (a
-        // Start Editing that slipped into the gap and inherited the mutex via the
-        // server's same-account re-acquire no-op), and the reclaim-checked
-        // release stands down for it instead of freeing the lock out from under
-        // a live edit session (F8). Serialized under the lock-ops mutex, so the
-        // check and the POST cannot interleave with an acquire -> commit span.
+        // params and decided the file's identity. So a claim of THIS account
+        // naming this project when the release finally runs can only be a
+        // SUCCESSOR session's (a Start Editing that slipped into the gap and
+        // inherited the mutex via the server's same-account re-acquire no-op),
+        // and the reclaim-checked release stands down for it instead of freeing
+        // the lock out from under a live edit session (F8). Another account's
+        // claim on the project is no successor and is not counted (F4).
+        // Serialized under the lock-ops mutex, so the check and the POST cannot
+        // interleave with an acquire -> commit span.
         self.speleodb_release_unless_reclaimed(params)
     }
 
@@ -784,9 +850,16 @@ impl AppState {
     /// Refuses before touching anything unless the open project is a SpeleoDB
     /// project at its canonical cache path: "discard" means "the next open gets the
     /// server copy", which is only true of the copy the app manages.
-    pub fn speleodb_close_discarding_local(&self) -> CommandResult {
+    ///
+    /// `expected` is what the prompt was about when it asked: an edit, another
+    /// project or another account since refuses with nothing removed and the
+    /// project still open (`speleodb_discard`).
+    pub fn speleodb_close_discarding_local(
+        &self,
+        expected: Option<&crate::speleodb::SpeleoReleaseContext>,
+    ) -> CommandResult {
         match super::speleodb_local_state::cache_root() {
-            Some(root) => self.speleodb_close_discarding_local_in(&root),
+            Some(root) => self.speleodb_close_discarding_local_in(&root, expected),
             None => CommandResult::failure(
                 "Could not find Stalagmight's SpeleoDB storage. Nothing was changed.".to_owned(),
             ),
@@ -795,7 +868,11 @@ impl AppState {
 
     /// [`AppState::speleodb_close_discarding_local`] against an explicit cache root,
     /// so tests can stand a managed copy up in a temp directory.
-    pub(super) fn speleodb_close_discarding_local_in(&self, root: &Path) -> CommandResult {
+    pub(super) fn speleodb_close_discarding_local_in(
+        &self,
+        root: &Path,
+        expected: Option<&crate::speleodb::SpeleoReleaseContext>,
+    ) -> CommandResult {
         let Some(path) = self.open_project_path() else {
             return CommandResult::failure("No project is open.".to_owned());
         };
@@ -813,6 +890,18 @@ impl AppState {
                     .to_owned(),
             );
         }
+        let consent = match self.speleodb_bind_consent(expected) {
+            Ok((consent, _)) => consent,
+            Err(SpeleoDbError::SessionMoved) => {
+                return CommandResult::failure(DISCARD_MOVED.to_owned())
+            }
+            Err(e) => {
+                return CommandResult::failure(format!(
+                    "Nothing was discarded: {}",
+                    e.user_reason()
+                ))
+            }
+        };
         tracing::info!(
             project_id = %link.project_id,
             purpose = "discard un-uploaded local changes on exit (user confirmed)",
@@ -821,7 +910,11 @@ impl AppState {
         // Into the trash under the project's name, like every removal of a managed
         // copy (the open file's own link names it; no second read of the file).
         let trash_name = super::speleodb_cached::trash_file_name(&link.project_name);
-        let result = self.delete_project_as(path, trash_name.as_deref());
+        let Some(result) =
+            self.delete_open_project_if_unchanged(path, trash_name.as_deref(), consent)
+        else {
+            return CommandResult::failure(DISCARD_MOVED.to_owned());
+        };
         if result.success || result.session_closed != Some(true) {
             return result;
         }
@@ -841,6 +934,7 @@ impl AppState {
                      still there, and the project stays reserved for you on SpeleoDB."
                 ),
                 severity: WarningSeverity::Warning,
+                parts: None,
             }])
             .with_session_closed(true)
     }
@@ -907,9 +1001,10 @@ impl AppState {
     reason = "unit test fixtures fail loudly on setup errors; the panic POISONS a mutex on purpose"
 )]
 mod tests {
+    use super::super::stalx_fixtures::write_v2;
     use super::AppState;
-    use crate::models::{Project, SpeleoLink};
-    use crate::persistence::Database;
+    use crate::models::survey::Project;
+    use crate::models::SpeleoLink;
     use crate::speleodb::auth::TokenStore;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
@@ -940,22 +1035,20 @@ mod tests {
         let temp = tempfile::TempDir::new().expect("temp");
         let root = temp.path().join("speleodb");
         let path = super::super::speleodb_local_state::cache_path_in(&root, PID);
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("cache dir");
-        let mut db = Database::open(&path).expect("open db");
-        db.save_project(&Project::new("Remote".to_owned(), None))
-            .expect("save project");
-        db.save_speleo_link(Some(&SpeleoLink {
-            endpoint: endpoint.to_owned(),
-            project_id: PID.to_owned(),
-            project_name: "Remote".to_owned(),
-            base_commit_sha: Some("abc123".to_owned()),
-            has_unpushed_edits: false,
-            last_edit_at: None,
-            last_verify_at: None,
-            undo_mode: None,
-        }))
-        .expect("save link");
-        drop(db);
+        write_v2(
+            &path,
+            "Remote",
+            Some(&SpeleoLink {
+                endpoint: endpoint.to_owned(),
+                project_id: PID.to_owned(),
+                project_name: "Remote".to_owned(),
+                base_commit_sha: Some("abc123".to_owned()),
+                has_unpushed_edits: false,
+                last_edit_at: None,
+                last_verify_at: None,
+                undo_mode: None,
+            }),
+        );
         let state = AppState::new().expect("state");
         assert!(
             state.open_project(path.clone()).success,
@@ -989,12 +1082,14 @@ mod tests {
     /// `mark_remote_forward_edit`, and this is setup, not a writer.
     fn set_unpushed_edits(state: &AppState) {
         state
-            .database
-            .lock()
-            .expect("database")
-            .as_ref()
-            .expect("open")
-            .touch_speleo_link_dirty("2026-11-09T10:00:00Z")
+            .mutate_speleo_link(|link| {
+                let Some(link) = link.as_mut() else {
+                    return false;
+                };
+                link.has_unpushed_edits = true;
+                link.last_edit_at = Some("2026-11-09T10:00:00Z".to_owned());
+                true
+            })
             .expect("stamp the dirty bit");
     }
 
@@ -1012,6 +1107,17 @@ mod tests {
     /// absence assertion is not just a race the release had not run yet.
     fn settle() {
         std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+
+    /// Wait (up to 10 s) until `done` holds: a release that must land runs on
+    /// its own thread, and a fixed [`settle`] raced it on a loaded host
+    /// (about one run in five at load 40). Where a release must NOT land,
+    /// [`settle`] still gives a stray one its chance.
+    fn settle_until(done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     type Release = fn(&AppState);
@@ -1173,6 +1279,10 @@ mod tests {
             let (server, seen) = recording_server();
             let (_temp, _root, _path, state) = managed_editing_session(&server);
             release(&state);
+            settle_until(|| {
+                release_requests(&seen) >= 1 && !state.speleodb_lock_acquired_here(PID)
+            });
+            // And a duplicate its chance.
             settle();
             assert_eq!(
                 release_requests(&seen),
@@ -1210,7 +1320,7 @@ mod tests {
         // #668 scenario: a project with no SpeleoDB link closes without any
         // network call or credentials.
         let state = AppState::new().expect("state");
-        state.set_project_for_tests(Project::new("Synthetic local".into(), None));
+        state.set_project_for_tests(Project::new("Synthetic local", None));
         let closed = state.speleodb_close_releasing_lock();
         assert!(closed.success);
         assert_eq!(closed.lock_release, None, "nothing was released");
@@ -1260,7 +1370,8 @@ mod tests {
         let (_temp, root, path, state) = managed_editing_session(&server);
         set_unpushed_edits(&state);
         super::super::recent_projects::take_trashed_for_tests();
-        let result = state.speleodb_close_discarding_local_in(&root);
+        let result = state
+            .speleodb_close_discarding_local_in(&root, state.speleodb_consent_context().as_ref());
         assert!(result.success, "discard closes: {:?}", result.error);
         assert_eq!(result.session_closed, Some(true));
         assert!(!path.exists(), "the local copy is gone");
@@ -1291,7 +1402,10 @@ mod tests {
         let (temp, _root, path, state) = managed_editing_session(&server);
         set_unpushed_edits(&state);
         let elsewhere: &Path = &temp.path().join("not-the-cache");
-        let result = state.speleodb_close_discarding_local_in(elsewhere);
+        let result = state.speleodb_close_discarding_local_in(
+            elsewhere,
+            state.speleodb_consent_context().as_ref(),
+        );
         assert!(!result.success);
         assert!(path.exists());
         assert!(state.get_project_state().is_some(), "still open");
@@ -1404,7 +1518,8 @@ mod tests {
         set_unpushed_edits(&state);
         let dir = path.parent().expect("dir").to_path_buf();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
-        let result = state.speleodb_close_discarding_local_in(&root);
+        let result = state
+            .speleodb_close_discarding_local_in(&root, state.speleodb_consent_context().as_ref());
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         assert!(result.success, "the close itself happened");
         assert_eq!(result.session_closed, Some(true));
@@ -1421,32 +1536,32 @@ mod tests {
     }
 
     #[test]
-    fn a_poisoned_database_lock_declines_the_release_without_panicking() {
+    fn a_poisoned_file_lock_declines_the_release_without_panicking() {
         // A poisoned mutex is not "there is nothing to release". Both reads in
-        // `speleodb_lock_release_params` used to be `.ok()?`, which folded
-        // `Io("database lock poisoned")` and `Io("SpeleoDB session lock poisoned")` into
-        // the ordinary no-op with no trace at all - so a poisoned mutex at close /
-        // switch / quit stranded the server lock permanently and silently, which is the
-        // exact outcome this module exists to prevent. The failures are now matched and
-        // logged (the veto three lines down always was).
+        // `speleodb_lock_release_params` used to be `.ok()?`, which folded a poisoned
+        // lock into the ordinary no-op with no trace at all - so a poisoned mutex at
+        // close / switch / quit stranded the server lock permanently and silently,
+        // which is the exact outcome this module exists to prevent. The link now
+        // lives in `FileState`, whose reader recovers a poisoned guard rather than
+        // failing; the claim read still matches and logs its failure.
         //
-        // Behaviourally the answer is still `None` - keeping the lock held is the
-        // recoverable direction - so what is pinned here is that the poisoned path is
-        // reached and handled rather than panicking, and the log side is pinned by
-        // `both_release_param_reads_log_their_real_failures`.
+        // Behaviourally the answer is still `None` here (nothing is open) - keeping
+        // the lock held is the recoverable direction - so what is pinned is that the
+        // poisoned path is reached and handled rather than panicking, and the log
+        // side is pinned by `both_release_param_reads_log_their_real_failures`.
         let state = AppState::new().expect("state");
         state.set_edit_enabled(true);
-        let db = &state.database;
+        let file = &state.file;
         let _ = std::thread::scope(|s| {
             s.spawn(|| {
-                let _guard = db.lock().expect("lock to poison");
-                panic!("poison the database mutex on purpose");
+                let _guard = file.lock().expect("lock to poison");
+                panic!("poison the file-state mutex on purpose");
             })
             .join()
         });
         assert!(
-            state.database.is_poisoned(),
-            "precondition: the database mutex is poisoned"
+            state.file.is_poisoned(),
+            "precondition: the file-state mutex is poisoned"
         );
 
         assert!(
@@ -1565,7 +1680,7 @@ mod tests {
             "and gave up on its budget ({took:?})"
         );
         // The release still lands once the span frees, if the process lives on.
-        settle();
+        settle_until(|| release_requests(&seen) >= 1);
         assert_eq!(release_requests(&seen), 1);
     }
 }

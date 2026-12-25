@@ -1,5 +1,5 @@
 /**
- * The Data workspace: one spreadsheet with every section's stations and shots
+ * The Data workspace: one spreadsheet with every line's stations and shots
  * interleaved in survey order, shown when `appMode === 'data'`.
  *
  * The shell builds the model (rows, column logic, ctx) and the view (filters,
@@ -108,7 +108,7 @@ export function DataWorkspace() {
     useShallow((s) => ({
       filters: s.filters,
       sort: s.sort,
-      collapsedSections: s.collapsedSections,
+      collapsedLines: s.collapsedLines,
       search: s.search,
       hiddenColumns: s.hiddenColumns,
       columnOrder: s.columnOrder,
@@ -178,13 +178,13 @@ export function DataWorkspace() {
     [model, nav],
   );
 
-  const viewHasEntities = useMemo(() => view?.rows.some((r) => r.kind !== 'section') ?? false, [view]);
+  const viewHasEntities = useMemo(() => view?.rows.some((r) => r.kind !== 'line') ?? false, [view]);
   let body;
   if (!project || !model || !view) {
     body = <EmptyState message={t('dataWorkspace.empty.noProject')} />;
   } else if (model.rows.length === 0) {
-    body = <EmptyState message={t('dataWorkspace.empty.noSections')} />;
-  } else if (view.rows.length === 0 || (viewInput.collapsedSections.length === 0 && !viewHasEntities)) {
+    body = <EmptyState message={t('dataWorkspace.empty.noLines')} />;
+  } else if (view.rows.length === 0 || (viewInput.collapsedLines.length === 0 && !viewHasEntities)) {
     const why = emptyViewReason(view, viewInput);
     const query = viewInput.search.query;
     body = (

@@ -4,7 +4,11 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { selectDistanceOverlayActive } from '../../store/displaySelectors';
 import { useUIStore, type Selection } from '../../store/uiStore';
-import { useEditingBlocked } from '../../hooks/useEditingBlocked';
+import {
+  useEditingBlocked,
+  useEditingBlockedNotice,
+  notifyIfEditingBlocked,
+} from '../../hooks/useEditingBlocked';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { Panel } from '../common/Panel';
@@ -14,11 +18,15 @@ import { ProjectStatsActions } from './ProjectStatsActions';
 import { AlertCircleIcon, AlertTriangleIcon, CheckCircleIcon, ChevronDownIcon, ChevronRightIcon, LinkOffIcon } from '../common/icons';
 import { DetailLink } from '../common/DetailLink';
 import { EntityBlob } from '../common/EntityBlob';
+import { shotPillEnds } from '../common/shotEndMarks';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
-import type { Station, Shot, Section, Project, ProjectStats as ProjectStatsType, ClosureRef, LoopClosure } from '../../types/project';
+import type { Station, Shot, Line, Project, ProjectStats as ProjectStatsType, ClosureRef, LoopClosure, StationRef } from '../../types/project';
 import type { ProjectWarning } from '../../types/commands';
-import { displayStationName, formatShotId, formatStationId, formatStationIdWithName } from '../../utils/formatters';
-import { findStation } from '../../utils/findStation';
+import { warningMessageBody } from '../../utils/stationIdentity';
+import { messageBodyParts } from '../../utils/warningProse';
+import { BackendProse } from '../common/Prose';
+import { useIdentityLabels } from '../../hooks/useIdentityLabels';
+import { findLineById, findStation, getLineDepthRange, getStationDepthRange, hasStation } from '../../utils/findStation';
 import { getDeleteShotDialog } from '../../utils/contextMenuHelpers';
 import { formatFixed, formatPercent, formatNumber, formatDate } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
@@ -26,10 +34,19 @@ import { useActiveStations } from '../../hooks/useActiveStations';
 import { setSource, trackContextMenuAction } from '../../utils/telemetry';
 import { SHOT_KIND_LABEL_KEY, nextShotKind, surveyedLength } from '../../utils/shotKind';
 import { countUnresolvedErrors } from '../../utils/validation';
-import { shotCredit } from '../../utils/sectionCredit';
-import { CreditDetail, MultiShotDetail, sectionCredits, useSelectedShots } from './CreditDetail';
+import { shotCredit } from '../../utils/lineCredit';
+import { CreditDetail, MultiShotDetail, lineCredits, useSelectedShots } from './CreditDetail';
 import { CenterLocateIcon, DetailRow, StatCard } from './DetailPanelParts';
+import { LineSectionDetailRow } from './LineSectionDetailRow';
 import { StationDatumDetail } from './StationDatumDetail';
+import { StationRecords } from './StationRecords';
+import { StationOtherLines } from './StationOtherLines';
+import { StationNameRows } from './StationNames';
+import { useProse } from '../../hooks/useProse';
+import { Prose } from '../common/Prose';
+import { closureIdKey, sameClosureId } from '../../utils/closures';
+import { removeClosureAsking } from '../../utils/keptStationActions';
+import { StationOtherLineShots } from './StationOtherLineShots';
 import { warningKey, warningMessageTestId, warningOpenShotTestId, warningResolveTestId, warningUndoResolveTestId } from '../../utils/testId';
 
 export default function DetailPanel() {
@@ -37,11 +54,17 @@ export default function DetailPanel() {
   const { selection, detailPanelTab, setDetailPanelTab, setSelection } = useUIStore(
     useShallow((s) => ({ selection: s.selection, detailPanelTab: s.detailPanelTab, setDetailPanelTab: s.setDetailPanelTab, setSelection: s.setSelection }))
   );
-  const { project, stations, warnings } = useProjectStore();
+  const { project, stations, warnings } = useProjectStore(
+    useShallow((s) => ({ project: s.project, stations: s.stations, warnings: s.warnings }))
+  );
 
-  const unresolvedWarnings = warnings.filter((w) => !w.isResolved);
-  const errorCount = countUnresolvedErrors(warnings);
-  const unresolvedCount = unresolvedWarnings.length;
+  const { errorCount, unresolvedCount } = useMemo(() => {
+    let unresolved = 0;
+    for (let i = 0; i < warnings.length; i++) {
+      if (!warnings[i]!.isResolved) unresolved++;
+    }
+    return { errorCount: countUnresolvedErrors(warnings), unresolvedCount: unresolved };
+  }, [warnings]);
 
   return (
     <div className="h-full bg-panel flex flex-col" data-testid="detail-panel">
@@ -84,7 +107,7 @@ export default function DetailPanel() {
               setSource('detail-panel');
               setSelection({
                 type: 'shot',
-                sectionId: warning.sectionId,
+                lineId: warning.lineId,
                 shotId: warning.shotId,
               });
             }}
@@ -140,7 +163,7 @@ interface DetailsContentProps {
 
 function DetailsContent({ selection, project, stations }: DetailsContentProps) {
   const { t } = useTranslation();
-  const { stats } = useProjectStore();
+  const stats = useProjectStore((s) => s.stats);
   // Several shots selected (and nothing else): edit their survey credit together.
   const multiShots = useSelectedShots(project);
   if (multiShots) return <MultiShotDetail picks={multiShots} />;
@@ -151,29 +174,29 @@ function DetailsContent({ selection, project, stations }: DetailsContentProps) {
   }
 
   if (selection.type === 'station' && selection.stationRef) {
-    const station = findStation(stations, selection.stationRef.section_id, selection.stationRef.station_index);
+    const station = findStation(stations, selection.stationRef.line_id, selection.stationRef.station_index);
 
     if (station) {
       return <StationDetail station={station} />;
     }
   }
 
-  if (selection.type === 'shot' && selection.sectionId !== undefined && selection.shotId !== undefined) {
-    const section = project?.sections.find((s) => s.id === selection.sectionId);
-    const shot = section?.shots.find((s) => s.id === selection.shotId);
+  if (selection.type === 'shot' && selection.lineId !== undefined && selection.shotId !== undefined) {
+    const line = findLineById(project?.lines, selection.lineId);
+    const shot = line?.shots.find((s) => s.id === selection.shotId);
 
-    if (section && shot) {
-      return <ShotDetail section={section} shot={shot} stations={stations} />;
+    if (line && shot) {
+      return <ShotDetail line={line} shot={shot} stations={stations} />;
     }
   }
 
-  if (selection.type === 'section' && selection.sectionId !== undefined) {
-    const section = project?.sections.find((s) => s.id === selection.sectionId);
+  if (selection.type === 'line' && selection.lineId !== undefined) {
+    const line = findLineById(project?.lines, selection.lineId);
 
-    if (section) {
+    if (line) {
       return (
-        <SectionDetail
-          section={section}
+        <LineDetail
+          line={line}
           stations={stations}
           totalProjectLength={stats?.total_length ?? 0}
         />
@@ -202,10 +225,12 @@ type WarningFlow =
 // Identity of a warning for queue stepping + live-set rehydration. Include the
 // datum index for datum warnings (`datum_gps_gap`, #741): two GPS fixes can map to
 // the SAME shot (e.g. stations 0 and 1 both map to shot 0), sharing
-// sectionId/shotId/code but differing by datum - without this they collapse and
+// lineId/shotId/code but differing by datum - without this they collapse and
 // the resolve flow would act on the wrong datum (issue #57 / Codex).
 function WarningsContent({ warnings, project, onWarningClick }: WarningsContentProps) {
   const { t } = useTranslation();
+  const editingBlocked = useEditingBlocked();
+  const editingBlockedNotice = useEditingBlockedNotice();
   const { unresolveWarning } = useProjectStore(
     useShallow((s) => ({ unresolveWarning: s.unresolveWarning })),
   );
@@ -220,7 +245,7 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
       clearResolveWarningRequest: s.clearResolveWarningRequest,
     })),
   );
-  // At the Full level the location subtitle is shown as entity pills (section +
+  // At the Full level the location subtitle is shown as entity pills (line +
   // shot), matching the rest of the detail panel; otherwise it stays plain text.
   const showPills = syntacticLevelAtLeast(useUIStore((s) => s.syntacticLevel), 'full');
   const [showResolved, setShowResolved] = useState(false);
@@ -253,21 +278,21 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
     const key = warningKey(queuedWarning);
     return warnings.find((w) => warningKey(w) === key) ?? queuedWarning;
   }, [queuedWarning, warnings]);
-  const activeSection = activeWarning ? project?.sections.find((s) => s.id === activeWarning.sectionId) : undefined;
-  const activeShot = activeWarning && activeSection ? activeSection.shots.find((s) => s.id === activeWarning.shotId) : undefined;
+  const activeLine = activeWarning ? findLineById(project?.lines, activeWarning.lineId) : undefined;
+  const activeShot = activeWarning && activeLine ? activeLine.shots.find((s) => s.id === activeWarning.shotId) : undefined;
 
   // Full focus on the shot under resolution (issue #57), for both a single
   // Resolve and every step of Resolve all. Selecting it does what clicking its
   // geometry link does anywhere else (highlight on the map + focus the details,
-  // sections and data panels); centering brings it into view on the map. Keyed
+  // lines and data panels); centering brings it into view on the map. Keyed
   // on the warning identity so it re-fires as the queue steps. (The zoom button
   // lets the user close in further.)
   const activeKey = activeWarning ? warningKey(activeWarning) : undefined;
   useEffect(() => {
     if (activeWarning) {
       setSource('detail-panel');
-      setSelection({ type: 'shot', sectionId: activeWarning.sectionId, shotId: activeWarning.shotId });
-      triggerCenterOnShot(activeWarning.sectionId, activeWarning.shotId);
+      setSelection({ type: 'shot', lineId: activeWarning.lineId, shotId: activeWarning.shotId });
+      triggerCenterOnShot(activeWarning.lineId, activeWarning.shotId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeKey]);
@@ -277,22 +302,21 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
   // that shot's first outstanding issue).
   useEffect(() => {
     if (!requestResolveWarning) return;
-    const { sectionId, shotId } = requestResolveWarning;
+    const { lineId, shotId } = requestResolveWarning;
     clearResolveWarningRequest();
-    const target = warnings.find((w) => w.sectionId === sectionId && w.shotId === shotId && !w.isResolved);
+    const target = warnings.find((w) => w.lineId === lineId && w.shotId === shotId && !w.isResolved);
     if (target) {
       setFlow({ kind: 'resolve', queue: [target], index: 0, resolveAll: false, resolved: 0, skipped: 0 });
     }
   }, [requestResolveWarning, warnings, clearResolveWarningRequest]);
 
-  const getSectionName = (sectionId: number) => {
-    const section = project?.sections.find((s) => s.id === sectionId);
-    return section?.name ?? t('sections.defaultName', { id: sectionId });
-  };
+  const labels = useIdentityLabels();
+  const getLineName = labels.lineName;
 
   const handleUndoResolve = (e: React.MouseEvent, warning: ProjectWarning) => {
     e.stopPropagation();
-    unresolveWarning(warning.sectionId, warning.shotId, warning.code);
+    if (notifyIfEditingBlocked()) return;
+    void unresolveWarning(warning.lineId, warning.shotId, warning.code);
   };
 
   const startResolve = (e: React.MouseEvent, warning: ProjectWarning) => {
@@ -363,7 +387,7 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
     return (
       <WarningResolution
         warning={activeWarning}
-        section={activeSection}
+        line={activeLine}
         shot={activeShot}
         position={flow.resolveAll ? { index: flow.index, total: flow.queue.length } : undefined}
         onExit={exitFlow}
@@ -463,6 +487,15 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
           </div>
         );
       })()}
+      {editingBlockedNotice && (
+        <div
+          className="mb-2 mx-2 px-2 py-1.5 rounded bg-background-50 text-xs text-text-secondary shrink-0"
+          role="status"
+          data-testid="warnings-readonly-notice"
+        >
+          {editingBlockedNotice}
+        </div>
+      )}
       <div ref={listParentRef} className="flex-1 min-h-0 overflow-auto" role="list" aria-label={t('detailPanel.tabs.warnings')}>
         <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative' }}>
           {rowVirtualizer.getVirtualItems().map((vItem) => {
@@ -487,10 +520,13 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
             {/* Action button floats right so the warning text wraps around it
                 (issue #57) instead of the button reserving its own column. */}
             {warning.isResolved ? (
-              <button onClick={(e) => handleUndoResolve(e, warning)}
+              <button
+                type="button"
+                onClick={(e) => handleUndoResolve(e, warning)}
+                disabled={editingBlocked}
                 data-testid={warningUndoResolveTestId(warning)}
-                className="float-right ml-2 text-xs px-2 py-0.5 rounded bg-background-50 hover:bg-background text-text-secondary"
-                title={t('detailPanel.warnings.markUnresolved')}
+                className="float-right ml-2 text-xs px-2 py-0.5 rounded bg-background-50 hover:bg-background text-text-secondary disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-background-50"
+                title={editingBlockedNotice ?? t('detailPanel.warnings.markUnresolved')}
               >
                 {t('common.actions.undo')}
               </button>
@@ -526,7 +562,7 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
                     },
                   })}
               onClick={() => onWarningClick(warning)}
-              onDoubleClick={() => triggerPanToShot(warning.sectionId, warning.shotId)}
+              onDoubleClick={() => triggerPanToShot(warning.lineId, warning.shotId)}
               className={`text-left cursor-pointer rounded${showPills ? '' : ' focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset'}`}
               data-testid={warningMessageTestId(warning)}
             >
@@ -537,10 +573,13 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
               </span>
               <span className={`text-sm ${warning.isResolved ? 'line-through' : ''}`}>
                 {(() => {
-                  // Messages start with "Shot <sectionId>:<position> …"; at the
-                  // Full level swap that leading reference for the shot pill.
-                  const m = showPills && warning.message.match(/^Shot \d+:\d+\s*/);
-                  if (!m) return warning.message;
+                  // Survey messages open with the shot named by its line and
+                  // stations (`Shot Main Line: 4 → 5 ...`); at the Full level
+                  // that shot becomes a pill and the rest follows it, each
+                  // name in it a prose pill (RS-PROSE, `messageParts`).
+                  const body = warningMessageBody(labels, warning);
+                  if (!showPills) return warning.message;
+                  if (body === warning.message) return <BackendProse text={body} parts={warning.messageParts} />;
                   return (
                     <>
                       {/* The shot pill navigates to Details (select + switch tab),
@@ -550,43 +589,45 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
                         onClick={(e) => {
                           e.stopPropagation();
                           setSource('detail-panel');
-                          setSelection({ type: 'shot', sectionId: warning.sectionId, shotId: warning.shotId });
+                          setSelection({ type: 'shot', lineId: warning.lineId, shotId: warning.shotId });
                           setDetailPanelTab('details');
                         }}
-                        className="inline align-middle p-0 cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+                        className="inline-flex max-w-full align-middle p-0 cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
                         aria-label={t('detailPanel.warnings.openShotDetails', {
-                          shot: formatShotId(warning.sectionId, warning.shotIndex + 1),
+                          shot: labels.shotAt(warning.lineId, warning.shotIndex, true),
                         })}
                         data-testid={warningOpenShotTestId(warning)}
                       >
-                        <EntityBlob entity="shot">
-                          {formatShotId(warning.sectionId, warning.shotIndex + 1)}
+                        <EntityBlob
+                          entity="shot"
+                          lineId={warning.lineId}
+                          shotEnds={shotPillEnds(labels, warning.lineId, warning.shotIndex)}
+                          plain={labels.shotAt(warning.lineId, warning.shotIndex)}
+                        >
+                          {labels.shotPillAt(warning.lineId, warning.shotIndex)}
                         </EntityBlob>
                       </button>
                       {' '}
-                      {warning.message.slice(m[0].length)}
+                      <BackendProse text={body} parts={messageBodyParts(warning.message, warning.messageParts, body)} />
                     </>
                   );
                 })()}
               </span>
               {!showPills && (
                 <div className="text-xs text-text-secondary mt-0.5">
-                  {t('detailPanel.warnings.location', {
-                    section: getSectionName(warning.sectionId),
-                    shot: formatShotId(warning.sectionId, warning.shotIndex + 1),
-                  })}
+                  {labels.shotAt(warning.lineId, warning.shotIndex, true)}
                 </div>
               )}
             </div>
             {showPills && (
-              <div className="mt-1 flex items-center gap-1.5 flex-wrap clear-both">
+              <div className="mt-1 flex items-center gap-1.5 flex-wrap clear-both text-sm">
                 <DetailLink
-                  type="section"
-                  target={{ sectionId: warning.sectionId }}
-                  displayText={getSectionName(warning.sectionId)}
-                  pillLabel={getSectionName(warning.sectionId)}
+                  type="line"
+                  target={{ lineId: warning.lineId }}
+                  displayText={getLineName(warning.lineId)}
+                  pillLabel={getLineName(warning.lineId)}
                   onSelect={() => {
-                    setSelection({ type: 'section', sectionId: warning.sectionId });
+                    setSelection({ type: 'line', lineId: warning.lineId });
                     setDetailPanelTab('details');
                   }}
                   onAnnounce={announceSelection}
@@ -605,9 +646,11 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
 
 function StationDetail({ station }: { station: Station }) {
   const { t } = useTranslation();
-  const { project, stations, unmergeStations, unmergeStationPair } = useProjectStore();
-  const { openDialog, setSelection, triggerCenterOnStation, announceSelection, setHoveredStation, setHoveredShot, setHoveredSectionId } = useUIStore(
-    useShallow((s) => ({ openDialog: s.openDialog, setSelection: s.setSelection, triggerCenterOnStation: s.triggerCenterOnStation, announceSelection: s.announceSelection, setHoveredStation: s.setHoveredStation, setHoveredShot: s.setHoveredShot, setHoveredSectionId: s.setHoveredSectionId }))
+  const { project, stations, surveyData } = useProjectStore(
+    useShallow((s) => ({ project: s.project, stations: s.stations, surveyData: s.surveyData }))
+  );
+  const { openDialog, setSelection, triggerCenterOnStation, announceSelection, setHoveredStation, setHoveredShot, setHoveredLineId } = useUIStore(
+    useShallow((s) => ({ openDialog: s.openDialog, setSelection: s.setSelection, triggerCenterOnStation: s.triggerCenterOnStation, announceSelection: s.announceSelection, setHoveredStation: s.setHoveredStation, setHoveredShot: s.setHoveredShot, setHoveredLineId: s.setHoveredLineId }))
   );
   const precision = useDecimalPrecision();
   // Closure-adjusted view, Plan/Export mode, and a locked remote SpeleoDB project are
@@ -619,40 +662,48 @@ function StationDetail({ station }: { station: Station }) {
   // back to the passed (measured) station before the adjusted set is fetched.
   const activeStations = useActiveStations();
   const displayStation =
-    findStation(activeStations, station.station_ref.section_id, station.station_ref.station_index) ?? station;
-  const [unmergeTargetKey, setUnmergeTargetKey] = useState<string | null>(null);
-  const section = project?.sections.find(
-    (s) => s.id === station.station_ref.section_id
-  );
-
-  // Station position is 0-indexed for display
+    findStation(activeStations, station.station_ref.line_id, station.station_ref.station_index) ?? station;
+  const lineId = station.station_ref.line_id;
   const stationIndex = station.station_ref.station_index;
-  const stationPosition = stationIndex;
-  const sectionId = station.station_ref.section_id;
+  // Read shot count and adjacent shot IDs from `surveyData` when available so
+  // selecting a station never triggers the lazy `line.shots` materializer on
+  // large lines.
+  const lineMeta = findLineById(surveyData?.lines, lineId);
+  const line = lineMeta ? undefined : findLineById(project?.lines, lineId);
+  const lineShotCount = lineMeta ? lineMeta.shotCount : (line?.shots.length ?? 0);
+  const hasLine = lineMeta !== undefined || line !== undefined;
+  const shotIdAt = (index: number): number | undefined => {
+    if (lineMeta && surveyData) {
+      return index >= 0 && index < lineMeta.shotCount ? surveyData.shotIds[lineMeta.shotOffset + index] : undefined;
+    }
+    return line?.shots[index]?.id;
+  };
+
+  const labels = useIdentityLabels();
 
   // Distance-gradient origin (#34): flag this station when it's the chosen root.
   const isDistanceGradientRoot =
     showDistanceGradient &&
     distanceGradientOrigin != null &&
-    distanceGradientOrigin.section_id === station.station_ref.section_id &&
+    distanceGradientOrigin.line_id === station.station_ref.line_id &&
     distanceGradientOrigin.station_index === station.station_ref.station_index;
 
   // Station-to-Shot mapping:
   // Station at station_index has:
-  // - Previous shot: section.shots[station_index - 1] (display position = station_index)
-  // - Next shot: section.shots[station_index] (display position = station_index + 1)
+  // - Previous shot: line.shots[station_index - 1] (display position = station_index)
+  // - Next shot: line.shots[station_index] (display position = station_index + 1)
   const prevShotIndex = stationIndex - 1;
   const nextShotIndex = stationIndex;
   const prevShotPosition = stationIndex; // station_index for display
   const nextShotPosition = stationIndex + 1; // station_index + 1 for display
 
   // Check if shots exist
-  const prevShotExists = section ? prevShotIndex >= 0 && prevShotIndex < section.shots.length : false;
-  const nextShotExists = section ? nextShotIndex >= 0 && nextShotIndex < section.shots.length : false;
+  const prevShotExists = hasLine && prevShotIndex >= 0 && prevShotIndex < lineShotCount;
+  const nextShotExists = hasLine && nextShotIndex >= 0 && nextShotIndex < lineShotCount;
 
   // Determine if we should show prev/next shot links
   const isFirstStation = stationIndex === 0;
-  const isLastStation = section ? stationIndex >= section.shots.length : true;
+  const isLastStation = hasLine ? stationIndex >= lineShotCount : true;
 
   const handleEdit = () => {
     setSource('detail-panel');
@@ -660,35 +711,35 @@ function StationDetail({ station }: { station: Station }) {
   };
 
   const handleSelectPrevShot = () => {
-    if (section && prevShotExists) {
-      const shot = section.shots[prevShotIndex];
-      if (shot) {
+    if (prevShotExists) {
+      const shotId = shotIdAt(prevShotIndex);
+      if (shotId !== undefined) {
         setSource('detail-panel');
-        setSelection({ type: 'shot', sectionId, shotId: shot.id });
+        setSelection({ type: 'shot', lineId, shotId });
       }
     }
   };
 
   const handleSelectNextShot = () => {
-    if (section && nextShotExists) {
-      const shot = section.shots[nextShotIndex];
-      if (shot) {
+    if (nextShotExists) {
+      const shotId = shotIdAt(nextShotIndex);
+      if (shotId !== undefined) {
         setSource('detail-panel');
-        setSelection({ type: 'shot', sectionId, shotId: shot.id });
+        setSelection({ type: 'shot', lineId, shotId });
       }
     }
   };
 
-  const handleSelectSection = () => {
+  const handleSelectLine = () => {
     setSource('detail-panel');
-    setSelection({ type: 'section', sectionId });
+    setSelection({ type: 'line', lineId });
   };
 
-  const handleSelectMergedStation = (ref: { section_id: number; station_index: number }) => {
+  const handleSelectMergedStation = (ref: { line_id: number; station_index: number }) => {
     setSource('detail-panel');
     setSelection({
       type: 'station',
-      stationRef: { section_id: ref.section_id, station_index: ref.station_index },
+      stationRef: { line_id: ref.line_id, station_index: ref.station_index },
     });
   };
 
@@ -697,45 +748,7 @@ function StationDetail({ station }: { station: Station }) {
     triggerCenterOnStation(station.station_ref);
   };
 
-  const sameStationRef = (a: { section_id: number; station_index: number }, b: { section_id: number; station_index: number }): boolean => {
-    return a.section_id === b.section_id && a.station_index === b.station_index;
-  };
-
-  const isDirectMerge = (ref: { section_id: number; station_index: number }): boolean => {
-    return project?.station_merges.some((merge) => {
-      const direct = sameStationRef(merge.station_a, station.station_ref) && sameStationRef(merge.station_b, ref);
-      const reverse = sameStationRef(merge.station_a, ref) && sameStationRef(merge.station_b, station.station_ref);
-      return direct || reverse;
-    }) ?? false;
-  };
-
-  const handleUnmergeFromStation = async (ref: { section_id: number; station_index: number }) => {
-    trackContextMenuAction('unmerge', 'detail-panel');
-    const targetKey = `${ref.section_id}:${ref.station_index}`;
-    setUnmergeTargetKey(targetKey);
-    try {
-      if (isDirectMerge(ref)) {
-        await unmergeStationPair(station.station_ref, ref);
-      } else {
-        await unmergeStations(station.station_ref);
-      }
-    } finally {
-      setUnmergeTargetKey(null);
-    }
-  };
-
-  // Validate merged station targets exist
-  const mergedStationExists = (ref: { section_id: number; station_index: number }): boolean =>
-    findStation(stations, ref.section_id, ref.station_index) !== undefined;
-  // A merge is where two sections' numbering meets, so name both ends.
-  const stationName = (ref: { section_id: number; station_index: number }): string | undefined =>
-    findStation(stations, ref.section_id, ref.station_index)?.name;
-
-  const sectionName = section?.name ?? t('detailPanel.section.unnamed');
-  const sectionDisplayText = t('detailPanel.section.display', {
-    id: sectionId,
-    name: sectionName,
-  });
+  const lineName = labels.lineName(lineId);
 
   const centerButton = (
     <button
@@ -743,7 +756,7 @@ function StationDetail({ station }: { station: Station }) {
       onClick={handleCenterOnStation}
       className="p-1 text-text-secondary hover:text-text-primary rounded hover:bg-background-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
       aria-label={t('detailPanel.station.center', {
-        id: formatStationId(sectionId, stationPosition),
+        station: labels.station(station.station_ref, true),
       })}
       data-testid="center-station-button"
     >
@@ -755,14 +768,31 @@ function StationDetail({ station }: { station: Station }) {
     <div className="h-full bg-panel overflow-auto" data-testid="station-detail">
       <Panel bare title={t('detailPanel.station.title')} headerActions={centerButton}>
         <div className="space-y-3">
+          <StationNameRows station={station} labels={labels} closures={project?.loop_closures} />
+          {/* The station's line, named once (demo finding V-8): this row is
+              its link, so neither the Name row nor Connected repeats it. */}
           <DetailRow
-            label={t('detailPanel.labels.id')}
-            value={formatStationId(sectionId, stationPosition)}
+            label={t('detailPanel.labels.section')}
+            value={
+              <DetailLink
+                type="line"
+                target={{ lineId }}
+                displayText={lineName}
+                onSelect={handleSelectLine}
+                onAnnounce={announceSelection}
+                onHoverStart={() => setHoveredLineId(lineId)}
+                onHoverEnd={() => setHoveredLineId(null)}
+              />
+            }
+            testId="station-detail-line"
           />
-          {station.name && (
-            <DetailRow label={t('detailPanel.labels.name')} value={displayStationName(station.name)} testId="station-detail-name" />
+          {/* A loop end's Name and Station ID are the station it is shown
+              as; X, Y and Depth are its own point's (RS-FX6, P3-14). */}
+          {labels.shown(station.station_ref)?.loop_end && (
+            <p className="text-xs text-text-secondary" data-testid="station-detail-loop-end-position">
+              {t('detailPanel.station.loopEndPosition')}
+            </p>
           )}
-          <DetailRow label={t('detailPanel.labels.section')} value={section?.name ?? t('sections.defaultName', { id: sectionId })} />
           <DetailRow label={t('detailPanel.labels.x')} value={`${formatFixed(displayStation.coordinates.x, undefined, precision.coordinates)} ${t('common.units.meters')}`} />
           <DetailRow label={t('detailPanel.labels.y')} value={`${formatFixed(displayStation.coordinates.y, undefined, precision.coordinates)} ${t('common.units.meters')}`} />
           <DetailRow label={t('detailPanel.labels.depth')} value={`${formatFixed(displayStation.coordinates.z, undefined, precision.depth)} ${t('common.units.meters')}`} />
@@ -778,120 +808,78 @@ function StationDetail({ station }: { station: Station }) {
           {station.comment && (
             <div className="pt-2 border-t border-border">
               <span className="text-sm text-text-secondary">{t('detailPanel.station.comment')}:</span>
-              <p className="mt-1 text-sm whitespace-pre-wrap">{station.comment}</p>
+              <p className="mt-1 text-sm whitespace-pre-wrap" data-testid="station-detail-comment">{station.comment}</p>
             </div>
           )}
 
           {station.is_zero_datum && (
             <StationDatumDetail
-              datum={project?.zero_datums.find((d) => sameStationRef(d.station_ref, station.station_ref))}
+              datum={labels.datumOf(project?.zero_datums, station.station_ref)}
               gps={station.gps_coordinates}
               gpsPrecision={precision.gps}
             />
           )}
 
-          {station.merged_with.length > 0 && (
-            <div className="pt-2 border-t border-border">
-              <span className="text-sm text-text-secondary">{t('detailPanel.station.mergedWith')}:</span>
-              <ul className="mt-1 space-y-1">
-                {station.merged_with.map((ref, i) => (
-                  <li key={i} className="text-sm flex items-center justify-between gap-2">
-                    <div>
-                      <DetailLink
-                        type="station"
-                        target={{ sectionId: ref.section_id, position: ref.station_index }}
-                        displayText={formatStationIdWithName(ref.section_id, ref.station_index, stationName(ref))}
-                        onSelect={() => handleSelectMergedStation(ref)}
-                        isMissing={!mergedStationExists(ref)}
-                        onAnnounce={announceSelection}
-                        onHoverStart={() => setHoveredStation({ section_id: ref.section_id, station_index: ref.station_index })}
-                        onHoverEnd={() => setHoveredStation(null)}
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void handleUnmergeFromStation(ref);
-                      }}
-                      className="p-1 rounded text-text-secondary hover:text-error hover:bg-error-10 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset disabled:opacity-50 disabled:cursor-not-allowed"
-                      title="Unmerge Stations"
-                      aria-label={`Unmerge station ${formatStationId(ref.section_id, ref.station_index)}`}
-                      data-testid={`detail-unmerge-${ref.section_id}-${ref.station_index}`}
-                      disabled={editingBlocked || unmergeTargetKey === `${ref.section_id}:${ref.station_index}`}
-                    >
-                      <LinkOffIcon size={14} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <StationOtherLines station={station} />
+
+          <StationRecords records={station.archived} />
 
           {station.closures_with && station.closures_with.length > 0 && (
             <ClosuresSection
+              anchor={station.station_ref}
               closures={station.closures_with}
               loopClosures={project?.loop_closures ?? []}
               stations={stations}
               onSelectStation={handleSelectMergedStation}
               onAnnounce={announceSelection}
-              onHoverStart={(ref) => setHoveredStation({ section_id: ref.section_id, station_index: ref.station_index })}
+              onHoverStart={(ref) => setHoveredStation({ line_id: ref.line_id, station_index: ref.station_index })}
               onHoverEnd={() => setHoveredStation(null)}
             />
           )}
 
-          {/* Connected section with hyperlinks */}
+          {/* Connected line with hyperlinks */}
           <div className="pt-2 border-t border-border">
             <span className="text-sm text-text-secondary">{t('detailPanel.station.connected')}:</span>
             <div className="mt-1 space-y-1 text-sm">
               {!isFirstStation && (
-                <div className="flex justify-between">
-                  <span className="text-text-secondary">{t('detailPanel.station.previousShot')}:</span>
+                <div className="flex justify-between gap-2">
+                  <span className="shrink-0 text-text-secondary">{t('detailPanel.station.previousShot')}:</span>
                   <DetailLink
                     type="shot"
-                    target={{ sectionId, position: prevShotPosition }}
-                    displayText={`${sectionId}:${prevShotPosition}`}
+                    target={{ lineId, position: prevShotPosition }}
+                    displayText={labels.shotAt(lineId, prevShotIndex)}
+                    fullText={labels.shotAt(lineId, prevShotIndex, true)}
                     onSelect={handleSelectPrevShot}
                     isMissing={!prevShotExists}
                     onAnnounce={announceSelection}
                     onHoverStart={() => {
-                      const shot = section?.shots[prevShotIndex];
-                      if (shot) setHoveredShot({ sectionId, shotId: shot.id });
+                      const shotId = prevShotExists ? shotIdAt(prevShotIndex) : undefined;
+                      if (shotId !== undefined) setHoveredShot({ lineId, shotId });
                     }}
                     onHoverEnd={() => setHoveredShot(null)}
                   />
                 </div>
               )}
               {!isLastStation && (
-                <div className="flex justify-between">
-                  <span className="text-text-secondary">{t('detailPanel.station.nextShot')}:</span>
+                <div className="flex justify-between gap-2">
+                  <span className="shrink-0 text-text-secondary">{t('detailPanel.station.nextShot')}:</span>
                   <DetailLink
                     type="shot"
-                    target={{ sectionId, position: nextShotPosition }}
-                    displayText={`${sectionId}:${nextShotPosition}`}
+                    target={{ lineId, position: nextShotPosition }}
+                    displayText={labels.shotAt(lineId, nextShotIndex)}
+                    fullText={labels.shotAt(lineId, nextShotIndex, true)}
                     onSelect={handleSelectNextShot}
                     isMissing={!nextShotExists}
                     onAnnounce={announceSelection}
                     onHoverStart={() => {
-                      const shot = section?.shots[nextShotIndex];
-                      if (shot) setHoveredShot({ sectionId, shotId: shot.id });
+                      const shotId = nextShotExists ? shotIdAt(nextShotIndex) : undefined;
+                      if (shotId !== undefined) setHoveredShot({ lineId, shotId });
                     }}
                     onHoverEnd={() => setHoveredShot(null)}
                   />
                 </div>
               )}
-              <div className="flex justify-between">
-                <span className="text-text-secondary">{t('detailPanel.labels.section')}:</span>
-                <DetailLink
-                  type="section"
-                  target={{ sectionId }}
-                  displayText={sectionDisplayText}
-                  pillLabel={sectionName}
-                  onSelect={handleSelectSection}
-                  onAnnounce={announceSelection}
-                  onHoverStart={() => setHoveredSectionId(sectionId)}
-                  onHoverEnd={() => setHoveredSectionId(null)}
-                />
-              </div>
+              <StationOtherLineShots mergedWith={station.merged_with} />
             </div>
           </div>
         </div>
@@ -902,6 +890,21 @@ function StationDetail({ station }: { station: Station }) {
           {t('common.actions.edit')}
         </Button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * A label and the link pill it names, on one line: the label never wraps and
+ * the pill keeps its own height, so a long name is cut off inside the pill
+ * instead of stretching it. Below Full highlighting the link is plain text and
+ * a long name wraps inside the row.
+ */
+function LinkRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between gap-2 [&>button]:min-w-0 [&>button]:text-right [&>button]:[overflow-wrap:anywhere]">
+      <span className="shrink-0 text-text-secondary">{label}:</span>
+      {children}
     </div>
   );
 }
@@ -920,55 +923,49 @@ function computeInclination(depthIn: number, depthOut: number, length: number): 
   return (Math.asin(clamped) * 180) / Math.PI;
 }
 
-function ShotDetail({ section, shot, stations }: { section: Section; shot: Shot; stations: Station[] }) {
+function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations: Station[] }) {
   const { t } = useTranslation();
-  const { setShotKind } = useProjectStore();
+  const setShotKind = useProjectStore((s) => s.setShotKind);
   const editingBlocked = useEditingBlocked();
-  const { openDialog, setSelection, triggerCenterOnShot, announceSelection, setHoveredStation, setHoveredSectionId } = useUIStore(
-    useShallow((s) => ({ openDialog: s.openDialog, setSelection: s.setSelection, triggerCenterOnShot: s.triggerCenterOnShot, announceSelection: s.announceSelection, setHoveredStation: s.setHoveredStation, setHoveredSectionId: s.setHoveredSectionId }))
+  const { openDialog, setSelection, triggerCenterOnShot, announceSelection, setHoveredStation, setHoveredLineId } = useUIStore(
+    useShallow((s) => ({ openDialog: s.openDialog, setSelection: s.setSelection, triggerCenterOnShot: s.triggerCenterOnShot, announceSelection: s.announceSelection, setHoveredStation: s.setHoveredStation, setHoveredLineId: s.setHoveredLineId }))
   );
   const precision = useDecimalPrecision();
+  const labels = useIdentityLabels();
 
-  // Calculate shot index (0-indexed) and positions (1-indexed for display)
-  const shotIndex = section.shots.indexOf(shot);
-  const shotPosition = shotIndex + 1;
-
-  // Shot-to-Station mapping:
-  // Shot at array index i connects:
-  // - Start station: station_index = i (display position = i, 0-indexed)
-  // - End station: station_index = i + 1 (display position = i + 1, 0-indexed)
+  // The shot at array index i runs from station i to station i + 1; the
+  // indexes address them (and key their test ids), the names label them.
+  const shotIndex = line.shots.indexOf(shot);
   const startStationIndex = shotIndex;
   const endStationIndex = shotIndex + 1;
   const startStationPosition = startStationIndex;
   const endStationPosition = endStationIndex;
 
-  // Validate station targets exist (and read their names)
-  const startStation = findStation(stations, section.id, startStationIndex);
-  const endStation = findStation(stations, section.id, endStationIndex);
-  const startStationExists = startStation !== undefined;
-  const endStationExists = endStation !== undefined;
+  // Validate station targets exist
+  const startStationExists = hasStation(stations, line.id, startStationIndex);
+  const endStationExists = hasStation(stations, line.id, endStationIndex);
 
   const kindBadge = t('detailPanel.shot.kindBadge', { kind: t(SHOT_KIND_LABEL_KEY[shot.kind]) });
-  const shotTargets = useMemo(() => ({ type: 'shots' as const, shots: [[section.id, shot.id] as [number, number]] }), [section.id, shot.id]);
+  const shotTargets = useMemo(() => ({ type: 'shots' as const, shots: [[line.id, shot.id] as [number, number]] }), [line.id, shot.id]);
   const shotCredits = useMemo(() => [shotCredit(shot)], [shot]);
 
   const handleCycleShotKind = async () => {
     trackContextMenuAction('cycle-shot-kind', 'detail-panel');
-    await setShotKind(section.id, shot.id, nextShotKind(shot.kind));
+    await setShotKind(line.id, shot.id, nextShotKind(shot.kind));
   };
 
   const handleDelete = () => {
     setSource('detail-panel');
-    const totalShots = section.shots.length;
+    const totalShots = line.shots.length;
     const isFirst = shotIndex === 0;
     const isLast = shotIndex === totalShots - 1;
     const { dialog, data } = getDeleteShotDialog(
-      section.id,
+      line.id,
       shot.id,
       isFirst,
       isLast,
       totalShots,
-      section.name ?? t('sections.defaultName', { id: section.id }),
+      labels.lineName(line.id),
     );
     openDialog(dialog, data);
   };
@@ -977,7 +974,7 @@ function ShotDetail({ section, shot, stations }: { section: Section; shot: Shot;
     setSource('detail-panel');
     setSelection({
       type: 'station',
-      stationRef: { section_id: section.id, station_index: startStationIndex },
+      stationRef: { line_id: line.id, station_index: startStationIndex },
     });
   };
 
@@ -985,25 +982,22 @@ function ShotDetail({ section, shot, stations }: { section: Section; shot: Shot;
     setSource('detail-panel');
     setSelection({
       type: 'station',
-      stationRef: { section_id: section.id, station_index: endStationIndex },
+      stationRef: { line_id: line.id, station_index: endStationIndex },
     });
   };
 
-  const handleSelectSection = () => {
+  const handleSelectLine = () => {
     setSource('detail-panel');
-    setSelection({ type: 'section', sectionId: section.id });
+    setSelection({ type: 'line', lineId: line.id });
   };
 
   const handleCenterOnShot = () => {
     setSource('detail-panel');
-    triggerCenterOnShot(section.id, shot.id);
+    triggerCenterOnShot(line.id, shot.id);
   };
 
-  const sectionName = section.name ?? t('detailPanel.section.unnamed');
-  const sectionDisplayText = t('detailPanel.section.display', {
-    id: section.id,
-    name: sectionName,
-  });
+  const lineName = labels.lineName(line.id);
+  const shotLabel = labels.shotAt(line.id, shotIndex);
 
   const centerButton = (
     <button
@@ -1011,7 +1005,7 @@ function ShotDetail({ section, shot, stations }: { section: Section; shot: Shot;
       onClick={handleCenterOnShot}
       className="p-1 text-text-secondary hover:text-text-primary rounded hover:bg-background-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
       aria-label={t('detailPanel.shot.center', {
-        id: formatShotId(section.id, shotPosition),
+        shot: labels.shotAt(line.id, shotIndex, true),
       })}
       data-testid="center-shot-button"
     >
@@ -1023,8 +1017,8 @@ function ShotDetail({ section, shot, stations }: { section: Section; shot: Shot;
     <div className="h-full bg-panel overflow-auto">
       <Panel bare title={t('detailPanel.shot.title')} headerActions={centerButton}>
         <div className="space-y-3">
-          <DetailRow label={t('detailPanel.labels.id')} value={formatShotId(section.id, shotPosition)} />
-          <DetailRow label={t('detailPanel.labels.section')} value={section.name ?? t('sections.defaultName', { id: section.id })} />
+          <DetailRow label={t('detailPanel.labels.shot')} value={shotLabel} testId="shot-detail-label" />
+          <DetailRow label={t('detailPanel.labels.section')} value={lineName} />
           <DetailRow label={t('detailPanel.labels.length')} value={`${formatFixed(shot.length, undefined, precision.length)} ${t('common.units.meters')}`} />
           <DetailRow label={t('detailPanel.labels.azimuthIn')} value={`${formatFixed(shot.azimuth_in, undefined, precision.azimuth)}°`} />
           <DetailRow label={t('detailPanel.labels.azimuthOut')} value={`${formatFixed(shot.azimuth_out, undefined, precision.azimuth)}°`} />
@@ -1063,49 +1057,49 @@ function ShotDetail({ section, shot, stations }: { section: Section; shot: Shot;
             </div>
           )}
 
-          {/* Connected section with hyperlinks */}
+          {/* Connected line with hyperlinks */}
           <div className="pt-2 border-t border-border">
             <span className="text-sm text-text-secondary">{t('detailPanel.shot.connected')}:</span>
             <div className="mt-1 space-y-1 text-sm">
-              <div className="flex justify-between">
-                <span className="text-text-secondary">{t('detailPanel.shot.startStation')}:</span>
+              <LinkRow label={t('detailPanel.shot.startStation')}>
                 <DetailLink
                   type="station"
-                  target={{ sectionId: section.id, position: startStationPosition }}
-                  displayText={formatStationIdWithName(section.id, startStationPosition, startStation?.name)}
+                  target={{ lineId: line.id, position: startStationPosition }}
+                  displayText={labels.station({ line_id: line.id, station_index: startStationIndex })}
+                  fullText={labels.station({ line_id: line.id, station_index: startStationIndex }, true)}
+                  pillLabel={labels.stationPill({ line_id: line.id, station_index: startStationIndex })}
                   onSelect={handleSelectStartStation}
                   isMissing={!startStationExists}
                   onAnnounce={announceSelection}
-                  onHoverStart={() => setHoveredStation({ section_id: section.id, station_index: startStationIndex })}
+                  onHoverStart={() => setHoveredStation({ line_id: line.id, station_index: startStationIndex })}
                   onHoverEnd={() => setHoveredStation(null)}
                 />
-              </div>
-              <div className="flex justify-between">
-                <span className="text-text-secondary">{t('detailPanel.shot.endStation')}:</span>
+              </LinkRow>
+              <LinkRow label={t('detailPanel.shot.endStation')}>
                 <DetailLink
                   type="station"
-                  target={{ sectionId: section.id, position: endStationPosition }}
-                  displayText={formatStationIdWithName(section.id, endStationPosition, endStation?.name)}
+                  target={{ lineId: line.id, position: endStationPosition }}
+                  displayText={labels.station({ line_id: line.id, station_index: endStationIndex })}
+                  fullText={labels.station({ line_id: line.id, station_index: endStationIndex }, true)}
+                  pillLabel={labels.stationPill({ line_id: line.id, station_index: endStationIndex })}
                   onSelect={handleSelectEndStation}
                   isMissing={!endStationExists}
                   onAnnounce={announceSelection}
-                  onHoverStart={() => setHoveredStation({ section_id: section.id, station_index: endStationIndex })}
+                  onHoverStart={() => setHoveredStation({ line_id: line.id, station_index: endStationIndex })}
                   onHoverEnd={() => setHoveredStation(null)}
                 />
-              </div>
-              <div className="flex justify-between">
-                <span className="text-text-secondary">{t('detailPanel.labels.section')}:</span>
+              </LinkRow>
+              <LinkRow label={t('detailPanel.labels.section')}>
                 <DetailLink
-                  type="section"
-                  target={{ sectionId: section.id }}
-                  displayText={sectionDisplayText}
-                  pillLabel={sectionName}
-                  onSelect={handleSelectSection}
+                  type="line"
+                  target={{ lineId: line.id }}
+                  displayText={lineName}
+                  onSelect={handleSelectLine}
                   onAnnounce={announceSelection}
-                  onHoverStart={() => setHoveredSectionId(section.id)}
-                  onHoverEnd={() => setHoveredSectionId(null)}
+                  onHoverStart={() => setHoveredLineId(line.id)}
+                  onHoverEnd={() => setHoveredLineId(null)}
                 />
-              </div>
+              </LinkRow>
             </div>
           </div>
 
@@ -1142,65 +1136,63 @@ function ShotDetail({ section, shot, stations }: { section: Section; shot: Shot;
   );
 }
 
-interface SectionDetailProps {
-  section: Section;
+interface LineDetailProps {
+  line: Line;
   stations: Station[];
   totalProjectLength: number;
 }
 
-function SectionDetail({ section, stations, totalProjectLength }: SectionDetailProps) {
+function LineDetail({ line, stations, totalProjectLength }: LineDetailProps) {
   const { t } = useTranslation();
   const editingBlocked = useEditingBlocked();
-  const { openDialog, setSelection, triggerZoomToSection, announceSelection, setHoveredStation } = useUIStore(
-    useShallow((s) => ({ openDialog: s.openDialog, setSelection: s.setSelection, triggerZoomToSection: s.triggerZoomToSection, announceSelection: s.announceSelection, setHoveredStation: s.setHoveredStation }))
+  const { openDialog, setSelection, triggerZoomToLine, announceSelection, setHoveredStation } = useUIStore(
+    useShallow((s) => ({ openDialog: s.openDialog, setSelection: s.setSelection, triggerZoomToLine: s.triggerZoomToLine, announceSelection: s.announceSelection, setHoveredStation: s.setHoveredStation }))
   );
   const precision = useDecimalPrecision();
 
-  // Who surveyed the section and when: the aggregate over its shots, editable.
-  const credits = useMemo(() => sectionCredits(section), [section]);
+  // Who surveyed the line and when: the aggregate over its shots, editable.
+  const credits = useMemo(() => lineCredits(line), [line]);
 
-  // Calculate section statistics
+  // Calculate line statistics
   // Length leaves out Reference shots, matching the project total it is a
   // share of (#689); the average is over the same shots.
-  const { length: sectionLength, shotCount: lengthShotCount } = surveyedLength(section.shots);
-  const shotCount = section.shots.length;
-  const referenceCount = section.shots.filter((s) => s.kind !== 'Normal').length;
-  const avgShotLength = lengthShotCount > 0 ? sectionLength / lengthShotCount : null;
-  // Reference length is left out of the section length; say so, or a section of
+  const { length: lineLength, shotCount: lengthShotCount } = surveyedLength(line.shots);
+  const shotCount = line.shots.length;
+  const referenceCount = line.shots.filter((s) => s.kind !== 'Normal').length;
+  const avgShotLength = lengthShotCount > 0 ? lineLength / lengthShotCount : null;
+  // Reference length is left out of the line length; say so, or a line of
   // Reference shots reads "0.0 m" with no reason next to a table of real lengths.
-  const referenceLength = section.shots.reduce((sum, s) => (s.kind === 'Reference' ? sum + s.length : sum), 0);
+  const referenceLength = line.shots.reduce((sum, s) => (s.kind === 'Reference' ? sum + s.length : sum), 0);
   const contributionPercent = totalProjectLength > 0
-    ? (sectionLength / totalProjectLength) * 100
+    ? (lineLength / totalProjectLength) * 100
     : 0;
 
-  // Get stations for this section and calculate depth range
-  const sectionStations = stations.filter(
-    (s) => s.station_ref.section_id === section.id
+  // Depth range for this line via indexed lookup (zero lazy Station materializations)
+  const { min: minDepth, max: maxDepth, count: lineStationCount } = useMemo(
+    () => getLineDepthRange(stations, line.id),
+    [stations, line.id],
   );
-  const depths = sectionStations.map((s) => s.coordinates.z);
-  const minDepth = depths.length > 0 ? Math.min(...depths) : 0;
-  const maxDepth = depths.length > 0 ? Math.max(...depths) : 0;
 
   // Endpoint stations for navigation links
   // First station: index 0, position 0 (0-indexed)
   // Last station: index = shots.length, position = shots.length (0-indexed)
   const firstStationIndex = 0;
   const firstStationPosition = 0;
-  const lastStationIndex = section.shots.length; // Number of shots = last station index
+  const lastStationIndex = line.shots.length; // Number of shots = last station index
   const lastStationPosition = lastStationIndex;
 
   // Single station case: when there are 0 shots, there's only station 0 (position 1)
-  const hasSingleStation = section.shots.length === 0;
+  const hasSingleStation = line.shots.length === 0;
 
   // Validate station targets exist
-  const firstStationExists = findStation(stations, section.id, firstStationIndex) !== undefined;
-  const lastStationExists = findStation(stations, section.id, lastStationIndex) !== undefined;
+  const firstStationExists = hasStation(stations, line.id, firstStationIndex);
+  const lastStationExists = hasStation(stations, line.id, lastStationIndex);
 
   const handleSelectFirstStation = () => {
     setSource('detail-panel');
     setSelection({
       type: 'station',
-      stationRef: { section_id: section.id, station_index: firstStationIndex },
+      stationRef: { line_id: line.id, station_index: firstStationIndex },
     });
   };
 
@@ -1208,55 +1200,57 @@ function SectionDetail({ section, stations, totalProjectLength }: SectionDetailP
     setSource('detail-panel');
     setSelection({
       type: 'station',
-      stationRef: { section_id: section.id, station_index: lastStationIndex },
+      stationRef: { line_id: line.id, station_index: lastStationIndex },
     });
   };
 
-  const handleCenterOnSection = () => {
+  const handleCenterOnLine = () => {
     setSource('detail-panel');
-    triggerZoomToSection(section.id);
+    triggerZoomToLine(line.id);
   };
 
-  const handleEditSection = () => {
+  const handleEditLine = () => {
     setSource('detail-panel');
-    openDialog('edit-section', { sectionId: section.id });
+    openDialog('edit-line', { lineId: line.id });
   };
 
-  const sectionDisplayName = section.name ?? t('detailPanel.section.unnamed');
+  const labels = useIdentityLabels();
+  const lineDisplayName = labels.lineName(line.id);
 
   const centerButton = (
     <button
       type="button"
-      onClick={handleCenterOnSection}
+      onClick={handleCenterOnLine}
       className="p-1 text-text-secondary hover:text-text-primary rounded hover:bg-background-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
-      aria-label={t('detailPanel.section.center', { id: section.id, name: sectionDisplayName })}
-      data-testid="center-section-button"
+      aria-label={t('detailPanel.section.center', { name: lineDisplayName })}
+      data-testid="center-line-button"
     >
       <CenterLocateIcon />
     </button>
   );
 
   return (
-    <div className="h-full bg-panel overflow-auto" data-testid="section-detail">
+    <div className="h-full bg-panel overflow-auto" data-testid="line-detail">
       <Panel bare title={t('detailPanel.section.title')} headerActions={centerButton}>
         <div className="space-y-4">
-          {/* Section info */}
+          {/* Line info */}
           <div className="space-y-2">
-            <DetailRow label={t('common.labels.name')} value={section.name ?? t('detailPanel.section.unnamed')} />
+            <DetailRow label={t('common.labels.name')} value={lineDisplayName} />
             <DetailRow label={t('detailPanel.labels.color')} value={
               <div className="flex items-center gap-2">
                 <span
                   className="w-4 h-4 rounded"
-                  style={{ backgroundColor: section.color }}
+                  style={{ backgroundColor: line.color }}
                 />
-                <span>{section.color}</span>
+                <span>{line.color}</span>
               </div>
             } />
+            <LineSectionDetailRow line={line} />
           </div>
 
-          {/* Survey credit of every shot of the section */}
+          {/* Survey credit of every shot of the line */}
           <div className="pt-2 border-t border-border">
-            <CreditDetail targets={{ type: 'section', section_id: section.id }} credits={credits} scope="section" />
+            <CreditDetail targets={{ type: 'line', line_id: line.id }} credits={credits} scope="line" />
           </div>
 
           {/* Survey statistics */}
@@ -1265,7 +1259,7 @@ function SectionDetail({ section, stations, totalProjectLength }: SectionDetailP
               {t('detailPanel.section.statsTitle')}
             </h4>
             <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-              <StatCard label={t('detailPanel.section.totalLength')} value={`${formatFixed(sectionLength, undefined, precision.length)} ${t('common.units.meters')}`} />
+              <StatCard label={t('detailPanel.section.totalLength')} value={`${formatFixed(lineLength, undefined, precision.length)} ${t('common.units.meters')}`} />
               <StatCard label={t('detailPanel.section.shotCount')} value={formatNumber(shotCount)} />
               <StatCard label={t('detailPanel.section.avgShot')} value={avgShotLength === null ? '-' : `${formatFixed(avgShotLength, undefined, precision.length)} ${t('common.units.meters')}`} />
               {referenceCount > 0 && (
@@ -1273,7 +1267,7 @@ function SectionDetail({ section, stations, totalProjectLength }: SectionDetailP
               )}
             </div>
             {referenceLength > 0 && (
-              <p className="text-xs text-text-secondary" data-testid="section-reference-length-note">
+              <p className="text-xs text-text-secondary" data-testid="line-reference-length-note">
                 {t('detailPanel.section.referenceLengthNote', {
                   length: `${formatFixed(referenceLength, undefined, precision.length)} ${t('common.units.meters')}`,
                 })}
@@ -1282,7 +1276,7 @@ function SectionDetail({ section, stations, totalProjectLength }: SectionDetailP
           </div>
 
           {/* Depth range */}
-          {sectionStations.length > 0 && (
+          {lineStationCount > 0 && (
             <div className="space-y-2 pt-2 border-t border-border">
               <h4 className="text-xs font-medium text-text-secondary uppercase tracking-wide">
                 {t('detailPanel.section.depthRange')}
@@ -1295,7 +1289,7 @@ function SectionDetail({ section, stations, totalProjectLength }: SectionDetailP
           )}
 
           {/* Endpoints - first and last station links */}
-          {sectionStations.length > 0 && (
+          {lineStationCount > 0 && (
             <div className="space-y-2 pt-2 border-t border-border">
               <h4 className="text-xs font-medium text-text-secondary uppercase tracking-wide">
                 {t('detailPanel.section.endpoints')}
@@ -1303,48 +1297,51 @@ function SectionDetail({ section, stations, totalProjectLength }: SectionDetailP
               <div className="space-y-1 text-sm">
                 {hasSingleStation ? (
                   // Single station case
-                  <div className="flex justify-between">
-                    <span className="text-text-secondary">{t('detailPanel.section.onlyStation')}:</span>
+                  <LinkRow label={t('detailPanel.section.onlyStation')}>
                     <DetailLink
                       type="station"
-                      target={{ sectionId: section.id, position: firstStationPosition }}
-                      displayText={formatStationId(section.id, firstStationPosition)}
+                      target={{ lineId: line.id, position: firstStationPosition }}
+                      displayText={labels.station({ line_id: line.id, station_index: firstStationIndex })}
+                      fullText={labels.station({ line_id: line.id, station_index: firstStationIndex }, true)}
+                      pillLabel={labels.stationPill({ line_id: line.id, station_index: firstStationIndex })}
                       onSelect={handleSelectFirstStation}
                       isMissing={!firstStationExists}
                       onAnnounce={announceSelection}
-                      onHoverStart={() => setHoveredStation({ section_id: section.id, station_index: firstStationIndex })}
+                      onHoverStart={() => setHoveredStation({ line_id: line.id, station_index: firstStationIndex })}
                       onHoverEnd={() => setHoveredStation(null)}
                     />
-                  </div>
+                  </LinkRow>
                 ) : (
                   // Multiple stations case
                   <>
-                    <div className="flex justify-between">
-                      <span className="text-text-secondary">{t('detailPanel.section.firstStation')}:</span>
+                    <LinkRow label={t('detailPanel.section.firstStation')}>
                       <DetailLink
                         type="station"
-                        target={{ sectionId: section.id, position: firstStationPosition }}
-                        displayText={formatStationId(section.id, firstStationPosition)}
+                        target={{ lineId: line.id, position: firstStationPosition }}
+                        displayText={labels.station({ line_id: line.id, station_index: firstStationIndex })}
+                      fullText={labels.station({ line_id: line.id, station_index: firstStationIndex }, true)}
+                        pillLabel={labels.stationPill({ line_id: line.id, station_index: firstStationIndex })}
                         onSelect={handleSelectFirstStation}
                         isMissing={!firstStationExists}
                         onAnnounce={announceSelection}
-                        onHoverStart={() => setHoveredStation({ section_id: section.id, station_index: firstStationIndex })}
+                        onHoverStart={() => setHoveredStation({ line_id: line.id, station_index: firstStationIndex })}
                         onHoverEnd={() => setHoveredStation(null)}
                       />
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-text-secondary">{t('detailPanel.section.lastStation')}:</span>
+                    </LinkRow>
+                    <LinkRow label={t('detailPanel.section.lastStation')}>
                       <DetailLink
                         type="station"
-                        target={{ sectionId: section.id, position: lastStationPosition }}
-                        displayText={formatStationId(section.id, lastStationPosition)}
+                        target={{ lineId: line.id, position: lastStationPosition }}
+                        displayText={labels.station({ line_id: line.id, station_index: lastStationIndex })}
+                        fullText={labels.station({ line_id: line.id, station_index: lastStationIndex }, true)}
+                        pillLabel={labels.stationPill({ line_id: line.id, station_index: lastStationIndex })}
                         onSelect={handleSelectLastStation}
                         isMissing={!lastStationExists}
                         onAnnounce={announceSelection}
-                        onHoverStart={() => setHoveredStation({ section_id: section.id, station_index: lastStationIndex })}
+                        onHoverStart={() => setHoveredStation({ line_id: line.id, station_index: lastStationIndex })}
                         onHoverEnd={() => setHoveredStation(null)}
                       />
-                    </div>
+                    </LinkRow>
                   </>
                 )}
               </div>
@@ -1372,7 +1369,7 @@ function SectionDetail({ section, stations, totalProjectLength }: SectionDetailP
       </Panel>
 
       <div className="p-3 border-t border-border">
-        <Button size="sm" className="w-full" onClick={handleEditSection} disabled={editingBlocked} data-testid="section-edit-button">
+        <Button size="sm" className="w-full" onClick={handleEditLine} disabled={editingBlocked} data-testid="line-edit-button">
           {t('detailPanel.section.edit')}
         </Button>
       </div>
@@ -1389,6 +1386,12 @@ interface ProjectStatsProps {
 function ProjectStats({ project, stats, stations }: ProjectStatsProps) {
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
+  // Calculate depth range directly from SoA coords when backed by SurveyData
+  // (must stay above the early return to satisfy React's Rules of Hooks).
+  const { min: minDepth, max: maxDepth } = useMemo(
+    () => getStationDepthRange(stations),
+    [stations],
+  );
   if (!project || !stats) {
     return (
       <div className="p-4 text-center text-text-secondary">
@@ -1397,13 +1400,8 @@ function ProjectStats({ project, stats, stations }: ProjectStatsProps) {
     );
   }
 
-  // Calculate depth range from stations
-  const depths = stations.map((s) => s.coordinates.z);
-  const minDepth = depths.length > 0 ? Math.min(...depths) : 0;
-  const maxDepth = depths.length > 0 ? Math.max(...depths) : 0;
-
   // The survey date range over every shot, computed by the backend so a
-  // binary-loaded project's lazy sections are not materialized for it.
+  // binary-loaded project's lazy lines are not materialized for it.
   const earliestDate = stats.first_survey_date ?? null;
   const latestDate = stats.last_survey_date ?? null;
 
@@ -1451,9 +1449,15 @@ function ProjectStats({ project, stats, stations }: ProjectStatsProps) {
             <div className="grid grid-cols-2 gap-x-4 gap-y-1">
               <StatCard label={t('detailPanel.projectStats.totalLength')} value={`${formatFixed(stats.total_length, undefined, precision.length)} ${t('common.units.meters')}`} />
               <StatCard label={t('detailPanel.projectStats.penetration')} value={`${formatFixed(stats.penetration_distance, undefined, precision.length)} ${t('common.units.meters')}`} />
-              <StatCard label={t('detailPanel.projectStats.sections')} value={formatNumber(stats.section_count)} />
+              <StatCard label={t('detailPanel.projectStats.sections')} value={formatNumber(stats.line_count)} />
               <StatCard label={t('detailPanel.projectStats.shots')} value={formatNumber(stats.shot_count)} />
-              <StatCard label={t('detailPanel.projectStats.stations')} value={formatNumber(stats.station_count)} />
+              {/* A loop closure's hidden end is still a station point (RS 6). */}
+              <StatCard
+                label={t('detailPanel.projectStats.stations')}
+                value={formatNumber(stats.station_count)}
+                hint={t('detailPanel.projectStats.stationsHint')}
+                testId="project-stats-stations"
+              />
               {stats.loop_count > 0 && (
                 <StatCard label={t('detailPanel.projectStats.loops')} value={formatNumber(stats.loop_count)} />
               )}
@@ -1495,13 +1499,16 @@ function ProjectStats({ project, stats, stations }: ProjectStatsProps) {
             </div>
           )}
 
-          {/* Merges and datums */}
+          {/* Junctions and datums. A junction is one station shared by
+              several lines (the file summary counts it once), so this counts
+              stations, not the wire's merge pairs: a Split Line Here adds a
+              junction and no station (review finding UX-8). */}
           <div className="space-y-2 pt-2 border-t border-border">
             <h4 className="text-xs font-medium text-text-secondary uppercase tracking-wide">
               {t('detailPanel.projectStats.connections')}
             </h4>
             <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-              <StatCard label={t('detailPanel.projectStats.stationMerges')} value={formatNumber(project.station_merges.length)} />
+              <StatCard label={t('detailPanel.projectStats.junctions')} value={formatNumber(stats.junction_count)} />
               <StatCard label={t('detailPanel.projectStats.zeroDatums')} value={formatNumber(project.zero_datums.length)} />
             </div>
           </div>
@@ -1515,16 +1522,19 @@ function ProjectStats({ project, stats, stations }: ProjectStatsProps) {
 }
 
 interface ClosuresSectionProps {
+  /** The station the details show: Remove Closure names each closure by its other end. */
+  anchor: StationRef;
   closures: ClosureRef[];
   loopClosures: LoopClosure[];
   stations: Station[];
-  onSelectStation: (ref: { section_id: number; station_index: number }) => void;
+  onSelectStation: (ref: { line_id: number; station_index: number }) => void;
   onAnnounce: (message: string) => void;
-  onHoverStart: (ref: { section_id: number; station_index: number }) => void;
+  onHoverStart: (ref: { line_id: number; station_index: number }) => void;
   onHoverEnd: () => void;
 }
 
 function ClosuresSection({
+  anchor,
   closures,
   loopClosures,
   stations,
@@ -1534,55 +1544,48 @@ function ClosuresSection({
   onHoverEnd,
 }: ClosuresSectionProps) {
   const { t } = useTranslation();
-  const removeLoopClosure = useProjectStore((s) => s.removeLoopClosure);
+  const labels = useIdentityLabels();
+  const prose = useProse();
   const editingBlocked = useEditingBlocked();
   const precision = useDecimalPrecision();
   const [expanded, setExpanded] = useState(true);
   const [removingClosureId, setRemovingClosureId] = useState<bigint | null>(null);
   const contentId = 'closures-section-content';
 
-  // Precompute station existence set for O(1) lookups
-  const stationKeySet = useMemo(() => {
-    const keys = new Set<string>();
-    for (const s of stations) {
-      keys.add(`${s.station_ref.section_id}:${s.station_ref.station_index}`);
-    }
-    return keys;
-  }, [stations]);
+  const stationExists = (ref: { line_id: number; station_index: number }): boolean =>
+    hasStation(stations, ref.line_id, ref.station_index);
 
-  const stationExists = (ref: { section_id: number; station_index: number }): boolean => {
-    return stationKeySet.has(`${ref.section_id}:${ref.station_index}`);
-  };
-
-  // Precompute loop closures map for O(1) lookups
+  // Precompute loop closures map for O(1) lookups (keyed canonically so
+  // number and bigint closure ids match by value).
   const closureMap = useMemo(() => {
-    const map = new Map<bigint, LoopClosure>();
+    const map = new Map<string, LoopClosure>();
     for (const lc of loopClosures) {
-      map.set(lc.id, lc);
+      map.set(closureIdKey(lc.id), lc);
     }
     return map;
   }, [loopClosures]);
 
-  // Group closures by closure_id and sort deterministically
+  // Group closures by canonical closure_id and sort deterministically
   const sortedGroups = useMemo(() => {
-    const grouped = new Map<bigint, ClosureRef[]>();
+    const grouped = new Map<string, { closureId: bigint; refs: ClosureRef[] }>();
     for (const c of closures) {
-      const existing = grouped.get(c.closure_id);
+      const key = closureIdKey(c.closure_id);
+      const existing = grouped.get(key);
       if (existing) {
-        existing.push(c);
+        existing.refs.push(c);
       } else {
-        grouped.set(c.closure_id, [c]);
+        grouped.set(key, { closureId: c.closure_id, refs: [c] });
       }
     }
 
     // Sort: direct closures first, then transitive; tiebreak by closure_id ascending
-    return Array.from(grouped.entries()).sort(([idA, refsA], [idB, refsB]) => {
-      const aHasDirect = refsA.some((r) => !r.is_transitive);
-      const bHasDirect = refsB.some((r) => !r.is_transitive);
+    return Array.from(grouped.entries()).sort(([, groupA], [, groupB]) => {
+      const aHasDirect = groupA.refs.some((r) => !r.is_transitive);
+      const bHasDirect = groupB.refs.some((r) => !r.is_transitive);
       if (aHasDirect && !bHasDirect) return -1;
       if (!aHasDirect && bHasDirect) return 1;
-      if (idA < idB) return -1;
-      if (idA > idB) return 1;
+      if (groupA.closureId < groupB.closureId) return -1;
+      if (groupA.closureId > groupB.closureId) return 1;
       return 0;
     });
   }, [closures]);
@@ -1591,7 +1594,9 @@ function ClosuresSection({
     trackContextMenuAction('remove-closure', 'detail-panel');
     setRemovingClosureId(closureId);
     try {
-      await removeLoopClosure(closureId);
+      // Asks first when its hidden end comes back or a name would repeat
+      // (RS 7); otherwise removes it at once.
+      await removeClosureAsking(closureId, anchor);
     } finally {
       setRemovingClosureId(null);
     }
@@ -1614,9 +1619,8 @@ function ClosuresSection({
       </button>
       {expanded && (
         <div className="mt-1 space-y-2" id={contentId} data-testid="closures-section-content">
-          {sortedGroups.map(([closureId, refs]) => {
-            const closureIdLabel = closureId.toString();
-            const closure = closureMap.get(closureId);
+          {sortedGroups.map(([closureIdLabel, { closureId, refs }]) => {
+            const closure = closureMap.get(closureIdLabel);
             const directRefs = refs.filter((r) => !r.is_transitive);
             const transitiveRefs = refs.filter((r) => r.is_transitive);
 
@@ -1634,8 +1638,10 @@ function ClosuresSection({
                             {i > 0 && ', '}
                             <DetailLink
                               type="station"
-                              target={{ sectionId: ref.station_ref.section_id, position: ref.station_ref.station_index }}
-                              displayText={formatStationId(ref.station_ref.section_id, ref.station_ref.station_index)}
+                              target={{ lineId: ref.station_ref.line_id, position: ref.station_ref.station_index }}
+                              displayText={labels.station(ref.station_ref, true)}
+                              pillLabel={labels.stationPill(ref.station_ref)}
+                              pillContext={labels.lineName(ref.station_ref.line_id)}
                               onSelect={() => onSelectStation(ref.station_ref)}
                               isMissing={!stationExists(ref.station_ref)}
                               onAnnounce={onAnnounce}
@@ -1654,8 +1660,10 @@ function ClosuresSection({
                             {i > 0 && ', '}
                             <DetailLink
                               type="station"
-                              target={{ sectionId: ref.station_ref.section_id, position: ref.station_ref.station_index }}
-                              displayText={formatStationId(ref.station_ref.section_id, ref.station_ref.station_index)}
+                              target={{ lineId: ref.station_ref.line_id, position: ref.station_ref.station_index }}
+                              displayText={labels.station(ref.station_ref, true)}
+                              pillLabel={labels.stationPill(ref.station_ref)}
+                              pillContext={labels.lineName(ref.station_ref.line_id)}
                               onSelect={() => onSelectStation(ref.station_ref)}
                               isMissing={!stationExists(ref.station_ref)}
                               onAnnounce={onAnnounce}
@@ -1667,8 +1675,10 @@ function ClosuresSection({
                                 {t('detailPanel.closures.viaPrefix')}
                                 <DetailLink
                                   type="station"
-                                  target={{ sectionId: ref.via_station.section_id, position: ref.via_station.station_index }}
-                                  displayText={formatStationId(ref.via_station.section_id, ref.via_station.station_index)}
+                                  target={{ lineId: ref.via_station.line_id, position: ref.via_station.station_index }}
+                                  displayText={labels.station(ref.via_station!, true)}
+                              pillLabel={labels.stationPill(ref.via_station!)}
+                              pillContext={labels.lineName(ref.via_station.line_id)}
                                   onSelect={() => onSelectStation(ref.via_station!)}
                                   isMissing={!stationExists(ref.via_station)}
                                   onAnnounce={onAnnounce}
@@ -1690,9 +1700,9 @@ function ClosuresSection({
                     }}
                     className="p-1 rounded text-text-secondary hover:text-error hover:bg-error-10 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset disabled:opacity-50 disabled:cursor-not-allowed"
                     title="Remove Closure"
-                    aria-label={`Remove closure ${closureIdLabel}`}
+                    aria-label={refs[0] ? `Remove closure with ${labels.station(refs[0].station_ref, true)}` : 'Remove closure'}
                     data-testid={`detail-remove-closure-${closureIdLabel}`}
-                    disabled={editingBlocked || !closure || removingClosureId === closureId}
+                    disabled={editingBlocked || !closure || sameClosureId(removingClosureId, closureId)}
                   >
                     <LinkOffIcon size={14} />
                   </button>
@@ -1706,8 +1716,18 @@ function ClosuresSection({
                     })}
                   </div>
                 ) : (
-                  <div className="text-xs text-text-secondary" data-testid={`closure-metrics-${closureId}`}>
+                  <div className="text-xs text-text-secondary" data-testid={`closure-metrics-${closureIdLabel}`}>
                     {t('detailPanel.closures.unavailable')}
+                  </div>
+                )}
+                {closure?.archived && (
+                  <div className="text-xs text-text-secondary" data-testid={`closure-archive-${closureIdLabel}`}>
+                    <Prose
+                      text={t('detailPanel.closures.archives', {
+                        hidden: prose.identity(closure.archived.station),
+                        shown: prose.identity(closure.archived.shown_as),
+                      })}
+                    />
                   </div>
                 )}
               </div>

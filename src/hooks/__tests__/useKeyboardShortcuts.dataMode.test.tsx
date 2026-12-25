@@ -19,7 +19,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn().mockResolvedValue({}),
 }));
 
-const STATION_SELECTION = { type: 'station' as const, stationRef: { section_id: 0, station_index: 1 } };
+const STATION_SELECTION = { type: 'station' as const, stationRef: { line_id: 0, station_index: 1 } };
 const undo = vi.fn();
 const redo = vi.fn();
 
@@ -114,7 +114,7 @@ describe('map-selection keys in Data', () => {
   });
 
   it('Ctrl+A does not select every map station while the pane is closed', () => {
-    useProjectStore.setState({ stations: [{ station_ref: { section_id: 0, station_index: 0 } }] } as never);
+    useProjectStore.setState({ stations: [{ station_ref: { line_id: 0, station_index: 0 } }] } as never);
     useUIStore.setState({ showStations: true, multiSelection: [] });
     renderHook(() => useKeyboardShortcuts());
     press({ key: 'a', ctrlKey: true });

@@ -489,7 +489,11 @@ mod tests {
                 ],
             ),
         ]);
-        let pulled = run(&mut device).unwrap();
+        // The pause must exceed settle, but this test is not measuring idle
+        // expiry. Allow for the OS waking the fake device later than requested.
+        let mut limits = FAST;
+        limits.data.idle = Duration::from_secs(2);
+        let pulled = pull(&mut device, &limits, &AtomicBool::new(false), &mut |_| {}).unwrap();
         let mut expected = first;
         expected.push(3);
         assert_eq!(pulled.data, expected);

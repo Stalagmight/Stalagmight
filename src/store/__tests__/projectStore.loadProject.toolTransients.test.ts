@@ -53,15 +53,14 @@ describe('projectStore.loadProject tool-transient wiring (#275 B1)', () => {
         location: null,
         created_at: new Date().toISOString(),
         modified_at: new Date().toISOString(),
-        sections: [],
+        lines: [],
         station_merges: [],
         zero_datums: [],
         loop_closures: [],
         file_path: '/mock/loaded.stalx',
-        next_section_id: 1,
-        section_offsets: {},
+        next_line_id: 1,
         imported_file_hashes: [],
-        imported_section_hashes: [],
+        imported_line_hashes: [],
         next_closure_id: 1n,
       },
       stations: [],
@@ -75,7 +74,7 @@ describe('projectStore.loadProject tool-transient wiring (#275 B1)', () => {
       displaySettings: {
         showStations: true,
         showShots: true,
-        showSectionNames: true,
+        showLineNames: true,
         showStationLabels: false,
         showStationNames: false,
         showShotData: false,
@@ -90,6 +89,7 @@ describe('projectStore.loadProject tool-transient wiring (#275 B1)', () => {
         showShotComments: false,
         gridSpacing: 10,
         geometryMode: 'measured',
+        hiddenSections: [],
       } satisfies DisplaySettings,
     });
 
@@ -115,7 +115,7 @@ describe('projectStore.loadProject tool-transient wiring (#275 B1)', () => {
     useUIStore.setState({
       activeTool: 'merge',
       moveCommentSource: null,
-      mergeStationA: { section_id: 4, station_index: 2 },
+      mergeStationA: { line_id: 4, station_index: 2 },
       mergeStationB: null,
       commentTarget: null,
     });
@@ -141,5 +141,18 @@ describe('projectStore.loadProject tool-transient wiring (#275 B1)', () => {
     expect(after.exportType).toBe('image');
     expect(after.dataFormat).toBe('csv');
     expect(after.imageOptions).toEqual(DEFAULT_IMAGE_OPTIONS);
+  });
+
+  // Demo finding I-12: the data table is keyed on `projectOpenGeneration`, so
+  // every committed load must move it - and a refresh of the same project must
+  // not, or every edit would throw the user's table position away.
+  // Injection: dropping `projectOpenGeneration` from the load's `set` fails it.
+  it('moves the project-open generation on a load, not on a refresh', async () => {
+    const before = useProjectStore.getState().projectOpenGeneration;
+    await useProjectStore.getState().loadProject('/mock/loaded.stalx');
+    const loaded = useProjectStore.getState().projectOpenGeneration;
+    expect(loaded).toBeGreaterThan(before);
+    useProjectStore.setState((s) => ({ projectTreeGeneration: s.projectTreeGeneration + 1 }));
+    expect(useProjectStore.getState().projectOpenGeneration).toBe(loaded);
   });
 });

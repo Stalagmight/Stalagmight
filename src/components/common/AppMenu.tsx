@@ -23,11 +23,14 @@ import { useProjectStore } from '../../store/projectStore';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
 import { formatShortcut, isMac } from '../../utils/shortcuts';
+import { showBlockedNotice } from '../../utils/blockedNotice';
 import { IconButton } from './Button';
 import { MenuRow, MenuSeparator } from './MenuRow';
 import { MenuIcon, ChevronRightIcon, CheckIcon } from './icons';
+import { positionSubmenuFlyout } from '../../utils/menuPosition';
 
 export interface AppMenuItem {
+  title?: string;
   /** Stable id; doubles as the data-testid suffix for the row. */
   id: string;
   label: string;
@@ -41,8 +44,11 @@ export interface AppMenuItem {
   action?: string;
   onClick?: () => void;
   disabled?: boolean;
-  /** Native tooltip on the row (e.g. why it is disabled). */
-  title?: string;
+  /** Why the row is disabled, for a row a read-only state turned off: shown in
+   *  the app's tooltip on hover, and a click shows it as the blocked-edit
+   *  notice (`showBlockedNotice`) instead of doing nothing (demo finding N-12).
+   *  Ignored while the row is enabled. */
+  disabledReason?: string;
   separator?: boolean;
   /** When set, renders an on/off check on the right (a toggle item). */
   checked?: boolean;
@@ -82,6 +88,8 @@ interface Pos {
   left: number;
   /** Cap so a tall menu fits the viewport and scrolls instead of overflowing. */
   maxHeight: number;
+  /** Cap so a wide menu never overflows a narrow viewport. */
+  maxWidth: number;
 }
 
 /** Gap (px) kept between the menu and the viewport edges / the trigger. */
@@ -215,9 +223,10 @@ export function AppMenu({
     }
     const el = menuRef.current;
     if (!el) return;
-    const height = el.getBoundingClientRect().height;
-    const spaceBelow = window.innerHeight - triggerRect.bottom - TRIGGER_GAP - VIEWPORT_MARGIN;
-    const spaceAbove = triggerRect.top - TRIGGER_GAP - VIEWPORT_MARGIN;
+    const rect = el.getBoundingClientRect();
+    const height = Math.max(rect.height, el.scrollHeight);
+    const spaceBelow = Math.max(0, window.innerHeight - triggerRect.bottom - TRIGGER_GAP - VIEWPORT_MARGIN);
+    const spaceAbove = Math.max(0, triggerRect.top - TRIGGER_GAP - VIEWPORT_MARGIN);
     // Open downward if it fits there, or if below has at least as much room.
     const openDown = height <= spaceBelow || spaceBelow >= spaceAbove;
     let top: number;
@@ -229,15 +238,18 @@ export function AppMenu({
       maxHeight = spaceAbove;
       top = triggerRect.top - TRIGGER_GAP - Math.min(height, maxHeight);
     }
-    setMenuPos({ top: Math.max(VIEWPORT_MARGIN, top), left: triggerRect.left, maxHeight });
+    const maxWidth = Math.max(0, window.innerWidth - VIEWPORT_MARGIN * 2);
+    const shownWidth = Math.min(rect.width, maxWidth);
+    const left = Math.max(VIEWPORT_MARGIN, Math.min(triggerRect.left, window.innerWidth - VIEWPORT_MARGIN - shownWidth));
+    setMenuPos({ top: Math.max(VIEWPORT_MARGIN, top), left, maxHeight, maxWidth });
     // `items` is a dependency so that if the menu's content height changes while
     // it stays open (a future variable-height row), the side/maxHeight cap is
     // recomputed against the new height instead of staying stale. Both callers
     // memoize their items array, so this doesn't re-run on unrelated renders.
   }, [isOpen, triggerRect, items]);
 
-  // Position the submenu flyout to the right of its parent row (flip left / clamp),
-  // also capping its height to the viewport so a long submenu scrolls.
+  // Position the submenu flyout beside its parent row (flipping/clamping on
+  // both axes via the shared helper) and capping height so a long submenu scrolls.
   useLayoutEffect(() => {
     if (!openSubmenuId || !submenuParentRect) {
       setSubmenuPos(null);
@@ -246,17 +258,13 @@ export function AppMenu({
     const el = submenuRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    let left = submenuParentRect.right - 2;
-    if (left + rect.width > window.innerWidth) {
-      left = Math.max(0, submenuParentRect.left - rect.width + 2);
-    }
-    const maxHeight = window.innerHeight - VIEWPORT_MARGIN * 2;
-    const shownHeight = Math.min(rect.height, maxHeight);
-    let top = submenuParentRect.top;
-    if (top + shownHeight > window.innerHeight - VIEWPORT_MARGIN) {
-      top = Math.max(VIEWPORT_MARGIN, window.innerHeight - VIEWPORT_MARGIN - shownHeight);
-    }
-    setSubmenuPos({ top, left, maxHeight });
+    const pos = positionSubmenuFlyout(
+      submenuParentRect,
+      { width: rect.width, height: Math.max(rect.height, el.scrollHeight) },
+      { width: window.innerWidth, height: window.innerHeight },
+      { margin: VIEWPORT_MARGIN },
+    );
+    setSubmenuPos({ top: pos.top, left: pos.left, maxHeight: pos.maxHeight, maxWidth: pos.maxWidth });
   }, [openSubmenuId, submenuParentRect]);
 
   // Focus the active row (submenu takes precedence when open).
@@ -439,7 +447,10 @@ export function AppMenu({
         aria-expanded={hasSubmenu ? openSubmenuId === item.id : undefined}
         aria-disabled={item.disabled || undefined}
         onClick={() => {
-          if (item.disabled) return;
+          if (item.disabled) {
+            if (item.disabledReason !== undefined) showBlockedNotice(item.disabledReason);
+            return;
+          }
           if (hasSubmenu) {
             if (openSubmenuId === item.id) closeSubmenu();
             else openSubmenu(item);
@@ -465,6 +476,7 @@ export function AppMenu({
         icon={item.icon}
         showIcons={showIcons}
         iconStyle={item.iconColor ? { color: item.iconColor } : undefined}
+        reason={item.disabled ? item.disabledReason : undefined}
         className={variantClass}
       >
         {hasSubmenu ? (
@@ -489,6 +501,7 @@ export function AppMenu({
         left: menuPos.left,
         zIndex: 9999,
         visibility: 'visible',
+        maxWidth: menuPos.maxWidth,
         maxHeight: menuPos.maxHeight,
         overflowY: 'auto',
       }
@@ -498,6 +511,7 @@ export function AppMenu({
         position: 'fixed',
         top: 0,
         left: triggerRect?.left ?? 0,
+        maxWidth: `calc(100vw - ${VIEWPORT_MARGIN * 2}px)`,
         zIndex: 9999,
         visibility: 'hidden',
         pointerEvents: 'none',
@@ -511,6 +525,7 @@ export function AppMenu({
         left: submenuPos.left,
         zIndex: 9999,
         visibility: 'visible',
+        maxWidth: submenuPos.maxWidth,
         maxHeight: submenuPos.maxHeight,
         overflowY: 'auto',
       }
@@ -518,6 +533,7 @@ export function AppMenu({
         position: 'fixed',
         top: submenuParentRect?.top ?? 0,
         left: submenuParentRect?.right ?? 0,
+        maxWidth: `calc(100vw - ${VIEWPORT_MARGIN * 2}px)`,
         zIndex: 9999,
         visibility: 'hidden',
         pointerEvents: 'none',

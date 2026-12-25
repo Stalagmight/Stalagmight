@@ -14,7 +14,17 @@ $env:STALAGMIGHT_TEST_MANIFEST = '1'
 $env:LIBSQLITE3_FLAGS = '-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_OMIT_LOAD_EXTENSION'
 if (-not $env:TELEMETRY_ENDPOINT) { $env:TELEMETRY_ENDPOINT = 'http://localhost/dummy' }
 
-cargo test --workspace --manifest-path src-tauri/Cargo.toml --features telemetry @args
+$workspace = @('--workspace', '--manifest-path', 'src-tauri/Cargo.toml', '--features', 'telemetry')
+# Only the manual benchmark opts in. Keep the Windows manifest setup above
+# for both runners, and run doctests explicitly with nextest.
+if ($env:STALAGMIGHT_CI_TEST_RUNNER -eq 'nextest') {
+    cargo nextest run @workspace --no-fail-fast @args
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    cargo test @workspace --doc
+    exit $LASTEXITCODE
+}
+
+cargo test @workspace @args
 # $ErrorActionPreference does not stop on native-command failure (that needs
 # $PSNativeCommandUseErrorActionPreference, PS 7.3+), so propagate explicitly -
 # otherwise a later success would mask a red workspace run.

@@ -1,16 +1,26 @@
 //! Native Stalagmight downloads and cache installation.
+//!
+//! Every download is read into memory and checked before anything is replaced
+//! (`speleodb_cache_install::PreparedDownload`): a version 2 file decoded, a
+//! legacy SQLite revision migrated, the link and the history rule applied. The
+//! cache file a pull or a fast-forward installs is always version 2.
 use super::speleodb::{local_dto, validate_project_id};
 use super::speleodb_cache::{
-    preserved_undo_mode, restore_display_settings, InheritedUndo, LocalEditsPolicy,
+    read_cache_file, CacheFile, InheritedUndo, LocalEditsPolicy, OpenProjectToken,
 };
+use super::speleodb_cache_install::ShownLocalEdits;
 use super::speleodb_cached::copy_recorded_for_other_account;
+use super::speleodb_discard::no_unique_tip;
+use super::speleodb_lock_loss::holder_of;
+use super::speleodb_push::head_with_empty_retry;
 use super::speleodb_revisions::validate_hexsha;
 use super::AppState;
+use crate::persistence::stalx_v2::DecodeOptions;
+use crate::speleodb::auth::same_server;
 use crate::speleodb::contract::{dto_for_error, Endpoint};
 use crate::speleodb::models::SpeleoProjectSummary;
 use crate::speleodb::{
     client, sync, SpeleoDbError, SpeleoErrorDto, SpeleoOpenResult, SpeleoReadOnlyOpen,
-    TransportCause,
 };
 pub(super) fn usable_tip(tip: Option<String>, project_id: &str) -> Option<String> {
     let sha = tip?;
@@ -26,15 +36,39 @@ pub(super) fn usable_tip(tip: Option<String>, project_id: &str) -> Option<String
     None
 }
 
+/// The largest single value an untrusted legacy (SQLite) download may hold, and
+/// the deadline its SQLite reads run under (the revision undo-mode probe).
 pub(super) const DOWNLOADED_VALUE_LIMIT: i32 = 64 * 1024 * 1024;
 pub(super) const DOWNLOADED_PROCESSING_DEADLINE: std::time::Duration =
     std::time::Duration::from_secs(30);
 
-const DOWNLOADED_LIMITS: (i32, std::time::Duration) =
-    (DOWNLOADED_VALUE_LIMIT, DOWNLOADED_PROCESSING_DEADLINE);
+/// The decoder's limits for a downloaded version 2 file: the decoder's count
+/// caps, and no file larger than an untrusted download may be.
+pub(super) fn download_decode_options() -> DecodeOptions {
+    DecodeOptions {
+        max_file_bytes: DOWNLOADED_VALUE_LIMIT.unsigned_abs().into(),
+        ..DecodeOptions::default()
+    }
+}
+
+/// How an in-place reload of the open project from SpeleoDB may commit
+/// ([`AppState::speleodb_fast_forward`]).
+pub(super) struct ReloadTransition {
+    /// What it may do to un-uploaded local work.
+    pub(super) policy: LocalEditsPolicy,
+    /// The session generation the caller read the open link under.
+    pub(super) generation: u64,
+    /// The exact project the user's discard was agreed to over (#303, #840 S7):
+    /// an edit or a reopen since refuses with `SessionMoved` before the download
+    /// replaces anything. `None` protects the project as it is when the reload
+    /// starts.
+    pub(super) consent: Option<OpenProjectToken>,
+    /// Whether an open edit session goes on over the reload.
+    pub(super) carry_editing: bool,
+}
 
 struct DownloadOptions {
-    limits: (i32, std::time::Duration),
+    limits: DecodeOptions,
     /// The session generation the download was reserved under. The install refuses
     /// once a newer open or login has moved it (`replace_cache_for_session`).
     generation: u64,
@@ -42,37 +76,59 @@ struct DownloadOptions {
 impl DownloadOptions {
     fn for_session(generation: u64) -> Self {
         Self {
-            limits: DOWNLOADED_LIMITS,
+            limits: download_decode_options(),
             generation,
         }
     }
 }
 
-/// A connection failure is the only reason to open a cache instead of downloading.
-/// Never use cache availability to bypass access denial or invalid server content.
+/// A download that got no complete reply is the only reason to open a cache
+/// instead of downloading: the connection could not be made, the name did not
+/// resolve, the time ran out, or the connection closed or reset before the whole
+/// reply arrived ([`crate::speleodb::TransportCause::got_no_reply`], F1). Never use
+/// cache availability to bypass access denial or invalid server content: a status,
+/// a reply the app cannot read, a TLS failure and an unclassified transport
+/// failure all report the error.
+///
+/// `tip` is the latest revision the history read before the download named, when
+/// it answered. Then SpeleoDB was reached and the download alone was lost, so the
+/// open says what it knows (`newer_on_server`) instead of calling SpeleoDB
+/// unreachable: whether the copy holds that revision or is behind it
+/// (F1-transport-5).
+///
+/// The copy must be this project's, from the server the session is on.
 fn offline_open_result(
     dest: &std::path::Path,
     endpoint: &str,
     project_id: &str,
     error: &SpeleoDbError,
+    tip: Option<&str>,
 ) -> Option<SpeleoOpenResult> {
-    if !matches!(
-        error,
-        SpeleoDbError::Transport {
-            cause: TransportCause::Refused | TransportCause::Timeout | TransportCause::Dns,
-            ..
-        }
-    ) {
+    let SpeleoDbError::Transport { cause, .. } = error else {
+        return None;
+    };
+    if !cause.got_no_reply() {
         return None;
     }
-    let db = crate::persistence::Database::open_for_metadata(dest).ok()?;
-    let link = db.load_speleo_link().ok()??;
-    if link.project_id != project_id || link.endpoint != endpoint {
+    let CacheFile::Read {
+        link: Some(link), ..
+    } = read_cache_file(dest)
+    else {
+        return None;
+    };
+    if link.project_id != project_id || !same_server(&link.endpoint, endpoint) {
         return None;
     }
+    let newer_on_server = tip.map(|tip| {
+        !link
+            .base_commit_sha
+            .as_deref()
+            .is_some_and(|base| base.eq_ignore_ascii_case(tip))
+    });
     Some(SpeleoOpenResult {
         local_path: dest.to_string_lossy().into_owned(),
         offline: Some(true),
+        newer_on_server,
         has_unpushed_edits: Some(link.has_unpushed_edits),
         read_only: None,
         other_owner: None,
@@ -126,14 +182,19 @@ fn signed_out_open_result(
     project_id: &str,
     reason: SpeleoReadOnlyOpen,
 ) -> Option<SpeleoOpenResult> {
-    let db = crate::persistence::Database::open_for_metadata(dest).ok()?;
-    let link = db.load_speleo_link().ok()??;
+    let CacheFile::Read {
+        link: Some(link), ..
+    } = read_cache_file(dest)
+    else {
+        return None;
+    };
     if link.project_id != project_id {
         return None;
     }
     Some(SpeleoOpenResult {
         local_path: dest.to_string_lossy().into_owned(),
         offline: None,
+        newer_on_server: None,
         has_unpushed_edits: Some(link.has_unpushed_edits),
         read_only: Some(reason),
         other_owner: None,
@@ -144,12 +205,25 @@ impl AppState {
     pub fn speleodb_list_projects(&self) -> Result<Vec<SpeleoProjectSummary>, SpeleoErrorDto> {
         let (endpoint, token) = self.speleodb_active_token().map_err(local_dto)?;
         let insecure_http = self.speleodb_insecure_http();
+        let watches = self.speleodb_watch_account_locks(&endpoint, &token);
         let projects = self
             .speleodb_handle_auth(
                 Endpoint::ListProjects,
+                (&endpoint, &token),
                 client::list_projects(&endpoint, &token, insecure_http),
             )
             .map_err(|e| dto_for_error(Endpoint::ListProjects, &e))?;
+        // The listing says who holds each project's lock, closed ones included, so it
+        // settles this run's claims too (`speleodb_lock_loss`). A project it leaves
+        // out, or whose lock it could not read, says nothing.
+        for watch in &watches {
+            if let Some(project) = projects
+                .iter()
+                .find(|project| watch.is_about(&project.id) && !project.lock_unreadable)
+            {
+                self.speleodb_settle_lock_watch(watch, holder_of(project));
+            }
+        }
         Ok(projects
             .into_iter()
             .map(SpeleoProjectSummary::from_project)
@@ -166,19 +240,29 @@ impl AppState {
             project_name,
             latest_commit_sha,
             LocalEditsPolicy::Protect,
+            None,
         )
     }
+    /// The refused open's "Discard my changes". `shown_edit_at` is the edit time
+    /// the prompt showed (`UnpushedLocalEdits::last_edit_at`): the agreement covers
+    /// that work and no later edit, so a copy edited since refuses again
+    /// (`WouldDiscardLocalEdits`, with what it holds now) and the user is asked
+    /// about it (#840 S7).
     pub fn speleodb_open_project_discarding_local(
         &self,
         project_id: String,
         project_name: String,
         latest_commit_sha: Option<String>,
+        shown_edit_at: Option<String>,
     ) -> Result<SpeleoOpenResult, SpeleoErrorDto> {
         self.speleodb_pull_project(
             project_id,
             project_name,
             latest_commit_sha,
             LocalEditsPolicy::Discard,
+            Some(ShownLocalEdits {
+                last_edit_at: shown_edit_at,
+            }),
         )
     }
     fn speleodb_pull_project(
@@ -187,10 +271,18 @@ impl AppState {
         project_name: String,
         latest_commit_sha: Option<String>,
         policy: LocalEditsPolicy,
+        shown: Option<ShownLocalEdits>,
     ) -> Result<SpeleoOpenResult, SpeleoErrorDto> {
         validate_project_id(&project_id).map_err(local_dto)?;
         let dest = self.speleodb_cache_path(&project_id).map_err(local_dto)?;
-        self.speleodb_pull_project_to(&dest, project_id, project_name, latest_commit_sha, policy)
+        self.speleodb_pull_project_to(
+            &dest,
+            project_id,
+            project_name,
+            latest_commit_sha,
+            policy,
+            shown,
+        )
     }
 
     /// [`Self::speleodb_pull_project`] into an explicit cache path (`project_id`
@@ -202,6 +294,7 @@ impl AppState {
         project_name: String,
         latest_commit_sha: Option<String>,
         policy: LocalEditsPolicy,
+        shown: Option<ShownLocalEdits>,
     ) -> Result<SpeleoOpenResult, SpeleoErrorDto> {
         let generation = self.reserve_download_generation();
         let dest = dest.to_path_buf();
@@ -217,17 +310,39 @@ impl AppState {
         };
         let insecure_http = self.speleodb_insecure_http();
 
+        // Checked once, here: the reservation above shut the edit gate, so no edit
+        // can follow, and any open or login after it makes the install stale.
+        // `command_lock` waits out an edit that passed the gate before it: an edit
+        // stamps its time after releasing `project`, still inside its command.
+        if let Some(shown) = shown.as_ref() {
+            let _commands = self
+                .command_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.guard_shown_local_edits(&project_id, &dest, shown)
+                .map_err(|e| name_other_owner(local_dto(e), &dest, &endpoint, &email))?;
+        }
+
         // Download first so offline opens can recover unsynced cached work too.
         // install_linked_download_with_limits still refuses to replace unpushed edits.
 
-        let tip = match self.speleodb_handle_auth(
-            Endpoint::GetProject,
-            client::get_revisions(&endpoint, &token, insecure_http, &project_id),
-        ) {
-            Ok(history) => usable_tip(
-                sync::tip_of(&history.commits).map(str::to_owned),
+        let history = if policy == LocalEditsPolicy::Discard {
+            self.speleodb_history_to_discard_for(
+                (&endpoint, &token, insecure_http),
                 &project_id,
-            ),
+                &dest,
+            )
+        } else {
+            self.speleodb_handle_auth(
+                Endpoint::GetProject,
+                (&endpoint, &token),
+                client::get_revisions(&endpoint, &token, insecure_http, &project_id),
+            )
+            .map(|history| sync::tip_of(&history.commits).map(str::to_owned))
+        };
+        let tip = match history {
+            Ok(tip) => usable_tip(tip, &project_id),
+            Err(e @ SpeleoDbError::NoSingleLatestRevision) => return Err(local_dto(e)),
             Err(
                 e @ SpeleoDbError::Status {
                     status: 401 | 403 | 404,
@@ -237,6 +352,12 @@ impl AppState {
                 if let Some(expired) = self.session_expired_open(&dest, &project_id, &e, policy) {
                     return Ok(expired);
                 }
+                return Err(dto_for_error(Endpoint::GetProject, &e));
+            }
+            // Another account signed in meanwhile: this open is over, and its
+            // rejected token is not worth a download.
+            Err(e @ SpeleoDbError::SessionMoved) => return Err(local_dto(e)),
+            Err(e) if policy == LocalEditsPolicy::Discard => {
                 return Err(dto_for_error(Endpoint::GetProject, &e));
             }
             Err(e) => {
@@ -271,6 +392,7 @@ impl AppState {
         }
         let download = self.speleodb_handle_auth(
             Endpoint::DownloadStalx,
+            (&endpoint, &token),
             match tip.as_deref() {
                 Some(sha) => client::download_stalx_at_hash(
                     &endpoint,
@@ -286,7 +408,8 @@ impl AppState {
             Ok(native) => native,
             Err(error) => {
                 if policy == LocalEditsPolicy::Protect {
-                    if let Some(cached) = offline_open_result(&dest, &endpoint, &project_id, &error)
+                    if let Some(cached) =
+                        offline_open_result(&dest, &endpoint, &project_id, &error, tip.as_deref())
                     {
                         return Ok(other_accounts_work_read_only(
                             cached, &dest, &endpoint, &email,
@@ -305,7 +428,7 @@ impl AppState {
         let _ = latest_commit_sha; // A list hint cannot date an unpinned download.
         let link = crate::models::SpeleoLink {
             endpoint: endpoint.clone(),
-            project_id: project_id.clone(),
+            project_id,
             project_name: project_name.clone(),
             base_commit_sha: base_sha,
             has_unpushed_edits: false,
@@ -327,10 +450,38 @@ impl AppState {
         Ok(SpeleoOpenResult {
             local_path: dest.to_string_lossy().into_owned(),
             offline: None,
+            newer_on_server: None,
             has_unpushed_edits: None,
             read_only: None,
             other_owner: None,
         })
+    }
+
+    /// The latest revision an open that destroys the local work at `dest` replaces
+    /// it with. Unlike an ordinary open, which may download the undated HEAD, it
+    /// must not guess: a history that forks, or that is empty for a copy with a
+    /// BASE (re-read once, as every fence does), is refused. A copy whose BASE
+    /// cannot be read counts as having one.
+    fn speleodb_history_to_discard_for(
+        &self,
+        (endpoint, token, insecure_http): (&str, &str, bool),
+        project_id: &str,
+        dest: &std::path::Path,
+    ) -> Result<Option<String>, SpeleoDbError> {
+        let base = match read_cache_file(dest) {
+            CacheFile::Read { link, .. } => link.and_then(|link| link.base_commit_sha),
+            CacheFile::Absent => None,
+            CacheFile::Unreadable => Some(String::new()),
+        };
+        let (tip, commits) = head_with_empty_retry(base.as_deref(), || {
+            self.speleodb_server_head(endpoint, token, insecure_http, project_id)
+        })?;
+        // A tip whose id cannot be asked for by name is no better than none.
+        let named = tip.and_then(|tip| usable_tip(Some(tip), project_id));
+        if no_unique_tip(base.as_deref(), named.as_deref(), &commits) {
+            return Err(SpeleoDbError::NoSingleLatestRevision);
+        }
+        Ok(named)
     }
 
     /// An open the server refused for the SESSION rather than for the project: a
@@ -361,6 +512,11 @@ impl AppState {
         }
         signed_out_open_result(dest, project_id, SpeleoReadOnlyOpen::SessionExpired)
     }
+    /// Download the server copy at `tip` (the undated HEAD when `None`) and
+    /// reload the open project from it in place: BASE = tip, clean, the undo
+    /// history and the Unwind chain empty (a fast-forward, Take remote, the
+    /// return to the tip). `transition` says over what and how it may commit
+    /// ([`ReloadTransition`]).
     pub(super) fn speleodb_fast_forward(
         &self,
         endpoint: &str,
@@ -368,28 +524,26 @@ impl AppState {
         insecure_http: bool,
         link: &crate::models::SpeleoLink,
         tip: Option<&str>,
-        transition: (LocalEditsPolicy, u64, Option<Vec<u8>>),
+        transition: ReloadTransition,
     ) -> Result<String, SpeleoDbError> {
-        let (policy, generation, expected_snapshot) = transition;
-        let bytes = {
-            let project = self
+        let ReloadTransition {
+            policy,
+            generation,
+            consent: agreed,
+            carry_editing,
+        } = transition;
+        let consent = {
+            let _project = self
                 .project
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if generation != self.speleodb_session_generation() {
+            let token = self.open_project_token_locked();
+            if token.generation != generation || agreed.is_some_and(|agreed| agreed != token) {
                 return Err(SpeleoDbError::SessionMoved);
             }
-            let bytes =
-                serde_json::to_vec(&*project).map_err(|e| SpeleoDbError::Io(e.to_string()))?;
-            if expected_snapshot
-                .as_ref()
-                .is_some_and(|expected| expected != &bytes)
-            {
-                return Err(SpeleoDbError::SessionMoved);
-            }
-            bytes
+            token
         };
-        let was_editing = self.edit_enabled();
+        let was_editing = carry_editing && self.edit_enabled();
         let project_id = &link.project_id;
         // A verified revision must be downloaded by its exact identifier.
         let pinned = tip.map(str::to_owned);
@@ -398,6 +552,7 @@ impl AppState {
         }
         let native = self.speleodb_handle_auth(
             Endpoint::DownloadStalx,
+            (endpoint, token),
             match pinned.as_deref() {
                 Some(sha) => {
                     client::download_stalx_at_hash(endpoint, token, insecure_http, project_id, sha)
@@ -409,7 +564,8 @@ impl AppState {
         if policy == LocalEditsPolicy::Protect {
             self.guard_local_edits(project_id, &dest)?;
         }
-        let mut new_link = crate::models::SpeleoLink {
+        let revision = pinned.clone();
+        let new_link = crate::models::SpeleoLink {
             endpoint: endpoint.to_owned(),
             project_id: project_id.clone(),
             project_name: link.project_name.clone(),
@@ -419,82 +575,30 @@ impl AppState {
             last_verify_at: Some(chrono::Utc::now().to_rfc3339()),
             undo_mode: None,
         };
-        {
-            let db = crate::persistence::Database::open_existing_untrusted(
+        // The installed copy carries no Unwind position or watermark (the prepared
+        // download keeps no per-machine state), so the reopened project starts
+        // with neither.
+        let prepared = self
+            .prepare_download(
                 native.path(),
-                DOWNLOADED_VALUE_LIMIT,
-                DOWNLOADED_PROCESSING_DEADLINE,
-            )
-            .map_err(super::speleodb_cache_install::downloaded_file_error)?;
-            db.load_project()
-                .map_err(|e| SpeleoDbError::Parse(format!("invalid downloaded project: {e}")))?;
-            new_link.undo_mode = Some(self.effective_undo_mode(preserved_undo_mode(&db)));
-            db.save_speleo_link(Some(&new_link))
-                .map_err(|e| SpeleoDbError::Io(e.to_string()))?;
+                new_link,
+                InheritedUndo::Drop,
+                &download_decode_options(),
+            )?
+            .holding_revision(revision.as_deref());
+        let is_read_only = prepared.extras.read_only.is_some();
+        self.open_project_download(prepared, dest.clone(), consent, was_editing)?;
+        // FC-1 / H5: if a reload/take-remote/discard pulled a newer-version
+        // read-only tip while we held the edit lock, release the exclusive
+        // server lock instead of stranding it on an uneditable copy.
+        if was_editing && is_read_only {
+            self.speleodb_release_held_lock_best_effort();
         }
-        let staged = super::speleodb_cache_install::stage_download(
-            native.path(),
-            &dest,
-            InheritedUndo::Drop,
-            super::speleodb_cache_install::sync_staged_file,
-        )?;
-        {
-            let db = crate::persistence::Database::open_existing(&staged)
-                .map_err(|e| SpeleoDbError::Io(e.to_string()))?;
-            restore_display_settings(
-                &db,
-                &super::speleodb_cache::preserved_display_settings(&dest),
-            );
-        }
-        super::speleodb_cache_install::sync_staged_file(&staged)?;
-        let result = self
-            .open_project_download(
-                staged.to_path_buf(),
-                dest.clone(),
-                (generation, bytes),
-                was_editing,
-            )
-            .map_err(|e| SpeleoDbError::Io(e.message))?;
-        if !result.success {
-            return Err(SpeleoDbError::Io(
-                result
-                    .error
-                    .unwrap_or_else(|| "Could not reload project".into()),
-            ));
-        }
-        self.speleodb_set_unwound_from(None);
-        self.speleodb_set_inherited_through(None);
         Ok(dest.to_string_lossy().into_owned())
     }
 
-    /// Validate the downloaded file at `source` and stamp `link` into it, before it
-    /// can replace a working cache. A failed link write must never turn a remote
-    /// project into an editable local file.
-    pub(super) fn stamp_downloaded_link(
-        &self,
-        source: &std::path::Path,
-        link: crate::models::SpeleoLink,
-    ) -> Result<crate::models::SpeleoLink, SpeleoDbError> {
-        self.stamp_downloaded_link_within(source, link, DOWNLOADED_LIMITS)
-    }
-
-    fn stamp_downloaded_link_within(
-        &self,
-        source: &std::path::Path,
-        mut link: crate::models::SpeleoLink,
-        limits: (i32, std::time::Duration),
-    ) -> Result<crate::models::SpeleoLink, SpeleoDbError> {
-        let db = crate::persistence::Database::open_existing_untrusted(source, limits.0, limits.1)
-            .map_err(super::speleodb_cache_install::downloaded_file_error)?;
-        // Decode the complete project before any working bytes are replaced.
-        db.load_project()
-            .map_err(|e| SpeleoDbError::Parse(format!("invalid downloaded project: {e}")))?;
-        link.undo_mode = Some(self.effective_undo_mode(preserved_undo_mode(&db)));
-        db.save_speleo_link(Some(&link))
-            .map_err(|e| SpeleoDbError::Io(format!("could not link downloaded project: {e}")))?;
-        Ok(link)
-    }
-
+    /// Install the download at `source`, which is revision `link`'s BASE (a pull
+    /// downloads by the tip it pins as BASE; `None` is an undated download).
     fn install_linked_download_with_limits(
         &self,
         source: &std::path::Path,
@@ -504,19 +608,12 @@ impl AppState {
         undo: InheritedUndo,
         options: DownloadOptions,
     ) -> Result<(), SpeleoDbError> {
-        let link = self.stamp_downloaded_link_within(source, link, options.limits)?;
-        let preserved_view = self.replace_cache_for_session(
-            source,
-            dest,
-            &link.project_id,
-            policy,
-            undo,
-            options.generation,
-        )?;
-        let db = crate::persistence::Database::open_existing(dest)
-            .map_err(|e| SpeleoDbError::Io(format!("could not reopen downloaded project: {e}")))?;
-        restore_display_settings(&db, &preserved_view);
-        Ok(())
+        let project_id = link.project_id.clone();
+        let revision = link.base_commit_sha.clone();
+        let prepared = self
+            .prepare_download(source, link, undo, &options.limits)?
+            .holding_revision(revision.as_deref());
+        self.replace_cache_for_session(prepared, dest, &project_id, policy, options.generation)
     }
 }
 
@@ -528,8 +625,13 @@ impl AppState {
 )]
 mod tests {
     use super::*;
-    use crate::models::{Project, SpeleoLink, UndoMode};
-    use crate::persistence::Database;
+    use crate::core::state::stalx_fixtures::{
+        display_at, extras_for, link_on_disk, name_at, relink, set_display, write_file, write_v2,
+    };
+    use crate::models::survey::Project;
+    use crate::models::{SpeleoLink, UndoMode};
+    use crate::persistence::stalx_v2::temp_path;
+    use crate::speleodb::TransportCause;
 
     fn link() -> SpeleoLink {
         SpeleoLink {
@@ -550,12 +652,8 @@ mod tests {
             let dir = tempfile::tempdir().expect("temp");
             let source = dir.path().join("download.stalx");
             let dest = dir.path().join("working.stalx");
-            for (path, name) in [(&source, "Remote"), (&dest, "Local")] {
-                let mut db = Database::open(path).expect("database");
-                db.save_project(&Project::new(name.into(), None))
-                    .expect("project");
-                db.save_speleo_link(Some(&link())).expect("link");
-            }
+            write_v2(&source, "Remote", Some(&link()));
+            write_v2(&dest, "Local", Some(&link()));
             let state = AppState::new().expect("state");
             assert!(state.open_project(dest.clone()).success);
             let generation = state.reserve_download_generation();
@@ -583,10 +681,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("temp");
             let source = dir.path().join("download.stalx");
             let dest = dir.path().join("working.stalx");
-            Database::open(&source)
-                .expect("db")
-                .save_project(&Project::new("New remote".into(), None))
-                .expect("project");
+            write_v2(&source, "New remote", None);
             let state = AppState::new().expect("state");
             let older = state.reserve_download_generation();
             let newer = state.reserve_download_generation();
@@ -623,43 +718,59 @@ mod tests {
         crate::test_helpers::with_isolated_config(|| {
             let dir = tempfile::tempdir().expect("temp");
             let dest = dir.path().join("working.stalx");
-            Database::open(&dest)
-                .expect("database")
-                .save_project(&Project::new("Unpushed local work".into(), None))
-                .expect("project");
+            write_v2(&dest, "Unpushed local work", None);
             let before = std::fs::read(&dest).expect("bytes");
             let state = AppState::new().expect("state");
-            for case in ["invalid", "schema", "value", "deadline", "future"] {
+            for case in [
+                "invalid",
+                "bom",
+                "truncated",
+                "nan",
+                "size",
+                "count",
+                "future",
+                "legacy",
+            ] {
                 let source = dir.path().join(format!("{case}.stalx"));
-                if case == "invalid" {
-                    std::fs::write(&source, b"not SQLite").expect("invalid");
-                } else {
-                    Database::open(&source)
-                        .expect("database")
-                        .save_project(&Project::new("X".repeat(4096), None))
-                        .expect("project");
-                    if case == "future" {
-                        rusqlite::Connection::open(&source)
-                            .expect("connection")
-                            .pragma_update(
-                                None,
-                                "user_version",
-                                crate::persistence::SCHEMA_VERSION + 1,
-                            )
-                            .expect("newer schema");
+                let mut limits = download_decode_options();
+                match case {
+                    "invalid" => std::fs::write(&source, b"not a project").expect("invalid"),
+                    "bom" => {
+                        let mut bytes = b"\xef\xbb\xbf".to_vec();
+                        write_v2(&source, "X", None);
+                        bytes.extend(std::fs::read(&source).expect("seed"));
+                        std::fs::write(&source, bytes).expect("bom");
                     }
-                    if case == "schema" {
-                        rusqlite::Connection::open(&source)
-                            .expect("connection")
-                            .execute_batch("CREATE VIEW hostile AS SELECT 1;")
-                            .expect("schema");
+                    "truncated" => {
+                        write_v2(&source, "X", None);
+                        let bytes = std::fs::read(&source).expect("seed");
+                        std::fs::write(&source, &bytes[..bytes.len() - 12]).expect("cut");
                     }
+                    "nan" => {
+                        write_v2(&source, "X", None);
+                        let text = std::fs::read_to_string(&source).expect("seed");
+                        let text = text.replacen("\"settings\":{", "\"settings\":{\"x\":NaN,", 1);
+                        std::fs::write(&source, text).expect("nan");
+                    }
+                    "size" => {
+                        write_v2(&source, &"X".repeat(4096), None);
+                        limits.max_file_bytes = 1024;
+                    }
+                    "count" => {
+                        write_file(
+                            &source,
+                            &crate::core::state::stalx_fixtures::line_survey("X"),
+                            &extras_for(None),
+                        );
+                        limits.limits.shots = 1;
+                    }
+                    "future" => std::fs::write(
+                        &source,
+                        b"{\"format\":\"stalx\",\"version\":3,\"requires\":[],\"end\":true}\n",
+                    )
+                    .expect("newer"),
+                    _ => std::fs::write(&source, b"SQLite format 3\0truncated").expect("legacy"),
                 }
-                let limits = match case {
-                    "value" => (1024, DOWNLOADED_PROCESSING_DEADLINE),
-                    "deadline" => (DOWNLOADED_VALUE_LIMIT, std::time::Duration::ZERO),
-                    _ => (DOWNLOADED_VALUE_LIMIT, DOWNLOADED_PROCESSING_DEADLINE),
-                };
                 let error = state
                     .install_linked_download_with_limits(
                         &source,
@@ -675,12 +786,13 @@ mod tests {
                     .expect_err("download must be refused");
                 if case == "future" {
                     let SpeleoDbError::NewerSchema(newer) = error else {
-                        panic!("newer-schema payload lost: {error:?}");
+                        panic!("newer-format payload lost: {error:?}");
                     };
                     assert_eq!(newer.file, "project.stalx");
-                    assert_eq!(newer.found, crate::persistence::SCHEMA_VERSION + 1);
+                    assert_eq!(newer.found, 3);
                 }
                 assert_eq!(std::fs::read(&dest).expect("cache bytes"), before, "{case}");
+                assert!(!temp_path(&dest).exists(), "{case}: no staging left behind");
             }
         });
     }
@@ -691,12 +803,8 @@ mod tests {
             let dir = tempfile::tempdir().expect("temp");
             let source = dir.path().join("download.stalx");
             let dest = dir.path().join("working.stalx");
-            for (path, name) in [(&source, "Remote replacement"), (&dest, "Newer local open")] {
-                let mut db = Database::open(path).expect("database");
-                db.save_project(&Project::new(name.into(), None))
-                    .expect("project");
-                db.save_speleo_link(Some(&link())).expect("link");
-            }
+            write_v2(&source, "Remote replacement", Some(&link()));
+            write_v2(&dest, "Newer local open", Some(&link()));
             let state = AppState::new().expect("state");
             let generation = state.speleodb_session_generation();
             let (download_started, started) = std::sync::mpsc::channel();
@@ -741,10 +849,7 @@ mod tests {
             let source = dir.path().join("download.stalx");
             let dest = dir.path().join("working.stalx");
             for path in [&source, &dest] {
-                let mut db = Database::open(path).expect("database");
-                db.save_project(&Project::new("Synthetic".into(), None))
-                    .expect("project");
-                db.save_speleo_link(Some(&link())).expect("link");
+                write_v2(path, "Synthetic", Some(&link()));
             }
             let state = AppState::new().expect("state");
             let generation = state.speleodb_session_generation();
@@ -772,10 +877,7 @@ mod tests {
             let source = dir.path().join("download.stalx");
             let dest = dir.path().join("working.stalx");
             for path in [&source, &dest] {
-                let mut db = Database::open(path).expect("database");
-                db.save_project(&Project::new("Synthetic".into(), None))
-                    .expect("project");
-                db.save_speleo_link(Some(&link())).expect("link");
+                write_v2(path, "Synthetic", Some(&link()));
             }
             let state = AppState::new().expect("state");
             let generation = state.speleodb_session_generation();
@@ -803,17 +905,17 @@ mod tests {
         let dest = dir.path().join("project.stalx");
         let mut cached_link = link();
         cached_link.has_unpushed_edits = true;
-        let mut db = Database::open(&dest).expect("cache");
-        db.save_project(&Project::new("Cached".into(), None))
-            .expect("project");
-        db.save_speleo_link(Some(&cached_link)).expect("link");
+        cached_link.last_edit_at = Some("2026-07-27T10:00:00+00:00".into());
+        write_v2(&dest, "Cached", Some(&cached_link));
         for cause in [
             TransportCause::Refused,
+            TransportCause::Dropped,
             TransportCause::Timeout,
             TransportCause::Dns,
         ] {
             let error = SpeleoDbError::Transport {
                 cause,
+                nothing_sent: false,
                 detail: "offline".into(),
             };
             let result = offline_open_result(
@@ -821,6 +923,7 @@ mod tests {
                 &cached_link.endpoint,
                 &cached_link.project_id,
                 &error,
+                None,
             )
             .expect("matching cache opens offline");
             assert_eq!(result.offline, Some(true));
@@ -829,18 +932,24 @@ mod tests {
                 &dest,
                 "https://other.example",
                 &cached_link.project_id,
-                &error
+                &error,
+                None
             )
             .is_none());
-            assert!(
-                offline_open_result(&dest, &cached_link.endpoint, "another-project", &error)
-                    .is_none()
-            );
+            assert!(offline_open_result(
+                &dest,
+                &cached_link.endpoint,
+                "another-project",
+                &error,
+                None
+            )
+            .is_none());
             assert!(offline_open_result(
                 &dir.path().join("missing.stalx"),
                 &cached_link.endpoint,
                 &cached_link.project_id,
-                &error
+                &error,
+                None
             )
             .is_none());
         }
@@ -865,10 +974,12 @@ mod tests {
             SpeleoDbError::Io("unreadable".into()),
             SpeleoDbError::Transport {
                 cause: TransportCause::Tls,
+                nothing_sent: false,
                 detail: "certificate".into(),
             },
             SpeleoDbError::Transport {
                 cause: TransportCause::Unknown,
+                nothing_sent: false,
                 detail: "unknown".into(),
             },
         ];
@@ -877,25 +988,26 @@ mod tests {
                 &dest,
                 &cached_link.endpoint,
                 &cached_link.project_id,
-                &error
+                &error,
+                None
             )
             .is_none());
         }
         assert!(
-            db.load_speleo_link()
-                .expect("preserved link")
-                .expect("linked")
-                .has_unpushed_edits
+            link_on_disk(&dest).expect("linked").has_unpushed_edits,
+            "the probe never writes the copy"
         );
-        db.save_speleo_link(None).expect("unlink");
+        relink(&dest, None);
         assert!(offline_open_result(
             &dest,
             &cached_link.endpoint,
             &cached_link.project_id,
             &SpeleoDbError::Transport {
                 cause: TransportCause::Refused,
+                nothing_sent: true,
                 detail: "offline".into()
-            }
+            },
+            None
         )
         .is_none());
     }
@@ -914,11 +1026,7 @@ mod tests {
         cached_link.endpoint = endpoint.into();
         let dir = tempfile::tempdir().expect("temp");
         let dest = dir.path().join("project.stalx");
-        let mut db = Database::open(&dest).expect("cache");
-        db.save_project(&Project::new("Cached".into(), None))
-            .expect("project");
-        db.save_speleo_link(Some(&cached_link)).expect("link");
-        drop(db);
+        write_v2(&dest, "Cached", Some(&cached_link));
 
         let refused = client::download_stalx(endpoint, "token", false, &cached_link.project_id)
             .expect_err("a plain-http hostname is refused without the override");
@@ -927,7 +1035,7 @@ mod tests {
             "{refused:?}"
         );
         assert!(
-            offline_open_result(&dest, endpoint, &cached_link.project_id, &refused).is_none(),
+            offline_open_result(&dest, endpoint, &cached_link.project_id, &refused, None).is_none(),
             "a refused endpoint is not offline"
         );
 
@@ -943,7 +1051,7 @@ mod tests {
             ),
             "an unresolvable http host must be an offline DNS failure, got {error:?}"
         );
-        let opened = offline_open_result(&dest, endpoint, &cached_link.project_id, &error)
+        let opened = offline_open_result(&dest, endpoint, &cached_link.project_id, &error, None)
             .expect("the cached copy opens offline");
         assert_eq!(opened.offline, Some(true));
         assert_eq!(opened.local_path, dest.to_string_lossy());
@@ -955,10 +1063,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("temp");
             let source = dir.path().join("download.stalx");
             let dest = dir.path().join("cache/speleodb/new-project/project.stalx");
-            Database::open(&source)
-                .expect("download")
-                .save_project(&Project::new("First download".into(), None))
-                .expect("project");
+            write_v2(&source, "First download", None);
             assert!(!dest.parent().expect("cache directory").exists());
 
             let state = AppState::new().expect("state");
@@ -973,32 +1078,25 @@ mod tests {
                 )
                 .expect("first download installs without a pre-existing cache");
 
-            let db = Database::open_existing(&dest).expect("installed SQLite");
-            assert_eq!(db.load_project().expect("project").name, "First download");
-            let installed = db.load_speleo_link().expect("link").expect("linked");
+            assert_eq!(name_at(&dest), "First download");
+            let installed = link_on_disk(&dest).expect("linked");
             assert_eq!(installed.project_id, link().project_id);
             assert_eq!(installed.endpoint, link().endpoint);
         });
     }
 
     #[test]
-    fn failed_download_link_write_keeps_the_previous_project_open_and_untouched() {
+    fn a_failed_install_keeps_the_previous_project_open_and_untouched() {
         crate::test_helpers::with_isolated_config(|| {
             let dir = tempfile::tempdir().expect("temp");
             let source = dir.path().join("download.stalx");
             let dest = dir.path().join("project.stalx");
-            for (path, name) in [(&source, "Downloaded"), (&dest, "Previous")] {
-                Database::open(path)
-                    .expect("database")
-                    .save_project(&Project::new(name.into(), None))
-                    .expect("project");
-            }
-            // A readable database can still reject the link upsert, just as a full
-            // disk or write failure can. No trigger or external fixture is needed.
-            rusqlite::Connection::open(&source)
-                .expect("download")
-                .execute_batch("ALTER TABLE speleo_link ADD COLUMN required_value TEXT NOT NULL")
-                .expect("make link inserts fail");
+            write_v2(&source, "Downloaded", None);
+            write_v2(&dest, "Previous", None);
+            // The install's write is refused (a directory holds its temp's name),
+            // as a full disk or a permission denial would refuse it.
+            std::fs::create_dir(temp_path(&dest)).expect("block the temp");
+            std::fs::write(temp_path(&dest).join("keep"), b"x").expect("non-empty");
             let state = AppState::new().expect("state");
             assert!(state.open_project(dest.clone()).success);
             let before = std::fs::read(&dest).expect("previous bytes");
@@ -1007,14 +1105,13 @@ mod tests {
                     &source,
                     &dest,
                     link(),
-                    LocalEditsPolicy::Protect,
+                    LocalEditsPolicy::Discard,
                     InheritedUndo::Drop,
                     DownloadOptions::for_session(state.speleodb_session_generation()),
                 )
-                .expect_err("a remote project must not open without its link");
+                .expect_err("a remote project must not half-install");
             assert!(
-                err.to_string()
-                    .contains("could not link downloaded project"),
+                err.to_string().contains("could not replace the project"),
                 "{err}"
             );
             assert_eq!(std::fs::read(&dest).expect("unchanged cache"), before);
@@ -1031,22 +1128,16 @@ mod tests {
             let dir = tempfile::tempdir().expect("temp");
             let source = dir.path().join("download.stalx");
             let dest = dir.path().join("project.stalx");
-            {
-                let mut db = Database::open(&source).expect("download");
-                db.save_project(&Project::new("Downloaded".into(), None))
-                    .expect("project");
-                let mut old_link = link();
-                old_link.endpoint = "https://old.example.com".into();
-                old_link.undo_mode = Some(UndoMode::Disabled);
-                db.save_speleo_link(Some(&old_link))
-                    .expect("old identity and undo policy");
-            }
-            {
-                let mut db = Database::open(&dest).expect("cache");
-                db.save_project(&Project::new("Previous".into(), None))
-                    .expect("project");
-                db.save_display_setting("test_view", "local").expect("view");
-            }
+            let mut old_link = link();
+            old_link.endpoint = "https://old.example.com".into();
+            old_link.undo_mode = Some(UndoMode::Disabled);
+            write_file(
+                &source,
+                &Project::new("Downloaded", None),
+                &extras_for(Some(&old_link)),
+            );
+            write_v2(&dest, "Previous", None);
+            set_display(&dest, "test_view", "local");
             let state = AppState::new().expect("state");
             state
                 .install_linked_download_with_limits(
@@ -1058,16 +1149,12 @@ mod tests {
                     DownloadOptions::for_session(state.speleodb_session_generation()),
                 )
                 .expect("install");
-            let db = Database::open_existing(&dest).expect("installed");
-            let actual = db.load_speleo_link().expect("link").expect("linked");
+            let actual = link_on_disk(&dest).expect("linked");
             assert_eq!(actual.endpoint, "https://example.com");
             assert_eq!(actual.base_commit_sha.as_deref(), Some("abc123"));
             assert_eq!(actual.undo_mode, Some(UndoMode::Disabled));
             assert_eq!(
-                db.load_display_settings()
-                    .expect("view")
-                    .get("test_view")
-                    .map(String::as_str),
+                display_at(&dest).get("test_view").map(String::as_str),
                 Some("local")
             );
         });

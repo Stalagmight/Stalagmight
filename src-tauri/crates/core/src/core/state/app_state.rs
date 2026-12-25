@@ -1,24 +1,20 @@
 use anyhow::Result;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::cache::TileCache;
 use crate::config::{ClosureAdjustmentConfig, Config, GasConfig};
+use crate::models::survey::{AdjustedPositions, DerivedImpact, Project, RawPositions};
 use crate::models::{
-    AdjustmentFailure, AdjustmentFailureReport, AdjustmentReport, AlongLineResult, Cylinder,
-    DistanceField, Diver, GasReachField, PlanSegment, Project, RulerEndpoint, SkippedClosure,
-    Station, StationAnchor, StationRef,
+    AdjustmentReport, AlongLineResult, Cylinder, DistanceField, Diver, GasReachField, PlanSegment,
+    RulerEndpoint, Station, StationRef,
 };
-use crate::persistence::Database;
 use crate::tile_stats::TileFetchStats;
 use crate::tilemap_cache::TilemapCache;
 
-use crate::core::undo::snapshot_fixes;
-use crate::core::{CommandResult, UndoStack};
-
-use super::project_io::{reapply_heals_after_restore, RecordedGauges};
+use crate::core::{CommandResult, HistoryDropped, UndoStack};
 
 /// Trait for types that can represent project lock errors.
 /// Enables `with_project_mut` and `with_project` to work with different return types.
@@ -45,25 +41,43 @@ impl<T> FromProjectLockError for Result<T, String> {
     }
 }
 
-/// Transient, never-persisted cache of the closure-adjusted station coordinates
-/// for the current project. Keyed on the project's `modified_at` (nanoseconds)
-/// plus a hash of the closure-adjustment config, and cleared on every
-/// command/undo/redo so the adjusted display view always re-derives from
-/// current measured data.
-pub(super) struct AdjustedStationsCache {
-    pub(super) version: i64,
-    pub(super) config_hash: u64,
-    pub(super) stations: Vec<Station>,
-    /// Components that same solve could not adjust and shows measured (#737).
-    /// Read by `get_adjustment_report` and the warnings pass, only while the
-    /// entry matches the project version they are asked about.
-    pub(super) failures: Vec<AdjustmentFailure>,
+/// The derived views of the open project, each memoised under its own
+/// revision counter so purely descriptive edits (comments, names, colors,
+/// sections, credits, validation thresholds) preserve geometry and reachability
+/// caches while geometry, quality, closure, datum, and shot-kind edits
+/// invalidate exactly the views they affect. Never persisted.
+#[derive(Default)]
+pub(super) struct DerivedCache {
+    /// Raw (measured) layout, keyed on `raw_revision`.
+    pub(super) raw: Option<(u64, Arc<RawPositions>)>,
+    /// Closures Computed View, keyed on `(adjusted_revision, config_hash)`.
+    pub(super) adjusted: Option<(u64, u64, Arc<AdjustedPositions>)>,
+    /// A copy of the project for lock-free derived solves (`adjusted_positions`
+    /// on miss and `gas_reach_field`), tagged with `(derived_revs, full_rev)`.
+    /// `gas_reach_field` matches on `derived_revs` alone (it reads no
+    /// descriptive fields), while `with_adjusted_positions` also requires
+    /// `full_rev` to match so a concurrent-edit fallback never exposes
+    /// pre-edit descriptive fields.
+    pub(super) snapshot: Option<((u64, u64, u64), u64, Arc<Project>)>,
+    /// The gas reach field last computed, keyed on `(gas_revision, inputs_key)`.
+    pub(super) gas: Option<(u64, String, GasReachField)>,
+}
+
+impl DerivedCache {
+    /// A cache seeded only with a raw layout for `raw_revision`.
+    pub(super) fn with_raw(raw_revision: u64, raw: Arc<RawPositions>) -> Self {
+        Self {
+            raw: Some((raw_revision, raw)),
+            adjusted: None,
+            snapshot: None,
+            gas: None,
+        }
+    }
 }
 
 /// Hash the closure-adjustment config fields that affect the solve, for the
-/// adjusted-stations cache key. Shared by `get_adjusted_stations` and
-/// `distance_field` so both derive the same key.
-fn adjusted_config_hash(ca: &ClosureAdjustmentConfig) -> u64 {
+/// adjusted cache key.
+pub(super) fn adjusted_config_hash(ca: &ClosureAdjustmentConfig) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     ca.base_sigma_length_m.to_bits().hash(&mut h);
@@ -74,10 +88,35 @@ fn adjusted_config_hash(ca: &ClosureAdjustmentConfig) -> u64 {
 
 /// Application state managed by Tauri
 pub struct AppState {
-    /// Current project (if any)
+    /// Current project (if any): the station-graph survey (`models::survey`).
     pub(super) project: Mutex<Option<Project>>,
-    /// Database connection (if project is open)
-    pub(super) database: Mutex<Option<Database>>,
+    /// Serializes durable disk writes to the open `.stalx` file without holding
+    /// `project` or `file` across fsync. Lock order:
+    /// `command_lock` -> `project` -> `file_io_lock` -> `file` -> `undo_stack`.
+    pub(super) file_io_lock: Arc<Mutex<()>>,
+    /// Everything the open project's file holds besides the survey and the
+    /// history (SpeleoDB link and sync state, display settings, ignored
+    /// warnings, preserved members, the external-modification guard). There
+    /// is no live database handle (stream AS): see `open_file`.
+    pub(super) file: Arc<Mutex<super::open_file::FileState>>,
+    /// Coalesced background persistence for display-setting toggles.
+    pub(super) display_persist: super::display_persist::DisplayPersistHandle,
+    /// Bumped on every change of the project slot (an edit, an undo or redo,
+    /// a load, a close): the whole-project revision used for session consent
+    /// tokens (`OpenProjectToken`).
+    pub(super) revision: AtomicU64,
+    /// Bumped only when a mutation can affect [`RawPositions`] (topology,
+    /// line order, datums, placements, closures, shot geometry, hand moves,
+    /// azimuth references, or a session load/create/close).
+    pub(super) raw_revision: AtomicU64,
+    /// Bumped only when a mutation can affect [`AdjustedPositions`] (everything
+    /// in `raw_revision` plus per-line `quality`).
+    pub(super) adjusted_revision: AtomicU64,
+    /// Bumped only when a mutation can affect [`GasReachField`] (everything in
+    /// `raw_revision` plus `shot.kind`).
+    pub(super) gas_revision: AtomicU64,
+    /// Raw, adjusted, and gas derived views (see [`DerivedCache`]). A leaf lock.
+    pub(super) derived: Mutex<Option<DerivedCache>>,
     /// True while the open project's initial save is still deferred - created with
     /// no save path and never written to disk, so it has no `.stalx` and no Recent
     /// Projects entry yet. Tracked explicitly rather than inferred from
@@ -85,13 +124,6 @@ pub struct AppState {
     /// (ambiguous for reserved-path collisions), so the first import can durably
     /// persist it exactly once (#92 / PR #104).
     pub(super) initial_save_deferred: AtomicBool,
-    /// Whether the open project's shot UUIDs a file held in more than one
-    /// section were renamed (`Project::make_shot_uuids_project_unique`), by its
-    /// load or by a Repair. Until a save re-keys them, ignored warnings can be
-    /// stored against the old ids, and only then is it worth deriving the
-    /// replacement to match them. Set by both load paths once the project is
-    /// committed and by Repair; cleared on close and on project create.
-    pub(super) load_renamed_shots: AtomicBool,
     /// Undo/redo stack
     pub(super) undo_stack: Mutex<UndoStack>,
     /// Application configuration
@@ -116,6 +148,9 @@ pub struct AppState {
     pub(super) config_write_lock: Mutex<()>,
     /// Recent projects list
     pub(super) recent_projects: Mutex<Vec<PathBuf>>,
+    /// Accessed under the recents and config locks. Retry a failed config write
+    /// even if the in-memory list already matches on the next save.
+    pub(super) recents_save_pending: AtomicBool,
     /// SpeleoDB per-session connection state (endpoint, email, token store).
     /// Read-only spike (#183); the token never crosses into the webview.
     pub(super) speleodb: Mutex<super::speleodb::SpeleoDbSession>,
@@ -126,8 +161,6 @@ pub struct AppState {
     /// the session generation - see `speleodb_edit_gate`. A leaf lock: nothing
     /// else is ever taken while it is held.
     pub(super) speleodb_open_gate: Mutex<super::speleodb_edit_gate::OpenProjectGate>,
-    /// In-memory display settings cache (used when no DB is open, e.g., new unsaved project)
-    pub(super) display_settings_cache: Mutex<HashMap<String, String>>,
     /// The SpeleoDB collaborator listings already fetched, per (endpoint,
     /// account, project) - survey-credit suggestions (`speleodb_collaborators`).
     /// A leaf lock.
@@ -165,7 +198,7 @@ pub struct AppState {
     /// The id is load-bearing, not bookkeeping. Two loads can overlap: switching
     /// projects cancels the first, but a cancelled load keeps running until its
     /// next checkpoint, so it can write here AFTER the new project already did.
-    /// An unversioned slot would then hand project B the section and shot ids
+    /// An unversioned slot would then hand project B the line and shot ids
     /// belonging to project A, and applying that resolution would write kinds
     /// onto whatever shots in B happen to share those ids.
     pub(super) unrecognised_shot_kinds:
@@ -180,7 +213,7 @@ pub struct AppState {
     /// file they will never read, which docs/notifications.md names as a "silent state
     /// change" and forbids. This flag is what the banner in `App.tsx` renders from.
     ///
-    /// Written ONLY inside the load's non-cancellable finalize section, under the same
+    /// Written ONLY inside the load's non-cancellable finalize line, under the same
     /// `project` mutex acquisition that commits the project it describes. That is what
     /// keeps it honest under overlapping loads: a cancelled load never reaches finalize,
     /// so it cannot leave its verdict on the project the user actually opened. Every
@@ -198,26 +231,41 @@ pub struct AppState {
     /// Transient, never persisted: it describes THIS read of the file, and the next save
     /// overwrites the unreadable rows anyway.
     pub(super) history_discarded: AtomicBool,
-    /// Ignored warnings an "Add .stalx" carried in for sections the open file's
-    /// database does not hold yet (#674; see `project_add.rs`). Written by the
-    /// next save, cleared with every project-slot commit. Transient.
-    pub(super) pending_ignores: Mutex<Vec<crate::persistence::ResolvedWarning>>,
-    /// Memoized closure-adjusted station coordinates for the display-mode toggle.
-    /// See [`AdjustedStationsCache`]. Transient; never persisted.
-    pub(super) adjusted_cache: Mutex<Option<AdjustedStationsCache>>,
-    /// Bumped on every adjusted-cache invalidation. Captured before the lock-free
-    /// solve so a result computed against a since-invalidated project is not
-    /// written back (covers mutations that don't bump `modified_at`, e.g. repair).
-    pub(super) adjusted_cache_generation: AtomicU64,
+    /// Whether the history [`Self::history_discarded`] reports was dropped because an
+    /// EARLIER version of the app wrote it (`UndoStack::load_from_persisted_with_timestamps`
+    /// returning `HistoryDropped::EarlierVersion`), not because it was unreadable. The
+    /// banner says which. Reset with the flag it qualifies.
+    pub(super) history_from_earlier_version: AtomicBool,
+    /// A legacy SpeleoDB revision the pull migrated into the cache: its
+    /// conversion notice, for the open of that cache copy that follows (the
+    /// cache then holds version 2, so the open has nothing to compare). Taken
+    /// by the next commit of an open of the same path, which shows it only
+    /// when it opened exactly the bytes the pull installed; an open of another
+    /// path leaves it.
+    pub(super) pending_download_notice:
+        Mutex<Option<super::speleodb_cache_install::PendingDownloadNotice>>,
+    /// Legacy files upgraded to version 2 while closed (a Recents rename, a
+    /// SpeleoDB link strip) whose conversion moved something: the notice the
+    /// next open of that path in this session shows (review finding
+    /// D-migration-upgrade-4). Taken by that open's commit.
+    pub(super) pending_upgrade_notices:
+        Mutex<Vec<(PathBuf, super::conversion_notice::ConversionNotice)>>,
     /// The SpeleoDB SESSION generation: bumped on every session boundary - a
     /// project committed into (or cleared from) the `project` slot, and logout -
     /// and ONLY while holding the `project` mutex. Captured by Start Editing at
     /// entry and re-checked under the same mutex before its commit opens the edit
     /// gate, so a teardown landing inside its network window refuses the commit
     /// instead of opening a gate onto a torn-down world (F7). The same idiom as
-    /// [`Self::adjusted_cache_generation`] / `unrecognised_shot_kinds`, applied to
+    /// [`Self::revision`] / `unrecognised_shot_kinds`, applied to
     /// the one slot that never had it. See `core::state::speleodb_session`.
     pub(super) speleodb_session_generation: AtomicU64,
+    /// How many of those moves only dropped a token the server rejected
+    /// (`speleodb_credentials`): no reason to refuse a sign-in that was out.
+    pub(super) speleodb_rejected_sessions: AtomicU64,
+    /// The session generation whose edit session a confirmed lock loss ended
+    /// (`core::state::speleodb_lock_loss`); `u64::MAX` for none. What the status
+    /// reply's `lock_lost` is read from. Written under the SpeleoDB session lock.
+    pub(super) speleodb_lock_lost_in: AtomicU64,
     /// Serializes SpeleoDB lock-acquisition spans against lock releases that run
     /// detached from the session that captured them (the delete's captured
     /// release, the stranded-claim janitor). Start Editing holds this across
@@ -235,12 +283,22 @@ pub struct AppState {
     /// See `AppState::speleodb_verify_lock_if_expired`. Held only briefly, never
     /// across I/O.
     pub(super) speleodb_reverify: Mutex<Option<super::speleodb::PendingReverify>>,
+    /// What this session uploaded of the open project, and what a landed upload
+    /// replaced (R3): the push's licence to adopt a revision as its own landed
+    /// upload, and the report of a lost race. See `core::state::speleodb_own_uploads`.
+    /// Held only briefly, never across I/O.
+    pub(super) speleodb_own_uploads: Mutex<Option<super::speleodb_own_uploads::OwnUploadsRecord>>,
 }
 
 impl AppState {
     /// Create a new application state
     pub fn new() -> Result<Self> {
-        let mut config = Config::load().unwrap_or_default();
+        let loaded = Config::load();
+        // Only a config read from disk says which imagery providers exist: the
+        // defaults that stand in for an unreadable one list none of the user's,
+        // and must not cost them their cached tiles.
+        let config_is_real = loaded.is_ok();
+        let mut config = loaded.unwrap_or_default();
         // A hand-edited endpoint gets the same cleaning as a settings save (#675).
         config.speleodb.endpoint =
             super::config::clean_endpoint(config.speleodb.endpoint.as_deref());
@@ -250,7 +308,7 @@ impl AppState {
 
         // Initialize tile cache if enabled
         let tile_cache = if config.cache.tile_cache_enabled {
-            match Self::init_tile_cache(&config) {
+            match Self::init_tile_cache(&config, config_is_real) {
                 Ok(cache) => Some(cache),
                 Err(e) => {
                     tracing::warn!(
@@ -269,19 +327,32 @@ impl AppState {
             None
         };
 
+        let file_io_lock = Arc::new(Mutex::new(()));
+        let file = Arc::new(Mutex::new(super::open_file::FileState::default()));
+        let display_persist = super::display_persist::DisplayPersistHandle::new(
+            Arc::clone(&file_io_lock),
+            Arc::clone(&file),
+        );
+
         Ok(Self {
             project: Mutex::new(None),
-            database: Mutex::new(None),
+            file_io_lock,
+            file,
+            display_persist,
+            revision: AtomicU64::new(0),
+            raw_revision: AtomicU64::new(0),
+            adjusted_revision: AtomicU64::new(0),
+            gas_revision: AtomicU64::new(0),
+            derived: Mutex::new(None),
             initial_save_deferred: AtomicBool::new(false),
-            load_renamed_shots: AtomicBool::new(false),
             undo_stack: Mutex::new(UndoStack::new_with_limit(undo_limit)),
             config: Mutex::new(config),
             config_write_lock: Mutex::new(()),
             recent_projects: Mutex::new(recent),
+            recents_save_pending: AtomicBool::new(false),
             speleodb: Mutex::new(super::speleodb::SpeleoDbSession::default()),
             // Nothing open: unmanaged, so editing never waits on a lock (#191).
             speleodb_open_gate: Mutex::default(),
-            display_settings_cache: Mutex::new(HashMap::new()),
             speleodb_collaborators: Mutex::new(HashMap::new()),
             command_lock: Mutex::new(()),
             tile_cache: Arc::new(Mutex::new(tile_cache)),
@@ -292,17 +363,23 @@ impl AppState {
             unrecognised_shot_kinds: Mutex::new(None),
             // Default-false: no project is open, so no history has been discarded.
             history_discarded: AtomicBool::new(false),
-            pending_ignores: Mutex::new(Vec::new()),
-            adjusted_cache: Mutex::new(None),
-            adjusted_cache_generation: AtomicU64::new(0),
+            history_from_earlier_version: AtomicBool::new(false),
+            pending_download_notice: Mutex::new(None),
+            pending_upgrade_notices: Mutex::new(Vec::new()),
             speleodb_session_generation: AtomicU64::new(0),
+            speleodb_rejected_sessions: AtomicU64::new(0),
+            speleodb_lock_lost_in: AtomicU64::new(u64::MAX),
             speleodb_lock_ops: Mutex::new(()),
             speleodb_reverify: Mutex::new(None),
+            speleodb_own_uploads: Mutex::new(None),
         })
     }
 
     /// Initialize the tile cache based on config
-    pub(super) fn init_tile_cache(config: &Config) -> Result<TileCache> {
+    /// Open the tile cache. `config_is_real` is `false` when `config` is the
+    /// default standing in for a config file that could not be read: then the
+    /// tiles of providers it does not list are kept, as they may be the user's.
+    pub(super) fn init_tile_cache(config: &Config, config_is_real: bool) -> Result<TileCache> {
         let cache_dir = crate::app_dirs::cache_dir()
             .ok_or_else(|| anyhow::anyhow!("Could not determine app cache directory"))?;
         let mut cache = TileCache::open(
@@ -316,7 +393,72 @@ impl AppState {
         if let Err(e) = cache.purge_retired() {
             tracing::warn!(error = %e, "Failed to drop tiles past retention at startup");
         }
+        Self::drop_unreachable_tiles(&mut cache, config, config_is_real);
         Ok(cache)
+    }
+
+    /// Drop the tiles nothing can request again: a provider the user removed,
+    /// or a revision of one they re-pointed, while the cache was off (or in a
+    /// session that ended before the clear ran), or Esri World Imagery from a
+    /// build that shipped it. They would only hold disk space (and third-party
+    /// imagery) until retention ran out. Does nothing when `config_is_real` is
+    /// `false` (see [`Self::init_tile_cache`]). Returns the tiles dropped.
+    pub(super) fn drop_unreachable_tiles(
+        cache: &mut TileCache,
+        config: &Config,
+        config_is_real: bool,
+    ) -> u64 {
+        if !config_is_real {
+            tracing::info!(
+                purpose = "keep imagery while the config is unreadable",
+                "Kept cached tiles: the config could not be read, so its providers are unknown"
+            );
+            return 0;
+        }
+        let known = crate::tile_providers::known_cache_namespaces(&config.map.custom_providers);
+        match cache.retain_providers(&known) {
+            Ok(0) => 0,
+            Ok(dropped) => {
+                tracing::info!(
+                    dropped,
+                    purpose = "drop imagery of removed providers",
+                    "Dropped cached tiles of providers that no longer exist"
+                );
+                dropped
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "Failed to drop tiles of removed providers");
+                0
+            }
+        }
+    }
+
+    /// Drop every stored tile (and tilemap answer) of the cache namespaces in
+    /// `providers` (see `TileProvider::cache_namespace`).
+    pub(super) fn forget_provider_tiles(&self, providers: &[String]) {
+        if let Ok(mut guard) = self.tile_cache.lock() {
+            if let Some(cache) = guard.as_mut() {
+                for provider in providers {
+                    if let Err(e) = cache.clear_provider(provider) {
+                        tracing::warn!(
+                            error = %e,
+                            purpose = "drop imagery of a changed provider",
+                            "Failed to clear a provider's cached tiles"
+                        );
+                    }
+                }
+            }
+        }
+        if let Ok(mut tilemap) = self.tilemap_cache.lock() {
+            for provider in providers {
+                tilemap.clear_provider(provider);
+            }
+        }
+        tracing::info!(
+            count = providers.len(),
+            purpose = "drop imagery of a changed provider",
+            "Cleared cached tiles of removed or re-pointed map providers"
+        );
     }
 
     /// Get a clone of the tile cache Arc for sharing across threads
@@ -356,7 +498,7 @@ impl AppState {
 
         // Cancel any existing load
         if let Some(old_token) = guard.take() {
-            old_token.store(true, std::sync::atomic::Ordering::SeqCst);
+            old_token.store(true, Ordering::SeqCst);
         }
 
         // Create new token
@@ -383,32 +525,16 @@ impl AppState {
     // `edit_enabled()` lives in `speleodb_edit_gate`: it is derived from the lock
     // claim, and there is no setter.
 
-    /// THE mutation chokepoint (#191, D-B6). Every SURVEY-CONTENT mutation entry
-    /// (`execute` + all its `execute_*` siblings, `undo`/`redo`/`undo_to`/`redo_to`,
-    /// `set_project_name_for_path`) calls this FIRST, after
-    /// taking `command_lock` and before mutating. `Err` aborts the mutation when
+    /// The read-only edit gate (#191, D-B6). No mutation calls it directly: every
+    /// SURVEY-CONTENT entry (`execute` and the edit pipeline,
+    /// `undo`/`redo`/`undo_to`/`redo_to`, `set_project_name_for_path`, the ignore
+    /// verbs) goes through `begin_edit` / `admit_edit` (`edit_admission`), which
+    /// ask it between the two halves of the SpeleoDB lock check. Only a preview,
+    /// which changes nothing, asks it alone. `Err` aborts the mutation when
     /// the open project is a SpeleoDB project with no edit session (no bound lock
     /// claim; see `speleodb_edit_gate`). No-op (`Ok`) for local-only projects, which
-    /// are always editable, and non-mutating reads.
-    ///
-    /// Non-survey project-DB writes are handled deliberately (the exemption the
-    /// push/release flow #197 had to revisit):
-    /// - `resolve_warning`/`unresolve_warning` ARE gated as of #197 (via
-    ///   `save_resolved_warning_gated`/`delete_resolved_warning_gated`): a resolved
-    ///   warning PROLIFERATES to the server (it is NOT stripped from the push
-    ///   snapshot), so it is a real remote-dirtying edit - gate it AND
-    ///   `mark_remote_dirty` so a read-only project rejects it and an edit-session
-    ///   resolve is pushed by `Done` rather than silently dropped on the next pull.
-    /// - `save_display_setting` (view prefs) stays UNGATED and that is correct:
-    ///   `display_settings` is stripped from the push snapshot and re-applied locally
-    ///   across pull/FF - purely local view state that never proliferates, never lost.
-    /// - `track_imported_file`/`track_section_hashes` import-dedup bookkeeping stays
-    ///   UNGATED for now: the in-import path gates + dirties, but the standalone
-    ///   `track_imported_file` command does not - a deferred follow-up, lower-impact
-    ///   than a lost annotation (re-import is the worst case, not silent data loss).
-    ///
-    /// `MUTATION_ENTRYPOINTS` (tests.rs) enumerates the gated set (incl. the two
-    /// warning verbs).
+    /// are always editable. Display settings stay ungated (per-machine view state,
+    /// never pushed).
     pub(super) fn guard_mutation(&self, what: &str) -> Result<(), CommandResult> {
         if self.edit_enabled() {
             return Ok(());
@@ -420,30 +546,54 @@ impl AppState {
         )))
     }
 
-    /// Flip `has_unpushed_edits` `false → true` AND refresh `last_edit_at` on a
-    /// successful edit of a remote project (#191, D-B16; v10 last_edit_at). No-op
-    /// for local-only (`load_speleo_link → None`). The dirty bit is SET-ONLY in
-    /// #191 - local save/autosave NEVER clears it; only a successful server push
-    /// (Sync/Release) does. `last_edit_at` is refreshed on EVERY accepted
-    /// mutation (not idempotent) because guardrail-7 compares it to push-start to
-    /// decide whether a landed-by-ancestry push may clear the dirty bit.
+    /// What `cmd` is called in a message the user reads (a read-only refusal,
+    /// a batch refusal) and in the undo history: worded with the names the
+    /// open project holds now (`super::labels`). Takes the project lock
+    /// briefly; never call it holding that lock.
+    pub(super) fn command_label(&self, cmd: &crate::core::Command) -> String {
+        let guard = self
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_ref() {
+            Some(project) => super::labels::command_label(project, cmd),
+            None => cmd.description(),
+        }
+    }
+
+    /// Flip the SpeleoDB dirty bit `false -> true` AND refresh `last_edit_at` on
+    /// a successful edit of a linked project (#191, D-B16). No-op for a local
+    /// project. Set-only: only a confirmed push clears it. In memory, made
+    /// durable at once by a local-only save (B3), so a crash after an edit
+    /// still knows the copy has unpushed work.
     pub(super) fn mark_remote_dirty(&self) {
-        let Ok(db_guard) = self.database.lock() else {
+        // The flag is what a crash must not lose (this copy holds work that
+        // is not on the server); the edit time is the push fence, read live,
+        // and rides the next save with the survey it dates. So only the flip
+        // to dirty rewrites the file now: every edit of a linked project used
+        // to rewrite the whole file to restamp the time (C11).
+        let flipped = self.with_file(|file| {
+            let mut link = file.speleo_link();
+            let l = link.as_mut()?;
+            let flipped = !l.has_unpushed_edits || l.last_edit_at.is_none();
+            let now = chrono::Utc::now();
+            l.has_unpushed_edits = true;
+            l.last_edit_at = Some(now.to_rfc3339());
+            // S2: this build keeps the BASE survey digest, so it vouches for the
+            // edit time it records - unless an edit by a writer that does not
+            // know the digest came first (F2-digest-2).
+            super::speleodb_base_survey::vouch_for_edit(&mut file.extras.local.speleodb, Some(now));
+            file.set_speleo_link(link.as_ref());
+            Some(flipped)
+        });
+        if flipped != Some(true) {
             return;
-        };
-        let Some(db) = db_guard.as_ref() else {
-            return; // no open database (e.g. unsaved project) - nothing to stamp
-        };
-        // One targeted UPDATE: set the dirty bit + refresh last_edit_at (the g7
-        // push-start comparison needs the LATEST edit time, so this runs every edit,
-        // not idempotently). A local-only project has no link row → 0 rows → no-op,
-        // so this stays cheap on the hot edit path (no SELECT, no DDL, no full upsert).
-        let now = chrono::Utc::now().to_rfc3339();
-        if let Err(e) = db.touch_speleo_link_dirty(&now) {
+        }
+        if let Err(e) = self.persist_local_state() {
             tracing::warn!(
                 error = %e,
                 purpose = "flip SpeleoDB dirty bit after a remote edit",
-                "mark_remote_dirty: failed to persist has_unpushed_edits"
+                "mark_remote_dirty: the dirty bit is set in memory only"
             );
         }
     }
@@ -469,26 +619,9 @@ impl AppState {
         self.bump_speleodb_session();
         if let Ok(guard) = self.active_loading.lock() {
             if let Some(token) = guard.as_ref() {
-                token.store(true, std::sync::atomic::Ordering::SeqCst);
+                token.store(true, Ordering::SeqCst);
             }
         }
-        // No error if no active load - cancel_loading is idempotent
-    }
-
-    /// Lock the project mutex and pass a mutable reference to the callback.
-    /// Returns the callback's result, or an error if the lock fails or no project is open.
-    pub(super) fn with_project_mut<F, R>(&self, f: F) -> R
-    where
-        F: FnOnce(&mut Project) -> R,
-        R: FromProjectLockError,
-    {
-        let Ok(mut guard) = self.project.lock() else {
-            return R::lock_failed();
-        };
-        let Some(project) = guard.as_mut() else {
-            return R::no_project();
-        };
-        f(project)
     }
 
     /// Lock the project mutex and pass an immutable reference to the callback.
@@ -507,169 +640,290 @@ impl AppState {
         f(project)
     }
 
-    // === Closure-adjusted geometry (non-destructive derived view) ===
+    // === Derived views, memoised per granular revision ===
 
-    /// Compute (or return cached) closure-adjusted station coordinates for the
-    /// current project. Non-destructive: the measured project is never mutated -
-    /// the adjustment runs on the project clone this method already takes (see
-    /// [`Project::into_adjusted_station_coordinates`]) and only the resulting
-    /// coordinates are returned.
+    /// A full revision bump of the project slot (load, create, close, or
+    /// unclassified mutation): every cached derived view is stale. Called
+    /// under the `project` lock.
+    pub(super) fn bump_revision(&self) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.raw_revision.fetch_add(1, Ordering::SeqCst);
+        self.adjusted_revision.fetch_add(1, Ordering::SeqCst);
+        self.gas_revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A purely descriptive change of the project slot (e.g. renaming the
+    /// project): advances `revision` for session-consent checks without
+    /// invalidating any geometry or gas cache. Called under the `project` lock.
+    pub(super) fn bump_metadata_revision(&self) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Advance `revision` and only those derived-view revisions that `impact`
+    /// proves can be affected. Called under the `project` lock.
+    pub(super) fn bump_revision_for(&self, impact: DerivedImpact) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        if impact.raw {
+            self.raw_revision.fetch_add(1, Ordering::SeqCst);
+        }
+        if impact.adjusted {
+            self.adjusted_revision.fetch_add(1, Ordering::SeqCst);
+        }
+        if impact.gas {
+            self.gas_revision.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn current_revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn current_raw_revision(&self) -> u64 {
+        self.raw_revision.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn current_adjusted_revision(&self) -> u64 {
+        self.adjusted_revision.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn current_gas_revision(&self) -> u64 {
+        self.gas_revision.load(Ordering::SeqCst)
+    }
+
+    fn current_derived_revisions(&self) -> (u64, u64, u64) {
+        (
+            self.current_raw_revision(),
+            self.current_adjusted_revision(),
+            self.current_gas_revision(),
+        )
+    }
+
+    /// Return the memoised raw layout if it is already warm for the current
+    /// `raw_revision`, without computing anything on a miss.
+    pub(super) fn cached_raw_positions(&self) -> Option<Arc<RawPositions>> {
+        let raw_rev = self.current_raw_revision();
+        let cache = self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache
+            .as_ref()
+            .and_then(|entry| entry.raw.as_ref())
+            .filter(|(rev, _)| *rev == raw_rev)
+            .map(|(_, raw)| Arc::clone(raw))
+    }
+
+    /// The raw layout of `project` (the project in the slot, read under its
+    /// lock), from the cache when this `raw_revision` has one.
+    pub(super) fn raw_positions_of(&self, project: &Project) -> Arc<RawPositions> {
+        let raw_rev = self.current_raw_revision();
+        let mut cache = self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, raw)) = cache
+            .as_ref()
+            .and_then(|e| e.raw.as_ref())
+            .filter(|(rev, _)| *rev == raw_rev)
+        {
+            return Arc::clone(raw);
+        }
+        let raw = Arc::new(project.raw_positions());
+        let entry = cache.get_or_insert_with(DerivedCache::default);
+        entry.raw = Some((raw_rev, Arc::clone(&raw)));
+        raw
+    }
+
+    /// Run `f` against the live project and its Closures Computed View
+    /// (`AdjustedPositions`, memoised per `(adjusted_revision, config_hash)`).
     ///
-    /// The result is memoized in a transient cache keyed on the project's
-    /// `modified_at` + closure-adjustment config and cleared on every
-    /// command/undo/redo, so repeatedly toggling to the adjusted display view is
-    /// cheap while any edit forces a fresh re-solve from intact measured data.
+    /// - **Cache hit**: borrows `&Project` directly under the project lock with
+    ///   zero `Project::clone()` while still seeing the latest descriptive
+    ///   fields (names, comments, colors, archived records).
+    /// - **Cache miss**: solves outside the project lock on a memoised
+    ///   `Arc<Project>` snapshot, caches the result if `adjusted_revision` did
+    ///   not move, and then runs `f` against the live project (or the solved
+    ///   snapshot if a geometry/quality edit landed during the solve).
+    pub(super) fn with_adjusted_positions<R>(
+        &self,
+        f: impl FnOnce(&Project, &RawPositions, &AdjustedPositions) -> R,
+    ) -> Option<R> {
+        let config = self.get_config().closure_adjustment;
+        let key = adjusted_config_hash(&config);
+        let (snapshot, adj_rev, raw) = {
+            let guard = self.project.lock().ok()?;
+            let project = guard.as_ref()?;
+            let adj_rev = self.current_adjusted_revision();
+            let raw_rev = self.current_raw_revision();
+            let (hit_adj, hit_raw) = {
+                let cache = self
+                    .derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let adj = cache
+                    .as_ref()
+                    .and_then(|e| e.adjusted.as_ref())
+                    .filter(|(rev, hash, _)| *rev == adj_rev && *hash == key)
+                    .map(|(_, _, adjusted)| Arc::clone(adjusted));
+                let raw = cache
+                    .as_ref()
+                    .and_then(|e| e.raw.as_ref())
+                    .filter(|(rev, _)| *rev == raw_rev)
+                    .map(|(_, raw)| Arc::clone(raw));
+                (adj, raw)
+            };
+            if let Some(adjusted) = hit_adj {
+                let raw = hit_raw.unwrap_or_else(|| self.raw_positions_of(project));
+                return Some(f(project, &raw, &adjusted));
+            }
+            let raw = hit_raw.unwrap_or_else(|| self.raw_positions_of(project));
+            let revs = self.current_derived_revisions();
+            let full_rev = self.current_revision();
+            let snapshot = {
+                let mut cache = self
+                    .derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let entry = cache.get_or_insert_with(DerivedCache::default);
+                match entry
+                    .snapshot
+                    .as_ref()
+                    .filter(|(r, fr, _)| *r == revs && *fr == full_rev)
+                {
+                    Some((_, _, snap)) => Arc::clone(snap),
+                    None => {
+                        let snap = Arc::new(project.clone());
+                        entry.snapshot = Some((revs, full_rev, Arc::clone(&snap)));
+                        snap
+                    }
+                }
+            };
+            (snapshot, adj_rev, raw)
+        };
+        let adjusted = Arc::new(snapshot.adjusted_positions_from(&raw, &config));
+        let guard = self.project.lock().ok()?;
+        let live = guard.as_ref()?;
+        if self.current_adjusted_revision() == adj_rev {
+            {
+                let mut cache = self
+                    .derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let entry = cache.get_or_insert_with(DerivedCache::default);
+                entry.adjusted = Some((adj_rev, key, Arc::clone(&adjusted)));
+            }
+            return Some(f(live, &raw, &adjusted));
+        }
+        drop(guard);
+        Some(f(&snapshot, &raw, &adjusted))
+    }
+
+    /// Return the memoised `Arc<AdjustedPositions>` for the current project
+    /// under the current closure-adjustment config, without cloning `Project`
+    /// on a cache hit.
+    #[cfg(test)]
+    pub(super) fn adjusted_positions_arc(&self) -> Option<Arc<AdjustedPositions>> {
+        let config = self.get_config().closure_adjustment;
+        let key = adjusted_config_hash(&config);
+        let (snapshot, adj_rev, raw) = {
+            let guard = self.project.lock().ok()?;
+            let project = guard.as_ref()?;
+            let adj_rev = self.current_adjusted_revision();
+            let hit = {
+                let cache = self
+                    .derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                cache
+                    .as_ref()
+                    .and_then(|e| e.adjusted.as_ref())
+                    .filter(|(rev, hash, _)| *rev == adj_rev && *hash == key)
+                    .map(|(_, _, adjusted)| Arc::clone(adjusted))
+            };
+            if let Some(adjusted) = hit {
+                return Some(adjusted);
+            }
+            let raw = self.raw_positions_of(project);
+            let revs = self.current_derived_revisions();
+            let full_rev = self.current_revision();
+            let snapshot = {
+                let mut cache = self
+                    .derived
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let entry = cache.get_or_insert_with(DerivedCache::default);
+                match entry
+                    .snapshot
+                    .as_ref()
+                    .filter(|(r, fr, _)| *r == revs && *fr == full_rev)
+                {
+                    Some((_, _, snap)) => Arc::clone(snap),
+                    None => {
+                        let snap = Arc::new(project.clone());
+                        entry.snapshot = Some((revs, full_rev, Arc::clone(&snap)));
+                        snap
+                    }
+                }
+            };
+            (snapshot, adj_rev, raw)
+        };
+        let adjusted = Arc::new(snapshot.adjusted_positions_from(&raw, &config));
+        let _guard = self.project.lock().ok()?;
+        if self.current_adjusted_revision() == adj_rev {
+            let mut cache = self
+                .derived
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = cache.get_or_insert_with(DerivedCache::default);
+            entry.adjusted = Some((adj_rev, key, Arc::clone(&adjusted)));
+        }
+        Some(adjusted)
+    }
+
+    /// The closure-adjusted station coordinates (per slot) for the
+    /// display-mode toggle. Non-destructive and memoised per `adjusted_revision`.
     /// Returns `None` if no project is open.
     pub fn get_adjusted_stations(&self) -> Option<Vec<Station>> {
-        let config = self.get_config();
-        let config_hash = adjusted_config_hash(&config.closure_adjustment);
-
-        // Cheap project-version read under a short lock.
-        let version = {
-            let guard = self.project.lock().ok()?;
-            guard
-                .as_ref()?
-                .modified_at
-                .timestamp_nanos_opt()
-                .unwrap_or(0)
-        };
-
-        if let Ok(cache) = self.adjusted_cache.lock() {
-            if let Some(entry) = cache.as_ref() {
-                if entry.version == version && entry.config_hash == config_hash {
-                    return Some(entry.stations.clone());
-                }
-            }
-        }
-
-        // Miss: clone the project out, then solve without holding any lock (the
-        // solve is CPU-heavy and runs on a blocking thread). The clone is taken
-        // under `command_lock` so it is serialized with `execute()`/undo/redo:
-        // those hold `command_lock` across both the mutation *and* the
-        // `reconcile_geometry()` epilogue, which repairs derived offsets without
-        // bumping `modified_at`. Cloning outside that lock could capture a project
-        // after the mutation but before reconcile and then cache that partially
-        // reconciled solve under the final version. Re-read the version from the
-        // clone so the cache key matches exactly the data solved, and hand the
-        // clone to the by-value solver so it isn't cloned a second time.
-        let (project, generation) = {
-            let _cmd_guard = self.command_lock.lock().ok()?;
-            // Capture the invalidation generation alongside the (reconciled) clone,
-            // under command_lock, so it reflects exactly the data being solved.
-            let generation = self
-                .adjusted_cache_generation
-                .load(std::sync::atomic::Ordering::SeqCst);
-            (self.get_project_state()?, generation)
-        };
-        let solved_version = project.modified_at.timestamp_nanos_opt().unwrap_or(0);
-        let adjusted = project.into_adjusted_stations(&config.closure_adjustment);
-        let stations = adjusted.stations;
-
-        if let Ok(mut cache) = self.adjusted_cache.lock() {
-            // Only store if nothing invalidated the cache while command_lock was
-            // released for the heavy, lock-free solve. Otherwise an edit/open/repair
-            // that ran during the solve - including a repair that doesn't bump
-            // modified_at - could be clobbered by this now-stale result.
-            if self
-                .adjusted_cache_generation
-                .load(std::sync::atomic::Ordering::SeqCst)
-                == generation
-            {
-                *cache = Some(AdjustedStationsCache {
-                    version: solved_version,
-                    config_hash,
-                    stations: stations.clone(),
-                    failures: adjusted.failures,
-                });
-            }
-        }
-        Some(stations)
-    }
-
-    /// The cache key of the closure-adjustment config in force now. Takes the
-    /// config lock, so a caller that also needs the project lock reads this
-    /// FIRST, before taking it.
-    pub(super) fn current_adjusted_config_hash(&self) -> u64 {
-        adjusted_config_hash(&self.get_config().closure_adjustment)
-    }
-
-    /// The components the last closure-adjusted solve of `project` could not
-    /// adjust (#737). Read-only on the memoized cache: empty unless that cache
-    /// was solved from exactly this project version under the config whose key
-    /// is `config_hash` ([`Self::current_adjusted_config_hash`], read by the
-    /// caller up front), so it never runs the solve itself and never reports a
-    /// failure the data has since moved past.
-    ///
-    /// Takes only the cache lock, which no path holds while taking another, so
-    /// a caller may hold the project lock - having read `config_hash` before
-    /// it took that lock, so the config lock is never nested inside it.
-    pub(super) fn cached_adjustment_failures(
-        &self,
-        project: &Project,
-        config_hash: u64,
-    ) -> Vec<AdjustmentFailure> {
-        let version = project.modified_at.timestamp_nanos_opt().unwrap_or(0);
-        let Ok(cache) = self.adjusted_cache.lock() else {
-            return Vec::new();
-        };
-        match cache.as_ref() {
-            Some(entry) if entry.version == version && entry.config_hash == config_hash => {
-                entry.failures.clone()
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    /// What the Closures Computed View leaves out, for the notice above the map
-    /// (#737): the closures it skips because they span one shot (computed now,
-    /// `O(stations)`), and the components whose solve failed (from the cache
-    /// only - see [`Self::cached_adjustment_failures`]). `None` when no project
-    /// is open.
-    pub fn get_adjustment_report(&self) -> Option<AdjustmentReport> {
-        // Before the project lock: the config lock is never taken inside it.
-        let config_hash = self.current_adjusted_config_hash();
-        let guard = self.project.lock().ok()?;
-        let project = guard.as_ref()?;
-        Some(AdjustmentReport {
-            skipped_closures: project
-                .closures_across_one_shot()
-                .iter()
-                .map(SkippedClosure::from)
-                .collect(),
-            failures: self
-                .cached_adjustment_failures(project, config_hash)
-                .iter()
-                .map(AdjustmentFailureReport::from)
-                .collect(),
-            far_gps_fixes: project.far_gps_fixes(),
+        self.with_adjusted_positions(|project, _raw, adjusted| {
+            project.adjusted_stations_wire(adjusted)
         })
     }
 
-    /// Per-station distance field for the distance-gradient overlay (#34),
-    /// computed on the closure-adjusted geometry. Takes ONE reconciled project
-    /// snapshot under `command_lock` (so the graph topology and the adjusted
-    /// coordinates come from the same version - no read-skew between two separate
-    /// state reads), and reuses the memoized adjusted-stations cache read-only
-    /// when it matches that snapshot (keeps re-root instant in the adjusted view).
-    pub fn distance_field(&self, from: Option<&StationRef>) -> Option<DistanceField> {
-        let project = self.get_project_state()?;
-        // Distance uses MEASURED geometry (surveyed shot lengths via the plain
-        // coordinate walk) - instant. The closure-adjusted solve is intentionally
-        // NOT used: it dominated the latency (~2s release / ~40s debug on a 6k-
-        // station survey; ~O(n^2)) for a sub-meter difference, and reachability is
-        // identical either way (it's topological - shots/merges/closures - not
-        // coordinate-dependent). Closure-solve perf is tracked separately (#81).
-        let stations = project.compute_station_coordinates();
-        // Reference ties are not swimmable, so they leave the route unless the
-        // user opts them back in (#27 q13).
-        let include_reference = self.get_config().gas.include_reference_legs;
-        Some(project.distance_field_from_with(&stations, from, include_reference))
+    /// Packed little-endian `[x, y, z]` (`f64`, 24 bytes/slot) adjusted
+    /// station coordinates for the binary display-mode toggle. Reuses the
+    /// memoised solve without building `SlotRelations`, `ShownOf` or a JSON
+    /// `Vec<Station>`. Returns `None` if no project is open.
+    pub fn get_adjusted_stations_binary(&self) -> Option<Vec<u8>> {
+        self.with_adjusted_positions(|project, _raw, adjusted| {
+            project.adjusted_station_coords_bytes(adjusted)
+        })
     }
 
-    /// Single-diver open-circuit gas reachability field (#38). Like [`distance_field`], the
-    /// engine consumes the instant MEASURED geometry (reachability is coordinate-independent -
-    /// never the slow closure-adjusted solve). `None` when no project is open. The diver /
-    /// cylinders are assumed already validated and `gas_config` normalized by the command.
+    /// The adjustment report (skipped closures, failed components, far GPS
+    /// fixes) of the Computed View under the current config.
+    pub fn get_adjustment_report(&self) -> Option<AdjustmentReport> {
+        self.with_adjusted_positions(|project, raw, adjusted| {
+            project.adjustment_report_from(raw, Some(adjusted))
+        })
+    }
+
+    /// Per-slot along-cave distance from `from` (or from the entrances when
+    /// `None`), on the measured layout: reachability is topological, and the
+    /// raw layout is instant.
+    pub fn distance_field(&self, from: Option<&StationRef>) -> Option<DistanceField> {
+        let include_reference = self.get_config().gas.include_reference_legs;
+        let guard = self.project.lock().ok()?;
+        let project = guard.as_ref()?;
+        let raw = self.raw_positions_of(project);
+        Some(project.distance_field_wire(raw.as_ref(), from.copied(), include_reference))
+    }
+
+    /// The gas reach field of a dive plan (`compute_gas_reach_field`, which
+    /// the planner calls on every gas-input keystroke). The engine runs on
+    /// the raw layout cached for `raw_revision` and on a copy of the project
+    /// taken once per derived revision tuple, without holding the project lock;
+    /// the last field per `gas_revision` is kept, so asking again with the
+    /// same inputs costs nothing, and purely descriptive edits keep it warm.
     pub fn gas_reach_field(
         &self,
         origin: Option<&StationRef>,
@@ -681,8 +935,51 @@ impl AppState {
         gas_config: &GasConfig,
         stage_drop_overrides: &[Option<StationRef>],
     ) -> Option<GasReachField> {
-        let project = self.get_project_state()?;
-        Some(project.compute_gas_reach_field_with_overrides(
+        // Every input, exactly (`Debug` tells -0.0, NaN and None apart).
+        let key = format!(
+            "{:?}",
+            (
+                origin,
+                endpoint,
+                waypoints,
+                segments,
+                diver,
+                cylinders,
+                gas_config,
+                stage_drop_overrides,
+            )
+        );
+        let (project, raw, gas_rev) = {
+            let guard = self.project.lock().ok()?;
+            let project = guard.as_ref()?;
+            let gas_rev = self.current_gas_revision();
+            let raw = self.raw_positions_of(project);
+            let revs = self.current_derived_revisions();
+            let mut cache = self
+                .derived
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = cache.get_or_insert_with(DerivedCache::default);
+            if let Some((_, _, field)) = entry
+                .gas
+                .as_ref()
+                .filter(|(rev, cached, _)| *rev == gas_rev && *cached == key)
+            {
+                return Some(field.clone());
+            }
+            let full_rev = self.current_revision();
+            let snapshot = match entry.snapshot.as_ref().filter(|(r, _, _)| *r == revs) {
+                Some((_, _, snap)) => Arc::clone(snap),
+                None => {
+                    let snap = Arc::new(project.clone());
+                    entry.snapshot = Some((revs, full_rev, Arc::clone(&snap)));
+                    snap
+                }
+            };
+            (snapshot, raw, gas_rev)
+        };
+        let field = project.gas_reach_field_wire_with(
+            &raw,
             origin,
             endpoint,
             waypoints,
@@ -691,379 +988,29 @@ impl AppState {
             cylinders,
             gas_config,
             stage_drop_overrides,
-        ))
+        );
+        let mut cache = self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.current_gas_revision() == gas_rev {
+            let entry = cache.get_or_insert_with(DerivedCache::default);
+            entry.gas = Some((gas_rev, key, field.clone()));
+        }
+        Some(field)
     }
 
-    /// Shortest along-cave-line distance + traversed shots between two ruler
-    /// endpoints (#26). The distance sums the CLOSURE-ADJUSTED shot lengths, so it
-    /// uses the memoized adjusted-stations cache (`get_adjusted_stations`): warm
-    /// while the adjusted view is in use, and on a cold cache it pays one closure
-    /// solve (then repeat measurements are instant). Falls back to measured
-    /// coordinates only if the adjusted solve is unavailable - without loop
-    /// closures the two coincide anyway.
+    /// The ruler: the along-cave distance between two endpoints, on the
+    /// adjusted layout (as 0.6.0).
     pub fn along_line_between(
         &self,
         a: RulerEndpoint,
         b: RulerEndpoint,
     ) -> Option<AlongLineResult> {
-        let project = self.get_project_state()?;
-        // `project` (topology) and `stations` (adjusted coords) are two independent
-        // locked reads, so a concurrent edit between them could yield a slightly
-        // skewed snapshot. That's safe here - `along_line_between` looks everything
-        // up by `StationRef` through guarded `idx.get(..)` and indexes coords only
-        // via those resolved indices, so a mismatch drops an edge at worst (never
-        // panics) and the ruler re-queries. We deliberately avoid a single
-        // command-locked snapshot to keep reusing the adjusted-stations cache.
-        let stations = self
-            .get_adjusted_stations()
-            .unwrap_or_else(|| project.compute_station_coordinates());
         let include_reference = self.get_config().gas.include_reference_legs;
-        Some(project.along_line_between_with(&stations, a, b, include_reference))
-    }
-
-    /// Drop any cached closure-adjusted coordinates. Called from every
-    /// command/undo/redo path so the adjusted view never serves stale geometry.
-    pub(super) fn invalidate_adjusted_cache(&self) {
-        if let Ok(mut cache) = self.adjusted_cache.lock() {
-            // Bump the generation under the cache lock so an in-flight solve's
-            // generation check (also under this lock) reliably observes it.
-            self.adjusted_cache_generation
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            *cache = None;
-        }
-    }
-
-    // === Snapshot helpers for snapshot-based undo ===
-
-    /// Capture a JSON snapshot of the current project for undo.
-    /// Returns the serialized JSON, or a `CommandResult` failure if unavailable.
-    pub(super) fn capture_project_snapshot(&self) -> Result<String, CommandResult> {
-        let Ok(guard) = self.project.lock() else {
-            return Err(CommandResult::failure("Failed to lock project".to_string()));
-        };
-        let Some(p) = guard.as_ref() else {
-            return Err(CommandResult::failure("No project open".to_string()));
-        };
-        Self::serialize_project_snapshot(p)
-            .map_err(|e| CommandResult::failure(format!("Failed to serialize project: {e}")))
-    }
-
-    /// [#303] Serialize a project FOR AN UNDO SNAPSHOT, with machine-local fields cleared.
-    ///
-    /// Snapshot entries stopped being local-only when Full mode started shipping undo
-    /// history: `sanitize_push_snapshot` deliberately keeps `undo_stack` in the upload, and
-    /// every `ProjectSnapshot` / `ProjectSnapshotPair` is a whole serialized `Project`.
-    /// `file_path` is an absolute path on THIS machine - `/home/<user>/…`,
-    /// `C:\Users\<Real Name>\…` - so shipping it writes the pusher's username and directory
-    /// layout into the project's git history, permanently, readable by every collaborator
-    /// and by whoever runs the server. Snapshot pairs come from Delete shot, Delete section,
-    /// Reverse section and every Batch import, so this is routine editing, not an edge case.
-    ///
-    /// Cleared HERE, at the one place a snapshot is produced, rather than scrubbed out of
-    /// the upload: a snapshot that never holds the value cannot leak it through a log, a bug
-    /// report, or some future consumer either. `restore_snapshot_into` carries the LIVE path
-    /// back across, exactly as it already does for `validation`, so an undo does not lose
-    /// track of where the file lives.
-    ///
-    /// The clone is the cost of doing it correctly: `Project` is megabytes on a large
-    /// survey. It is proportionate - this path already builds a JSON string of the same
-    /// project - and it only runs for the snapshot commands, not for ordinary edits.
-    ///
-    /// `file_path` is the only machine-local field on `Project`: the four transient caches
-    /// are `#[serde(skip)]`, and `imported_file_hashes` is content hashes that are meant to
-    /// proliferate. A new field of that kind must be added here too.
-    ///
-    /// [#741] GPS fixes leave `zero_datums` here too, for an older build that reads the
-    /// persisted history: see [`snapshot_fixes`]. `restore_snapshot_into_with` merges them
-    /// back.
-    pub(super) fn serialize_project_snapshot(project: &Project) -> serde_json::Result<String> {
-        let holds_fix = snapshot_fixes::holds_fix(project);
-        if project.file_path.is_none() && !holds_fix {
-            // Nothing to scrub or split, so skip the clone entirely.
-            return serde_json::to_string(project);
-        }
-        let mut scrubbed = project.clone();
-        scrubbed.file_path = None;
-        if holds_fix {
-            return snapshot_fixes::serialize_split(&mut scrubbed);
-        }
-        serde_json::to_string(&scrubbed)
-    }
-
-    /// Deserialize a project snapshot and install it into `slot`, rebuilding the
-    /// transient lookup caches (`section_index_cache`, `shot_uuid_index`) that
-    /// serde skips. THE single place a restored project enters the live slot:
-    /// every rollback/undo/redo path routes through here so none can forget to
-    /// rebuild a cache and leave a half-populated / stale map behind (which would
-    /// silently mis-resolve sections) - see catalog #14/#39. The merge adjacency
-    /// needs nothing here: [`MergeTopology`](crate::models::MergeTopology) builds
-    /// it on first use, so a freshly deserialized project is correct by
-    /// construction.
-    /// Returns false and leaves `slot` untouched if the snapshot can't be parsed.
-    #[must_use]
-    pub(super) fn restore_snapshot_into(slot: &mut Option<Project>, snapshot: &str) -> bool {
-        Self::restore_snapshot_into_with(slot, snapshot, None)
-    }
-
-    /// [`Self::restore_snapshot_into`] for one step through a snapshot pair:
-    /// `edited` holds the gauge pairs the half being left behind recorded (see
-    /// [`reapply_heals_after_restore`]).
-    #[must_use]
-    pub(super) fn restore_snapshot_into_with(
-        slot: &mut Option<Project>,
-        snapshot: &str,
-        edited: Option<&RecordedGauges>,
-    ) -> bool {
-        // A snapshot persisted by a build predating the per-project `validation`
-        // field (#57) has no "validation" key, so serde (the field is
-        // #[serde(default)]) fills ValidationConfig::default() - silently changing
-        // the project's thresholds and its warnings when an undo/redo of a legacy
-        // persisted entry is restored. Detect that legacy blob and carry the CURRENT
-        // project's validation across instead. Undo of a real settings change always
-        // serializes the key, so it still restores the intended thresholds (Codex).
-        let snapshot_has_validation = snapshot.contains("\"validation\":");
-        let current_validation = slot.as_ref().map(|p| p.validation.clone());
-        // Same idiom for `surface_elevation` (#431/#448): a snapshot persisted by a
-        // build predating that field has no "surface_elevation" key, so serde's
-        // #[serde(default)] fills None - silently dropping a real entrance
-        // elevation on undo/redo of a legacy persisted entry. Carry the CURRENT
-        // project's value across for those legacy blobs only; a real elevation
-        // edit always serializes the key, so it still restores correctly.
-        let snapshot_has_surface_elevation = snapshot.contains("\"surface_elevation\":");
-        let current_surface_elevation = slot.as_ref().and_then(|p| p.surface_elevation);
-        // [#303] Where the file lives is a property of THIS machine, not of the survey, so
-        // `serialize_project_snapshot` clears it rather than write a username into every
-        // pushed commit. Carry the live value across on the way back, or an undo would leave
-        // the app thinking the project has never been saved - and the next save would ask
-        // for a path. Unconditional, unlike the `validation` carry-over above: the snapshot
-        // never has a useful path in it, whether it was written before this change (someone
-        // else's path) or after (none at all).
-        let current_file_path = slot.as_ref().and_then(|p| p.file_path.clone());
-        match serde_json::from_str::<Project>(snapshot) {
-            Ok(mut restored) => {
-                // #557: the snapshot blob is FILE-SUPPLIED (persisted undo is
-                // loaded from the .stalx), and serde rebuilds `Section`s
-                // field-by-field - never through `Section::new`, so neither the
-                // open-refusal in `persistence/sqlite/read.rs` nor the
-                // `restore_section` bound can see a hostile value arriving
-                // here. Two fields are load-bearing for the shot-id encode and
-                // both come straight from the JSON:
-                // - `id` past MAX_SECTION_ID puts the first uuid-index or
-                //   save-path encode back in the debug-panic / release-wrap
-                //   regime the bound exists to end;
-                // - `next_shot_id` outside the section's stride window makes
-                //   the next `add_shot` (`self.next_shot_id += 1`) panic in
-                //   debug or wrap into another section's id space in release
-                //   (Codex, PR #575). A legit counter always sits inside
-                //   [id * STRIDE, (id + 1) * STRIDE] - `Section::new` starts it
-                //   at the window base and the max-shots-per-section check caps
-                //   growth. Upper bound in u64: for id = MAX_SECTION_ID the
-                //   window end is u32::MAX + 1.
-                // Refuse the whole restore rather than repair it: a snapshot is
-                // a before/after pair, and a "fixed" one no longer restores the
-                // state it recorded.
-                let window_violation = |s: &crate::models::Section| {
-                    let base = u64::from(s.id) * u64::from(crate::models::FEATURE_ID_STRIDE);
-                    let end = base + u64::from(crate::models::FEATURE_ID_STRIDE);
-                    let counter = u64::from(s.next_shot_id);
-                    counter < base || counter > end
-                };
-                if let Some(section) = restored
-                    .sections
-                    .iter()
-                    .find(|s| s.id > crate::models::MAX_SECTION_ID || window_violation(s))
-                {
-                    tracing::warn!(
-                        section_id = section.id,
-                        next_shot_id = section.next_shot_id,
-                        max = crate::models::MAX_SECTION_ID,
-                        "Refusing snapshot restore: section id or shot counter outside the shot-id encode bound"
-                    );
-                    return false;
-                }
-                // [#741] The GPS fixes ride beside `zero_datums`, not in it
-                // (`serialize_project_snapshot`); put them back in list order.
-                // Fixes that cannot be read refuse the restore, as the window
-                // check above does: without them it is not the state recorded.
-                match snapshot_fixes::read_fixes(snapshot) {
-                    Ok(fixes) => snapshot_fixes::merge_fixes(&mut restored.zero_datums, fixes),
-                    Err(e) => {
-                        tracing::error!(
-                            purpose = "restore project snapshot",
-                            reason = %e,
-                            "Refusing snapshot restore: its GPS fixes cannot be read"
-                        );
-                        return false;
-                    }
-                }
-                if !snapshot_has_validation {
-                    if let Some(validation) = current_validation {
-                        restored.validation = validation;
-                    }
-                }
-                if !snapshot_has_surface_elevation {
-                    if let Some(surface_elevation) = current_surface_elevation {
-                        restored.surface_elevation = Some(surface_elevation);
-                    }
-                }
-                restored.file_path = current_file_path;
-                // A snapshot written before the survey credit moved onto the
-                // shots carries each section's surveyor/date at section level;
-                // give it to the shots that have none (a no-op for a current
-                // snapshot, which never serializes those keys).
-                restored.absorb_legacy_section_credit();
-                restored.rebuild_section_index();
-                restored.rebuild_shot_uuid_index();
-                // A snapshot blob persisted by a PRE-ANCHOR build can carry
-                // transitional positional `Index` cross-reference anchors (undo/redo
-                // history is persisted to SQLite and reloaded across sessions, and the
-                // back-compat StationKey deserializer accepts the legacy
-                // `{section_id, station_index}` shape). The live-model invariant is
-                // "no Index anchors": a later shot insert/delete only shifts
-                // AfterShot/SectionStart refs, so a live Index ref would silently start
-                // resolving to the wrong station. Canonicalize such a snapshot - the
-                // same step the load path runs - to AfterShot/SectionStart.
-                //
-                // CRITICALLY, gate this on the snapshot actually being LEGACY (an Index
-                // anchor is present). A CURRENT same-session snapshot is already
-                // canonical, so mint/reanchor would be no-ops - but ensure_unique would
-                // RE-MINT intentional duplicate UUIDs, e.g. the pre-repair state that an
-                // undo of a duplicate_shot_uuid Repair must restore EXACTLY. Skipping
-                // the block when there is no Index anchor keeps current snapshots
-                // byte-for-byte (so undo/redo is a true before/after pair) while legacy
-                // snapshots are still fully canonicalized. (For a legacy snapshot,
-                // ensure_shot_uuids runs FIRST: a pre-v6 blob can have uuid:null shots,
-                // and ensure_unique only dedups existing UUIDs - without minting nulls,
-                // reanchor can't canonicalize the Index anchor of a null-uuid station.)
-                let has_legacy_index = {
-                    let mut found = false;
-                    restored.for_each_station_ref(|_, key| {
-                        if matches!(key.anchor, StationAnchor::Index(_)) {
-                            found = true;
-                        }
-                    });
-                    found
-                };
-                if has_legacy_index {
-                    restored.ensure_shot_uuids();
-                    restored.ensure_unique_shot_uuids();
-                    restored.reanchor_station_refs();
-                }
-                // A save heals the live project with no undo entry of its own,
-                // and a snapshot recorded BEFORE that save holds the pre-heal
-                // project - so restoring one reverts the heal and makes the
-                // project at a given undo depth depend on the route taken to
-                // reach it (#413, finding 11). Bring the restored project back
-                // up to the standard the live one is already held to; the
-                // heal-by-heal reasoning for what that includes (and what it
-                // deliberately does not) is on the function.
-                reapply_heals_after_restore(&mut restored, slot.as_ref(), edited);
-                // The `section_offsets` invariant (`Project::write_section_offset`)
-                // has to hold for a map this app did not write, and a snapshot
-                // payload is exactly that case: undo/redo history is persisted to
-                // SQLite and reloaded across sessions, so an entry recorded by a
-                // build that predates the invariant can carry a dust-zero key. The
-                // load boundary drops one out of a `.stalx`; this is the same drop
-                // one payload over. Not a heal decided per-heal like the block
-                // above - it is an invariant, and a restore may not install a state
-                // the app cannot otherwise reach.
-                let dropped = restored.normalize_section_offsets();
-                if dropped > 0 {
-                    tracing::info!(
-                        dropped,
-                        purpose = "hold the section_offsets invariant across a snapshot restore",
-                        "Dropped restored section offsets that were within dust of the origin"
-                    );
-                }
-                *slot = Some(restored);
-                true
-            }
-            Err(e) => {
-                tracing::error!(
-                    purpose = "restore project snapshot",
-                    reason = %e,
-                    "Failed to deserialize project snapshot; slot left unchanged"
-                );
-                false
-            }
-        }
-    }
-
-    /// Rollback the project to a previously captured snapshot.
-    /// Handles poisoned mutex gracefully (recovery is more important than panic).
-    pub(super) fn rollback_project(&self, snapshot: &str) {
-        let mut proj = match self.project.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if Self::restore_snapshot_into(&mut proj, snapshot) {
-            tracing::info!(
-                purpose = "restore project after failed command",
-                "Successfully rolled back to pre-mutation snapshot"
-            );
-        }
-    }
-
-    /// Capture an "after" snapshot of the project, rolling back on failure.
-    /// Returns the serialized JSON, or rolls back and returns a `CommandResult` failure.
-    pub(super) fn capture_after_snapshot_or_rollback(
-        &self,
-        before_snapshot: &str,
-    ) -> Result<String, CommandResult> {
-        let mut proj_guard = match self.project.lock() {
-            Ok(g) => g,
-            Err(poisoned) => {
-                tracing::warn!(
-                    purpose = "finalize undo snapshot",
-                    "Project mutex poisoned during after-snapshot; recovering"
-                );
-                poisoned.into_inner()
-            }
-        };
-        let Some(p) = proj_guard.as_ref() else {
-            tracing::error!(
-                purpose = "restore project after mutation error",
-                "Project became None after mutation; rolling back"
-            );
-            let _ = Self::restore_snapshot_into(&mut proj_guard, before_snapshot);
-            return Err(CommandResult::failure(
-                "No project for after snapshot".to_string(),
-            ));
-        };
-        match Self::serialize_project_snapshot(p) {
-            Ok(json) => Ok(json),
-            Err(e) => {
-                tracing::error!(
-                    purpose = "finalize undo snapshot",
-                    reason = %e,
-                    "Failed to serialize after snapshot; rolling back"
-                );
-                if Self::restore_snapshot_into(&mut proj_guard, before_snapshot) {
-                    tracing::info!(
-                        purpose = "restore project after snapshot failure",
-                        "Successfully rolled back after serialization failure"
-                    );
-                }
-                Err(CommandResult::failure(format!(
-                    "Failed to serialize after snapshot: {e}"
-                )))
-            }
-        }
-    }
-
-    /// Push a snapshot-pair undo entry onto the undo stack.
-    pub(super) fn push_snapshot_undo(
-        &self,
-        cmd: crate::core::Command,
-        before: String,
-        after: String,
-    ) {
-        if let Ok(mut undo_stack) = self.undo_stack.lock() {
-            undo_stack.push_with_data(
-                cmd,
-                crate::core::UndoData::ProjectSnapshotPair { before, after },
-            );
-        }
+        self.with_adjusted_positions(|project, _raw, adjusted| {
+            project.along_line_wire(adjusted, &a, &b, include_reference)
+        })
     }
 }
 
@@ -1114,8 +1061,27 @@ impl AppState {
     /// Unconditional assignment, not a set-on-failure: see [`Self::history_discarded`]
     /// for why every commit must write it.
     pub fn set_history_discarded(&self, discarded: bool) {
-        self.history_discarded
-            .store(discarded, std::sync::atomic::Ordering::SeqCst);
+        self.history_discarded.store(discarded, Ordering::SeqCst);
+        self.history_from_earlier_version
+            .store(false, Ordering::SeqCst);
+    }
+
+    /// Record what the history load of the just-committed project dropped, if
+    /// anything: either reason raises the discarded-history banner, and an earlier
+    /// version's history gets its own words there (it was not damaged, only written in
+    /// the format before compact undo entries).
+    pub fn note_history_dropped(&self, dropped: Option<HistoryDropped>) {
+        let Some(reason) = dropped else {
+            return;
+        };
+        self.history_discarded.store(true, Ordering::SeqCst);
+        self.history_from_earlier_version
+            .store(reason == HistoryDropped::EarlierVersion, Ordering::SeqCst);
+    }
+
+    /// Whether [`Self::history_discarded`]'s history was an earlier version's.
+    pub fn history_discarded_from_earlier_version(&self) -> bool {
+        self.history_discarded() && self.history_from_earlier_version.load(Ordering::SeqCst)
     }
 
     /// [#473] Whether the open project lost its edit history on load.
@@ -1126,7 +1092,30 @@ impl AppState {
     /// the same answer for as long as the project is open. Dismissal is the frontend's
     /// business, exactly as it is for the integrity banner.
     pub fn history_discarded(&self) -> bool {
-        self.history_discarded
-            .load(std::sync::atomic::Ordering::SeqCst)
+        self.history_discarded.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl AppState {
+    /// Lock the project mutex and pass a mutable reference to the callback.
+    /// Returns the callback's result, or an error if the lock fails or no project is open.
+    /// Bumps the revision (whatever the callback did): a caller that only
+    /// reads uses [`Self::with_project`]. Test-only: production edits go
+    /// through the execute pipeline (`run_recorded`).
+    pub(super) fn with_project_mut<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&mut Project) -> R,
+        R: FromProjectLockError,
+    {
+        let Ok(mut guard) = self.project.lock() else {
+            return R::lock_failed();
+        };
+        let Some(project) = guard.as_mut() else {
+            return R::no_project();
+        };
+        let result = f(project);
+        self.bump_revision();
+        result
     }
 }

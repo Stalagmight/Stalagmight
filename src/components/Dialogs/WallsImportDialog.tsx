@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import { invokeIpc } from '../../utils/ipc';
@@ -23,8 +24,25 @@ interface WallsImportDialogProps {
 
 export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDialogProps) {
   const { t } = useTranslation();
-  const { executeWallsImport, calculateFileHash, checkDuplicateImport, startLoading, setLoadingProgress, resetLoading } = useProjectStore();
-  const { closeDialog, openDialog, setView, triggerFitToBounds, showToast } = useUIStore();
+  const { executeWallsImport, calculateFileHash, checkDuplicateImport, startLoading, setLoadingProgress, resetLoading } = useProjectStore(
+    useShallow((s) => ({
+      executeWallsImport: s.executeWallsImport,
+      calculateFileHash: s.calculateFileHash,
+      checkDuplicateImport: s.checkDuplicateImport,
+      startLoading: s.startLoading,
+      setLoadingProgress: s.setLoadingProgress,
+      resetLoading: s.resetLoading,
+    })),
+  );
+  const { closeDialog, openDialog, setView, triggerFitToBounds, showToast } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      openDialog: s.openDialog,
+      setView: s.setView,
+      triggerFitToBounds: s.triggerFitToBounds,
+      showToast: s.showToast,
+    })),
+  );
 
   const [isImporting, setIsImporting] = useState(false);
   const [fileHash, setFileHash] = useState<string | null>(null);
@@ -168,9 +186,9 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
         return;
       }
 
-      // `section_ids` was omitted from the IPC payload when empty until #441
+      // `line_ids` was omitted from the IPC payload when empty until #441
       // made the backend always send it; this default is now defensive only.
-      const sectionIds = result.section_ids ?? [];
+      const lineIds = result.line_ids ?? [];
 
       // Nothing was imported - most commonly a `.wpj` whose `.srv` files aren't
       // next to it on disk. Tell the user why instead of silently "succeeding".
@@ -180,7 +198,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
       // specific, actionable cause to name (missing sibling files), so it
       // routes to the error dialog and DISCARDS `result.import_receipt` -
       // including any converter warnings it carries. Change this knowingly.
-      if (sectionIds.length === 0) {
+      if (lineIds.length === 0) {
         surfaceImportFailure('walls-import', importUi, {
           phase: 'empty',
           message:
@@ -202,7 +220,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
       try {
         suggestions = await invokeIpc<OrphanPlacementSuggestion[]>(
           'suggest_orphan_placements',
-          { newlyImportedSectionIds: sectionIds },
+          { newlyImportedLineIds: lineIds },
           { purpose: 'suggest orphan placements after Walls import' }
         );
       } catch {
@@ -213,7 +231,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
         openDialog('orphan-placement', { suggestions, receipt: result.import_receipt });
         return;
       }
-      await finishImportWithoutOrphanSuggestions('walls-import', importUi, sectionIds, result.import_receipt);
+      await finishImportWithoutOrphanSuggestions('walls-import', importUi, lineIds, result.import_receipt);
     } catch (e) {
       resetLoading();
       setIsImporting(false);
@@ -324,6 +342,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
                       type="checkbox"
                       checked={allSelected}
                       onChange={toggleAll}
+                      disabled={isImporting}
                       aria-label={t('dialogs.wallsImport.selectAllLabel')}
                       data-testid="walls-select-all"
                     />
@@ -343,6 +362,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
                           type="checkbox"
                           checked={selectedSurveys.has(i)}
                           onChange={() => toggleSurvey(i)}
+                          disabled={isImporting}
                           aria-label={t('dialogs.wallsImport.importSurveyLabel', {
                             name: survey.title || survey.name,
                           })}
@@ -383,6 +403,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
             type="checkbox"
             checked={commentsOnStations}
             onChange={(e) => setCommentsOnStations(e.target.checked)}
+            disabled={isImporting}
             data-testid="walls-comments-on-stations"
           />
           {t('dialogs.wallsImport.options.commentsOnStations')}
@@ -392,6 +413,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
             type="checkbox"
             checked={includeSplays}
             onChange={(e) => setIncludeSplays(e.target.checked)}
+            disabled={isImporting}
             data-testid="walls-include-splays"
           />
           {t('dialogs.wallsImport.options.includeSplays')}

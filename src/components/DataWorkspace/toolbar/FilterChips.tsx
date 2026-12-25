@@ -1,6 +1,6 @@
 /**
  * The active-filter chips row: one removable chip per thing that narrows the
- * view (row type, sections, each quick filter, each condition, the find's
+ * view (row type, lines, each quick filter, each condition, the find's
  * "Show only rows with matches" while it narrows), a chip for rows / columns
  * shown only temporarily (search or navigation) with [Hide], and "Clear all".
  * Hidden when nothing is active. The sort is not a chip: the sort
@@ -17,7 +17,7 @@ import { testIdPart } from '../../../utils/testId';
 import { QUICK_FILTER_KEYS } from './FilterMenu';
 import { conditionText, tCount } from './labels';
 
-const SECTION_NAMES_SHOWN = 2;
+const LINE_NAMES_SHOWN = 2;
 
 function Chip({
   label,
@@ -102,22 +102,22 @@ export function FilterChips({ model, view }: { model: DataModel; view: DataView 
       />,
     );
   }
-  if (filters.sectionIds !== null) {
-    const names = filters.sectionIds.map((id) => model.ctx.sectionNames.get(id) ?? String(id));
-    const shown = names.slice(0, SECTION_NAMES_SHOWN).join(', ');
+  if (filters.lineIds !== null) {
+    const names = filters.lineIds.map((id) => model.ctx.lineNames.get(id) ?? String(id));
+    const shown = names.slice(0, LINE_NAMES_SHOWN).join(', ');
     const label =
       names.length === 0
-        ? t('dataToolbar.chips.sectionsNone')
-        : names.length > SECTION_NAMES_SHOWN
-          ? t('dataToolbar.chips.sectionsMore', { names: shown, count: names.length - SECTION_NAMES_SHOWN })
-          : t('dataToolbar.chips.sections', { names: shown });
+        ? t('dataToolbar.chips.linesNone')
+        : names.length > LINE_NAMES_SHOWN
+          ? t('dataToolbar.chips.linesMore', { names: shown, count: names.length - LINE_NAMES_SHOWN })
+          : t('dataToolbar.chips.lines', { names: shown });
     chips.push(
       <Chip
-        key="sections"
+        key="lines"
         label={label}
-        onRemove={() => store().setFilters({ sectionIds: null })}
+        onRemove={() => store().setFilters({ lineIds: null })}
         removeLabel={remove}
-        testId="data-chip-sections"
+        testId="data-chip-lines"
       />,
     );
   }

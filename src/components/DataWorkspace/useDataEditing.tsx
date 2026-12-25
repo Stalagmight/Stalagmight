@@ -3,7 +3,7 @@
  * `buildEditCommands` (locks, the averaged-angle expansion, credit, station
  * comment / name), then:
  *   - a single cell edit -> its own command (`updateShot`,
- *     `updateStationComment`, `updateStationName`, `editShotCredit`), so the
+ *     `updateStationComment`, `setStationName`, `editShotCredit`), so the
  *     undo history names it ("Set station name ...") instead of "Batch of 1
  *     commands";
  *   - a paste / fill / clear -> ONE `executeBatch`, one undo step;
@@ -49,10 +49,10 @@ export interface DataEditing {
   onKeyDownCapture: (event: KeyboardEvent<HTMLElement>) => void;
 }
 
-/** Materialize one shot (for its credit) - reads that one section's shots. */
+/** Materialize one shot (for its credit) - reads that one line's shots. */
 function shotObject(model: DataModel, row: ShotRow): Shot | undefined {
-  const section = model.ctx.project.sections.find((s) => s.id === row.sectionId);
-  return section?.shots.find((s) => s.id === row.shotId);
+  const line = model.ctx.project.lines.find((s) => s.id === row.lineId);
+  return line?.shots.find((s) => s.id === row.shotId);
 }
 
 export function useDataEditing(model: DataModel | null, view: DataView | null): DataEditing {
@@ -81,11 +81,11 @@ export function useDataEditing(model: DataModel | null, view: DataView | null): 
       const store = useProjectStore.getState();
       const only = single && plan.commands.length === 1 ? plan.commands[0]! : null;
       if (only?.type === 'update_shot') {
-        void store.updateShot(only.section_id, only.shot_id, only.updates);
+        void store.updateShot(only.line_id, only.shot_id, only.updates);
       } else if (only?.type === 'set_station_comment') {
         void store.updateStationComment(only.station_ref, only.comment);
       } else if (only?.type === 'set_station_name') {
-        void store.updateStationName(only.station_ref, only.name);
+        void store.setStationName(only.station_ref, only.name);
       } else if (only?.type === 'edit_shot_credit') {
         void store.editShotCredit(only.targets, only.edit);
       } else {
@@ -122,7 +122,7 @@ export function useDataEditing(model: DataModel | null, view: DataView | null): 
     (row: ShotRow, dir: 1 | -1) => {
       if (!model || model.ctx.editingBlocked) return;
       setSource('data-table');
-      void useProjectStore.getState().setShotKind(row.sectionId, row.shotId, nextShotKind(shotKindOf(model.ctx, row), dir));
+      void useProjectStore.getState().setShotKind(row.lineId, row.shotId, nextShotKind(shotKindOf(model.ctx, row), dir));
     },
     [model],
   );
@@ -169,7 +169,7 @@ export function useDataEditing(model: DataModel | null, view: DataView | null): 
         onCommit={(edit: CreditEdit) => {
           if (!model || model.ctx.editingBlocked) return;
           setSource('data-table');
-          void useProjectStore.getState().editShotCredit({ type: 'shots', shots: [[credit.row.sectionId, credit.row.shotId]] }, edit);
+          void useProjectStore.getState().editShotCredit({ type: 'shots', shots: [[credit.row.lineId, credit.row.shotId]] }, edit);
         }}
         onClose={() => {
           const cell = document.querySelector<HTMLElement>(cellSelector);

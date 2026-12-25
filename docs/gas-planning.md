@@ -6,7 +6,7 @@ turn dots, the stage drops, the pressure gauges - is a view onto that answer.
 
 Plan is one of the four workspace modes (Survey, Data, Plan, Export), read-only over the survey
 ([SPEC.md 6.1](SPEC.md#61-workspace-modes)). The engine is
-`src-tauri/crates/models/src/project/gas.rs` (+ `gas/model.rs`, `gas/physics.rs`),
+`src-tauri/crates/models/src/survey/gas.rs` (+ `survey/gas/*.rs`; the plan types in `models/src/gas.rs`),
 reached through the single `compute_gas_reach_field` command. Umbrella issue
 [#38](https://github.com/Stalagmight/Stalagmight/issues/38); its design PRD was
 removed from the repo before open-sourcing, so this page is the reference.
@@ -46,8 +46,9 @@ sub-metre amounts - same reasoning as the distance field, see
 
 ### What the graph contains
 
-`build_survey_graph_weighted` (`models/project/pathfinding.rs`) emits every shot,
-plus a zero-weight edge per station merge and per loop closure. Zero is correct
+`survey_graph_weighted` (`models/src/survey/graph.rs`) emits every shot, one
+node per station (a junction is one node, so a merge needs no edge), plus a
+zero-weight edge per loop closure. Zero is correct
 because both join points that are physically the same - which is also why the walk
 re-settles gas across zero-cost edges (`relax_zero_cost`). Without that, one node
 of a merged pair reads reachable and its twin, in the same spot, reads unreachable
@@ -173,7 +174,7 @@ turnaround, populated for any strategy once something is reachable.
 **Origin** - a hint. Unset means the entrance zero datums ("Start from entrance");
 a set origin that no longer resolves falls back to them rather than blanking the
 field. A placement datum is always an entrance; a GPS fix is one when it sits on a
-section's first or last station unless the user unticks Entrance in Edit Station,
+line's first or last station unless the user unticks Entrance in Edit Station,
 and a fix mid-passage (a radiolocation point) is not one unless ticked
 (`Project::entrance_datum_refs`, #741). Penetration and the distance gradient use
 the same roots.
@@ -213,12 +214,25 @@ move the route or the budget. Capped at 500; labels at 120 characters.
 
 `route_line_length_m` is the one-way *swum* distance from origin to turnaround:
 3-D slope lengths over real shot legs only. A leg is swum when it joins adjacent
-stations within one section (`is_swim_leg`); a merge or closure tie is a
+stations within one line (`is_swim_leg`); a merge or closure tie is a
 zero-distance edge between the same physical point, and its measured-coordinate
 gap (a closure's misclosure) was never swum, so it is excluded from the length and
 the depth weighting. `route_max_depth_m` is max `z` over *all* route stations, tie
 endpoints included - both ends of a tie are surveyed stations the diver passes
 through. `route_avg_depth_m` is distance-weighted over the swum legs.
+
+A loop closure that keeps one end shows both ends as one station (the kept
+end's identity, plan 2026-11-23 RS 6), yet they stay two graph nodes joined by a
+tie. So after the engine has walked, priced and measured the node route,
+`GasReach::collapse_route` (`survey/gas/collapse.rs`) lists each run of
+consecutive route nodes that show one station across such ties as ONE route
+entry: no tie leg, no zero-length profile point, the drop and way-point indices
+moved onto the collapsed route, the run's deepest depth on its profile point.
+Every number is still the node route's (a tie costs nothing). `route_ends` keeps
+each entry's arriving and leaving node, so the highlight is still drawn between
+each shot's own slots. The turn frontier lists each shown station once, and a
+drop pinned on the loop end of its default station is a no-op, as on another
+slot of a junction (D18). A closure that keeps both names collapses nothing.
 
 None of this is the length of the highlight on screen: the engine measures 3-D
 swum distance on measured coordinates, while `SurveyLayer.applyGasRoute` draws
@@ -305,7 +319,7 @@ points (`models/dive_plan.rs`). The reach field is never stored - loading a plan
 means "set the inputs and recompute", so a stale overlay cannot be shown.
 
 Storage is a sibling SQLite file beside the `.stalx` (`persistence/plnx.rs`),
-independent of the project database: in-place ACID writes with `synchronous=FULL`,
+independent of the project file: in-place ACID writes with `synchronous=FULL`,
 which suits an incrementally maintained row store (the `.stalx` rewrites
 wholesale, so it uses tmp-then-rename - see [saving.md](saving.md)). The file is
 stamped once with the project's `created_at`, and ownership is probed before the
@@ -329,7 +343,7 @@ stale ref. A pin whose anchor no longer resolves is kept and flagged, never
 retargeted: a flagged way point stalls the compute client-side, the others are
 omitted from the request, and Save refuses while any flag is up. A capture never
 re-anchors a flagged slot - only a remap that resolves the original anchor (a
-survey undo) or the user re-placing the pin unlocks it. Reversing a section
+survey undo) or the user re-placing the pin unlocks it. Reversing a line
 needs no special-cased pin mirroring; the anchor round trip covers it.
 
 The two directions differ deliberately. Save **refuses** a way point or marked
@@ -379,7 +393,7 @@ scooter park marker), `components/Map/GasLegend.tsx`, `utils/gasReach.ts` (the
 overlay ramp), and `utils/segmentColors.ts` + `utils/dpv.ts` (segment identity
 colors; the rig editor's Rust-mirroring helpers).
 
-Engine semantics are pinned by 112 tests in `gas/tests.rs`. Before changing it,
+Engine semantics are pinned by 116 tests in `gas/tests.rs`. Before changing it,
 read `gas_reach_field_no_waypoints_is_identical_to_the_plain_field`,
 `gas_reach_field_out_of_budget_endpoint_turns_early_on_its_own_branch`,
 `gas_reach_field_override_to_default_station_is_a_no_op` and
@@ -402,6 +416,7 @@ each pins a rule that reads like an implementation detail and is not.
   (noted on `DpvRig`).
   `stressed_rmv_multiplier` and the two `reserve_profile.recalc_hold_*` pressures
   are still carried in the config for later phases; nothing computes with them.
-- `Team` and `PlanMode` (open-circuit vs CCR bailout) exist in `gas/model.rs` so
-  the multi-diver and CCR phases need no migration, but the entry point takes one
-  diver and its cylinders. Everything shipped is single-diver open-circuit.
+- `Team` and `PlanMode` (open-circuit vs CCR bailout) exist in
+  `crates/models/src/gas.rs` so the multi-diver and CCR phases need no
+  migration, but the entry point takes one diver and its cylinders. Everything
+  shipped is single-diver open-circuit.

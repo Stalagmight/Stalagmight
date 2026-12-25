@@ -7,7 +7,9 @@ order: 3
 # Fixing warnings
 
 1. Open the **Warnings** tab in the [survey view](../screens/survey-view.md).
-   Red on the map is an error, yellow a warning.
+   On the map, errors are red by default, and warnings shade from yellow toward
+   red as readings disagree more (customizable from the **Survey Issues**
+   legend). See [Errors and warnings](../concepts/errors-and-warnings.md).
 2. Click **Resolve** on a warning, pick a fix, check the preview on the map and
    click **Apply**.
 
@@ -22,6 +24,8 @@ Always fix errors. A warning may just mean the shot needs retaking, see
 
 - Here the first shot is shorter than its depth change (4), which is
   impossible. Its station is red on the map (6).
+- A warning names its shot by the shot's two stations, such as `0 → 1`. The
+  picture shows the older `0:1`.
 - **Resolve** (5) fixes one warning, **Resolve all** (3) goes through all of
   them. See the [Warnings panel](../screens/warnings-panel.md).
 
@@ -51,6 +55,10 @@ Some entries are not about a shot's readings:
 - A part of the survey the Closures Computed View could not adjust (a warning):
   **Go to station**, then fix the closures or zero datums the message names, or
   ignore it.
+- A piece of the survey that nothing places, with no zero datum and no
+  connection to a part that has one (a warning): merge a station onto the
+  survey or give the piece a zero datum, or ignore it when the piece is meant
+  to stay separate. See the [Warnings panel](../screens/warnings-panel.md).
 
 Switch back to the **Raw Data View** before **Edit zero datum** or **Remove
 this loop closure**: editing is off in the Closures Computed View. See

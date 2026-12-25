@@ -1,7 +1,7 @@
 /**
  * The Data grid's column groups: the shot-only columns (`appliesTo: 'shot'`)
  * form ONE contiguous block. Every other column - station-only (name, depth,
- * position) and both-kinds (type, section, comment) - sits before or after
+ * position) and both-kinds (type, line, comment) - sits before or after
  * it, never inside. A station row has no value in any shot-only column, so
  * its link chips span the block's shown part.
  *

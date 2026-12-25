@@ -1,8 +1,10 @@
+import { getDeleteShotDialog } from '../../utils/contextMenuHelpers';
+import { lineLabelOf } from './model/ctx';
 /**
  * The Data workspace's SpreadsheetGrid, wired: column defs -> grid columns,
  * visibility (+ columns revealed by search), order / widths / sort from the
- * store, find highlights, row tints, the rail gutter, section header bands,
- * the section named in the header corner once its header scrolls away,
+ * store, find highlights, row tints, the rail gutter, line header bands,
+ * the line named in the header corner once its header scrolls away,
  * focus requests (scrollTo) and keeping the active row across rebuilds,
  * a station's link chips spanning the shown shot-only columns (or counted in
  * the gutter when none is shown), context-menu actions, the header menu, and
@@ -27,9 +29,9 @@ import { stationLinkItems } from './model/linkItems';
 import { constrainDataColumnOrder, shotBlockSpan } from './model/columnGroups';
 import { StationLinkChips } from './StationLinkChips';
 import { orderColumns } from './model/search';
-import { isEntityRow, parseRowKey, sectionRowKey } from './model/rows';
+import { isEntityRow, parseRowKey, lineRowKey } from './model/rows';
 import { DataRowLabel, DATA_GUTTER_WIDTH, GUTTER_RAIL_LANE, type RevealReason } from './DataRowLabel';
-import { DataSectionCorner, DataSectionHeader } from './DataSectionHeader';
+import { DataLineCorner, DataLineHeader } from './DataLineHeader';
 import { DataHeaderMenu, type HeaderMenuState } from './DataHeaderMenu';
 import { dataCellTestId, dataRowTestId } from './dataTestIds';
 import { selectionRectFromDom, summarizeSelection, type GridSelectionInfo, type SelectionSummary } from './selectionSummary';
@@ -38,7 +40,7 @@ export const DATA_GRID_PREFIX = 'data-grid';
 
 /**
  * Where the active cell starts on a first entry (nothing remembered): the first
- * station / shot row - never a section header band - in the first shown column
+ * station / shot row - never a line header band - in the first shown column
  * that applies to that row's kind, so the cell means something (Comment on a
  * station, as Depth is hidden by default; Length on a shot), never a blank
  * cell. When no shown column applies to that kind (Comment hidden too), the
@@ -78,9 +80,9 @@ export function rowsVersionOf(rows: readonly DataRow[]): string {
 }
 
 /**
- * Where a focus request for a section header (`sec:N`) lands: the header when
- * it is displayed, else the section's first displayed row (sorted, headers
- * off, the header dropped). null when nothing of the section is on screen: a
+ * Where a focus request for a line header (`sec:N`) lands: the header when
+ * it is displayed, else the line's first displayed row (sorted, headers
+ * off, the header dropped). null when nothing of the line is on screen: a
  * header is never revealed (model/view.ts), so such a request is dropped
  * rather than left pending. Other keys are returned as they are.
  */
@@ -91,8 +93,8 @@ export function focusTargetKey(
 ): string | null {
   if (rowIndexByKey.has(rowKey)) return rowKey;
   const parsed = parseRowKey(rowKey);
-  if (parsed?.kind !== 'section') return rowKey;
-  return rows.find((r) => r.sectionId === parsed.sectionId)?.key ?? null;
+  if (parsed?.kind !== 'line') return rowKey;
+  return rows.find((r) => r.lineId === parsed.lineId)?.key ?? null;
 }
 
 let scrollNonce = 0;
@@ -122,7 +124,7 @@ export function DataGrid({ model, view, height, nav, editing, tint, partners, on
     columnWidths,
     sort,
     focusRequest,
-    collapsedSections,
+    collapsedLines,
     currentMatch,
     revealRowKeys,
     setColumnOrder,
@@ -136,7 +138,7 @@ export function DataGrid({ model, view, height, nav, editing, tint, partners, on
       columnWidths: s.columnWidths,
       sort: s.sort,
       focusRequest: s.focusRequest,
-      collapsedSections: s.collapsedSections,
+      collapsedLines: s.collapsedLines,
       currentMatch: s.currentMatch,
       revealRowKeys: s.revealRowKeys,
       setColumnOrder: s.setColumnOrder,
@@ -157,7 +159,7 @@ export function DataGrid({ model, view, height, nav, editing, tint, partners, on
     (row: DataRow) => {
       if (row.kind !== 'shot') return;
       nav.openInSurvey(row);
-      useUIStore.getState().triggerResolveWarning(row.sectionId, row.shotId);
+      useUIStore.getState().triggerResolveWarning(row.lineId, row.shotId);
     },
     [nav],
   );
@@ -183,7 +185,7 @@ export function DataGrid({ model, view, height, nav, editing, tint, partners, on
   const viewRows = view.rows;
   const rowIndexByKey = useMemo(() => new Map(viewRows.map((r, i) => [r.key, i])), [viewRows]);
   const rowsVersion = useMemo(() => rowsVersionOf(view.rows), [view.rows]);
-  const collapsed = useMemo(() => new Set(collapsedSections), [collapsedSections]);
+  const collapsed = useMemo(() => new Set(collapsedLines), [collapsedLines]);
   const navRevealed = useMemo(() => new Set(revealRowKeys), [revealRowKeys]);
 
   // ── Focus requests + keeping the active row across rebuilds ─────────────
@@ -195,7 +197,7 @@ export function DataGrid({ model, view, height, nav, editing, tint, partners, on
   useEffect(() => {
     if (focusRequest && handledFocusNonce !== focusRequest.nonce) {
       const targetKey = focusTargetKey(focusRequest.rowKey, viewRows, rowIndexByKey);
-      // A section with nothing on screen: drop the request (see focusTargetKey).
+      // A line with nothing on screen: drop the request (see focusTargetKey).
       if (targetKey === null) {
         handledFocusNonce = focusRequest.nonce;
         return;
@@ -241,7 +243,7 @@ export function DataGrid({ model, view, height, nav, editing, tint, partners, on
     const key = useDataWorkspaceStore.getState().activeRowKey;
     if (!key) {
       // First entry (or a new project): start on the first data row, not on the
-      // section header band the grid's own default would pick.
+      // line header band the grid's own default would pick.
       const start = initialActiveCell(viewRows, orderColumns(model.columns, columnOrder), gridHidden);
       if (!start) return;
       const startKey = viewRows[start.row]!.key;
@@ -340,30 +342,30 @@ export function DataGrid({ model, view, height, nav, editing, tint, partners, on
     ),
     [ctx, rail, tint, revealReason, nav, cellMarks, shotSpan, onResolveWarning],
   );
-  // The section the top rows belong to, in the header corner, once its header
+  // The line the top rows belong to, in the header corner, once its header
   // row has scrolled away (or with headers off). Nothing while sorted: the
-  // rows then mix sections.
+  // rows then mix lines.
   const headerCorner = useCallback(
     (firstVisibleRow: number) => {
       if (!view.surveyOrder) return null;
       const row = viewRows[firstVisibleRow];
-      if (!row || row.kind === 'section') return null;
-      return <DataSectionCorner sectionId={row.sectionId} ctx={ctx} />;
+      if (!row || row.kind === 'line') return null;
+      return <DataLineCorner lineId={row.lineId} ctx={ctx} />;
     },
     [view.surveyOrder, viewRows, ctx],
   );
   const groupRowContent = useCallback(
     (row: DataRow) =>
-      row.kind === 'section' ? (
-        <DataSectionHeader
-          sectionId={row.sectionId}
+      row.kind === 'line' ? (
+        <DataLineHeader
+          lineId={row.lineId}
           ctx={ctx}
-          stats={model.sectionStats.get(row.sectionId)}
-          collapsed={collapsed.has(row.sectionId)}
+          stats={model.lineStats.get(row.lineId)}
+          collapsed={collapsed.has(row.lineId)}
           nav={nav}
         />
       ) : undefined,
-    [ctx, model.sectionStats, collapsed, nav],
+    [ctx, model.lineStats, collapsed, nav],
   );
 
   // ── Map hover <-> row hover ──────────────────────────────────────────────
@@ -371,8 +373,8 @@ export function DataGrid({ model, view, height, nav, editing, tint, partners, on
     (rowIndex: number | null) => {
       const row = rowIndex === null ? undefined : view.rows[rowIndex];
       const ui = useUIStore.getState();
-      ui.setHoveredShot(row?.kind === 'shot' ? { sectionId: row.sectionId, shotId: row.shotId } : null);
-      ui.setHoveredStation(row?.kind === 'station' ? { section_id: row.sectionId, station_index: row.stationIndex } : null);
+      ui.setHoveredShot(row?.kind === 'shot' ? { lineId: row.lineId, shotId: row.shotId } : null);
+      ui.setHoveredStation(row?.kind === 'station' ? { line_id: row.lineId, station_index: row.stationIndex } : null);
     },
     [view.rows],
   );
@@ -390,27 +392,27 @@ export function DataGrid({ model, view, height, nav, editing, tint, partners, on
       const row = view.rows[fromRow];
       if (!row) return [];
       const range = view.rows.slice(fromRow, toRow + 1);
-      const isCollapsed = collapsed.has(row.sectionId);
-      // Collapse works only in survey order with the section's header in the
+      const isCollapsed = collapsed.has(row.lineId);
+      // Collapse works only in survey order with the line's header in the
       // model (model/view.ts); anywhere else the toggle would do nothing now
       // and surprise later, so it is not offered.
-      const canCollapse = view.surveyOrder && model.rowByKey.has(sectionRowKey(row.sectionId));
+      const canCollapse = view.surveyOrder && model.rowByKey.has(lineRowKey(row.lineId));
       const items: GridExtraMenuItem[] = [
         { label: t('dataWorkspace.menu.showOnMap'), onClick: () => nav.showOnMap(row), testId: 'data-ctx-show-on-map', separatorBefore: true },
         { label: t('dataWorkspace.menu.openInSurvey'), onClick: () => nav.openInSurvey(row), testId: 'data-ctx-open-in-survey' },
         { label: t('dataWorkspace.menu.copyRowName'), onClick: () => nav.copyRowNames(range), testId: 'data-ctx-copy-row-name' },
         {
-          label: t('dataWorkspace.menu.filterToSection'),
-          onClick: () => nav.filterToSection(row.sectionId),
-          testId: 'data-ctx-filter-section',
+          label: t('dataWorkspace.menu.filterToLine'),
+          onClick: () => nav.filterToLine(row.lineId),
+          testId: 'data-ctx-filter-line',
           separatorBefore: true,
         },
       ];
       if (canCollapse) {
         items.push({
-          label: t(isCollapsed ? 'dataWorkspace.menu.expandSection' : 'dataWorkspace.menu.collapseSection'),
-          onClick: () => useDataWorkspaceStore.getState().toggleSectionCollapsed(row.sectionId),
-          testId: 'data-ctx-toggle-section',
+          label: t(isCollapsed ? 'dataWorkspace.menu.expandLine' : 'dataWorkspace.menu.collapseLine'),
+          onClick: () => useDataWorkspaceStore.getState().toggleLineCollapsed(row.lineId),
+          testId: 'data-ctx-toggle-line',
         });
       }
       return items;
@@ -453,6 +455,23 @@ export function DataGrid({ model, view, height, nav, editing, tint, partners, on
         testIdPrefix={DATA_GRID_PREFIX}
         locale={ctx.locale}
         height={height}
+        onDeleteRows={(from, to) => {
+          if (ctx.editingBlocked) return false;
+          const row = view.rows[from];
+          const ui = useUIStore.getState();
+          if (from !== to || row?.kind !== 'shot') {
+            ui.showToast(t('dataWorkspace.selectOneShot'), 'data-select-one-shot', 'info');
+            return false;
+          }
+          // Position in the underlying line, even in a sorted or filtered view.
+          const total = ctx.data.lines[row.lineOrder]!.shotCount;
+          const { dialog, data } = getDeleteShotDialog(
+            row.lineId, row.shotId, row.shotIndex === 0, row.shotIndex === total - 1,
+            total, ctx.lineNames.get(row.lineId) ?? lineLabelOf(ctx, row.lineId),
+          );
+          ui.openDialog(dialog, data);
+          return false;
+        }}
         onEdit={editing.onEdit}
         onBatchEdit={editing.onBatchEdit}
         onPasteReport={editing.onPasteReport}

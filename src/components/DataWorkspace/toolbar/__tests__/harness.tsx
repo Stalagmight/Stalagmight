@@ -17,10 +17,10 @@ import {
   makeData,
   makeRows,
   type CtxOpts,
-  type SectionSeed,
+  type LineSeed,
 } from '../../model/__tests__/fixtures';
 
-export const SECTIONS: SectionSeed[] = [
+export const LINES: LineSeed[] = [
   {
     id: 1,
     name: 'Main',
@@ -34,8 +34,8 @@ export const SECTIONS: SectionSeed[] = [
   },
 ];
 
-export function makeModel(ctxOpts: CtxOpts = {}, sections = SECTIONS): DataModel {
-  const data = makeData(sections);
+export function makeModel(ctxOpts: CtxOpts = {}, lines = LINES): DataModel {
+  const data = makeData(lines);
   const rows = makeRows(data, { headers: true });
   const columns = makeColumns();
   return {
@@ -52,7 +52,7 @@ export function Harness({ model }: { model: DataModel }) {
     useShallow((s) => ({
       filters: s.filters,
       sort: s.sort,
-      collapsedSections: s.collapsedSections,
+      collapsedLines: s.collapsedLines,
       search: s.search,
       hiddenColumns: s.hiddenColumns,
       columnOrder: s.columnOrder,

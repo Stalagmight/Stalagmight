@@ -35,8 +35,12 @@ pub use stalagmight_telemetry::telemetry;
 #[cfg(test)]
 pub use stalagmight_core::test_helpers;
 pub mod tile_attribution;
+mod tile_network;
 pub use stalagmight_core::tile_providers;
 pub use stalagmight_persistence::tilemap_cache;
+pub(crate) use tile_network::{fetch_tile_from_network, fetch_tilemap};
+#[cfg(test)]
+use tile_network::{is_retryable_error, read_cache_policy};
 /// Linux-only WebKit memory-pressure wiring (see the module docs and the
 /// patched wry fork: <https://github.com/Stalagmight/wry>).
 #[cfg(target_os = "linux")]
@@ -127,293 +131,11 @@ static DECODED_IMAGE_CACHE: std::sync::LazyLock<Mutex<DecodedImageCache>> =
 // emission, at the call site in the tile protocol handler below.
 pub use stalagmight_core::tile_stats::{TileFetchStats, TileFetchStatsSnapshot};
 
-/// HTTP request timeout for tile fetches
-const TILE_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// HTTP request timeout for tilemap API fetches
-const TILEMAP_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// Allowed content types for tile responses (whitelist for security)
 const ALLOWED_CONTENT_TYPES: &[&str] = &["image/jpeg", "image/jpg", "image/png"];
 
 /// Default content type when upstream doesn't provide one or it's invalid
 const DEFAULT_CONTENT_TYPE: &str = "image/jpeg";
-
-/// Maximum retry attempts for transient network errors (total attempts = 1 + TILE_FETCH_MAX_RETRIES).
-const TILE_FETCH_MAX_RETRIES: u32 = 2;
-/// Backoff delays between retries.
-const TILE_FETCH_RETRY_DELAYS: [Duration; 2] =
-    [Duration::from_millis(200), Duration::from_millis(500)];
-
-/// Returns true if the error is a transient transport error worth retrying.
-/// HTTP 4xx/5xx are NOT retried since the server understood the request.
-/// Read EVERY `Cache-Control` field line, joined the way RFC 9110 5.3 defines
-/// repeated fields: sending them on separate lines means exactly the same thing
-/// as one comma-joined value.
-///
-/// `HeaderMap::get` returns only the first, so
-///
-/// ```text
-/// Cache-Control: max-age=86400
-/// Cache-Control: no-store
-/// ```
-///
-/// read as a plain grant and the `no-store` was never seen - the app would store
-/// imagery it had been told not to keep, which is the one failure this cache is
-/// built to avoid. Realistic rather than theoretical: it is what an origin and
-/// an intermediary each appending a directive produces, and Esri sits behind
-/// CloudFront. `parse_cache_control` already splits quote-aware, so the joined
-/// form needs no parser change.
-fn read_cache_policy(headers: &http::HeaderMap) -> CachePolicy {
-    let joined = headers
-        .get_all("cache-control")
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .collect::<Vec<_>>()
-        .join(", ");
-    if joined.is_empty() {
-        return CachePolicy::default();
-    }
-    let mut policy = cache::tiles::parse_cache_control(&joined);
-    // `Age` is single-valued; a repeat is malformed, so the first wins.
-    policy.age_seconds = headers
-        .get("age")
-        .and_then(|value| value.to_str().ok())
-        .and_then(cache::tiles::parse_age);
-    policy
-}
-
-/// Split a `ureq` failure into "the provider answered" and "we could not reach
-/// it", preserving the status code in the first case.
-///
-/// This is the same distinction `is_retryable_error` already drew; the result
-/// used to be thrown away at the `Result<_, String>` boundary, which is what let
-/// a 403/404 be served off the stale path as though the provider were down.
-fn classify_fetch_error(err: &ureq::Error) -> TileFetchError {
-    match err {
-        ureq::Error::StatusCode(code) => {
-            TileFetchError::status(*code, format!("Network error: {err}"))
-        }
-        _ => TileFetchError::transport(format!("Network error: {err}")),
-    }
-}
-
-fn is_retryable_error(err: &ureq::Error) -> bool {
-    match err {
-        ureq::Error::StatusCode(_) => false, // Server responded - don't retry
-        _ => true, // Transport errors (DNS, timeout, connection reset, etc.)
-    }
-}
-
-/// Fetches a tile from the network based on provider.
-///
-/// If `stats` is provided, records in-flight / success / error metrics.
-/// Retries up to `TILE_FETCH_MAX_RETRIES` times on transient transport errors
-/// with exponential backoff (200ms, 500ms).
-///
-/// `if_none_match` turns this into a conditional request. Esri honours it: a
-/// matching validator comes back `304` with no body, which over real imagery
-/// saves ~20 KB per tile - and imagery changes on the order of yearly while
-/// `max-age` expires daily, so past the first day nearly every revalidation is
-/// a 304.
-fn fetch_tile_from_network(
-    provider: &str,
-    z: u32,
-    y: u32,
-    x: u32,
-    stats: Option<&TileFetchStats>,
-    if_none_match: Option<&str>,
-) -> Result<TileFetchResponse, TileFetchError> {
-    // Look up provider in registry
-    let tile_provider = tile_providers::get_provider(provider).ok_or_else(|| {
-        // Not a network condition, but not something a stored copy should paper
-        // over either - a request for an unknown provider is a bug, not an
-        // outage. Reported as a status so it cannot reach the stale path.
-        TileFetchError::status(0, format!("Unknown provider: {provider}"))
-    })?;
-    let url = tile_providers::expand_url(tile_provider, z, y, x);
-
-    tracing::debug!(url = %url, provider = %provider, "Fetching tile from network");
-
-    if let Some(s) = stats {
-        s.record_start();
-    }
-
-    let start = std::time::Instant::now();
-    let mut last_err: Option<TileFetchError> = None;
-
-    for attempt in 0..=TILE_FETCH_MAX_RETRIES {
-        if attempt > 0 {
-            let delay = TILE_FETCH_RETRY_DELAYS
-                .get((attempt - 1) as usize)
-                .copied()
-                .unwrap_or(TILE_FETCH_RETRY_DELAYS[TILE_FETCH_RETRY_DELAYS.len() - 1]);
-            tracing::debug!(
-                attempt = attempt + 1,
-                delay_ms = delay.as_millis() as u64,
-                provider = %provider,
-                z = z,
-                y = y,
-                x = x,
-                "Retrying tile fetch"
-            );
-            std::thread::sleep(delay);
-        }
-
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(TILE_FETCH_TIMEOUT))
-            .build()
-            .new_agent();
-
-        let mut request = agent.get(&url);
-        if let Some(validator) = if_none_match {
-            request = request.header("If-None-Match", validator);
-        }
-
-        match request.call() {
-            Ok(response) => {
-                let latency_ms = start.elapsed().as_millis() as u64;
-
-                // 304 arrives here as an ordinary Ok response - ureq only turns
-                // 4xx/5xx into errors, and its redirect handling leaves a
-                // body-less 3xx alone (verified against the live service).
-                if response.status() == 304 {
-                    // A 304 carries `Cache-Control` and `Age` too, and it is the
-                    // response that runs every day after the first - so both the
-                    // multi-value read and the age subtraction matter most here.
-                    let policy = read_cache_policy(response.headers());
-                    if let Some(s) = stats {
-                        s.record_success(latency_ms);
-                    }
-                    tracing::debug!(
-                        provider = %provider,
-                        z = z, y = y, x = x,
-                        "Cached tile revalidated (304), no body transferred"
-                    );
-                    return Ok(TileFetchResponse::NotModified { policy });
-                }
-
-                // Sanitize content type - only allow whitelisted image types
-                let raw_content_type = response
-                    .headers()
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or(DEFAULT_CONTENT_TYPE);
-
-                let content_type = sanitize_content_type(raw_content_type);
-
-                // Read before `into_body` consumes the response.
-                let policy = read_cache_policy(response.headers());
-                let etag = response
-                    .headers()
-                    .get("etag")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_string);
-
-                let body = response.into_body().read_to_vec().map_err(|e| {
-                    if let Some(s) = stats {
-                        s.record_error();
-                    }
-                    // The provider answered; the body just did not arrive
-                    // intact. Treated as transport, because a truncated read is
-                    // a connection problem rather than a decision by the origin.
-                    TileFetchError::transport(format!("Failed to read response body: {e}"))
-                })?;
-
-                if let Some(s) = stats {
-                    s.record_success(latency_ms);
-                }
-
-                return Ok(TileFetchResponse::Fetched(FetchedTile {
-                    data: body,
-                    content_type,
-                    policy,
-                    etag,
-                }));
-            }
-            Err(e) => {
-                if attempt < TILE_FETCH_MAX_RETRIES && is_retryable_error(&e) {
-                    tracing::debug!(
-                        error = %e,
-                        attempt = attempt + 1,
-                        provider = %provider,
-                        "Tile fetch failed, will retry"
-                    );
-                    last_err = Some(classify_fetch_error(&e));
-                    continue;
-                }
-
-                // Final attempt or non-retryable error
-                if let Some(s) = stats {
-                    s.record_error();
-                }
-                return Err(classify_fetch_error(&e));
-            }
-        }
-    }
-
-    // Should not be reached, but just in case
-    if let Some(s) = stats {
-        s.record_error();
-    }
-    Err(last_err.unwrap_or_else(|| TileFetchError::transport("Tile fetch failed".to_string())))
-}
-
-/// Response from the ArcGIS tilemap API.
-#[derive(serde::Deserialize)]
-struct TilemapResponse {
-    /// Availability data: 0 = no data, 1 = real imagery.
-    data: Vec<u8>,
-}
-
-/// Fetch tilemap data from the provider's tilemap API.
-///
-/// Returns a Vec<bool> where true = tile available, false = no data.
-/// The vector contains TILEMAP_GRID_SIZE × TILEMAP_GRID_SIZE (16,384) entries.
-fn fetch_tilemap(
-    provider: &tile_providers::TileProvider,
-    z: u32,
-    base_y: u32,
-    base_x: u32,
-) -> Result<Vec<bool>, String> {
-    let url = tile_providers::expand_tilemap_url(provider, z, base_y, base_x)
-        .ok_or_else(|| "Provider has no tilemap URL configured".to_string())?;
-
-    tracing::debug!(url = %url, provider = %provider.name, z = z, base_y = base_y, base_x = base_x, "Fetching tilemap");
-
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(TILEMAP_FETCH_TIMEOUT))
-        .build()
-        .new_agent();
-
-    let response = agent
-        .get(&url)
-        .call()
-        .map_err(|e| format!("Tilemap network error: {e}"))?;
-
-    let body = response
-        .into_body()
-        .read_to_vec()
-        .map_err(|e| format!("Failed to read tilemap response: {e}"))?;
-
-    let tilemap_response: TilemapResponse =
-        serde_json::from_slice(&body).map_err(|e| format!("Failed to parse tilemap JSON: {e}"))?;
-
-    // Convert u8 (0/1) to bool
-    let data: Vec<bool> = tilemap_response.data.into_iter().map(|v| v != 0).collect();
-
-    let expected_len =
-        (tilemap_cache::TILEMAP_GRID_SIZE * tilemap_cache::TILEMAP_GRID_SIZE) as usize;
-    if data.len() != expected_len {
-        return Err(format!(
-            "Unexpected tilemap data length: got {}, expected {}",
-            data.len(),
-            expected_len
-        ));
-    }
-
-    Ok(data)
-}
 
 /// Check tile availability using the tilemap cache and API.
 ///
@@ -428,13 +150,18 @@ fn check_tile_availability(
     y: u32,
     x: u32,
 ) -> Option<bool> {
-    // Only check tilemap if provider supports it
+    // Only check tilemap if provider supports it, and can be asked at all (a
+    // custom provider still missing its key would only collect a 401).
     provider.tilemap_url_template.as_ref()?;
+    if provider.problem.is_some() {
+        return None;
+    }
+    let namespace = provider.cache_namespace();
 
     // Check cache first
     {
         let mut cache = tilemap_cache.lock().ok()?;
-        if let Some(available) = cache.is_tile_available(&provider.name, z, y, x) {
+        if let Some(available) = cache.is_tile_available(&namespace, z, y, x) {
             tracing::trace!(
                 provider = %provider.name,
                 z = z,
@@ -455,7 +182,7 @@ fn check_tile_availability(
             // Cache the result
             {
                 if let Ok(mut cache) = tilemap_cache.lock() {
-                    cache.insert(&provider.name, z, base_y, base_x, data.clone());
+                    cache.insert(&namespace, z, base_y, base_x, data.clone());
                 }
             }
 
@@ -602,7 +329,7 @@ struct TileFetchResult {
 }
 
 #[derive(Debug)]
-struct FetchedTile {
+pub(crate) struct FetchedTile {
     data: Vec<u8>,
     content_type: String,
     /// Freshness directives the provider sent with this tile. Esri answers
@@ -612,13 +339,25 @@ struct FetchedTile {
     etag: Option<String>,
 }
 
+#[cfg(test)]
+impl FetchedTile {
+    pub(crate) fn for_test(data: Vec<u8>, content_type: &str) -> Self {
+        Self {
+            data,
+            content_type: content_type.to_string(),
+            policy: CachePolicy::default(),
+            etag: None,
+        }
+    }
+}
+
 /// What a network round trip produced.
 ///
 /// A conditional request can succeed without a body: `304 Not Modified` means
 /// the copy we already hold is still current, which is the whole point of
 /// sending the validator.
 #[derive(Debug)]
-enum TileFetchResponse {
+pub(crate) enum TileFetchResponse {
     Fetched(FetchedTile),
     /// The provider confirmed our cached copy. Carries the refreshed directives
     /// off the 304 (Esri re-sends `max-age=86400`), so the stored deadline moves
@@ -657,6 +396,20 @@ impl TileFetchError {
         Self {
             message,
             status: Some(code),
+        }
+    }
+
+    /// The HTTP status the provider answered with, `None` for a transport
+    /// failure.
+    pub(crate) fn status_code(&self) -> Option<u16> {
+        self.status
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(status: Option<u16>) -> Self {
+        Self {
+            message: format!("test failure {status:?}"),
+            status,
         }
     }
 
@@ -1074,17 +827,22 @@ fn derive_tile_from_parent(
     // Use decoded image cache to avoid redundant JPEG decoding.
     // When overzooming 2 levels, 16 child tiles share the same parent - caching
     // the decoded DynamicImage saves ~15 redundant decodes (~5ms each).
+    //
+    // Keyed by the cache namespace (`provider` here), which changes when a
+    // custom provider is pointed at a different service, so a parent decoded
+    // from the old service is never cropped for the new one.
+    let decode_key = provider;
     let img = {
         let mut cache = DECODED_IMAGE_CACHE
             .lock()
             .map_err(|e| format!("Cache lock poisoned: {e}"))?;
-        if let Some(cached) = cache.get(provider, parent_z, parent_y, parent_x) {
+        if let Some(cached) = cache.get(decode_key, parent_z, parent_y, parent_x) {
             cached
         } else {
             let decoded = image::load_from_memory(&parent_tile.data)
                 .map_err(|e| format!("Failed to decode parent tile: {e}"))?;
             let arc = Arc::new(decoded);
-            cache.put(provider, parent_z, parent_y, parent_x, Arc::clone(&arc));
+            cache.put(decode_key, parent_z, parent_y, parent_x, Arc::clone(&arc));
             arc
         }
     };
@@ -1150,7 +908,7 @@ fn derive_tile_from_parent(
 }
 
 fn fetch_best_available_with_fetcher<F>(
-    provider: &str,
+    provider_info: &tile_providers::TileProvider,
     z: u32,
     y: u32,
     x: u32,
@@ -1162,10 +920,19 @@ fn fetch_best_available_with_fetcher<F>(
 where
     F: Fn(&str, u32, u32, u32, Option<&str>) -> Result<TileFetchResponse, TileFetchError>,
 {
-    let provider_info = tile_providers::get_provider(provider)
-        .ok_or_else(|| format!("Unknown provider: {provider}"))?;
-
+    // Every cache read and write keys on the namespace, not the id: a custom
+    // provider's tiles from before an edit that re-points it stay unreachable.
+    let namespace = provider_info.cache_namespace();
+    let provider = namespace.as_str();
     let min_target = provider_info.min_zoom;
+    // MapLibre never asks past the source's maxzoom; a request that does (a
+    // hand-built URL) would only spend a billed request on an error.
+    if z > provider_info.max_zoom {
+        return Err(format!(
+            "Zoom {z} is past this provider's maximum ({})",
+            provider_info.max_zoom
+        ));
+    }
 
     let mut current_z = z;
     let mut current_x = x;
@@ -1327,6 +1094,18 @@ where
     Err(last_error.unwrap_or_else(|| "Tile not available".to_string()))
 }
 
+/// Resolve the provider a tile request names, against the built-in registry and
+/// the user's `map.custom_providers`.
+///
+/// Resolved per request, so a provider added or edited in Settings serves its
+/// tiles as soon as Settings is saved.
+pub(crate) fn resolve_tile_provider(
+    name: &str,
+    custom: &[config::CustomTileProviderConfig],
+) -> Result<tile_providers::TileProvider, String> {
+    tile_providers::resolve(name, custom).ok_or_else(|| format!("Unknown provider: {name}"))
+}
+
 /// Handle a tile request - check cache, fetch from network, return response
 /// Returns the tile response plus a per-request flag that is `true` only when THIS
 /// request pulled a fresh tile from the provider over the network (its `fetch_fn`
@@ -1334,7 +1113,7 @@ where
 /// accurate under the concurrent tile loads the map issues, so it drives the exact
 /// per-provider consumption telemetry (#31).
 fn handle_tile_request(
-    provider: &str,
+    provider: &tile_providers::TileProvider,
     z: u32,
     y: u32,
     x: u32,
@@ -1351,13 +1130,14 @@ fn handle_tile_request(
     // network genuinely was reached.
     let serve_source = Arc::new(AtomicU8::new(TileServeSource::Cache.as_u8()));
     let source_setter = Arc::clone(&serve_source);
-    let fetch_fn = move |p: &str,
+    let net_provider = provider.clone();
+    let fetch_fn = move |_p: &str,
                          z: u32,
                          y: u32,
                          x: u32,
                          validator: Option<&str>|
           -> Result<TileFetchResponse, TileFetchError> {
-        let result = fetch_tile_from_network(p, z, y, x, Some(&stats_ref), validator);
+        let result = fetch_tile_from_network(&net_provider, z, y, x, Some(&stats_ref), validator);
         if let Some(source) = TileServeSource::from_fetch(&result) {
             source_setter.store(source.as_u8(), Ordering::Relaxed);
         }
@@ -1383,7 +1163,7 @@ fn handle_tile_request(
 /// Internal implementation that accepts a fetch function for testability.
 /// The fetch function signature: (provider, z, y, x) -> Result<(data, content_type), error_message>
 fn handle_tile_request_with_fetcher<F>(
-    provider: &str,
+    provider: &tile_providers::TileProvider,
     z: u32,
     y: u32,
     x: u32,
@@ -1395,15 +1175,6 @@ fn handle_tile_request_with_fetcher<F>(
 where
     F: Fn(&str, u32, u32, u32, Option<&str>) -> Result<TileFetchResponse, TileFetchError>,
 {
-    // Validate provider against registry
-    if tile_providers::get_provider(provider).is_none() {
-        tracing::warn!(provider = %provider, "Unknown tile provider requested");
-        return build_error_response(
-            http::StatusCode::BAD_REQUEST,
-            &format!("Unknown provider: {provider}"),
-        );
-    }
-
     match fetch_best_available_with_fetcher(
         provider,
         z,
@@ -1422,7 +1193,7 @@ where
 /// Fetch a tile and return its bytes directly.
 /// Used by the `fetch_tile` IPC command.
 pub(crate) fn tile_fetch_impl(
-    provider: &str,
+    provider: &tile_providers::TileProvider,
     z: u32,
     y: u32,
     x: u32,
@@ -1431,11 +1202,6 @@ pub(crate) fn tile_fetch_impl(
     stats: &Arc<TileFetchStats>,
     cache_config: &config::CacheConfig,
 ) -> Result<(Vec<u8>, TileServeSource), String> {
-    // Validate provider against registry
-    if tile_providers::get_provider(provider).is_none() {
-        return Err(format!("Unknown provider: {provider}"));
-    }
-
     let cache_enabled = cache_config.tile_cache_enabled;
     let stats_ref = Arc::clone(stats);
     // Same provenance recording as the desktop protocol handler. Android does
@@ -1446,13 +1212,14 @@ pub(crate) fn tile_fetch_impl(
     // hangs off.
     let serve_source = Arc::new(AtomicU8::new(TileServeSource::Cache.as_u8()));
     let source_setter = Arc::clone(&serve_source);
-    let fetch_fn = move |p: &str,
+    let net_provider = provider.clone();
+    let fetch_fn = move |_p: &str,
                          z: u32,
                          y: u32,
                          x: u32,
                          validator: Option<&str>|
           -> Result<TileFetchResponse, TileFetchError> {
-        let result = fetch_tile_from_network(p, z, y, x, Some(&stats_ref), validator);
+        let result = fetch_tile_from_network(&net_provider, z, y, x, Some(&stats_ref), validator);
         if let Some(source) = TileServeSource::from_fetch(&result) {
             source_setter.store(source.as_u8(), Ordering::Relaxed);
         }
@@ -1575,7 +1342,9 @@ pub fn run() {
                 let tilemap_cache = state.tilemap_cache();
                 let tile_fetch_stats = state.tile_fetch_stats();
                 let tile_fetch_stats_notify = Arc::clone(&tile_fetch_stats);
-                let cache_config = state.get_config().cache;
+                let current_config = state.get_config();
+                let cache_config = current_config.cache;
+                let custom_providers = current_config.map.custom_providers;
 
                 // Use Tauri's async runtime with spawn_blocking for bounded concurrency
                 // This uses a threadpool instead of spawning unbounded threads
@@ -1589,9 +1358,25 @@ pub fn run() {
                         );
                         responder.respond(build_error_response(
                         http::StatusCode::BAD_REQUEST,
-                        "Invalid tile URI format. Expected: /esri/{z}/{y}/{x} or esri/{z}/{y}/{x}",
+                        "Invalid tile URI format. Expected: /<provider>/{z}/{y}/{x} or <provider>/{z}/{y}/{x}",
                     ));
                         return;
+                    };
+
+                    let tile_provider = match resolve_tile_provider(&provider, &custom_providers) {
+                        Ok(resolved) => resolved,
+                        Err(message) => {
+                            tracing::warn!(
+                                provider = %provider,
+                                purpose = "handle map tile request",
+                                "Unknown tile provider requested"
+                            );
+                            responder.respond(build_error_response(
+                                http::StatusCode::BAD_REQUEST,
+                                &message,
+                            ));
+                            return;
+                        }
                     };
 
                     tracing::debug!(
@@ -1604,8 +1389,9 @@ pub fn run() {
                     );
 
                     // Provider for tile-consumption telemetry (#31), kept past the fetch
-                    // closure that moves `provider`.
-                    let provider_for_telemetry = provider.clone();
+                    // closure that moves `tile_provider`. A custom provider is
+                    // counted as `custom`: its id is the user's, not ours to send.
+                    let provider_for_telemetry = tile_provider.telemetry_name().to_string();
 
                     // Run the blocking tile fetch in the blocking threadpool. The global
                     // stats snapshot drives the (concurrency-tolerant) connectivity
@@ -1614,7 +1400,7 @@ pub fn run() {
                     let result = tauri::async_runtime::spawn_blocking(move || {
                         let snap_before = tile_fetch_stats.snapshot();
                         let (response, serve_source) = handle_tile_request(
-                            &provider,
+                            &tile_provider,
                             z,
                             y,
                             x,
@@ -1752,6 +1538,9 @@ pub fn run() {
             // PathResolver delegates to the platform-native APIs correctly.
             commands::event_sink::init_app_dirs(app.handle());
 
+            // The `generator` every .stalx save writes ("Stalagmight <version>").
+            core::state::set_generator(env!("CARGO_PKG_VERSION"));
+
             // Initialize app state
             let app_state = core::state::AppState::new()?;
             app.manage(app_state);
@@ -1809,6 +1598,7 @@ pub fn run() {
             commands::cache::get_cache_stats,
             commands::cache::clear_tile_cache,
             commands::cache::get_network_status,
+            commands::cache::test_tile_provider,
             commands::cache::get_tile_fetch_stats,
             commands::cache::fetch_tile,
             commands::cache::get_tile_providers,
@@ -1826,12 +1616,20 @@ pub fn run() {
             commands::project::update_project_settings,
             commands::project::set_surface_elevation,
             commands::project::save_project,
+            commands::project::save_project_overwriting,
+            commands::project::take_conversion_notice,
+            commands::project::has_unsaved_changes,
+            commands::project::project_read_only_reason,
+            commands::project::project_file_is_legacy,
             commands::project::close_project,
             commands::project::speleodb_discard_cached_copy,
             commands::project::take_unrecognised_shot_kinds,
             commands::project::history_discarded,
+            commands::project::history_discarded_from_earlier_version,
             commands::project::get_project_state,
+            commands::project::get_project_state_binary,
             commands::project::get_adjusted_stations,
+            commands::project::get_adjusted_stations_binary,
             commands::project::get_adjustment_report,
             commands::project::get_station_distances_from,
             commands::project::get_along_line_distance,
@@ -1842,10 +1640,12 @@ pub fn run() {
             commands::project::merge_projects,
             commands::project::load_project_full,
             commands::project::load_project_full_binary,
+            commands::project::reload_project_full_binary,
             commands::project::create_project_full,
             commands::project::cancel_loading,
             // SpeleoDB commands (read-only spike, #183)
             commands::speleodb::speleodb_login,
+            commands::speleodb::speleodb_check_login,
             commands::speleodb::speleodb_list_projects,
             commands::speleodb::speleodb_open_project,
             commands::speleodb::speleodb_open_project_discarding_local,
@@ -1886,22 +1686,27 @@ pub fn run() {
             // A project switch / quit hands the open project's lock back first
             commands::speleodb::speleodb_settle_open_lock,
             commands::speleodb::speleodb_project_access_at,
-            // Section commands
-            commands::section::create_section,
-            commands::section::update_section,
-            commands::section::delete_section,
-            commands::section::reverse_section,
-            commands::section::move_section,
-            commands::section::move_segment,
-            commands::section::execute_batch,
-            commands::section::get_rigid_connected_section_ids,
-            commands::section::get_anchored_section_ids,
-            commands::section::create_section_and_merge,
-            commands::section::get_section_relationships,
-            commands::section::combine_candidate,
-            commands::section::combine_candidate_for_sections,
-            commands::section::combine_sections,
-            commands::section::get_segment_geometry,
+            // Line commands
+            commands::line::create_line,
+            commands::cave_section::create_cave_section,
+            commands::cave_section::update_cave_section,
+            commands::cave_section::delete_cave_section,
+            commands::cave_section::move_lines_to_cave_section,
+            commands::cave_section::apply_cave_section_color,
+            commands::line::update_line,
+            commands::line::delete_line,
+            commands::line::reverse_line,
+            commands::line::move_line,
+            commands::line::move_segment,
+            commands::line::execute_batch,
+            commands::line::get_rigid_connected_line_ids,
+            commands::line::get_anchored_line_ids,
+            commands::line::create_line_and_merge,
+            commands::line::get_line_relationships,
+            commands::line::combine_candidate,
+            commands::line::combine_candidate_for_lines,
+            commands::line::combine_lines,
+            commands::line::get_segment_geometry,
             // Shot commands
             commands::shot::create_shot,
             commands::shot::update_shot,
@@ -1911,9 +1716,9 @@ pub fn run() {
             commands::shot::edit_shot_credit,
             commands::shot::split_shot_at_distance,
             commands::shot::delete_shot_and_split,
-            commands::shot::split_section,
-            commands::shot::split_section_preview,
-            commands::shot::delete_last_shot_and_section,
+            commands::shot::split_line,
+            commands::shot::split_line_preview,
+            commands::shot::delete_last_shot_and_line,
             commands::shot::preview_delete_shot_range,
             commands::shot::delete_shot_range_split,
             commands::shot::delete_shot_range_shift,
@@ -1921,6 +1726,10 @@ pub fn run() {
             commands::station::merge_stations,
             commands::station::unmerge_stations,
             commands::station::unmerge_station_pair,
+            commands::station::preview_detach_line,
+            commands::station::preview_loop_closure,
+            commands::station::preview_remove_loop_closure,
+            commands::station::preview_station_identity,
             commands::station::set_zero_datum,
             commands::station::preview_zero_datum,
             commands::station::remove_zero_datum,
@@ -1948,8 +1757,8 @@ pub fn run() {
             commands::import::calculate_file_hash,
             commands::import::check_duplicate_import,
             commands::import::track_imported_file,
-            commands::import::check_section_hashes,
-            commands::import::import_sections,
+            commands::import::check_line_hashes,
+            commands::import::import_lines,
             commands::import::add_project_file,
             commands::import::parse_tml,
             commands::import::execute_tml_import,
@@ -1962,7 +1771,7 @@ pub fn run() {
             commands::import::suggest_import_placement,
             commands::import::suggest_all_import_placements,
             commands::import::suggest_orphan_placements,
-            commands::import::count_unanchored_sections,
+            commands::import::count_unanchored_lines,
             commands::export::export_csv,
             commands::export::export_json,
             commands::export::export_tml,
@@ -1978,8 +1787,8 @@ pub fn run() {
             commands::config::update_panel_sizes,
             commands::config::update_panel_layout,
             commands::config::update_data_table_view,
-            commands::config::update_new_section_view,
-            commands::config::update_edit_section_view,
+            commands::config::update_new_line_view,
+            commands::config::update_edit_line_view,
             commands::config::update_import_shots_view,
             commands::config::update_data_workspace_view,
             commands::config::update_gas_config,
@@ -1993,8 +1802,6 @@ pub fn run() {
             commands::raw_data::get_raw_table,
             // Validation
             commands::validation::get_project_warnings,
-            commands::validation::check_project_integrity,
-            commands::validation::repair_project_integrity,
             commands::validation::resolve_warning,
             commands::validation::unresolve_warning,
             // Survey geometry
@@ -2019,6 +1826,7 @@ pub fn run() {
             commands::recovery::list_backups,
             commands::recovery::restore_from_backup,
             commands::recovery::export_salvageable_data,
+            commands::recovery::save_salvaged_data,
             // Logging
             commands::logging::get_recent_logs,
             commands::logging::get_recent_logs_since,
@@ -2573,13 +2381,14 @@ mod tests {
     // === Provider validation tests ===
 
     #[test]
-    fn test_registry_contains_esri() {
-        assert!(tile_providers::get_provider("esri").is_some());
+    fn test_registry_contains_mapbox_only() {
+        assert!(tile_providers::builtin(tile_providers::MAPBOX_PROVIDER).is_some());
+        assert!(tile_providers::builtin("esri").is_none());
     }
 
     #[test]
     fn test_registry_unknown_provider_returns_none() {
-        assert!(tile_providers::get_provider("unknown").is_none());
+        assert!(tile_providers::builtin("unknown").is_none());
     }
 
     #[test]
@@ -2609,6 +2418,31 @@ mod tests {
         }
     }
 
+    /// An ArcGIS-style imagery service, which is what the Esri World Imagery
+    /// template adds: 256 px JPEG tiles from z1 to z22, with a tilemap endpoint.
+    /// Named "esri" so the stored-tile fixtures below read as before; the
+    /// tilemap host is `.invalid`, so a cold probe fails fast and offline.
+    fn arcgis_like() -> tile_providers::TileProvider {
+        let mut provider = tile_providers::from_custom(&config::CustomTileProviderConfig {
+            id: "esri".to_string(),
+            name: "ArcGIS-style imagery".to_string(),
+            url_template: "https://imagery.example.invalid/tile/{z}/{y}/{x}".to_string(),
+            api_key: String::new(),
+            attribution: "Source: Example".to_string(),
+            tile_size: 256,
+            min_zoom: 1,
+            max_zoom: 22,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: Some(
+                "https://imagery.example.invalid/tilemap/{z}/{y}/{x}/128/128?f=json".to_string(),
+            ),
+        });
+        provider.custom = false;
+        provider
+    }
+
     fn make_test_stats() -> Arc<TileFetchStats> {
         Arc::new(TileFetchStats::new())
     }
@@ -2624,29 +2458,14 @@ mod tests {
     }
 
     #[test]
-    fn test_handle_tile_request_unknown_provider_returns_400() {
-        let cache = make_test_cache();
-        let tilemap_cache = make_test_tilemap_cache();
-        let stats = make_test_stats();
-        let (response, _) = handle_tile_request(
-            "unknown_provider",
-            10,
-            500,
-            250,
-            &cache,
-            &tilemap_cache,
-            &stats,
-            &make_test_cache_config(),
-        );
-        assert_eq!(response.status(), http::StatusCode::BAD_REQUEST);
-        assert_eq!(
-            response.headers().get("content-type").unwrap(),
-            "text/plain"
-        );
-        assert!(std::str::from_utf8(response.body())
-            .unwrap()
-            .contains("Unknown provider"));
-        assert_cors_header(&response);
+    fn an_unknown_provider_does_not_resolve() {
+        // The protocol handler answers this with a 400 before any cache or
+        // network work: see the `stalagmight-tiles` registration in `run`.
+        let err = resolve_tile_provider("unknown_provider", &[]).unwrap_err();
+        assert!(err.contains("Unknown provider"));
+        // Esri is no longer built in: a request still naming it is unknown.
+        assert!(resolve_tile_provider("esri", &[]).is_err());
+        assert!(resolve_tile_provider(tile_providers::MAPBOX_PROVIDER, &[]).is_ok());
     }
 
     #[test]
@@ -2713,7 +2532,7 @@ mod tests {
         }
 
         let (response, _) = handle_tile_request(
-            "esri",
+            &arcgis_like(),
             10,
             500,
             250,
@@ -2746,7 +2565,7 @@ mod tests {
         }
 
         let (response, source) = handle_tile_request(
-            "esri",
+            &arcgis_like(),
             10,
             500,
             250,
@@ -2780,7 +2599,7 @@ mod tests {
         };
 
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             10,
             500,
             250,
@@ -2822,7 +2641,7 @@ mod tests {
         };
 
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             10,
             500,
             250,
@@ -2878,7 +2697,7 @@ mod tests {
         };
 
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             15,
             100,
             200,
@@ -2926,7 +2745,7 @@ mod tests {
         };
 
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             10,
             500,
             250,
@@ -2960,7 +2779,7 @@ mod tests {
         };
 
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             10,
             500,
             250,
@@ -3008,7 +2827,7 @@ mod tests {
         };
 
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             1,
             2,
             3,
@@ -3026,22 +2845,25 @@ mod tests {
     // === tile_fetch_impl tests ===
 
     #[test]
-    fn test_tile_fetch_impl_unknown_provider_errors() {
-        let cache = make_test_cache();
-        let tilemap_cache = make_test_tilemap_cache();
-        let stats = make_test_stats();
-        let err = tile_fetch_impl(
-            "unknown",
-            1,
-            2,
-            3,
-            &cache,
-            &tilemap_cache,
-            &stats,
-            &make_test_cache_config(),
-        )
-        .unwrap_err();
-        assert!(err.contains("Unknown provider"));
+    fn a_custom_provider_resolves_from_the_config_list() {
+        let custom = vec![config::CustomTileProviderConfig {
+            id: "custom-a".to_string(),
+            name: "Imagery".to_string(),
+            url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
+            api_key: String::new(),
+            attribution: String::new(),
+            tile_size: 512,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        }];
+        let provider = resolve_tile_provider("custom-a", &custom).unwrap();
+        assert_eq!(provider.tile_size, 512);
+        assert_eq!(provider.telemetry_name(), "custom");
+        assert!(resolve_tile_provider("custom-a", &[]).is_err());
     }
 
     #[test]
@@ -3056,7 +2878,7 @@ mod tests {
                 .unwrap();
         }
         let data = tile_fetch_impl(
-            "esri",
+            &arcgis_like(),
             1,
             2,
             3,
@@ -3103,7 +2925,7 @@ mod tests {
 
         // Fetch should succeed via network
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             10,
             500,
             250,
@@ -3222,7 +3044,7 @@ mod tests {
         };
 
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             1,
             2,
             3,
@@ -3277,7 +3099,7 @@ mod tests {
         };
 
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             1,
             2,
             3,
@@ -3319,7 +3141,7 @@ mod tests {
         };
 
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             10,
             500,
             250,
@@ -3359,7 +3181,7 @@ mod tests {
         };
 
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             10,
             500,
             250,
@@ -3402,7 +3224,7 @@ mod tests {
         };
 
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             10,
             500,
             250,
@@ -3472,7 +3294,7 @@ mod tests {
         };
 
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             1,
             2,
             3,
@@ -3532,7 +3354,7 @@ mod tests {
         let stats = Arc::new(TileFetchStats::default());
         let before = stats.snapshot();
         let (response, source) = handle_tile_request(
-            "esri",
+            &arcgis_like(),
             10,
             500,
             250,
@@ -3593,7 +3415,7 @@ mod tests {
             };
 
             let response = handle_tile_request_with_fetcher(
-                "esri",
+                &arcgis_like(),
                 1,
                 2,
                 3,
@@ -3646,7 +3468,7 @@ mod tests {
             };
 
             let response = handle_tile_request_with_fetcher(
-                "esri",
+                &arcgis_like(),
                 1,
                 2,
                 3,
@@ -3695,7 +3517,7 @@ mod tests {
 
         // Should NOT fall back to stale cache
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             1,
             2,
             3,
@@ -3750,25 +3572,40 @@ mod tests {
     }
 
     #[test]
-    fn test_fetch_tile_from_network_unknown_provider_errors() {
-        let result = fetch_tile_from_network("unknown", 0, 0, 0, None, None);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Unknown provider"));
+    fn an_unavailable_provider_is_denied_without_a_request() {
+        // `{api_key}` with no key: the request would only collect a 401, so it
+        // is never sent - and the answer is a denial, so neither a stored copy
+        // nor an overzoomed parent is served over it.
+        let provider = tile_providers::from_custom(&config::CustomTileProviderConfig {
+            id: "custom-a".to_string(),
+            name: "Imagery".to_string(),
+            url_template: "https://imagery.example.invalid/{z}/{x}/{y}?k={api_key}".to_string(),
+            api_key: String::new(),
+            attribution: String::new(),
+            tile_size: 256,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        });
+        let stats = TileFetchStats::default();
+        let err = fetch_tile_from_network(&provider, 0, 0, 0, Some(&stats), None).unwrap_err();
+        assert_eq!(err.status_code(), Some(401));
+        assert!(is_provider_denial(&err));
+        assert!(err.to_string().contains("missing_key"));
+        assert_eq!(stats.snapshot().total_errors, 0, "nothing was sent");
     }
 
     // === Registry-based fetch tests ===
 
     #[test]
     fn test_fetch_tile_from_network_valid_provider_uses_registry_url() {
-        // Verify that fetch_tile_from_network for a valid provider constructs the
-        // correct URL via registry lookup. We can't test the actual network call,
-        // but we verify the function doesn't error on provider lookup.
-        let provider = tile_providers::get_provider("esri").unwrap();
-        let url = tile_providers::expand_url(provider, 10, 500, 250);
-        assert_eq!(
-            url,
-            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/10/500/250"
-        );
+        // The URL comes from the provider's own template, in its own axis
+        // order: ArcGIS is z/y/x, Mapbox z/x/y.
+        let url = tile_providers::expand_url(&arcgis_like(), 10, 500, 250);
+        assert_eq!(url, "https://imagery.example.invalid/tile/10/500/250");
     }
 
     #[test]
@@ -3805,7 +3642,7 @@ mod tests {
             }))
         };
         let response = handle_tile_request_with_fetcher(
-            "esri",
+            &arcgis_like(),
             1,
             2,
             3,
@@ -3820,7 +3657,7 @@ mod tests {
     // === Config normalization tests ===
 
     #[test]
-    fn test_map_config_normalize_unknown_provider_to_esri() {
+    fn test_map_config_normalize_unknown_provider_to_mapbox() {
         let mut map_config = config::MapConfig {
             satellite_provider: "nonexistent_provider".to_string(),
             satellite_enabled: true,
@@ -3843,15 +3680,16 @@ mod tests {
             snap: config::MapSnapConfig::default(),
             animation: config::MapAnimationConfig::default(),
             highlight_warnings_on_tab_switch: true,
+            custom_providers: Vec::new(),
         };
         map_config.normalize();
-        assert_eq!(map_config.satellite_provider, "esri");
+        assert_eq!(map_config.satellite_provider, "mapbox");
     }
 
     #[test]
     fn test_map_config_normalize_valid_provider_unchanged() {
         let mut map_config = config::MapConfig {
-            satellite_provider: "esri".to_string(),
+            satellite_provider: "mapbox".to_string(),
             satellite_enabled: true,
             satellite_gps_origin: config::GpsOrigin {
                 latitude: 24.55,
@@ -3872,9 +3710,10 @@ mod tests {
             snap: config::MapSnapConfig::default(),
             animation: config::MapAnimationConfig::default(),
             highlight_warnings_on_tab_switch: true,
+            custom_providers: Vec::new(),
         };
         map_config.normalize();
-        assert_eq!(map_config.satellite_provider, "esri");
+        assert_eq!(map_config.satellite_provider, "mapbox");
     }
 
     // === Conditional revalidation through the real fetch path ===
@@ -3932,9 +3771,17 @@ mod tests {
             })
         };
 
-        let result =
-            fetch_best_available_with_fetcher("esri", 1, 2, 3, &cache, &tilemap_cache, &mock, true)
-                .unwrap();
+        let result = fetch_best_available_with_fetcher(
+            &arcgis_like(),
+            1,
+            2,
+            3,
+            &cache,
+            &tilemap_cache,
+            &mock,
+            true,
+        )
+        .unwrap();
 
         assert_eq!(
             seen_validator.lock().unwrap().clone(),
@@ -3974,8 +3821,17 @@ mod tests {
             }))
         };
 
-        fetch_best_available_with_fetcher("esri", 4, 5, 6, &cache, &tilemap_cache, &mock, true)
-            .unwrap();
+        fetch_best_available_with_fetcher(
+            &arcgis_like(),
+            4,
+            5,
+            6,
+            &cache,
+            &tilemap_cache,
+            &mock,
+            true,
+        )
+        .unwrap();
 
         // Nothing to validate against, so no If-None-Match - sending a stale or
         // borrowed validator would risk a 304 for imagery we do not hold.
@@ -4012,39 +3868,83 @@ mod tests {
             }
         };
 
-        let result =
-            fetch_best_available_with_fetcher("esri", 7, 8, 9, &cache, &tilemap_cache, &mock, true)
-                .unwrap();
+        let result = fetch_best_available_with_fetcher(
+            &arcgis_like(),
+            7,
+            8,
+            9,
+            &cache,
+            &tilemap_cache,
+            &mock,
+            true,
+        )
+        .unwrap();
         assert_eq!(result.data, b"recovered");
         assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    /// MapLibre never asks past the source's maxzoom, so a request that does
+    /// is refused before it reaches the network (a billed request for an error).
+    #[test]
+    fn a_request_past_the_providers_max_zoom_is_refused_without_a_fetch() {
+        let cache = make_test_cache();
+        let tilemap_cache = make_test_tilemap_cache();
+        let calls = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&calls);
+        let mock = move |_: &str,
+                         _: u32,
+                         _: u32,
+                         _: u32,
+                         _: Option<&str>|
+              -> Result<TileFetchResponse, TileFetchError> {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Err(TileFetchError::transport("unreachable".to_string()))
+        };
+        let provider = arcgis_like();
+        let result = fetch_best_available_with_fetcher(
+            &provider,
+            provider.max_zoom + 1,
+            0,
+            0,
+            &cache,
+            &tilemap_cache,
+            &mock,
+            true,
+        );
+        assert!(result.is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
     }
 
     // === get_tile_providers IPC tests ===
 
     #[test]
     fn test_get_tile_providers_returns_non_empty() {
-        let providers = tile_providers::get_all_provider_info();
+        let providers = tile_providers::get_all_provider_info(&[]);
         assert!(!providers.is_empty());
     }
 
     #[test]
-    fn test_get_tile_providers_esri_available() {
-        let providers = tile_providers::get_all_provider_info();
-        let esri = providers.iter().find(|p| p.name == "esri").unwrap();
-        assert!(esri.available);
+    fn test_get_tile_providers_lists_mapbox_first() {
+        let providers = tile_providers::get_all_provider_info(&[]);
+        assert_eq!(providers[0].name, tile_providers::MAPBOX_PROVIDER);
+        assert!(!providers[0].custom);
+        assert!(providers.iter().all(|p| p.name != "esri"));
     }
 
     #[test]
     fn test_get_tile_providers_response_serializes() {
-        let providers = tile_providers::get_all_provider_info();
+        let providers = tile_providers::get_all_provider_info(&[]);
         let json = serde_json::to_value(&providers).unwrap();
         let arr = json.as_array().unwrap();
         assert!(!arr.is_empty());
-        let esri = arr.iter().find(|v| v["name"] == "esri").unwrap();
-        assert_eq!(esri["available"], true);
-        assert!(esri.get("display_label").is_some());
-        assert!(esri.get("url_template").is_some());
-        assert!(esri.get("tile_size").is_some());
+        let mapbox = arr.iter().find(|v| v["name"] == "mapbox").unwrap();
+        assert!(mapbox.get("available").is_some());
+        assert!(mapbox.get("display_label").is_some());
+        assert!(mapbox.get("tile_size").is_some());
+        assert!(mapbox.get("attribution_links").is_some());
+        // The frontend only routes `stalagmight-tiles://<name>/...`; the
+        // template (and with it any key) stays in the backend.
+        assert!(mapbox.get("url_template").is_none());
     }
 
     // === TileFetchStats tests ===

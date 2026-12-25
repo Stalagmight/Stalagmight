@@ -45,7 +45,7 @@ export function linkItemLabel(item: LinkItem): string {
 const NONE: readonly LinkItem[] = Object.freeze([]);
 
 export function stationLinkItems(ctx: DataModelCtx, row: StationRow): readonly LinkItem[] {
-  const links = stationLinks(ctx, row.sectionId, row.stationIndex, row.g);
+  const links = stationLinks(ctx, row.lineId, row.stationIndex, row.g);
   // Most stations: nothing (find runs this for every station row).
   if (!links.zeroDatum && links.merges.length === 0 && links.closures.length === 0) return NONE;
   const items: LinkItem[] = [];
@@ -62,18 +62,18 @@ export function stationLinkItems(ctx: DataModelCtx, row: StationRow): readonly L
       kind: 'branch',
       before,
       after,
-      name: stationName(ctx, from.section_id, from.station_index),
+      name: stationName(ctx, from.line_id, from.station_index),
       target: from,
     });
   }
   for (const m of links.merges) {
-    if (from && m.section_id === from.section_id && m.station_index === from.station_index) continue;
+    if (from && m.line_id === from.line_id && m.station_index === from.station_index) continue;
     items.push({
       ...base,
-      key: `m-${m.section_id}-${m.station_index}`,
+      key: `m-${m.line_id}-${m.station_index}`,
       kind: 'merge',
       before: '⇄ ',
-      name: stationName(ctx, m.section_id, m.station_index),
+      name: stationName(ctx, m.line_id, m.station_index),
       target: m,
     });
   }
@@ -81,11 +81,11 @@ export function stationLinkItems(ctx: DataModelCtx, row: StationRow): readonly L
     const [before, after] = proseAround(ctx, 'dataWorkspace.links.closesTo', 'Closes to {{name}}');
     for (const c of links.closures) {
       items.push({
-        key: `c-${c.closureId}-${c.partner.section_id}-${c.partner.station_index}`,
+        key: `c-${c.closureId}-${c.partner.line_id}-${c.partner.station_index}`,
         kind: 'closure',
         before,
         after,
-        name: stationName(ctx, c.partner.section_id, c.partner.station_index),
+        name: stationName(ctx, c.partner.line_id, c.partner.station_index),
         misclosure: misclosureText(ctx, c.misclosure, c.errorPct),
         target: c.partner,
         closure: c,

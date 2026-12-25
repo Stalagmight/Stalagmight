@@ -14,6 +14,7 @@ default-run = "stalagmight"
 members = [
     "crates/core",
     "crates/export",
+    "crates/legacy",
     "crates/models",
     "crates/parsers",
     "crates/persistence",
@@ -54,6 +55,9 @@ svg2pdf = "0.12"
 usvg = "0.43"
 resvg = "0.43"
 sha2 = "0.10"
+ryu = "1"
+itoa = "1"
+memchr = "2"
 uuid = "1"
 # Pinned exact - rationale on the speleodb member's entry (crates/speleodb).
 ureq = "=3.1.4"
@@ -81,6 +85,13 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "s
 # directly only so a handshake / certificate failure can be told apart by its
 # typed `rustls::Error` (TransportCause::Tls) instead of by error text.
 rustls = { version = "0.23", default-features = false, features = ["std"] }
+# Likewise the HTTP stack under reqwest (same versions, no extra features), named
+# only for their typed errors: a send failure reaches the app as the SDK's
+# `reqwest_middleware::Error`, and over plain HTTP a connection closed before the
+# reply is a `hyper::Error` with no I/O error under it (TransportCause::Dropped;
+# over TLS it is an I/O early end of file from rustls).
+hyper = { version = "1", default-features = false }
+reqwest-middleware = { version = "0.5", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "fs", "io-util"] }
 futures-util = "0.3"
 dotenvy = "0.15"
@@ -316,6 +327,10 @@ unreachable_pub = "deny"
 [lints]
 workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+# File identity across renames in the mmap fault tests.
+winapi-util = "0.1.11"
+
 [dev-dependencies]
 # `test-support` compiles the member's test-only helpers (formerly plain
 # `#[cfg(test)]` in the unsplit crate) for this crate's own test builds;
@@ -325,6 +340,9 @@ stalagmight-models = { path = "crates/models", features = ["test-support"] }
 stalagmight-parsers = { path = "crates/parsers", features = ["test-support"] }
 stalagmight-persistence = { path = "crates/persistence", features = ["test-support"] }
 stalagmight-speleodb = { path = "crates/speleodb", features = ["test-support"] }
+# The frozen 0.6.0 writer (`write_v18`): tests that need an old SQLite
+# `.stalx` produce "what an old build wrote" through it.
+stalagmight-legacy = { path = "crates/legacy", features = ["writer"] }
 tempfile = { workspace = true }
 # The config round-trip assertions in tests/integration_tests.rs parse the
 # saved file themselves; the config I/O itself lives in stalagmight-core now.

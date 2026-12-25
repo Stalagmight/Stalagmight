@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { saveDialog } from '../../utils/fileDialogs';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
@@ -12,6 +13,7 @@ import { formatFixed } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { trackDialogComplete, setProjectActionSource } from '../../utils/telemetry';
 import { TOAST_KEYS } from '../../utils/toastKeys';
+import { backendProse } from '../../utils/prose';
 
 /**
  * MergeProjectsDialog allows users to merge multiple projects into a single new project.
@@ -19,8 +21,12 @@ import { TOAST_KEYS } from '../../utils/toastKeys';
  */
 export default function MergeProjectsDialog() {
   const { t } = useTranslation();
-  const { closeDialog, dialogData, showToast } = useUIStore();
-  const { mergeProjects, loadProject } = useProjectStore();
+  const { closeDialog, dialogData, showToast } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData, showToast: s.showToast })),
+  );
+  const { mergeProjects, loadProject } = useProjectStore(
+    useShallow((s) => ({ mergeProjects: s.mergeProjects, loadProject: s.loadProject })),
+  );
   const precision = useDecimalPrecision();
 
   const selectedProjects = dialogData.selectedProjects as ProjectMetadata[] | undefined;
@@ -40,14 +46,14 @@ export default function MergeProjectsDialog() {
   // Calculate totals for display
   const totals = useMemo(() => {
     if (!selectedProjects || selectedProjects.length === 0) {
-      return { sections: 0, length: 0 };
+      return { lines: 0, length: 0 };
     }
     return selectedProjects.reduce(
       (acc, p) => ({
-        sections: acc.sections + p.section_count,
+        lines: acc.lines + p.line_count,
         length: acc.length + p.total_length,
       }),
-      { sections: 0, length: 0 }
+      { lines: 0, length: 0 }
     );
   }, [selectedProjects]);
 
@@ -110,12 +116,14 @@ export default function MergeProjectsDialog() {
         // this is the only place watching `result.warnings`. Per
         // docs/notifications.md the dialog has already closed and there is no
         // decision left to make, so this rides a toast, not a second modal.
-        // Only the first warning is surfaced: the backend itself only ever
-        // reports the first disagreement.
-        const [firstWarning] = result.warnings ?? [];
-        if (firstWarning) {
+        // One toast for the action: the backend reports the first elevation
+        // disagreement and each source it converted as it read it (RS 8.2,
+        // 8.3), joined in one message (a name a warning says, as a prose
+        // pill: RS-PROSE).
+        const messages = (result.warnings ?? []).map((w) => backendProse(w.message, w.parts));
+        if (messages.length > 0) {
           showToast(
-            t('dialogs.mergeProjects.warningToast', { message: firstWarning.message }),
+            t('dialogs.mergeProjects.warningToast', { message: messages.join('; ') }),
             TOAST_KEYS.MERGE_WARNING,
             'warning'
           );
@@ -168,7 +176,7 @@ export default function MergeProjectsDialog() {
                 <div className="truncate flex-1">
                   <span className="font-medium">{project.name}</span>
                   <span className="text-text-secondary text-xs ml-2">
-                    ({project.section_count} sections, {formatLength(project.total_length)})
+                    ({project.line_count} lines, {formatLength(project.total_length)})
                   </span>
                 </div>
               </div>
@@ -179,8 +187,8 @@ export default function MergeProjectsDialog() {
         {/* Totals */}
         <div className="p-3 bg-background rounded">
           <div className="flex justify-between text-sm">
-            <span className="text-text-secondary">Total sections:</span>
-            <span className="font-medium">{totals.sections}</span>
+            <span className="text-text-secondary">Total lines:</span>
+            <span className="font-medium">{totals.lines}</span>
           </div>
           <div className="flex justify-between text-sm">
             <span className="text-text-secondary">Total length:</span>
@@ -233,7 +241,7 @@ export default function MergeProjectsDialog() {
         {/* Info about merge behavior */}
         <div className="p-3 bg-accent-10 border border-accent-20 rounded text-sm">
           <p className="text-text-secondary">
-            Merging combines all sections from the selected projects into a new project file.
+            Merging combines all lines from the selected projects into a new project file.
             Projects with a GPS zero point are placed at their real positions; a project without
             one keeps its own layout and may need connecting afterwards.
           </p>

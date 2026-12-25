@@ -2,7 +2,7 @@ import { test, expect, type Page } from './fixtures/coverage';
 import {
   setupMockedPage,
   createProject,
-  createSectionViaStore,
+  createLineViaStore,
   enterExportWorkspace,
   closeExportWorkspace,
   openAppMenu,
@@ -23,7 +23,7 @@ interface TestWindow {
     projectStore: {
       getState: () => {
         setZeroDatum: (
-          stationRef: { section_id: number; station_index: number },
+          stationRef: { line_id: number; station_index: number },
           coordinates: { latitude: number; longitude: number; depth_reference: number },
         ) => Promise<unknown>;
       };
@@ -79,18 +79,18 @@ async function pickOption(page: Page, selectTestId: string, label: string): Prom
   await expect(page.getByTestId(selectTestId)).toHaveText(label);
 }
 
-async function seedTwoSectionsOneAnchored(page: Page, secondName: string): Promise<void> {
-  await createSectionViaStore(page, {
-    name: 'Anchored Section',
+async function seedTwoLinesOneAnchored(page: Page, secondName: string): Promise<void> {
+  await createLineViaStore(page, {
+    name: 'Anchored Line',
     shots: [{ azimuth_in: 45, azimuth_out: 45, length: 10, depth_in: 0, depth_out: 0 }],
   });
-  await createSectionViaStore(page, {
+  await createLineViaStore(page, {
     name: secondName,
     shots: [{ azimuth_in: 120, azimuth_out: 120, length: 8, depth_in: 1, depth_out: 1 }],
   });
   await page.evaluate(async () => {
     await (window as unknown as TestWindow).__E2E_TEST__.projectStore.getState().setZeroDatum(
-      { section_id: 1, station_index: 0 },
+      { line_id: 1, station_index: 0 },
       { latitude: 24.55, longitude: -81.78, depth_reference: 0 },
     );
   });
@@ -208,7 +208,7 @@ test.describe('Export workspace: data export', () => {
   test.beforeEach(async ({ page }) => {
     await setupMockedPage(page);
     await createProject(page, 'Export Data Project');
-    await createSectionViaStore(page, {
+    await createLineViaStore(page, {
       name: 'Main Passage',
       shots: [
         { azimuth_in: 10, azimuth_out: 10, length: 12, depth_in: 1.0, depth_out: 1.8 },
@@ -282,8 +282,8 @@ test.describe('Export workspace: TML notice', () => {
     await createProject(page, 'TML Warning Project');
   });
 
-  test('warns when sections are not anchored, and Cancel writes nothing', async ({ page }) => {
-    await seedTwoSectionsOneAnchored(page, 'Floating Section');
+  test('warns when lines are not anchored, and Cancel writes nothing', async ({ page }) => {
+    await seedTwoLinesOneAnchored(page, 'Floating Line');
     await enterExportWorkspace(page);
     await recordExportCalls(page);
     await answerSavePicker(page, '/mock/out/export-warning.tml');
@@ -294,17 +294,17 @@ test.describe('Export workspace: TML notice', () => {
 
     const warningDialog = page.getByTestId('tml-unanchored-warning-dialog');
     await expect(warningDialog).toBeVisible();
-    // As #741 corrected the copy: no GPS reading places the section (it
+    // As #741 corrected the copy: no GPS reading places the line (it
     // exports at the spot the map shows), nothing is discarded, and the fix is
     // named. It must NOT promise entrance topology (see the comment above the
     // AlertDialog in ExportControls.tsx).
-    await expect(warningDialog).toContainText('1 of 2 sections is not connected to a zero datum');
+    await expect(warningDialog).toContainText('1 of 2 lines is not connected to a zero datum');
     await expect(warningDialog).toContainText('no GPS reading places it');
     await expect(warningDialog).toContainText('Nothing is discarded');
     await expect(warningDialog).toContainText('Set Zero Datum');
     await expect(warningDialog).not.toContainText('entrance');
-    await expect(warningDialog).toContainText('Floating Section (#2)');
-    await expect(warningDialog).not.toContainText('Anchored Section');
+    await expect(warningDialog).toContainText('Floating Line');
+    await expect(warningDialog).not.toContainText('Anchored Line');
     await expect(page.getByTestId('tml-unanchored-warning-continue')).toHaveAttribute('data-primary-action', '');
 
     await page.getByTestId('tml-unanchored-warning-cancel').click();
@@ -316,7 +316,7 @@ test.describe('Export workspace: TML notice', () => {
   });
 
   test('Continue exports through export_tml', async ({ page }) => {
-    await seedTwoSectionsOneAnchored(page, 'Unanchored Section');
+    await seedTwoLinesOneAnchored(page, 'Unanchored Line');
     await enterExportWorkspace(page);
     await recordExportCalls(page);
     await answerSavePicker(page, '/mock/out/cave.tml');

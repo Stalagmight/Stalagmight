@@ -1,7 +1,7 @@
 /**
  * What the Data workspace hands the SpreadsheetGrid through its layout props:
- * section headers starting in the gutter, the header corner naming the
- * section whose header scrolled away, the station link chips spanning the
+ * line headers starting in the gutter, the header corner naming the
+ * line whose header scrolled away, the station link chips spanning the
  * shot-only columns, and the column-order constraint.
  *
  * The props are captured (the real grid still renders), and their content is
@@ -67,10 +67,10 @@ beforeEach(() => {
     surveyData: makeData(),
     surveyDataAdjusted: null,
     warnings: WARNINGS,
-    frozenShots: [{ section_id: 3, shot_index: 0 }],
+    frozenShots: [{ line_id: 3, shot_index: 0 }],
   } as never);
   useUIStore.setState({ toasts: [], geometryMode: 'measured', selection: null, multiSelection: [], appMode: 'data' });
-  useDataWorkspaceStore.setState({ ...useDataWorkspaceStore.getInitialState(), showSectionHeaders: true });
+  useDataWorkspaceStore.setState({ ...useDataWorkspaceStore.getInitialState(), showLineHeaders: true });
 });
 
 afterEach(() => {
@@ -85,14 +85,14 @@ const renderPart = (node: ReactNode) => {
   return { getByTestId: (id: string) => within(container).getByTestId(id) as HTMLElement };
 };
 
-describe('section header rows start in the gutter', () => {
+describe('line header rows start in the gutter', () => {
   it('asks the grid to start the header content right after the rail', () => {
     render(<DataWorkspace />);
     expect(grid().groupContentStart).toBe('gutter');
     expect(grid().groupContentInset).toBe(GUTTER_RAIL_LANE);
   });
 
-  it("the header row's gutter holds only the rail; the header names the section", () => {
+  it("the header row's gutter holds only the rail; the header names the line", () => {
     render(<DataWorkspace />);
     const i = rowIndex('sec:2');
     const gutter = screen.getByTestId(`data-grid-gutter-${i}`);
@@ -102,30 +102,30 @@ describe('section header rows start in the gutter', () => {
     const content = screen.getByTestId(`data-grid-group-content-${i}`);
     expect(gutter.contains(content)).toBe(true);
     expect((gutter.textContent ?? '').replace(content.textContent ?? '', '')).toBe('');
-    const band = renderPart(grid().groupRowContent!(grid().rows[i]!, i)).getByTestId('data-section-header-2');
+    const band = renderPart(grid().groupRowContent!(grid().rows[i]!, i)).getByTestId('data-line-header-2');
     // Chevron, dot, full name, #id, counts and the "continues from" chip.
     expect(band).toHaveTextContent('Branch B#2');
-    expect(within(band).getByTestId('data-section-toggle-2')).toBeInTheDocument();
-    expect(within(band).getByTestId('data-section-counts-2')).toHaveTextContent('3 stations · 2 shots');
-    expect(within(band).getByTestId('data-section-continues-2')).toHaveTextContent('Main:2');
+    expect(within(band).getByTestId('data-line-toggle-2')).toBeInTheDocument();
+    expect(within(band).getByTestId('data-line-counts-2')).toHaveTextContent('3 stations · 2 shots');
+    expect(within(band).getByTestId('data-line-continues-2')).toHaveTextContent('Main:2');
   });
 });
 
 describe('header corner', () => {
-  it('names the section of the top row once its header scrolled away', () => {
+  it('names the line of the top row once its header scrolled away', () => {
     render(<DataWorkspace />);
     const corner = grid().headerCorner!;
     // The header row itself is on top: nothing to repeat.
     expect(corner(rowIndex('sec:1'))).toBeNull();
     expect(corner(rowIndex('sec:2'))).toBeNull();
-    // Scrolled into section 3: its dot, full name and #id.
-    const el = renderPart(corner(rowIndex('sh:3:302'))).getByTestId('data-section-corner-3');
+    // Scrolled into line 3: its dot, full name and #id.
+    const el = renderPart(corner(rowIndex('sh:3:302'))).getByTestId('data-line-corner-3');
     expect(el).toHaveTextContent('Downstream sump 1A#3');
     expect(el).toHaveAttribute('title', 'Downstream sump 1A #3');
     expect(corner(rowIndex('st:1:0'))).not.toBeNull();
   });
 
-  it('shows nothing without rows, and nothing while sorted (rows mix sections)', () => {
+  it('shows nothing without rows, and nothing while sorted (rows mix lines)', () => {
     render(<DataWorkspace />);
     expect(grid().headerCorner!(-1)).toBeNull();
     cleanup();
@@ -135,10 +135,10 @@ describe('header corner', () => {
     expect(grid().headerCorner!(5)).toBeNull();
   });
 
-  it('with section headers off, names the section of the top row', () => {
-    useDataWorkspaceStore.setState({ showSectionHeaders: false });
+  it('with line headers off, names the line of the top row', () => {
+    useDataWorkspaceStore.setState({ showLineHeaders: false });
     render(<DataWorkspace />);
-    expect(renderPart(grid().headerCorner!(0)).getByTestId('data-section-corner-1')).toHaveTextContent('Main#1');
+    expect(renderPart(grid().headerCorner!(0)).getByTestId('data-line-corner-1')).toHaveTextContent('Main#1');
   });
 });
 
@@ -168,7 +168,7 @@ describe("station link chips span the shot-only columns", () => {
   });
 
   it('a chip jumps to the partner row, revealing it when the filters hide it', () => {
-    useDataWorkspaceStore.setState({ collapsedSections: [3] });
+    useDataWorkspaceStore.setState({ collapsedLines: [3] });
     render(<DataWorkspace />);
     renderSpan('st:1:2').getByTestId('data-chip-merge-st-1-2-2-0').click();
     expect(useDataWorkspaceStore.getState().focusRequest).toMatchObject({ rowKey: 'st:2:0', align: 'center' });

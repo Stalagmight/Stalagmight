@@ -6,9 +6,9 @@ import { ROW_NAME_KEY, type DataColumnDef, type DataEntityRow, type SearchState 
 import { rowNameSearchText } from '../search';
 import { ROW_ID_MODE, rowIdLabel } from '../rowIds';
 import { rowName } from '../ctx';
-import { keys, makeColumns, makeCtx, makeData, makeRows, viewState, type SectionSeed } from './fixtures';
+import { keys, makeColumns, makeCtx, makeData, makeRows, viewState, type LineSeed } from './fixtures';
 
-const SECTIONS: SectionSeed[] = [
+const LINES: LineSeed[] = [
   {
     id: 1,
     name: 'Main',
@@ -28,7 +28,7 @@ const SECTIONS: SectionSeed[] = [
 ];
 
 function setup(opts: { headers?: boolean; ctx?: Parameters<typeof makeCtx>[1] } = {}) {
-  const data = makeData(SECTIONS);
+  const data = makeData(LINES);
   const rows = makeRows(data, { headers: opts.headers ?? true });
   const ctx = makeCtx(data, opts.ctx);
   const columns = makeColumns();
@@ -54,40 +54,40 @@ describe('buildDataView - filters and collapse', () => {
     expect(v.revealedRowKeys.size).toBe(0);
   });
 
-  it('keeps a header only when its section shows a row', () => {
+  it('keeps a header only when its line shows a row', () => {
     const { rows, ctx, columns } = setup();
-    const v = buildDataView(rows, columns, ctx, viewState({ filters: { ...EMPTY_FILTERS, sectionIds: [2] } }));
+    const v = buildDataView(rows, columns, ctx, viewState({ filters: { ...EMPTY_FILTERS, lineIds: [2] } }));
     expect(keys(v.rows)).toEqual(['sec:2', 'st:2:0', 'sh:2:200001', 'st:2:1', 'sh:2:200002', 'st:2:2']);
     expect(v.filteredCount).toBe(5);
     expect(v.totalCount).toBe(12);
   });
 
-  it('a collapsed section shows only its header; filteredCount is unchanged', () => {
+  it('a collapsed line shows only its header; filteredCount is unchanged', () => {
     const { rows, ctx, columns } = setup();
-    const v = buildDataView(rows, columns, ctx, viewState({ collapsedSections: [1] }));
+    const v = buildDataView(rows, columns, ctx, viewState({ collapsedLines: [1] }));
     expect(keys(v.rows).slice(0, 2)).toEqual(['sec:1', 'sec:2']);
     expect(v.filteredCount).toBe(12);
   });
 
   it('collapse is ignored when there are no headers to expand from', () => {
     const { rows, ctx, columns } = setup({ headers: false });
-    const v = buildDataView(rows, columns, ctx, viewState({ collapsedSections: [1] }));
+    const v = buildDataView(rows, columns, ctx, viewState({ collapsedLines: [1] }));
     expect(v.rows).toHaveLength(12);
   });
 
   it('collapse is ignored while sorted (the headers are gone)', () => {
     const { rows, ctx, columns } = setup();
-    const v = buildDataView(rows, columns, ctx, viewState({ collapsedSections: [1], sort: { colKey: 'length', dir: 'asc' } }));
+    const v = buildDataView(rows, columns, ctx, viewState({ collapsedLines: [1], sort: { colKey: 'length', dir: 'asc' } }));
     expect(v.rows).toHaveLength(12);
   });
 
-  it('a collapsed section whose rows all fail the filters loses its header', () => {
+  it('a collapsed line whose rows all fail the filters loses its header', () => {
     const { rows, ctx, columns } = setup();
     const v = buildDataView(
       rows,
       columns,
       ctx,
-      viewState({ collapsedSections: [1], filters: { ...EMPTY_FILTERS, sectionIds: [2] } }),
+      viewState({ collapsedLines: [1], filters: { ...EMPTY_FILTERS, lineIds: [2] } }),
     );
     expect(keys(v.rows)[0]).toBe('sec:2');
   });
@@ -98,7 +98,7 @@ describe('buildDataView - filters and collapse', () => {
       rows,
       columns,
       ctx,
-      viewState({ filters: { ...EMPTY_FILTERS, sectionIds: [2] }, revealRowKeys: ['st:1:1', 'sh:2:200001'] }),
+      viewState({ filters: { ...EMPTY_FILTERS, lineIds: [2] }, revealRowKeys: ['st:1:1', 'sh:2:200001'] }),
     );
     expect(keys(v.rows)).toEqual([
       'sec:1',
@@ -118,9 +118,9 @@ describe('buildDataView - row name search', () => {
   const nameMatches = (v: ReturnType<typeof buildDataView>) =>
     v.matches.filter((m) => m.colKey === ROW_NAME_KEY).map((m) => [m.rowKey, m.start, m.end]);
 
-  it('finds a section by name through its rows, read-only, with the Section column hidden', () => {
+  it('finds a line by name through its rows, read-only, with the Line column hidden', () => {
     const { rows, ctx, columns } = setup();
-    const v = buildDataView(rows, columns, ctx, viewState({ search: search('side'), hiddenColumns: ['section'] }));
+    const v = buildDataView(rows, columns, ctx, viewState({ search: search('side'), hiddenColumns: ['line'] }));
     // The gutter shows only the ID ("2:0"): the hit is in the full name after it.
     expect(nameMatches(v)).toEqual([
       ['st:2:0', 4, 8],
@@ -135,20 +135,20 @@ describe('buildDataView - row name search', () => {
     expect(v.revealedColumns.size).toBe(0);
   });
 
-  it('matches the row ID, else the full section name, once per row', () => {
+  it('matches the row ID, else the full line name, once per row', () => {
     const { rows, ctx, columns } = setup();
-    ctx.sectionLabels.set(2, 'Si…ge');
-    ctx.sectionNames.set(2, 'Side passage 2');
+    ctx.lineLabels.set(2, 'Si…ge');
+    ctx.lineNames.set(2, 'Side passage 2');
     const row = rows.find((r) => r.key === 'st:2:1') as DataEntityRow;
     // The canonical ID, a line break, the full name; the short label is gone.
     expect(rowNameSearchText(ctx, row)).toBe('2:1\nSide passage 2');
-    const v = buildDataView(rows, columns, ctx, viewState({ search: search('passage'), hiddenColumns: ['section'] }));
+    const v = buildDataView(rows, columns, ctx, viewState({ search: search('passage'), hiddenColumns: ['line'] }));
     expect(nameMatches(v).find(([k]) => k === 'st:2:1')).toEqual(['st:2:1', 9, 16]);
     // "2" is in both the ID and the full name: one match, in the ID.
-    const both = buildDataView(rows, columns, ctx, viewState({ search: search('2'), hiddenColumns: ['section'] }));
+    const both = buildDataView(rows, columns, ctx, viewState({ search: search('2'), hiddenColumns: ['line'] }));
     expect(nameMatches(both).filter(([k]) => k === 'st:2:1')).toEqual([['st:2:1', 0, 1]]);
     // The short label is not searched any more.
-    const label = buildDataView(rows, columns, ctx, viewState({ search: search('Si…'), hiddenColumns: ['section'] }));
+    const label = buildDataView(rows, columns, ctx, viewState({ search: search('Si…'), hiddenColumns: ['line'] }));
     expect(nameMatches(label)).toEqual([]);
   });
 
@@ -161,9 +161,9 @@ describe('buildDataView - row name search', () => {
     expect([rowIdLabel(st, 'index'), rowIdLabel(sh, 'index')]).toEqual(['1', '2']);
   });
 
-  it('"Copy row name" copies the canonical ID; a header row its section name', () => {
+  it('"Copy row name" copies the canonical ID; a header row its line name', () => {
     const { rows, ctx } = setup();
-    ctx.sectionNames.set(2, 'Side passage');
+    ctx.lineNames.set(2, 'Side passage');
     const st = rows.find((r) => r.key === 'st:2:1')!;
     const header = rows.find((r) => r.key === 'sec:2')!;
     expect(rowName(ctx, st)).toBe('2:1');
@@ -173,27 +173,27 @@ describe('buildDataView - row name search', () => {
   it('comes first in its row, before the cell matches', () => {
     const { rows, ctx, columns } = setup();
     const v = buildDataView(rows, columns, ctx, viewState({ search: search('side') }));
-    expect(v.matches.filter((m) => m.rowKey === 'st:2:0').map((m) => m.colKey)).toEqual([ROW_NAME_KEY, 'section']);
+    expect(v.matches.filter((m) => m.rowKey === 'st:2:0').map((m) => m.colKey)).toEqual([ROW_NAME_KEY, 'line']);
   });
 
   it("is searched under the 'visible' and 'all' column scopes, not 'custom'", () => {
     const { rows, ctx, columns } = setup();
     const scoped = (patch: Partial<SearchState>) =>
-      nameMatches(buildDataView(rows, columns, ctx, viewState({ search: search('main', patch), hiddenColumns: ['section'] })));
+      nameMatches(buildDataView(rows, columns, ctx, viewState({ search: search('main', patch), hiddenColumns: ['line'] })));
     expect(scoped({ columnScope: 'all' }).length).toBeGreaterThan(0);
     expect(scoped({ columnScope: 'custom', columns: ['comment'] })).toEqual([]);
   });
 
   it('respects the row scope: a hidden row is searched only under "all rows"', () => {
     const { rows, ctx, columns } = setup();
-    const filters = { ...EMPTY_FILTERS, sectionIds: [1] };
-    const visible = buildDataView(rows, columns, ctx, viewState({ filters, search: search('side'), hiddenColumns: ['section'] }));
+    const filters = { ...EMPTY_FILTERS, lineIds: [1] };
+    const visible = buildDataView(rows, columns, ctx, viewState({ filters, search: search('side'), hiddenColumns: ['line'] }));
     expect(nameMatches(visible)).toEqual([]);
     const all = buildDataView(
       rows,
       columns,
       ctx,
-      viewState({ filters, search: search('side', { rowScope: 'all' }), hiddenColumns: ['section'] }),
+      viewState({ filters, search: search('side', { rowScope: 'all' }), hiddenColumns: ['line'] }),
     );
     expect(nameMatches(all)).toHaveLength(5);
     expect(all.revealedRowKeys.has('st:2:1')).toBe(true);
@@ -247,7 +247,7 @@ describe('buildDataView - search', () => {
     expect(new Set(v2.matches.map((m) => m.lockReason))).toEqual(new Set(['computed']));
   });
 
-  it('never matches section headers and searches nothing while the find bar is closed', () => {
+  it('never matches line headers and searches nothing while the find bar is closed', () => {
     const { rows, ctx, columns } = setup();
     const v = buildDataView(rows, columns, ctx, viewState({ search: search('Main') }));
     expect(v.matches.some((m) => m.rowKey.startsWith('sec:'))).toBe(false);
@@ -292,7 +292,7 @@ describe('buildDataView - search', () => {
       rows,
       columns,
       ctx,
-      viewState({ filters: { ...EMPTY_FILTERS, sectionIds: [2] }, search: search('sump') }),
+      viewState({ filters: { ...EMPTY_FILTERS, lineIds: [2] }, search: search('sump') }),
     );
     expect(v.matches.map((m) => m.rowKey)).toEqual(['sh:2:200001']);
     expect(v.revealedRowKeys.size).toBe(0);
@@ -305,8 +305,8 @@ describe('buildDataView - search', () => {
       columns,
       ctx,
       viewState({
-        filters: { ...EMPTY_FILTERS, sectionIds: [2] },
-        collapsedSections: [2],
+        filters: { ...EMPTY_FILTERS, lineIds: [2] },
+        collapsedLines: [2],
         search: search('sump', { rowScope: 'all' }),
       }),
     );
@@ -321,7 +321,7 @@ describe('buildDataView - search', () => {
       rows,
       columns,
       ctx,
-      viewState({ filters: { ...EMPTY_FILTERS, sectionIds: [2] }, revealRowKeys: ['st:1:2'], search: search('sump') }),
+      viewState({ filters: { ...EMPTY_FILTERS, lineIds: [2] }, revealRowKeys: ['st:1:2'], search: search('sump') }),
     );
     expect(v.matches.map((m) => m.rowKey)).toEqual(['st:1:2', 'sh:2:200001']);
   });
@@ -344,7 +344,7 @@ describe('buildDataView - search', () => {
 
   it('only matching rows with no match shows nothing (no orphan headers)', () => {
     const { rows, ctx, columns } = setup();
-    const v = buildDataView(rows, columns, ctx, viewState({ search: search('zzz', { onlyMatchingRows: true }), collapsedSections: [1] }));
+    const v = buildDataView(rows, columns, ctx, viewState({ search: search('zzz', { onlyMatchingRows: true }), collapsedLines: [1] }));
     expect(v.rows).toEqual([]);
   });
 
@@ -365,7 +365,7 @@ describe('buildDataView / sortRows - sort', () => {
     const { rows, ctx, columns } = setup();
     const asc = buildDataView(rows, columns, ctx, viewState({ sort: { colKey: 'length', dir: 'asc' } }));
     expect(asc.surveyOrder).toBe(false);
-    expect(asc.rows.some((r) => r.kind === 'section')).toBe(false);
+    expect(asc.rows.some((r) => r.kind === 'line')).toBe(false);
     expect(keys(asc.rows).slice(0, 5)).toEqual(['sh:1:100003', 'sh:1:100001', 'sh:2:200001', 'sh:1:100002', 'sh:2:200002']);
     // the stations (no length) follow in survey order
     expect(keys(asc.rows).slice(5)).toEqual(['st:1:0', 'st:1:1', 'st:1:2', 'st:1:3', 'st:2:0', 'st:2:1', 'st:2:2']);
@@ -377,7 +377,7 @@ describe('buildDataView / sortRows - sort', () => {
   it('text sorts with numeric collation, case-insensitively', () => {
     const { ctx } = setup();
     const values = ['A10', 'a2', null, 'A1', '', 'b'];
-    const rows = values.map((_, i) => ({ kind: 'station', key: `k${i}`, sectionId: 1, sectionOrder: 0, order: i, stationIndex: i, g: i }) as DataEntityRow);
+    const rows = values.map((_, i) => ({ kind: 'station', key: `k${i}`, lineId: 1, lineOrder: 0, order: i, stationIndex: i, g: i }) as DataEntityRow);
     const col = { ...makeColumns()[0]!, value: (r: DataEntityRow) => values[r.order] ?? null } as DataColumnDef;
     expect(sortRows(rows, col, 'asc', ctx).map((r) => values[r.order])).toEqual(['A1', 'a2', 'A10', 'b', null, '']);
     expect(sortRows(rows, col, 'desc', ctx).map((r) => values[r.order])).toEqual(['b', 'A10', 'a2', 'A1', null, '']);
@@ -386,7 +386,7 @@ describe('buildDataView / sortRows - sort', () => {
   it('puts numbers before text and NaN with the blanks', () => {
     const { ctx } = setup();
     const values: (number | string | null)[] = ['x', 3, Number.NaN, 1, null];
-    const rows = values.map((_, i) => ({ kind: 'station', key: `k${i}`, sectionId: 1, sectionOrder: 0, order: i, stationIndex: i, g: i }) as DataEntityRow);
+    const rows = values.map((_, i) => ({ kind: 'station', key: `k${i}`, lineId: 1, lineOrder: 0, order: i, stationIndex: i, g: i }) as DataEntityRow);
     const col = { ...makeColumns()[0]!, value: (r: DataEntityRow) => values[r.order] ?? null } as DataColumnDef;
     expect(sortRows(rows, col, 'asc', ctx).map((r) => r.order)).toEqual([3, 1, 0, 2, 4]);
     expect(sortRows(rows, col, 'desc', ctx).map((r) => r.order)).toEqual([1, 3, 0, 2, 4]);
@@ -419,16 +419,16 @@ describe('buildDataView / sortRows - sort', () => {
 describe('buildDataView - performance', () => {
   it('filters + searches 100k entity rows x 12 searchable columns within budget', () => {
     const shotsPer = 500;
-    const sections: SectionSeed[] = Array.from({ length: 100 }, (_, s) => ({
+    const lines: LineSeed[] = Array.from({ length: 100 }, (_, s) => ({
       id: s + 1,
-      name: `Section ${s + 1}`,
+      name: `Line ${s + 1}`,
       shots: Array.from({ length: shotsPer }, (_, i) => ({
         length: (i % 97) + 0.5,
         azimuth: (i * 7) % 360,
         comment: i % 50 === 0 ? `note ${i} sump` : undefined,
       })),
     }));
-    const data = makeData(sections);
+    const data = makeData(lines);
     const rows = makeRows(data, { headers: true });
     const ctx = makeCtx(data);
     const base = makeColumns();

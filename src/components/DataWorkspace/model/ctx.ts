@@ -1,6 +1,6 @@
 /**
  * Small cached lookups over a `DataModelCtx` shared by the column, link and
- * edit logic: per-category precision, row names, the section objects (for the
+ * edit logic: per-category precision, row names, the line objects (for the
  * per-shot survey credit), the GPS origin, and a translator with English
  * fallbacks so the pure model works without i18n.
  *
@@ -8,10 +8,10 @@
  * (SurveyData, Project), so nothing here can go stale or leak.
  */
 import type { DecimalPrecision } from '../../../types/config';
-import type { Section, SurveyCredit } from '../../../types/ipc.generated';
+import type { Line, SurveyCredit } from '../../../types/ipc.generated';
 import type { Project } from '../../../types/project';
 import type { SurveyData } from '../../../types/survey-data';
-import { lazySectionHasNoCredits } from '../../../utils/projectPeople';
+import { lazyLineHasNoCredits } from '../../../utils/projectPeople';
 import { formatFixed } from '../../../i18n/format';
 import type { DataModelCtx, DataRow, ShotRow } from '../types';
 import { rowIdLabel } from './rowIds';
@@ -35,67 +35,67 @@ export function tr(ctx: Pick<DataModelCtx, 't'>, key: string, fallback: string, 
   return fallback.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(opts[k] ?? ''));
 }
 
-export function sectionLabelOf(ctx: DataModelCtx, sectionId: number): string {
-  return ctx.sectionLabels.get(sectionId) ?? String(sectionId);
+export function lineLabelOf(ctx: DataModelCtx, lineId: number): string {
+  return ctx.lineLabels.get(lineId) ?? String(lineId);
 }
 
 /** "<label>:<index>" for a station. */
-export function stationName(ctx: DataModelCtx, sectionId: number, stationIndex: number): string {
-  return `${sectionLabelOf(ctx, sectionId)}:${stationIndex}`;
+export function stationName(ctx: DataModelCtx, lineId: number, stationIndex: number): string {
+  return `${lineLabelOf(ctx, lineId)}:${stationIndex}`;
 }
 
 /** "<label>:<position>" for a shot (1-based position). */
-export function shotName(ctx: DataModelCtx, sectionId: number, position: number): string {
-  return `${sectionLabelOf(ctx, sectionId)}:${position}`;
+export function shotName(ctx: DataModelCtx, lineId: number, position: number): string {
+  return `${lineLabelOf(ctx, lineId)}:${position}`;
 }
 
 /** What "Copy row name" copies: a station / shot row's canonical ID ("0:5",
  *  whatever `ROW_ID_MODE` the gutter shows - a bare index would lose the
- *  section once pasted elsewhere); a header row its section's full name. */
+ *  line once pasted elsewhere); a header row its line's full name. */
 export function rowName(ctx: DataModelCtx, row: DataRow): string {
-  if (row.kind !== 'section') return rowIdLabel(row, 'canonical');
-  return ctx.sectionNames.get(row.sectionId) ?? sectionLabelOf(ctx, row.sectionId);
+  if (row.kind !== 'line') return rowIdLabel(row, 'canonical');
+  return ctx.lineNames.get(row.lineId) ?? lineLabelOf(ctx, row.lineId);
 }
 
-const sectionOrderCache = new WeakMap<SurveyData, Map<number, number>>();
-/** Section id -> declaration order. */
-export function sectionOrderOf(data: SurveyData): Map<number, number> {
-  let m = sectionOrderCache.get(data);
+const lineOrderCache = new WeakMap<SurveyData, Map<number, number>>();
+/** Line id -> declaration order. */
+export function lineOrderOf(data: SurveyData): Map<number, number> {
+  let m = lineOrderCache.get(data);
   if (!m) {
-    m = new Map(data.sections.map((s, i) => [s.id, i]));
-    sectionOrderCache.set(data, m);
+    m = new Map(data.lines.map((s, i) => [s.id, i]));
+    lineOrderCache.set(data, m);
   }
   return m;
 }
 
-const sectionObjectCache = new WeakMap<Project, Map<number, Section>>();
-function sectionObject(project: Project, sectionId: number): Section | undefined {
-  let m = sectionObjectCache.get(project);
+const lineObjectCache = new WeakMap<Project, Map<number, Line>>();
+function lineObject(project: Project, lineId: number): Line | undefined {
+  let m = lineObjectCache.get(project);
   if (!m) {
-    m = new Map(project.sections.map((s) => [s.id, s]));
-    sectionObjectCache.set(project, m);
+    m = new Map(project.lines.map((s) => [s.id, s]));
+    lineObjectCache.set(project, m);
   }
-  return m.get(sectionId);
+  return m.get(lineId);
 }
 
 const creditFreeCache = new WeakMap<object, boolean>();
 /**
  * A shot's survey credit. Credit lives only on materialized `Shot` objects, so
- * this reads `section.shots` for THAT section (once, then cached by the
- * loader) - and skips even that for a lazy section that credits nobody. Only
+ * this reads `line.shots` for THAT line (once, then cached by the
+ * loader) - and skips even that for a lazy line that credits nobody. Only
  * visible credit cells, or a search / filter over a credit column, call it.
  */
 export function shotCredit(ctx: DataModelCtx, row: ShotRow): SurveyCredit | undefined {
-  const section = sectionObject(ctx.project, row.sectionId);
-  if (!section) return undefined;
-  let free = creditFreeCache.get(section);
+  const line = lineObject(ctx.project, row.lineId);
+  if (!line) return undefined;
+  let free = creditFreeCache.get(line);
   if (free === undefined) {
-    free = lazySectionHasNoCredits(section);
-    creditFreeCache.set(section, free);
+    free = lazyLineHasNoCredits(line);
+    creditFreeCache.set(line, free);
   }
   if (free) return undefined;
-  const shot = section.shots[row.shotIndex];
-  return shot && shot.id === row.shotId ? shot.credit : section.shots.find((s) => s.id === row.shotId)?.credit;
+  const shot = line.shots[row.shotIndex];
+  return shot && shot.id === row.shotId ? shot.credit : line.shots.find((s) => s.id === row.shotId)?.credit;
 }
 
 const gpsOriginCache = new WeakMap<Project, { latitude: number; longitude: number } | null>();

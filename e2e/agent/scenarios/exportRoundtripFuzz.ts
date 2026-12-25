@@ -85,8 +85,7 @@
  *       entered from, and clears `exportReturnMode`. Judged on every panel
  *       move, not on the rotation.
  *
- * Per EPISODE: `check_project_integrity` after every oracle that imported, and
- * a teardown that ASSERTS rather than merely performs - `fuzz-shrink` reuses
+ * Per EPISODE: a teardown that ASSERTS rather than merely performs - `fuzz-shrink` reuses
  * ONE live session across ddmin candidates, so a candidate that leaves a
  * project open or a file on disk poisons the verdict of every candidate after
  * it, and ddmin would minimize toward the leak rather than toward the bug.
@@ -322,7 +321,7 @@
  *         that transform with nothing left over. They are the reversed legs of
  *         finding 4a arriving reversed, which is the exporter working as
  *         designed - a `.tml` cannot say "surveyed outward from here", so a
- *         section surveyed away from its datum is written walking back toward
+ *         line surveyed away from its datum is written walking back toward
  *         it. X6's key was DIRECTION-BEARING and called one leg a lost shot and
  *         a gained shot. It is now direction-agnostic (`shotKey` orients each
  *         shot to the lexicographically smaller of itself and its reciprocal),
@@ -386,14 +385,14 @@
  *    MEASURED, by parsing T1..T4 rather than diffing bytes, matching shots by
  *    uuid:
  *      - T3 and T4 are BYTE-IDENTICAL. The chain converges; it does not churn.
- *      - T2 and T3 hold the same 40 sections, the same NAME SET, and the same
- *        MEMBERSHIP - ZERO shots changed section between them.
+ *      - T2 and T3 hold the same 40 lines, the same NAME SET, and the same
+ *        MEMBERSHIP - ZERO shots changed line between them.
  *      - Setting aside the Ariane `<ID>`/`<FR>` node numbers, which renumber
  *        with position, T2 and T3 have an IDENTICAL BLOCK MULTISET.
  *    So no boundary moved, nothing was lost or gained, and the only thing that
- *    differs is the ORDER the sections are written in.
+ *    differs is the ORDER the lines are written in.
  *
- *    THE MECHANISM. The first import does not DERIVE its section order - it
+ *    THE MECHANISM. The first import does not DERIVE its line order - it
  *    inherits it from the source project, which for T1 is the fixture's own.
  *    The second import derives it from a file the exporter wrote, and from then
  *    on the composition maps that order to itself. So the trip needs one extra
@@ -422,9 +421,9 @@
  * product decision about how chatty the panel should be, not a defect. It is
  * written down here so the asymmetry is a decision rather than an oversight.
  *
- * A SYNTHETIC FLOATING SECTION DOES NOT SURVIVE THE TML ROUND TRIP INTACT, and
+ * A SYNTHETIC FLOATING LINE DOES NOT SURVIVE THE TML ROUND TRIP INTACT, and
  * this scenario measures it without claiming to have characterised it. X7 builds
- * a 14-shot chain with `createSection` - unconnected, unanchored - and when the
+ * a 14-shot chain with `createLine` - unconnected, unanchored - and when the
  * rotation put it in the same episode as X5/X6, the re-imported copy came back
  * with every depth shifted by a constant 7 and every comment gone (seed 1,
  * episode 3, both counts exact). The depth shift is the exporter re-rooting an
@@ -434,10 +433,9 @@
  * around the START shot, and this may be one of them or may not.
  *
  * IT IS NOT REPORTED AS A FINDING, because the input is one this scenario
- * fabricated rather than one a user can make: `createSection` builds a chain
- * that no import or draw flow produces in that state, and the same argument
- * `importDialogFuzz.ts` makes for `uiStore.confirmPlacement()` applies - a bug
- * found by driving a store into a state no UI can reach is a fabricated bug.
+ * fabricated rather than one a user can make: `createLine` builds a chain
+ * that no import or draw flow produces in that state, and a bug found by
+ * driving a store into a state no UI can reach is a fabricated bug.
  * X5/X6 therefore reload the pristine fixture first and ask their question of
  * the SURVEY, and X7 keeps the hostile comments where its claim is grounded:
  * at the file level, a .tmlu write followed by a `parse_tml` read.
@@ -479,6 +477,7 @@ import {
   checkFormatDifferential,
   checkNoDuplicateUuids,
   checkProjectFileSurvived,
+  checkSettingsReachExport,
   checkShotMultiset,
   commentMultisetDelta,
   csvTextViolations,
@@ -495,6 +494,7 @@ import {
   type ExportExit,
   type ExportFormat,
   type ExportRoute,
+  type ExportSettingsProbe,
   type ModeSnapshot,
   type OptionSnapshot,
   type PathShape,
@@ -564,7 +564,8 @@ const ROUNDTRIP_PROJECT_NAME = 'export-fuzz-roundtrip';
 const MAX_ROUNDTRIP_EXPORTS = 4;
 /**
  * `DEFAULT_IMAGE_OPTIONS` + the two scalar defaults, as `exportStore.ts`
- * declares them.
+ * declares them. The format and DPI are the shipped Settings > Export values;
+ * `expectedDefaultOptions` puts the profile's own in their place.
  *
  * Copied rather than imported, the same way `importDialogFuzz.ts` copies its
  * toast keys: the agent tier cannot follow an import into `src/`. The drift
@@ -629,15 +630,15 @@ function rmrf(target: string): void {
 }
 
 /**
- * A canonical-snapshot-shaped document holding every uuid in ONE section.
+ * A canonical-snapshot-shaped document holding every uuid in ONE line.
  *
- * `shotSetDelta` reads `project.sections[].shots[].uuid` and answers per
- * section. A round trip is allowed to re-partition sections, so the flattening
+ * `shotSetDelta` reads `project.lines[].shots[].uuid` and answers per
+ * line. A round trip is allowed to re-partition lines, so the flattening
  * is what makes its answer the project-wide identity question instead of a
  * restatement of the fragmentation.
  */
 function flatUuidSnapshot(uuids: readonly string[]): string {
-  return JSON.stringify({ project: { sections: [{ id: 0, shots: uuids.map((uuid) => ({ uuid })) }] } });
+  return JSON.stringify({ project: { lines: [{ id: 0, shots: uuids.map((uuid) => ({ uuid })) }] } });
 }
 
 /** Everything in `dir` that is not one of `expected`. */
@@ -654,18 +655,18 @@ function straysIn(dir: string, expected: readonly string[]): string[] {
 /** The project state, reduced in page to what the oracles need. */
 interface ProjectDigest {
   open: boolean;
-  sections: number;
+  lines: number;
   shots: ShotIdentity[];
   uuids: string[];
   /**
-   * The same uuids, grouped BY SECTION.
+   * The same uuids, grouped BY LINE.
    *
-   * Shot-uuid uniqueness is a per-section invariant in this app
-   * (`models/project.rs::ensure_unique_shot_uuids`, and the `(section_id, uuid)`
+   * Shot-uuid uniqueness is a per-line invariant in this app
+   * (`models/project.rs::ensure_unique_shot_uuids`, and the `(line_id, uuid)`
    * lookup cache), so X6b needs the grouping and X4's precondition needs the
    * flat list - they are different questions and both are carried.
    */
-  uuidsBySection: string[][];
+  uuidsByLine: string[][];
   /**
    * Every comment TEXT in the project, U+200B-split, pooled over shot comments
    * AND station comments.
@@ -694,12 +695,12 @@ async function readProjectDigest(ctx: ScenarioContext): Promise<ProjectDigest> {
     const core = window.__TAURI__ && window.__TAURI__.core;
     const state = await core.invoke('get_project_state');
     const project = state && state.project ? state.project : state;
-    if (!project || !Array.isArray(project.sections)) {
-      return { open: false, sections: 0, shots: [], uuids: [], uuidsBySection: [], commentParts: [], missingUuids: 0, duplicateUuids: 0, filePath: null };
+    if (!project || !Array.isArray(project.lines)) {
+      return { open: false, lines: 0, shots: [], uuids: [], uuidsByLine: [], commentParts: [], missingUuids: 0, duplicateUuids: 0, filePath: null };
     }
     const shots = [];
     const uuids = [];
-    const uuidsBySection = [];
+    const uuidsByLine = [];
     const commentParts = [];
     const addComment = (text) => {
       if (typeof text !== 'string' || text === '') return;
@@ -709,18 +710,18 @@ async function readProjectDigest(ctx: ScenarioContext): Promise<ProjectDigest> {
     let missing = 0;
     const seen = Object.create(null);
     let duplicates = 0;
-    for (const section of project.sections) {
-      if (!section || !Array.isArray(section.shots)) continue;
-      const sectionUuids = [];
-      uuidsBySection.push(sectionUuids);
-      for (const shot of section.shots) {
+    for (const line of project.lines) {
+      if (!line || !Array.isArray(line.shots)) continue;
+      const lineUuids = [];
+      uuidsByLine.push(lineUuids);
+      for (const shot of line.shots) {
         const uuid = typeof shot.uuid === 'string' ? shot.uuid : '';
         if (uuid === '') missing += 1;
         else {
           if (seen[uuid]) duplicates += 1;
           seen[uuid] = true;
           uuids.push(uuid);
-          sectionUuids.push(uuid);
+          lineUuids.push(uuid);
         }
         addComment(shot.comment);
         shots.push({
@@ -762,21 +763,16 @@ async function readProjectDigest(ctx: ScenarioContext): Promise<ProjectDigest> {
 
     return {
       open: true,
-      sections: project.sections.length,
+      lines: project.lines.length,
       shots: shots,
       uuids: uuids,
-      uuidsBySection: uuidsBySection,
+      uuidsByLine: uuidsByLine,
       commentParts: commentParts,
       missingUuids: missing,
       duplicateUuids: duplicates,
       filePath: typeof project.file_path === 'string' ? project.file_path : null,
     };
   `);
-}
-
-interface Integrity {
-  messages: string[];
-  save_blocked: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -881,21 +877,6 @@ export const exportRoundtripFuzz: Scenario = {
       history.push(line);
     };
 
-    const integrity = async (): Promise<Integrity> =>
-      ctx.ipc<Integrity>('check_project_integrity').catch(() => ({ messages: [], save_blocked: false }));
-
-    const assertIntegrity = async (after: string): Promise<void> => {
-      const result = await integrity();
-      if (result.save_blocked) {
-        fail(`project integrity: SAVING IS BLOCKED after ${after}\n    ${result.messages.join('\n    ')}\n  ${reproduce}`);
-      }
-      const fatal = result.messages.filter((m) => /non-finite|NaN|infinite/i.test(m));
-      if (fatal.length > 0) {
-        fail(`project integrity reported non-finite geometry after ${after}\n    ${fatal.join('\n    ')}\n  ${reproduce}`);
-      }
-      if (result.messages.length > 0) ctx.metric('integrityMessages', result.messages.length);
-    };
-
     // -----------------------------------------------------------------------
     // One export move
     // -----------------------------------------------------------------------
@@ -955,7 +936,7 @@ export const exportRoundtripFuzz: Scenario = {
       const toggle = await clickControl(ctx, 'export-labels-options-toggle');
       if (!toggle.performed) ctx.metric(`skip:labels-toggle:${toggle.reason}`);
       const checkboxes: [string, boolean][] = [
-        ['export-show-section-names', options.show_section_names],
+        ['export-show-line-names', options.show_line_names],
         ['export-show-station-labels', options.show_station_labels],
         // After the IDs: ticking names unticks the IDs, never the reverse order.
         // `=== true`: a step recorded before the option existed replays as off.
@@ -1072,11 +1053,12 @@ export const exportRoundtripFuzz: Scenario = {
       let skipped: string | null = null;
 
       // The project's own bytes, read IMMEDIATELY before the move rather than
-      // once per episode. The `.stalx` is a live SQLite database and every
-      // mutating command writes to it, so an episode-scoped baseline reports
-      // the hostile-comment oracle's `createSection` as "the export modified
-      // the database". Measured on seed 2. Taken as late as possible so the
-      // only thing between the two reads is the export.
+      // once per episode, so that nothing but the export sits between the two
+      // reads. Under 0.6.0 the `.stalx` was a live SQLite database that every
+      // mutating command wrote, and an episode-scoped baseline reported the
+      // hostile-comment oracle's `createLine` as "the export modified the
+      // project file" (measured on seed 2); a `.stalx` v2 file only changes on
+      // a save, which the same late read keeps out of the comparison.
       const projectBytesBefore =
         draw.shape === 'openProject' && projectFile !== null ? hashOf(projectFile) : null;
 
@@ -1322,7 +1304,7 @@ export const exportRoundtripFuzz: Scenario = {
      * `base` is DRAWN by the caller and passed in, not drawn here, because it
      * is what the trace records: a replay runs this oracle on the option set
      * the recording used rather than on whatever a differently-consumed rng
-     * hands it. See the "Record and replay" section of the header.
+     * hands it. See the "Record and replay" line of the header.
      */
     const runDifferential = async (episodeDir: string, base: ImageOptionDraw): Promise<void> => {
       const dir = path.join(episodeDir, 'differential');
@@ -1428,8 +1410,8 @@ export const exportRoundtripFuzz: Scenario = {
         ROUNDTRIP_PROJECT_NAME,
         undefined,
         // A real `savePath` rather than a deferred initial save: the deferred
-        // one reserves a path and leaves the database unopened, and an import
-        // into it cannot run. It also means `ensure_shot_uuids` has run by the
+        // one reserves a path and writes no file yet, and an import into it
+        // cannot run. It also means `ensure_shot_uuids` has run by the
         // time anything is exported back out.
         { savePath: projectPath },
       ]);
@@ -1465,8 +1447,8 @@ export const exportRoundtripFuzz: Scenario = {
       // done to the project so far.
       //
       // The rotation can put the hostile-comment oracle (X7) in the same
-      // episode, and its section is a SYNTHETIC FLOATING chain built by
-      // `createSection` - not connected to anything, not anchored to a datum.
+      // episode, and its line is a SYNTHETIC FLOATING chain built by
+      // `createLine` - not connected to anything, not anchored to a datum.
       // Measured on seed 1 episode 3: those 14 shots come back with their
       // depths shifted by a constant 7 and their comments gone, which is the
       // exporter re-rooting an orphan chain (`ensure_rooted_chain`) and the
@@ -1500,18 +1482,17 @@ export const exportRoundtripFuzz: Scenario = {
         rmrf(dir);
         return;
       }
-      await assertIntegrity('the first round-trip import');
 
       const afterFirst = await readProjectDigest(ctx);
       // X6a: the shots survived the trip out and back.
       //
       // Identity goes through `projectSnapshot.ts`'s `shotSetDelta`, the
       // harness's one answer to "which shots did this gain or lose", over a
-      // FLATTENED snapshot: that function is per-SECTION, and section identity
+      // FLATTENED snapshot: that function is per-LINE, and line identity
       // is exactly what a round trip is allowed to change (`parse_tml` rebuilds
-      // sections as connected runs of the shot graph, so one exported section
+      // lines as connected runs of the shot graph, so one exported line
       // can come back as several - #412, by design). Collapsing both sides onto
-      // one synthetic section asks the question that survives the trip.
+      // one synthetic line asks the question that survives the trip.
       const identity = shotSetDelta(flatUuidSnapshot(original.uuids), flatUuidSnapshot(afterFirst.uuids));
       guarded(() =>
         checkShotMultiset(
@@ -1562,9 +1543,8 @@ export const exportRoundtripFuzz: Scenario = {
       const second = await callProjectAction(ctx, 'executeTmlImport', [t1, null, false, false, null]);
       if (second.ok) {
         await settleOnce(ctx);
-        await assertIntegrity('a second import of the same file');
         const doubled = await readProjectDigest(ctx);
-        guarded(() => checkNoDuplicateUuids(doubled.uuidsBySection, reproduce));
+        guarded(() => checkNoDuplicateUuids(doubled.uuidsByLine, reproduce));
         ctx.metric('x6:doubleImportUnique');
       } else {
         ctx.metric('skip:second-import-refused');
@@ -1576,7 +1556,7 @@ export const exportRoundtripFuzz: Scenario = {
       // The chain runs until two consecutive exports match, up to
       // MAX_ROUNDTRIP_EXPORTS. Asserting a fixed POINT rather than a fixed INDEX
       // is what finding 6 corrected: on a real survey the first import inherits
-      // its section ORDER from the source project rather than deriving it, so
+      // its line ORDER from the source project rather than deriving it, so
       // the composition takes one more pass to reach its own fixed point - and
       // nothing but that order moves on the way.
       const chain: string[] = [];
@@ -1588,7 +1568,6 @@ export const exportRoundtripFuzz: Scenario = {
           rmrf(dir);
           return;
         }
-        await assertIntegrity(`round-trip import pass ${pass}`);
         const target = path.join(dir, `trip-${pass}.tmlu`);
         const exported = await callProjectAction(ctx, 'exportTml', [target]);
         if (!exported.ok) {
@@ -1625,7 +1604,7 @@ export const exportRoundtripFuzz: Scenario = {
     const runNeutralisation = async (episodeDir: string): Promise<void> => {
       const dir = path.join(episodeDir, 'hostile');
       fs.mkdirSync(dir, { recursive: true });
-      // Direct section creation rather than a synthetic import: the comments
+      // Direct line creation rather than a synthetic import: the comments
       // are the input under test, and routing them through an importer first
       // would mean testing the importer's escaping instead of the exporter's.
       const shots = HOSTILE_COMMENTS.map((comment, index) => ({
@@ -1645,7 +1624,7 @@ export const exportRoundtripFuzz: Scenario = {
         marker_index: null,
         temperature: null,
       }));
-      const created = await callProjectAction(ctx, 'createSection', [
+      const created = await callProjectAction(ctx, 'createLine', [
         {
           name: 'hostile "comments", =1+1',
           surveyor: 'export-fuzz',
@@ -1657,18 +1636,17 @@ export const exportRoundtripFuzz: Scenario = {
         },
       ]);
       if (!created.ok) {
-        ctx.metric('skip:hostile-section-refused');
-        ctx.log(`x7: createSection refused (${created.err ?? 'no message'})`);
+        ctx.metric('skip:hostile-line-refused');
+        ctx.log(`x7: createLine refused (${created.err ?? 'no message'})`);
         rmrf(dir);
         return;
       }
       // No `mutate` step: since v4 this whole oracle travels as ONE `oracle`
       // step, recorded by its caller before it runs. A `mutate` step here as
       // well would replay the oracle twice - once for the step and once for the
-      // dispatch - and a `createSection` recorded from INSIDE an oracle could
+      // dispatch - and a `createLine` recorded from INSIDE an oracle could
       // only ever be replayed by re-running the oracle from the top anyway.
-      note('createSection(hostile comments)');
-      await assertIntegrity('seeding hostile comments');
+      note('createLine(hostile comments)');
 
       const csvPath = path.join(dir, 'hostile.csv');
       const csvExport = await callProjectAction(ctx, 'exportCsv', [csvPath]);
@@ -1768,35 +1746,53 @@ export const exportRoundtripFuzz: Scenario = {
     };
 
     /**
-     * Does `config.export` reach the export form at all?
-     *
-     * Returns 1 when a CHANGED config default shows up in a freshly reset
-     * `exportStore`, 0 when it does not, and -1 when the config was unreadable
-     * (which is a skip, not an answer).
+     * What a reset `exportStore` holds under a CHANGED `config.export`, or null
+     * when the config was unreadable (a skip, not an answer). Frontend-only:
+     * `setConfig` does not persist, and the original config is put back.
      */
-    const probeConfigDefaults = async (): Promise<number> => {
-      return ctx.eval<number>(`
+    const readOptionsUnderSettings = async (
+      settings: ExportSettingsProbe,
+    ): Promise<ExportSettingsProbe | null> => {
+      return ctx.eval<ExportSettingsProbe | null>(
+        `
+        const settings = args[0];
         const project = window.__E2E_TEST__ && window.__E2E_TEST__.projectStore;
         const exportStore = window.__E2E_TEST__ && window.__E2E_TEST__.exportStore;
-        if (!project || !exportStore) return -1;
-        const state = project.getState();
-        const config = state.config;
-        if (!config || !config.export) return -1;
+        const config = project && project.getState().config;
+        if (!exportStore || !config || !config.export) return null;
         const original = config.export;
         try {
-          state.setConfig({
+          project.getState().setConfig({
             ...config,
-            export: { ...original, default_image_format: 'pdf', default_dpi: 111 },
+            export: {
+              ...original,
+              default_image_format: settings.format,
+              default_dpi: settings.dpi,
+              default_include_labels: settings.penetrationLabels,
+            },
           });
           exportStore.getState().reset();
-          const after = exportStore.getState().imageOptions || {};
-          return after.dpi === 111 && after.format === 'pdf' ? 1 : 0;
+          const after = exportStore.getState().imageOptions;
+          return { format: after.format, dpi: after.dpi, penetrationLabels: after.show_penetration_labels };
         } finally {
-          const now = project.getState().config;
-          if (now) project.getState().setConfig({ ...now, export: original });
+          project.getState().setConfig({ ...project.getState().config, export: original });
           exportStore.getState().reset();
         }
+      `,
+        [settings],
+      );
+    };
+
+    /** What a project switch must leave: the declared defaults under the profile's Settings > Export. */
+    const expectedDefaultOptions = async (): Promise<OptionSnapshot> => {
+      const settings = await ctx.eval<{ format: string; dpi: number } | null>(`
+        const project = window.__E2E_TEST__ && window.__E2E_TEST__.projectStore;
+        const config = project && project.getState().config;
+        if (!config || !config.export) return null;
+        return { format: config.export.default_image_format, dpi: config.export.default_dpi };
       `);
+      if (settings === null) return EXPECTED_DEFAULT_OPTIONS;
+      return { ...EXPECTED_DEFAULT_OPTIONS, imageFormat: settings.format, dpi: settings.dpi };
     };
 
     /**
@@ -1810,7 +1806,7 @@ export const exportRoundtripFuzz: Scenario = {
       // X8b vacuous the moment it mattered: if a previous move had dirtied the
       // store and nothing reset it, the "defaults" would BE the dirty values
       // and the comparison would pass on exactly the bug it is for.
-      const defaults = EXPECTED_DEFAULT_OPTIONS;
+      const defaults = await expectedDefaultOptions();
       // Dirty the panel's set first, through the store the panel is bound to.
       const dirtyImage = {
         format: 'pdf' as const,
@@ -1820,7 +1816,7 @@ export const exportRoundtripFuzz: Scenario = {
         color_mode: 'depth' as const,
         show_station_labels: true,
         show_station_names: false,
-        show_section_names: true,
+        show_line_names: true,
         show_station_comments: true,
         show_shot_comments: true,
         show_shot_data: true,
@@ -1837,16 +1833,16 @@ export const exportRoundtripFuzz: Scenario = {
       guarded(() => checkExportStoreReset({ dirty, afterSwitch, defaults }, reproduce));
       ctx.metric('x8:resetOnSwitch');
 
-      // Measured, never asserted: see the header.
-      //
-      // The probe CHANGES `config.export` and then resets the store, rather than
-      // comparing the shipped config default against the shipped store default.
-      // Those two agree by coincidence today (both say png / 300), so a
-      // comparison would report "honored" for a pipeline that reads neither -
-      // which is exactly the wrong answer and the reason this is a probe rather
-      // than a read. Frontend-only (`setConfig` does not persist), and the
-      // original config is put back.
-      ctx.setMetric('x8:configDefaultsHonored', await probeConfigDefaults());
+      // X8c: Settings > Export decides what a fresh export starts with. No value
+      // here is a shipped default, so a pipeline that reads neither cannot pass.
+      const settings: ExportSettingsProbe = { format: 'pdf', dpi: 111, penetrationLabels: false };
+      const startsWith = await readOptionsUnderSettings(settings);
+      if (startsWith === null) {
+        ctx.metric('skip:config-unreadable');
+      } else {
+        guarded(() => checkSettingsReachExport({ settings, startsWith }, reproduce));
+        ctx.metric('x8:settingsHonored');
+      }
     };
 
     /** X9: export mode forces the adjusted, read-only map and gives it back. */
@@ -1931,7 +1927,7 @@ export const exportRoundtripFuzz: Scenario = {
       const digest = await readProjectDigest(ctx);
       if (digest.open) {
         fail(
-          `E1 teardown left a project open\n    ${digest.sections} section(s)\n  ${reproduce}`,
+          `E1 teardown left a project open\n    ${digest.lines} line(s)\n  ${reproduce}`,
         );
       }
       const dialog = (await ctx.readStore('ui', 'activeDialog')) as { value?: unknown };
@@ -2226,7 +2222,7 @@ export const exportRoundtripFuzz: Scenario = {
           // came back green on the very trace that dropped it.
           await runOracle(oracleFromStep(step), (step.inputs ?? {}) as OracleInputs, episodeDir, current);
           ctx.metric(`replay:oracle:${step.oracle}`);
-          // An oracle can import, create sections and switch projects, so the
+          // An oracle can import, create lines and switch projects, so the
           // episode's project handle is re-read rather than assumed.
           opened = await readProjectDigest(ctx);
           continue;
@@ -2249,7 +2245,7 @@ export const exportRoundtripFuzz: Scenario = {
       if (!(await disableAutoSave(ctx))) ctx.metric('autoSaveStillOn');
       const digest = await readProjectDigest(ctx);
       if (episode === 0) {
-        ctx.setMetric('fixtureSections', digest.sections);
+        ctx.setMetric('fixtureLines', digest.lines);
         ctx.setMetric('fixtureShots', digest.shots.length);
         ctx.setMetric('fixtureMissingUuids', digest.missingUuids);
         ctx.setMetric('fixtureDuplicateUuids', digest.duplicateUuids);

@@ -12,8 +12,8 @@ import type { Project } from '../../../types/project';
 import { STATION_FLAG_IS_ZERO_DATUM } from '../../../types/survey-data';
 import { shotKindFromFlags } from '../../../types/survey-data';
 import type { DataEntityRow, DataModelCtx, DataRow } from '../types';
-import { sectionOrderOf } from './ctx';
-import { sectionRunPosition, shotRowKey, stationGlobalIndex, stationRowKey } from './rows';
+import { lineOrderOf } from './ctx';
+import { lineRunPosition, shotRowKey, stationGlobalIndex, stationRowKey } from './rows';
 
 export interface ClosureLink {
   closureId: string;
@@ -35,10 +35,10 @@ export interface StationLinks {
   zeroDatum: boolean;
   /** Merged with at least one other station. */
   junction: boolean;
-  /** Station 0 merged with another section's station: the section continues
+  /** Station 0 merged with another line's station: the line continues
    *  from there (the parent's station). */
   branchFrom: StationRef | null;
-  /** The section's last station merged with another section's station. */
+  /** The line's last station merged with another line's station. */
   branchTo: StationRef | null;
 }
 
@@ -61,21 +61,21 @@ function closureIndex(project: Project): Map<string, LoopClosure> {
   return m;
 }
 
-const sameRef = (a: StationRef, sectionId: number, stationIndex: number) =>
-  a.section_id === sectionId && a.station_index === stationIndex;
+const sameRef = (a: StationRef, lineId: number, stationIndex: number) =>
+  a.line_id === lineId && a.station_index === stationIndex;
 
-/** The parent a branch section continues from: an earlier-declared section
- *  first, then the lowest section order, then the lowest station index. Two
- *  sections starting at the same point: the later one continues from the
+/** The parent a branch line continues from: an earlier-declared line
+ *  first, then the lowest line order, then the lowest station index. Two
+ *  lines starting at the same point: the later one continues from the
  *  earlier, never both from each other. */
 function pickParent(ctx: DataModelCtx, own: number, refs: readonly StationRef[]): StationRef | null {
-  const order = sectionOrderOf(ctx.data);
+  const order = lineOrderOf(ctx.data);
   const ownOrder = order.get(own) ?? 0;
   let best: StationRef | null = null;
   let bestKey: [number, number, number] | null = null;
   for (const r of refs) {
-    if (r.section_id === own) continue;
-    const o = order.get(r.section_id) ?? Number.MAX_SAFE_INTEGER;
+    if (r.line_id === own) continue;
+    const o = order.get(r.line_id) ?? Number.MAX_SAFE_INTEGER;
     if (o > ownOrder && r.station_index === 0) continue;
     const key: [number, number, number] = [o < ownOrder ? 0 : 1, o, r.station_index];
     if (!bestKey || key[0] < bestKey[0] || (key[0] === bestKey[0] && (key[1] < bestKey[1] || (key[1] === bestKey[1] && key[2] < bestKey[2])))) {
@@ -86,13 +86,13 @@ function pickParent(ctx: DataModelCtx, own: number, refs: readonly StationRef[])
   return best;
 }
 
-export function stationLinks(ctx: DataModelCtx, sectionId: number, stationIndex: number, g: number): StationLinks {
+export function stationLinks(ctx: DataModelCtx, lineId: number, stationIndex: number, g: number): StationLinks {
   const data = ctx.data;
   const zeroDatum = ((data.stationFlags[g] ?? 0) & STATION_FLAG_IS_ZERO_DATUM) !== 0;
   const mergedRaw = data.stationMergedWith.get(g);
   const closuresRaw = data.stationClosuresWith.get(g);
   if (!zeroDatum && !mergedRaw && !closuresRaw) return NO_LINKS;
-  const merges = (mergedRaw ?? []).filter((r) => !sameRef(r, sectionId, stationIndex));
+  const merges = (mergedRaw ?? []).filter((r) => !sameRef(r, lineId, stationIndex));
   const index = closuresRaw ? closureIndex(ctx.project) : null;
   const closures: ClosureLink[] = (closuresRaw ?? []).map((c) => {
     const closure = index?.get(String(c.closure_id));
@@ -105,25 +105,25 @@ export function stationLinks(ctx: DataModelCtx, sectionId: number, stationIndex:
       errorPct: closure ? closure.error_percentage : null,
     };
   });
-  const lastIndex = ctx.sectionsById.get(sectionId)?.shotCount ?? -1;
+  const lastIndex = ctx.linesById.get(lineId)?.shotCount ?? -1;
   return {
     merges,
     closures,
     zeroDatum,
     junction: merges.length > 0,
-    branchFrom: stationIndex === 0 ? pickParent(ctx, sectionId, merges) : null,
-    branchTo: stationIndex === lastIndex && stationIndex > 0 ? pickParent(ctx, sectionId, merges) : null,
+    branchFrom: stationIndex === 0 ? pickParent(ctx, lineId, merges) : null,
+    branchTo: stationIndex === lastIndex && stationIndex > 0 ? pickParent(ctx, lineId, merges) : null,
   };
 }
 
 /** Links of the station a row is on (shots have none). */
 export function rowLinks(ctx: DataModelCtx, row: DataEntityRow): StationLinks {
-  return row.kind === 'station' ? stationLinks(ctx, row.sectionId, row.stationIndex, row.g) : NO_LINKS;
+  return row.kind === 'station' ? stationLinks(ctx, row.lineId, row.stationIndex, row.g) : NO_LINKS;
 }
 
 /** Row key of a station reference (for navigation / highlighting). */
 export function stationRefKey(ref: StationRef): string {
-  return stationRowKey(ref.section_id, ref.station_index);
+  return stationRowKey(ref.line_id, ref.station_index);
 }
 
 /** The rows a station is linked to: merge partners, then closure partners. */
@@ -133,17 +133,17 @@ export function linkedRowKeys(links: StationLinks): string[] {
   return [...new Set(keys)];
 }
 
-/** The station-0 row key of a section continuing from a parent station. */
-export function branchFromOfSection(ctx: DataModelCtx, sectionId: number): StationRef | null {
-  const g = stationGlobalIndex(ctx.data).get(sectionId)?.get(0);
-  return g === undefined ? null : stationLinks(ctx, sectionId, 0, g).branchFrom;
+/** The station-0 row key of a line continuing from a parent station. */
+export function branchFromOfLine(ctx: DataModelCtx, lineId: number): StationRef | null {
+  const g = stationGlobalIndex(ctx.data).get(lineId)?.get(0);
+  return g === undefined ? null : stationLinks(ctx, lineId, 0, g).branchFrom;
 }
 
-/** Shot row key from a shot's section + 0-based index (the SoA order). */
-export function shotKeyAt(ctx: DataModelCtx, sectionId: number, shotIndex: number): string | null {
-  const sec = ctx.sectionsById.get(sectionId);
+/** Shot row key from a shot's line + 0-based index (the SoA order). */
+export function shotKeyAt(ctx: DataModelCtx, lineId: number, shotIndex: number): string | null {
+  const sec = ctx.linesById.get(lineId);
   if (!sec || shotIndex < 0 || shotIndex >= sec.shotCount) return null;
-  return shotRowKey(sectionId, ctx.data.shotIds[sec.shotOffset + shotIndex]!);
+  return shotRowKey(lineId, ctx.data.shotIds[sec.shotOffset + shotIndex]!);
 }
 
 // ─── Rail ──────────────────────────────────────────────────────────────────
@@ -152,9 +152,9 @@ export type RailLine = 'solid' | 'dashed' | 'dotted';
 
 /** How a line meets the row's top / bottom edge:
  *  - 'edge': runs to the edge (the neighbouring row continues it);
- *  - 'gap':  runs to the top edge with break marks - rows of this section
+ *  - 'gap':  runs to the top edge with break marks - rows of this line
  *            were omitted between this row and the displayed one above;
- *  - 'cut':  stops short with break marks - this section's run continues,
+ *  - 'cut':  stops short with break marks - this line's run continues,
  *            but no row of it is displayed on that side. */
 export type RailEdge = 'edge' | 'gap' | 'cut';
 
@@ -164,7 +164,7 @@ export interface RailSegment {
 }
 
 export interface RailCell {
-  /** The section's colour. */
+  /** The line's colour. */
   color: string;
   kind: 'header' | 'station' | 'shot';
   /** Station node: filled dot, or a hollow ring for a junction (merged station). */
@@ -173,7 +173,7 @@ export interface RailCell {
   closure: boolean;
   above: RailSegment | null;
   below: RailSegment | null;
-  /** Branch elbow from the parent station (its section colour). On the header
+  /** Branch elbow from the parent station (its line colour). On the header
    *  row it turns down into the lane (`down`); on station 0 it is a short
    *  connector into the node. */
   elbow: { parentColor: string; down: boolean } | null;
@@ -186,27 +186,27 @@ export function shotLineStyle(flags: number): RailLine {
 
 /**
  * Rail cells for the displayed rows, aligned with them; null when the view is
- * not in survey order (sorted - the rail would lie). Rows of one section are
+ * not in survey order (sorted - the rail would lie). Rows of one line are
  * contiguous in survey order, so "the previous / next displayed row of the
- * same section" is just the neighbour in the list.
+ * same line" is just the neighbour in the list.
  */
 export function buildRail(rows: readonly DataRow[], ctx: DataModelCtx, surveyOrder: boolean): (RailCell | null)[] | null {
   if (!surveyOrder) return null;
   const data = ctx.data;
   const out: (RailCell | null)[] = new Array(rows.length).fill(null);
-  const colorOf = (id: number) => ctx.sectionsById.get(id)?.color ?? 'var(--cc-text-secondary)';
+  const colorOf = (id: number) => ctx.linesById.get(id)?.color ?? 'var(--cc-text-secondary)';
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
     const prev = rows[i - 1];
     const next = rows[i + 1];
-    const sec = ctx.sectionsById.get(row.sectionId);
+    const sec = ctx.linesById.get(row.lineId);
     if (!sec) continue;
-    const color = colorOf(row.sectionId);
+    const color = colorOf(row.lineId);
 
-    if (row.kind === 'section') {
-      const parent = branchFromOfSection(ctx, row.sectionId);
-      const startsBelow = next?.kind === 'station' && next.sectionId === row.sectionId && next.stationIndex === 0;
+    if (row.kind === 'line') {
+      const parent = branchFromOfLine(ctx, row.lineId);
+      const startsBelow = next?.kind === 'station' && next.lineId === row.lineId && next.stationIndex === 0;
       out[i] = {
         color,
         kind: 'header',
@@ -215,15 +215,15 @@ export function buildRail(rows: readonly DataRow[], ctx: DataModelCtx, surveyOrd
         closure: false,
         above: null,
         below: null,
-        elbow: parent ? { parentColor: colorOf(parent.section_id), down: startsBelow } : null,
+        elbow: parent ? { parentColor: colorOf(parent.line_id), down: startsBelow } : null,
       };
       continue;
     }
 
-    const pos = sectionRunPosition(row);
+    const pos = lineRunPosition(row);
     const maxPos = sec.shotCount * 2;
-    const prevSame = prev && prev.kind !== 'section' && prev.sectionId === row.sectionId ? prev : null;
-    const nextSame = next && next.kind !== 'section' && next.sectionId === row.sectionId ? next : null;
+    const prevSame = prev && prev.kind !== 'line' && prev.lineId === row.lineId ? prev : null;
+    const nextSame = next && next.kind !== 'line' && next.lineId === row.lineId ? next : null;
 
     // Shot i spans the row; station i sits between shot i-1 (above) and shot i (below).
     let styleAbove: RailLine | null = null;
@@ -237,7 +237,7 @@ export function buildRail(rows: readonly DataRow[], ctx: DataModelCtx, surveyOrd
 
     let above: RailSegment | null = null;
     if (pos > 0 && styleAbove) {
-      const adjacent = prevSame !== null && sectionRunPosition(prevSame) === pos - 1;
+      const adjacent = prevSame !== null && lineRunPosition(prevSame) === pos - 1;
       above = { style: styleAbove, edge: adjacent ? 'edge' : prevSame ? 'gap' : 'cut' };
     }
     let below: RailSegment | null = null;
@@ -248,14 +248,14 @@ export function buildRail(rows: readonly DataRow[], ctx: DataModelCtx, surveyOrd
     let zeroDatum = false;
     let closure = false;
     if (row.kind === 'station') {
-      const links = stationLinks(ctx, row.sectionId, row.stationIndex, row.g);
+      const links = stationLinks(ctx, row.lineId, row.stationIndex, row.g);
       node = links.junction ? 'ring' : 'dot';
       zeroDatum = links.zeroDatum;
       closure = links.closures.length > 0;
       if (links.branchFrom) {
-        const headerAbove = prev?.kind === 'section' && prev.sectionId === row.sectionId;
+        const headerAbove = prev?.kind === 'line' && prev.lineId === row.lineId;
         if (headerAbove) above = { style: 'solid', edge: 'edge' };
-        else elbow = { parentColor: colorOf(links.branchFrom.section_id), down: false };
+        else elbow = { parentColor: colorOf(links.branchFrom.line_id), down: false };
       }
     }
     out[i] = { color, kind: row.kind, node, zeroDatum, closure, above, below, elbow };

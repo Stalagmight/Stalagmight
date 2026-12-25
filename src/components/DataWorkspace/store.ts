@@ -32,7 +32,7 @@ export const EMPTY_QUICK_FILTERS: QuickFilters = {
 
 export const EMPTY_FILTERS: FilterState = {
   rowTypes: 'all',
-  sectionIds: null,
+  lineIds: null,
   quick: EMPTY_QUICK_FILTERS,
   conditions: [],
 };
@@ -59,7 +59,7 @@ export interface DataWorkspaceViewState {
   tintMode: TintMode;
   mapPaneOpen: boolean;
   mapPaneWidth: number;
-  showSectionHeaders: boolean;
+  showLineHeaders: boolean;
 }
 
 export const DEFAULT_VIEW: DataWorkspaceViewState = {
@@ -67,11 +67,11 @@ export const DEFAULT_VIEW: DataWorkspaceViewState = {
   hiddenColumns: [...DATA_DEFAULT_HIDDEN],
   columnWidths: {},
   // No tint by default: the table keeps the plain SpreadsheetGrid look, and
-  // the link rail + gutter already carry each section's colour.
+  // the link rail + gutter already carry each line's colour.
   tintMode: 'none',
   mapPaneOpen: false,
   mapPaneWidth: MAP_PANE_DEFAULT_WIDTH,
-  showSectionHeaders: true,
+  showLineHeaders: true,
 };
 
 export interface DataWorkspaceState extends DataWorkspaceViewState {
@@ -79,8 +79,8 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   viewLoaded: boolean;
   filters: FilterState;
   sort: SortState | null;
-  /** Sections whose rows are collapsed under their header. */
-  collapsedSections: number[];
+  /** Lines whose rows are collapsed under their header. */
+  collapsedLines: number[];
   search: SearchState;
   /** Index into the current view's `matches` (-1 = none). */
   currentMatch: number;
@@ -106,7 +106,7 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   setTintMode: (mode: TintMode) => void;
   setMapPaneOpen: (open: boolean) => void;
   setMapPaneWidth: (width: number) => void;
-  setShowSectionHeaders: (on: boolean) => void;
+  setShowLineHeaders: (on: boolean) => void;
   // filters / sort
   setFilters: (patch: Partial<FilterState>) => void;
   setQuickFilter: (key: keyof QuickFilters, on: boolean) => void;
@@ -115,8 +115,8 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   removeCondition: (id: string) => void;
   clearFilters: () => void;
   setSort: (sort: SortState | null) => void;
-  toggleSectionCollapsed: (sectionId: number) => void;
-  setCollapsedSections: (ids: number[]) => void;
+  toggleLineCollapsed: (lineId: number) => void;
+  setCollapsedLines: (ids: number[]) => void;
   // search
   setSearch: (patch: Partial<SearchState>) => void;
   setCurrentMatch: (index: number) => void;
@@ -141,7 +141,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   viewLoaded: false,
   filters: EMPTY_FILTERS,
   sort: null,
-  collapsedSections: [],
+  collapsedLines: [],
   search: EMPTY_SEARCH,
   currentMatch: -1,
   activeRowKey: null,
@@ -157,7 +157,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   setTintMode: (tintMode) => set({ tintMode }),
   setMapPaneOpen: (mapPaneOpen) => set({ mapPaneOpen }),
   setMapPaneWidth: (w) => set({ mapPaneWidth: Math.max(MAP_PANE_MIN_WIDTH, Math.round(w)) }),
-  setShowSectionHeaders: (showSectionHeaders) => set({ showSectionHeaders }),
+  setShowLineHeaders: (showLineHeaders) => set({ showLineHeaders }),
 
   setFilters: (patch) => set((s) => ({ filters: { ...s.filters, ...patch } })),
   setQuickFilter: (key, on) => set((s) => ({ filters: { ...s.filters, quick: { ...s.filters.quick, [key]: on } } })),
@@ -173,13 +173,13 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
     set((s) => ({ filters: { ...s.filters, conditions: s.filters.conditions.filter((c) => c.id !== id) } })),
   clearFilters: () => set({ filters: EMPTY_FILTERS }),
   setSort: (sort) => set({ sort }),
-  toggleSectionCollapsed: (id) =>
+  toggleLineCollapsed: (id) =>
     set((s) => ({
-      collapsedSections: s.collapsedSections.includes(id)
-        ? s.collapsedSections.filter((x) => x !== id)
-        : [...s.collapsedSections, id],
+      collapsedLines: s.collapsedLines.includes(id)
+        ? s.collapsedLines.filter((x) => x !== id)
+        : [...s.collapsedLines, id],
     })),
-  setCollapsedSections: (collapsedSections) => set({ collapsedSections }),
+  setCollapsedLines: (collapsedLines) => set({ collapsedLines }),
 
   setSearch: (patch) => set((s) => ({ search: { ...s.search, ...patch } })),
   setCurrentMatch: (currentMatch) => set({ currentMatch }),
@@ -199,7 +199,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
     set({
       filters: EMPTY_FILTERS,
       sort: null,
-      collapsedSections: [],
+      collapsedLines: [],
       search: EMPTY_SEARCH,
       currentMatch: -1,
       activeRowKey: null,

@@ -4,6 +4,7 @@ import { dirname, resolve as pathResolve } from 'node:path';
 import { createRequire } from 'node:module';
 import type { TmlFile } from '../../src/types/ipc/TmlFile';
 import type { TmlShot } from '../../src/types/ipc/TmlShot';
+import type { BackupInfo } from '../../src/types/ipc/BackupInfo';
 
 /** The wire shape of a ts-rs generated type: serde writes i64 as a JSON
  *  number, so fields the generated interfaces declare as `bigint` arrive as
@@ -39,7 +40,7 @@ declare global {
 // production-code fallbacks.
 // ----------------------------------------------------------------------------
 let cachedMsgpackUmd: string | null = null;
-function loadMsgpackUmd(): string {
+export function loadMsgpackUmd(): string {
   if (cachedMsgpackUmd !== null) return cachedMsgpackUmd;
   const req = createRequire(import.meta.url);
   const cjsPath = req.resolve('@msgpack/msgpack');
@@ -56,13 +57,12 @@ function loadMsgpackUmd(): string {
 interface MockProject {
   id: string;
   name: string;
-  sections: MockSection[];
+  lines: MockLine[];
   station_merges: unknown[];
   zero_datums: unknown[];
-  section_offsets: Record<string, [number, number]>;
 }
 
-interface MockSection {
+interface MockLine {
   id: string;
   name: string;
   surveyor: string;
@@ -92,21 +92,20 @@ function createMockProject(overrides?: Partial<MockProject>): MockProject {
   return {
     id: 'mock-project-001',
     name: 'Test Project',
-    sections: [],
+    lines: [],
     station_merges: [],
     zero_datums: [],
-    section_offsets: {},
     ...overrides,
   };
 }
 
 /**
- * Create a mock section with optional custom data.
+ * Create a mock line with optional custom data.
  */
-function createMockSection(overrides?: Partial<MockSection>): MockSection {
+function createMockLine(overrides?: Partial<MockLine>): MockLine {
   return {
-    id: 'mock-section-001',
-    name: 'Test Section',
+    id: 'mock-line-001',
+    name: 'Test Line',
     surveyor: 'Test Surveyor',
     date: new Date().toISOString().split('T')[0] ?? '',
     color: '#3b82f6',
@@ -198,11 +197,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         created_at: string;
         modified_at: string;
         file_path: string | null;
-        sections: unknown[];
+        lines: unknown[];
         station_merges: unknown[];
         zero_datums: unknown[];
         loop_closures: unknown[];
-        section_offsets: Record<string, unknown>;
+        // Sections (#327): named groupings of lines.
+        cave_sections?: Array<{ id: number; name: string; color: string }>;
+        next_cave_section_id?: number;
       } | null = null;
       let projectPath: string | null = null;
       // `BinaryEnvelope::is_remote` (#270): whether the loaded `.stalx` lives in
@@ -215,19 +216,19 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       // outcome of an unguarded close instead of only "no dialog appeared".
       let windowDestroyCount = 0;
       let windowCloseCount = 0;
-      let sectionCounter = 0;
-      // Shot ids are section-encoded, exactly as the backend allocates them:
-      // `Section::new` seeds `next_shot_id = section.id * FEATURE_ID_STRIDE` and
-      // increments from there (src-tauri/src/models/section.rs). Keeping the mock
+      let lineCounter = 0;
+      // Shot ids are line-encoded, exactly as the backend allocates them:
+      // `Line::new` seeds `next_shot_id = line.id * FEATURE_ID_STRIDE` and
+      // increments from there (src-tauri/src/models/line.rs). Keeping the mock
       // on flat 1,2,3 ids made `Math.floor(fid / STRIDE)` accidentally correct and
       // hid a whole class of id-decoding bugs from Playwright (#301).
       const MOCK_FEATURE_ID_STRIDE = 100000;
-      const mockShotId = (sectionId: number, seq: number): number =>
-        sectionId * MOCK_FEATURE_ID_STRIDE + seq;
+      const mockShotId = (lineId: number, seq: number): number =>
+        lineId * MOCK_FEATURE_ID_STRIDE + seq;
 
       // Per-shot survey credit, the shape the backend serves since surveyors,
-      // explorers and the date moved onto every shot (a section keeps none).
-      // Mock sections still carry the legacy section-level `surveyor`/`date`
+      // explorers and the date moved onto every shot (a line keeps none).
+      // Mock lines still carry the legacy line-level `surveyor`/`date`
       // (every fixture builds them that way); exactly like the backend's
       // migration, that is the credit of each shot that has none of its own.
       // `withShotCredit` applies it to every project this mock hands out, so the
@@ -281,14 +282,14 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         return { surveyors: people.surveyors, explorers: people.explorers, date: day };
       };
       const mockShotCredit = (
-        section: Record<string, unknown>,
+        line: Record<string, unknown>,
         shot: Record<string, unknown>,
       ): MockCredit => (shot.credit as MockCredit | undefined)
-        ?? mockLegacyCredit(section.surveyor, section.date)
+        ?? mockLegacyCredit(line.surveyor, line.date)
         ?? { surveyors: [], explorers: [], date: null };
       const mockStoreCredit = (shot: Record<string, unknown>, credit: MockCredit): void => {
         // An explicit empty credit stays EXPLICIT (it must not fall back to the
-        // legacy section template); `withShotCredit` leaves it off the wire, as
+        // legacy line template); `withShotCredit` leaves it off the wire, as
         // the backend's `Shot::set_credit` does.
         if (credit.surveyors.length === 0 && credit.explorers.length === 0 && credit.date === null) {
           shot.credit = { surveyors: [], explorers: [], date: null };
@@ -296,10 +297,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           shot.credit = credit;
         }
       };
-      const withShotCredit = <P extends { sections: unknown[] } | null>(project: P): P => {
+      const withShotCredit = <P extends { lines: unknown[] } | null>(project: P): P => {
         if (!project) return project;
-        const sections = (project.sections as Array<Record<string, unknown>>).map((section) => {
-          const { surveyor, date, ...rest } = section;
+        const lines = (project.lines as Array<Record<string, unknown>>).map((line) => {
+          const { surveyor, date, ...rest } = line;
           const template = mockLegacyCredit(surveyor, date);
           const shots = ((rest.shots as Array<Record<string, unknown>> | undefined) ?? []).map((shot) => {
             const own = shot.credit as MockCredit | undefined;
@@ -312,14 +313,14 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           });
           return { ...rest, shots };
         });
-        return { ...project, sections };
+        return { ...project, lines };
       };
 
       // #741: a zero datum's ROLE is derived, never stored (backend
       // `datum_roles.rs`): the first datum (list order) of each merge-connected
-      // group of sections places that group, every later one in the group is a GPS
-      // fix. Sections join through station merges.
-      type MockStationRef = { section_id: number; station_index: number };
+      // group of lines places that group, every later one in the group is a GPS
+      // fix. Lines join through station merges.
+      type MockStationRef = { line_id: number; station_index: number };
       const mockDatumRole = (
         project: { station_merges?: unknown[]; zero_datums?: unknown[] },
         ref: MockStationRef
@@ -332,34 +333,34 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         };
         const merges = (project.station_merges ?? []) as Array<{ station_a: MockStationRef; station_b: MockStationRef }>;
         for (const m of merges) {
-          const a = root(m.station_a.section_id);
-          const b = root(m.station_b.section_id);
+          const a = root(m.station_a.line_id);
+          const b = root(m.station_b.line_id);
           if (a !== b) parent.set(a, b);
         }
-        const group = root(ref.section_id);
+        const group = root(ref.line_id);
         const datums = (project.zero_datums ?? []) as Array<{ station_ref: MockStationRef }>;
-        const placing = datums.find((d) => root(d.station_ref.section_id) === group);
+        const placing = datums.find((d) => root(d.station_ref.line_id) === group);
         if (!placing) return 'Placement';
         const same =
-          placing.station_ref.section_id === ref.section_id && placing.station_ref.station_index === ref.station_index;
+          placing.station_ref.line_id === ref.line_id && placing.station_ref.station_index === ref.station_index;
         return same ? 'Placement' : 'GpsFix';
       };
       // #741: whether a datum is an ENTRANCE, resolved like the backend
       // (`datum_entrance.rs`): a placement datum always is; a GPS fix follows
-      // its stored `entrance` answer, else is one on its section's first or
+      // its stored `entrance` answer, else is one on its line's first or
       // last station.
       const mockDatumIsEntrance = (
-        project: { sections?: unknown[] },
+        project: { lines?: unknown[] },
         ref: MockStationRef,
         role: 'Placement' | 'GpsFix',
         entrance: boolean | undefined
       ): boolean => {
         if (role === 'Placement') return true;
         if (entrance !== undefined) return entrance;
-        const section = ((project.sections ?? []) as Array<{ id: number; shots?: unknown[] }>).find(
-          (s) => s.id === ref.section_id
+        const line = ((project.lines ?? []) as Array<{ id: number; shots?: unknown[] }>).find(
+          (s) => s.id === ref.line_id
         );
-        return ref.station_index === 0 || ref.station_index === (section?.shots?.length ?? 0);
+        return ref.station_index === 0 || ref.station_index === (line?.shots?.length ?? 0);
       };
       /** A GPS fix's gap. The mock has no geometry, so it is canned; a spec can
        *  override it through `window.__MOCK_DATUM_GAP__`. */
@@ -373,7 +374,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         };
       /** Stamp each datum's derived role, entrance flag and, for a GPS fix, its
        *  gap on an (already cloned) wire project, as `Project::zero_datums_wire` does. */
-      const withDatumRoles = <P extends { station_merges?: unknown[]; zero_datums?: unknown[]; sections?: unknown[] } | null>(project: P): P => {
+      const withDatumRoles = <P extends { station_merges?: unknown[]; zero_datums?: unknown[]; lines?: unknown[] } | null>(project: P): P => {
         if (!project) return project;
         for (const d of (project.zero_datums ?? []) as Array<{
           station_ref: MockStationRef;
@@ -400,11 +401,11 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       // add/delete an e2e can actually drive. The anchor shape below is this mock's own and is
       // opaque to the app (`PlanAnchor` is `unknown` on the TS side).
       interface MockPlanRefLite {
-        section_id: number;
+        line_id: number;
         station_index: number;
       }
       interface MockPlanAnchor {
-        section_id: number;
+        line_id: number;
         before_shot_uuid: string | null;
         after_shot_uuid: string | null;
       }
@@ -412,29 +413,29 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         id: number;
         uuid?: string;
       }
-      interface MockSectionRef {
+      interface MockLineRef {
         id: number;
         shots: MockShotRef[];
       }
-      const sectionForAnchor = (sectionId: number): MockSectionRef | undefined =>
-        (currentProject?.sections as MockSectionRef[] | undefined)?.find(
-          (s) => s.id === sectionId,
+      const lineForAnchor = (lineId: number): MockLineRef | undefined =>
+        (currentProject?.lines as MockLineRef[] | undefined)?.find(
+          (s) => s.id === lineId,
         );
       /** Describe the station at `ref` by the uuids of its neighbouring shots (station `i` sits
-       *  between shot `i-1` and shot `i`; a section end has no neighbour on that side). `null`
-       *  when the section is gone or the index is out of range - mirrors the backend's
+       *  between shot `i-1` and shot `i`; a line end has no neighbour on that side). `null`
+       *  when the line is gone or the index is out of range - mirrors the backend's
        *  `to_anchor`. */
       const refToAnchor = (ref: MockPlanRefLite | null | undefined): MockPlanAnchor | null => {
         if (!ref) return null;
-        const section = sectionForAnchor(ref.section_id);
-        if (!section || ref.station_index < 0 || ref.station_index > section.shots.length) {
+        const line = lineForAnchor(ref.line_id);
+        if (!line || ref.station_index < 0 || ref.station_index > line.shots.length) {
           return null;
         }
-        const before = ref.station_index > 0 ? section.shots[ref.station_index - 1] : undefined;
+        const before = ref.station_index > 0 ? line.shots[ref.station_index - 1] : undefined;
         const after =
-          ref.station_index < section.shots.length ? section.shots[ref.station_index] : undefined;
+          ref.station_index < line.shots.length ? line.shots[ref.station_index] : undefined;
         return {
-          section_id: ref.section_id,
+          line_id: ref.line_id,
           before_shot_uuid: before?.uuid ?? null,
           after_shot_uuid: after?.uuid ?? null,
         };
@@ -443,88 +444,41 @@ export async function setupTauriMocks(page: Page): Promise<void> {
        *  `resolve_anchor` rules: with BOTH neighbours found the station is the boundary between
        *  them regardless of which now comes first (`pa < pb ? pa+1 : pa` - the order-agnosticism
        *  is what makes a reverse a no-op for interior stations); with one side that was NEVER
-       *  recorded (a section END at capture), the station follows its sole shot to whichever end
+       *  recorded (a line END at capture), the station follows its sole shot to whichever end
        *  it currently touches (a reverse carries station 0 to station N and back); with one side
        *  recorded but deleted, the surviving side keeps its directional meaning. `null` only when
        *  NEITHER uuid is found anymore. */
       const anchorToRef = (anchor: MockPlanAnchor | null | undefined): MockPlanRefLite | null => {
         if (!anchor) return null;
-        const section = sectionForAnchor(anchor.section_id);
-        if (!section) return null;
+        const line = lineForAnchor(anchor.line_id);
+        if (!line) return null;
         const find = (u: string | null) =>
-          u ? section.shots.findIndex((s) => s.uuid === u) : -1;
+          u ? line.shots.findIndex((s) => s.uuid === u) : -1;
         const pa = find(anchor.before_shot_uuid);
         const pb = find(anchor.after_shot_uuid);
-        const n = section.shots.length;
+        const n = line.shots.length;
         if (pa >= 0 && pb >= 0) {
-          return { section_id: anchor.section_id, station_index: pa < pb ? pa + 1 : pa };
+          return { line_id: anchor.line_id, station_index: pa < pb ? pa + 1 : pa };
         }
         if (pa >= 0) {
           if (anchor.after_shot_uuid === null) {
             // Tail-end station at capture: stay on the end its shot touches now.
             const idx = pa === 0 ? 0 : n;
-            return { section_id: anchor.section_id, station_index: idx };
+            return { line_id: anchor.line_id, station_index: idx };
           }
-          return { section_id: anchor.section_id, station_index: pa + 1 };
+          return { line_id: anchor.line_id, station_index: pa + 1 };
         }
         if (pb >= 0) {
           if (anchor.before_shot_uuid === null) {
             // Head-end station at capture: stay on the end its shot touches now.
             const idx = pb === n - 1 ? n : 0;
-            return { section_id: anchor.section_id, station_index: idx };
+            return { line_id: anchor.line_id, station_index: idx };
           }
-          return { section_id: anchor.section_id, station_index: pb };
+          return { line_id: anchor.line_id, station_index: pb };
         }
         return null;
       };
 
-      // `section_offsets` reaches the mock in TWO shapes, so nothing may index it
-      // directly. `create_project_full` / `import_sections` / `execute_gpx_import`
-      // build the JS `Record<sectionId, [dx, dy]>`, while the binary envelope
-      // (`load_project_full_binary`, mirroring `core/load_binary.rs`) and anything
-      // injected through `__E2E_MOCKS__.setCurrentProject` carry the backend's
-      // `Array<[sectionId, [dx, dy]]>` pairs. `offsets["1"] = [dx, dy]` on the
-      // array form sets ELEMENT 1 - silently clobbering a neighbouring section's
-      // pair with a bare coordinate - so every read/write goes through these.
-      const sectionOffsetPairs = (offsets: unknown): Array<[number, [number, number]]> => {
-        if (Array.isArray(offsets)) {
-          return (offsets as Array<[number, [number, number]]>).map(
-            ([k, v]) => [Number(k), v] as [number, [number, number]],
-          );
-        }
-        return Object.entries((offsets ?? {}) as Record<string, [number, number]>).map(
-          ([k, v]) => [Number(k), v] as [number, [number, number]],
-        );
-      };
-      const readSectionOffset = (offsets: unknown, sectionId: number): [number, number] => {
-        if (Array.isArray(offsets)) {
-          const entry = (offsets as Array<[number, [number, number]]>).find(
-            ([k]) => Number(k) === sectionId,
-          );
-          return entry?.[1] ?? [0, 0];
-        }
-        return (
-          (offsets as Record<string, [number, number] | undefined> | null | undefined)?.[
-            String(sectionId)
-          ] ?? [0, 0]
-        );
-      };
-      const writeSectionOffset = (
-        offsets: unknown,
-        sectionId: number,
-        value: [number, number],
-      ): void => {
-        if (Array.isArray(offsets)) {
-          const pairs = offsets as Array<[number, [number, number]]>;
-          const at = pairs.findIndex(([k]) => Number(k) === sectionId);
-          if (at >= 0) pairs[at] = [sectionId, value];
-          else pairs.push([sectionId, value]);
-          return;
-        }
-        if (offsets && typeof offsets === 'object') {
-          (offsets as Record<string, [number, number]>)[String(sectionId)] = value;
-        }
-      };
 
       // Cache mock state - tracks cache operations for verification
       // Use explicit types so providers can be empty and keys can be deleted
@@ -599,12 +553,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       let mockCheckDuplicateResult = false; // Default: no duplicate
       let trackImportedFileCalls: Array<{ hash: string }> = [];
       let mergeStationCalls: Array<{
-        stationA: { section_id: number; station_index: number };
-        stationB: { section_id: number; station_index: number };
+        stationA: { line_id: number; station_index: number };
+        stationB: { line_id: number; station_index: number };
       }> = [];
       let unmergeStationPairCalls: Array<{
-        stationA: { section_id: number; station_index: number };
-        stationB: { section_id: number; station_index: number };
+        stationA: { line_id: number; station_index: number };
+        stationB: { line_id: number; station_index: number };
       }> = [];
       let mockOrphanPlacementSuggestions: unknown[] = [];
       let mockImportPlacementSuggestions: unknown[] = [];
@@ -696,44 +650,40 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       // Records undo/redo invocations so specs can prove the shortcuts are inert in the
       // read-only workspaces (zero calls in Plan/Export, then one back in Survey).
       let undoRedoCalls: string[] = [];
-      // Split Section Here and Combine Sections each push a whole-project
+      // Split Line Here and Combine Lines each push a whole-project
       // snapshot here, and `undo` restores the newest one, so a spec can prove
-      // one Undo puts the sections back. Only these two commands record one:
-      // every other mocked mutation stays a no-op under undo, as before.
+      // one Undo puts the lines back. Only these two commands and the five
+      // Section commands (#327) record one: every other mocked mutation stays
+      // a no-op under undo, as before.
       const structuralUndo: Array<Record<string, unknown>> = [];
-      // Opt-in (`window.__E2E_MOCK_UNDO_EDITS__ = true` from a spec's own init
-      // script, before setupMockedPage): `update_shot` and `set_station_comment`
-      // also record a snapshot here - the station comment map included - so a
-      // spec can prove a cell edit is one Undo step. Off by default, so every
-      // other spec keeps its "edits are a no-op under undo" world.
-      const mockUndoEdits = (window as unknown as Record<string, unknown>).__E2E_MOCK_UNDO_EDITS__ === true;
-      // Joins a split left co-located but unmerged, `[first half end, second
-      // half start]`: what the real backend finds by position.
-      let colocatedJoins: Array<[{ section_id: number; station_index: number }, { section_id: number; station_index: number }]> = [];
+      // Ends left co-located but unmerged, `[a, b]`: what the real backend finds
+      // by position. (A split no longer leaves one: its halves share the split
+      // station, recorded as a merge.)
+      let colocatedJoins: Array<[{ line_id: number; station_index: number }, { line_id: number; station_index: number }]> = [];
       // The ties a combine at `keptJoin` / `otherJoin` removes because, combined,
       // they would be a loop closure across one shot (#746). A narrow model of
       // the real plan's sweep, for the issue's shape: a one-shot passage X
-      // merged to the kept join station at one end and to the other section's
+      // merged to the kept join station at one end and to the other line's
       // join station at the other. The join makes the two one point, so the
-      // merge at the other section's end (the side that moves here) would tear
+      // merge at the other line's end (the side that moves here) would tear
       // into a closure across X's one shot. The candidate query lists exactly
-      // what `combine_sections` removes: both call this.
+      // what `combine_lines` removes: both call this.
       const mockCombineRemovals = (
-        keptJoin: { section_id: number; station_index: number },
-        otherJoin: { section_id: number; station_index: number },
+        keptJoin: { line_id: number; station_index: number },
+        otherJoin: { line_id: number; station_index: number },
       ) => {
-        type Ref = { section_id: number; station_index: number };
+        type Ref = { line_id: number; station_index: number };
         const merges = (currentProject?.station_merges ?? []) as Array<{ station_a: Ref; station_b: Ref }>;
-        const sections = (currentProject?.sections ?? []) as Array<{ id: number; shots: unknown[] }>;
-        const same = (x: Ref, y: Ref) => x.section_id === y.section_id && x.station_index === y.station_index;
+        const lines = (currentProject?.lines ?? []) as Array<{ id: number; shots: unknown[] }>;
+        const same = (x: Ref, y: Ref) => x.line_id === y.line_id && x.station_index === y.station_index;
         const merged = (x: Ref, y: Ref) =>
           merges.some((m) => (same(m.station_a, x) && same(m.station_b, y)) || (same(m.station_a, y) && same(m.station_b, x)));
         return merges.flatMap((m) => {
           const passage = same(m.station_a, otherJoin) ? m.station_b : same(m.station_b, otherJoin) ? m.station_a : null;
-          if (!passage || [keptJoin.section_id, otherJoin.section_id].includes(passage.section_id)) return [];
-          const x = sections.find((s) => s.id === passage.section_id);
+          if (!passage || [keptJoin.line_id, otherJoin.line_id].includes(passage.line_id)) return [];
+          const x = lines.find((s) => s.id === passage.line_id);
           if (x?.shots.length !== 1) return [];
-          const far = { section_id: x.id, station_index: 1 - passage.station_index };
+          const far = { line_id: x.id, station_index: 1 - passage.station_index };
           return merged(far, keptJoin) ? [{ station_a: m.station_a, station_b: m.station_b, kind: 'merge' as const }] : [];
         });
       };
@@ -748,6 +698,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       type MockCreditStep = Array<{ shot: Record<string, unknown>; before: unknown; after: unknown }>;
       const mockCreditUndo: MockCreditStep[] = [];
       const mockCreditRedo: MockCreditStep[] = [];
+      // set_station_name steps (`line:index` key, the name before and after), so
+      // a rename undoes and redoes like the backend's SetStationName. Kept apart
+      // from the credit steps; the specs never interleave the two.
+      type MockNameStep = { key: string; before: string | undefined; after: string };
+      const mockNameUndo: MockNameStep[] = [];
+      const mockNameRedo: MockNameStep[] = [];
       // Set while execute_batch runs, so its credit sub-commands share one step.
       let mockCreditBatchStep: MockCreditStep | null = null;
       const mockRestoreCredit = (shot: Record<string, unknown>, credit: unknown): void => {
@@ -790,6 +746,20 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         savedConfig = null;
       };
 
+      // The built-in Mapbox Satellite credit (mirrors tile_providers.rs), and
+      // the tile a provider test answers with: a 1x1 PNG, as the byte array the
+      // real command serializes a Vec<u8> to.
+      const MOCK_MAPBOX_LINKS = [
+        { label: '© Mapbox', url: 'https://www.mapbox.com/about/maps' },
+        { label: '© OpenStreetMap', url: 'https://www.openstreetmap.org/copyright' },
+        { label: 'Improve this map', url: 'https://www.mapbox.com/contribute/' },
+        { label: '© Maxar', url: 'https://www.maxar.com/' },
+      ];
+      const MOCK_TEST_TILE_PNG = Array.from(
+        atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='),
+        (c) => c.charCodeAt(0),
+      );
+
       // Data-table view state persisted via update_data_table_view, merged
       // back into get_config's panels: the frontend re-syncs its in-memory
       // config via loadConfig() after each save, so without the merge a
@@ -807,46 +777,46 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           | undefined) ?? {}),
       };
 
-      // The new-section dialog's grid layout, persisted via
-      // update_new_section_view. Its own store rather than more keys in
+      // The new-line dialog's grid layout, persisted via
+      // update_new_line_view. Its own store rather than more keys in
       // mockDataTableView, mirroring the Rust side where the two are separate
       // commands writing disjoint `panels` fields - a shared object would let one
       // view's partial write appear to carry the other's keys. Overlaid onto
       // get_config / reload_config alongside it, and seedable the same way via
-      // `window.__E2E_SEED_NEW_SECTION_VIEW__`.
-      const mockNewSectionView: Record<string, unknown> = {
-        ...(((window as unknown as Record<string, unknown>).__E2E_SEED_NEW_SECTION_VIEW__ as
+      // `window.__E2E_SEED_NEW_LINE_VIEW__`.
+      const mockNewLineView: Record<string, unknown> = {
+        ...(((window as unknown as Record<string, unknown>).__E2E_SEED_NEW_LINE_VIEW__ as
           | Record<string, unknown>
           | undefined) ?? {}),
       };
 
-      // The edit-section dialog's shot grid, persisted via
-      // update_edit_section_view. Third store for the third grid, matching the
+      // The edit-line dialog's shot grid, persisted via
+      // update_edit_line_view. Third store for the third grid, matching the
       // Rust side's three disjoint `panels` field sets.
-      const mockEditSectionView: Record<string, unknown> = {
-        ...(((window as unknown as Record<string, unknown>).__E2E_SEED_EDIT_SECTION_VIEW__ as
-          | Record<string, unknown>
-          | undefined) ?? {}),
-      };
-      // Its OWN seed, deliberately not derived from the edit-section one. The
-      // production change gave the import-time grids separate `import_shots_*`
-      // fields precisely so reshaping columns mid-import cannot rewrite the
-      // edit-section layout; seeding both from one hook would let a regression
-      // that reads or writes the wrong slice look identical to correct
-      // behaviour, in the mock that exists to prove they stay apart.
-      const mockImportShotsView: Record<string, unknown> = {
-        ...(((window as unknown as Record<string, unknown>).__E2E_SEED_IMPORT_SHOTS_VIEW__ as
-          | Record<string, unknown>
-          | undefined) ?? {}),
-      };
-
       // The Data workspace's view (`panels.data_workspace_*`: columns, tint,
-      // map pane, section headers), persisted via update_data_workspace_view and
+      // map pane, line headers), persisted via update_data_workspace_view and
       // overlaid onto get_config / reload_config like the stores above. Seedable
       // via `window.__E2E_SEED_DATA_WORKSPACE_VIEW__` (keys are the panels field
       // names) from a test's own init script registered before setupMockedPage.
       const mockDataWorkspaceView: Record<string, unknown> = {
         ...(((window as unknown as Record<string, unknown>).__E2E_SEED_DATA_WORKSPACE_VIEW__ as
+          | Record<string, unknown>
+          | undefined) ?? {}),
+      };
+
+      const mockEditLineView: Record<string, unknown> = {
+        ...(((window as unknown as Record<string, unknown>).__E2E_SEED_EDIT_LINE_VIEW__ as
+          | Record<string, unknown>
+          | undefined) ?? {}),
+      };
+      // Its OWN seed, deliberately not derived from the edit-line one. The
+      // production change gave the import-time grids separate `import_shots_*`
+      // fields precisely so reshaping columns mid-import cannot rewrite the
+      // edit-line layout; seeding both from one hook would let a regression
+      // that reads or writes the wrong slice look identical to correct
+      // behaviour, in the mock that exists to prove they stay apart.
+      const mockImportShotsView: Record<string, unknown> = {
+        ...(((window as unknown as Record<string, unknown>).__E2E_SEED_IMPORT_SHOTS_VIEW__ as
           | Record<string, unknown>
           | undefined) ?? {}),
       };
@@ -887,60 +857,853 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       };
 
       // Station comments set via set_station_comment, keyed
-      // "sectionId:stationIndex". get_project_state derives its station array
-      // from the project's sections on every refresh, so comments must be
+      // "lineId:stationIndex". get_project_state derives its station array
+      // from the project's lines on every refresh, so comments must be
       // threaded back in from here or an edit would vanish on the next refresh.
       const mockStationComments: Record<string, string> = {};
 
       // Station names (the MNemo numbers a DMP import sends as `station_names`),
-      // keyed "sectionId:stationIndex" and threaded into get_project_state's
-      // derived stations like the comments above. Filled by import_sections;
+      // keyed "lineId:stationIndex" and threaded into get_project_state's
+      // derived stations like the comments above. Filled by import_lines;
       // tests can also seed one through __MOCK_SET_STATION_NAME__. The mock
-      // never reverses an imported section, so the indexes are used as sent.
+      // never reverses an imported line, so the indexes are used as sent.
       const mockStationNames: Record<string, string> = {};
+      // Every station has a name (seeded from its index) and a Station ID.
+      // The mock derives a stable id from the line and index (the backend
+      // allocates them from a project counter); good enough for a fixture.
+      const mockStationName = (lineId: number, stationIndex: number): string =>
+        mockStationNames[`${lineId}:${stationIndex}`] ?? String(stationIndex);
+      const mockStationId = (lineId: number, stationIndex: number): number =>
+        lineId * 100_000 + stationIndex;
+      // The station graph (`.stalx` v2, plan 9.2) with kept and archived
+      // stations (plan 2026-11-23, RS): a merge is ONE station that two or
+      // more lines pass. The mock keeps its merges as stored pairs, but
+      // derives what the backend's wire shows from their union: every slot of
+      // a junction lists every other slot of it in `merged_with` (transitively),
+      // they share one node id (`id`), and every slot shows the KEPT station
+      // (the member a merge's `keep` named, else the junction's first slot in
+      // line order then index): its name and comment on every line (RS 4.1).
+      // The other members are the node's records (`archived`: their own id,
+      // name and line, RS 3), and a slot on a record's line is foreign
+      // (`shown`: the kept Station ID with the kept line as its home line, RS
+      // 6). A loop closure with an `archived` end shows the kept end's
+      // identity on the archived end's slots, with the loop mark (RS 5).
+      // `station_merges` goes out as star pairs from the first slot.
+      const mockSlotKey = (ref: MockStationRef): string => `${ref.line_id}:${ref.station_index}`;
+      const mockJunctions = (
+        lines: ReadonlyArray<{ id: number }>,
+        merges: ReadonlyArray<{ station_a: MockStationRef; station_b: MockStationRef }>,
+      ): Map<string, MockStationRef[]> => {
+        const parent = new Map<string, string>();
+        const refOf = new Map<string, MockStationRef>();
+        const root = (k: string): string => {
+          let r = k;
+          while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!;
+          return r;
+        };
+        for (const m of merges) {
+          const a = mockSlotKey(m.station_a);
+          const b = mockSlotKey(m.station_b);
+          refOf.set(a, { line_id: m.station_a.line_id, station_index: m.station_a.station_index });
+          refOf.set(b, { line_id: m.station_b.line_id, station_index: m.station_b.station_index });
+          const ra = root(a);
+          const rb = root(b);
+          if (ra !== rb) parent.set(rb, ra);
+        }
+        const order = new Map<number, number>();
+        lines.forEach((line, i) => order.set(line.id, i));
+        const groups = new Map<string, MockStationRef[]>();
+        for (const [k, ref] of refOf) {
+          const r = root(k);
+          const members = groups.get(r) ?? [];
+          members.push(ref);
+          groups.set(r, members);
+        }
+        const bySlot = new Map<string, MockStationRef[]>();
+        for (const members of groups.values()) {
+          if (members.length < 2) continue;
+          members.sort(
+            (x, y) =>
+              (order.get(x.line_id) ?? Number.MAX_SAFE_INTEGER) -
+                (order.get(y.line_id) ?? Number.MAX_SAFE_INTEGER) ||
+              x.line_id - y.line_id ||
+              x.station_index - y.station_index,
+          );
+          for (const m of members) bySlot.set(mockSlotKey(m), members);
+        }
+        return bySlot;
+      };
+      // Slots a merge's `keep` named (RS 4.1): the kept member of its junction.
+      const mockKeptSlots = new Set<string>();
+      // RS-FX4: the member each archived member was archived under, when a
+      // later merge archived its junction whole (its `into`); absent for a
+      // member archived under the junction's kept station.
+      const mockRecordOwner = new Map<string, string>();
+      /** The owner of `ref` among `members` (its `into`), if it has one there
+       *  that is not the junction's kept member. */
+      const mockOwnerIn = (
+        members: ReadonlyArray<MockStationRef>,
+        kept: MockStationRef,
+        ref: MockStationRef,
+      ): MockStationRef | undefined => {
+        const owner = mockRecordOwner.get(mockSlotKey(ref));
+        if (owner === undefined || owner === mockSlotKey(kept)) return undefined;
+        return members.find((m) => mockSlotKey(m) === owner);
+      };
+      /** The member under the junction's kept station whose subtree holds
+       *  `ref` (the station a Detach of `ref`'s line gives back, RS-FX4). */
+      const mockRecordTop = (
+        members: ReadonlyArray<MockStationRef>,
+        kept: MockStationRef,
+        ref: MockStationRef,
+      ): MockStationRef => {
+        let top = ref;
+        const seen = new Set<string>([mockSlotKey(ref)]);
+        for (let owner = mockOwnerIn(members, kept, top); owner; owner = mockOwnerIn(members, kept, top)) {
+          if (seen.has(mockSlotKey(owner))) break;
+          seen.add(mockSlotKey(owner));
+          top = owner;
+        }
+        return top;
+      };
+      /** `top` and every member archived under it, in junction order. */
+      const mockSubtree = (
+        members: ReadonlyArray<MockStationRef>,
+        kept: MockStationRef,
+        top: MockStationRef,
+      ): MockStationRef[] =>
+        members.filter(
+          (m) => mockSlotKey(m) !== mockSlotKey(kept) && mockSlotKey(mockRecordTop(members, kept, m)) === mockSlotKey(top),
+        );
+      type MockShown = {
+        id: number;
+        home_line?: number;
+        foreign: boolean;
+        loop_end: boolean;
+        loop_closure?: bigint;
+      };
+      type MockRecord = { id: number; name: string; comment?: string; into?: number; lines: number[] };
+      type MockArchivedClosure = {
+        id: bigint;
+        station_a: MockStationRef;
+        station_b: MockStationRef;
+        archived?: { end: 'a' | 'b' };
+      };
+      /** The kept member of `ref`'s junction (RS 4.1), `ref` off a junction. */
+      const mockKeptOf = (junctions: Map<string, MockStationRef[]>, ref: MockStationRef): MockStationRef => {
+        const members = junctions.get(mockSlotKey(ref));
+        if (!members) return ref;
+        return members.find((m) => mockKeptSlots.has(mockSlotKey(m))) ?? members[0]!;
+      };
+      /** The identity a node shows without closures: its kept member's. */
+      const mockNodeIdentity = (
+        junctions: Map<string, MockStationRef[]>,
+        ref: MockStationRef,
+      ): { kept: MockStationRef; id: number; name: string; comment: string | undefined } => {
+        const kept = mockKeptOf(junctions, ref);
+        const members = junctions.get(mockSlotKey(ref)) ?? [ref];
+        // One comment per junction: the kept member's, else (a seeded comment
+        // stored on another slot) the first member's that has one.
+        let comment = mockStationComments[mockSlotKey(kept)];
+        for (const m of members) {
+          if (comment !== undefined) break;
+          comment = mockStationComments[mockSlotKey(m)];
+        }
+        return {
+          kept,
+          id: mockStationId(kept.line_id, kept.station_index),
+          name: mockStationName(kept.line_id, kept.station_index),
+          comment,
+        };
+      };
+      /** What a slot shows on the wire (RS 6): its junction's other slots, the
+       *  node id, the shown identity's name and comment, the node's records
+       *  and, on a foreign slot or a loop end, the shown slot. */
+      const mockSlotIdentity = (
+        junctions: Map<string, MockStationRef[]>,
+        ref: MockStationRef,
+        closures: ReadonlyArray<MockArchivedClosure> = [],
+      ): {
+        merged_with: MockStationRef[];
+        id: number;
+        name: string;
+        comment: string | undefined;
+        archived: MockRecord[] | undefined;
+        shown: MockShown | undefined;
+      } => {
+        const members = junctions.get(mockSlotKey(ref));
+        const node = mockNodeIdentity(junctions, ref);
+        const others = members
+          ? members.filter((m) => m.line_id !== ref.line_id || m.station_index !== ref.station_index)
+          : [];
+        const records = (members ?? [])
+          .filter((m) => mockSlotKey(m) !== mockSlotKey(node.kept))
+          .map((m) => {
+            const owner = mockOwnerIn(members ?? [], node.kept, m);
+            return {
+              id: mockStationId(m.line_id, m.station_index),
+              name: mockStationName(m.line_id, m.station_index),
+              ...(owner ? { into: mockStationId(owner.line_id, owner.station_index) } : {}),
+              lines: [m.line_id],
+            };
+          });
+        let name = node.name;
+        let comment = node.comment;
+        let shown: MockShown | undefined =
+          ref.line_id !== node.kept.line_id
+            ? { id: node.id, home_line: node.kept.line_id, foreign: true, loop_end: false }
+            : undefined;
+        // A closure archiving this node shows its kept end's identity here.
+        const inNode = new Set((members ?? [ref]).map(mockSlotKey));
+        for (const closure of closures) {
+          const end = closure.archived?.end;
+          if (end === undefined) continue;
+          const archivedEnd = end === 'a' ? closure.station_a : closure.station_b;
+          const keptEnd = end === 'a' ? closure.station_b : closure.station_a;
+          if (!inNode.has(mockSlotKey(archivedEnd))) continue;
+          const kept = mockNodeIdentity(junctions, keptEnd);
+          const keptLines = new Set((junctions.get(mockSlotKey(keptEnd)) ?? [keptEnd]).map((m) => m.line_id));
+          name = kept.name;
+          comment = kept.comment;
+          shown = {
+            id: kept.id,
+            home_line: kept.kept.line_id,
+            foreign: !keptLines.has(ref.line_id),
+            loop_end: true,
+            loop_closure: closure.id,
+          };
+          break;
+        }
+        return {
+          merged_with: others.map((m) => ({ line_id: m.line_id, station_index: m.station_index })),
+          id: node.id,
+          name,
+          comment,
+          // Absent when none, as the backend omits the keys.
+          archived: records.length > 0 ? records : undefined,
+          shown,
+        };
+      };
+      /** The kept member's slot of the station a Station ID names (a merge's
+       *  `keep`, a rename's target), among `candidates`. */
+      const mockSlotOfId = (
+        junctions: Map<string, MockStationRef[]>,
+        candidates: ReadonlyArray<MockStationRef>,
+        id: number,
+      ): MockStationRef | undefined => {
+        for (const ref of candidates) {
+          const node = mockNodeIdentity(junctions, ref);
+          if (node.id === id) return node.kept;
+          if (mockStationId(ref.line_id, ref.station_index) === id) return ref;
+        }
+        return undefined;
+      };
+      /** Apply a dialog's renames (RS 4.1 step 6): each renames the station
+       *  with that Station ID, wherever it is a slot's own. */
+      const mockApplyRenames = (renames: unknown): void => {
+        if (!Array.isArray(renames)) return;
+        const lines = (currentProject?.lines ?? []) as Array<{ id: number; shots?: unknown[] }>;
+        for (const rename of renames as Array<{ station_id?: number; name?: string }>) {
+          if (typeof rename?.station_id !== 'number' || typeof rename.name !== 'string') continue;
+          for (const line of lines) {
+            for (let i = 0; i <= (line.shots?.length ?? 0); i++) {
+              if (mockStationId(line.id, i) === rename.station_id) {
+                mockStationNames[`${line.id}:${i}`] = rename.name;
+              }
+            }
+          }
+        }
+      };
+      /** The first collision `renames` leaves unanswered (RS 4.1 step 6): a
+       *  command given renames refuses one with `NameTaken`, as the backend
+       *  does; without renames rule L letters it. A collision is answered by
+       *  a rename of either of its two stations. */
+      const mockUnanswered = (
+        collisions: ReadonlyArray<{
+          line_id: number;
+          name: string;
+          letter: { station: { id: number } };
+          alternative: { station: { id: number } };
+        }>,
+        renames: unknown,
+      ): string | null => {
+        if (!Array.isArray(renames)) return null;
+        const renamed = new Set(
+          (renames as Array<{ station_id?: number }>).map((r) => r?.station_id).filter((id) => typeof id === 'number'),
+        );
+        const open = collisions.find((c) => !renamed.has(c.letter.station.id) && !renamed.has(c.alternative.station.id));
+        return open ? `Line ${open.line_id} would show two stations named ${JSON.stringify(open.name)}; rename one of them` : null;
+      };
+      type MockIdentity = { id: number; name: string; comment?: string; home_line?: number };
+      /** A node's shown identity as a preview names it (RS 7). */
+      const mockIdentityOf = (junctions: Map<string, MockStationRef[]>, ref: MockStationRef): MockIdentity => {
+        const node = mockNodeIdentity(junctions, ref);
+        return {
+          id: node.id,
+          name: node.name,
+          ...(node.comment !== undefined ? { comment: node.comment } : {}),
+          home_line: node.kept.line_id,
+        };
+      };
+      /** The name collisions (N8) a station shown anew makes on `lines`, the
+       *  lines it is NATIVE on afterwards (RS-FX5: a foreign slot or a loop
+       *  end counts for no name uniqueness): each other station a native slot
+       *  there shows by its name, with the dialog's two answers. Rule L
+       *  letters the one shown on fewer lines, on a tie the one new on the
+       *  line (`letterNew`): a merge's kept station is on more lines than a
+       *  plain station, a restored station is new on its line. */
+      const mockCollisions = (
+        junctions: Map<string, MockStationRef[]>,
+        closures: ReadonlyArray<MockArchivedClosure>,
+        shownAnew: MockIdentity,
+        lines: ReadonlyArray<number>,
+        exceptKeys: ReadonlySet<string>,
+        letterNew: boolean,
+      ) => {
+        const out: Array<{
+          line_id: number;
+          name: string;
+          letter: { station: MockIdentity; to: string };
+          alternative: { station: MockIdentity; to: string };
+        }> = [];
+        const projectLines = (currentProject?.lines ?? []) as Array<{ id: number; shots?: unknown[] }>;
+        for (const lineId of new Set(lines)) {
+          const line = projectLines.find((l) => l.id === lineId);
+          if (!line) continue;
+          for (let i = 0; i <= (line.shots?.length ?? 0); i++) {
+            const ref = { line_id: lineId, station_index: i };
+            if (exceptKeys.has(mockSlotKey(ref))) continue;
+            const slot = mockSlotIdentity(junctions, ref, closures);
+            // A dotted slot (foreign or a loop end) never collides.
+            if (slot.shown !== undefined) continue;
+            if (slot.name !== shownAnew.name || slot.id === shownAnew.id) continue;
+            const other: MockIdentity = { id: slot.id, name: slot.name, home_line: lineId };
+            const anew = { station: shownAnew, to: `${shownAnew.name}a` };
+            const lettered = { station: other, to: `${slot.name}a` };
+            out.push({
+              line_id: lineId,
+              name: slot.name,
+              letter: letterNew ? anew : lettered,
+              alternative: letterNew ? lettered : anew,
+            });
+          }
+        }
+        return out;
+      };
+      /** The names a line will show twice after a merge (RS-FX6, P2-6): on
+       *  each line that shows the kept station through a foreign slot, a
+       *  native slot already named like it keeps its name (RS-FX5), and the
+       *  line then shows that name twice. */
+      const mockRepeats = (
+        junctions: Map<string, MockStationRef[]>,
+        closures: ReadonlyArray<MockArchivedClosure>,
+        kept: MockIdentity,
+        lines: ReadonlyArray<number>,
+        exceptKeys: ReadonlySet<string>,
+      ) => {
+        const out: Array<{
+          line_id: number;
+          name: string;
+          station: MockIdentity;
+          shown: MockIdentity;
+          loop_end: boolean;
+        }> = [];
+        const projectLines = (currentProject?.lines ?? []) as Array<{ id: number; shots?: unknown[] }>;
+        for (const lineId of new Set(lines)) {
+          const line = projectLines.find((l) => l.id === lineId);
+          if (!line) continue;
+          for (let i = 0; i <= (line.shots?.length ?? 0); i++) {
+            const ref = { line_id: lineId, station_index: i };
+            if (exceptKeys.has(mockSlotKey(ref))) continue;
+            const slot = mockSlotIdentity(junctions, ref, closures);
+            if (slot.shown !== undefined) continue;
+            if (slot.name !== kept.name || slot.id === kept.id) continue;
+            out.push({
+              line_id: lineId,
+              name: slot.name,
+              station: { id: slot.id, name: slot.name, home_line: lineId },
+              shown: kept,
+              loop_end: false,
+            });
+          }
+        }
+        return out;
+      };
+      /** `check_merge_connectivity`'s merge preview (RS 4.1, 7): both stations
+       *  as keep candidates, the default (the one a merge without `keep`
+       *  keeps: the first slot in line order), and per keep the lines that
+       *  show the kept name, the station archived and the collisions. The
+       *  kept name is shown anew on the other station's lines through
+       *  foreign slots (RS-FX5), so a collision is listed only on a line the
+       *  kept station is native on afterwards: its kept member's (the mock's
+       *  foreign rule), which a same-line merge alone can share. */
+      const mockMergePreview = (a: MockStationRef, b: MockStationRef) => {
+        const lines = (currentProject?.lines ?? []) as Array<{ id: number }>;
+        const junctions = mockJunctions(
+          lines,
+          (currentProject?.station_merges ?? []) as Array<{ station_a: MockStationRef; station_b: MockStationRef }>,
+        );
+        const closures = (currentProject?.loop_closures ?? []) as MockArchivedClosure[];
+        const order = new Map<number, number>();
+        lines.forEach((line, i) => order.set(line.id, i));
+        const membersOf = (ref: MockStationRef) => junctions.get(mockSlotKey(ref)) ?? [ref];
+        const rank = (ref: MockStationRef) => [order.get(ref.line_id) ?? Number.MAX_SAFE_INTEGER, ref.station_index];
+        const first = (refs: MockStationRef[]) =>
+          [...refs].sort((x, y) => rank(x)[0]! - rank(y)[0]! || rank(x)[1]! - rank(y)[1]!)[0]!;
+        const union = [...membersOf(a), ...membersOf(b)];
+        const unionKeys = new Set(union.map(mockSlotKey));
+        const [ia, ib] = [mockIdentityOf(junctions, a), mockIdentityOf(junctions, b)];
+        const defaultIdentity = membersOf(a).some((m) => mockSlotKey(m) === mockSlotKey(first(union))) ? ia : ib;
+        const keep = (keptRef: MockStationRef, kept: MockIdentity, otherRef: MockStationRef, other: MockIdentity) => {
+          const renamed = [...new Set(membersOf(otherRef).map((m) => m.line_id))];
+          const nativeLine = mockKeptOf(junctions, keptRef).line_id;
+          return {
+            keep: kept.id,
+            renamed_lines: renamed,
+            collisions: mockCollisions(
+              junctions,
+              closures,
+              kept,
+              renamed.filter((l) => l === nativeLine),
+              unionKeys,
+              false,
+            ),
+            hidden: other,
+            // The mock's merges run no promotion: nothing else is hidden.
+            comments_hidden: [],
+            repeats: mockRepeats(
+              junctions,
+              closures,
+              kept,
+              renamed.filter((l) => l !== nativeLine),
+              unionKeys,
+            ),
+          };
+        };
+        return {
+          moving_line_ids: [a.line_id],
+          shift_m: 0,
+          joins: b,
+          junctions: [],
+          candidates: [
+            { station: a, identity: ia, holds_datum: false },
+            { station: b, identity: ib, holds_datum: false },
+          ],
+          default_keep: defaultIdentity.id,
+          keeps: [keep(a, ia, b, ib), keep(b, ib, a, ia)],
+        };
+      };
+      /** The wire's `station_merges`: star pairs from each junction's first slot,
+       *  stamped with the project's creation time (`merged_at`, plan W4). */
+      const mockStarMerges = (
+        junctions: Map<string, MockStationRef[]>,
+        createdAt: string | undefined,
+      ): Array<{ station_a: MockStationRef; station_b: MockStationRef; merged_at: string }> => {
+        const seen = new Set<MockStationRef[]>();
+        const pairs: Array<{ station_a: MockStationRef; station_b: MockStationRef; merged_at: string }> = [];
+        for (const members of junctions.values()) {
+          if (seen.has(members)) continue;
+          seen.add(members);
+          const [first, ...rest] = members;
+          for (const m of rest) {
+            pairs.push({
+              station_a: { ...first! },
+              station_b: { ...m },
+              merged_at: createdAt ?? new Date(0).toISOString(),
+            });
+          }
+        }
+        return pairs;
+      };
+      type MockClosureRef = {
+        closure_id: bigint;
+        station_ref: MockStationRef;
+        via_station: MockStationRef | null;
+        is_transitive: boolean;
+      };
+      /** Every slot's `closures_with`, by the backend's rule
+       *  (`survey/wire/stations.rs`), keyed "lineId:stationIndex": a closure
+       *  lists its far end directly on the end's own slot and transitively
+       *  (via that slot) on the end station's other slots, plus the far
+       *  station's other slots (via the far end); then a slot with two or more
+       *  direct closures lets each of its partners see the others, via it,
+       *  under the id of the closure that reaches the far one (the
+       *  "closure-chain" entries the move tools must not follow, plan D15). */
+      const mockClosureRefs = (
+        junctions: Map<string, MockStationRef[]>,
+        closures: ReadonlyArray<{ id: bigint; station_a: MockStationRef; station_b: MockStationRef }>,
+      ): Map<string, MockClosureRef[]> => {
+        const sameSlot = (a: MockStationRef, b: MockStationRef): boolean =>
+          a.line_id === b.line_id && a.station_index === b.station_index;
+        const slotsOf = (ref: MockStationRef): MockStationRef[] =>
+          junctions.get(mockSlotKey(ref)) ?? [ref];
+        const copy = (ref: MockStationRef): MockStationRef => ({
+          line_id: ref.line_id,
+          station_index: ref.station_index,
+        });
+        const out = new Map<string, MockClosureRef[]>();
+        const push = (at: MockStationRef, entry: MockClosureRef): void => {
+          const key = mockSlotKey(at);
+          const list = out.get(key) ?? [];
+          list.push(entry);
+          out.set(key, list);
+        };
+        for (const closure of closures) {
+          // Both ends on one station: the backend lists nothing.
+          if (slotsOf(closure.station_a).some((s) => sameSlot(s, closure.station_b))) continue;
+          for (const [nearRef, farRef] of [
+            [closure.station_a, closure.station_b],
+            [closure.station_b, closure.station_a],
+          ] as const) {
+            for (const slot of slotsOf(nearRef)) {
+              const via = sameSlot(slot, nearRef) ? null : copy(nearRef);
+              push(slot, {
+                closure_id: closure.id,
+                station_ref: copy(farRef),
+                via_station: via,
+                is_transitive: via !== null,
+              });
+              for (const member of slotsOf(farRef)) {
+                if (sameSlot(member, farRef)) continue;
+                push(slot, {
+                  closure_id: closure.id,
+                  station_ref: copy(member),
+                  via_station: copy(farRef),
+                  is_transitive: true,
+                });
+              }
+            }
+          }
+        }
+        const chained: Array<[MockStationRef, MockClosureRef]> = [];
+        for (const [key, list] of out) {
+          const direct = list.filter((r) => !r.is_transitive);
+          if (direct.length < 2) continue;
+          const [lineId, stationIndex] = key.split(':').map(Number);
+          const shared = { line_id: lineId!, station_index: stationIndex! };
+          for (const [i, a] of direct.entries()) {
+            for (const [j, b] of direct.entries()) {
+              if (i === j || sameSlot(a.station_ref, b.station_ref)) continue;
+              chained.push([
+                a.station_ref,
+                {
+                  closure_id: b.closure_id,
+                  station_ref: copy(b.station_ref),
+                  via_station: copy(shared),
+                  is_transitive: true,
+                },
+              ]);
+            }
+          }
+        }
+        for (const [slot, entry] of chained) {
+          const list = out.get(mockSlotKey(slot)) ?? [];
+          const known = list.some(
+            (r) =>
+              sameSlot(r.station_ref, entry.station_ref) &&
+              r.via_station !== null &&
+              entry.via_station !== null &&
+              sameSlot(r.via_station, entry.via_station),
+          );
+          if (!known) {
+            list.push(entry);
+            out.set(mockSlotKey(slot), list);
+          }
+        }
+        return out;
+      };
+      /** Every slot of the junction `ref` is on (itself when it is on no other line). */
+      const mockJunctionSlots = (ref: MockStationRef): MockStationRef[] => {
+        const merges = (currentProject?.station_merges ?? []) as Array<{
+          station_a: MockStationRef;
+          station_b: MockStationRef;
+        }>;
+        const lines = (currentProject?.lines ?? []) as Array<{ id: number }>;
+        return mockJunctions(lines, merges).get(mockSlotKey(ref)) ?? [ref];
+      };
+      /** Detach `ref`'s line from its junction (plan 5.2). When `ref` is an
+       *  archived member, the member it was archived under that sits under
+       *  the junction's kept station comes back with every member under it,
+       *  as one station of their own (RS-FX4: the former junction whole).
+       *  When `ref` is the junction's kept member, the other lines come off
+       *  together onto the member `restKeep` picks among those directly
+       *  under the kept station (RS 4.2 case 2; default: the first, as
+       *  `preview_detach_line` says), which the backend refuses when it is
+       *  not one of them (`InvalidKeep`); otherwise `restKeep` is ignored, as
+       *  the backend does. Each side stays ONE station (stored again as a
+       *  star). Returns the refusal, or null. */
+      const mockDetachSlot = (ref: MockStationRef, restKeep?: unknown): string | null => {
+        if (!currentProject) return 'No project open';
+        const merges = currentProject.station_merges as Array<{
+          station_a: MockStationRef;
+          station_b: MockStationRef;
+        }>;
+        const lines = currentProject.lines as Array<{ id: number }>;
+        const junctions = mockJunctions(lines, merges);
+        const members = junctions.get(mockSlotKey(ref));
+        if (!members) return null;
+        const kept = mockKeptOf(junctions, ref);
+        let off: MockStationRef[];
+        let offKept: MockStationRef;
+        if (mockSlotKey(kept) === mockSlotKey(ref)) {
+          const rest = members.filter((m) => mockSlotKey(m) !== mockSlotKey(ref));
+          const choices = rest.filter((m) => mockOwnerIn(members, kept, m) === undefined);
+          const pick =
+            restKeep === undefined || restKeep === null
+              ? choices[0]
+              : choices.find((m) => mockStationId(m.line_id, m.station_index) === restKeep);
+          if (!pick) return `Station ${String(restKeep)} is not one this can keep`;
+          off = rest;
+          offKept = pick;
+        } else {
+          offKept = mockRecordTop(members, kept, ref);
+          off = mockSubtree(members, kept, offKept);
+        }
+        // The members under the station that comes back are its own records
+        // now (their `into` unset).
+        for (const m of off) {
+          if (mockRecordOwner.get(mockSlotKey(m)) === mockSlotKey(offKept)) mockRecordOwner.delete(mockSlotKey(m));
+        }
+        mockRecordOwner.delete(mockSlotKey(offKept));
+        for (const m of off) mockKeptSlots.delete(mockSlotKey(m));
+        mockKeptSlots.add(mockSlotKey(offKept));
+        const offKeys = new Set(off.map(mockSlotKey));
+        const stay = members.filter((m) => !offKeys.has(mockSlotKey(m)));
+        const inGroup = new Set(members.map(mockSlotKey));
+        const others = merges.filter(
+          (m) => !inGroup.has(mockSlotKey(m.station_a)) && !inGroup.has(mockSlotKey(m.station_b)),
+        );
+        const star = (group: MockStationRef[], hub: MockStationRef) => {
+          for (const m of group) {
+            if (mockSlotKey(m) !== mockSlotKey(hub)) others.push({ station_a: { ...hub }, station_b: { ...m } });
+          }
+        };
+        star(off, offKept);
+        if (stay.length > 0) star(stay, stay.find((m) => mockSlotKey(m) === mockSlotKey(kept)) ?? stay[0]!);
+        currentProject.station_merges = others;
+        return null;
+      };
+      /** The slots of the node `ref` is on (its junction's, else itself). */
+      const mockNodeSlots = (junctions: Map<string, MockStationRef[]>, ref: MockStationRef): MockStationRef[] =>
+        junctions.get(mockSlotKey(ref)) ?? [ref];
+      /** `preview_loop_closure` (RS 5.2): both ends, which may be kept and
+       *  why rule K's may not (C1: the other end is already archived by a
+       *  closure; C2: the kept end already shows the other end), the default
+       *  and what each choice hides and repeats. Rule K is the mock's
+       *  simplification: the first end. The archived end becomes a loop end,
+       *  which counts for no name uniqueness (RS-FX5), so no option lists a
+       *  collision (the wire's `ClosureKeepPreview` has no such field). */
+      const mockClosureNaming = (stationA: MockStationRef, stationB: MockStationRef) => {
+        const junctions = mockJunctions(
+          (currentProject?.lines ?? []) as Array<{ id: number }>,
+          (currentProject?.station_merges ?? []) as Array<{ station_a: MockStationRef; station_b: MockStationRef }>,
+        );
+        const closures = (currentProject?.loop_closures ?? []) as MockArchivedClosure[];
+        const archivedKeys = new Set<string>();
+        for (const c of closures) {
+          if (!c.archived) continue;
+          const end = c.archived.end === 'a' ? c.station_a : c.station_b;
+          for (const m of mockNodeSlots(junctions, end)) archivedKeys.add(mockSlotKey(m));
+        }
+        const own = (ref: MockStationRef): MockIdentity => {
+          const node = mockNodeIdentity(junctions, ref);
+          return { id: node.id, name: node.name, home_line: node.kept.line_id };
+        };
+        const shownOf = (ref: MockStationRef): MockIdentity => {
+          const slot = mockSlotIdentity(junctions, ref, closures);
+          return slot.shown?.loop_end
+            ? { id: slot.shown.id, name: slot.name, home_line: slot.shown.home_line ?? ref.line_id }
+            : own(ref);
+        };
+        const refusal = (keep: MockStationRef, other: MockStationRef) =>
+          mockNodeSlots(junctions, other).some((m) => archivedKeys.has(mockSlotKey(m)))
+            ? ('other_end_archived' as const)
+            : shownOf(keep).id === own(other).id
+              ? ('kept_shows_other_end' as const)
+              : undefined;
+        const [a, b] = [own(stationA), own(stationB)];
+        const end = (ref: MockStationRef, identity: MockIdentity) => {
+          const shown = shownOf(ref);
+          return { station: ref, identity, ...(shown.id !== identity.id ? { shown_as: shown } : {}), holds_datum: false };
+        };
+        const choice = (keepRef: MockStationRef, otherRef: MockStationRef, other: MockIdentity) => {
+          const lines = [...new Set(mockNodeSlots(junctions, otherRef).map((m) => m.line_id))];
+          return { keep: own(keepRef).id, hidden: other, renamed_lines: lines };
+        };
+        const ruleKRefused = refusal(stationA, stationB);
+        const allowed = [
+          ...(ruleKRefused === undefined ? [{ id: a.id, option: choice(stationA, stationB, b) }] : []),
+          ...(refusal(stationB, stationA) === undefined ? [{ id: b.id, option: choice(stationB, stationA, a) }] : []),
+        ];
+        return {
+          ends: [end(stationA, a), end(stationB, b)],
+          allowed: allowed.map((x) => x.id),
+          rule_k: a.id,
+          ...(ruleKRefused !== undefined ? { rule_k_refused: ruleKRefused } : { default_keep: a.id }),
+          options: [...allowed.map((x) => x.option), { renamed_lines: [] }],
+        };
+      };
+      /** `preview_remove_loop_closure` (RS 5.3): what comes back (the
+       *  archived end's own station) and on which slot; its name is shown
+       *  anew on its lines, so a name a native slot shows another station by
+       *  collides on a line it is native on (RS-FX5: its node's kept
+       *  member's line in the mock; the dotted slots elsewhere never do),
+       *  and rule L letters the station that comes back (new on the line). */
+      const mockRemovalNaming = (closure: {
+        id: bigint;
+        station_a: MockStationRef;
+        station_b: MockStationRef;
+        archived?: { end: 'a' | 'b'; station: MockIdentity; shown_as: MockIdentity };
+      }) => {
+        const archive = closure.archived;
+        if (!archive) return { closure_id: closure.id, renamed_lines: [], collisions: [] };
+        const junctions = mockJunctions(
+          (currentProject?.lines ?? []) as Array<{ id: number }>,
+          (currentProject?.station_merges ?? []) as Array<{ station_a: MockStationRef; station_b: MockStationRef }>,
+        );
+        const others = ((currentProject?.loop_closures ?? []) as MockArchivedClosure[]).filter((c) => c.id !== closure.id);
+        const slot = archive.end === 'a' ? closure.station_a : closure.station_b;
+        const slots = mockNodeSlots(junctions, slot);
+        const lines = [...new Set(slots.map((m) => m.line_id))];
+        const nativeLine = mockKeptOf(junctions, slot).line_id;
+        return {
+          closure_id: closure.id,
+          archived_slot: slot,
+          comes_back: archive.station,
+          shown_as: archive.shown_as,
+          renamed_lines: lines,
+          collisions: mockCollisions(
+            junctions,
+            others,
+            archive.station,
+            lines.filter((l) => l === nativeLine),
+            new Set(slots.map(mockSlotKey)),
+            true,
+          ),
+        };
+      };
+      /** `preview_detach_line` (UX-4, I-1, RS 4.2). Every member of a mock
+       *  junction but its kept one is a record naming its line, so such a
+       *  line gets its own station back; the kept member's line keeps the
+       *  junction, and the other lines come off together onto the record
+       *  `restKeep` picks (default: the next member). The detach commands
+       *  check their renames against the same collisions. */
+      const mockDetachPreview = (
+        stationRef: MockStationRef | undefined,
+        lineId: number,
+        restKeep: unknown,
+      ) => {
+        const lines = (currentProject?.lines ?? []) as Array<{ id: number }>;
+        const junctions = mockJunctions(
+          lines,
+          (currentProject?.station_merges ?? []) as Array<{ station_a: MockStationRef; station_b: MockStationRef }>,
+        );
+        const members = stationRef ? junctions.get(mockSlotKey(stationRef)) : undefined;
+        const slot = members?.find((m) => m.line_id === lineId);
+        if (!members || !slot) return { success: false, error: 'Stations are not directly merged' };
+        const rep = mockKeptOf(junctions, slot);
+        const kept = slot === rep;
+        const others = members.filter((m) => m !== rep);
+        // Case 2's choices: the members directly under the kept station.
+        const choices = others.filter((m) => mockOwnerIn(members, rep, m) === undefined);
+        const picked =
+          restKeep === undefined || restKeep === null
+            ? choices[0]
+            : choices.find((m) => mockStationId(m.line_id, m.station_index) === restKeep);
+        // A pick that is not one of the remaining lines' records refuses
+        // (`InvalidKeep`), as the backend's does.
+        if (kept && !picked) return { success: false, error: `Station ${String(restKeep)} is not one this can keep` };
+        // Case 1 gives back the member the slot's was archived under, with
+        // every member under it (RS-FX4).
+        const back = kept ? picked! : mockRecordTop(members, rep, slot);
+        // What every line ends up with (V-1): the lines that come off
+        // (the slot's and those of the station it comes back with, or with
+        // `kept` every other one, together on the chosen record's station)
+        // and the lines that stay on the kept station; each shows the
+        // station it is on by that station's name.
+        const offLines = kept ? others : mockSubtree(members, rep, back);
+        const stayLines = members.filter((m) => !offLines.includes(m));
+        const result = (m: MockStationRef, comesOff: boolean) => {
+          const group = comesOff ? offLines : stayLines;
+          const on = comesOff ? back : rep;
+          return {
+            line_id: m.line_id,
+            name: mockStationName(on.line_id, on.station_index),
+            station_id: mockStationId(on.line_id, on.station_index),
+            comes_off: comesOff,
+            joined_with: group.filter((o) => o !== m).map((o) => o.line_id),
+          };
+        };
+        const comment = mockStationComments[mockSlotKey(back)];
+        const record = (m: MockStationRef) => ({
+          id: mockStationId(m.line_id, m.station_index),
+          name: mockStationName(m.line_id, m.station_index),
+          home_line: m.line_id,
+        });
+        // The station that comes back is shown anew on the lines that come
+        // off; it is native on its own line only (the others come off with
+        // it as records, foreign slots), so a name a native slot of that
+        // line shows another station by collides (N8, RS-FX5), and rule L
+        // letters the station new on the line.
+        const collisions = mockCollisions(
+          junctions,
+          (currentProject?.loop_closures ?? []) as MockArchivedClosure[],
+          record(back),
+          offLines.filter((m) => m.line_id === back.line_id).map((m) => m.line_id),
+          new Set(offLines.map(mockSlotKey)),
+          true,
+        );
+        return {
+          name: mockStationName(back.line_id, back.station_index),
+          station_id: mockStationId(back.line_id, back.station_index),
+          restored: true,
+          kept,
+          lines: members.map((m) => result(m, offLines.includes(m))),
+          ...(comment !== undefined ? { comment } : {}),
+          together: kept ? [] : offLines.filter((m) => m !== slot).map((m) => m.line_id),
+          rest_choices: kept && choices.length > 1 ? choices.map(record) : [],
+          ...(kept && choices.length > 1 ? { rest_default: record(choices[0]!).id } : {}),
+          collisions,
+          // No promotion and no closure end moves in the mock.
+          shown_elsewhere: [],
+          comments_hidden: [],
+        };
+      };
+      /** The project as the wire sends it: `station_merges` derived as star
+       *  pairs (the stored pairs stay the mock's own bookkeeping). */
+      const withWireMerges = <
+        P extends { lines?: unknown[]; station_merges?: unknown[]; created_at?: string } | null,
+      >(
+        project: P,
+      ): P => {
+        if (!project) return project;
+        const junctions = mockJunctions(
+          (project.lines ?? []) as Array<{ id: number }>,
+          (project.station_merges ?? []) as Array<{ station_a: MockStationRef; station_b: MockStationRef }>,
+        );
+        return { ...project, station_merges: mockStarMerges(junctions, project.created_at) };
+      };
       (window as unknown as Record<string, unknown>).__MOCK_SET_STATION_NAME__ = (
-        sectionId: number,
+        lineId: number,
         stationIndex: number,
         name: string | null,
       ) => {
-        const key = `${sectionId}:${stationIndex}`;
+        const key = `${lineId}:${stationIndex}`;
         if (name === null) delete mockStationNames[key];
         else mockStationNames[key] = name;
       };
-      // Mirrors Rust `sanitize_station_name`: drop control / bidi characters (a
-      // whitespace control becomes a space), trim, clamp to 256 chars; empty ->
-      // null, which removes the name.
-      const mockSanitizeStationName = (raw: string | null | undefined): string | null => {
-        if (raw == null) return null;
-        let cleaned = '';
-        for (const ch of raw) {
-          const cp = ch.codePointAt(0) ?? 0;
-          const unsafe =
-            cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0xfffe || cp === 0xffff ||
-            cp === 0x061c || cp === 0x200e || cp === 0x200f ||
-            (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069);
-          if (!unsafe) cleaned += ch;
-          else if (/\s/.test(ch)) cleaned += ' ';
-        }
-        const trimmed = Array.from(cleaned.trim()).slice(0, 256).join('').trimEnd();
-        return trimmed === '' ? null : trimmed;
-      };
-      // Mirrors the Rust station setters' validation (`write_station_name`,
-      // `set_station_comment`): the section must exist and the index must be at
-      // most its shot count. Null when the ref is fine (or no project is loaded).
-      const mockStationRefError = (
-        ref: { section_id: number; station_index: number } | undefined,
-      ): string | null => {
-        if (!ref) return 'Missing station';
-        if (!currentProject) return null;
-        const section = (currentProject.sections as Array<{ id: number; shots: unknown[] }>).find(
-          (s) => s.id === ref.section_id,
-        );
-        if (!section) return `Section ${ref.section_id} not found`;
-        if (ref.station_index > section.shots.length) {
-          return `Station index ${ref.station_index} out of range (section has ${section.shots.length + 1} stations)`;
-        }
-        return null;
+      // The backend derives `is_aligned` from the geometry (a snap or a tie is
+      // aligned); the mock creates every closure unaligned, so a spec that
+      // needs an aligned one flips it here, then refreshes the project state.
+      (window as unknown as Record<string, unknown>).__MOCK_SET_CLOSURE_ALIGNED__ = (
+        closureId: number | bigint,
+        aligned: boolean,
+      ): boolean => {
+        const closures = (currentProject?.loop_closures ?? []) as Array<{ id: bigint; is_aligned: boolean }>;
+        const closure = closures.find((c) => c.id === BigInt(closureId));
+        if (!closure) return false;
+        closure.is_aligned = aligned;
+        return true;
       };
 
       // Track last export_image call for test assertions
@@ -950,31 +1713,17 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       // so list_recent_projects reflects renames within a test.
       const recentNameOverrides: Record<string, string> = {};
 
-      // Structural-integrity issues returned by check_project_integrity. Tests
-      // seed these via __MOCK_SET_INTEGRITY_ISSUES__; repair fixes all but the
-      // trailing `mockIntegrityRemaining` detect-only issues.
-      let mockIntegrityIssues: string[] = [];
-      let mockIntegrityRemaining = 0;
-      // Whether the seeded issues block saving (unresolvable cross-references).
-      // Default false so the banner stays dismissable in existing tests.
-      let mockIntegritySaveBlocked = false;
-      (window as unknown as Record<string, unknown>).__MOCK_SET_INTEGRITY_ISSUES__ = (
-        issues: string[]
-      ) => {
-        mockIntegrityIssues = Array.isArray(issues) ? issues : [];
-      };
-      (window as unknown as Record<string, unknown>).__MOCK_SET_INTEGRITY_SAVE_BLOCKED__ = (
-        blocked: boolean
-      ) => {
-        mockIntegritySaveBlocked = !!blocked;
-      };
-      // Seed how many of the issues are detect-only (survive repair), so tests
-      // can exercise the "N need manual attention" path.
-      (window as unknown as Record<string, unknown>).__MOCK_SET_INTEGRITY_REMAINING__ = (
-        n: number
-      ) => {
-        mockIntegrityRemaining = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
-      };
+      // Restore an earlier copy (list_backups / restore_from_backup), as the
+      // backend answers them: every project has the 0.6.0 original its first
+      // save kept; a restore keeps the replaced file as
+      // `<project>.stalx.pre-restore`, which the next listing offers first
+      // (newest first). Restores are recorded for assertions. Specs that need
+      // another list still override through __MOCK_IPC_OVERRIDES__.
+      const restoredAt: Record<string, string> = {};
+      const restoreCalls: Array<{ projectPath: string; backupPath: string }> = [];
+      (window as unknown as Record<string, unknown>).__MOCK_GET_RESTORE_CALLS__ = () => [...restoreCalls];
+      const fileNameOf = (path: string): string => path.split(/[\\/]/).pop() ?? path;
+      const preRestoreNameOf = (path: string): string => `${fileNameOf(path).replace(/\.[^.]*$/, '')}.stalx.pre-restore`;
 
       // [#473] Whether the loaded project's undo/redo history was unreadable and
       // discarded. Default false - every existing spec opens a project whose
@@ -986,14 +1735,69 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       // that the post-load effect has actually run, the assertion is satisfied by the
       // effect not having happened yet and can never fail.
       let mockHistoryDiscardedCalls = 0;
+      // Whether that history was an earlier version's (compact undo entries). Seeded by
+      // __MOCK_SET_HISTORY_DISCARDED__'s second argument.
+      let mockHistoryDiscardedEarlier = false;
       (window as unknown as Record<string, unknown>).__MOCK_SET_HISTORY_DISCARDED__ = (
-        discarded: boolean
+        discarded: boolean,
+        earlierVersion = false
       ) => {
         mockHistoryDiscarded = !!discarded;
+        mockHistoryDiscardedEarlier = !!discarded && !!earlierVersion;
         mockHistoryDiscardedCalls = 0;
       };
       (window as unknown as Record<string, unknown>).__MOCK_HISTORY_DISCARDED_CALLS__ = () =>
         mockHistoryDiscardedCalls;
+
+      // `.stalx` v2 file status (plan 6.4, 6.5, 7.2.10). All default to the
+      // ordinary case (an editable file nobody else touched, no conversion), so
+      // no existing spec sees a banner or a save prompt it did not ask for.
+      // - __MOCK_SET_EXTERNALLY_MODIFIED__(true): the next saves to the open
+      //   file are refused with `EXTERNALLY_MODIFIED: ...`, as the guard does,
+      //   until `save_project_overwriting` writes over it (or the spec clears it).
+      //   `'missing'` instead: the file was moved or deleted, so the refusal
+      //   carries `FILE_MISSING` and `reload_project_full_binary` refuses
+      //   with the session kept. `'exists'`: a first save found a file at its
+      //   path, so the refusal carries `FILE_EXISTS`.
+      // - __MOCK_SET_READ_ONLY_REASON__(text): the file was made with a newer
+      //   Stalagmight; `project_read_only_reason` answers `text`, saves are
+      //   refused with `READ_ONLY_FILE: ...`.
+      // - __MOCK_SET_CONVERSION_NOTICE__(view): the next `take_conversion_notice`
+      //   hands `view` (a ConversionNoticeView) over, once; a view without
+      //   `change_parts` / `detail_parts` (RS-PROSE) gets them empty and
+      //   index-aligned, as the backend always sends them.
+      // - __MOCK_SET_LEGACY_ORIGIN__(true): the open project came from a 0.6.0
+      //   file, so its next successful save converts it and says so
+      //   (`legacy_converted`: `saved` to the open file, `saved_as_new_file`
+      //   elsewhere), once, as the backend does; until then
+      //   `project_file_is_legacy` answers true (the status bar's old format).
+      let mockExternallyModified: boolean | 'missing' | 'exists' = false;
+      let mockReadOnlyReason: string | null = null;
+      let mockConversionNotice: unknown = null;
+      let mockLegacyOrigin = false;
+      let mockBackendDirty = false;
+      const mockSaveCalls: Array<{ command: string; path: string | null }> = [];
+      (window as unknown as Record<string, unknown>).__MOCK_SET_EXTERNALLY_MODIFIED__ = (on: boolean | 'missing' | 'exists') => {
+        mockExternallyModified = on === 'missing' || on === 'exists' ? on : !!on;
+      };
+      (window as unknown as Record<string, unknown>).__MOCK_SET_READ_ONLY_REASON__ = (reason: string | null) => {
+        mockReadOnlyReason = reason;
+      };
+      (window as unknown as Record<string, unknown>).__MOCK_SET_CONVERSION_NOTICE__ = (notice: unknown) => {
+        const view = notice as { changes?: unknown[]; details?: unknown[] } | null;
+        mockConversionNotice =
+          view && typeof view === 'object'
+            ? {
+                change_parts: (view.changes ?? []).map(() => []),
+                detail_parts: (view.details ?? []).map(() => []),
+                ...view,
+              }
+            : notice;
+      };
+      (window as unknown as Record<string, unknown>).__MOCK_SET_LEGACY_ORIGIN__ = (on: boolean) => {
+        mockLegacyOrigin = !!on;
+      };
+      (window as unknown as Record<string, unknown>).__MOCK_GET_SAVE_CALLS__ = () => [...mockSaveCalls];
 
       // Expose currentProject setter for E2E tests (allows injecting test fixtures)
       (window as unknown as Record<string, unknown>).__E2E_MOCKS__ = {
@@ -1009,8 +1813,18 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       const mockDisplaySettings: Record<string, string> = {
         showStations: 'true',
         showShots: 'true',
-        showSectionNames: 'true',
+        showLineNames: 'true',
         showDepthGradient: 'false',
+      };
+      // The hidden Sections (#327) as the backend reads them back on load: the
+      // stored JSON array, anything unreadable as none.
+      const mockHiddenSections = (): number[] => {
+        try {
+          const parsed: unknown = JSON.parse(mockDisplaySettings.hiddenSections ?? '[]');
+          return Array.isArray(parsed) ? parsed.filter((v): v is number => typeof v === 'number') : [];
+        } catch {
+          return [];
+        }
       };
 
       interface MockGpxPoint {
@@ -1077,7 +1891,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       const buildMockTmlShot = (
         id: number,
         fromId: number,
-        section: string,
+        line: string,
         depth: number,
         overrides: Partial<TmlWire<TmlShot>> = {}
       ): TmlWire<TmlShot> => ({
@@ -1101,7 +1915,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         latitude: 0,
         longitude: 0,
         closure_to_id: 0,
-        section,
+        line,
         ...overrides,
       });
 
@@ -1112,22 +1926,22 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       // shot lists, including Closure/excluded rows). The real START-target
       // fallback is not modeled - this fixture has no START shots.
       const deriveTmlClosures = (
-        sections: TmlWire<TmlFile>['sections']
+        lines: TmlWire<TmlFile>['lines']
       ): TmlWire<TmlFile>['closures'] => {
         const idToRawLoc = new Map<number, [number, number]>();
-        sections.forEach((section, si) =>
-          section.shots.forEach((shot, idx) => idToRawLoc.set(shot.id, [si, idx]))
+        lines.forEach((line, si) =>
+          line.shots.forEach((shot, idx) => idToRawLoc.set(shot.id, [si, idx]))
         );
         const closures: TmlWire<TmlFile>['closures'] = [];
-        sections.forEach((section, si) =>
-          section.shots.forEach((shot, idx) => {
+        lines.forEach((line, si) =>
+          line.shots.forEach((shot, idx) => {
             if (shot.shot_type !== 'Closure' || shot.closure_to_id < 0) return;
             const to = idToRawLoc.get(shot.closure_to_id);
             if (to) {
               closures.push({
-                from_section_index: si,
+                from_line_index: si,
                 from_station_index: idx,
-                to_section_index: to[0],
+                to_line_index: to[0],
                 to_station_index: to[1],
               });
             }
@@ -1169,7 +1983,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 },
               }
             : {};
-        const sections: TmlWire<TmlFile>['sections'] = [
+        const lines: TmlWire<TmlFile>['lines'] = [
           {
             name: 'Main Line',
             shots: [
@@ -1218,8 +2032,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           use_magnetic_azimuth: true,
           first_start_absolute_elevation: 0,
           geo_coding: null,
-          sections,
-          closures: deriveTmlClosures(sections),
+          lines,
+          closures: deriveTmlClosures(lines),
         };
       };
 
@@ -1261,12 +2075,290 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         'close_project', 'save_project', 'speleodb_done', 'speleodb_release_lock',
         // A project switch / quit settles the open project's lock first.
         'speleodb_settle_open_lock',
-        'speleodb_discard_cached_copy', 'speleodb_logout', 'speleodb_login',
+        'speleodb_discard_cached_copy', 'speleodb_logout', 'speleodb_login', 'speleodb_check_login',
         'install_app_update_and_restart',
         // Home's remove-copy prompt and Settings' purge: specs assert the consent
         // flag each one carried.
         'speleodb_remove_cached_copy', 'speleodb_purge_cached_copies', 'speleodb_open_project',
+        // The save prompt's "Use the file's version": one reload, never a close first.
+        'reload_project_full_binary',
       ]);
+
+      type MockBinaryPackInput = {
+        loadingId: number;
+        project: {
+          id?: number; name?: string; location?: string | null;
+          created_at?: string; modified_at?: string; file_path?: string | null;
+          next_line_id?: number; next_closure_id?: number;
+          lines: Array<{
+            id: number; name?: string | null; surveyor?: string | null;
+            date?: string | null; color?: string; direction?: string; quality?: number;
+            azimuth_reference?: unknown | null;
+            cave_section_id?: number | null;
+            shots?: Array<{
+              id: number; azimuth_in?: number; azimuth_out?: number;
+              length?: number; depth_in?: number; depth_out?: number;
+              pitch_in?: number | null; pitch_out?: number | null;
+              left?: number | null; right?: number | null;
+              up?: number | null; down?: number | null;
+              temperature?: number | null;
+              comment?: string | null;
+              kind?: string;
+              marker_index?: number | null;
+              credit?: MockCredit;
+            }>;
+          }>;
+          station_merges?: unknown[]; zero_datums?: unknown[];
+          loop_closures?: unknown[];
+          validation?: Record<string, number>;
+          surface_elevation?: number | null;
+          default_azimuth_reference?: unknown | null;
+          cave_sections?: Array<{ id: number; name: string; color: string }>;
+          next_cave_section_id?: number;
+          imported_file_hashes?: string[];
+          imported_line_hashes?: string[];
+        };
+        stations: Array<{
+          station_ref: { line_id: number; station_index: number };
+          coordinates?: { x: number; y: number; z: number };
+          is_zero_datum?: boolean;
+          gps_coordinates?: unknown | null;
+          merged_with?: unknown[];
+          closures_with?: unknown[];
+          comment?: string | null;
+          name?: string | null;
+          id?: number;
+          archived?: unknown[];
+          shown?: unknown;
+        }>;
+        stats: Record<string, unknown>;
+        warnings: unknown[];
+        displaySettings: Record<string, unknown>;
+        frozen_shots?: unknown[];
+      };
+
+      const packBinaryEnvelope = (jsonResult: MockBinaryPackInput): number[] => {
+        const totalShots = jsonResult.project.lines.reduce(
+          (n, s) => n + (s.shots?.length ?? 0),
+          0,
+        );
+        const SHOT_FLOAT_STRIDE = 48;
+        const SHOT_UINT_STRIDE = 12;
+        const shotsFloats = new Uint8Array(totalShots * SHOT_FLOAT_STRIDE);
+        const shotsUints = new Uint8Array(totalShots * SHOT_UINT_STRIDE);
+        const shotsFlags = new Uint8Array(totalShots);
+        const shotsFloatsView = new DataView(shotsFloats.buffer);
+        const shotsUintsView = new DataView(shotsUints.buffer);
+        const linesMeta: Array<Record<string, unknown>> = [];
+        const shotComments: Array<[number, string]> = [];
+        const creditPeople: MockPerson[] = [];
+        const personIndex = new Map<string, number>();
+        const internPerson = (p: MockPerson): number => {
+          const key = JSON.stringify([p.name, p.email ?? null]);
+          let idx = personIndex.get(key);
+          if (idx === undefined) {
+            idx = creditPeople.length;
+            creditPeople.push(p);
+            personIndex.set(key, idx);
+          }
+          return idx;
+        };
+        const shotsCreditIdx = new Uint32Array(totalShots).fill(0xffffffff);
+        let anyCredit = false;
+        let shotCursor = 0;
+
+        for (const line of jsonResult.project.lines) {
+          const shot_offset = shotCursor;
+          const shot_count = line.shots?.length ?? 0;
+          const lineCredits: Array<{ surveyors: number[]; explorers: number[]; date: string | null }> = [];
+          const creditKey = new Map<string, number>();
+          for (const shot of line.shots ?? []) {
+            if (shot.credit) {
+              const key = JSON.stringify(shot.credit);
+              let ci = creditKey.get(key);
+              if (ci === undefined) {
+                ci = lineCredits.length;
+                lineCredits.push({
+                  surveyors: shot.credit.surveyors.map(internPerson),
+                  explorers: shot.credit.explorers.map(internPerson),
+                  date: shot.credit.date,
+                });
+                creditKey.set(key, ci);
+              }
+              shotsCreditIdx[shotCursor] = ci;
+              anyCredit = true;
+            }
+            const fOff = shotCursor * SHOT_FLOAT_STRIDE;
+            const nullToNaN = (v: number | null | undefined): number =>
+              v === null || v === undefined ? NaN : v;
+            shotsFloatsView.setFloat32(fOff + 0,  shot.azimuth_in ?? 0, true);
+            shotsFloatsView.setFloat32(fOff + 4,  shot.azimuth_out ?? 0, true);
+            shotsFloatsView.setFloat32(fOff + 8,  shot.length ?? 0, true);
+            shotsFloatsView.setFloat32(fOff + 12, shot.depth_in ?? 0, true);
+            shotsFloatsView.setFloat32(fOff + 16, shot.depth_out ?? 0, true);
+            shotsFloatsView.setFloat32(fOff + 20, nullToNaN(shot.pitch_in), true);
+            shotsFloatsView.setFloat32(fOff + 24, nullToNaN(shot.pitch_out), true);
+            shotsFloatsView.setFloat32(fOff + 28, nullToNaN(shot.left), true);
+            shotsFloatsView.setFloat32(fOff + 32, nullToNaN(shot.right), true);
+            shotsFloatsView.setFloat32(fOff + 36, nullToNaN(shot.up), true);
+            shotsFloatsView.setFloat32(fOff + 40, nullToNaN(shot.down), true);
+            shotsFloatsView.setFloat32(fOff + 44, nullToNaN(shot.temperature), true);
+            const uOff = shotCursor * SHOT_UINT_STRIDE;
+            shotsUintsView.setUint32(uOff + 0, line.id >>> 0, true);
+            shotsUintsView.setUint32(uOff + 4, shot.id >>> 0, true);
+            shotsUintsView.setUint32(
+              uOff + 8,
+              shot.marker_index === null || shot.marker_index === undefined
+                ? 0xffffffff
+                : shot.marker_index >>> 0,
+              true,
+            );
+            shotsFlags[shotCursor] =
+              shot.kind === 'Jump' ? 1 : shot.kind === 'Reference' ? 2 : 0;
+            if (shot.comment) shotComments.push([shotCursor, shot.comment]);
+            shotCursor++;
+          }
+          linesMeta.push({
+            id: line.id,
+            name: line.name ?? null,
+            color: line.color ?? '#888888',
+            direction: line.direction ?? 'Forward',
+            quality: line.quality ?? 1.0,
+            shot_offset,
+            shot_count,
+            next_shot_id: mockShotId(line.id as number, shot_count),
+            azimuth_reference: line.azimuth_reference ?? null,
+            credits: lineCredits,
+            cave_section_id: line.cave_section_id ?? null,
+          });
+        }
+        const shotsCredit = anyCredit
+          ? new Uint8Array(shotsCreditIdx.buffer)
+          : new Uint8Array(0);
+
+        const STATION_FLOAT_STRIDE = 24;
+        const STATION_UINT_STRIDE = 8;
+        const totalStations = jsonResult.stations.length;
+        const stationsFloats = new Uint8Array(totalStations * STATION_FLOAT_STRIDE);
+        const stationsUints = new Uint8Array(totalStations * STATION_UINT_STRIDE);
+        const stationsFlags = new Uint8Array(totalStations);
+        const stationsFloatsView = new DataView(stationsFloats.buffer);
+        const stationsUintsView = new DataView(stationsUints.buffer);
+        const stationGps: Array<[number, unknown]> = [];
+        const stationMergedWith: Array<[number, unknown[]]> = [];
+        const stationClosuresWith: Array<[number, unknown[]]> = [];
+        const stationCommentsArr: Array<[number, string]> = [];
+        const stationNamesArr: Array<[number, string]> = [];
+        const stationArchivedArr: Array<[number, unknown[]]> = [];
+        const stationShownArr: Array<[number, unknown]> = [];
+        const stationsIds = new Uint8Array(totalStations * 4);
+        const stationsIdsView = new DataView(stationsIds.buffer);
+
+        jsonResult.stations.forEach((station, idx) => {
+          const fOff = idx * STATION_FLOAT_STRIDE;
+          stationsFloatsView.setFloat64(fOff + 0,  station.coordinates?.x ?? 0, true);
+          stationsFloatsView.setFloat64(fOff + 8,  station.coordinates?.y ?? 0, true);
+          stationsFloatsView.setFloat64(fOff + 16, station.coordinates?.z ?? 0, true);
+          const uOff = idx * STATION_UINT_STRIDE;
+          stationsUintsView.setUint32(uOff + 0, station.station_ref.line_id >>> 0, true);
+          stationsUintsView.setUint32(uOff + 4, station.station_ref.station_index >>> 0, true);
+          stationsFlags[idx] = station.is_zero_datum ? 1 : 0;
+          if (station.gps_coordinates) stationGps.push([idx, station.gps_coordinates]);
+          if (station.merged_with?.length) stationMergedWith.push([idx, station.merged_with]);
+          if (station.closures_with?.length) stationClosuresWith.push([idx, station.closures_with]);
+          if (station.comment) stationCommentsArr.push([idx, station.comment]);
+          if (station.name) stationNamesArr.push([idx, station.name]);
+          if (station.archived?.length) stationArchivedArr.push([idx, station.archived]);
+          if (station.shown) stationShownArr.push([idx, station.shown]);
+          stationsIdsView.setUint32(idx * 4, (station.id ?? idx) >>> 0, true);
+        });
+
+        const envelope = {
+          version: 9,
+          loading_id: jsonResult.loadingId,
+          is_remote: projectIsRemote,
+          project_header: {
+            name: jsonResult.project.name ?? 'Test Project',
+            location: jsonResult.project.location ?? null,
+            created_at: jsonResult.project.created_at ?? new Date().toISOString(),
+            modified_at: jsonResult.project.modified_at ?? new Date().toISOString(),
+            file_path: jsonResult.project.file_path ?? null,
+            next_line_id: jsonResult.project.next_line_id
+              ?? (linesMeta.length + 1),
+            next_closure_id: jsonResult.project.next_closure_id ?? 1,
+            lines: linesMeta,
+            station_merges: jsonResult.project.station_merges ?? [],
+            zero_datums: jsonResult.project.zero_datums ?? [],
+            loop_closures: jsonResult.project.loop_closures ?? [],
+            station_offsets: [],
+            station_comments_map: [],
+            imported_file_hashes: jsonResult.project.imported_file_hashes ?? [],
+            imported_line_hashes: jsonResult.project.imported_line_hashes ?? [],
+            validation: jsonResult.project.validation ?? {
+              warn_shot_length_min: 0.3,
+              warn_shot_length_max: 50.0,
+              warn_depth_change_per_shot_max: 10.0,
+              warn_azimuth_deviation_max: 30.0,
+              azimuth_diff_threshold: 20.0,
+              pitch_diff_threshold: 10.0,
+              inclination_depth_diff_threshold: 15.0,
+            },
+            surface_elevation: jsonResult.project.surface_elevation ?? null,
+            default_azimuth_reference:
+              jsonResult.project.default_azimuth_reference ?? null,
+            credit_people: creditPeople,
+            cave_sections: jsonResult.project.cave_sections ?? [],
+            next_cave_section_id: jsonResult.project.next_cave_section_id ?? 0,
+          },
+          shot_count: totalShots,
+          shots_floats: shotsFloats,
+          shots_uints: shotsUints,
+          shots_flags: shotsFlags,
+          shot_comments: shotComments,
+          shots_credit: shotsCredit,
+          station_count: totalStations,
+          stations_floats: stationsFloats,
+          stations_uints: stationsUints,
+          stations_flags: stationsFlags,
+          station_gps: stationGps,
+          station_merged_with: stationMergedWith,
+          station_closures_with: stationClosuresWith,
+          station_comments: stationCommentsArr,
+          station_names: stationNamesArr,
+          stations_ids: stationsIds,
+          station_archived: stationArchivedArr,
+          station_shown: stationShownArr,
+          stats: jsonResult.stats,
+          warnings: jsonResult.warnings,
+          display_settings: jsonResult.displaySettings,
+          frozen_shots: jsonResult.frozen_shots ?? [],
+        };
+
+        const MessagePack = (window as unknown as {
+          MessagePack?: { encode: (v: unknown) => Uint8Array };
+        }).MessagePack;
+        if (!MessagePack) {
+          throw new Error(
+            'load_project_full_binary mock: window.MessagePack missing - setupTauriMocks must inject the msgpack UMD',
+          );
+        }
+        // Mock closures store `id`/`closure_id` as JS BigInts while Rust's
+        // rmp_serde writes u64 as standard msgpack integers; convert BigInts
+        // to Numbers before encoding so @msgpack/msgpack never throws on them.
+        const sanitizeBigInts = (value: unknown): unknown => {
+          if (typeof value === 'bigint') return Number(value);
+          if (value === null || typeof value !== 'object' || value instanceof Uint8Array) {
+            return value;
+          }
+          if (Array.isArray(value)) return value.map(sanitizeBigInts);
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+            out[k] = sanitizeBigInts(v);
+          }
+          return out;
+        };
+        return Array.from(MessagePack.encode(sanitizeBigInts(envelope)));
+      };
 
       return function mockCommand(
         cmd: string,
@@ -1308,7 +2400,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 (currentProject as Record<string, unknown>).validation = args.validation;
               }
             }
-            return { success: true, section_ids: [], project: currentProject };
+            return { success: true, line_ids: [], project: currentProject };
           }
 
           case 'set_surface_elevation': {
@@ -1338,7 +2430,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             }
             (currentProject as Record<string, unknown>).surface_elevation =
               typeof elevation === 'number' ? elevation : null;
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
           case 'create_project_full': {
@@ -1348,13 +2440,14 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const savePathArg = (args?.savePath as string | undefined) ?? undefined;
             const saveDirectoryArg = (args?.saveDirectory as string | undefined) ?? undefined;
             const now = new Date().toISOString();
-            sectionCounter = 0;
+            lineCounter = 0;
             const sanitizedName = name.replace(/[^a-zA-Z0-9]/g, '_');
             const resolvedPath = savePathArg
               ?? (saveDirectoryArg
                 ? `${saveDirectoryArg}/${sanitizedName}.stalx`
                 : `/mock/Documents/stalagmight/${sanitizedName}.stalx`);
             projectPath = resolvedPath;
+            mockBackendDirty = false;
 
             currentProject = {
               id: 1,
@@ -1363,11 +2456,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               created_at: now,
               modified_at: now,
               file_path: projectPath,
-              sections: [],
+              lines: [],
               station_merges: [],
               zero_datums: [],
               loop_closures: [],
-              section_offsets: {},
             };
 
             // Return CreateProjectFullResult format
@@ -1376,7 +2468,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               project: currentProject,
               displaySettings: {
                 showStations: true,
-                showSectionNames: true,
+                showLineNames: true,
                 showStationLabels: false,
                 showStationNames: false,
                 showShotData: false,
@@ -1390,6 +2482,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 showSatellite: true,
                 showDepthGradient: false,
                 gridSpacing: 10,
+                // A new project hides no Section (#327).
+                hiddenSections: [],
               },
             };
           }
@@ -1397,17 +2491,18 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'load_project_full': {
             // Consolidated load_project_full command for loading progress feature
             projectPath = (args?.path as string) ?? null;
+            mockBackendDirty = false;
             const now = new Date().toISOString();
-            sectionCounter = 0;
+            lineCounter = 0;
 
             // Generate a consistent loadingId for this load operation
             const loadingId = Date.now();
 
             // Emit progress events (these are received by useLoadingProgress hook)
-            // Phase 1: Opening database
+            // Phase 1: opening the project file
             emitEvent('loading-progress', {
               loadingId,
-              phase: 'opening_database',
+              phase: 'opening_file',
               phaseIndex: 0,
               phaseCount: 8,
               current: null,
@@ -1416,17 +2511,17 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               isIndeterminate: true,
             });
 
-            // Create a project with sections for testing
-            const defaultSections = [
+            // Create a project with lines for testing
+            const defaultLines = [
               {
-                id: ++sectionCounter,
+                id: ++lineCounter,
                 name: 'Mock Tunnel A',
                 surveyor: 'Test Surveyor',
                 date: now.split('T')[0],
                 color: '#4ECDC4',
                 shots: [
-                  { id: mockShotId(sectionCounter, 0), azimuth_in: 45, azimuth_out: 50, length: 10, depth_in: 0, depth_out: -2, kind: 'Normal' },
-                  { id: mockShotId(sectionCounter, 1), azimuth_in: 90, azimuth_out: 95, length: 15, depth_in: -2, depth_out: -5, kind: 'Normal' },
+                  { id: mockShotId(lineCounter, 0), azimuth_in: 45, azimuth_out: 50, length: 10, depth_in: 0, depth_out: -2, kind: 'Normal' },
+                  { id: mockShotId(lineCounter, 1), azimuth_in: 90, azimuth_out: 95, length: 15, depth_in: -2, depth_out: -5, kind: 'Normal' },
                 ],
               },
             ];
@@ -1438,11 +2533,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               created_at: now,
               modified_at: now,
               file_path: projectPath,
-              sections: defaultSections,
+              lines: defaultLines,
               station_merges: [],
               zero_datums: [],
               loop_closures: [],
-              section_offsets: {},
             };
 
             // Phase 2: Loading project data
@@ -1457,44 +2551,52 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               isIndeterminate: false,
             });
 
-            // Generate mock stations from sections
+            // Generate mock stations from lines
             const mockStations: Array<{
-              station_ref: { section_id: number; station_index: number };
+              station_ref: { line_id: number; station_index: number };
               coordinates: { x: number; y: number; z: number };
               is_zero_datum: boolean;
               gps_coordinates: { latitude: number; longitude: number; depth_reference: number } | null;
-              merged_with: Array<{ section_id: number; station_index: number }>;
+              merged_with: Array<{ line_id: number; station_index: number }>;
               // Optional, exactly like the generated `Station` type: the backend
               // omits `closures_with` when empty (#441), so the mock must too -
               // a present-but-empty array is a wire shape the app never sees.
               closures_with?: Array<{
                 closure_id: bigint;
-                station_ref: { section_id: number; station_index: number };
-                via_station: { section_id: number; station_index: number } | null;
+                station_ref: { line_id: number; station_index: number };
+                via_station: { line_id: number; station_index: number } | null;
                 is_transitive: boolean;
               }>;
+              id: number;
+              name: string;
+              archived?: Array<{ id: number; name: string; comment?: string; lines: number[] }>;
+              shown?: { id: number; home_line?: number; foreign: boolean; loop_end: boolean; loop_closure?: bigint };
             }> = [];
 
-            // Collect all section IDs for merged station setup
-            const sectionIds = (currentProject.sections as Array<{ id: number }>).map(s => s.id);
             const currentMerges = (currentProject.station_merges ?? []) as Array<{
-              station_a: { section_id: number; station_index: number };
-              station_b: { section_id: number; station_index: number };
+              station_a: { line_id: number; station_index: number };
+              station_b: { line_id: number; station_index: number };
             }>;
+            const loadJunctions = mockJunctions(
+              currentProject.lines as Array<{ id: number }>,
+              currentMerges,
+            );
             const currentClosures = (currentProject.loop_closures ?? []) as Array<{
               id: bigint;
-              station_a: { section_id: number; station_index: number };
-              station_b: { section_id: number; station_index: number };
+              station_a: { line_id: number; station_index: number };
+              station_b: { line_id: number; station_index: number };
+              archived?: { end: 'a' | 'b' };
             }>;
+            const loadClosureRefs = mockClosureRefs(loadJunctions, currentClosures);
 
             // Build zero_datums lookup for deriving is_zero_datum and gps_coordinates
             const loadDatums = (currentProject.zero_datums ?? []) as Array<{
-              station_ref: { section_id: number; station_index: number };
+              station_ref: { line_id: number; station_index: number };
               gps: { latitude: number; longitude: number; depth_reference: number };
             }>;
 
-            for (const section of currentProject.sections as Array<{ id: number; shots: Array<{ depth_in?: number; depth_out?: number }> }>) {
-              const shots = section.shots ?? [];
+            for (const line of currentProject.lines as Array<{ id: number; shots: Array<{ depth_in?: number; depth_out?: number }> }>) {
+              const shots = line.shots ?? [];
               const depths: number[] = [];
               if (shots.length > 0) {
                 const firstDepth = shots[0]?.depth_in ?? 0;
@@ -1507,73 +2609,30 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               }
 
               for (let i = 0; i < depths.length; i++) {
-                const stationRef = { section_id: section.id, station_index: i };
-                let mergedWith: Array<{ section_id: number; station_index: number }> = currentMerges
-                  .flatMap((merge) => {
-                    const isA =
-                      merge.station_a.section_id === stationRef.section_id &&
-                      merge.station_a.station_index === stationRef.station_index;
-                    const isB =
-                      merge.station_b.section_id === stationRef.section_id &&
-                      merge.station_b.station_index === stationRef.station_index;
-                    if (isA) return [merge.station_b];
-                    if (isB) return [merge.station_a];
-                    return [];
-                  });
-
-                const sectionIndex = sectionIds.indexOf(section.id);
-                const isLastStation = i === depths.length - 1;
-                const isFirstStation = i === 0;
-
-                // Backward-compatible fallback used by legacy tests when no explicit merges are configured.
-                if (mergedWith.length === 0 && currentMerges.length === 0) {
-                  if (sectionIndex === 0 && isLastStation && sectionIds.length > 1) {
-                    mergedWith = [{ section_id: sectionIds[1]!, station_index: 0 }];
-                  }
-                  if (sectionIndex === 1 && isFirstStation && sectionIds.length > 1) {
-                    const firstSection = currentProject.sections[0] as { shots: unknown[] } | undefined;
-                    const firstSectionLastStationIndex = firstSection ? (firstSection.shots?.length ?? 0) : 0;
-                    mergedWith = [{ section_id: sectionIds[0]!, station_index: firstSectionLastStationIndex }];
-                  }
-                }
+                const stationRef = { line_id: line.id, station_index: i };
+                const identity = mockSlotIdentity(loadJunctions, stationRef, currentClosures);
 
                 // Derive is_zero_datum and gps_coordinates from project zero_datums
                 const loadDatum = loadDatums.find(
-                  (d) => d.station_ref.section_id === section.id && d.station_ref.station_index === i
+                  (d) => d.station_ref.line_id === line.id && d.station_ref.station_index === i
                 );
-                const closuresWith = currentClosures.flatMap((closure) => {
-                  const isA =
-                    closure.station_a.section_id === stationRef.section_id &&
-                    closure.station_a.station_index === stationRef.station_index;
-                  const isB =
-                    closure.station_b.section_id === stationRef.section_id &&
-                    closure.station_b.station_index === stationRef.station_index;
-                  if (isA) {
-                    return [{
-                      closure_id: closure.id,
-                      station_ref: closure.station_b,
-                      via_station: null,
-                      is_transitive: false,
-                    }];
-                  }
-                  if (isB) {
-                    return [{
-                      closure_id: closure.id,
-                      station_ref: closure.station_a,
-                      via_station: null,
-                      is_transitive: false,
-                    }];
-                  }
-                  return [];
-                });
+                const closuresWith = loadClosureRefs.get(mockSlotKey(stationRef)) ?? [];
 
                 mockStations.push({
                   station_ref: stationRef,
                   coordinates: { x: i * 10, y: 0, z: depths[i] ?? 0 },
                   is_zero_datum: !!loadDatum,
                   gps_coordinates: loadDatum ? loadDatum.gps : null,
-                  merged_with: mergedWith,
+                  merged_with: identity.merged_with,
                   ...(closuresWith.length > 0 ? { closures_with: closuresWith } : {}),
+                  ...(identity.comment !== undefined ? { comment: identity.comment } : {}),
+                  // Station identity: a junction's slots share one Station ID;
+                  // each shows the name its own line knows it by (the station
+                  // graph's wire, plan 9.2 and 5.3 per line).
+                  id: identity.id,
+                  name: identity.name,
+                  ...(identity.archived !== undefined ? { archived: identity.archived } : {}),
+                  ...(identity.shown !== undefined ? { shown: identity.shown } : {}),
                 });
               }
             }
@@ -1603,8 +2662,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             });
 
             // Surveyed length leaves out Reference shots, as the backend does (#689).
-            const shotLengths = defaultSections.flatMap((section) =>
-              (section.shots ?? [])
+            const shotLengths = defaultLines.flatMap((line) =>
+              (line.shots ?? [])
                 .filter((shot: { kind?: string }) => shot.kind !== 'Reference')
                 .map((shot: { length?: number }) => shot.length ?? 0)
             );
@@ -1614,27 +2673,28 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const depthValues = mockStations.map((station) => station.coordinates.z);
             const minDepth = depthValues.length > 0 ? Math.min(...depthValues) : 0;
             const maxDepth = depthValues.length > 0 ? Math.max(...depthValues) : 0;
-            const shotCount = defaultSections.reduce((count, section) => count + (section.shots?.length ?? 0), 0);
+            const shotCount = defaultLines.reduce((count, line) => count + (line.shots?.length ?? 0), 0);
 
             // Return LoadProjectFullResult format
             return {
               loadingId,
-              project: withShotCredit(currentProject),
+              project: withWireMerges(withShotCredit(currentProject)),
               stations: mockStations,
               stats: {
-                section_count: currentProject.sections.length,
+                line_count: currentProject.lines.length,
                 shot_count: shotCount,
                 total_length: totalLength,
                 min_depth: minDepth,
                 max_depth: maxDepth,
                 station_count: mockStations.length,
+                junction_count: 0,
                 loop_count: 0,
                 penetration_distance: totalLength,
               },
               warnings: [],
               displaySettings: {
                 showStations: true,
-                showSectionNames: true,
+                showLineNames: true,
                 showStationLabels: false,
                 showStationNames: false,
                 showShotData: false,
@@ -1648,315 +2708,85 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 showSatellite: true,
                 showDepthGradient: false,
                 gridSpacing: 10,
+                // The Sections hidden on the map (#327), as save_display_setting stored them.
+                hiddenSections: mockHiddenSections(),
               },
             };
           }
 
           case 'load_project_full_binary': {
-            // Mirror the binary IPC wire format that the Rust backend
-            // emits from `src-tauri/src/core/load_binary.rs::encode`:
-            // build the same JSON fixture the legacy `load_project_full`
-            // case produces, pack shots / stations into Uint8Array byte
-            // buffers, msgpack-encode the BinaryEnvelope, and return
-            // bytes as a number array (the frontend's `Array.isArray`
-            // fallback in loadProjectBinary.ts converts that to a real
-            // Uint8Array). The msgpack UMD was injected by the wrapping
-            // setupTauriMocks before this script ran, so
-            // `window.MessagePack.encode` is available synchronously.
-            const jsonResult = mockHandler('load_project_full', args) as {
-              loadingId: number;
-              project: {
-                id?: number; name?: string; location?: string | null;
-                created_at?: string; modified_at?: string; file_path?: string | null;
-                next_section_id?: number; next_closure_id?: number;
-                sections: Array<{
-                  id: number; name?: string | null; surveyor?: string | null;
-                  date?: string | null; color?: string; direction?: string; quality?: number;
-                  // The section's north reference (#438); undefined until an
-                  // importer declares one.
-                  azimuth_reference?: unknown | null;
-                  shots?: Array<{
-                    id: number; azimuth_in?: number; azimuth_out?: number;
-                    length?: number; depth_in?: number; depth_out?: number;
-                    pitch_in?: number | null; pitch_out?: number | null;
-                    left?: number | null; right?: number | null;
-                    up?: number | null; down?: number | null;
-                    temperature?: number | null;
-                    comment?: string | null;
-                    kind?: string;
-                    marker_index?: number | null;
-                    credit?: MockCredit;
-                  }>;
-                }>;
-                station_merges?: unknown[]; zero_datums?: unknown[];
-                loop_closures?: unknown[]; section_offsets?: Record<string, [number, number]>;
-                // Present once `update_project_settings` has stored per-project
-                // thresholds on the mock project (#57).
-                validation?: Record<string, number>;
-                // Entrance elevation (#431); undefined until an import sets it.
-                surface_elevation?: number | null;
-                // The project-level north reference (#438); undefined until one
-                // is declared.
-                default_azimuth_reference?: unknown | null;
-              };
-              stations: Array<{
-                station_ref: { section_id: number; station_index: number };
-                coordinates?: { x: number; y: number; z: number };
-                is_zero_datum?: boolean;
-                gps_coordinates?: unknown | null;
-                merged_with?: unknown[];
-                closures_with?: unknown[];
-                comment?: string | null;
-                name?: string | null;
-              }>;
-              stats: Record<string, unknown>;
-              warnings: unknown[];
-              displaySettings: Record<string, unknown>;
-            };
-
-            const totalShots = jsonResult.project.sections.reduce(
-              (n, s) => n + (s.shots?.length ?? 0),
-              0,
-            );
-            const SHOT_FLOAT_STRIDE = 48;
-            const SHOT_UINT_STRIDE = 12;
-            const shotsFloats = new Uint8Array(totalShots * SHOT_FLOAT_STRIDE);
-            const shotsUints = new Uint8Array(totalShots * SHOT_UINT_STRIDE);
-            const shotsFlags = new Uint8Array(totalShots);
-            const shotsFloatsView = new DataView(shotsFloats.buffer);
-            const shotsUintsView = new DataView(shotsUints.buffer);
-            const sectionsMeta: Array<Record<string, unknown>> = [];
-            const shotComments: Array<[number, string]> = [];
-            // Binary wire v7: one project-wide people table, each section's
-            // distinct credits as indices into it, one u32 per shot (empty
-            // buffer when no shot is credited) - `load_binary.rs::encode`.
-            const creditPeople: MockPerson[] = [];
-            const personIndex = new Map<string, number>();
-            const internPerson = (p: MockPerson): number => {
-              const key = JSON.stringify([p.name, p.email ?? null]);
-              let idx = personIndex.get(key);
-              if (idx === undefined) {
-                idx = creditPeople.length;
-                creditPeople.push(p);
-                personIndex.set(key, idx);
-              }
-              return idx;
-            };
-            const shotsCreditIdx = new Uint32Array(totalShots).fill(0xffffffff);
-            let anyCredit = false;
-            let shotCursor = 0;
-
-            for (const section of jsonResult.project.sections) {
-              const shot_offset = shotCursor;
-              const shot_count = section.shots?.length ?? 0;
-              const sectionCredits: Array<{ surveyors: number[]; explorers: number[]; date: string | null }> = [];
-              const creditKey = new Map<string, number>();
-              for (const shot of section.shots ?? []) {
-                if (shot.credit) {
-                  const key = JSON.stringify(shot.credit);
-                  let ci = creditKey.get(key);
-                  if (ci === undefined) {
-                    ci = sectionCredits.length;
-                    sectionCredits.push({
-                      surveyors: shot.credit.surveyors.map(internPerson),
-                      explorers: shot.credit.explorers.map(internPerson),
-                      date: shot.credit.date,
-                    });
-                    creditKey.set(key, ci);
-                  }
-                  shotsCreditIdx[shotCursor] = ci;
-                  anyCredit = true;
-                }
-                const fOff = shotCursor * SHOT_FLOAT_STRIDE;
-                const nullToNaN = (v: number | null | undefined): number =>
-                  v === null || v === undefined ? NaN : v;
-                shotsFloatsView.setFloat32(fOff + 0,  shot.azimuth_in ?? 0, true);
-                shotsFloatsView.setFloat32(fOff + 4,  shot.azimuth_out ?? 0, true);
-                shotsFloatsView.setFloat32(fOff + 8,  shot.length ?? 0, true);
-                shotsFloatsView.setFloat32(fOff + 12, shot.depth_in ?? 0, true);
-                shotsFloatsView.setFloat32(fOff + 16, shot.depth_out ?? 0, true);
-                shotsFloatsView.setFloat32(fOff + 20, nullToNaN(shot.pitch_in), true);
-                shotsFloatsView.setFloat32(fOff + 24, nullToNaN(shot.pitch_out), true);
-                shotsFloatsView.setFloat32(fOff + 28, nullToNaN(shot.left), true);
-                shotsFloatsView.setFloat32(fOff + 32, nullToNaN(shot.right), true);
-                shotsFloatsView.setFloat32(fOff + 36, nullToNaN(shot.up), true);
-                shotsFloatsView.setFloat32(fOff + 40, nullToNaN(shot.down), true);
-                shotsFloatsView.setFloat32(fOff + 44, nullToNaN(shot.temperature), true);
-                const uOff = shotCursor * SHOT_UINT_STRIDE;
-                shotsUintsView.setUint32(uOff + 0, section.id >>> 0, true);
-                shotsUintsView.setUint32(uOff + 4, shot.id >>> 0, true);
-                shotsUintsView.setUint32(
-                  uOff + 8,
-                  shot.marker_index === null || shot.marker_index === undefined
-                    ? 0xffffffff
-                    : shot.marker_index >>> 0,
-                  true,
-                );
-                // Binary wire v3: bits 0-1 carry the ShotKind discriminant (#27).
-                shotsFlags[shotCursor] =
-                  shot.kind === 'Jump' ? 1 : shot.kind === 'Reference' ? 2 : 0;
-                if (shot.comment) shotComments.push([shotCursor, shot.comment]);
-                shotCursor++;
-              }
-              sectionsMeta.push({
-                id: section.id,
-                name: section.name ?? null,
-                color: section.color ?? '#888888',
-                direction: section.direction ?? 'Forward',
-                quality: section.quality ?? 1.0,
-                shot_offset,
-                shot_count,
-                // The band this section's shot ids actually live in - a flat
-                // cursor here would advertise an id the backend could never mint.
-                next_shot_id: mockShotId(section.id as number, shot_count),
-                // This section's own north reference (#438); `null` inherits the
-                // project default above, which is what a section that declares
-                // nothing carries on disk.
-                azimuth_reference: section.azimuth_reference ?? null,
-                credits: sectionCredits,
-              });
-            }
-            const shotsCredit = anyCredit
-              ? new Uint8Array(shotsCreditIdx.buffer)
-              : new Uint8Array(0);
-
-            const STATION_FLOAT_STRIDE = 24;
-            const STATION_UINT_STRIDE = 8;
-            const totalStations = jsonResult.stations.length;
-            const stationsFloats = new Uint8Array(totalStations * STATION_FLOAT_STRIDE);
-            const stationsUints = new Uint8Array(totalStations * STATION_UINT_STRIDE);
-            const stationsFlags = new Uint8Array(totalStations);
-            const stationsFloatsView = new DataView(stationsFloats.buffer);
-            const stationsUintsView = new DataView(stationsUints.buffer);
-            const stationGps: Array<[number, unknown]> = [];
-            const stationMergedWith: Array<[number, unknown[]]> = [];
-            const stationClosuresWith: Array<[number, unknown[]]> = [];
-            const stationCommentsArr: Array<[number, string]> = [];
-            const stationNamesArr: Array<[number, string]> = [];
-
-            jsonResult.stations.forEach((station, idx) => {
-              const fOff = idx * STATION_FLOAT_STRIDE;
-              stationsFloatsView.setFloat64(fOff + 0,  station.coordinates?.x ?? 0, true);
-              stationsFloatsView.setFloat64(fOff + 8,  station.coordinates?.y ?? 0, true);
-              stationsFloatsView.setFloat64(fOff + 16, station.coordinates?.z ?? 0, true);
-              const uOff = idx * STATION_UINT_STRIDE;
-              stationsUintsView.setUint32(uOff + 0, station.station_ref.section_id >>> 0, true);
-              stationsUintsView.setUint32(uOff + 4, station.station_ref.station_index >>> 0, true);
-              stationsFlags[idx] = station.is_zero_datum ? 1 : 0;
-              if (station.gps_coordinates) stationGps.push([idx, station.gps_coordinates]);
-              if (station.merged_with?.length) stationMergedWith.push([idx, station.merged_with]);
-              if (station.closures_with?.length) stationClosuresWith.push([idx, station.closures_with]);
-              if (station.comment) stationCommentsArr.push([idx, station.comment]);
-              if (station.name) stationNamesArr.push([idx, station.name]);
-            });
-
-            const envelope = {
-              // Must match `core/load_binary.rs::BINARY_FORMAT_VERSION` and
-              // `EXPECTED_VERSION` in `src/utils/loadProjectBinary.ts`; the
-              // binaryFormatVersion tripwire pins the other two to each other.
-              // Bumped from 3 to 4 when Ariane collaboration mode was removed:
-              // the header no longer carries a `collab` field; 4 to 5 for the
-              // #438 north references (a project-level default plus one per
-              // section header); 6 to 7 for per-shot survey credit.
-              version: 7,
-              loading_id: jsonResult.loadingId,
-              // Added to the envelope at v3 alongside the ShotKind bits
-              // (`load_binary.rs`): the decoder reads it unvalidated, so omitting
-              // it here made every mocked load resolve `isRemote: undefined` and
-              // open the SpeleoDB read-only gate. The version tripwire pins the
-              // NUMBER, not the field set, so it stayed green.
-              is_remote: projectIsRemote,
-              project_header: {
-                name: jsonResult.project.name ?? 'Test Project',
-                location: jsonResult.project.location ?? null,
-                created_at: jsonResult.project.created_at ?? new Date().toISOString(),
-                modified_at: jsonResult.project.modified_at ?? new Date().toISOString(),
-                file_path: jsonResult.project.file_path ?? null,
-                next_section_id: jsonResult.project.next_section_id
-                  ?? (sectionsMeta.length + 1),
-                next_closure_id: jsonResult.project.next_closure_id ?? 1,
-                sections: sectionsMeta,
-                station_merges: jsonResult.project.station_merges ?? [],
-                zero_datums: jsonResult.project.zero_datums ?? [],
-                loop_closures: jsonResult.project.loop_closures ?? [],
-                section_offsets: sectionOffsetPairs(jsonResult.project.section_offsets),
-                // The mock has no `station_offsets` state: no mocked command ever
-                // writes one, so there is nothing for a reverse to mirror either
-                // (the backend's `for_each_station_ref` does mirror them). Give
-                // one a home here and `reverse_section` must mirror it too.
-                station_offsets: [],
-                station_comments_map: [],
-                imported_file_hashes: [],
-                imported_section_hashes: [],
-                // Per-project validation thresholds (#57), sourced like every
-                // sibling above: whatever `update_project_settings` last stored
-                // on the mock project, else `ValidationConfig::default()` - what
-                // a project that never customised its thresholds carries on
-                // disk. Rust always sends this; omitting it made every mocked
-                // load resolve `project.validation` as `undefined`, which the UI
-                // quietly papers over with the GLOBAL config instead
-                // (`ShotTableEditor` prefers the project's own thresholds), so
-                // per-project thresholds stopped applying with nothing red.
-                validation: jsonResult.project.validation ?? {
-                  warn_shot_length_min: 0.3,
-                  warn_shot_length_max: 50.0,
-                  warn_depth_change_per_shot_max: 10.0,
-                  warn_azimuth_deviation_max: 30.0,
-                  azimuth_diff_threshold: 20.0,
-                  pitch_diff_threshold: 10.0,
-                  inclination_depth_diff_threshold: 15.0,
-                },
-                // Entrance elevation (#431), same provenance as `validation`
-                // above: whatever the mock project currently carries, else
-                // `null` (unknown) - what a project that never imported one
-                // has on disk.
-                surface_elevation: jsonResult.project.surface_elevation ?? null,
-                // The project-level north reference (#438), same provenance as
-                // the two above. `null` is "nothing recorded", which is what a
-                // project that never declared one carries - and what every
-                // section that declares none inherits.
-                default_azimuth_reference:
-                  jsonResult.project.default_azimuth_reference ?? null,
-                // Every distinct person any shot credits, once (v7).
-                credit_people: creditPeople,
-              },
-              shot_count: totalShots,
-              shots_floats: shotsFloats,
-              shots_uints: shotsUints,
-              shots_flags: shotsFlags,
-              shot_comments: shotComments,
-              shots_credit: shotsCredit,
-              station_count: totalStations,
-              stations_floats: stationsFloats,
-              stations_uints: stationsUints,
-              stations_flags: stationsFlags,
-              station_gps: stationGps,
-              station_merged_with: stationMergedWith,
-              station_closures_with: stationClosuresWith,
-              station_comments: stationCommentsArr,
-              station_names: stationNamesArr,
-              stats: jsonResult.stats,
-              warnings: jsonResult.warnings,
-              display_settings: jsonResult.displaySettings,
-              frozen_shots: [],
-            };
-
-            const MessagePack = (window as unknown as {
-              MessagePack?: { encode: (v: unknown) => Uint8Array };
-            }).MessagePack;
-            if (!MessagePack) {
-              throw new Error(
-                'load_project_full_binary mock: window.MessagePack missing - setupTauriMocks must inject the msgpack UMD',
-              );
-            }
-            const bytes = MessagePack.encode(envelope);
-            // Return as plain number[] so the frontend's
-            // `Array.isArray` fallback converts to Uint8Array without
-            // any extra cross-realm dance.
-            return Array.from(bytes);
+            const jsonResult = mockHandler('load_project_full', args) as MockBinaryPackInput;
+            return packBinaryEnvelope(jsonResult);
           }
 
-          case 'save_project': {
+          case 'get_project_state_binary': {
+            const state = mockHandler('get_project_state', args) as {
+              project?: MockBinaryPackInput['project'] | null;
+              stations?: MockBinaryPackInput['stations'];
+              stats?: Record<string, unknown>;
+              frozen_shots?: unknown[];
+            } | null;
+            if (!state || !state.project) {
+              return [];
+            }
+            const warnings = (mockHandler('get_project_warnings', undefined) as unknown[]) ?? [];
+            return packBinaryEnvelope({
+              loadingId: 0,
+              project: state.project,
+              stations: state.stations ?? [],
+              stats: state.stats ?? {},
+              warnings,
+              displaySettings: {},
+              frozen_shots: state.frozen_shots ?? [],
+            });
+          }
+
+          case 'get_adjusted_stations_binary': {
+            const adjusted = (mockHandler('get_adjusted_stations', args) as Array<{
+              coordinates?: { x: number; y: number; z: number };
+            }>) ?? [];
+            const buf = new Uint8Array(adjusted.length * 24);
+            const view = new DataView(buf.buffer);
+            adjusted.forEach((station, idx) => {
+              const off = idx * 24;
+              view.setFloat64(off + 0, station.coordinates?.x ?? 0, true);
+              view.setFloat64(off + 8, station.coordinates?.y ?? 0, true);
+              view.setFloat64(off + 16, station.coordinates?.z ?? 0, true);
+            });
+            return Array.from(buf);
+          }
+
+          case 'save_project':
+          case 'save_project_overwriting': {
+            mockSaveCalls.push({ command: cmd, path: (args?.path as string | null | undefined) ?? null });
+            // A file made with a newer Stalagmight never takes a body save
+            // (plan 6.4), Overwrite or not.
+            if (mockReadOnlyReason !== null) {
+              return {
+                success: false,
+                error: 'READ_ONLY_FILE: this project was made with a newer Stalagmight; it is open read-only and cannot be saved',
+                warnings: [],
+                line_ids: [],
+              };
+            }
+            // The external-modification guard (plan 6.5): a save to the OPEN
+            // file is refused while another program's change is on disk; an
+            // explicit Save As destination and the Overwrite answer write.
+            const toOpenFile = !args?.path || args.path === projectPath;
+            if (cmd === 'save_project' && mockExternallyModified && toOpenFile) {
+              return {
+                success: false,
+                error: mockExternallyModified === 'missing'
+                  ? `EXTERNALLY_MODIFIED: FILE_MISSING: ${projectPath ?? 'the project file'} was moved or deleted by another program since it was opened`
+                  : mockExternallyModified === 'exists'
+                    ? `EXTERNALLY_MODIFIED: FILE_EXISTS: ${projectPath ?? 'the project file'} already exists`
+                    : `EXTERNALLY_MODIFIED: ${projectPath ?? 'the project file'} was changed by another program since it was opened`,
+                warnings: [],
+                line_ids: [],
+              };
+            }
+            if (cmd === 'save_project_overwriting' || !toOpenFile) mockExternallyModified = false;
+            mockBackendDirty = false;
             // Mirror the backend's Save-a-Copy contract: an EXPLICIT destination
             // on a SpeleoDB-managed project writes a detached unlinked copy - the
             // session does NOT move (projectPath/file_path untouched) and the
@@ -1967,27 +2797,37 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 unlinked_copy_path: args.path as string,
                 error: null,
                 warnings: [],
-                section_ids: [],
+                line_ids: [],
               };
             }
             projectPath = (args?.path as string) ?? projectPath;
             if (currentProject && projectPath) {
               currentProject.file_path = projectPath;
             }
-            return { success: true, saved_path: projectPath, error: null, warnings: [], section_ids: [] };
+            const legacyConverted = mockLegacyOrigin ? (toOpenFile ? 'saved' : 'saved_as_new_file') : undefined;
+            mockLegacyOrigin = false;
+            return {
+              success: true,
+              saved_path: projectPath,
+              error: null,
+              warnings: [],
+              line_ids: [],
+              ...(legacyConverted ? { legacy_converted: legacyConverted } : {}),
+            };
           }
 
           case 'close_project': {
             currentProject = null;
             projectPath = null;
-            return { success: true, section_ids: [] };
+            mockBackendDirty = false;
+            return { success: true, line_ids: [] };
           }
 
           // A project switch / quit hands the open project's lock back first. Nothing
           // is held in a mocked run, so nothing is released (no `lock_release`); specs
           // that drive a failed release override this reply.
           case 'speleodb_settle_open_lock':
-            return { success: true, warnings: [], error: null, section_ids: [] };
+            return { success: true, warnings: [], error: null, line_ids: [] };
 
           case 'cancel_loading': {
             // Idempotent - does nothing but shouldn't error
@@ -2000,119 +2840,78 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'get_project':
           case 'get_project_state': {
-            // Generate mock stations from sections with merged_with data
+            // Generate mock stations from lines with merged_with data
             const mockStations: Array<{
-              station_ref: { section_id: number; station_index: number };
+              station_ref: { line_id: number; station_index: number };
               coordinates: { x: number; y: number; z: number };
               is_zero_datum: boolean;
               gps_coordinates: { latitude: number; longitude: number; depth_reference: number } | null;
-              merged_with: Array<{ section_id: number; station_index: number }>;
+              merged_with: Array<{ line_id: number; station_index: number }>;
               // Optional, exactly like the generated `Station` type: the backend
               // omits `closures_with` when empty (#441), so the mock must too -
               // a present-but-empty array is a wire shape the app never sees.
               closures_with?: Array<{
                 closure_id: bigint;
-                station_ref: { section_id: number; station_index: number };
-                via_station: { section_id: number; station_index: number } | null;
+                station_ref: { line_id: number; station_index: number };
+                via_station: { line_id: number; station_index: number } | null;
                 is_transitive: boolean;
               }>;
               comment?: string;
+              id: number;
+              name: string;
+              archived?: Array<{ id: number; name: string; comment?: string; lines: number[] }>;
+              shown?: { id: number; home_line?: number; foreign: boolean; loop_end: boolean; loop_closure?: bigint };
             }> = [];
 
-            // Collect all section IDs for merged station setup
-            const sectionIdList = (currentProject?.sections as Array<{ id: number }> ?? []).map(s => s.id);
             const stateMerges = (currentProject?.station_merges ?? []) as Array<{
-              station_a: { section_id: number; station_index: number };
-              station_b: { section_id: number; station_index: number };
+              station_a: { line_id: number; station_index: number };
+              station_b: { line_id: number; station_index: number };
             }>;
+            const stateJunctions = mockJunctions(
+              (currentProject?.lines ?? []) as Array<{ id: number }>,
+              stateMerges,
+            );
             const stateClosures = (currentProject?.loop_closures ?? []) as Array<{
               id: bigint;
-              station_a: { section_id: number; station_index: number };
-              station_b: { section_id: number; station_index: number };
+              station_a: { line_id: number; station_index: number };
+              station_b: { line_id: number; station_index: number };
+              archived?: { end: 'a' | 'b' };
             }>;
+            const stateClosureRefs = mockClosureRefs(stateJunctions, stateClosures);
 
             // Build zero_datums lookup for deriving is_zero_datum and gps_coordinates
             const zeroDatums = (currentProject?.zero_datums ?? []) as Array<{
-              station_ref: { section_id: number; station_index: number };
+              station_ref: { line_id: number; station_index: number };
               gps: { latitude: number; longitude: number; depth_reference: number };
             }>;
 
-            if (currentProject?.sections) {
-              for (const section of currentProject.sections as Array<{ id: number; shots: unknown[] }>) {
-                // Each section gets (shots.length + 1) stations
-                const shotCount = section.shots?.length ?? 0;
-                const sectionIndex = sectionIdList.indexOf(section.id);
+            if (currentProject?.lines) {
+              for (const line of currentProject.lines as Array<{ id: number; shots: unknown[] }>) {
+                // Each line gets (shots.length + 1) stations
+                const shotCount = line.shots?.length ?? 0;
 
                 for (let i = 0; i <= shotCount; i++) {
-                  const stationRef = { section_id: section.id, station_index: i };
-                  let mergedWith: Array<{ section_id: number; station_index: number }> = stateMerges
-                    .flatMap((merge) => {
-                      const isA =
-                        merge.station_a.section_id === stationRef.section_id &&
-                        merge.station_a.station_index === stationRef.station_index;
-                      const isB =
-                        merge.station_b.section_id === stationRef.section_id &&
-                        merge.station_b.station_index === stationRef.station_index;
-                      if (isA) return [merge.station_b];
-                      if (isB) return [merge.station_a];
-                      return [];
-                    });
-                  const isLastStation = i === shotCount;
-                  const isFirstStation = i === 0;
-
-                  // Backward-compatible fallback used by legacy tests when no explicit merges are configured.
-                  if (mergedWith.length === 0 && stateMerges.length === 0) {
-                    if (sectionIndex === 0 && isLastStation && sectionIdList.length > 1) {
-                      mergedWith = [{ section_id: sectionIdList[1]!, station_index: 0 }];
-                    }
-                    if (sectionIndex === 1 && isFirstStation && sectionIdList.length > 1) {
-                      const firstSection = currentProject.sections[0] as { shots?: unknown[] } | undefined;
-                      const firstSectionLastStationIndex = firstSection?.shots?.length ?? 0;
-                      mergedWith = [{ section_id: sectionIdList[0]!, station_index: firstSectionLastStationIndex }];
-                    }
-                  }
+                  const stationRef = { line_id: line.id, station_index: i };
+                  const identity = mockSlotIdentity(stateJunctions, stationRef, stateClosures);
 
                   // Derive is_zero_datum and gps_coordinates from project zero_datums
                   const matchingDatum = zeroDatums.find(
-                    (d) => d.station_ref.section_id === section.id && d.station_ref.station_index === i
+                    (d) => d.station_ref.line_id === line.id && d.station_ref.station_index === i
                   );
-                  const closuresWith = stateClosures.flatMap((closure) => {
-                    const isA =
-                      closure.station_a.section_id === stationRef.section_id &&
-                      closure.station_a.station_index === stationRef.station_index;
-                    const isB =
-                      closure.station_b.section_id === stationRef.section_id &&
-                      closure.station_b.station_index === stationRef.station_index;
-                    if (isA) {
-                      return [{
-                        closure_id: closure.id,
-                        station_ref: closure.station_b,
-                        via_station: null,
-                        is_transitive: false,
-                      }];
-                    }
-                    if (isB) {
-                      return [{
-                        closure_id: closure.id,
-                        station_ref: closure.station_a,
-                        via_station: null,
-                        is_transitive: false,
-                      }];
-                    }
-                    return [];
-                  });
+                  const closuresWith = stateClosureRefs.get(mockSlotKey(stationRef)) ?? [];
 
-                  const storedComment = mockStationComments[`${section.id}:${i}`];
-                  const storedName = mockStationNames[`${section.id}:${i}`];
                   mockStations.push({
                     station_ref: stationRef,
                     coordinates: { x: i * 10, y: 0, z: 0 },
                     is_zero_datum: !!matchingDatum,
                     gps_coordinates: matchingDatum ? matchingDatum.gps : null,
-                    merged_with: mergedWith,
+                    merged_with: identity.merged_with,
                     ...(closuresWith.length > 0 ? { closures_with: closuresWith } : {}),
-                    ...(storedComment !== undefined ? { comment: storedComment } : {}),
-                    ...(storedName !== undefined ? { name: storedName } : {}),
+                    ...(identity.comment !== undefined ? { comment: identity.comment } : {}),
+                    id: identity.id,
+                    name: identity.name,
+                    ...(identity.archived !== undefined ? { archived: identity.archived } : {}),
+                  ...(identity.shown !== undefined ? { shown: identity.shown } : {}),
                   });
                 }
               }
@@ -2122,15 +2921,15 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const minDepth = depthValues.length > 0 ? Math.min(...depthValues) : 0;
             const maxDepth = depthValues.length > 0 ? Math.max(...depthValues) : 0;
             const shotCount =
-              currentProject?.sections.reduce(
-                (count: number, section) =>
-                  count + ((section as { shots?: Array<{ length?: number }> }).shots?.length ?? 0),
+              currentProject?.lines.reduce(
+                (count: number, line) =>
+                  count + ((line as { shots?: Array<{ length?: number }> }).shots?.length ?? 0),
                 0
               ) ?? 0;
             // Surveyed length leaves out Reference shots, as the backend does (#689).
             const totalLength =
-              currentProject?.sections.reduce((total: number, section) => {
-                const shots = (section as { shots?: Array<{ length?: number; kind?: string }> }).shots ?? [];
+              currentProject?.lines.reduce((total: number, line) => {
+                const shots = (line as { shots?: Array<{ length?: number; kind?: string }> }).shots ?? [];
                 return (
                   total +
                   shots.reduce((sum, shot) => (shot.kind === 'Reference' ? sum : sum + (shot.length ?? 0)), 0)
@@ -2140,23 +2939,24 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return {
               // Return a FRESH (deep-cloned) project each call, mirroring the real Tauri
               // IPC: the backend returns `project.clone()` serialized over IPC, so the
-              // project AND every nested array (sections, zero_datums, loop_closures, …)
+              // project AND every nested array (lines, zero_datums, loop_closures, …)
               // gets a new identity per call. The mock mutates those arrays in place
-              // (e.g. sections.push in create_section, datums.push in set_zero_datum),
+              // (e.g. lines.push in create_line, datums.push in set_zero_datum),
               // so returning the same reference froze #160's reference-keyed memos -
-              // `useMemo([sections])` left the SectionsPanel empty even as fresh `stats`
+              // `useMemo([lines])` left the SectionsPanel empty even as fresh `stats`
               // showed the populated count. A deep clone keeps every consumer's
-              // ref-identity check honest, not just the sections one. (Caused ~50
+              // ref-identity check honest, not just the lines one. (Caused ~50
               // full-suite failures; smoke seeds once, so it never hit this.)
-              project: currentProject ? withDatumRoles(withShotCredit(structuredClone(currentProject))) : currentProject,
+              project: currentProject ? withWireMerges(withDatumRoles(withShotCredit(structuredClone(currentProject)))) : currentProject,
               stations: mockStations,
               stats: {
-                section_count: currentProject?.sections.length ?? 0,
+                line_count: currentProject?.lines.length ?? 0,
                 shot_count: shotCount,
                 total_length: totalLength,
                 min_depth: minDepth,
                 max_depth: maxDepth,
                 station_count: mockStations.length,
+                junction_count: 0,
                 loop_count: 0,
                 penetration_distance: totalLength,
               },
@@ -2191,7 +2991,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const state = mockHandler('get_project_state', args) as
               | {
                   stations?: Array<{
-                    station_ref: { section_id: number; station_index: number };
+                    station_ref: { line_id: number; station_index: number };
                     coordinates: { x: number; y: number; z: number };
                   }>;
                 }
@@ -2346,7 +3146,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const state = mockHandler('get_project_state', args) as
               | {
                   stations?: Array<{
-                    station_ref: { section_id: number; station_index: number };
+                    station_ref: { line_id: number; station_index: number };
                     coordinates: { x: number; y: number; z: number };
                   }>;
                 }
@@ -2423,14 +3223,14 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               }
             }
             const endpoint = (args?.endpoint ?? null) as {
-              section_id: number;
+              line_id: number;
               station_index: number;
             } | null;
             const endpointReachable =
               endpoint != null &&
               reachableRefs.some(
                 (r) =>
-                  r.section_id === endpoint.section_id && r.station_index === endpoint.station_index,
+                  r.line_id === endpoint.line_id && r.station_index === endpoint.station_index,
               );
             const targetRef = endpointReachable
               ? endpoint
@@ -2464,13 +3264,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // semantics + the recompute math are covered by the Rust unit tests, which are the source
             // of truth. A pin-to-default is a no-op here too (same station ⇒ not deeper ⇒ not flagged).
             const stageOverrides = (args?.stageDropOverrides ?? []) as Array<{
-              section_id: number;
+              line_id: number;
               station_index: number;
             } | null>;
-            const gasAtRef = (r: { section_id: number; station_index: number }) => {
+            const gasAtRef = (r: { line_id: number; station_index: number }) => {
               const idx = stations.findIndex(
                 (s) =>
-                  s.station_ref.section_id === r.section_id &&
+                  s.station_ref.line_id === r.line_id &&
                   s.station_ref.station_index === r.station_index,
               );
               return idx >= 0 ? (gas_to_reach[idx] ?? 0) : 0;
@@ -2483,7 +3283,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               return over;
             });
             // Route legs to the target (consecutive reachable stations; the real graph path is
-            // exercised in Rust). is_jump stays false - the seeded e2e sections carry no jumps.
+            // exercised in Rust). is_jump stays false - the seeded e2e lines carry no jumps.
             const route =
               targetRef != null
                 ? reachableRefs
@@ -2493,12 +3293,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
             // Route physical metrics (#236) over the route's stations, in order (origin→turnaround),
             // derived from the route legs the mock returns - so it mirrors the backend's route_refs
-            // CHAIN, not the full reachable set. NOTE: the seeded e2e cave is a single linear section
+            // CHAIN, not the full reachable set. NOTE: the seeded e2e cave is a single linear line
             // with no merge/closure ties, so this is an approximation for the linear seed, not a
             // re-implementation of the backend's tie-aware shortest path (exact math is Rust-tested).
             const coordByRef = new Map(
               stations.map((s) => [
-                `${s.station_ref.section_id}:${s.station_ref.station_index}`,
+                `${s.station_ref.line_id}:${s.station_ref.station_index}`,
                 s.coordinates,
               ]),
             );
@@ -2509,7 +3309,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   ? [targetRef]
                   : [];
             const routePts = routeRefsOrdered
-              .map((r) => coordByRef.get(`${r.section_id}:${r.station_index}`))
+              .map((r) => coordByRef.get(`${r.line_id}:${r.station_index}`))
               .filter((c): c is { x: number; y: number; z: number } => c != null);
             let route_line_length_m = 0;
             let route_max_depth_m: number | null = null;
@@ -2566,7 +3366,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             }
             const stage_drop_distances_m = stage_drop_refs.map((d) => {
               const j = routeRefsOrdered.findIndex(
-                (r) => r.section_id === d.section_id && r.station_index === d.station_index,
+                (r) => r.line_id === d.line_id && r.station_index === d.station_index,
               );
               return j >= 0 ? (cumDist[j] ?? 0) : 0;
             });
@@ -2603,13 +3403,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // the panel's "unreachable" warning keys off) rather than accumulating the legs. The
             // real accumulation is unit-tested in Rust; the e2e asserts UI wiring only.
             const waypointArgs = (args?.waypoints ?? []) as Array<{
-              section_id: number;
+              line_id: number;
               station_index: number;
             }>;
             const waypoint_gas_litres = waypointArgs.map((w) => {
               const idx = stations.findIndex(
                 (s) =>
-                  s.station_ref.section_id === w.section_id &&
+                  s.station_ref.line_id === w.line_id &&
                   s.station_ref.station_index === w.station_index,
               );
               return idx >= 0 ? gas_to_reach[idx] : null;
@@ -2623,10 +3423,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // stand-in does not model that. The exact math is pinned by the Rust tests.
             const inSpeed = gasConfig.survey_speed_m_per_min ?? gasConfig.swim_speed_m_per_min ?? 10;
             const outSpeed = gasConfig.swim_speed_m_per_min ?? 10;
-            const routeGasAt = (r: { section_id: number; station_index: number }) => {
+            const routeGasAt = (r: { line_id: number; station_index: number }) => {
               const idx = stations.findIndex(
                 (s) =>
-                  s.station_ref.section_id === r.section_id &&
+                  s.station_ref.line_id === r.line_id &&
                   s.station_ref.station_index === r.station_index,
               );
               return idx >= 0 ? (gas_to_reach[idx] ?? 0) : 0;
@@ -2673,12 +3473,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // visibly wrong -1 instead, which is the direction a mock should fail in.
             const stage_drop_route_indices = stage_drop_refs.map((d) =>
               routeRefsOrdered.findIndex(
-                (r) => r.section_id === d.section_id && r.station_index === d.station_index,
+                (r) => r.line_id === d.line_id && r.station_index === d.station_index,
               ),
             );
             const waypoint_route_indices = waypointArgs.map((w) => {
               const j = routeRefsOrdered.findIndex(
-                (r) => r.section_id === w.section_id && r.station_index === w.station_index,
+                (r) => r.line_id === w.line_id && r.station_index === w.station_index,
               );
               return j >= 0 ? j : null;
             });
@@ -2715,9 +3515,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               : null;
             // Which segment each route leg belongs to: way points split the route, so leg j sits in
             // the segment named by how many way points the route has already passed at that point.
-            const routeIndexOf = (r: { section_id: number; station_index: number }) =>
+            const routeIndexOf = (r: { line_id: number; station_index: number }) =>
               routeRefsOrdered.findIndex(
-                (x) => x.section_id === r.section_id && x.station_index === r.station_index,
+                (x) => x.line_id === r.line_id && x.station_index === r.station_index,
               );
             const waypointRouteIdx = waypointArgs.map(routeIndexOf).filter((i) => i >= 0);
             const segmentAtLeg = (legIdx: number) =>
@@ -2750,7 +3550,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // The park point is DERIVED, never placed: the boundary after the last scootered
             // segment. Null when nothing is scootered, and when the units are carried all the way
             // to the turnaround (the last segment is scootered, so its boundary is the turn).
-            let scooter_drop_ref: { section_id: number; station_index: number } | null = null;
+            let scooter_drop_ref: { line_id: number; station_index: number } | null = null;
             if (rig) {
               let lastOn = -1;
               for (let i = 0; i < segmentArgs.length; i += 1) {
@@ -2801,28 +3601,35 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'get_along_line_distance': {
             // Ruler along-line distance (#26). No real survey graph in the mock -
             // return a deterministic distance and tint the first couple of shots
-            // of endpoint `a`'s section so the readout + tint have something to show.
-            const endpointA = (args?.a ?? null) as { section_id?: number } | null;
-            const sections = (currentProject?.sections ?? []) as Array<{ id: number; shots: Array<{ id: number }> }>;
-            const sec = sections.find((s) => s.id === endpointA?.section_id) ?? sections[0];
+            // of endpoint `a`'s line so the readout + tint have something to show.
+            const endpointA = (args?.a ?? null) as { line_id?: number } | null;
+            const lines = (currentProject?.lines ?? []) as Array<{ id: number; shots: Array<{ id: number }> }>;
+            const sec = lines.find((s) => s.id === endpointA?.line_id) ?? lines[0];
             const path_shots = sec
-              ? (sec.shots ?? []).slice(0, 2).map((sh) => ({ section_id: sec.id, shot_id: sh.id }))
+              ? (sec.shots ?? []).slice(0, 2).map((sh) => ({ line_id: sec.id, shot_id: sh.id }))
               : [];
             // Stations bounding those shots (one more than the shot count).
             const path_stations = sec
-              ? Array.from({ length: path_shots.length + 1 }, (_, i) => ({ section_id: sec.id, station_index: i }))
+              ? Array.from({ length: path_shots.length + 1 }, (_, i) => ({ line_id: sec.id, station_index: i }))
               : [];
             return { along_line: 12.34, path_shots, path_stations };
           }
 
-          case 'create_section': {
-            sectionCounter++;
+          // create_line_and_merge (#327): create_line plus the merge of the new
+          // line's station onto an existing one, and the optional Section, as
+          // ONE undo step (the structural snapshot `undo` restores).
+          case 'create_line':
+          case 'create_line_and_merge': {
+            if (cmd === 'create_line_and_merge' && currentProject) {
+              structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
+            }
+            lineCounter++;
             const rawShots = Array.isArray(args?.shots) ? (args?.shots as Array<Record<string, unknown>>) : [];
             const shots = rawShots.map((shot, index) => ({
-              id: mockShotId(sectionCounter, index),
+              id: mockShotId(lineCounter, index),
               // #310: a deterministic, stable uuid per shot - the neighbour-pair anchors above
               // key off this, exactly as the real backend keys off `Shot.uuid`.
-              uuid: `mock-shot-uuid-${mockShotId(sectionCounter, index)}`,
+              uuid: `mock-shot-uuid-${mockShotId(lineCounter, index)}`,
               azimuth_in: (shot.azimuth_in as number) ?? 0,
               azimuth_out: (shot.azimuth_out as number) ?? 0,
               length: (shot.length as number) ?? 0,
@@ -2838,36 +3645,130 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               kind: (shot.kind as string | undefined) ?? 'Normal',
               marker_index: (shot.marker_index as number | null | undefined) ?? null,
               temperature: (shot.temperature as number | null | undefined) ?? null,
-              // Per-shot credit (New Section puts its pills on every shot).
+              // Per-shot credit (New Line puts its pills on every shot).
               ...(shot.credit ? { credit: structuredClone(shot.credit) } : {}),
             }));
-            // `SectionData.surveyor/date` are the backend's legacy TEMPLATE for
+            // `LineData.surveyor/date` are the backend's legacy TEMPLATE for
             // shots with no credit of their own; honour what the caller sent
-            // (New Section sends null), defaulting only when the key is absent.
-            const section = {
-              id: sectionCounter,
-              name: (args?.name as string) ?? `Section ${sectionCounter}`,
+            // (New Line sends null), defaulting only when the key is absent.
+            const line = {
+              id: lineCounter,
+              name: (args?.name as string) ?? `Line ${lineCounter}`,
               surveyor: args && 'surveyor' in args ? ((args.surveyor as string | null) ?? null) : 'Test Surveyor',
               date: args && 'date' in args ? ((args.date as string | null) ?? null) : new Date().toISOString().split('T')[0],
               color: '#3b82f6',
               shots,
             };
-            currentProject?.sections.push(section);
-            return { success: true, section, section_id: sectionCounter, section_ids: [], warnings: [], error: null };
+            // #327: an optional target Section, as the backend's create_line takes it.
+            const targetSection = args?.caveSectionId as number | null | undefined;
+            if (targetSection !== null && targetSection !== undefined) {
+              Object.assign(line, { cave_section_id: targetSection });
+            }
+            currentProject?.lines.push(line);
+            if (cmd === 'create_line_and_merge' && currentProject) {
+              const stationA = { line_id: lineCounter, station_index: (args?.importStationIndex as number) ?? 0 };
+              const stationB = args?.targetStation as { line_id: number; station_index: number } | undefined;
+              if (stationB) {
+                mergeStationCalls.push({ stationA, stationB });
+                (currentProject.station_merges as Array<{
+                  station_a: { line_id: number; station_index: number };
+                  station_b: { line_id: number; station_index: number };
+                }>).push({ station_a: stationA, station_b: stationB });
+              }
+            }
+            return { success: true, line, line_id: lineCounter, line_ids: [], warnings: [], error: null };
           }
 
-          case 'import_sections': {
-            console.log('[Mock IPC] import_sections called with:', args);
-            const rawSections = Array.isArray(args?.sections) ? (args?.sections as Array<Record<string, unknown>>) : [];
-            if (rawSections.length === 0) {
-              // Mirrors the real backend's `sections.is_empty()` early return
-              // (execute_import_sections, command_import.rs): no receipt when
+          // Sections (#327): named groupings of lines, kept on the mock project
+          // the way the backend keeps them (`cave_sections`, `cave_section_id`).
+          case 'create_cave_section': {
+            if (!currentProject) return { success: false, warnings: [], error: 'No project open', line_ids: [] };
+            const sections = (currentProject.cave_sections ??= []);
+            const name = String(args?.name ?? '').trim();
+            if (!name) return { success: false, warnings: [], error: 'A section needs a name', line_ids: [] };
+            if (sections.some((s) => s.name === name)) {
+              return { success: false, warnings: [], error: `There is already a section named "${name}"`, line_ids: [] };
+            }
+            // One undo step, like the backend's (the structural snapshot `undo` restores).
+            structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
+            const id = currentProject.next_cave_section_id ?? 0;
+            currentProject.next_cave_section_id = id + 1;
+            sections.push({ id, name, color: String(args?.color ?? '#4ecdc4') });
+            const members = (args?.lineIds as number[] | undefined) ?? [];
+            for (const line of currentProject.lines as Array<{ id: number; cave_section_id?: number }>) {
+              if (members.includes(line.id)) line.cave_section_id = id;
+            }
+            return { success: true, warnings: [], error: null, line_ids: [], cave_section_id: id };
+          }
+
+          case 'update_cave_section': {
+            const section = currentProject?.cave_sections?.find((s) => s.id === args?.caveSectionId);
+            if (!section) return { success: false, warnings: [], error: 'Section not found', line_ids: [] };
+            if (typeof args?.name === 'string') {
+              const name = args.name.trim();
+              if (!name) return { success: false, warnings: [], error: 'A section needs a name', line_ids: [] };
+              if (currentProject?.cave_sections?.some((s) => s.id !== section.id && s.name === name)) {
+                return { success: false, warnings: [], error: `There is already a section named "${name}"`, line_ids: [] };
+              }
+            }
+            structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
+            if (typeof args?.name === 'string') section.name = args.name.trim();
+            if (typeof args?.color === 'string') section.color = args.color;
+            return { success: true, warnings: [], error: null, line_ids: [] };
+          }
+
+          case 'delete_cave_section': {
+            if (currentProject?.cave_sections) {
+              structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
+              currentProject.cave_sections = currentProject.cave_sections.filter((s) => s.id !== args?.caveSectionId);
+              for (const line of currentProject.lines as Array<{ cave_section_id?: number }>) {
+                if (line.cave_section_id === args?.caveSectionId) delete line.cave_section_id;
+              }
+            }
+            return { success: true, warnings: [], error: null, line_ids: [] };
+          }
+
+          case 'move_lines_to_cave_section': {
+            const target = args?.caveSectionId as number | null | undefined;
+            const ids = (args?.lineIds as number[] | undefined) ?? [];
+            if (currentProject) structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
+            for (const line of (currentProject?.lines ?? []) as Array<{ id: number; cave_section_id?: number }>) {
+              if (!ids.includes(line.id)) continue;
+              if (target === null || target === undefined) delete line.cave_section_id;
+              else line.cave_section_id = target;
+            }
+            return { success: true, warnings: [], error: null, line_ids: [] };
+          }
+
+          case 'apply_cave_section_color': {
+            const section = currentProject?.cave_sections?.find((s) => s.id === args?.caveSectionId);
+            if (!section) {
+              return { success: false, warnings: [], error: 'Section not found', line_ids: [] };
+            }
+            const lines = (currentProject?.lines ?? []) as Array<{ cave_section_id?: number; color?: string }>;
+            const changed = lines.some((l) => l.cave_section_id === section.id && l.color !== section.color);
+            if (!changed) {
+              return { success: true, warnings: [], error: null, line_ids: [], no_change: true };
+            }
+            structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
+            for (const line of lines) {
+              if (line.cave_section_id === section.id) line.color = section.color;
+            }
+            return { success: true, warnings: [], error: null, line_ids: [] };
+          }
+
+          case 'import_lines': {
+            console.log('[Mock IPC] import_lines called with:', args);
+            const rawLines = Array.isArray(args?.lines) ? (args?.lines as Array<Record<string, unknown>>) : [];
+            if (rawLines.length === 0) {
+              // Mirrors the real backend's `lines.is_empty()` early return
+              // (execute_import_lines, command_import.rs): no receipt when
               // nothing was imported.
-              return { success: true, warnings: [], error: null, section_ids: [] };
+              return { success: true, warnings: [], error: null, line_ids: [] };
             }
             if (!currentProject) {
               const now = new Date().toISOString();
-              sectionCounter = 0;
+              lineCounter = 0;
               currentProject = {
                 id: 1,
                 name: 'Imported Project',
@@ -2875,26 +3776,25 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 created_at: now,
                 modified_at: now,
                 file_path: null,
-                sections: [],
+                lines: [],
                 station_merges: [],
                 zero_datums: [],
                 loop_closures: [],
-                section_offsets: {},
               };
             }
-            const importedSections = rawSections.map((sectionData) => {
-              sectionCounter++;
-              const rawShots = Array.isArray(sectionData.shots) ? (sectionData.shots as Array<Record<string, unknown>>) : [];
+            const importedLines = rawLines.map((lineData) => {
+              lineCounter++;
+              const rawShots = Array.isArray(lineData.shots) ? (lineData.shots as Array<Record<string, unknown>>) : [];
               // The backend's import overrides (`command_import.rs`): the dialog's
               // Surveyors / Explorers / date, when sent, REPLACE what each shot's
               // own credit said; otherwise the shot keeps the credit it arrived with.
-              const setSurveyors = Array.isArray(sectionData.surveyors)
-                ? mockDedupe(sectionData.surveyors as MockPerson[])
+              const setSurveyors = Array.isArray(lineData.surveyors)
+                ? mockDedupe(lineData.surveyors as MockPerson[])
                 : undefined;
-              const setExplorers = Array.isArray(sectionData.explorers)
-                ? mockDedupe(sectionData.explorers as MockPerson[])
+              const setExplorers = Array.isArray(lineData.explorers)
+                ? mockDedupe(lineData.explorers as MockPerson[])
                 : undefined;
-              const overrideDate = typeof sectionData.override_date === 'string' ? sectionData.override_date : undefined;
+              const overrideDate = typeof lineData.override_date === 'string' ? lineData.override_date : undefined;
               const importedCredit = (shot: Record<string, unknown>): { credit?: MockCredit } => {
                 const own = (shot.credit as MockCredit | undefined) ?? { surveyors: [], explorers: [], date: null };
                 const credit: MockCredit = {
@@ -2907,7 +3807,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               };
               const shots = rawShots.map((shot, index) => ({
                 ...importedCredit(shot),
-                id: mockShotId(sectionCounter, index),
+                id: mockShotId(lineCounter, index),
                 azimuth_in: (shot.azimuth_in as number) ?? 0,
                 azimuth_out: (shot.azimuth_out as number) ?? 0,
                 length: (shot.length as number) ?? 0,
@@ -2924,47 +3824,47 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 marker_index: (shot.marker_index as number | null | undefined) ?? null,
                 temperature: (shot.temperature as number | null | undefined) ?? null,
               }));
-              const section = {
-                id: sectionCounter,
-                name: (sectionData.name as string) ?? `Section ${sectionCounter}`,
+              const line = {
+                id: lineCounter,
+                name: (lineData.name as string) ?? `Line ${lineCounter}`,
                 // The legacy template for uncredited shots. An explicit null (every
                 // import dialog now sends one) means none; only a config built
                 // without the key gets the fixture default.
-                surveyor: sectionData.surveyor === undefined ? 'Test Surveyor' : (sectionData.surveyor as string | null),
-                date: (sectionData.date as string) ?? new Date().toISOString().split('T')[0],
-                color: (sectionData.color as string) ?? '#3b82f6',
-                direction: (sectionData.direction as string) ?? 'in',
+                surveyor: lineData.surveyor === undefined ? 'Test Surveyor' : (lineData.surveyor as string | null),
+                date: (lineData.date as string) ?? new Date().toISOString().split('T')[0],
+                color: (lineData.color as string) ?? '#3b82f6',
+                direction: (lineData.direction as string) ?? 'in',
                 shots,
               };
-              currentProject?.sections.push(section);
-              const stationNames = Array.isArray(sectionData.station_names)
-                ? (sectionData.station_names as Array<[number, string]>)
+              currentProject?.lines.push(line);
+              const stationNames = Array.isArray(lineData.station_names)
+                ? (lineData.station_names as Array<[number, string]>)
                 : [];
               for (const [stationIndex, name] of stationNames) {
-                if (stationIndex <= shots.length) mockStationNames[`${section.id}:${stationIndex}`] = name;
+                if (stationIndex <= shots.length) mockStationNames[`${line.id}:${stationIndex}`] = name;
               }
-              return section;
+              return line;
             });
-            const sectionIds = importedSections.map((section) => section.id as number);
-            const importedShotCount = importedSections.reduce(
-              (sum, section) => sum + (section.shots as unknown[]).length,
+            const lineIds = importedLines.map((line) => line.id as number);
+            const importedShotCount = importedLines.reduce(
+              (sum, line) => sum + (line.shots as unknown[]).length,
               0
             );
             const sourceLabel = (args?.sourceLabel as string | null | undefined) ?? null;
             const sourceFileName = (args?.sourceFileName as string | null | undefined) ?? null;
-            const sectionsFoundArg = (args?.sectionsFound as number | null | undefined) ?? null;
+            const linesFoundArg = (args?.linesFound as number | null | undefined) ?? null;
             return {
               success: true,
               warnings: [],
               error: null,
-              section_ids: sectionIds,
-              ...(sectionIds[0] != null ? { section_id: sectionIds[0] } : {}),
-              sections: importedSections,
+              line_ids: lineIds,
+              ...(lineIds[0] != null ? { line_id: lineIds[0] } : {}),
+              lines: importedLines,
               import_receipt: {
                 source_format: sourceLabel ?? 'MNemo DMP',
                 file_name: sourceFileName ?? '',
-                sections_found: sectionsFoundArg ?? sectionIds.length,
-                sections_imported: sectionIds.length,
+                lines_found: linesFoundArg ?? lineIds.length,
+                lines_imported: lineIds.length,
                 shot_count: importedShotCount,
                 closures_requested: 0,
                 closures_created: 0,
@@ -2977,7 +3877,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'execute_walls_import': {
             // Record the import args (selectedSurveys, includeSplays, …) for
-            // assertions, then return a one-section success so the dialog runs
+            // assertions, then return a one-line success so the dialog runs
             // its "imported" exit path (not the "nothing imported" branch).
             wallsImportCalls.push({ ...(args ?? {}) });
             const wallsPath = (args?.path as string | undefined) ?? '';
@@ -2986,13 +3886,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               success: true,
               warnings: [],
               error: null,
-              section_ids: [1],
-              section_id: 1,
+              line_ids: [1],
+              line_id: 1,
               import_receipt: {
                 source_format: 'Walls',
                 file_name: wallsFileName,
-                sections_found: 1,
-                sections_imported: 1,
+                lines_found: 1,
+                lines_imported: 1,
                 shot_count: 0,
                 closures_requested: 0,
                 closures_created: 0,
@@ -3015,7 +3915,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'track_imported_file':
             console.log('[Mock IPC] track_imported_file called with:', args);
             trackImportedFileCalls.push({ hash: (args?.hash as string) ?? '' });
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
 
           case 'parse_gpx': {
             return buildMockGpxFile(args?.path as string | undefined);
@@ -3027,8 +3927,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const importRoutes = (args?.importRoutes as boolean | undefined) ?? false;
             const depthInverted = (args?.depthInverted as boolean | undefined) ?? false;
             const filePath = (args?.path as string | undefined) ?? null;
-            const sectionPlacements = (Array.isArray(args?.sectionPlacements) ? args?.sectionPlacements : []) as Array<{
-              section_index?: number;
+            const linePlacements = (Array.isArray(args?.linePlacements) ? args?.linePlacements : []) as Array<{
+              line_index?: number;
               placement?: {
                 type?: string;
                 station_index?: number;
@@ -3040,7 +3940,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
             if (!currentProject) {
               const now = new Date().toISOString();
-              sectionCounter = 0;
+              lineCounter = 0;
               currentProject = {
                 id: 1,
                 name: 'Imported Project',
@@ -3048,28 +3948,57 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 created_at: now,
                 modified_at: now,
                 file_path: null,
-                sections: [],
+                lines: [],
                 station_merges: [],
                 zero_datums: [],
                 loop_closures: [],
-                section_offsets: {},
               };
             }
 
             const gpxFile = buildMockGpxFile(filePath);
-            const placementMap = new Map<number, typeof sectionPlacements[number]>();
-            for (const placement of sectionPlacements) {
-              const sectionIndex = placement.section_index;
-              if (typeof sectionIndex === 'number') {
-                placementMap.set(sectionIndex, placement);
+            const placementMap = new Map<number, typeof linePlacements[number]>();
+            for (const placement of linePlacements) {
+              const lineIndex = placement.line_index;
+              if (typeof lineIndex === 'number' && !placementMap.has(lineIndex)) {
+                placementMap.set(lineIndex, placement);
               }
             }
 
-            const createdSectionIds: number[] = [];
-            let backendSectionIndex = 0;
+            const takenNames = new Set<string>(
+              ((currentProject?.lines as Array<{ name?: unknown }> | undefined) ?? [])
+                .map((l) => (typeof l.name === 'string' ? l.name.trim() : ''))
+                .filter((n) => n.length > 0),
+            );
+            let nextAutoLineNumber = 1;
+            const claimLineName = (raw: string | null): string => {
+              const trimmed = raw?.trim() ?? '';
+              if (!trimmed) {
+                while (takenNames.has(`Line ${nextAutoLineNumber}`)) {
+                  nextAutoLineNumber += 1;
+                }
+                const generated = `Line ${nextAutoLineNumber}`;
+                nextAutoLineNumber += 1;
+                takenNames.add(generated);
+                return generated;
+              }
+              if (!takenNames.has(trimmed)) {
+                takenNames.add(trimmed);
+                return trimmed;
+              }
+              let suffix = 2;
+              while (takenNames.has(`${trimmed} (${suffix})`)) {
+                suffix += 1;
+              }
+              const deduped = `${trimmed} (${suffix})`;
+              takenNames.add(deduped);
+              return deduped;
+            };
+
+            const createdLineIds: number[] = [];
+            let backendLineIndex = 0;
             let gpxShotCount = 0;
 
-            const appendSection = (
+            const appendLine = (
               name: string,
               shots: Array<Record<string, unknown>>,
               color: string,
@@ -3080,17 +4009,17 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   }
                 | null
             ) => {
-              sectionCounter += 1;
-              const sectionId = sectionCounter;
-              // toShot() numbers shots 1..n before the destination section is
-              // known; re-key them onto this section's band so GPX-imported
-              // sections carry the same section-encoded ids as every other path.
+              lineCounter += 1;
+              const lineId = lineCounter;
+              // toShot() numbers shots 1..n before the destination line is
+              // known; re-key them onto this line's band so GPX-imported
+              // lines carry the same line-encoded ids as every other path.
               const encodedShots = shots.map((shot, idx) => ({
                 ...shot,
-                id: mockShotId(sectionId, idx),
+                id: mockShotId(lineId, idx),
               }));
-              const section = {
-                id: sectionId,
+              const line = {
+                id: lineId,
                 name,
                 surveyor: 'GPX Import',
                 date: new Date().toISOString().split('T')[0] ?? '',
@@ -3098,24 +4027,24 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 direction: 'in',
                 shots: encodedShots,
               };
-              currentProject?.sections.push(section);
-              createdSectionIds.push(sectionId);
+              currentProject?.lines.push(line);
+              createdLineIds.push(lineId);
               gpxShotCount += encodedShots.length;
               if (datum) {
                 (currentProject?.zero_datums as Array<{
-                  station_ref: { section_id: number; station_index: number };
+                  station_ref: { line_id: number; station_index: number };
                   gps: { latitude: number; longitude: number; depth_reference: number };
                 }>).push({
-                  station_ref: { section_id: sectionId, station_index: datum.stationIndex },
+                  station_ref: { line_id: lineId, station_index: datum.stationIndex },
                   gps: datum.gps,
                 });
               }
             };
 
             if (importWaypoints) {
-              gpxFile.waypoints.forEach((wpt, index) => {
-                appendSection(
-                  wpt.name ?? `Waypoint ${index + 1}`,
+              gpxFile.waypoints.forEach((wpt) => {
+                appendLine(
+                  claimLineName(wpt.name),
                   [],
                   '#4a90d9',
                   {
@@ -3127,17 +4056,22 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                     },
                   }
                 );
-                backendSectionIndex += 1;
+                backendLineIndex += 1;
               });
             }
 
             if (importTracks) {
-              gpxFile.tracks.forEach((track, trackIndex) => {
+              gpxFile.tracks.forEach((track) => {
+                const trimmedTrackName = track.name?.trim() || null;
                 track.segments.forEach((segment, segmentIndex) => {
+                  if (segment.points.length < 2) {
+                    backendLineIndex += 1;
+                    return;
+                  }
                   const shots = segment.points.slice(1).map((point, idx) =>
                     toShot(segment.points[idx]!, point, idx + 1, depthInverted)
                   );
-                  const placement = placementMap.get(backendSectionIndex);
+                  const placement = placementMap.get(backendLineIndex);
                   const placementDatum =
                     placement?.placement?.type === 'zero_datum' && placement.placement.coordinates
                       ? {
@@ -3155,25 +4089,32 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                           }
                         : null;
 
-                  appendSection(
-                    placement?.name ??
-                      track.name ??
-                      `Track ${trackIndex + 1}${track.segments.length > 1 ? ` - Seg ${segmentIndex + 1}` : ''}`,
+                  const overrideName = placement?.name?.trim() || null;
+                  const defaultName =
+                    track.segments.length === 1
+                      ? trimmedTrackName
+                      : `${trimmedTrackName ?? 'Track'} seg ${segmentIndex + 1}`;
+                  appendLine(
+                    claimLineName(overrideName ?? defaultName),
                     shots,
                     placement?.color ?? '#3b82f6',
                     placementDatum
                   );
-                  backendSectionIndex += 1;
+                  backendLineIndex += 1;
                 });
               });
             }
 
             if (importRoutes) {
-              gpxFile.routes.forEach((route, routeIndex) => {
+              gpxFile.routes.forEach((route) => {
+                if (route.points.length < 2) {
+                  backendLineIndex += 1;
+                  return;
+                }
                 const shots = route.points.slice(1).map((point, idx) =>
                   toShot(route.points[idx]!, point, idx + 1, depthInverted)
                 );
-                const placement = placementMap.get(backendSectionIndex);
+                const placement = placementMap.get(backendLineIndex);
                 const placementDatum =
                   placement?.placement?.type === 'zero_datum' && placement.placement.coordinates
                     ? {
@@ -3191,13 +4132,15 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                         }
                       : null;
 
-                appendSection(
-                  placement?.name ?? route.name ?? `Route ${routeIndex + 1}`,
+                const overrideName = placement?.name?.trim() || null;
+                const defaultName = route.name?.trim() || null;
+                appendLine(
+                  claimLineName(overrideName ?? defaultName),
                   shots,
                   placement?.color ?? '#22c55e',
                   placementDatum
                 );
-                backendSectionIndex += 1;
+                backendLineIndex += 1;
               });
             }
 
@@ -3210,13 +4153,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               success: true,
               warnings: [],
               error: null,
-              section_ids: createdSectionIds,
-              ...(createdSectionIds[0] != null ? { section_id: createdSectionIds[0] } : {}),
+              line_ids: createdLineIds,
+              ...(createdLineIds[0] != null ? { line_id: createdLineIds[0] } : {}),
               import_receipt: {
                 source_format: 'GPX',
                 file_name: gpxFileName,
-                sections_found: createdSectionIds.length,
-                sections_imported: createdSectionIds.length,
+                lines_found: createdLineIds.length,
+                lines_imported: createdLineIds.length,
                 shot_count: gpxShotCount,
                 closures_requested: 0,
                 closures_created: 0,
@@ -3239,7 +4182,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
             if (!currentProject) {
               const now = new Date().toISOString();
-              sectionCounter = 0;
+              lineCounter = 0;
               currentProject = {
                 id: 1,
                 name: 'Imported Project',
@@ -3247,11 +4190,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 created_at: now,
                 modified_at: now,
                 file_path: null,
-                sections: [],
+                lines: [],
                 station_merges: [],
                 zero_datums: [],
                 loop_closures: [],
-                section_offsets: {},
               };
             }
 
@@ -3263,23 +4205,23 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // index i ends at station i+1. Placements and closures below both
             // resolve through this, so exclusion renumbering behaves like the
             // real import.
-            // #425: `null` selects every section; a list selects those indices.
-            // Deselected sections contribute nothing to `idToImportLoc` either,
+            // #425: `null` selects every line; a list selects those indices.
+            // Deselected lines contribute nothing to `idToImportLoc` either,
             // mirroring `build_selection_index` - which is what makes a
-            // dependent section fall back to the origin instead of pointing at
-            // a section that was never created.
-            const rawSelection = args?.selectedSections as number[] | null | undefined;
-            const selectedSections = rawSelection ? new Set(rawSelection) : null;
-            const isSectionSelected = (i: number) =>
-              selectedSections === null || selectedSections.has(i);
-            const keptBySection: Array<{ tmlIndex: number; shots: typeof tmlFile.sections[number]['shots'] }> = [];
+            // dependent line fall back to the origin instead of pointing at
+            // a line that was never created.
+            const rawSelection = args?.selectedLines as number[] | null | undefined;
+            const selectedLines = rawSelection ? new Set(rawSelection) : null;
+            const isLineSelected = (i: number) =>
+              selectedLines === null || selectedLines.has(i);
+            const keptByLine: Array<{ tmlIndex: number; shots: typeof tmlFile.lines[number]['shots'] }> = [];
             const idToImportLoc = new Map<number, [number, number]>();
-            tmlFile.sections.forEach((tmlSection, tmlIndex) => {
-              if (!isSectionSelected(tmlIndex)) return;
+            tmlFile.lines.forEach((tmlSection, tmlIndex) => {
+              if (!isLineSelected(tmlIndex)) return;
               const kept = tmlSection.shots.filter(
                 (shot) => shot.shot_type !== 'Closure' && (includeExcluded || !shot.excluded)
               );
-              keptBySection.push({ tmlIndex, shots: kept });
+              keptByLine.push({ tmlIndex, shots: kept });
               kept.forEach((shot, keptIdx) => idToImportLoc.set(shot.id, [tmlIndex, keptIdx + 1]));
             });
 
@@ -3292,9 +4234,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               if (!raw) return { shot: null, station: null };
               const shotLines: string[] = [];
               const stationLines: string[] = [];
-              for (const line of raw.split('\n')) {
-                if (line.startsWith('\u200B')) shotLines.push(line.slice(1));
-                else stationLines.push(line);
+              for (const textLine of raw.split('\n')) {
+                if (textLine.startsWith('\u200B')) shotLines.push(textLine.slice(1));
+                else stationLines.push(textLine);
               }
               return {
                 shot: shotLines.length ? shotLines.join('\n') : null,
@@ -3305,13 +4247,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const createdIdByTmlIndex = new Map<number, number>();
             const tmlSectionIds: number[] = [];
             let tmlShotCount = 0;
-            for (const { tmlIndex, shots: keptShots } of keptBySection) {
+            for (const { tmlIndex, shots: keptShots } of keptByLine) {
               if (keptShots.length === 0) continue;
-              const tmlSection = tmlFile.sections[tmlIndex];
-              sectionCounter += 1;
-              const sectionId = sectionCounter;
-              currentProject?.sections.push({
-                id: sectionId,
+              const tmlSection = tmlFile.lines[tmlIndex];
+              lineCounter += 1;
+              const lineId = lineCounter;
+              currentProject?.lines.push({
+                id: lineId,
                 name: tmlSection.name,
                 surveyor: tmlSection.surveyor,
                 date: tmlSection.date,
@@ -3325,13 +4267,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                     // Station comments live in the mock's station-comment
                     // store, same as set_station_comment writes - the project
                     // state derives stations per refresh and threads these in.
-                    mockStationComments[`${sectionId}:${index + 1}`] = split.station;
+                    mockStationComments[`${lineId}:${index + 1}`] = split.station;
                   }
                   return {
-                    id: mockShotId(sectionId, index),
-                    // Same stable-uuid idiom as create_section above: the real
+                    id: mockShotId(lineId, index),
+                    // Same stable-uuid idiom as create_line above: the real
                     // backend never produces a uuid-less shot.
-                    uuid: `mock-shot-uuid-${mockShotId(sectionId, index)}`,
+                    uuid: `mock-shot-uuid-${mockShotId(lineId, index)}`,
                     azimuth_in: shot.azimuth,
                     azimuth_out: shot.azimuth,
                     length: shot.length,
@@ -3373,33 +4315,33 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   };
                 }),
               });
-              createdIdByTmlIndex.set(tmlIndex, sectionId);
-              tmlSectionIds.push(sectionId);
+              createdIdByTmlIndex.set(tmlIndex, lineId);
+              tmlSectionIds.push(lineId);
               tmlShotCount += keptShots.length;
             }
 
-            // Placement, as determine_placement + FromImporting do it: section
+            // Placement, as determine_placement + FromImporting do it: line
             // 0 sits at the origin (no GPS in this fixture); every later
-            // section resolves its start_ariane_id through id_to_import_loc
-            // and, when the target lives in another section, station 0 of the
-            // new section merges with the target station
+            // line resolves its start_ariane_id through id_to_import_loc
+            // and, when the target lives in another line, station 0 of the
+            // new line merges with the target station
             // (command_import.rs, ImportPlacement::FromImporting ->
             // merge_stations).
-            for (const { tmlIndex } of keptBySection) {
+            for (const { tmlIndex } of keptByLine) {
               if (tmlIndex === 0) continue;
-              const sectionId = createdIdByTmlIndex.get(tmlIndex);
-              if (sectionId == null) continue;
-              const startId = tmlFile.sections[tmlIndex].start_ariane_id;
+              const lineId = createdIdByTmlIndex.get(tmlIndex);
+              if (lineId == null) continue;
+              const startId = tmlFile.lines[tmlIndex].start_ariane_id;
               const target = startId >= 0 ? idToImportLoc.get(startId) : undefined;
               if (!target || target[0] === tmlIndex) continue;
-              const targetSectionId = createdIdByTmlIndex.get(target[0]);
-              if (targetSectionId == null) continue;
+              const targetLineId = createdIdByTmlIndex.get(target[0]);
+              if (targetLineId == null) continue;
               (currentProject?.station_merges as Array<{
-                station_a: { section_id: number; station_index: number };
-                station_b: { section_id: number; station_index: number };
+                station_a: { line_id: number; station_index: number };
+                station_b: { line_id: number; station_index: number };
               }>).push({
-                station_a: { section_id: sectionId, station_index: 0 },
-                station_b: { section_id: targetSectionId, station_index: target[1] },
+                station_a: { line_id: lineId, station_index: 0 },
+                station_b: { line_id: targetLineId, station_index: target[1] },
               });
             }
 
@@ -3412,8 +4354,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             let closuresCreated = 0;
             const loopClosures = (currentProject?.loop_closures ?? []) as Array<{
               id: bigint;
-              station_a: { section_id: number; station_index: number };
-              station_b: { section_id: number; station_index: number };
+              station_a: { line_id: number; station_index: number };
+              station_b: { line_id: number; station_index: number };
               path_length: number;
               misclosure_distance: number;
               error_percentage: number;
@@ -3422,23 +4364,23 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               strategy: string;
               is_aligned: boolean;
             }>;
-            for (const tmlSection of tmlFile.sections) {
+            for (const tmlSection of tmlFile.lines) {
               for (const shot of tmlSection.shots) {
                 if (shot.shot_type !== 'Closure' || shot.closure_to_id < 0) continue;
                 const from = idToImportLoc.get(shot.from_id);
                 const to = idToImportLoc.get(shot.closure_to_id);
                 if (!from || !to) continue;
-                const fromSectionId = createdIdByTmlIndex.get(from[0]);
-                const toSectionId = createdIdByTmlIndex.get(to[0]);
-                if (fromSectionId == null || toSectionId == null) continue;
+                const fromLineId = createdIdByTmlIndex.get(from[0]);
+                const toLineId = createdIdByTmlIndex.get(to[0]);
+                if (fromLineId == null || toLineId == null) continue;
                 const maxExistingId = loopClosures.reduce(
                   (maxId, closure) => (closure.id > maxId ? closure.id : maxId),
                   0n
                 );
                 loopClosures.push({
                   id: maxExistingId + 1n,
-                  station_a: { section_id: fromSectionId, station_index: from[1] },
-                  station_b: { section_id: toSectionId, station_index: to[1] },
+                  station_a: { line_id: fromLineId, station_index: from[1] },
+                  station_b: { line_id: toLineId, station_index: to[1] },
                   path_length: 0,
                   misclosure_distance: 0,
                   error_percentage: 0,
@@ -3459,13 +4401,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               success: true,
               warnings: [],
               error: null,
-              section_ids: tmlSectionIds,
-              ...(tmlSectionIds[0] != null ? { section_id: tmlSectionIds[0] } : {}),
+              line_ids: tmlSectionIds,
+              ...(tmlSectionIds[0] != null ? { line_id: tmlSectionIds[0] } : {}),
               import_receipt: {
                 source_format: 'Ariane TML',
                 file_name: tmlPath.split('/').pop() ?? tmlPath,
-                sections_found: tmlFile.sections.length,
-                sections_imported: tmlSectionIds.length,
+                lines_found: tmlFile.lines.length,
+                lines_imported: tmlSectionIds.length,
                 shot_count: tmlShotCount,
                 closures_requested: closuresCreated,
                 closures_created: closuresCreated,
@@ -3480,7 +4422,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'parse_dmp': {
             return {
               version: 5,
-              sections: [
+              lines: [
                 {
                   name: 'Main Passage',
                   direction: 'in',
@@ -3596,7 +4538,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   ],
                 },
                 {
-                  name: 'Mixed LRUD Section',
+                  name: 'Mixed LRUD Line',
                   direction: 'in',
                   date: new Date().toISOString().split('T')[0],
                   shots: [
@@ -3660,7 +4602,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   ],
                 },
                 {
-                  name: 'Undefined LRUD Section',
+                  name: 'Undefined LRUD Line',
                   direction: 'in',
                   date: new Date().toISOString().split('T')[0],
                   shots: [
@@ -3702,13 +4644,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   ],
                 },
                 {
-                  name: 'Empty Section',
+                  name: 'Empty Line',
                   direction: 'in',
                   date: new Date().toISOString().split('T')[0],
                   shots: [],
                 },
                 {
-                  name: 'Validation Test Section',
+                  name: 'Validation Test Line',
                   direction: 'in',
                   date: new Date().toISOString().split('T')[0],
                   shots: [
@@ -3805,24 +4747,69 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'merge_stations': {
             console.log('[Mock IPC] merge_stations called with:', args);
             const stationA = (args?.stationA ?? args?.station_a) as
-              | { section_id: number; station_index: number }
+              | { line_id: number; station_index: number }
               | undefined;
             const stationB = (args?.stationB ?? args?.station_b) as
-              | { section_id: number; station_index: number }
+              | { line_id: number; station_index: number }
               | undefined;
             if (stationA && stationB) {
               mergeStationCalls.push({ stationA, stationB });
               if (currentProject) {
-                (currentProject.station_merges as Array<{
-                  station_a: { section_id: number; station_index: number };
-                  station_b: { section_id: number; station_index: number };
-                }>).push({
+                // RS 4.1: `keep` (a Station ID) names the station every line
+                // shows; absent, the first slot in line order is kept.
+                const keep = args?.keep;
+                // Renames must answer every collision the keep's preview
+                // lists (NameTaken otherwise, as the backend refuses).
+                if (Array.isArray(args?.renames)) {
+                  const preview = mockMergePreview(stationA, stationB);
+                  const keepId = typeof keep === 'number' ? keep : preview.default_keep;
+                  const option = preview.keeps.find((k) => k.keep === keepId);
+                  const unanswered = option ? mockUnanswered(option.collisions, args.renames) : null;
+                  if (unanswered) return { success: false, error: unanswered };
+                }
+                const lines = currentProject.lines as Array<{ id: number }>;
+                const merges = currentProject.station_merges as Array<{
+                  station_a: MockStationRef;
+                  station_b: MockStationRef;
+                }>;
+                const before = mockJunctions(lines, merges);
+                const juncA = before.get(mockSlotKey(stationA)) ?? [stationA];
+                const juncB = before.get(mockSlotKey(stationB)) ?? [stationB];
+                const keptA = mockKeptOf(before, stationA);
+                const keptB = mockKeptOf(before, stationB);
+                const keptSlot =
+                  typeof keep === 'number' ? mockSlotOfId(before, [stationA, stationB], keep) : undefined;
+                if (keptSlot) {
+                  for (const m of [
+                    ...(before.get(mockSlotKey(stationA)) ?? [stationA]),
+                    ...(before.get(mockSlotKey(stationB)) ?? [stationB]),
+                  ]) {
+                    mockKeptSlots.delete(mockSlotKey(m));
+                  }
+                  mockKeptSlots.add(mockSlotKey(keptSlot));
+                }
+                merges.push({
                   station_a: stationA,
                   station_b: stationB,
                 });
+                // RS-FX4: the junction not kept is archived whole: its
+                // members archived under its kept station are now archived
+                // under that station (their `into`).
+                const after = mockJunctions(lines, merges);
+                const keptNow = mockSlotKey(mockKeptOf(after, stationA));
+                const [retired, retiredKept] = juncA.some((m) => mockSlotKey(m) === keptNow)
+                  ? [juncB, keptB]
+                  : [juncA, keptA];
+                for (const m of retired) {
+                  const key = mockSlotKey(m);
+                  if (key !== mockSlotKey(retiredKept) && !mockRecordOwner.has(key)) {
+                    mockRecordOwner.set(key, mockSlotKey(retiredKept));
+                  }
+                }
+                mockApplyRenames(args?.renames);
               }
             }
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
           case 'execute_batch': {
@@ -3843,20 +4830,19 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // The real execute_batch is all-or-nothing: it snapshots the WHOLE
             // project (`capture_project_snapshot`) and restores on any
             // sub-command failure. Snapshot the whole thing here too - a
-            // sections-only snapshot would leave `section_offsets`, the station
-            // refs and the comment map half-mirrored after a failed multi-section
+            // lines-only snapshot would leave the station
+            // refs and the comment map half-mirrored after a failed multi-line
             // reverse (#24), i.e. exactly the half-applied state the batching
             // exists to prevent, in the mock that is supposed to pin it.
             const projectBefore = currentProject
               ? (JSON.parse(JSON.stringify(currentProject)) as typeof currentProject)
               : null;
             const commentsBefore = { ...mockStationComments };
-            const namesBefore = { ...mockStationNames };
             // #24: entries accumulate ACROSS sub-commands, in step order and with repeats -
             // each carries the shot count in force at its own step, which is what lets the
-            // frontend compose rather than replay. A batch reversing the same section twice
+            // frontend compose rather than replay. A batch reversing the same line twice
             // must therefore emit two entries, not one.
-            const reversedSections: Array<{ section_id: number; shot_count: number }> = [];
+            const reversedLines: Array<{ line_id: number; shot_count: number }> = [];
             const creditStep: MockCreditStep = [];
             mockCreditBatchStep = creditStep;
             for (const command of commands) {
@@ -3865,38 +4851,40 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                     success?: boolean;
                     error?: string;
                     // Always present on a real CommandResult (#441), unlike
-                    // `reversed_sections` which the wire genuinely omits.
-                    section_ids?: number[];
-                    reversed_sections?: Array<{ section_id: number; shot_count: number }>;
+                    // `reversed_lines` which the wire genuinely omits.
+                    line_ids?: number[];
+                    reversed_lines?: Array<{ line_id: number; shot_count: number }>;
                   }
                 | undefined;
               if (command?.type === 'update_shot') {
                 result = mockHandler('update_shot', {
-                  sectionId: command.section_id,
+                  lineId: command.line_id,
                   shotId: command.shot_id,
                   updates: command.updates,
                 }) as typeof result;
+              } else if (command?.type === 'set_station_comment') {
+                result = mockHandler('set_station_comment', { stationRef: command.station_ref, comment: command.comment }) as typeof result;
               } else if (command?.type === 'untrack_import') {
                 // Rides the withdrawal batch (#394) so a re-import of the same
                 // file is not reported as a duplicate. This mock does not keep
-                // hash SETS (`check_section_hashes` answers false for everything
+                // hash SETS (`check_line_hashes` answers false for everything
                 // and `check_duplicate_import` reads one configurable flag), so
                 // the faithful replay is to clear that flag and drop the
                 // recorded track calls the withdrawal has just undone.
                 mockCheckDuplicateResult = false;
                 trackImportedFileCalls = [];
-                result = { success: true, section_ids: [] };
-              } else if (command?.type === 'delete_section') {
-                // Withdrawing an abandoned import (#394) removes N sections in
+                result = { success: true, line_ids: [] };
+              } else if (command?.type === 'delete_line') {
+                // Withdrawing an abandoned import (#394) removes N lines in
                 // ONE batch, so the batch has to replay it or a cancelled DMP
                 // import would look like it kept everything.
-                result = mockHandler('delete_section', {
-                  sectionId: command.section_id,
+                result = mockHandler('delete_line', {
+                  lineId: command.line_id,
                 }) as typeof result;
-              } else if (command?.type === 'update_section_metadata') {
-                // Edit Section's Save: a rename beside the credit edit, one step.
-                result = mockHandler('update_section', {
-                  sectionId: command.section_id,
+              } else if (command?.type === 'update_line_metadata') {
+                // Edit Line's Save: a rename beside the credit edit, one step.
+                result = mockHandler('update_line', {
+                  lineId: command.line_id,
                   updates: command.updates,
                 }) as typeof result;
               } else if (command?.type === 'edit_shot_credit') {
@@ -3905,32 +4893,15 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   targets: command.targets,
                   edit: command.edit,
                 }) as typeof result;
-              } else if (command?.type === 'set_station_comment' || command?.type === 'set_station_name') {
-                // Data-workspace multi-cell edit / find-replace: station cells ride
-                // the same batch as shot cells, one undo step. Validated here like
-                // the Rust setters, so an out-of-range station rolls the whole
-                // batch back.
-                const stationRef = command.station_ref as { section_id: number; station_index: number } | undefined;
-                const refError = mockStationRefError(stationRef);
-                if (refError) {
-                  result = { success: false, error: refError };
-                } else if (command.type === 'set_station_name') {
-                  result = mockHandler('set_station_name', { stationRef, name: command.name }) as typeof result;
-                } else {
-                  result = mockHandler('set_station_comment', {
-                    stationRef,
-                    comment: (command.comment as string | null | undefined) || null,
-                  }) as typeof result;
-                }
-              } else if (command?.type === 'reverse_section') {
-                // Multi-section reverse (#24) is batched so it is atomic and
+              } else if (command?.type === 'reverse_line') {
+                // Multi-line reverse (#24) is batched so it is atomic and
                 // costs one undo, so the batch has to replay it too.
-                result = mockHandler('reverse_section', {
-                  sectionId: command.section_id,
+                result = mockHandler('reverse_line', {
+                  lineId: command.line_id,
                   swapLeftRight: command.swap_left_right,
                 }) as typeof result;
-                if (result?.reversed_sections) {
-                  reversedSections.push(...result.reversed_sections);
+                if (result?.reversed_lines) {
+                  reversedLines.push(...result.reversed_lines);
                 }
               }
               if (result && result.success === false) {
@@ -3942,10 +4913,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   delete mockStationComments[key];
                 }
                 Object.assign(mockStationComments, commentsBefore);
-                for (const key of Object.keys(mockStationNames)) {
-                  delete mockStationNames[key];
-                }
-                Object.assign(mockStationNames, namesBefore);
                 return result;
               }
             }
@@ -3956,8 +4923,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             }
             return {
               success: true,
-              section_ids: [],
-              ...(reversedSections.length > 0 ? { reversed_sections: reversedSections } : {}),
+              line_ids: [],
+              ...(reversedLines.length > 0 ? { reversed_lines: reversedLines } : {}),
             };
           }
 
@@ -3973,27 +4940,38 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             if (mockConnectivity) {
               return mockConnectivity;
             }
-            return { connected: false, preview: null, can_merge: true, reason: null };
+            const mergeA = (args?.stationA ?? args?.station_a) as MockStationRef | undefined;
+            const mergeB = (args?.stationB ?? args?.station_b) as MockStationRef | undefined;
+            return {
+              connected: false,
+              preview: null,
+              can_merge: true,
+              reason: null,
+              ...(mergeA && mergeB && currentProject ? { merge_preview: mockMergePreview(mergeA, mergeB) } : {}),
+            };
           }
 
           case 'create_loop_closure': {
             console.log('[Mock IPC] create_loop_closure called with:', args);
             const stationA = (args?.stationA ?? args?.station_a) as
-              | { section_id: number; station_index: number }
+              | { line_id: number; station_index: number }
               | undefined;
             const stationB = (args?.stationB ?? args?.station_b) as
-              | { section_id: number; station_index: number }
+              | { line_id: number; station_index: number }
               | undefined;
             const closureStrategy = (args?.closureStrategy ?? args?.closure_strategy) as string | undefined;
             if (!stationA || !stationB) {
               return { success: false, error: 'Missing closure stations' };
             }
+            // RS 5.2: `keep` (a Station ID) names the end kept; the other end
+            // is archived (it shows the kept end). Absent: keep both names.
+            const keep = args?.keep;
 
             if (currentProject) {
               const loopClosures = currentProject.loop_closures as Array<{
                 id: bigint;
-                station_a: { section_id: number; station_index: number };
-                station_b: { section_id: number; station_index: number };
+                station_a: { line_id: number; station_index: number };
+                station_b: { line_id: number; station_index: number };
                 path_length: number;
                 misclosure_distance: number;
                 error_percentage: number;
@@ -4001,23 +4979,33 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 vertical_misclosure: number;
                 strategy: string;
                 is_aligned: boolean;
+                archived?: unknown;
               }>;
 
               const alreadyExists = loopClosures.some((closure) => {
                 const direct =
-                  closure.station_a.section_id === stationA.section_id &&
+                  closure.station_a.line_id === stationA.line_id &&
                   closure.station_a.station_index === stationA.station_index &&
-                  closure.station_b.section_id === stationB.section_id &&
+                  closure.station_b.line_id === stationB.line_id &&
                   closure.station_b.station_index === stationB.station_index;
                 const reverse =
-                  closure.station_a.section_id === stationB.section_id &&
+                  closure.station_a.line_id === stationB.line_id &&
                   closure.station_a.station_index === stationB.station_index &&
-                  closure.station_b.section_id === stationA.section_id &&
+                  closure.station_b.line_id === stationA.line_id &&
                   closure.station_b.station_index === stationA.station_index;
                 return direct || reverse;
               });
               if (alreadyExists) {
                 return { success: false, error: 'A loop closure already exists between these stations.' };
+              }
+              // RS 5.2: a keep C1 or C2 forbids refuses (InvalidKeep). A
+              // closure makes loop ends only, which repeat no name (RS-FX5),
+              // so there is no collision to answer.
+              if (typeof keep === 'number') {
+                const naming = mockClosureNaming(stationA, stationB);
+                if (!naming.allowed.includes(keep)) {
+                  return { success: false, error: `Station ${keep} is not one this can keep` };
+                }
               }
 
               const maxExistingId = loopClosures.reduce(
@@ -4026,6 +5014,28 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               );
               const nextId = maxExistingId + 1n;
 
+              const junctions = mockJunctions(
+                currentProject.lines as Array<{ id: number }>,
+                (currentProject.station_merges ?? []) as Array<{ station_a: MockStationRef; station_b: MockStationRef }>,
+              );
+              const idOf = (ref: MockStationRef) => mockNodeIdentity(junctions, ref);
+              const archivedEnd =
+                typeof keep !== 'number'
+                  ? undefined
+                  : idOf(stationB).id === keep
+                    ? ('a' as const)
+                    : idOf(stationA).id === keep
+                      ? ('b' as const)
+                      : undefined;
+              const archive = (end: 'a' | 'b') => {
+                const hidden = idOf(end === 'a' ? stationA : stationB);
+                const kept = idOf(end === 'a' ? stationB : stationA);
+                return {
+                  end,
+                  station: { id: hidden.id, name: hidden.name, home_line: hidden.kept.line_id },
+                  shown_as: { id: kept.id, name: kept.name, home_line: kept.kept.line_id },
+                };
+              };
               loopClosures.push({
                 id: nextId,
                 station_a: stationA,
@@ -4037,10 +5047,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 vertical_misclosure: 0,
                 strategy: closureStrategy ?? 'Batch',
                 is_aligned: false,
+                ...(archivedEnd !== undefined ? { archived: archive(archivedEnd) } : {}),
               });
+              mockApplyRenames(args?.renames);
             }
 
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
           case 'remove_loop_closure': {
@@ -4065,132 +5077,138 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               return { success: false, error: 'No project open' };
             }
 
-            const loopClosures = currentProject.loop_closures as Array<{ id: bigint }>;
+            const loopClosures = currentProject.loop_closures as Array<Parameters<typeof mockRemovalNaming>[0]>;
             const closureIndex = loopClosures.findIndex((closure) => closure.id === closureId);
             if (closureIndex < 0) {
               return { success: false, error: 'Loop closure not found' };
             }
+            // Renames must answer what comes back's collisions (NameTaken).
+            const removalUnanswered = mockUnanswered(
+              mockRemovalNaming(loopClosures[closureIndex]!).collisions,
+              args?.renames,
+            );
+            if (removalUnanswered) return { success: false, error: removalUnanswered };
 
             loopClosures.splice(closureIndex, 1);
-            return { success: true, section_ids: [] };
+            mockApplyRenames(args?.renames);
+            return { success: true, line_ids: [] };
           }
 
-          case 'unmerge_stations':
-            // Mock unmerge stations - return success
-            console.log('[Mock IPC] unmerge_stations called with:', args);
-            if (currentProject && args) {
-              const stationRef = (args.stationRef ?? args.station_ref) as { section_id: number; station_index: number } | undefined;
-              if (stationRef) {
-                const stationMerges = currentProject.station_merges as Array<{
-                  station_a: { section_id: number; station_index: number };
-                  station_b: { section_id: number; station_index: number };
-                }>;
+          case 'preview_remove_loop_closure': {
+            const closureIdRaw = args?.closureId ?? args?.closure_id;
+            const closures = (currentProject?.loop_closures ?? []) as Array<Parameters<typeof mockRemovalNaming>[0]>;
+            const closure = closures.find((c) => String(c.id) === String(closureIdRaw));
+            if (!closure) return { success: false, error: 'Loop closure not found' };
+            return mockRemovalNaming(closure);
+          }
 
-                const removedPairs: Array<{
-                  station_a: { section_id: number; station_index: number };
-                  station_b: { section_id: number; station_index: number };
-                }> = [];
-
-                for (let i = stationMerges.length - 1; i >= 0; i -= 1) {
-                  const merge = stationMerges[i]!;
-                  const touchesStation =
-                    (merge.station_a.section_id === stationRef.section_id && merge.station_a.station_index === stationRef.station_index) ||
-                    (merge.station_b.section_id === stationRef.section_id && merge.station_b.station_index === stationRef.station_index);
-                  if (touchesStation) {
-                    removedPairs.push(merge);
-                    stationMerges.splice(i, 1);
-                  }
-                }
-
-                if (removedPairs.length > 0 && Array.isArray(currentProject.loop_closures)) {
-                  const loopClosures = currentProject.loop_closures as Array<Record<string, unknown>>;
-                  currentProject.loop_closures = loopClosures.filter((closure) => {
-                    const stationA = closure.station_a as { section_id: number; station_index: number } | undefined;
-                    const stationB = closure.station_b as { section_id: number; station_index: number } | undefined;
-                    if (!stationA || !stationB) {
-                      return true;
-                    }
-
-                    const matchesRemovedPair = removedPairs.some((pair) => {
-                      const direct =
-                        pair.station_a.section_id === stationA.section_id &&
-                        pair.station_a.station_index === stationA.station_index &&
-                        pair.station_b.section_id === stationB.section_id &&
-                        pair.station_b.station_index === stationB.station_index;
-                      const reverse =
-                        pair.station_b.section_id === stationA.section_id &&
-                        pair.station_b.station_index === stationA.station_index &&
-                        pair.station_a.section_id === stationB.section_id &&
-                        pair.station_a.station_index === stationB.station_index;
-                      return direct || reverse;
-                    });
-
-                    return !matchesRemovedPair;
-                  });
-                }
-              }
+          case 'preview_loop_closure': {
+            const stationA = (args?.stationA ?? args?.station_a) as MockStationRef | undefined;
+            const stationB = (args?.stationB ?? args?.station_b) as MockStationRef | undefined;
+            if (!stationA || !stationB || !currentProject) {
+              return { success: false, error: 'Missing closure stations' };
             }
-            return { success: true, section_ids: [] };
+            return mockClosureNaming(stationA, stationB);
+          }
+
+          case 'preview_station_identity': {
+            // RS 5.4: whose station the slot shows, and what a rename or a
+            // comment edit through it changes.
+            const stationRef = (args?.stationRef ?? args?.station_ref) as MockStationRef | undefined;
+            if (!stationRef || !currentProject) return { success: false, error: 'Station not found' };
+            const lines = currentProject.lines as Array<{ id: number }>;
+            const junctions = mockJunctions(
+              lines,
+              (currentProject.station_merges ?? []) as Array<{ station_a: MockStationRef; station_b: MockStationRef }>,
+            );
+            const closures = (currentProject.loop_closures ?? []) as Array<{
+              id: bigint;
+              station_a: MockStationRef;
+              station_b: MockStationRef;
+              archived?: { end: 'a' | 'b' };
+            }>;
+            const identity = mockSlotIdentity(junctions, stationRef, closures);
+            const node = mockNodeIdentity(junctions, stationRef);
+            // The station a Detach of the line gives back (RS-FX4): the
+            // record naming it, or the one it was archived under.
+            let own = identity.archived?.find((r) => r.lines.includes(stationRef.line_id));
+            for (let hops = 0; own?.into !== undefined && hops < (identity.archived?.length ?? 0); hops++) {
+              const owner: MockRecord | undefined = identity.archived?.find((r) => r.id === own?.into);
+              if (!owner) break;
+              own = owner;
+            }
+            const shownLines = new Set((junctions.get(mockSlotKey(stationRef)) ?? [stationRef]).map((m) => m.line_id));
+            return {
+              station: stationRef,
+              node: node.id,
+              shown: {
+                id: identity.shown?.id ?? identity.id,
+                name: identity.name,
+                ...(identity.comment !== undefined ? { comment: identity.comment } : {}),
+                home_line: identity.shown?.home_line ?? node.kept.line_id,
+              },
+              lines: lines.map((l) => l.id).filter((id) => shownLines.has(id)),
+              foreign: identity.shown?.foreign ?? false,
+              ...(identity.shown?.loop_closure !== undefined ? { loop_closure: identity.shown.loop_closure } : {}),
+              ...(own ? { own_station: { id: own.id, name: own.name, home_line: own.lines[0] ?? stationRef.line_id } } : {}),
+            };
+          }
+
+          case 'unmerge_stations': {
+            // Detach the slot's line from the station it shares with other
+            // lines (plan 5.2): the slot gets a station of its own, the other
+            // lines stay joined. A slot on no junction is a no-op (E6).
+            console.log('[Mock IPC] unmerge_stations called with:', args);
+            const stationRef = (args?.stationRef ?? args?.station_ref) as MockStationRef | undefined;
+            const restKeep = args?.restKeep ?? args?.rest_keep;
+            if (stationRef) {
+              // The dialog's answers must answer the collisions the preview
+              // lists (NameTaken otherwise), and `restKeep` picks the record.
+              const preview = mockDetachPreview(stationRef, stationRef.line_id, restKeep);
+              const unanswered = 'collisions' in preview ? mockUnanswered(preview.collisions, args?.renames) : null;
+              if (unanswered) return { success: false, error: unanswered };
+              const refused = mockDetachSlot(stationRef, restKeep);
+              if (refused) return { success: false, error: refused };
+            }
+            mockApplyRenames(args?.renames);
+            return { success: true, line_ids: [] };
+          }
+
+          case 'preview_detach_line': {
+            console.log('[Mock IPC] preview_detach_line called with:', args);
+            return mockDetachPreview(
+              (args?.stationRef ?? args?.station_ref) as MockStationRef | undefined,
+              Number(args?.lineId ?? args?.line_id),
+              args?.restKeep ?? args?.rest_keep,
+            );
+          }
 
           case 'unmerge_station_pair': {
             console.log('[Mock IPC] unmerge_station_pair called with:', args);
-            const stationA = (args?.stationA ?? args?.station_a) as { section_id: number; station_index: number } | undefined;
-            const stationB = (args?.stationB ?? args?.station_b) as { section_id: number; station_index: number } | undefined;
+            const stationA = (args?.stationA ?? args?.station_a) as { line_id: number; station_index: number } | undefined;
+            const stationB = (args?.stationB ?? args?.station_b) as { line_id: number; station_index: number } | undefined;
             if (!stationA || !stationB) {
               return { success: false, error: 'Missing station pair' };
             }
 
             unmergeStationPairCalls.push({ stationA, stationB });
 
-            if (currentProject) {
-              const stationMerges = currentProject.station_merges as Array<{
-                station_a: { section_id: number; station_index: number };
-                station_b: { section_id: number; station_index: number };
-              }>;
-
-              const matchIndex = stationMerges.findIndex((merge) => {
-                const direct =
-                  merge.station_a.section_id === stationA.section_id &&
-                  merge.station_a.station_index === stationA.station_index &&
-                  merge.station_b.section_id === stationB.section_id &&
-                  merge.station_b.station_index === stationB.station_index;
-                const reverse =
-                  merge.station_b.section_id === stationA.section_id &&
-                  merge.station_b.station_index === stationA.station_index &&
-                  merge.station_a.section_id === stationB.section_id &&
-                  merge.station_a.station_index === stationB.station_index;
-                return direct || reverse;
-              });
-
-              if (matchIndex >= 0) {
-                stationMerges.splice(matchIndex, 1);
-
-                if (Array.isArray(currentProject.loop_closures)) {
-                  const loopClosures = currentProject.loop_closures as Array<Record<string, unknown>>;
-                  currentProject.loop_closures = loopClosures.filter((closure) => {
-                    const closureA = closure.station_a as { section_id: number; station_index: number } | undefined;
-                    const closureB = closure.station_b as { section_id: number; station_index: number } | undefined;
-                    if (!closureA || !closureB) {
-                      return true;
-                    }
-                    const direct =
-                      closureA.section_id === stationA.section_id &&
-                      closureA.station_index === stationA.station_index &&
-                      closureB.section_id === stationB.section_id &&
-                      closureB.station_index === stationB.station_index;
-                    const reverse =
-                      closureA.section_id === stationB.section_id &&
-                      closureA.station_index === stationB.station_index &&
-                      closureB.section_id === stationA.section_id &&
-                      closureB.station_index === stationA.station_index;
-                    return !(direct || reverse);
-                  });
-                }
-                return { success: true, section_ids: [] };
-              }
+            // Any two slots of one station are a pair (E6); the pair form
+            // detaches the PARTNER's line, stationB's (plan 9.3).
+            const sameStation =
+              mockSlotKey(stationA) !== mockSlotKey(stationB) &&
+              mockJunctionSlots(stationA).some((m) => mockSlotKey(m) === mockSlotKey(stationB));
+            if (!currentProject || !sameStation) {
+              return { success: false, error: 'Stations are not directly merged' };
             }
-
-            return { success: false, error: 'Stations are not directly merged' };
+            const restKeep = args?.restKeep ?? args?.rest_keep;
+            const preview = mockDetachPreview(stationB, stationB.line_id, restKeep);
+            const unanswered = 'collisions' in preview ? mockUnanswered(preview.collisions, args?.renames) : null;
+            if (unanswered) return { success: false, error: unanswered };
+            const refused = mockDetachSlot(stationB, restKeep);
+            if (refused) return { success: false, error: refused };
+            mockApplyRenames(args?.renames);
+            return { success: true, line_ids: [] };
           }
 
           case 'move_segment': {
@@ -4202,22 +5220,28 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const calls = (win.__MOCK_MOVE_CALLS__ as unknown[]) ?? [];
             calls.push({ command: 'move_segment', args: args ?? null });
             win.__MOCK_MOVE_CALLS__ = calls;
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
-          case 'move_section': {
+          case 'move_line': {
             // Record the dispatched offset (mirrors move_segment/move_station) so
             // commit-assertion tests can check the offset that reached the backend.
-            console.log('[Mock IPC] move_section called with:', args);
+            console.log('[Mock IPC] move_line called with:', args);
             const win = window as unknown as Record<string, unknown>;
             const calls = (win.__MOCK_MOVE_CALLS__ as unknown[]) ?? [];
-            calls.push({ command: 'move_section', args: args ?? null });
+            calls.push({ command: 'move_line', args: args ?? null });
             win.__MOCK_MOVE_CALLS__ = calls;
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
           case 'move_station': {
             console.log('[Mock IPC] move_station called with:', args);
+            // The station to move is a slot the backend resolves to its
+            // station (one move per station, plan 9.3); without it the real
+            // command fails to deserialize.
+            if (!args?.stationRef) {
+              return { success: false, error: 'invalid args `stationRef` for command `move_station`' };
+            }
             const win = window as unknown as Record<string, unknown>;
             const calls = (win.__MOCK_MOVE_CALLS__ as unknown[]) ?? [];
             calls.push({ command: 'move_station', args: args ?? null });
@@ -4230,14 +5254,14 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             console.log('[Mock IPC] move_shot called with:', args);
             return { success: true };
 
-          case 'get_anchored_section_ids':
-            // Return section IDs that have zero datums
-            console.log('[Mock IPC] get_anchored_section_ids called');
+          case 'get_anchored_line_ids':
+            // Return line IDs that have zero datums
+            console.log('[Mock IPC] get_anchored_line_ids called');
             if (currentProject) {
               const datums = (currentProject.zero_datums ?? []) as Array<{
-                station_ref: { section_id: number; station_index: number };
+                station_ref: { line_id: number; station_index: number };
               }>;
-              const anchoredIds = [...new Set(datums.map(d => d.station_ref.section_id))];
+              const anchoredIds = [...new Set(datums.map(d => d.station_ref.line_id))];
               anchoredIds.sort((a, b) => a - b);
               return anchoredIds;
             }
@@ -4255,14 +5279,14 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // backend (#741), a second datum in a connected survey is accepted: it
             // becomes a GPS fix. The role is derived on read (withDatumRoles).
             if (currentProject && args) {
-              const stationRef = args.stationRef as { section_id: number; station_index: number };
+              const stationRef = args.stationRef as { line_id: number; station_index: number };
               const coordinates = args.coordinates as { latitude: number; longitude: number; depth_reference: number };
               // Optional accuracy in metres; absent means the backend default.
               const accuracyM = typeof args.accuracyM === 'number' ? args.accuracyM : undefined;
               // Optional entrance answer; absent keeps the stored one (#741).
               const entrance = typeof args.entrance === 'boolean' ? args.entrance : undefined;
               const datums = currentProject.zero_datums as Array<{
-                station_ref: { section_id: number; station_index: number };
+                station_ref: { line_id: number; station_index: number };
                 gps: { latitude: number; longitude: number; depth_reference: number };
                 accuracy_m?: number;
                 entrance?: boolean;
@@ -4270,7 +5294,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               // Update in-place if exists, otherwise push
               const existing = datums.find(
                 (d) =>
-                  d.station_ref.section_id === stationRef.section_id &&
+                  d.station_ref.line_id === stationRef.line_id &&
                   d.station_ref.station_index === stationRef.station_index
               );
               if (existing) {
@@ -4292,7 +5316,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 });
               }
             }
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
           case 'preview_zero_datum': {
@@ -4304,14 +5328,14 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             win.__MOCK_PREVIEW_ZERO_DATUM_CALLS__ = calls;
             if (!currentProject || !args) return null;
             const stationRef = args.stationRef as MockStationRef;
-            const section = (currentProject.sections as Array<{ id: number; shots?: unknown[] }>).find(
-              (s) => s.id === stationRef.section_id
+            const line = (currentProject.lines as Array<{ id: number; shots?: unknown[] }>).find(
+              (s) => s.id === stationRef.line_id
             );
-            if (!section || stationRef.station_index > (section.shots?.length ?? 0)) return null;
+            if (!line || stationRef.station_index > (line.shots?.length ?? 0)) return null;
             const role = mockDatumRole(currentProject, stationRef);
             const stored = (currentProject.zero_datums as Array<{ station_ref: MockStationRef; entrance?: boolean }>).find(
               (d) =>
-                d.station_ref.section_id === stationRef.section_id &&
+                d.station_ref.line_id === stationRef.line_id &&
                 d.station_ref.station_index === stationRef.station_index
             );
             const is_entrance = mockDatumIsEntrance(currentProject, stationRef, role, stored?.entrance);
@@ -4323,52 +5347,171 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             console.log('[Mock IPC] remove_zero_datum called with:', args);
             // Remove datum from currentProject's zero_datums
             if (currentProject && args) {
-              const stationRef = args.stationRef as { section_id: number; station_index: number };
+              const stationRef = args.stationRef as { line_id: number; station_index: number };
               const datums = currentProject.zero_datums as Array<{
-                station_ref: { section_id: number; station_index: number };
+                station_ref: { line_id: number; station_index: number };
               }>;
               const idx = datums.findIndex(
                 (d) =>
-                  d.station_ref.section_id === stationRef.section_id &&
+                  d.station_ref.line_id === stationRef.line_id &&
                   d.station_ref.station_index === stationRef.station_index
               );
               if (idx >= 0) {
                 datums.splice(idx, 1);
               }
             }
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
           case 'set_station_comment': {
-            console.log('[Mock IPC] set_station_comment called with:', args);
-            if (mockUndoEdits) {
-              // structuredClone, not JSON: loop closure ids are BigInts.
+            if ((window as unknown as Record<string, unknown>).__E2E_MOCK_UNDO_EDITS__) {
               structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins, comments: mockStationComments }));
             }
-            const stationRef = args?.stationRef as { section_id: number; station_index: number };
+            console.log('[Mock IPC] set_station_comment called with:', args);
+            const stationRef = args?.stationRef as { line_id: number; station_index: number };
             const comment = (args?.comment as string | null | undefined) ?? null;
-            const key = `${stationRef.section_id}:${stationRef.station_index}`;
-            if (comment === null) {
-              delete mockStationComments[key];
-            } else {
-              mockStationComments[key] = comment;
+            // A junction's slots share one comment (plan 9.2): it is stored on
+            // the junction's representative slot, and a clear clears them all.
+            const slots = mockJunctionSlots(stationRef);
+            for (const slot of slots) delete mockStationComments[mockSlotKey(slot)];
+            if (comment !== null && comment !== '') {
+              mockStationComments[mockSlotKey(slots[0]!)] = comment;
             }
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
+          }
+
+          case 'move_comment': {
+            console.log('[Mock IPC] move_comment called with:', args);
+            type Holder =
+              | { type: 'station'; station_ref: { line_id: number; station_index: number } }
+              | { type: 'shot'; line_id: number; shot_id: number };
+            const source = args?.source as Holder | undefined;
+            const target = args?.target as Holder | undefined;
+            const swap = Boolean(args?.swap);
+            if (!source || !target) return { success: false, error: 'Missing source or target' };
+
+            const readHolder = (h: Holder): string | null => {
+              if (h.type === 'station') {
+                const slots = mockJunctionSlots(h.station_ref);
+                for (const s of slots) {
+                  const text = mockStationComments[mockSlotKey(s)];
+                  if (text) return text;
+                }
+                return null;
+              }
+              const lines = (currentProject?.lines ?? []) as Array<{
+                id: number;
+                shots: Array<{ id: number; comment?: string | null }>;
+              }>;
+              const line = lines.find((l) => l.id === h.line_id);
+              const shot = line?.shots.find((s) => s.id === h.shot_id);
+              return shot?.comment || null;
+            };
+
+            const writeHolder = (h: Holder, text: string | null): void => {
+              const normalized = text && text.length > 0 ? text : null;
+              if (h.type === 'station') {
+                const slots = mockJunctionSlots(h.station_ref);
+                for (const s of slots) delete mockStationComments[mockSlotKey(s)];
+                if (normalized !== null) mockStationComments[mockSlotKey(slots[0]!)] = normalized;
+                return;
+              }
+              const lines = (currentProject?.lines ?? []) as Array<{
+                id: number;
+                shots: Array<{ id: number; comment?: string | null }>;
+              }>;
+              const line = lines.find((l) => l.id === h.line_id);
+              const shot = line?.shots.find((s) => s.id === h.shot_id);
+              if (shot) shot.comment = normalized;
+            };
+
+            const sameHolder = (a: Holder, b: Holder): boolean => {
+              if (a.type !== b.type) return false;
+              if (a.type === 'shot' && b.type === 'shot') {
+                return a.line_id === b.line_id && a.shot_id === b.shot_id;
+              }
+              if (a.type === 'station' && b.type === 'station') {
+                const slots = mockJunctionSlots(a.station_ref);
+                return slots.some((s) => mockSlotKey(s) === mockSlotKey(b.station_ref));
+              }
+              return false;
+            };
+
+            const moved = readHolder(source);
+            if (!moved) return { success: false, error: 'Source has no comment to move' };
+            if (sameHolder(source, target)) return { success: true, line_ids: [] };
+            const replaced = readHolder(target);
+            writeHolder(target, moved);
+            writeHolder(source, swap ? replaced : null);
+            return { success: true, line_ids: [] };
           }
 
           case 'set_station_name': {
-            console.log('[Mock IPC] set_station_name called with:', args);
-            const stationRef = args?.stationRef as { section_id: number; station_index: number } | undefined;
-            const refError = mockStationRefError(stationRef);
-            if (refError || !stationRef) return { success: false, error: refError ?? 'Missing station' };
-            const name = mockSanitizeStationName(args?.name as string | null | undefined);
-            const key = `${stationRef.section_id}:${stationRef.station_index}`;
-            if (name === null) delete mockStationNames[key];
-            else mockStationNames[key] = name;
-            return { success: true, section_ids: [] };
+            const stationRef = args?.stationRef as { line_id: number; station_index: number };
+            const name = String(args?.name ?? '').trim();
+            if (name === '') {
+              return { success: false, error: 'A station name cannot be empty', line_ids: [] };
+            }
+            const lines = (currentProject?.lines ?? []) as Array<{ id: number; name?: string | null; shots: unknown[] }>;
+            if (!lines.some((l) => l.id === stationRef.line_id)) {
+              return { success: false, error: `Line ${stationRef.line_id} not found`, line_ids: [] };
+            }
+            // A rename addresses the identity the slot shows (RS 5.4): a
+            // junction's kept station, or a loop end's closure's kept end.
+            // N8 counts native slots only (RS-FX5), so the rename is checked
+            // on the lines the identity is native on, against the native
+            // slots there that show other identities.
+            const junctions = mockJunctions(
+              lines,
+              (currentProject?.station_merges ?? []) as Array<{ station_a: MockStationRef; station_b: MockStationRef }>,
+            );
+            const closures = (currentProject?.loop_closures ?? []) as MockArchivedClosure[];
+            const target = mockSlotIdentity(junctions, stationRef, closures);
+            const targetId = target.shown?.id ?? target.id;
+            // The identity a native slot shows (its node's), or undefined for a
+            // foreign slot or a loop end.
+            const nativeIdentity = (ref: MockStationRef) => {
+              const slot = mockSlotIdentity(junctions, ref, closures);
+              return slot.shown === undefined ? slot : undefined;
+            };
+            const nativeLines = new Set<number>();
+            for (const l of lines) {
+              for (let i = 0; i <= l.shots.length; i++) {
+                if (nativeIdentity({ line_id: l.id, station_index: i })?.id === targetId) nativeLines.add(l.id);
+              }
+            }
+            for (const l of lines.filter((x) => nativeLines.has(x.id))) {
+              for (let i = 0; i <= l.shots.length; i++) {
+                const other = nativeIdentity({ line_id: l.id, station_index: i });
+                if (other === undefined || other.id === targetId) continue;
+                if (other.name === name) {
+                  return {
+                    success: false,
+                    error: `Line "${l.name ?? ''}" already has a station named "${name}"`,
+                    line_ids: [],
+                  };
+                }
+              }
+            }
+            // The kept slot of the shown identity holds its name.
+            let owner = mockKeptOf(junctions, stationRef);
+            for (const closure of closures) {
+              const end = closure.archived?.end;
+              if (end === undefined) continue;
+              const archivedEnd = end === 'a' ? closure.station_a : closure.station_b;
+              if (mockKeptOf(junctions, archivedEnd) === owner || mockSlotKey(mockKeptOf(junctions, archivedEnd)) === mockSlotKey(owner)) {
+                owner = mockKeptOf(junctions, end === 'a' ? closure.station_b : closure.station_a);
+                break;
+              }
+            }
+            const nameKey = mockSlotKey(owner);
+            mockNameUndo.push({ key: nameKey, before: mockStationNames[nameKey], after: name });
+            mockNameRedo.length = 0;
+            mockStationNames[nameKey] = name;
+            return { success: true, line_ids: [] };
           }
 
-          case 'check_section_hashes': {
+          case 'check_line_hashes': {
             const hashes = (Array.isArray(args?.hashes) ? args?.hashes : []) as string[];
             return hashes.map(() => false);
           }
@@ -4382,14 +5525,14 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'suggest_orphan_placements':
             return [...mockOrphanPlacementSuggestions];
 
-          case 'count_unanchored_sections':
+          case 'count_unanchored_lines':
             return 0;
 
           case 'get_segment_geometry':
             return {
-              sections: [
+              lines: [
                 {
-                  section_id: (args?.sectionId as number | undefined) ?? 1,
+                  line_id: (args?.lineId as number | undefined) ?? 1,
                   color: '#4a90d9',
                   shot_lines: [[[0, 0], [10, 0]]],
                 },
@@ -4405,18 +5548,22 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const snapshot = cmd === 'undo' ? structuralUndo.pop() : undefined;
             if (snapshot && currentProject) {
               // structuredClone, not JSON: loop closure ids are BigInts.
-              const restored = structuredClone(snapshot) as {
-                project: typeof currentProject;
-                joins: typeof colocatedJoins;
-                comments?: Record<string, string>;
-              };
+              const restored = structuredClone(snapshot) as { project: typeof currentProject; joins: typeof colocatedJoins };
+              if (snapshot.comments) {
+                for (const key of Object.keys(mockStationComments)) delete mockStationComments[key];
+                Object.assign(mockStationComments, snapshot.comments);
+              }
               currentProject = restored.project;
               colocatedJoins = restored.joins;
-              if (restored.comments) {
-                for (const key of Object.keys(mockStationComments)) delete mockStationComments[key];
-                Object.assign(mockStationComments, restored.comments);
-              }
-              return { success: true, section_ids: [] };
+              return { success: true, line_ids: [] };
+            }
+            const nameStep = (cmd === 'undo' ? mockNameUndo : mockNameRedo).pop();
+            if (nameStep) {
+              const value = cmd === 'undo' ? nameStep.before : nameStep.after;
+              if (value === undefined) delete mockStationNames[nameStep.key];
+              else mockStationNames[nameStep.key] = value;
+              (cmd === 'undo' ? mockNameRedo : mockNameUndo).push(nameStep);
+              return { success: true, line_ids: [] };
             }
             const from = cmd === 'undo' ? mockCreditUndo : mockCreditRedo;
             const to = cmd === 'undo' ? mockCreditRedo : mockCreditUndo;
@@ -4425,14 +5572,14 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               for (const entry of step) mockRestoreCredit(entry.shot, cmd === 'undo' ? entry.before : entry.after);
               to.push(step);
             }
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
           case 'can_undo':
-            return mockCreditUndo.length > 0 || structuralUndo.length > 0;
+            return mockCreditUndo.length > 0 || structuralUndo.length > 0 || mockNameUndo.length > 0;
 
           case 'can_redo':
-            return mockCreditRedo.length > 0;
+            return mockCreditRedo.length > 0 || mockNameRedo.length > 0;
 
           case 'get_undo_state':
             return { can_undo: false, can_redo: false };
@@ -4447,11 +5594,11 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 panels: {
                   ...((savedConfig.panels as Record<string, unknown> | undefined) ?? {}),
                   ...mockDataTableView,
-                  ...mockNewSectionView,
-                  ...mockEditSectionView,
+                  ...mockNewLineView,
+                  ...mockEditLineView,
+                ...mockDataWorkspaceView,
                   ...mockImportShotsView,
                 ...mockImportShotsView,
-                ...mockDataWorkspaceView,
                 },
                 ...(mockGasConfig ? { gas: mockGasConfig } : {}),
                 ...(mockMapPalette ? { map_palette: mockMapPalette } : {}),
@@ -4508,11 +5655,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 font_size: 12,
                 font_color: '#f5f5f5',
               },
-              section_colors: {
+              line_colors: {
                 palette: ['#4ecdc4', '#ff6b6b', '#95e1d3', '#f38181', '#aa96da', '#fcbad3', '#a8d8ea', '#ffcb77'],
               },
               map: {
-                satellite_provider: 'esri',
+                satellite_provider: 'mapbox',
+                custom_providers: [],
                 satellite_enabled: false,
                 satellite_gps_origin: {
                   latitude: 24.55,
@@ -4570,8 +5718,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               export: {
                 default_image_format: 'png',
                 default_dpi: 300,
-                default_include_satellite: true,
-                default_include_grid: false,
                 default_include_labels: true,
               },
               logging: {
@@ -4604,7 +5750,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 toggle_satellite: ['B'],
                 toggle_station_labels: ['L'],
                 toggle_shot_labels: ['Shift+L'],
-                toggle_section_labels: ['Ctrl+L'],
+                toggle_line_labels: ['Ctrl+L'],
                 fit_to_bounds: ['F'],
                 zoom_in: ['Equal', 'Plus'],
                 zoom_out: ['Minus'],
@@ -4619,7 +5765,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 data_table_height: 200,
                 wizard_map_panel_width: 480,
                 data_table_shot_column_order: [],
-                data_table_shot_hidden_columns: ['section_id', 'shot_id', 'surveyors', 'explorers', 'survey_date'],
+                data_table_shot_hidden_columns: ['line_id', 'shot_id', 'surveyors', 'explorers', 'survey_date'],
                 data_table_shot_columns_seen: ['surveyors', 'explorers', 'survey_date'],
                 data_table_shot_column_widths: {},
                 data_table_azimuth_mode: 'avg',
@@ -4628,13 +5774,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 data_table_station_hidden_columns: ['_x', '_y', '_lat', '_long', 'name'],
                 data_table_station_columns_seen: ['name'],
                 data_table_station_column_widths: {},
-                // The new-section dialog's grid layout. Present (not omitted) for
+                // The new-line dialog's grid layout. Present (not omitted) for
                 // the same reason as the reveal state below: get_config on a real
                 // backend always serializes these, and the dialog treats an ABSENT
                 // hidden list as "never stored, use the built-in defaults" but a
                 // present empty one as "the user unhid everything".
-                new_section_column_order: [],
-                new_section_hidden_columns: [
+                new_line_column_order: [],
+                new_line_hidden_columns: [
                   'azimuth_in',
                   'azimuth_out',
                   '_pitch_avg',
@@ -4645,9 +5791,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   'up',
                   'down',
                 ],
-                new_section_column_widths: {},
-                edit_section_column_order: [],
-                edit_section_hidden_columns: [
+                new_line_column_widths: {},
+                edit_line_column_order: [],
+                edit_line_hidden_columns: [
                   'azimuth_in',
                   'azimuth_out',
                   '_pitch_avg',
@@ -4663,7 +5809,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   'pitch_out',
                 ],
                 import_shots_column_widths: {},
-                edit_section_column_widths: {},
+                edit_line_column_widths: {},
                 // Concrete reveal state so initPanels never falls back to its
                 // defaults. Deliberately NOT the shipped default any more: a fresh
                 // install opens the data table, but most specs want the map
@@ -4677,10 +5823,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 data_table_open: false,
                 data_table_mode: 'pin',
                 ...mockDataTableView,
-                ...mockNewSectionView,
-                ...mockEditSectionView,
-                ...mockImportShotsView,
+                ...mockNewLineView,
+                ...mockEditLineView,
                 ...mockDataWorkspaceView,
+                ...mockImportShotsView,
               },
               cache: {
                 tile_cache_enabled: true,
@@ -4708,7 +5854,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 preset: 'default',
                 overrides: {},
               },
-              // The real get_config always sends these sections (Rust Config::default,
+              // The real get_config always sends these lines (Rust Config::default,
               // mirrored in src/types/ipc/defaultConfig.ts). Without them, Settings
               // fills them in on the first edit and reports them as changed.
               import: {
@@ -4846,55 +5992,84 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return null; // Tauri serializes () as null
           }
 
-          case 'update_new_section_view': {
-            console.log('[Mock IPC] update_new_section_view called with:', args);
+          case 'update_new_line_view': {
+            console.log('[Mock IPC] update_new_line_view called with:', args);
             // Record calls for assertions, same shape as the data-table one.
             const win = window as unknown as Record<string, unknown>;
-            const existing = win.__MOCK_NEW_SECTION_VIEW_CALLS__ as unknown[] | undefined;
+            const existing = win.__MOCK_NEW_LINE_VIEW_CALLS__ as unknown[] | undefined;
             const calls = Array.isArray(existing) ? existing : [];
             calls.push(args ?? null);
-            win.__MOCK_NEW_SECTION_VIEW_CALLS__ = calls;
-            // Partial-update semantics, mirroring update_new_section_view_impl:
+            win.__MOCK_NEW_LINE_VIEW_CALLS__ = calls;
+            // Partial-update semantics, mirroring update_new_line_view_impl:
             // only provided fields overwrite the stored layout.
             const columnOrder = (args?.columnOrder ?? args?.column_order) as string[] | undefined;
-            if (columnOrder != null) mockNewSectionView.new_section_column_order = columnOrder;
+            if (columnOrder != null) mockNewLineView.new_line_column_order = columnOrder;
             const hiddenColumns = (args?.hiddenColumns ?? args?.hidden_columns) as
               | string[]
               | undefined;
-            if (hiddenColumns != null) mockNewSectionView.new_section_hidden_columns = hiddenColumns;
+            if (hiddenColumns != null) mockNewLineView.new_line_hidden_columns = hiddenColumns;
             const columnWidths = (args?.columnWidths ?? args?.column_widths) as
               | Record<string, number>
               | undefined;
-            if (columnWidths != null) mockNewSectionView.new_section_column_widths = columnWidths;
+            if (columnWidths != null) mockNewLineView.new_line_column_widths = columnWidths;
             return null; // Tauri serializes () as null
           }
 
-          case 'update_edit_section_view': {
-            console.log('[Mock IPC] update_edit_section_view called with:', args);
+          case 'update_data_workspace_view': {
+            console.log('[Mock IPC] update_data_workspace_view called with:', args);
             const win = window as unknown as Record<string, unknown>;
-            const existing = win.__MOCK_EDIT_SECTION_VIEW_CALLS__ as unknown[] | undefined;
+            const existing = win.__MOCK_DATA_WORKSPACE_VIEW_CALLS__ as unknown[] | undefined;
             const calls = Array.isArray(existing) ? existing : [];
             calls.push(args ?? null);
-            win.__MOCK_EDIT_SECTION_VIEW_CALLS__ = calls;
+            win.__MOCK_DATA_WORKSPACE_VIEW_CALLS__ = calls;
+            // Mirrors the Rust door: an unknown tint is refused and nothing in
+            // the call is written; the pane width is clamped to 360-4000.
+            const tintMode = args?.tintMode as string | undefined;
+            if (
+              tintMode != null &&
+              !['none', 'line', 'issues', 'depth', 'distance', 'type'].includes(tintMode)
+            ) {
+              throw new Error(`Invalid Data workspace tint mode '${tintMode}'`);
+            }
+            const view = mockDataWorkspaceView;
+            if (args?.columnOrder != null) view.data_workspace_column_order = args.columnOrder;
+            if (args?.hiddenColumns != null) view.data_workspace_hidden_columns = args.hiddenColumns;
+            if (args?.columnWidths != null) view.data_workspace_column_widths = args.columnWidths;
+            if (tintMode != null) view.data_workspace_tint_mode = tintMode;
+            if (args?.mapPaneOpen != null) view.data_workspace_map_pane_open = args.mapPaneOpen;
+            if (typeof args?.mapPaneWidth === 'number') {
+              view.data_workspace_map_pane_width = Math.min(4000, Math.max(360, args.mapPaneWidth));
+            }
+            if (args?.lineHeaders != null) view.data_workspace_line_headers = args.lineHeaders;
+            return null; // Tauri serializes () as null
+          }
+
+          case 'update_edit_line_view': {
+            console.log('[Mock IPC] update_edit_line_view called with:', args);
+            const win = window as unknown as Record<string, unknown>;
+            const existing = win.__MOCK_EDIT_LINE_VIEW_CALLS__ as unknown[] | undefined;
+            const calls = Array.isArray(existing) ? existing : [];
+            calls.push(args ?? null);
+            win.__MOCK_EDIT_LINE_VIEW_CALLS__ = calls;
             const columnOrder = (args?.columnOrder ?? args?.column_order) as string[] | undefined;
-            if (columnOrder != null) mockEditSectionView.edit_section_column_order = columnOrder;
+            if (columnOrder != null) mockEditLineView.edit_line_column_order = columnOrder;
             const hiddenColumns = (args?.hiddenColumns ?? args?.hidden_columns) as
               | string[]
               | undefined;
             if (hiddenColumns != null) {
-              mockEditSectionView.edit_section_hidden_columns = hiddenColumns;
+              mockEditLineView.edit_line_hidden_columns = hiddenColumns;
             }
             const columnWidths = (args?.columnWidths ?? args?.column_widths) as
               | Record<string, number>
               | undefined;
-            if (columnWidths != null) mockEditSectionView.edit_section_column_widths = columnWidths;
+            if (columnWidths != null) mockEditLineView.edit_line_column_widths = columnWidths;
             return null; // Tauri serializes () as null
           }
           case 'update_import_shots_view': {
             console.log('[Mock IPC] update_import_shots_view called with:', args);
             const win = window as unknown as Record<string, unknown>;
-            // Its OWN call list. Recording import saves under the edit-section key
-            // made an import-grid save indistinguishable from an edit-section one,
+            // Its OWN call list. Recording import saves under the edit-line key
+            // made an import-grid save indistinguishable from an edit-line one,
             // so no spec could assert that either slice wrote only its own fields -
             // which is the whole point of the separate `import_shots_*` config.
             const existing = win.__MOCK_IMPORT_SHOTS_VIEW_CALLS__ as unknown[] | undefined;
@@ -4916,35 +6091,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return null; // Tauri serializes () as null
           }
 
-          case 'update_data_workspace_view': {
-            console.log('[Mock IPC] update_data_workspace_view called with:', args);
-            const win = window as unknown as Record<string, unknown>;
-            const existing = win.__MOCK_DATA_WORKSPACE_VIEW_CALLS__ as unknown[] | undefined;
-            const calls = Array.isArray(existing) ? existing : [];
-            calls.push(args ?? null);
-            win.__MOCK_DATA_WORKSPACE_VIEW_CALLS__ = calls;
-            // Mirrors the Rust door: an unknown tint is refused and nothing in
-            // the call is written; the pane width is clamped to 360-4000.
-            const tintMode = args?.tintMode as string | undefined;
-            if (
-              tintMode != null &&
-              !['none', 'section', 'issues', 'depth', 'distance', 'type'].includes(tintMode)
-            ) {
-              throw new Error(`Invalid Data workspace tint mode '${tintMode}'`);
-            }
-            const view = mockDataWorkspaceView;
-            if (args?.columnOrder != null) view.data_workspace_column_order = args.columnOrder;
-            if (args?.hiddenColumns != null) view.data_workspace_hidden_columns = args.hiddenColumns;
-            if (args?.columnWidths != null) view.data_workspace_column_widths = args.columnWidths;
-            if (tintMode != null) view.data_workspace_tint_mode = tintMode;
-            if (args?.mapPaneOpen != null) view.data_workspace_map_pane_open = args.mapPaneOpen;
-            if (typeof args?.mapPaneWidth === 'number') {
-              view.data_workspace_map_pane_width = Math.min(4000, Math.max(360, args.mapPaneWidth));
-            }
-            if (args?.sectionHeaders != null) view.data_workspace_section_headers = args.sectionHeaders;
-            return null; // Tauri serializes () as null
-          }
-
           case 'reload_config': {
             // Return saved config if available (for testing persistence),
             // overlaying the same two stores get_config does. Without the
@@ -4960,11 +6106,11 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 panels: {
                   ...((savedConfig.panels as Record<string, unknown> | undefined) ?? {}),
                   ...mockDataTableView,
-                  ...mockNewSectionView,
-                  ...mockEditSectionView,
+                  ...mockNewLineView,
+                  ...mockEditLineView,
+                ...mockDataWorkspaceView,
                   ...mockImportShotsView,
                 ...mockImportShotsView,
-                ...mockDataWorkspaceView,
                 },
                 ...(mockGasConfig ? { gas: mockGasConfig } : {}),
                 ...(mockMapPalette ? { map_palette: mockMapPalette } : {}),
@@ -5023,11 +6169,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 font_size: 12,
                 font_color: '#f5f5f5',
               },
-              section_colors: {
+              line_colors: {
                 palette: ['#4ecdc4', '#ff6b6b', '#95e1d3', '#f38181', '#aa96da', '#fcbad3', '#a8d8ea', '#ffcb77'],
               },
               map: {
-                satellite_provider: 'esri',
+                satellite_provider: 'mapbox',
+                custom_providers: [],
                 satellite_enabled: false,
                 satellite_gps_origin: {
                   latitude: 24.55,
@@ -5085,8 +6232,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               export: {
                 default_image_format: 'png',
                 default_dpi: 300,
-                default_include_satellite: true,
-                default_include_grid: false,
                 default_include_labels: true,
               },
               logging: {
@@ -5119,7 +6264,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 toggle_satellite: ['B'],
                 toggle_station_labels: ['L'],
                 toggle_shot_labels: ['Shift+L'],
-                toggle_section_labels: ['Ctrl+L'],
+                toggle_line_labels: ['Ctrl+L'],
                 fit_to_bounds: ['F'],
                 zoom_in: ['Equal', 'Plus'],
                 zoom_out: ['Minus'],
@@ -5134,7 +6279,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 data_table_height: 200,
                 wizard_map_panel_width: 480,
                 data_table_shot_column_order: [],
-                data_table_shot_hidden_columns: ['section_id', 'shot_id', 'surveyors', 'explorers', 'survey_date'],
+                data_table_shot_hidden_columns: ['line_id', 'shot_id', 'surveyors', 'explorers', 'survey_date'],
                 data_table_shot_columns_seen: ['surveyors', 'explorers', 'survey_date'],
                 data_table_shot_column_widths: {},
                 data_table_azimuth_mode: 'avg',
@@ -5143,13 +6288,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 data_table_station_hidden_columns: ['_x', '_y', '_lat', '_long', 'name'],
                 data_table_station_columns_seen: ['name'],
                 data_table_station_column_widths: {},
-                // The new-section dialog's grid layout. Present (not omitted) for
+                // The new-line dialog's grid layout. Present (not omitted) for
                 // the same reason as the reveal state below: get_config on a real
                 // backend always serializes these, and the dialog treats an ABSENT
                 // hidden list as "never stored, use the built-in defaults" but a
                 // present empty one as "the user unhid everything".
-                new_section_column_order: [],
-                new_section_hidden_columns: [
+                new_line_column_order: [],
+                new_line_hidden_columns: [
                   'azimuth_in',
                   'azimuth_out',
                   '_pitch_avg',
@@ -5160,9 +6305,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   'up',
                   'down',
                 ],
-                new_section_column_widths: {},
-                edit_section_column_order: [],
-                edit_section_hidden_columns: [
+                new_line_column_widths: {},
+                edit_line_column_order: [],
+                edit_line_hidden_columns: [
                   'azimuth_in',
                   'azimuth_out',
                   '_pitch_avg',
@@ -5178,7 +6323,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   'pitch_out',
                 ],
                 import_shots_column_widths: {},
-                edit_section_column_widths: {},
+                edit_line_column_widths: {},
                 // Concrete reveal state so initPanels never falls back to its
                 // defaults. Deliberately NOT the shipped default any more: a fresh
                 // install opens the data table, but most specs want the map
@@ -5192,10 +6337,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 data_table_open: false,
                 data_table_mode: 'pin',
                 ...mockDataTableView,
-                ...mockNewSectionView,
-                ...mockEditSectionView,
-                ...mockImportShotsView,
+                ...mockNewLineView,
+                ...mockEditLineView,
                 ...mockDataWorkspaceView,
+                ...mockImportShotsView,
               },
               cache: {
                 tile_cache_enabled: true,
@@ -5241,7 +6386,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 location: 'Yucatan, Mexico',
                 file_path: '/projects/cave-alpha.stalx',
                 modified_at: new Date().toISOString(),
-                section_count: 5,
+                line_count: 5,
                 total_length: 1250.5,
                 gps_center: [-87.4631, 20.2137],
                 gps_bounds: {
@@ -5256,7 +6401,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 location: 'Florida, USA',
                 file_path: '/projects/cave-beta.stalx',
                 modified_at: new Date(Date.now() - 86400000).toISOString(),
-                section_count: 3,
+                line_count: 3,
                 total_length: 820.0,
                 gps_center: [-82.4584, 29.6516],
                 gps_bounds: {
@@ -5271,7 +6416,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 location: 'Bahamas',
                 file_path: '/projects/cave-gamma.stalx',
                 modified_at: new Date(Date.now() - 172800000).toISOString(),
-                section_count: 8,
+                line_count: 8,
                 total_length: 2100.3,
                 gps_center: [-77.3963, 25.0343],
                 gps_bounds: null,
@@ -5281,7 +6426,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 location: 'Unknown',
                 file_path: '/projects/local-survey.stalx',
                 modified_at: new Date(Date.now() - 259200000).toISOString(),
-                section_count: 2,
+                line_count: 2,
                 total_length: 350.0,
                 gps_center: null,
                 gps_bounds: null,
@@ -5296,9 +6441,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'get_project_warnings':
             return [];
 
-          case 'check_project_integrity':
-            return { messages: mockIntegrityIssues, save_blocked: mockIntegritySaveBlocked };
-
           case 'history_discarded':
             // #473: whether the open project's edit history was unreadable and
             // replaced by an empty stack. A peek, not a take - the real command
@@ -5307,33 +6449,130 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             mockHistoryDiscardedCalls += 1;
             return mockHistoryDiscarded;
 
-          case 'repair_project_integrity': {
-            const total = mockIntegrityIssues.length;
-            const remaining = Math.min(mockIntegrityRemaining, total);
-            const fixed = total - remaining;
-            // Keep the trailing `remaining` issues as detect-only residue.
-            mockIntegrityIssues = mockIntegrityIssues.slice(total - remaining);
-            return { fixed, remaining };
+          case 'take_conversion_notice': {
+            // Taken once, like the backend's: a second ask answers null.
+            const notice = mockConversionNotice;
+            mockConversionNotice = null;
+            return notice;
           }
+
+          case 'project_read_only_reason':
+            // A peek: the condition lasts as long as the project is open.
+            return mockReadOnlyReason;
+
+          case 'project_file_is_legacy':
+            // A peek: the file on disk stays the 0.6.0 file until a save
+            // converts it (the save clears `mockLegacyOrigin`).
+            return mockLegacyOrigin;
+
+          case 'resolve_warning':
+          case 'unresolve_warning':
+            // Mirror AppState::guard_ignore: a newer-format read-only file
+            // refuses every ignore change without dirtying the project.
+            if (mockReadOnlyReason !== null) {
+              throw new Error(
+                'READ_ONLY_FILE: warning change is disabled: this project was made with a newer Stalagmight and is open read-only'
+              );
+            }
+            // A warning ignore is survey content on the station graph: it marks
+            // the project dirty and rides the next save, with no undo entry
+            // (plan 6.5). The mock has no warnings to hide, so only the dirty
+            // flag moves.
+            mockBackendDirty = true;
+            return null;
+
+          case 'has_unsaved_changes':
+            // The backend's dirty flag. Only a warning ignore sets it in the
+            // mock (every other edit goes through executeCommand, which dirties
+            // the frontend itself); a save clears it, and so do a close and an
+            // open (the flag belongs to the open project).
+            return mockBackendDirty;
+
+          case 'reload_project_full_binary': {
+            // "Use the file's version": the open file read again in place of
+            // the session, in one operation, and the load's payload back. A
+            // file that would not open (moved or deleted,
+            // `__MOCK_SET_EXTERNALLY_MODIFIED__('missing')`) refuses with the
+            // session and its unsaved changes kept.
+            if (!projectPath) {
+              throw { code: 'RELOAD_REFUSED', message: 'the project has no file to open again' };
+            }
+            if (mockExternallyModified === 'missing') {
+              throw { code: 'NOT_FOUND', message: `File not found: ${projectPath}` };
+            }
+            // The session is the file's now, and the guard is on its bytes.
+            mockExternallyModified = false;
+            return mockHandler('load_project_full_binary', { path: projectPath });
+          }
+
+          case 'history_discarded_from_earlier_version':
+            // Whether the discarded history was written by an earlier version of the
+            // app (the format before compact undo entries) rather than unreadable.
+            return mockHistoryDiscardedEarlier;
 
           case 'remove_from_recent_projects':
             // Mock remove from recent - just return success
             console.log('[Mock IPC] remove_from_recent_projects called with:', args);
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
 
           case 'delete_project':
             // Mock destructive delete - acknowledge success. We don't mutate the
             // hardcoded recents list here (would leak across tests in a worker);
             // the store + Rust tests cover the recents-removal side effect.
             console.log('[Mock IPC] delete_project called with:', args);
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
+
+          case 'list_backups': {
+            const path = String(args?.path ?? '');
+            const stem = fileNameOf(path).replace(/\.[^.]*$/, '');
+            const backups: Array<TmlWire<BackupInfo>> = [];
+            const restored = restoredAt[path];
+            if (restored) {
+              backups.push({
+                path: path.slice(0, path.length - fileNameOf(path).length) + preRestoreNameOf(path),
+                sizeBytes: 4608,
+                modifiedAt: restored,
+                kind: 'pre_restore',
+              });
+            }
+            backups.push({
+              path: `/mock/app-data/backups/${stem}.0123456789ab.20261120T101112.123456789Z.pre-v2.stalx`,
+              sizeBytes: 184320,
+              modifiedAt: '2026-11-20T12:11:12.123Z',
+              kind: 'pre_upgrade',
+            });
+            return backups;
+          }
+
+          case 'restore_from_backup': {
+            const projectPath = String(args?.projectPath ?? '');
+            const backupPath = String(args?.backupPath ?? '');
+            restoreCalls.push({ projectPath, backupPath });
+            restoredAt[projectPath] = new Date().toISOString();
+            const kept = preRestoreNameOf(projectPath);
+            if (fileNameOf(backupPath) === kept) {
+              return `Restored ${kept}, the copy the last restore kept. The two files swapped places: ${kept} now holds the file it replaced, so restoring it again switches back.`;
+            }
+            const from = backupPath.endsWith('.pre-v2.stalx')
+              ? 'Restored the original from before the upgrade to the new format.'
+              : `Restored from ${fileNameOf(backupPath)}.`;
+            return `${from} The file it replaced is kept as ${kept} and is listed with the earlier copies, so you can switch back.`;
+          }
 
           case 'set_project_name_for_path': {
             const p = String(args?.path ?? '');
             const name = String(args?.name ?? '').trim();
-            if (!name) return { success: false, error: 'Project name cannot be empty' };
+            if (!name) return { success: false, warnings: [], error: 'Project name cannot be empty', line_ids: [] };
             recentNameOverrides[p] = name;
-            return { success: true, section_ids: [] };
+            const openPath = currentProject?.file_path ?? null;
+            if (!currentProject || openPath !== p) {
+              return { success: true, warnings: [], error: null, line_ids: [], no_change: true };
+            }
+            if (currentProject.name === name) {
+              return { success: true, warnings: [], error: null, line_ids: [], no_change: true };
+            }
+            currentProject.name = name;
+            return { success: true, warnings: [], error: null, line_ids: [] };
           }
 
           // Display settings (per-project) - uses in-memory storage for persistence testing
@@ -5346,7 +6585,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const key = args?.key as string;
             const value = args?.value as string;
             if (key && value !== undefined) {
-              mockDisplaySettings[key] = value;
+              // The Line names toggle is stored under its pre-rename row key
+              // (src/store/displaySettingKeys.ts); the backend's load reads
+              // "showSectionNames" back into the wire field showLineNames.
+              mockDisplaySettings[key === 'showSectionNames' ? 'showLineNames' : key] = value;
               console.log(`[Mock IPC] save_display_setting: ${key}=${value}`);
             }
             return undefined;
@@ -5426,12 +6668,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             console.log('[Mock IPC] export_json called with:', args);
             return { success: true, path: args?.path };
 
-          // Ariane TML/TMLU export. The real command returns the #438 notes (codes for
-          // what the single-flag `.tml` could not carry); a mocked project has none.
-          case 'export_tml':
-            console.log('[Mock IPC] export_tml called with:', args);
-            return [];
-
           // Dive-profile export (#299). Records the call so a spec can assert the plan INPUTS
           // reached the backend - the real command recomputes the reach field from them rather
           // than trusting a client-held one, so sending them is the contract under test.
@@ -5453,12 +6689,70 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             ].join('\n');
 
           case 'export_value_histogram': {
-            // A fixed, plausible histogram so the export panel's Levels slider
-            // renders: depth over 0..40 m, distance over 0..250 m.
+            // Distance uses a fixed plausible ramp over the full graph; depth
+            // mirrors the backend by filtering out `hiddenLineIds` from the
+            // current mock project's lines (falling back to 0..40 m when no
+            // lines have been seeded).
             const kind = args?.kind as string | undefined;
-            const bins = (args?.bins as number | undefined) ?? 64;
-            const counts = Array.from({ length: bins }, (_, k) => Math.round(20 * Math.exp(-((k - bins / 3) ** 2) / (bins * 2))));
-            return kind === 'distance' ? { min: 0, max: 250, counts } : { min: 0, max: 40, counts };
+            const bins = Math.min(1024, Math.max(1, (args?.bins as number | undefined) ?? 64));
+            if (kind === 'distance') {
+              const counts = Array.from({ length: bins }, (_, k) =>
+                Math.round(20 * Math.exp(-((k - bins / 3) ** 2) / (bins * 2))),
+              );
+              return { min: 0, max: 250, counts };
+            }
+            const hiddenSet = new Set<number>(
+              Array.isArray(args?.hiddenLineIds) ? (args.hiddenLineIds as number[]) : [],
+            );
+            const allLines = (currentProject?.lines ?? []) as Array<{
+              id: number;
+              shots?: Array<{ depth_in?: number; depth_out?: number }>;
+            }>;
+            if (allLines.length === 0) {
+              const counts = Array.from({ length: bins }, (_, k) =>
+                Math.round(20 * Math.exp(-((k - bins / 3) ** 2) / (bins * 2))),
+              );
+              return { min: 0, max: 40, counts };
+            }
+            const visibleLines = allLines.filter((l) => !hiddenSet.has(l.id));
+            if (visibleLines.length === 0) {
+              return { min: 0, max: 50, counts: Array.from({ length: bins }, () => 0) };
+            }
+            const depths: number[] = [];
+            let min = Infinity;
+            let max = -Infinity;
+            for (const line of visibleLines) {
+              const shots = line.shots ?? [];
+              if (shots.length > 0) {
+                const first = shots[0]!.depth_in;
+                if (typeof first === 'number' && Number.isFinite(first)) {
+                  depths.push(first);
+                  if (first < min) min = first;
+                  if (first > max) max = first;
+                }
+                for (const s of shots) {
+                  if (typeof s.depth_in === 'number' && Number.isFinite(s.depth_in)) {
+                    if (s.depth_in < min) min = s.depth_in;
+                    if (s.depth_in > max) max = s.depth_in;
+                  }
+                  if (typeof s.depth_out === 'number' && Number.isFinite(s.depth_out)) {
+                    depths.push(s.depth_out);
+                    if (s.depth_out < min) min = s.depth_out;
+                    if (s.depth_out > max) max = s.depth_out;
+                  }
+                }
+              }
+            }
+            if (depths.length === 0 || !Number.isFinite(min) || !Number.isFinite(max)) {
+              return { min: 0, max: 50, counts: Array.from({ length: bins }, () => 0) };
+            }
+            const counts = Array.from({ length: bins }, () => 0);
+            const span = max - min;
+            for (const d of depths) {
+              const k = span > 0 ? Math.min(bins - 1, Math.max(0, Math.floor(((d - min) / span) * bins))) : 0;
+              counts[k]! += 1;
+            }
+            return { min, max, counts };
           }
 
           case 'preview_svg_export': {
@@ -5559,181 +6853,185 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return new Promise(resolve => setTimeout(() => resolve({ success: true, path: args?.path }), 500));
           }
 
-          // Section and shot editing commands
+          // Line and shot editing commands
           case 'update_shot': {
             console.log('[Mock IPC] update_shot called with:', args);
-            if (mockUndoEdits) {
-              // structuredClone, not JSON: loop closure ids are BigInts.
-              structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins, comments: mockStationComments }));
-            }
             // Mutate currentProject to support persistence testing
             // Note: Tauri invoke passes camelCase from JS side
             if (currentProject && args) {
-              const sectionId = args.sectionId as number;
+              const lineId = args.lineId as number;
               const shotId = args.shotId as number;
               const updates = args.updates as Record<string, unknown>;
-              const section = (currentProject.sections as Array<{ id: number; shots: Array<{ id: number } & Record<string, unknown>> }>)
-                .find(s => s.id === sectionId);
-              if (section) {
-                const shot = section.shots.find(sh => sh.id === shotId);
+              const line = (currentProject.lines as Array<{ id: number; shots: Array<{ id: number } & Record<string, unknown>> }>)
+                .find(s => s.id === lineId);
+              if (line) {
+                const shot = line.shots.find(sh => sh.id === shotId);
                 if (shot && updates) {
+                  structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
                   Object.assign(shot, updates);
                   console.log('[Mock IPC] update_shot: applied updates to shot', shotId, updates);
                 }
               }
             }
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
           case 'delete_shot': {
             console.log('[Mock IPC] delete_shot called with:', args);
             // #310: a plain no-op response left every station index unchanged, so nothing
             // could ever be renumbered to test a live anchored pin against. Splice the shot
-            // out in place - the real backend's `remove_shot_with_rewire` shortens the section
+            // out in place - the real backend's `remove_shot_with_rewire` shortens the line
             // by one shot the same way, shifting every later station down by one index.
             if (currentProject && args) {
-              const sectionId = args.sectionId as number;
+              const lineId = args.lineId as number;
               const shotId = args.shotId as number;
-              const section = (
-                currentProject.sections as Array<{ id: number; shots: Array<{ id: number }> }>
-              ).find((s) => s.id === sectionId);
-              if (section) {
-                const idx = section.shots.findIndex((sh) => sh.id === shotId);
-                if (idx >= 0) section.shots.splice(idx, 1);
+              const line = (
+                currentProject.lines as Array<{ id: number; shots: Array<{ id: number }> }>
+              ).find((s) => s.id === lineId);
+              if (line) {
+                const idx = line.shots.findIndex((sh) => sh.id === shotId);
+                if (idx >= 0) line.shots.splice(idx, 1);
               }
             }
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
-          case 'delete_last_shot_and_section':
-            console.log('[Mock IPC] delete_last_shot_and_section called with:', args);
-            return { success: true, section_ids: [] };
+          case 'delete_last_shot_and_line':
+            console.log('[Mock IPC] delete_last_shot_and_line called with:', args);
+            return { success: true, line_ids: [] };
 
           case 'preview_delete_shot': {
             console.log('[Mock IPC] preview_delete_shot called with:', args);
-            const sectionId = (args?.sectionId as number | undefined) ?? 1;
+            const lineId = (args?.lineId as number | undefined) ?? 1;
+            // The station graph's preview (plan W6): the removed slot leaves the
+            // junction it shared with another line, and what cannot happen any
+            // more (replacement merges, re-wired closures, a skipped re-wire)
+            // comes back empty.
             return {
-              removed_station: { section_id: sectionId, station_index: 0 },
+              removed_station: { line_id: lineId, station_index: 0 },
               removed_merges: [
                 {
-                  station_a: { section_id: sectionId, station_index: 0 },
-                  station_b: { section_id: sectionId, station_index: 1 },
+                  station_a: { line_id: lineId, station_index: 0 },
+                  station_b: { line_id: lineId + 1, station_index: 0 },
                 },
               ],
               removed_closures: [
                 {
                   closure_id: 1n,
-                  station_a: { section_id: sectionId, station_index: 0 },
-                  station_b: { section_id: sectionId, station_index: 2 },
+                  station_a: { line_id: lineId, station_index: 0 },
+                  station_b: { line_id: lineId, station_index: 2 },
                 },
               ],
-              replacement_merges: [],
-              replacement_closure_updates: [],
               closure_to_merge: [],
-              merge_rewire_skipped: false,
-              closure_rewire_skipped: true,
               shift_blocked: false,
               shift_blocked_reasons: [],
+              split_closure_to_merge: [],
+              split_max_move_m: 0,
             };
           }
 
-          case 'delete_shot_and_split':
+          case 'delete_shot_and_split': {
+            // Recorded so a spec can read the second half's colour (`colorB`,
+            // demo finding I-9) the dialog sent.
             console.log('[Mock IPC] delete_shot_and_split called with:', args);
-            return { success: true, section_ids: [] };
-
-          case 'split_section_preview': {
-            // Nothing in the mock's survey ties the halves by a loop closure alone, so a split
-            // moves and removes nothing. A spec can set `__MOCK_SPLIT_PREVIEW__` to show the
-            // warning (a half that moves, closures the split removes).
             const win = window as unknown as Record<string, unknown>;
-            return (
-              win.__MOCK_SPLIT_PREVIEW__ ?? {
-                closures_to_merges: 0,
-                moved_side: null,
-                moved_m: 0,
-                removed_closures: [],
-                removed_already_one_point: [],
-              }
-            );
+            const existing = win.__MOCK_DELETE_SPLIT_CALLS__ as unknown[] | undefined;
+            win.__MOCK_DELETE_SPLIT_CALLS__ = [...(Array.isArray(existing) ? existing : []), args ?? null];
+            return { success: true, line_ids: [] };
           }
 
-          case 'split_section': {
-            console.log('[Mock IPC] split_section called with:', args);
+          case 'split_line_preview':
+            // Still registered, but the frontend no longer asks: on the station
+            // graph the halves share the split station, so a split moves,
+            // merges and removes nothing (plan W6) - the answer is always empty.
+            return {
+              closures_to_merges: 0,
+              moved_side: null,
+              moved_m: 0,
+              removed_closures: [],
+              removed_already_one_point: [],
+            };
+
+          case 'split_line': {
+            console.log('[Mock IPC] split_line called with:', args);
             const win = window as unknown as Record<string, unknown>;
-            const existing = win.__MOCK_SPLIT_SECTION_CALLS__ as unknown[] | undefined;
+            const existing = win.__MOCK_SPLIT_LINE_CALLS__ as unknown[] | undefined;
             const calls = Array.isArray(existing) ? existing : [];
             calls.push(args ?? null);
-            win.__MOCK_SPLIT_SECTION_CALLS__ = calls;
+            win.__MOCK_SPLIT_LINE_CALLS__ = calls;
 
-            type MockSection = { id: number; name: string; color: string; shots: Array<{ id: number } & Record<string, unknown>> } & Record<string, unknown>;
-            const sections = (currentProject?.sections ?? []) as MockSection[];
-            const sectionId = (args?.sectionId ?? args?.section_id) as number;
+            type MockLine = { id: number; name: string; color: string; shots: Array<{ id: number } & Record<string, unknown>> } & Record<string, unknown>;
+            const lines = (currentProject?.lines ?? []) as MockLine[];
+            const lineId = (args?.lineId ?? args?.line_id) as number;
             const at = args?.at as { type: 'station'; station_index: number } | { type: 'shot'; shot_id: number; distance: number } | undefined;
             const options = args?.options as { name_b: string; color_b: string; name_a: string; color_a: string } | undefined;
-            const section = sections.find((s) => s.id === sectionId);
-            if (!section || !at || !options) {
-              return { success: false, error: `Section ${sectionId} not found`, section_ids: [], warnings: [] };
+            const line = lines.find((s) => s.id === lineId);
+            if (!line || !at || !options) {
+              return { success: false, error: `Line ${lineId} not found`, line_ids: [], warnings: [] };
             }
             let k: number;
             if (at.type === 'station') {
               k = at.station_index;
             } else {
-              const idx = section.shots.findIndex((s) => s.id === at.shot_id);
+              const idx = line.shots.findIndex((s) => s.id === at.shot_id);
               if (idx < 0) {
-                return { success: false, error: `Shot ${at.shot_id} not found`, section_ids: [], warnings: [] };
+                return { success: false, error: `Shot ${at.shot_id} not found`, line_ids: [], warnings: [] };
               }
-              const target = section.shots[idx] as Record<string, unknown> & { id: number };
+              const target = line.shots[idx] as Record<string, unknown> & { id: number };
               const length = (target.length as number) ?? 0;
               if (at.distance < 0.01) {
                 k = idx;
               } else if (length - at.distance < 0.01) {
                 k = idx + 1;
               } else {
-                const nextId = section.shots.reduce((max, s) => Math.max(max, s.id), 0) + 1;
-                section.shots.splice(idx, 0, { ...target, id: nextId, length: at.distance, comment: null, marker_index: null });
+                const nextId = line.shots.reduce((max, s) => Math.max(max, s.id), 0) + 1;
+                line.shots.splice(idx, 0, { ...target, id: nextId, length: at.distance, comment: null, marker_index: null });
                 target.length = length - at.distance;
                 k = idx + 1;
               }
             }
-            if (k <= 0 || k >= section.shots.length) {
-              return { success: false, error: 'Cannot split a section at its first or last station', section_ids: [], warnings: [] };
+            if (k <= 0 || k >= line.shots.length) {
+              return { success: false, error: 'Cannot split a line at its first or last station', line_ids: [], warnings: [] };
             }
             structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
-            sectionCounter = Math.max(sectionCounter, ...sections.map((s) => s.id)) + 1;
-            const newSection: MockSection = {
-              ...section,
-              id: sectionCounter,
+            lineCounter = Math.max(lineCounter, ...lines.map((s) => s.id)) + 1;
+            const newLine: MockLine = {
+              ...line,
+              id: lineCounter,
               name: options.name_b,
               color: options.color_b,
-              shots: section.shots.slice(k),
+              shots: line.shots.slice(k),
             };
-            section.shots = section.shots.slice(0, k);
-            section.name = options.name_a;
-            section.color = options.color_a;
-            sections.push(newSection);
-            colocatedJoins.push([
-              { section_id: section.id, station_index: section.shots.length },
-              { section_id: newSection.id, station_index: 0 },
-            ]);
+            line.shots = line.shots.slice(0, k);
+            line.name = options.name_a;
+            line.color = options.color_a;
+            lines.push(newLine);
+            // The station graph (plan 5.4): the second half starts ON the split
+            // station, so the halves share it, one junction. The mock records
+            // it as a merge of the two slots.
+            (currentProject!.station_merges as Array<{ station_a: MockStationRef; station_b: MockStationRef }>).push({
+              station_a: { line_id: line.id, station_index: line.shots.length },
+              station_b: { line_id: newLine.id, station_index: 0 },
+            });
             // The backend touches the project, as every edit does (the ruler and the reach
             // field reset on modified_at); the undo snapshot keeps the value from before.
             if (currentProject) currentProject.modified_at = new Date(Date.now() + 1).toISOString();
-            return { success: true, section_id: newSection.id, section_ids: [section.id, newSection.id], warnings: [], error: null };
+            return { success: true, line_id: newLine.id, line_ids: [line.id, newLine.id], warnings: [], error: null };
           }
 
           case 'combine_candidate':
-          case 'combine_candidate_for_sections': {
+          case 'combine_candidate_for_lines': {
             // A small model of the real query (`combine_candidate.rs`): two
-            // section ends touch when they are station-merged, a split left
+            // line ends touch when they are station-merged, a split left
             // them co-located, or a loop closure ties them. At a junction the
             // station query lists every partner; the others at the point stay
-            // as branches. A station in the MIDDLE of a section at the point
-            // passes through. Across a closure the other section moves by the
+            // as branches. A station in the MIDDLE of a line at the point
+            // passes through. Across a closure the other line moves by the
             // misclosure, and any other merge between the two becomes a
-            // closure (the real plan also tears ties through third sections).
-            type Ref = { section_id: number; station_index: number };
-            type MockSection = { id: number; shots: unknown[] };
-            const sections = (currentProject?.sections ?? []) as MockSection[];
+            // closure (the real plan also tears ties through third lines).
+            type Ref = { line_id: number; station_index: number };
+            type MockLine = { id: number; shots: unknown[] };
+            const lines = (currentProject?.lines ?? []) as MockLine[];
             const merges = (currentProject?.station_merges ?? []) as Array<{ station_a: Ref; station_b: Ref }>;
             const closures = (currentProject?.loop_closures ?? []) as Array<{
               station_a: Ref;
@@ -5741,12 +7039,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               misclosure_distance?: number;
               horizontal_misclosure?: number;
             }>;
-            const same = (x: Ref, y: Ref) => x.section_id === y.section_id && x.station_index === y.station_index;
+            const same = (x: Ref, y: Ref) => x.line_id === y.line_id && x.station_index === y.station_index;
             const closureBetween = (x: Ref, y: Ref) =>
               closures.find((c) => (same(c.station_a, x) && same(c.station_b, y)) || (same(c.station_a, y) && same(c.station_b, x)));
             const isEnd = (r: Ref) => {
-              const section = sections.find((s) => s.id === r.section_id);
-              return !!section && (r.station_index === 0 || r.station_index === section.shots.length);
+              const line = lines.find((s) => s.id === r.line_id);
+              return !!line && (r.station_index === 0 || r.station_index === line.shots.length);
             };
             const partnersOf = (r: Ref): Ref[] => [
               ...merges.flatMap((m) => (same(m.station_a, r) ? [m.station_b] : same(m.station_b, r) ? [m.station_a] : [])),
@@ -5754,18 +7052,18 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               ...closures.flatMap((c) => (same(c.station_a, r) ? [c.station_b] : same(c.station_b, r) ? [c.station_a] : [])),
             ];
             const candidate = (at: Ref, partner: Ref, blocked: string | null, branches: number[] = []) => {
-              const [a, b] = at.section_id < partner.section_id ? [at, partner] : [partner, at];
-              const sa = sections.find((s) => s.id === a.section_id);
-              const sb = sections.find((s) => s.id === b.section_id);
-              const end = (r: Ref, s?: MockSection) => (r.station_index === 0 && (s?.shots.length ?? 0) > 0 ? 'start' : 'end');
+              const [a, b] = at.line_id < partner.line_id ? [at, partner] : [partner, at];
+              const sa = lines.find((s) => s.id === a.line_id);
+              const sb = lines.find((s) => s.id === b.line_id);
+              const end = (r: Ref, s?: MockLine) => (r.station_index === 0 && (s?.shots.length ?? 0) > 0 ? 'start' : 'end');
               const endA = end(a, sa);
               const endB = end(b, sb);
               const isMerged = merges.some((m) => (same(m.station_a, a) && same(m.station_b, b)) || (same(m.station_a, b) && same(m.station_b, a)));
               const isColocated = colocatedJoins.some(([x, y]) => (same(x, a) && same(y, b)) || (same(x, b) && same(y, a)));
               const closure = !isMerged && !isColocated ? closureBetween(a, b) : undefined;
-              const pair = new Set([a.section_id, b.section_id]);
+              const pair = new Set([a.line_id, b.line_id]);
               const torn = merges
-                .filter((m) => pair.has(m.station_a.section_id) && pair.has(m.station_b.section_id) && m.station_a.section_id !== m.station_b.section_id)
+                .filter((m) => pair.has(m.station_a.line_id) && pair.has(m.station_b.line_id) && m.station_a.line_id !== m.station_b.line_id)
                 .filter((m) => !((same(m.station_a, a) && same(m.station_b, b)) || (same(m.station_a, b) && same(m.station_b, a))))
                 .map((m) => ({ station_a: m.station_a, station_b: m.station_b, kind: 'merge', reason: 'loop' }));
               // The mock's co-located ends coincide exactly, so only a closure
@@ -5774,13 +7072,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               // Horizontal, as the backend's chain gap is.
               const shift = closure ? (closure.horizontal_misclosure ?? closure.misclosure_distance ?? 0) : 0;
               const plan = (kept: number, other: number) => {
-                const [keptJoin, otherJoin] = kept === a.section_id ? [a, b] : [b, a];
+                const [keptJoin, otherJoin] = kept === a.line_id ? [a, b] : [b, a];
                 const removed = mockCombineRemovals(keptJoin, otherJoin);
                 return {
                   kept,
-                  moving_section: shift > 0.001 ? other : null,
+                  moving_line: shift > 0.001 ? other : null,
                   kept_moves_because: null,
-                  moved_sections: shift > 0.001 ? [other] : [],
+                  moved_lines: shift > 0.001 ? [other] : [],
                   shift_m: shift > 0.001 ? shift : 0,
                   torn_ties: torn,
                   azimuth_rotation_deg: null,
@@ -5789,8 +7087,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 };
               };
               return {
-                section_a: a.section_id,
-                section_b: b.section_id,
+                line_a: a.line_id,
+                line_b: b.line_id,
                 end_a: endA,
                 end_b: endB,
                 station_a: a,
@@ -5812,8 +7110,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 loose_ends: [],
                 passing_through: [],
                 repeated_shot_ids: 0,
-                plan_keeping_a: plan(a.section_id, b.section_id),
-                plan_keeping_b: plan(b.section_id, a.section_id),
+                plan_keeping_a: plan(a.line_id, b.line_id),
+                plan_keeping_b: plan(b.line_id, a.line_id),
               };
             };
             const forStation = (at: Ref) => {
@@ -5821,82 +7119,82 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               const partners = partnersOf(at);
               const ends = partners.filter((p) => isEnd(p));
               if (ends.length === 0) {
-                return partners.length === 0 ? [] : [candidate(at, partners[0]!, 'Merged to the middle of another section')];
+                return partners.length === 0 ? [] : [candidate(at, partners[0]!, 'Merged to the middle of another line')];
               }
               return ends.map((partner) =>
                 candidate(
                   at,
                   partner,
                   null,
-                  ends.filter((p) => p !== partner).map((p) => p.section_id)
+                  ends.filter((p) => p !== partner).map((p) => p.line_id)
                 )
               );
             };
             if (cmd === 'combine_candidate') {
               // The station menu asks for every pair at the point: the clicked
-              // section's first, then each pair of the others ending there.
+              // line's first, then each pair of the others ending there.
               const at = args?.station as Ref;
               const own = forStation(at);
               const ends = isEnd(at) ? partnersOf(at).filter((p) => isEnd(p)) : [];
               const others = ends.flatMap((x, i) =>
                 ends
                   .slice(i + 1)
-                  .filter((y) => y.section_id !== x.section_id)
-                  .map((y) => candidate(x, y, null, [at.section_id])),
+                  .filter((y) => y.line_id !== x.line_id)
+                  .map((y) => candidate(x, y, null, [at.line_id])),
               );
               return [...own, ...others];
             }
             const [first, second] = [args?.a as number, args?.b as number];
             const ends = (id: number): Ref[] => {
-              const section = sections.find((s) => s.id === id);
-              return section ? [{ section_id: id, station_index: 0 }, { section_id: id, station_index: section.shots.length }] : [];
+              const line = lines.find((s) => s.id === id);
+              return line ? [{ line_id: id, station_index: 0 }, { line_id: id, station_index: line.shots.length }] : [];
             };
             if (first === second || ends(first).length === 0 || ends(second).length === 0) return null;
             for (const at of ends(first)) {
-              const found = forStation(at).find((c) => c.section_a === second || c.section_b === second);
+              const found = forStation(at).find((c) => c.line_a === second || c.line_b === second);
               if (found) return found;
             }
             return candidate(
               ends(first)[1]!,
               ends(second)[0]!,
-              'These sections do not meet at an end station: merge two of their ends, or create a loop closure between them, first'
+              'These lines do not meet at an end station: merge two of their ends, or create a loop closure between them, first'
             );
           }
 
-          case 'combine_sections': {
-            console.log('[Mock IPC] combine_sections called with:', args);
+          case 'combine_lines': {
+            console.log('[Mock IPC] combine_lines called with:', args);
             const win = window as unknown as Record<string, unknown>;
-            const existing = win.__MOCK_COMBINE_SECTIONS_CALLS__ as unknown[] | undefined;
+            const existing = win.__MOCK_COMBINE_LINES_CALLS__ as unknown[] | undefined;
             const calls = Array.isArray(existing) ? existing : [];
             calls.push(args ?? null);
-            win.__MOCK_COMBINE_SECTIONS_CALLS__ = calls;
-            type Ref = { section_id: number; station_index: number };
-            type MockSection = { id: number; name: string; color: string; shots: Array<{ id: number } & Record<string, unknown>> } & Record<string, unknown>;
-            const sections = (currentProject?.sections ?? []) as MockSection[];
-            const kept = sections.find((s) => s.id === (args?.kept as number));
-            const other = sections.find((s) => s.id === (args?.other as number));
+            win.__MOCK_COMBINE_LINES_CALLS__ = calls;
+            type Ref = { line_id: number; station_index: number };
+            type MockLine = { id: number; name: string; color: string; shots: Array<{ id: number } & Record<string, unknown>> } & Record<string, unknown>;
+            const lines = (currentProject?.lines ?? []) as MockLine[];
+            const kept = lines.find((s) => s.id === (args?.kept as number));
+            const other = lines.find((s) => s.id === (args?.other as number));
             const options = args?.options as { name: string; color: string; join?: { kept: string; other: string } } | undefined;
             if (!kept || !other || !options || kept === other) {
-              return { success: false, error: 'Sections not found', section_ids: [], warnings: [] };
+              return { success: false, error: 'Lines not found', line_ids: [], warnings: [] };
             }
             const merges = (currentProject?.station_merges ?? []) as Array<{ station_a: Ref; station_b: Ref }>;
             const loopClosures = (currentProject?.loop_closures ?? []) as Array<{ station_a: Ref; station_b: Ref } & Record<string, unknown>>;
-            const sameRef = (x: Ref, y: Ref) => x.section_id === y.section_id && x.station_index === y.station_index;
+            const sameRef = (x: Ref, y: Ref) => x.line_id === y.line_id && x.station_index === y.station_index;
             const closureOf = (x: Ref, y: Ref) =>
               loopClosures.find((c) => (sameRef(c.station_a, x) && sameRef(c.station_b, y)) || (sameRef(c.station_a, y) && sameRef(c.station_b, x)));
             const touching = (x: Ref, y: Ref) =>
               Boolean(closureOf(x, y)) ||
-              merges.some((m) => (m.station_a.section_id === x.section_id && m.station_a.station_index === x.station_index && m.station_b.section_id === y.section_id && m.station_b.station_index === y.station_index) ||
-                (m.station_b.section_id === x.section_id && m.station_b.station_index === x.station_index && m.station_a.section_id === y.section_id && m.station_a.station_index === y.station_index)) ||
-              colocatedJoins.some(([a, b]) => (a.section_id === x.section_id && a.station_index === x.station_index && b.section_id === y.section_id && b.station_index === y.station_index) ||
-                (b.section_id === x.section_id && b.station_index === x.station_index && a.section_id === y.section_id && a.station_index === y.station_index));
-            const keptEnd = { section_id: kept.id, station_index: kept.shots.length };
-            const keptStart = { section_id: kept.id, station_index: 0 };
-            const otherStart = { section_id: other.id, station_index: 0 };
-            const otherEnd = { section_id: other.id, station_index: other.shots.length };
+              merges.some((m) => (m.station_a.line_id === x.line_id && m.station_a.station_index === x.station_index && m.station_b.line_id === y.line_id && m.station_b.station_index === y.station_index) ||
+                (m.station_b.line_id === x.line_id && m.station_b.station_index === x.station_index && m.station_a.line_id === y.line_id && m.station_a.station_index === y.station_index)) ||
+              colocatedJoins.some(([a, b]) => (a.line_id === x.line_id && a.station_index === x.station_index && b.line_id === y.line_id && b.station_index === y.station_index) ||
+                (b.line_id === x.line_id && b.station_index === x.station_index && a.line_id === y.line_id && a.station_index === y.station_index));
+            const keptEnd = { line_id: kept.id, station_index: kept.shots.length };
+            const keptStart = { line_id: kept.id, station_index: 0 };
+            const otherStart = { line_id: other.id, station_index: 0 };
+            const otherEnd = { line_id: other.id, station_index: other.shots.length };
             let pairing: 'append' | 'append-reversed' | 'prepend' | 'prepend-reversed' | null = null;
             if (options.join) {
-              // The join the dialog showed: two sections in a loop meet twice.
+              // The join the dialog showed: two lines in a loop meet twice.
               const k = options.join.kept === 'end' ? keptEnd : keptStart;
               const o = options.join.other === 'end' ? otherEnd : otherStart;
               if (touching(k, o)) {
@@ -5909,7 +7207,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             else if (touching(keptStart, otherEnd)) pairing = 'prepend';
             else if (touching(keptStart, otherStart)) pairing = 'prepend-reversed';
             if (!pairing) {
-              return { success: false, error: 'These sections do not meet at an end station', section_ids: [], warnings: [] };
+              return { success: false, error: 'These lines do not meet at an end station', line_ids: [], warnings: [] };
             }
             structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
             const mod360 = (a: number) => ((a % 360) + 360) % 360;
@@ -5928,12 +7226,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const nk = kept.shots.length;
             const no = other.shots.length;
             const joined = pairing;
-            // Where a station of either section lands in the combined one.
+            // Where a station of either line lands in the combined one.
             const home = (r: Ref): Ref => {
-              if (r.section_id === kept.id) return { section_id: kept.id, station_index: joined.startsWith('append') ? r.station_index : r.station_index + no };
-              if (r.section_id !== other.id) return r;
+              if (r.line_id === kept.id) return { line_id: kept.id, station_index: joined.startsWith('append') ? r.station_index : r.station_index + no };
+              if (r.line_id !== other.id) return r;
               const i = joined.endsWith('reversed') ? no - r.station_index : r.station_index;
-              return { section_id: kept.id, station_index: joined.startsWith('append') ? nk + i : i };
+              return { line_id: kept.id, station_index: joined.startsWith('append') ? nk + i : i };
             };
             const joinStations = joined.startsWith('append')
               ? [keptEnd, joined.endsWith('reversed') ? otherEnd : otherStart]
@@ -5941,9 +7239,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const isJoin = (x: Ref, y: Ref) =>
               (sameRef(x, joinStations[0]!) && sameRef(y, joinStations[1]!)) || (sameRef(x, joinStations[1]!) && sameRef(y, joinStations[0]!));
             // Any other merge between the two becomes a loop closure inside the
-            // combined section; the closure at the join goes.
+            // combined line; the closure at the join goes.
             const between = (m: { station_a: Ref; station_b: Ref }) => {
-              const ids = new Set([m.station_a.section_id, m.station_b.section_id]);
+              const ids = new Set([m.station_a.line_id, m.station_b.line_id]);
               return ids.has(kept.id) && ids.has(other.id) && ids.size === 2 && !isJoin(m.station_a, m.station_b);
             };
             const tornMerges = merges.filter(between);
@@ -5952,15 +7250,16 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const removedTies = mockCombineRemovals(joinStations[0]!, joinStations[1]!);
             const isRemoved = (m: { station_a: Ref; station_b: Ref }) =>
               removedTies.some((r) => sameRef(r.station_a, m.station_a) && sameRef(r.station_b, m.station_b));
-            // Each station with its section's name before the combine, as the
-            // backend names them (the other section is gone afterwards).
+            // Each station with its line's name before the combine, as the
+            // backend names them (the other line is gone afterwards).
             const label = (r: Ref) => {
-              const name = sections.find((x) => x.id === r.section_id)?.name?.trim();
-              return `${name ? name : `Section ${r.section_id}`} ${r.section_id}:${r.station_index}`;
+              const name = lines.find((x) => x.id === r.line_id)?.name?.trim();
+              return `${name ? name : `Line ${r.line_id}`} ${r.line_id}:${r.station_index}`;
             };
+            // No `parts` (RS-PROSE, optional): the toast reads these words plain.
             const removedWarnings = removedTies.map((r) => ({
               code: 'CLOSURE_REMOVED_ACROSS_ONE_SHOT',
-              message: `Removed the merge of ${label(r.station_a)} and ${label(r.station_b)}: combining the sections left its two stations at the two ends of one shot.`,
+              message: `Removed the merge of ${label(r.station_a)} and ${label(r.station_b)}: combining the lines left its two stations at the two ends of one shot.`,
               severity: 'warning',
             }));
             if (currentProject) {
@@ -5986,40 +7285,36 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             kept.shots = joined.startsWith('append') ? [...kept.shots, ...moved] : [...moved, ...kept.shots];
             kept.name = options.name;
             kept.color = options.color;
-            sections.splice(sections.indexOf(other), 1);
+            lines.splice(lines.indexOf(other), 1);
             if (currentProject) {
               currentProject.station_merges = merges.filter(
-                (m) => !between(m) && !isRemoved(m) && m.station_a.section_id !== other.id && m.station_b.section_id !== other.id
+                (m) => !between(m) && !isRemoved(m) && m.station_a.line_id !== other.id && m.station_b.line_id !== other.id
               ) as typeof currentProject.station_merges;
             }
-            colocatedJoins = colocatedJoins.filter(([a, b]) => a.section_id !== other.id && b.section_id !== other.id);
+            colocatedJoins = colocatedJoins.filter(([a, b]) => a.line_id !== other.id && b.line_id !== other.id);
             // The backend touches the project, as every edit does (the ruler and the reach
             // field reset on modified_at); the undo snapshot keeps the value from before.
             if (currentProject) currentProject.modified_at = new Date(Date.now() + 1).toISOString();
-            return { success: true, section_id: kept.id, section_ids: [kept.id], warnings: removedWarnings, error: null };
+            return { success: true, line_id: kept.id, line_ids: [kept.id], warnings: removedWarnings, error: null };
           }
 
           case 'preview_delete_shot_range': {
             console.log('[Mock IPC] preview_delete_shot_range called with:', args);
-            const sectionId = (args?.sectionId as number | undefined) ?? 1;
+            const lineId = (args?.lineId as number | undefined) ?? 1;
             return {
-              section_id: sectionId,
+              line_id: lineId,
               start_pos: 1,
               end_pos: 2,
               kind: 'interior',
-              removed_stations: [{ section_id: sectionId, station_index: 2 }],
+              removed_stations: [{ line_id: lineId, station_index: 2 }],
               removed_merges: [
                 {
-                  station_a: { section_id: sectionId, station_index: 1 },
-                  station_b: { section_id: sectionId, station_index: 2 },
+                  station_a: { line_id: lineId, station_index: 1 },
+                  station_b: { line_id: lineId, station_index: 2 },
                 },
               ],
               removed_closures: [],
-              replacement_merges: [],
-              replacement_closure_updates: [],
               closure_to_merge: [],
-              merge_rewire_skipped: false,
-              closure_rewire_skipped: false,
               shift_blocked: false,
               shift_blocked_reasons: [],
               removed_datums: [],
@@ -6029,28 +7324,28 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'delete_shot_range_split':
             console.log('[Mock IPC] delete_shot_range_split called with:', args);
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
 
           case 'delete_shot_range_shift':
             console.log('[Mock IPC] delete_shot_range_shift called with:', args);
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
 
-          case 'update_section': {
-            console.log('[Mock IPC] update_section called with:', args);
+          case 'update_line': {
+            console.log('[Mock IPC] update_line called with:', args);
             // Mutate currentProject to support persistence testing
             // Note: Tauri invoke passes camelCase from JS side
             if (currentProject && args) {
-              const sectionId = args.sectionId as number;
+              const lineId = args.lineId as number;
               const updates = args.updates as Record<string, unknown>;
-              const section = (currentProject.sections as Array<{ id: number } & Record<string, unknown>>)
-                .find(s => s.id === sectionId);
-              if (section && updates) {
+              const line = (currentProject.lines as Array<{ id: number } & Record<string, unknown>>)
+                .find(s => s.id === lineId);
+              if (line && updates) {
                 // The legacy surveyor/date land on EVERY shot, as the backend's
-                // `SectionUpdates` does: the surveyors (and, for the Ariane
+                // `LineUpdates` does: the surveyors (and, for the Ariane
                 // "explorers / surveyors" form, the explorers) from the text.
-                const shots = (section.shots as Array<Record<string, unknown>> | undefined) ?? [];
+                const shots = (line.shots as Array<Record<string, unknown>> | undefined) ?? [];
                 for (const shot of shots) {
-                  const credit = structuredClone(mockShotCredit(section, shot));
+                  const credit = structuredClone(mockShotCredit(line, shot));
                   if ('surveyor' in updates) {
                     const people = mockLegacyPeople((updates.surveyor as string | null) ?? '');
                     credit.surveyors = people.surveyors;
@@ -6059,42 +7354,42 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   if ('date' in updates) credit.date = (updates.date as string | null) ?? null;
                   if ('surveyor' in updates || 'date' in updates) mockStoreCredit(shot, credit);
                 }
-                Object.assign(section, updates);
-                console.log('[Mock IPC] update_section: applied updates to section', sectionId, updates);
+                Object.assign(line, updates);
+                console.log('[Mock IPC] update_line: applied updates to line', lineId, updates);
               }
             }
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
-          case 'delete_section': {
-            console.log('[Mock IPC] delete_section called with:', args);
-            const sectionId = (args?.sectionId ?? args?.section_id) as number;
-            if (currentProject && sectionId !== undefined) {
-              currentProject.sections = (currentProject.sections as Array<{ id: number }>).filter(
-                (s) => s.id !== sectionId,
+          case 'delete_line': {
+            console.log('[Mock IPC] delete_line called with:', args);
+            const lineId = (args?.lineId ?? args?.line_id) as number;
+            if (currentProject && lineId !== undefined) {
+              currentProject.lines = (currentProject.lines as Array<{ id: number }>).filter(
+                (s) => s.id !== lineId,
               );
             }
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
-          case 'reverse_section': {
-            console.log('[Mock IPC] reverse_section called with:', args);
-            const sectionId = (args?.sectionId ?? args?.section_id) as number;
+          case 'reverse_line': {
+            console.log('[Mock IPC] reverse_line called with:', args);
+            const lineId = (args?.lineId ?? args?.line_id) as number;
             const swapLr = (args?.swapLeftRight ?? args?.swap_left_right ?? false) as boolean;
-            const section = (currentProject?.sections as Array<{
+            const line = (currentProject?.lines as Array<{
               id: number;
               shots: Array<Record<string, unknown>>;
-            }> | undefined)?.find((s) => s.id === sectionId);
-            if (!section) {
-              return { success: false, error: `Section ${sectionId} not found` };
+            }> | undefined)?.find((s) => s.id === lineId);
+            if (!line) {
+              return { success: false, error: `Line ${lineId} not found` };
             }
-            const shotCount = section.shots.length;
+            const shotCount = line.shots.length;
             // Mirror the backend transform (#24, models/project/reverse.rs):
             // reverse the order, normalise both readings to [0, 360), reciprocate
             // AND swap the azimuths (they are two FORWARD readings, so swapping
             // alone is a no-op), swap depths, swap and negate pitch, optionally
             // swap L/R. Ids stay attached to positions; everything else travels.
-            const ids = section.shots.map((sh) => sh.id);
+            const ids = line.shots.map((sh) => sh.id);
             const num = (v: unknown) => (typeof v === 'number' ? v : 0);
             // Every wrap here is `rem_euclid`, matching `reverse.rs::reciprocal`
             // and `models::shot::average_azimuth_of`. A bare `%` truncates toward
@@ -6103,7 +7398,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // because validation only WARNS on an out-of-range azimuth.
             const mod360 = (a: number) => ((a % 360) + 360) % 360;
             const recip = (a: number) => mod360(a + 180);
-            const reversed = [...section.shots].reverse().map((sh) => {
+            const reversed = [...line.shots].reverse().map((sh) => {
               const next: Record<string, unknown> = { ...sh };
               // Normalise BEFORE the degenerate test, like `reverse_shots`: that
               // branch swaps its operands verbatim, so an out-of-range reading
@@ -6137,77 +7432,49 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               sh.id = ids[i];
             });
 
-            // Station 0 is now the far end, so the section anchor gains the
-            // displacement the section used to span or the whole passage
-            // teleports. Measured on the PRE-reverse order, like the backend.
-            let dx = 0;
-            let dy = 0;
-            for (const sh of section.shots) {
-              const azIn = num(sh.azimuth_in);
-              const azOut = num(sh.azimuth_out);
-              // Circular mean of two FORWARD readings (models::average_azimuth_of),
-              // wrapped with rem_euclid for the reason above - the truncated form
-              // returns the antipode for a pair more than 540 apart, which would
-              // send the offset compensation the wrong way and move the cave.
-              const diff = mod360(azOut - azIn + 540) - 180;
-              const meanRad = (mod360(azIn + diff / 2) * Math.PI) / 180;
-              const dz = num(sh.depth_out) - num(sh.depth_in);
-              const lenSq = num(sh.length) ** 2 - dz ** 2;
-              const horizontal = lenSq <= 0 ? 0 : Math.sqrt(lenSq);
-              dx += horizontal * Math.sin(meanRad);
-              dy += horizontal * Math.cos(meanRad);
-            }
-            section.shots = reversed;
-
-            // Finiteness first, like `reverse_section`: `NaN !== 0` is TRUE, so a
-            // bare `!== 0` admits a non-finite displacement into `section_offsets`,
-            // which has no other finite guard - and `save_project` rewrites a
-            // non-finite offset to 0.0, teleporting the section to the origin. See
-            // the backend's `reverse_refuses_to_write_a_non_finite_offset`.
-            if (Number.isFinite(dx) && Number.isFinite(dy) && (dx !== 0 || dy !== 0)) {
-              const offsets = currentProject!.section_offsets;
-              const [ox, oy] = readSectionOffset(offsets, sectionId);
-              writeSectionOffset(offsets, sectionId, [ox + dx, oy + dy]);
-            }
+            // The station graph derives every position from its piece's
+            // anchor, so a reverse moves nothing: there is no line offset to
+            // compensate (plan 4.4).
+            line.shots = reversed;
 
             // Station i became station shotCount - i, so every external ref into
-            // this section moves with it - otherwise a merge, closure or datum
+            // this line moves with it - otherwise a merge, closure or datum
             // silently ends up on the opposite physical end. The mock stores
             // refs positionally (the backend's anchor keys survive the reverse
             // on their own), so mirror the index here.
-            const mirror = (ref: { section_id: number; station_index: number } | undefined) => {
-              if (ref && ref.section_id === sectionId) {
+            const mirror = (ref: { line_id: number; station_index: number } | undefined) => {
+              if (ref && ref.line_id === lineId) {
                 ref.station_index = shotCount - ref.station_index;
               }
             };
             for (const m of (currentProject!.station_merges ?? []) as Array<{
-              station_a: { section_id: number; station_index: number };
-              station_b: { section_id: number; station_index: number };
+              station_a: { line_id: number; station_index: number };
+              station_b: { line_id: number; station_index: number };
             }>) {
               mirror(m.station_a);
               mirror(m.station_b);
             }
             for (const c of (currentProject!.loop_closures ?? []) as Array<{
-              station_a: { section_id: number; station_index: number };
-              station_b: { section_id: number; station_index: number };
+              station_a: { line_id: number; station_index: number };
+              station_b: { line_id: number; station_index: number };
             }>) {
               mirror(c.station_a);
               mirror(c.station_b);
             }
             for (const zd of (currentProject!.zero_datums ?? []) as Array<{
-              station_ref: { section_id: number; station_index: number };
+              station_ref: { line_id: number; station_index: number };
             }>) {
               mirror(zd.station_ref);
             }
-            // Comments are keyed "sectionId:stationIndex"; rebuild the section's
+            // Comments are keyed "lineId:stationIndex"; rebuild the line's
             // keys in one pass so a mirror can't collide with a key it just wrote.
             const movedComments: Array<[string, string]> = [];
             for (const key of Object.keys(mockStationComments)) {
               const [sid, stationIndex] = key.split(':');
-              if (Number(sid) !== sectionId) continue;
+              if (Number(sid) !== lineId) continue;
               const text = mockStationComments[key]!;
               delete mockStationComments[key];
-              movedComments.push([`${sectionId}:${shotCount - Number(stationIndex)}`, text]);
+              movedComments.push([`${lineId}:${shotCount - Number(stationIndex)}`, text]);
             }
             for (const [key, text] of movedComments) {
               mockStationComments[key] = text;
@@ -6218,15 +7485,15 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // inferred from geometry - a reverse keeps every station's world position, so
             // a position diff reports nothing. Omitting it here made the whole forward
             // aftermath a silent no-op under the mock while the specs asserted the mirror.
-            // Matches the backend: `{section_id, shot_count}` with the count IN FORCE at
-            // this step, and a shot-less section is DROPPED (nothing was renumbered, and
+            // Matches the backend: `{line_id, shot_count}` with the count IN FORCE at
+            // this step, and a shot-less line is DROPPED (nothing was renumbered, and
             // it is the divisor for the frontend's mirror).
             return {
               success: true,
-              section_ids: [],
-              section_id: sectionId,
+              line_ids: [],
+              line_id: lineId,
               ...(shotCount > 0
-                ? { reversed_sections: [{ section_id: sectionId, shot_count: shotCount }] }
+                ? { reversed_lines: [{ line_id: lineId, shot_count: shotCount }] }
                 : {}),
             };
           }
@@ -6241,22 +7508,22 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             calls.push(args ?? null);
             win.__MOCK_EDIT_SHOT_CREDIT_CALLS__ = calls;
             const targets = (args?.targets ?? null) as
-              | { type: 'section'; section_id: number }
+              | { type: 'line'; line_id: number }
               | { type: 'shots'; shots: Array<[number, number]> }
               | null;
             const edit = (args?.edit ?? {}) as Record<string, unknown>;
-            const sections = (currentProject?.sections ?? []) as Array<Record<string, unknown> & { id: number }>;
+            const lines = (currentProject?.lines ?? []) as Array<Record<string, unknown> & { id: number }>;
             const picked: Array<[Record<string, unknown>, Record<string, unknown>]> = [];
-            if (targets?.type === 'section') {
-              const section = sections.find((s) => s.id === targets.section_id);
-              if (!section) return { success: false, error: `Section ${targets.section_id} not found` };
-              for (const shot of (section.shots as Array<Record<string, unknown>>) ?? []) picked.push([section, shot]);
+            if (targets?.type === 'line') {
+              const line = lines.find((s) => s.id === targets.line_id);
+              if (!line) return { success: false, error: `Line ${targets.line_id} not found` };
+              for (const shot of (line.shots as Array<Record<string, unknown>>) ?? []) picked.push([line, shot]);
             } else if (targets?.type === 'shots') {
               for (const [sid, shid] of targets.shots) {
-                const section = sections.find((s) => s.id === sid);
-                const shot = ((section?.shots as Array<Record<string, unknown>> | undefined) ?? []).find((x) => x.id === shid);
-                if (!section || !shot) return { success: false, error: `Shot ${shid} not found in section ${sid}` };
-                picked.push([section, shot]);
+                const line = lines.find((s) => s.id === sid);
+                const shot = ((line?.shots as Array<Record<string, unknown>> | undefined) ?? []).find((x) => x.id === shid);
+                if (!line || !shot) return { success: false, error: `Shot ${shid} not found in line ${sid}` };
+                picked.push([line, shot]);
               }
             } else {
               return { success: false, error: 'edit_shot_credit: missing targets' };
@@ -6272,9 +7539,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             };
             const touched: number[] = [];
             const step: MockCreditStep = [];
-            for (const [section, shot] of picked) {
+            for (const [line, shot] of picked) {
               const stored = shot.credit === undefined ? undefined : structuredClone(shot.credit);
-              const before = mockShotCredit(section, shot);
+              const before = mockShotCredit(line, shot);
               const after: MockCredit = {
                 surveyors: editRole(before.surveyors, 'surveyors'),
                 explorers: editRole(before.explorers, 'explorers'),
@@ -6282,7 +7549,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               };
               mockStoreCredit(shot, after);
               step.push({ shot, before: stored, after: structuredClone(shot.credit) });
-              const sid = section.id as number;
+              const sid = line.id as number;
               if (!touched.includes(sid)) touched.push(sid);
             }
             if (mockCreditBatchStep) mockCreditBatchStep.push(...step);
@@ -6290,7 +7557,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               mockCreditUndo.push(step);
               mockCreditRedo.length = 0;
             }
-            return { success: true, section_ids: touched };
+            return { success: true, line_ids: touched };
           }
 
           case 'create_shot': {
@@ -6303,23 +7570,23 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             win.__MOCK_CREATE_SHOT_CALLS__ = calls;
             // Mutate currentProject so the committed shot survives the store's
             // refresh: insert after/before the anchor shot (append by default)
-            // with a section-monotonic id.
+            // with a line-monotonic id.
             // Note: Tauri invoke passes camelCase from JS side
-            const sectionId = (args?.sectionId ?? args?.section_id) as number;
-            const section = (currentProject?.sections as Array<{
+            const lineId = (args?.lineId ?? args?.line_id) as number;
+            const line = (currentProject?.lines as Array<{
               id: number;
               shots: Array<{ id: number } & Record<string, unknown>>;
-            }> | undefined)?.find((s) => s.id === sectionId);
-            if (!section) {
-              return { success: false, error: `Section ${sectionId} not found` };
+            }> | undefined)?.find((s) => s.id === lineId);
+            if (!line) {
+              return { success: false, error: `Line ${lineId} not found` };
             }
             const shotData = (args?.shot ?? {}) as Record<string, unknown>;
             const afterShotId = (args?.afterShotId ?? args?.after_shot_id ?? null) as number | null;
             const beforeShotId = (args?.beforeShotId ?? args?.before_shot_id ?? null) as number | null;
             const nextId =
-              section.shots.reduce(
+              line.shots.reduce(
                 (max, s) => Math.max(max, s.id),
-                mockShotId(section.id as number, 0) - 1,
+                mockShotId(line.id as number, 0) - 1,
               ) + 1;
             const newShot = {
               id: nextId,
@@ -6339,12 +7606,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               marker_index: (shotData.marker_index as number | null | undefined) ?? null,
               temperature: (shotData.temperature as number | null | undefined) ?? null,
             };
-            let insertAt = section.shots.length;
+            let insertAt = line.shots.length;
             if (afterShotId !== null) {
-              const i = section.shots.findIndex((s) => s.id === afterShotId);
+              const i = line.shots.findIndex((s) => s.id === afterShotId);
               if (i >= 0) insertAt = i + 1;
             } else if (beforeShotId !== null) {
-              const i = section.shots.findIndex((s) => s.id === beforeShotId);
+              const i = line.shots.findIndex((s) => s.id === beforeShotId);
               if (i >= 0) insertAt = i;
             }
             // A new shot with no credit of its own takes its neighbour's - the
@@ -6353,13 +7620,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             if (shotData.credit !== undefined) {
               (newShot as Record<string, unknown>).credit = shotData.credit;
             } else {
-              const neighbour = insertAt > 0 ? section.shots[insertAt - 1] : section.shots[0];
+              const neighbour = insertAt > 0 ? line.shots[insertAt - 1] : line.shots[0];
               if (neighbour?.credit !== undefined) {
                 (newShot as Record<string, unknown>).credit = structuredClone(neighbour.credit);
               }
             }
-            section.shots.splice(insertAt, 0, newShot);
-            return { success: true, section_ids: [], shot_id: nextId };
+            line.shots.splice(insertAt, 0, newShot);
+            return { success: true, line_ids: [], shot_id: nextId };
           }
 
           case 'split_shot_at_distance': {
@@ -6371,21 +7638,21 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             calls.push(args ?? null);
             win.__MOCK_SPLIT_SHOT_CALLS__ = calls;
 
-            const sectionId = (args?.sectionId ?? args?.section_id) as number;
+            const lineId = (args?.lineId ?? args?.line_id) as number;
             const shotId = (args?.shotId ?? args?.shot_id) as number;
             const distance = args?.distance as number;
-            const section = (currentProject?.sections as Array<{
+            const line = (currentProject?.lines as Array<{
               id: number;
               shots: Array<{ id: number } & Record<string, unknown>>;
-            }> | undefined)?.find((s) => s.id === sectionId);
-            if (!section) {
-              return { success: false, error: `Section ${sectionId} not found` };
+            }> | undefined)?.find((s) => s.id === lineId);
+            if (!line) {
+              return { success: false, error: `Line ${lineId} not found` };
             }
-            const idx = section.shots.findIndex((s) => s.id === shotId);
+            const idx = line.shots.findIndex((s) => s.id === shotId);
             if (idx < 0) {
-              return { success: false, error: `Shot ${shotId} not found in section ${sectionId}` };
+              return { success: false, error: `Shot ${shotId} not found in line ${lineId}` };
             }
-            const target = section.shots[idx] as Record<string, unknown>;
+            const target = line.shots[idx] as Record<string, unknown>;
             const length = (target.length as number) ?? 0;
             // Mirror the backend floor: both children must be at least
             // MIN_SPLIT_CHILD_LENGTH_M (src/utils/shotSplit.ts + models/project.rs),
@@ -6412,9 +7679,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const depthOut = (target.depth_out as number) ?? 0;
             const midDepth = depthIn + (distance / length) * (depthOut - depthIn);
             const nextId =
-              section.shots.reduce(
+              line.shots.reduce(
                 (max, s) => Math.max(max, s.id),
-                mockShotId(section.id as number, 0) - 1,
+                mockShotId(line.id as number, 0) - 1,
               ) + 1;
             const headShot = {
               ...target,
@@ -6426,13 +7693,13 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             };
             target.length = length - distance;
             target.depth_in = midDepth;
-            section.shots.splice(idx, 0, headShot);
-            return { success: true, section_ids: [], shot_id: nextId };
+            line.shots.splice(idx, 0, headShot);
+            return { success: true, line_ids: [], shot_id: nextId };
           }
 
           case 'merge_projects':
             console.log('[Mock IPC] merge_projects called with:', args);
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
 
           case 'add_project_file': {
             console.log('[Mock IPC] add_project_file called with:', args);
@@ -6442,7 +7709,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             calls.push(args ?? null);
             win.__MOCK_ADD_PROJECT_FILE_CALLS__ = calls;
             if (!currentProject) {
-              return { success: false, warnings: [], error: 'No project is open to add the file to', section_ids: [] };
+              return { success: false, warnings: [], error: 'No project is open to add the file to', line_ids: [] };
             }
             const addedPath = (args?.path as string | undefined) ?? '';
             const addedFileName = addedPath.split('/').pop() ?? addedPath;
@@ -6453,20 +7720,20 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 success: false,
                 warnings: [],
                 error: `EDIT_DISABLED: Add '${addedFileName}' to project is disabled: this SpeleoDB project is open read-only. Acquire the lock to edit.`,
-                section_ids: [],
+                line_ids: [],
               };
             }
-            sectionCounter++;
-            const addedSection = {
-              id: sectionCounter,
-              name: `Added ${sectionCounter}`,
+            lineCounter++;
+            const addedLine = {
+              id: lineCounter,
+              name: `Added ${lineCounter}`,
               surveyor: 'Test Surveyor',
               date: new Date().toISOString().split('T')[0],
               color: '#3b82f6',
               direction: 'in',
               shots: [
                 {
-                  id: mockShotId(sectionCounter, 0),
+                  id: mockShotId(lineCounter, 0),
                   azimuth_in: 0,
                   azimuth_out: 0,
                   length: 5,
@@ -6485,18 +7752,18 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 },
               ],
             };
-            currentProject.sections.push(addedSection);
+            currentProject.lines.push(addedLine);
             return {
               success: true,
               warnings: [],
               error: null,
-              section_ids: [addedSection.id],
+              line_ids: [addedLine.id],
               // Shape of `add_receipt` (crates/core/src/core/state/project_add.rs).
               import_receipt: {
                 source_format: 'Stalagmight',
                 file_name: addedFileName,
-                sections_found: 1,
-                sections_imported: 1,
+                lines_found: 1,
+                lines_imported: 1,
                 shot_count: 1,
                 closures_requested: 0,
                 closures_created: 0,
@@ -6510,47 +7777,56 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'set_shot_kind': {
             console.log('[Mock IPC] set_shot_kind called with:', args);
-            const sectionId = (args?.sectionId ?? args?.section_id) as number;
+            const lineId = (args?.lineId ?? args?.line_id) as number;
             const shotId = (args?.shotId ?? args?.shot_id) as number;
             const kind = (args?.kind ?? 'Normal') as string;
-            if (currentProject && sectionId && shotId !== undefined) {
-              const section = (
-                currentProject.sections as Array<{ id: number; shots: Array<{ id: number }> }>
-              ).find((s) => s.id === sectionId);
-              if (section) {
-                const shot = section.shots.find((s) => s.id === shotId);
+            if (currentProject && lineId && shotId !== undefined) {
+              const line = (
+                currentProject.lines as Array<{ id: number; shots: Array<{ id: number }> }>
+              ).find((s) => s.id === lineId);
+              if (line) {
+                const shot = line.shots.find((s) => s.id === shotId);
                 if (shot) {
                   (shot as { kind?: string }).kind = kind;
                 }
               }
             }
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           }
 
-          // Raw sqlite browsing (data table fullscreen)
+          // Raw data (data table fullscreen): the saved version 2 `.stalx` file's
+          // members, one table per member and one row per record, as
+          // `AppState::list_raw_table_names` / `read_raw_table` serve them
+          // (`core/state/raw_data.rs`). The mock serves the members a small saved
+          // project has, from its own state.
           case 'get_raw_table_names': {
             console.log('[Mock IPC] get_raw_table_names called');
             if (!currentProject) {
-              throw new Error('No project database; save the project to browse raw data');
+              throw new Error('No project file yet; save the project to browse raw data');
             }
-            // Alphabetical, mirroring list_raw_table_names' ORDER BY name.
-            return ['project', 'sections', 'shots', 'undo_stack'];
+            // File order: the header, then the members as written.
+            return ['file', 'summary', 'project', 'settings', 'counters', 'stations', 'lines', 'shots', 'history'];
           }
 
           case 'get_raw_table': {
             console.log('[Mock IPC] get_raw_table called with:', args);
             if (!currentProject) {
-              throw new Error('No project database; save the project to browse raw data');
+              throw new Error('No project file yet; save the project to browse raw data');
             }
             const project = currentProject;
             const table = (args?.table as string) ?? '';
             const limit = Math.min((args?.limit as number) ?? 1000, 10_000);
             const offset = (args?.offset as number) ?? 0;
-            // Values are stringified "server-side" like Database::read_raw_table:
-            // NULL → "NULL", blobs → a size placeholder like "<blob 4.2 KB>".
+            // Values are stringified "server-side" like `raw_data.rs`'s `cell`:
+            // strings raw, numbers in their shortest form, null as "NULL",
+            // objects and arrays as compact JSON.
             const str = (value: unknown): string =>
-              value === null || value === undefined ? 'NULL' : String(value);
-            const rawSections = project.sections as Array<{
+              value === null || value === undefined
+                ? 'NULL'
+                : typeof value === 'object'
+                  ? JSON.stringify(value)
+                  : String(value);
+            const rawLines = project.lines as Array<{
               id: number;
               name?: string | null;
               surveyor?: string | null;
@@ -6559,71 +7835,91 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               direction?: string;
               shots?: Array<{ id: number } & Record<string, unknown>>;
             }>;
+            const shotCount = rawLines.reduce((n, line) => n + (line.shots?.length ?? 0), 0);
             let columns: string[];
             let allRows: string[][];
             switch (table) {
-              case 'project':
-                columns = ['id', 'name', 'location', 'created_at', 'modified_at', 'schema_version', 'next_closure_id'];
+              case 'file':
+                columns = ['format', 'version', 'solver', 'requires', 'conventions', 'generator'];
                 allRows = [[
+                  'stalx',
+                  '2',
                   '1',
-                  project.name,
-                  str(project.location),
-                  project.created_at,
-                  project.modified_at,
-                  '7',
-                  '1',
+                  '[]',
+                  '{"length":"m","angles":"deg","azimuth":"cw-from-north","inclination":"+down","depth":"+down","local":"enu-m","gps":"wgs84-deg","temperature":"degC"}',
+                  'Stalagmight 0.6.0',
                 ]];
                 break;
-              case 'sections':
-                columns = ['id', 'name', 'surveyor', 'date', 'color', 'direction', 'quality', 'created_at'];
-                allRows = rawSections.map((section) => [
-                  String(section.id),
-                  str(section.name),
-                  str(section.surveyor),
-                  str(section.date),
-                  str(section.color),
-                  section.direction ?? 'in',
+              case 'summary':
+                columns = ['name', 'lines', 'stations', 'shots'];
+                allRows = [[project.name, String(rawLines.length), String(shotCount + rawLines.length), String(shotCount)]];
+                break;
+              case 'project':
+                columns = ['name', 'location', 'created', 'modified'];
+                allRows = [[project.name, str(project.location), project.created_at, project.modified_at]];
+                break;
+              case 'settings':
+                columns = ['validation'];
+                allRows = [['{"warn_shot_length_min":0.3,"warn_shot_length_max":50.0}']];
+                break;
+              case 'counters':
+                columns = ['station', 'closure', 'section'];
+                allRows = [[String(shotCount + rawLines.length), '1', '0']];
+                break;
+              case 'stations':
+                columns = ['id', 'name'];
+                allRows = rawLines.flatMap((line) =>
+                  Array.from({ length: (line.shots?.length ?? 0) + 1 }, (_, index) => [
+                    String(mockStationId(line.id, index)),
+                    mockStationName(line.id, index),
+                  ])
+                );
+                break;
+              case 'lines':
+                columns = ['id', 'name', 'color', 'direction', 'quality', 'start', 'shots'];
+                allRows = rawLines.map((line) => [
+                  String(line.id),
+                  str(line.name),
+                  str(line.color),
+                  line.direction ?? 'in',
                   '1',
-                  project.created_at,
+                  String(mockStationId(line.id, 0)),
+                  String(line.shots?.length ?? 0),
                 ]);
                 break;
               case 'shots':
                 columns = [
-                  'id', 'section_id', 'sequence_order', 'azimuth_in', 'azimuth_out', 'length',
-                  'depth_in', 'depth_out', 'pitch_in', 'pitch_out', 'left_distance', 'right_distance',
-                  'up_distance', 'down_distance', 'comment', 'kind', 'marker_index', 'temperature', 'uuid',
+                  'line', 'index', 'uuid', 'to', 'length', 'azimuth_in', 'azimuth_out', 'depth_in',
+                  'depth_out', 'left', 'right', 'up', 'down', 'kind', 'comment',
                 ];
-                allRows = rawSections.flatMap((section) =>
-                  (section.shots ?? []).map((shot, index) => [
-                    String(shot.id),
-                    String(section.id),
+                allRows = rawLines.flatMap((line) =>
+                  (line.shots ?? []).map((shot, index) => [
+                    String(line.id),
                     String(index),
+                    `mock-shot-${line.id}-${shot.id}`,
+                    String(mockStationId(line.id, index + 1)),
+                    str(shot.length),
                     str(shot.azimuth_in),
                     str(shot.azimuth_out),
-                    str(shot.length),
                     str(shot.depth_in),
                     str(shot.depth_out),
-                    str(shot.pitch_in),
-                    str(shot.pitch_out),
-                    str(shot.left),
-                    str(shot.right),
-                    str(shot.up),
-                    str(shot.down),
-                    str(shot.comment),
-                    shot.kind === 'Jump' ? '1' : shot.kind === 'Reference' ? '2' : '0',
-                    str(shot.marker_index),
-                    str(shot.temperature),
-                    'NULL',
+                    shot.left === undefined ? '' : str(shot.left),
+                    shot.right === undefined ? '' : str(shot.right),
+                    shot.up === undefined ? '' : str(shot.up),
+                    shot.down === undefined ? '' : str(shot.down),
+                    shot.kind === 'Jump' ? 'jump' : shot.kind === 'Reference' ? 'reference' : '',
+                    shot.comment === undefined || shot.comment === null ? '' : str(shot.comment),
                   ])
                 );
                 break;
-              case 'undo_stack':
-                // BLOB columns render as size placeholders, like the real backend.
-                columns = ['id', 'sequence', 'command_json', 'undo_data_json', 'executed_at'];
-                allRows = [['1', '1', '<blob 1.2 KB>', '<blob 4.2 KB>', project.modified_at]];
+              case 'history':
+                // One row per entry: the list it is in, its position, then the
+                // entry's own keys (objects as compact JSON).
+                columns = ['list', 'position', 'v', 't', 'k', 'label', 'ops'];
+                allRows = [['undo', '0', '1', project.modified_at, 'update_shot', 'Edit shot 0 → 1', '{"lines":[]}']];
                 break;
               default:
-                throw new Error(`Unknown table: ${table}`);
+                throw new Error(`No such table: ${table}`);
             }
             return {
               columns,
@@ -6664,42 +7960,99 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             console.log('[Mock IPC] get_network_status called');
             return mockNetworkStatus;
 
-          case 'get_tile_providers':
-            // Return TileProviderInfo[] matching Rust struct shape
+          case 'get_tile_providers': {
+            // Return TileProviderInfo[] matching the Rust struct shape: the
+            // built-in Mapbox Satellite, then the saved config's own providers.
             console.log('[Mock IPC] get_tile_providers called');
+            const customProviders =
+              ((savedConfig?.map as Record<string, unknown> | undefined)?.custom_providers as
+                | Array<Record<string, unknown>>
+                | undefined) ?? [];
             return [
               {
-                name: 'esri',
-                display_label: 'ESRI World Imagery',
-                url_template: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-                attribution: 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community',
-                attribution_notice: 'Powered by Esri',
-                attribution_url: 'https://www.esri.com',
-                service_info_url:
-                  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer?f=json',
-                tile_size: 256,
-                min_zoom: 1,
+                name: 'mapbox',
+                display_label: 'Mapbox Satellite',
+                attribution: MOCK_MAPBOX_LINKS.map((l) => l.label).join(' '),
+                attribution_links: MOCK_MAPBOX_LINKS,
+                attribution_logo: 'mapbox',
+                attribution_notice: null,
+                attribution_url: null,
+                tile_size: 512,
+                min_zoom: 0,
                 max_zoom: 22,
                 content_type_hint: 'image/jpeg',
-                api_key_env: null,
-                auth_header: null,
+                custom: false,
                 available: true,
+                problem: null,
               },
+              ...customProviders.map((p) => ({
+                name: p.id,
+                display_label: p.name,
+                attribution: p.attribution,
+                attribution_links: [],
+                attribution_logo: null,
+                attribution_notice: p.attribution_notice ?? null,
+                attribution_url: p.attribution_url ?? null,
+                tile_size: p.tile_size,
+                min_zoom: p.min_zoom,
+                max_zoom: p.max_zoom,
+                content_type_hint: 'image/png',
+                custom: true,
+                available: true,
+                problem: null,
+              })),
             ];
+          }
 
-          case 'get_tile_attribution':
+          case 'get_tile_attribution': {
             // Mirrors the offline path of the real command: specs run with no
-            // network, so the backend would answer with its compiled-in source
-            // names and live: false. Asserting on THAT is the point - the map
-            // must still be attributed when the fetch cannot happen.
+            // network, so the backend would answer with its compiled-in credit
+            // and live: false. Asserting on THAT is the point - the map must
+            // still be attributed when the fetch cannot happen.
             console.log('[Mock IPC] get_tile_attribution called');
+            const provider = (args?.provider as string) ?? 'mapbox';
+            const custom = (
+              ((savedConfig?.map as Record<string, unknown> | undefined)?.custom_providers as
+                | Array<Record<string, unknown>>
+                | undefined) ?? []
+            ).find((p) => p.id === provider);
+            if (custom) {
+              return {
+                provider,
+                text: custom.attribution,
+                notice: custom.attribution_notice ?? null,
+                notice_url: custom.attribution_url ?? null,
+                links: [],
+                logo: null,
+                live: false,
+              };
+            }
             return {
-              provider: (args?.provider as string) ?? 'esri',
-              text: 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community',
-              notice: 'Powered by Esri',
-              notice_url: 'https://www.esri.com',
+              provider,
+              text: MOCK_MAPBOX_LINKS.map((l) => l.label).join(' '),
+              notice: null,
+              notice_url: null,
+              links: MOCK_MAPBOX_LINKS,
+              logo: 'mapbox',
               live: false,
             };
+          }
+
+          case 'test_tile_provider': {
+            // A provider test as the backend answers it for a working service:
+            // the tile at the given point, as image bytes.
+            console.log('[Mock IPC] test_tile_provider called');
+            return {
+              ok: true,
+              code: 'ok',
+              status: 200,
+              z: 15,
+              x: 8940,
+              y: 14077,
+              image: MOCK_TEST_TILE_PNG,
+              content_type: 'image/png',
+            };
+          }
 
           // Plugin: event system handlers for @tauri-apps/api/event
           case 'plugin:event|listen': {
@@ -6742,8 +8095,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const mockGeometry = {
               origin: [-82.46, 24.93] as [number, number],
               shots: [
-                { from: [-82.46, 24.93] as [number, number], to: [-82.4599, 24.9301] as [number, number], kind: 'Normal', section_id: 1 },
-                { from: [-82.4599, 24.9301] as [number, number], to: [-82.4598, 24.9302] as [number, number], kind: 'Normal', section_id: 1 },
+                { from: [-82.46, 24.93] as [number, number], to: [-82.4599, 24.9301] as [number, number], kind: 'Normal', line_id: 1 },
+                { from: [-82.4599, 24.9301] as [number, number], to: [-82.4598, 24.9302] as [number, number], kind: 'Normal', line_id: 1 },
               ],
             };
 
@@ -6834,9 +8187,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               file_name: 'MNemo-2026-11-13_143005.dmp',
               firmware: 'MNemo mock firmware',
               bytes: 4096,
-              sections: 2,
+              lines: 2,
               shots: 14,
-              skipped_sections: 0,
+              skipped_lines: 0,
               unread_trailing_bytes: 0,
               unreadable_reason: null,
             };
@@ -6895,8 +8248,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'speleodb_local_project_states':
             return {};
           case 'speleodb_take_remote':
-            // Returns the reloaded .stalx path (#198); no e2e spec drives it yet.
-            return '/mock/project.stalx';
+            // TakeRemoteResult: the reloaded .stalx path (#198), and
+            // `editing_stopped` when SpeleoDB no longer records this account's
+            // lock (specs that drive it model that themselves).
+            return { local_path: '/mock/project.stalx' };
           case 'speleodb_logout':
           case 'speleodb_unlink':
           // Strip half of the managed-file prompt: deletes a foreign copy's
@@ -6909,11 +8264,11 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'speleodb_project_access_at':
           case 'speleodb_release_current_lock':
             return null;
-          // [#303] Discard the local copy and re-lock. Mocked as a plain successful
-          // acquire: the specs that reach it care that the app returns to an editing
-          // state, not about the download it does on the way.
+          // [#303] Discard the local copy: SpeleoDB's version is open, and the lock
+          // was kept or handed back as asked.
           case 'speleodb_discard_changes':
-            return { kind: 'editing' };
+            return { kind: 'discarded', local_path: '/mock/project.stalx',
+              lock: { kind: args?.keepLock === false ? 'released' : 'editing' } };
           // Sign-out's discard of a cached copy that is not open. Specs assert the
           // invocation (via __MOCK_EXIT_CALLS__). Like the backend, it refuses
           // without the explicit consent flag (the mock's copies all hold
@@ -6924,16 +8279,16 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 success: false,
                 warnings: [],
                 error: 'This copy has changes that were never uploaded to SpeleoDB, or its state could not be read. Nothing was removed.',
-                section_ids: [],
+                line_ids: [],
               };
             }
-            return { success: true, warnings: [], error: null, section_ids: [] };
+            return { success: true, warnings: [], error: null, line_ids: [] };
           // Cached SpeleoDB copies on the home screen. Nothing is cached in a mocked
           // run; specs that need copies (owner-classified) override the listing.
           case 'speleodb_cached_projects':
             return [];
           case 'speleodb_remove_cached_copy':
-            return { success: true, warnings: [], error: null, section_ids: [] };
+            return { success: true, warnings: [], error: null, line_ids: [] };
           case 'speleodb_purge_cached_copies':
             return { removed: 0, kept_unpushed: [], kept_open: [], failed: [], locks_released: [], locks_unchecked: [] };
           case 'speleodb_project_collaborators': {
@@ -6953,6 +8308,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               endpoint: 'https://speleodb.example',
               local_path: '/mock/project.stalx',
             };
+          case 'speleodb_check_login':
           case 'speleodb_login':
             return {
               user_email: 'test@example.com',
@@ -7098,10 +8454,9 @@ export async function setupTauriMocksWithProject(
       const currentProject = {
         id: projectData.id ?? 'mock-project-001',
         name: projectData.name ?? 'Test Project',
-        sections: projectData.sections ?? [],
+        lines: projectData.lines ?? [],
         station_merges: projectData.station_merges ?? [],
         zero_datums: projectData.zero_datums ?? [],
-        section_offsets: projectData.section_offsets ?? {},
       };
 
       const mockHandler = (cmd: string, args?: Record<string, unknown>): unknown => {
@@ -7114,7 +8469,7 @@ export async function setupTauriMocksWithProject(
           case 'load_project':
             return currentProject;
           case 'save_project':
-            return { success: true, section_ids: [] };
+            return { success: true, line_ids: [] };
           case 'push_frontend_log':
             return null;
           default:
@@ -7143,5 +8498,5 @@ export async function setupTauriMocksWithProject(
   );
 }
 
-export { createMockProject, createMockSection };
-export type { MockProject, MockSection, MockShot };
+export { createMockProject, createMockLine };
+export type { MockProject, MockLine, MockShot };

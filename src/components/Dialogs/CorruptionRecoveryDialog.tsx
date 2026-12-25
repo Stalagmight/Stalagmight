@@ -1,16 +1,18 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { saveDialog } from '../../utils/fileDialogs';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { useGlobalViewStore } from '../../store/globalViewStore';
+import { useSpeleoCacheStore } from '../../store/speleoCacheStore';
 import { invokeIpc } from '../../utils/ipc';
-import { extractFilename } from '../../utils/path';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
+import { RestoreBackupPicker } from './RestoreBackupPicker';
 import type { RepairResult } from '../../types/ipc/RepairResult';
 import type { BackupInfo } from '../../types/ipc/BackupInfo';
 import type { SalvagedData } from '../../types/ipc/SalvagedData';
 import { trackDialogComplete, setProjectActionSource } from '../../utils/telemetry';
-import { recoveryBackupItemTestId } from '../../utils/testId';
 
 type Step = 'choose' | 'repairing' | 'listing-backups' | 'pick-backup' | 'restoring' | 'salvaging' | 'result';
 
@@ -23,16 +25,44 @@ interface ResultInfo {
 }
 
 export default function CorruptionRecoveryDialog() {
-  const { closeDialog, dialogData } = useUIStore();
-  const { loadProject } = useProjectStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
+  const { loadProject, loadRecentProjects } = useProjectStore(
+    useShallow((s) => ({ loadProject: s.loadProject, loadRecentProjects: s.loadRecentProjects })),
+  );
 
   const filePath = dialogData.corruptPath as string;
-  const errorMessage = (dialogData.errorMessage as string) ?? 'Database integrity check failed.';
+  const errorMessage = (dialogData.errorMessage as string) ?? 'The project file is damaged and cannot be opened normally.';
+  // Opened from Recent Projects for a file that opens fine: only the restore,
+  // straight to the list of backups.
+  const restoreOnly = dialogData.mode === 'restore';
 
-  const [step, setStep] = useState<Step>('choose');
+  const [step, setStep] = useState<Step>(restoreOnly ? 'listing-backups' : 'choose');
   const [backups, setBackups] = useState<BackupInfo[]>([]);
+  // The copy picked in the list. Picking only selects: Restore restores.
+  const [selectedBackup, setSelectedBackup] = useState<string | null>(null);
   const [result, setResult] = useState<ResultInfo | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Refresh Recents, SpeleoDB cached-copy metadata, and drop the affected
+  // project's overview-map geometry cache after an on-disk repair/restore
+  // succeeds, so List/Table cards, SpeleoDB badges, MetadataPanel and Map view
+  // immediately reflect the replaced file (whether the user later chooses
+  // Close, Open Project, or dismisses the dialog).
+  const refreshAfterRecovery = useCallback(async (recoveredPath: string) => {
+    try {
+      await loadRecentProjects();
+    } catch (e) {
+      console.error('Failed to refresh recent projects after recovery:', e);
+    } finally {
+      // Flush invalidation in the same turn as loadRecentProjects so a mounted
+      // GlobalViewMap never renders new metadata paired with stale geometry or
+      // kicks off a duplicate geometry load before invalidation runs.
+      useGlobalViewStore.getState().invalidateGeometry(recoveredPath);
+    }
+    void useSpeleoCacheStore.getState().refresh();
+  }, [loadRecentProjects]);
 
   // ── Attempt Repair ──────────────────────────────────────────────
   const handleRepair = useCallback(async () => {
@@ -40,8 +70,11 @@ export default function CorruptionRecoveryDialog() {
     setBusy(true);
     try {
       const res = await invokeIpc<RepairResult>('attempt_repair', { path: filePath }, {
-        purpose: 'repair corrupt database',
+        purpose: 'repair a damaged project file',
       });
+      if (res.success) {
+        await refreshAfterRecovery(filePath);
+      }
       setResult({
         success: res.success,
         title: res.success ? 'Repair Succeeded' : 'Repair Incomplete',
@@ -59,7 +92,7 @@ export default function CorruptionRecoveryDialog() {
       setBusy(false);
       setStep('result');
     }
-  }, [filePath]);
+  }, [filePath, refreshAfterRecovery]);
 
   // ── List & Pick Backup ──────────────────────────────────────────
   const handleListBackups = useCallback(async () => {
@@ -70,11 +103,13 @@ export default function CorruptionRecoveryDialog() {
         purpose: 'list backup files',
       });
       setBackups(list);
+      setSelectedBackup(null);
       if (list.length === 0) {
         setResult({
           success: false,
           title: 'No Backups Found',
-          message: 'No backup files were found alongside this project.',
+          // Beside the project, and the originals kept from before an upgrade.
+          message: 'No backups of this project were found.',
           canReopen: false,
         });
         setStep('result');
@@ -104,6 +139,7 @@ export default function CorruptionRecoveryDialog() {
       }, {
         purpose: 'restore from backup',
       });
+      await refreshAfterRecovery(filePath);
       setResult({
         success: true,
         title: 'Restore Succeeded',
@@ -121,16 +157,51 @@ export default function CorruptionRecoveryDialog() {
       setBusy(false);
       setStep('result');
     }
-  }, [filePath]);
+  }, [filePath, refreshAfterRecovery]);
+
+  // Restore-only: list the backups once, on open.
+  const listedOnOpen = useRef(false);
+  useEffect(() => {
+    if (!restoreOnly || listedOnOpen.current) return;
+    listedOnOpen.current = true;
+    void handleListBackups();
+  }, [restoreOnly, handleListBackups]);
 
   // ── Export Salvageable Data ─────────────────────────────────────
   const handleSalvage = useCallback(async () => {
     setStep('salvaging');
     setBusy(true);
+    let cancelled = false;
     try {
       const data = await invokeIpc<SalvagedData>('export_salvageable_data', { path: filePath }, {
-        purpose: 'salvage data from corrupt database',
+        purpose: 'salvage data from a damaged project file',
       });
+
+      // U-01: if nothing could be rebuilt/exported (including empty `[]` / `{}`),
+      // fail cleanly instead of writing empty JSON and showing green "Data Exported".
+      // Fall back from empty/`{}` `fullProjectJson` to a non-empty `linesJson`.
+      const isNonEmptyPayload = (candidate: string | null | undefined): candidate is string => {
+        const t = candidate?.trim();
+        return Boolean(t) && t !== '{}' && t !== '[]';
+      };
+      const rawContent = isNonEmptyPayload(data.fullProjectJson)
+        ? data.fullProjectJson
+        : isNonEmptyPayload(data.linesJson)
+          ? data.linesJson
+          : null;
+      if (!rawContent) {
+        const detail =
+          data.errors.length > 0
+            ? data.errors.join('\n')
+            : 'No recoverable survey data was found in this file.';
+        setResult({
+          success: false,
+          title: 'Salvage Failed',
+          message: detail,
+          canReopen: false,
+        });
+        return;
+      }
 
       // Prompt user for save location
       const destPath = await saveDialog({
@@ -140,19 +211,21 @@ export default function CorruptionRecoveryDialog() {
       }, 'recovery-export-salvage');
 
       if (!destPath) {
-        // User cancelled save dialog
+        // User cancelled save dialog: stay on 'choose' rather than letting
+        // `finally` overwrite with an empty 'result' view.
+        cancelled = true;
         setStep('choose');
-        setBusy(false);
         return;
       }
 
-      // Write the full project JSON or sections JSON to disk
-      const content = data.fullProjectJson ?? data.sectionsJson ?? '{}';
-      const { writeTextFile } = await import('@tauri-apps/plugin-fs');
-      await writeTextFile(destPath, content);
+      await invokeIpc<void>('save_salvaged_data', {
+        source: filePath,
+        path: destPath,
+        content: rawContent,
+      }, { purpose: 'save recovered survey data as JSON' });
 
       const parts: string[] = [];
-      if (data.sectionCount > 0) parts.push(`${data.sectionCount} section(s)`);
+      if (data.lineCount > 0) parts.push(`${data.lineCount} line(s)`);
       if (data.shotCount > 0) parts.push(`${data.shotCount} shot(s)`);
       if (data.mergeCount > 0) parts.push(`${data.mergeCount} merge(s)`);
       const summary = parts.length > 0 ? parts.join(', ') : 'no recoverable data';
@@ -177,7 +250,9 @@ export default function CorruptionRecoveryDialog() {
       });
     } finally {
       setBusy(false);
-      setStep('result');
+      if (!cancelled) {
+        setStep('result');
+      }
     }
   }, [filePath]);
 
@@ -192,8 +267,13 @@ export default function CorruptionRecoveryDialog() {
   // ── Result: go back to choose ───────────────────────────────────
   const handleBackToChoose = useCallback(() => {
     setResult(null);
+    if (restoreOnly) {
+      // Nothing else to choose for a file that opens fine.
+      closeDialog();
+      return;
+    }
     setStep('choose');
-  }, []);
+  }, [restoreOnly, closeDialog]);
 
   // ── Render ──────────────────────────────────────────────────────
   const renderContent = () => {
@@ -215,7 +295,10 @@ export default function CorruptionRecoveryDialog() {
             >
               <div className="font-medium">Attempt Repair</div>
               <div className="text-sm text-text-tertiary mt-0.5">
-                Creates a backup, then runs REINDEX + VACUUM to fix common corruption issues.
+                {/* Both file formats: a version 2 file is rebuilt from what decodes
+                    (the damaged original kept as `.backup`); an old SQLite file
+                    gets 0.6.0's backup, REINDEX and VACUUM. */}
+                Keeps a copy of the damaged file, then rebuilds the project from what can still be read.
               </div>
             </button>
 
@@ -267,37 +350,36 @@ export default function CorruptionRecoveryDialog() {
       );
     }
 
-    // Step: pick a backup
+    // Step: pick a backup. A row only selects it; the sentence under the list
+    // says what Restore does, and nothing is written until Restore is pressed
+    // (real-app demo I-2: one click on a row used to replace the project). The
+    // damaged-file mode gets the same confirm: a misclick there swaps the
+    // damaged file for the wrong copy just the same.
     if (step === 'pick-backup') {
       return (
         <div className="space-y-4">
-          <p className="text-text-secondary">Select a backup to restore:</p>
-          <div className="space-y-1 max-h-60 overflow-auto">
-            {backups.map((backup, index) => {
-              // sizeBytes comes as bigint from ts-rs but may arrive as number from Tauri IPC
-              const sizeNum = typeof backup.sizeBytes === 'bigint'
-                ? Number(backup.sizeBytes)
-                : Number(backup.sizeBytes);
-              const sizeKb = (sizeNum / 1024).toFixed(1);
-              const filename = extractFilename(backup.path);
-              return (
-                <button
-                  key={backup.path}
-                  type="button"
-                  onClick={() => handleRestoreBackup(backup.path)}
-                  className="w-full text-left p-2 rounded border border-border hover:bg-surface-alt transition-colors"
-                  data-testid={recoveryBackupItemTestId(index)}
-                >
-                  <div className="font-mono text-sm">{filename}</div>
-                  <div className="text-xs text-text-tertiary mt-0.5">
-                    {sizeKb} KB &middot; {backup.modifiedAt}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex justify-end pt-4 border-t border-border">
-            <Button onClick={handleBackToChoose} data-testid="recovery-backup-back">Back</Button>
+          <RestoreBackupPicker
+            projectPath={filePath}
+            backups={backups}
+            selectedPath={selectedBackup}
+            onSelect={setSelectedBackup}
+            damaged={!restoreOnly}
+          />
+          <div className="flex flex-wrap justify-end gap-2 pt-4 border-t border-border">
+            {restoreOnly ? (
+              <Button onClick={handleBackToChoose} data-testid="recovery-backup-cancel">Cancel</Button>
+            ) : (
+              <Button onClick={handleBackToChoose} data-testid="recovery-backup-back">Back</Button>
+            )}
+            <Button
+              variant="primary"
+              disabled={!selectedBackup}
+              title={selectedBackup ? undefined : 'Choose a copy first'}
+              onClick={() => { if (selectedBackup) void handleRestoreBackup(selectedBackup); }}
+              data-testid="recovery-backup-restore"
+            >
+              Restore
+            </Button>
           </div>
         </div>
       );
@@ -312,13 +394,12 @@ export default function CorruptionRecoveryDialog() {
           </h3>
           <p className="text-text-secondary whitespace-pre-wrap">{result.message}</p>
           <div className="flex justify-end gap-2 pt-4 border-t border-border">
-            {!result.success && (
+            {!result.success && !restoreOnly && (
               <Button onClick={handleBackToChoose} data-testid="recovery-result-retry">Try Another Option</Button>
             )}
-            {result.canReopen ? (
+            <Button onClick={() => { trackDialogComplete('corruption-recovery'); closeDialog(); }} data-testid="recovery-result-close">Close</Button>
+            {result.canReopen && (
               <Button variant="primary" onClick={handleReopen} data-testid="recovery-result-reopen">Open Project</Button>
-            ) : (
-              <Button onClick={() => { trackDialogComplete('corruption-recovery'); closeDialog(); }} data-testid="recovery-result-close">Close</Button>
             )}
           </div>
         </div>
@@ -330,7 +411,7 @@ export default function CorruptionRecoveryDialog() {
 
   return (
     <DialogWrapper
-      title="File Corruption Detected"
+      title={restoreOnly ? 'Restore an Earlier Copy' : 'File Corruption Detected'}
       onClose={closeDialog}
       size="lg"
       data-testid="corruption-recovery-dialog"

@@ -46,7 +46,7 @@ describe('SpeleoReloadConfirmDialog', () => {
     expect(screen.getByTestId('speleodb-reload-confirm-discard')).toHaveTextContent('Discard changes');
     expect(screen.getByTestId('speleodb-reload-confirm-cancel')).toHaveTextContent('Cancel');
     expect(mocks.nativeConfirm).not.toHaveBeenCalled();
-    expect(mocks.ipc).not.toHaveBeenCalled();
+    expect(mocks.ipc).not.toHaveBeenCalledWith('speleodb_update', expect.anything());
   });
 
   it('Discard changes reloads with discard acknowledged and closes the dialog', async () => {
@@ -68,7 +68,7 @@ describe('SpeleoReloadConfirmDialog', () => {
     await screen.findByTestId('speleodb-reload-confirm-dialog');
     await dismiss();
     await act(() => done);
-    expect(mocks.ipc).not.toHaveBeenCalled();
+    expect(mocks.ipc).not.toHaveBeenCalledWith('speleodb_update', expect.anything());
     expect(useProjectStore.getState().isDirty).toBe(true);
     expect(screen.queryByTestId('speleodb-reload-confirm-dialog')).not.toBeInTheDocument();
   });

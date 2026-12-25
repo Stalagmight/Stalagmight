@@ -1,6 +1,6 @@
 /**
  * Column sort for the Data workspace. Entity rows only (the view drops the
- * section headers while sorted, and the link rail with them).
+ * line headers while sorted, and the link rail with them).
  *
  * - Numbers compare numerically, text with the locale's collation and numeric
  *   ordering ("A2" before "A10"), case- and accent-insensitive.

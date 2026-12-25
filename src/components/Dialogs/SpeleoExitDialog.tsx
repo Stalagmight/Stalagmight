@@ -12,6 +12,7 @@ import {
   type ExitCloseOutcome,
   type SpeleoExitRequest,
 } from '../../utils/speleoExit';
+import { useDiscardConsent } from '../../utils/speleoDiscardConsent';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { commitMessageTooLong } from '../../utils/commitMessage';
 import { Button } from '../common/Button';
@@ -57,6 +58,7 @@ function SpeleoExitPrompt({ request }: { request: SpeleoExitRequest }) {
   const [message, setMessage] = useState('');
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const consent = useDiscardConsent(step === 'discard');
 
   const isCurrent = () =>
     useSpeleoExitPrompt.getState().request?.id === request.id &&
@@ -76,6 +78,11 @@ function SpeleoExitPrompt({ request }: { request: SpeleoExitRequest }) {
       const outcome = await work();
       if (useSpeleoExitPrompt.getState().request?.id !== request.id || outcome === 'stay') return;
       if (!outcome.ok) {
+        // Another prompt owns the failure (the save prompt): get out of its way.
+        if (outcome.handedOff) {
+          request.settle(false);
+          return;
+        }
         setError(outcome.error);
         return;
       }
@@ -101,9 +108,13 @@ function SpeleoExitPrompt({ request }: { request: SpeleoExitRequest }) {
     const shown = () => useSpeleoExitPrompt.getState().request?.id === request.id;
     const result = await upload(text, projectCurrent, shown);
     if (!isCurrent()) return 'stay';
-    if (result === 'diverged') {
+    if (result === 'diverged' || result === 'replaced') {
       // SpeleoDB moved under us: its own resolution dialog is the error surface,
-      // and this prompt gets out of its way. The exit does not happen.
+      // and this prompt gets out of its way. The exit does not happen. Likewise
+      // an upload that landed on top of revisions another session pushed
+      // meanwhile (R3): the project's banner names them, and leaving now would
+      // take that report away before it is read. The lock is back and nothing is
+      // left to upload, so the next close or quit asks nothing.
       request.settle(false);
       return 'stay';
     }
@@ -112,6 +123,13 @@ function SpeleoExitPrompt({ request }: { request: SpeleoExitRequest }) {
     if (result === 'newer') return { ok: false, error: t('speleoExitPrompt.errors.newerChanges') };
     return closeAfterUpload();
   });
+
+  const discardAndClose = async (): Promise<ExitCloseOutcome> => {
+    const outcome = await closeDiscardingLocal(await consent.given());
+    // Still open: whatever is pressed next is about the project as it is now.
+    if (!outcome.ok) consent.askAgain();
+    return outcome;
+  };
 
   // A slow upload may be walked away from (it can still finish, which releases the
   // lock and leaves the project open, read-only); nothing else in flight may.
@@ -192,7 +210,7 @@ function SpeleoExitPrompt({ request }: { request: SpeleoExitRequest }) {
               </Button>
             )}
             {step === 'discard' && (
-              <Button variant="danger" onClick={() => void run(closeDiscardingLocal)} disabled={working}
+              <Button variant="danger" onClick={() => void run(discardAndClose)} disabled={working}
                 data-testid="speleodb-exit-discard-confirm">
                 {working ? t('speleoExitPrompt.working') : t('speleoExitPrompt.discardConfirm')}
               </Button>

@@ -1,7 +1,7 @@
 /**
  * The Filter menu: quick filters (issues, comments, links, frozen, virtual
  * shots), the ANDed conditions with remove, the condition builder and
- * "Clear filters". Row type and sections have their own controls but count
+ * "Clear filters". Row type and lines have their own controls but count
  * towards "Clear filters" too.
  */
 import { useTranslation } from 'react-i18next';

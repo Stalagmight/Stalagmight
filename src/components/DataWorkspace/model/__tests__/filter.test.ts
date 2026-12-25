@@ -3,9 +3,9 @@ import { applyFilters, compileCondition, conditionProblem, filtersActive, opsFor
 import { EMPTY_FILTERS, EMPTY_QUICK_FILTERS } from '../../store';
 import { DATA_COLUMN_BY_KEY } from '../../columnsMeta';
 import type { DataColumnDef, DataModelCtx, DataRow, FilterCondition, FilterState } from '../../types';
-import { makeColumns, makeCtx, makeData, makeRows, warning, type SectionSeed } from './fixtures';
+import { makeColumns, makeCtx, makeData, makeRows, warning, type LineSeed } from './fixtures';
 
-const SECTIONS: SectionSeed[] = [
+const LINES: LineSeed[] = [
   {
     id: 1,
     name: 'Main',
@@ -27,7 +27,7 @@ const SECTIONS: SectionSeed[] = [
 ];
 
 function setup(ctxOpts: Parameters<typeof makeCtx>[1] = {}) {
-  const data = makeData(SECTIONS);
+  const data = makeData(LINES);
   const rows = makeRows(data, { headers: true });
   const ctx = makeCtx(data, ctxOpts);
   const columns = makeColumns();
@@ -58,7 +58,7 @@ describe('applyFilters - basics', () => {
   it('passes every entity row and never a header with no filters', () => {
     const { rows, ctx, columns } = setup();
     const out = kept(rows, columns, ctx, {});
-    expect(out).toHaveLength(rows.filter((r) => r.kind !== 'section').length);
+    expect(out).toHaveLength(rows.filter((r) => r.kind !== 'line').length);
     expect(out.some((k) => k.startsWith('sec:'))).toBe(false);
   });
 
@@ -75,22 +75,22 @@ describe('applyFilters - basics', () => {
     ]);
   });
 
-  it('sections keep only the chosen sections; an empty list keeps nothing', () => {
+  it('lines keep only the chosen lines; an empty list keeps nothing', () => {
     const { rows, ctx, columns } = setup();
-    expect(kept(rows, columns, ctx, { sectionIds: [2] })).toEqual([
+    expect(kept(rows, columns, ctx, { lineIds: [2] })).toEqual([
       'st:2:0',
       'sh:2:200001',
       'st:2:1',
       'sh:2:200002',
       'st:2:2',
     ]);
-    expect(kept(rows, columns, ctx, { sectionIds: [] })).toEqual([]);
+    expect(kept(rows, columns, ctx, { lineIds: [] })).toEqual([]);
   });
 
   it('filtersActive reflects each kind of filter', () => {
     expect(filtersActive(EMPTY_FILTERS)).toBe(false);
     expect(filtersActive({ ...EMPTY_FILTERS, rowTypes: 'shots' })).toBe(true);
-    expect(filtersActive({ ...EMPTY_FILTERS, sectionIds: [1] })).toBe(true);
+    expect(filtersActive({ ...EMPTY_FILTERS, lineIds: [1] })).toBe(true);
     expect(filtersActive({ ...EMPTY_FILTERS, ...quick({ frozen: true }) })).toBe(true);
     expect(filtersActive({ ...EMPTY_FILTERS, conditions: [cond('length', 'gt', '1')] })).toBe(true);
   });
@@ -109,7 +109,7 @@ describe('applyFilters - quick filters', () => {
 
   it('links: stations with a merge or closure and the shots touching them', () => {
     const { data, rows, ctx, columns } = setup();
-    data.stationMergedWith.set(2, [{ section_id: 2, station_index: 0 } as never]);
+    data.stationMergedWith.set(2, [{ line_id: 2, station_index: 0 } as never]);
     data.stationClosuresWith.set(6, [{} as never]); // st:2:1 (global station 6)
     expect(kept(rows, columns, ctx, quick({ links: true }))).toEqual([
       'sh:1:100002',
@@ -208,10 +208,10 @@ describe('applyFilters - cross-kind conditions', () => {
     expect(kept(rows, columns, ctx, { conditions: [cond('type', 'eq', 'station')] })).toHaveLength(8);
   });
 
-  it('a section filter limits the projection to the chosen sections', () => {
+  it('a line filter limits the projection to the chosen lines', () => {
     const { rows, ctx, columns } = setup();
     expect(
-      kept(rows, columns, ctx, { sectionIds: [2], conditions: [cond('length', 'gt', '30')] }),
+      kept(rows, columns, ctx, { lineIds: [2], conditions: [cond('length', 'gt', '30')] }),
     ).toEqual(['st:2:1', 'sh:2:200002', 'st:2:2']);
   });
 
@@ -223,16 +223,16 @@ describe('applyFilters - cross-kind conditions', () => {
 });
 
 describe('compileCondition - operators', () => {
-  const run = (c: FilterCondition, ctxOpts: Parameters<typeof makeCtx>[1] = {}, sections = SECTIONS) => {
-    const data = makeData(sections);
+  const run = (c: FilterCondition, ctxOpts: Parameters<typeof makeCtx>[1] = {}, lines = LINES) => {
+    const data = makeData(lines);
     const rows = makeRows(data);
     const ctx = makeCtx(data, ctxOpts);
     const col = makeColumns().find((x) => x.key === c.colKey)!;
     const pred = compileCondition(c, col, ctx);
     if (!pred) return null;
-    return rows.filter((r) => r.kind !== 'section' && pred(r as never)).map((r) => r.key);
+    return rows.filter((r) => r.kind !== 'line' && pred(r as never)).map((r) => r.key);
   };
-  const LENGTHS: SectionSeed[] = [{ id: 7, name: 'L', shots: [{ length: 10.04 }, { length: 10.4 }, { length: 9.96 }] }];
+  const LENGTHS: LineSeed[] = [{ id: 7, name: 'L', shots: [{ length: 10.04 }, { length: 10.4 }, { length: 9.96 }] }];
 
   it('numeric = compares at the displayed precision, or the typed one when finer', () => {
     expect(run(cond('length', 'eq', '10'), { precision: 1 }, LENGTHS)).toEqual(['sh:7:700001', 'sh:7:700003']);
@@ -261,7 +261,7 @@ describe('compileCondition - operators', () => {
 
   it('compares at the precision each cell shows, rounding like the cell text', () => {
     // 3.25 shows as "3.3": it is "= 3.3" and "> 3.2", not "= 3.2"
-    const HALF: SectionSeed[] = [{ id: 7, name: 'L', shots: [{ length: 3.25 }, { length: 12.75 }] }];
+    const HALF: LineSeed[] = [{ id: 7, name: 'L', shots: [{ length: 3.25 }, { length: 12.75 }] }];
     expect(run(cond('length', 'eq', '3.2'), { precision: 1 }, HALF)).toEqual([]);
     expect(run(cond('length', 'eq', '3.3'), { precision: 1 }, HALF)).toEqual(['sh:7:700001']);
     expect(run(cond('length', 'gt', '3.2'), { precision: 1 }, HALF)).toEqual(['sh:7:700001', 'sh:7:700002']);
@@ -269,7 +269,7 @@ describe('compileCondition - operators', () => {
   });
 
   it('a grouped number in a comma-decimal locale is an integer target', () => {
-    const BIG: SectionSeed[] = [{ id: 7, name: 'L', shots: [{ length: 1000.04 }, { length: 1000.4 }] }];
+    const BIG: LineSeed[] = [{ id: 7, name: 'L', shots: [{ length: 1000.04 }, { length: 1000.4 }] }];
     // de-DE: "1.000" is one thousand (not 1 at three decimals); the cells show "1000"
     expect(run(cond('length', 'eq', '1.000'), { precision: 0, locale: 'de-DE' }, BIG)).toEqual(['sh:7:700001', 'sh:7:700002']);
     expect(run(cond('length', 'eq', '1'), { precision: 0, locale: 'de-DE' }, BIG)).toEqual([]);
@@ -299,7 +299,7 @@ describe('compileCondition - operators', () => {
   });
 
   it('date operators compare ISO days', () => {
-    const data = makeData(SECTIONS);
+    const data = makeData(LINES);
     const ctx = makeCtx(data);
     const rows = makeRows(data).filter((r) => r.kind === 'shot');
     const dates = ['2024-01-05', '2024-03-01', '', '2023-12-31', '2024-03-01T10:00', '2025-01-01'];

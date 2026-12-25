@@ -1634,7 +1634,7 @@ fn test_shortcut_new_actions_defaults() {
     // Verify new actions have defaults
     assert_eq!(config.toggle_station_labels, vec!["L".to_string()]);
     assert_eq!(config.toggle_shot_labels, vec!["Shift+L".to_string()]);
-    assert_eq!(config.toggle_section_labels, vec!["Ctrl+L".to_string()]);
+    assert_eq!(config.toggle_line_labels, vec!["Ctrl+L".to_string()]);
     assert_eq!(
         config.zoom_in,
         vec!["Equal".to_string(), "Plus".to_string()]
@@ -2314,33 +2314,102 @@ theme = "neon"
 // ========================================================================
 
 #[test]
-fn test_map_config_normalize_unknown_provider_to_esri() {
+fn test_map_config_normalize_unknown_provider_to_mapbox() {
     let mut config = MapConfig {
         satellite_provider: "unknown_provider".to_string(),
         ..Default::default()
     };
     config.normalize();
-    assert_eq!(config.satellite_provider, "esri");
+    assert_eq!(config.satellite_provider, "mapbox");
 }
 
 #[test]
 fn test_map_config_normalize_valid_provider_unchanged() {
     let mut config = MapConfig {
-        satellite_provider: "esri".to_string(),
+        satellite_provider: "mapbox".to_string(),
         ..Default::default()
     };
     config.normalize();
-    assert_eq!(config.satellite_provider, "esri");
+    assert_eq!(config.satellite_provider, "mapbox");
 }
 
 #[test]
-fn test_map_config_normalize_empty_provider_to_esri() {
+fn test_map_config_normalize_empty_provider_to_mapbox() {
     let mut config = MapConfig {
         satellite_provider: String::new(),
         ..Default::default()
     };
     config.normalize();
-    assert_eq!(config.satellite_provider, "esri");
+    assert_eq!(config.satellite_provider, "mapbox");
+}
+
+/// A config written by a build that shipped Esri World Imagery as the built-in
+/// provider: Esri is no longer built in, so it moves to Mapbox. Re-adding Esri
+/// is a deliberate act (Settings > Map providers), not something an upgrade
+/// does on the user's behalf.
+#[test]
+fn test_map_config_normalize_moves_a_built_in_esri_selection_to_mapbox() {
+    let mut config = MapConfig {
+        satellite_provider: "esri".to_string(),
+        ..Default::default()
+    };
+    config.normalize();
+    assert_eq!(config.satellite_provider, "mapbox");
+}
+
+#[test]
+fn test_map_config_normalize_keeps_a_selected_custom_provider() {
+    let mut config = MapConfig {
+        satellite_provider: "custom-1a2b".to_string(),
+        custom_providers: vec![CustomTileProviderConfig {
+            id: "custom-1a2b".to_string(),
+            name: "My imagery".to_string(),
+            url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
+            api_key: String::new(),
+            attribution: String::new(),
+            tile_size: 256,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        }],
+        ..Default::default()
+    };
+    config.normalize();
+    assert_eq!(config.satellite_provider, "custom-1a2b");
+    // Removing the provider while it is selected falls back to the default.
+    config.custom_providers.clear();
+    config.normalize();
+    assert_eq!(config.satellite_provider, "mapbox");
+}
+
+/// `[[map.custom_providers]]` survives a save and load through `config.toml`.
+#[test]
+fn test_custom_providers_round_trip_through_config_toml() {
+    let mut config = Config::default();
+    config.map.custom_providers = vec![CustomTileProviderConfig {
+        id: "custom-rt".to_string(),
+        name: "Round trip".to_string(),
+        url_template: "https://imagery.example.invalid/{z}/{x}/{-y}.png?k={api_key}".to_string(),
+        api_key: "<your_api_key_here>".to_string(),
+        attribution: "(c) Example".to_string(),
+        tile_size: 512,
+        min_zoom: 2,
+        max_zoom: 18,
+        attribution_notice: Some("Powered by Example".to_string()),
+        attribution_url: Some("https://example.invalid".to_string()),
+        service_info_url: None,
+        tilemap_url_template: None,
+    }];
+    config.map.satellite_provider = "custom-rt".to_string();
+    let text = toml::to_string_pretty(&config).unwrap();
+    assert!(text.contains("[[map.custom_providers]]"), "{text}");
+    let mut back: Config = toml::from_str(&text).unwrap();
+    back.normalize();
+    assert_eq!(back.map.custom_providers, config.map.custom_providers);
+    assert_eq!(back.map.satellite_provider, "custom-rt");
 }
 
 // ========================================================================
@@ -2821,62 +2890,62 @@ fn test_zoom_speed_write_path_clamps_rather_than_migrating() {
 }
 
 // ========================================================================
-// Config.next_section_color Tests
+// Config.next_line_color Tests
 // ========================================================================
 
 #[test]
-fn test_next_section_color_returns_first_unused() {
+fn test_next_line_color_returns_first_unused() {
     let mut config = Config::default();
-    config.section_colors.palette = vec![
+    config.line_colors.palette = vec![
         "#ff0000".to_string(),
         "#00ff00".to_string(),
         "#0000ff".to_string(),
     ];
     let used = vec!["#ff0000".to_string()];
-    assert_eq!(config.next_section_color(&used), "#00ff00");
+    assert_eq!(config.next_line_color(&used), "#00ff00");
 }
 
 #[test]
-fn test_next_section_color_skips_multiple_used() {
+fn test_next_line_color_skips_multiple_used() {
     let mut config = Config::default();
-    config.section_colors.palette = vec![
+    config.line_colors.palette = vec![
         "#ff0000".to_string(),
         "#00ff00".to_string(),
         "#0000ff".to_string(),
     ];
     let used = vec!["#ff0000".to_string(), "#00ff00".to_string()];
-    assert_eq!(config.next_section_color(&used), "#0000ff");
+    assert_eq!(config.next_line_color(&used), "#0000ff");
 }
 
 #[test]
-fn test_next_section_color_all_used_wraps_to_first() {
+fn test_next_line_color_all_used_wraps_to_first() {
     let mut config = Config::default();
-    config.section_colors.palette = vec!["#ff0000".to_string(), "#00ff00".to_string()];
+    config.line_colors.palette = vec!["#ff0000".to_string(), "#00ff00".to_string()];
     let used = vec!["#ff0000".to_string(), "#00ff00".to_string()];
     // All used → returns first color
-    assert_eq!(config.next_section_color(&used), "#ff0000");
+    assert_eq!(config.next_line_color(&used), "#ff0000");
 }
 
 #[test]
-fn test_next_section_color_empty_palette_returns_hardcoded() {
+fn test_next_line_color_empty_palette_returns_hardcoded() {
     let mut config = Config::default();
-    config.section_colors.palette = vec![];
-    assert_eq!(config.next_section_color(&[]), "#4ecdc4");
+    config.line_colors.palette = vec![];
+    assert_eq!(config.next_line_color(&[]), "#4ecdc4");
 }
 
 #[test]
-fn test_next_section_color_no_used_returns_first() {
+fn test_next_line_color_no_used_returns_first() {
     let mut config = Config::default();
-    config.section_colors.palette = vec!["#aabbcc".to_string(), "#ddeeff".to_string()];
-    assert_eq!(config.next_section_color(&[]), "#aabbcc");
+    config.line_colors.palette = vec!["#aabbcc".to_string(), "#ddeeff".to_string()];
+    assert_eq!(config.next_line_color(&[]), "#aabbcc");
 }
 
 #[test]
-fn test_next_section_color_used_colors_not_in_palette_ignored() {
+fn test_next_line_color_used_colors_not_in_palette_ignored() {
     let mut config = Config::default();
-    config.section_colors.palette = vec!["#ff0000".to_string(), "#00ff00".to_string()];
+    config.line_colors.palette = vec!["#ff0000".to_string(), "#00ff00".to_string()];
     let used = vec!["#999999".to_string()]; // not in palette
-    assert_eq!(config.next_section_color(&used), "#ff0000");
+    assert_eq!(config.next_line_color(&used), "#ff0000");
 }
 
 // ========================================================================
@@ -2956,14 +3025,14 @@ fn test_syntactic_highlighting_normalize_drops_bad_hex() {
     roles.insert("station".to_string(), "#36b96a".to_string()); // valid
     roles.insert("shot".to_string(), "0070dd".to_string()); // missing '#'
     roles.insert("segment".to_string(), "#xyz123".to_string()); // non-hex
-    roles.insert("section".to_string(), "#A335EE".to_string()); // valid uppercase
+    roles.insert("line".to_string(), "#A335EE".to_string()); // valid uppercase
     config.overrides.insert("default".to_string(), roles);
 
     config.normalize();
 
     let default_roles = &config.overrides["default"];
     assert!(default_roles.contains_key("station"));
-    assert!(default_roles.contains_key("section"));
+    assert!(default_roles.contains_key("line"));
     assert!(!default_roles.contains_key("shot"));
     assert!(!default_roles.contains_key("segment"));
 }
@@ -3188,12 +3257,12 @@ fn test_data_workspace_view_fields_default_on_a_legacy_table_like_a_fresh_instal
     assert!(!legacy.data_workspace_map_pane_open && !fresh.data_workspace_map_pane_open);
     assert_eq!(legacy.data_workspace_map_pane_width, 480);
     assert_eq!(fresh.data_workspace_map_pane_width, 480);
-    assert!(legacy.data_workspace_section_headers && fresh.data_workspace_section_headers);
+    assert!(legacy.data_workspace_line_headers && fresh.data_workspace_line_headers);
     assert!(fresh.data_workspace_column_order.is_empty());
     assert!(fresh
         .data_workspace_hidden_columns
         .iter()
-        .any(|key| key == "section"));
+        .any(|key| key == "line"));
     // Station depth starts hidden too (the shots' depth in / out carry it).
     assert!(fresh
         .data_workspace_hidden_columns
@@ -3214,7 +3283,7 @@ detail_panel_width = 300
 data_table_height = 200
 data_workspace_tint_mode = "rainbow"
 data_workspace_map_pane_width = 0
-data_workspace_section_headers = false
+data_workspace_line_headers = false
 data_workspace_column_order = ["length", "", "length", "{long}"]
 
 [data_workspace_column_widths]
@@ -3229,7 +3298,7 @@ textual = "wide"
     panels.normalize();
     assert_eq!(panels.data_workspace_tint_mode, "none");
     assert_eq!(panels.data_workspace_map_pane_width, 360);
-    assert!(!panels.data_workspace_section_headers);
+    assert!(!panels.data_workspace_line_headers);
     assert_eq!(panels.data_workspace_column_order, vec!["length"]);
     assert_eq!(
         panels.data_workspace_column_widths,
@@ -3720,6 +3789,45 @@ fn test_save_preserves_the_config_files_own_mode() {
 }
 
 #[test]
+fn test_a_config_holding_a_provider_key_is_saved_owner_only() {
+    // An imagery provider's API key is a credential. A config the user (or an
+    // older build) left 0664 must not keep publishing it to the group once a key
+    // is stored, while a config without one keeps its own mode (the test above).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Config::default().save_to_path(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+
+        let mut config = Config::default();
+        config.map.custom_providers = vec![CustomTileProviderConfig {
+            id: "custom-key".to_string(),
+            name: "Keyed".to_string(),
+            url_template: "https://imagery.example.invalid/{z}/{x}/{y}?k={api_key}".to_string(),
+            api_key: "<your_api_key_here>".to_string(),
+            attribution: String::new(),
+            tile_size: 256,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        }];
+        config.save_to_path(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "got {mode:o}");
+        assert_eq!(
+            Config::load_from_path(&path).unwrap().map.custom_providers[0].api_key,
+            "<your_api_key_here>"
+        );
+    }
+}
+
+#[test]
 fn test_first_save_creates_a_private_config_file() {
     // With no destination to inherit from there is no user intent to preserve,
     // so the default is the private one rather than the umask's. Same file,
@@ -3996,10 +4104,11 @@ fn test_a_config_file_without_the_shot_seen_key_gets_the_credit_columns_hidden()
     );
     std::fs::write(&path, toml::to_string(&document).unwrap()).unwrap();
 
+    // The file's `section_id` column key reads back in this build's vocabulary.
     let loaded = Config::load_from_path(&path).unwrap().panels;
     assert_eq!(
         loaded.data_table_shot_hidden_columns,
-        vec!["section_id", "surveyors", "explorers", "survey_date"]
+        vec!["line_id", "surveyors", "explorers", "survey_date"]
     );
     assert_eq!(loaded.data_table_shot_columns_seen, CREDIT_COLUMNS);
 }
@@ -4076,4 +4185,261 @@ fn test_load_normalizes_a_hand_edited_people_table() {
             email: None
         }]
     );
+}
+
+// ========================================================================
+// Section -> Line rename: `config.toml` keeps the pre-rename names
+// ========================================================================
+
+/// The names a config file written before the Section -> Line rename uses,
+/// spelled out here rather than taken from `toml_names`, so a typo there fails.
+const PRE_RENAME_KEYS: [(&str, &str); 8] = [
+    ("", "section_colors"),
+    ("shortcuts", "toggle_section_labels"),
+    ("panels", "new_section_column_order"),
+    ("panels", "new_section_hidden_columns"),
+    ("panels", "new_section_column_widths"),
+    ("panels", "edit_section_column_order"),
+    ("panels", "edit_section_hidden_columns"),
+    ("panels", "edit_section_column_widths"),
+];
+
+fn toml_table<'a>(document: &'a toml::Value, table: &str) -> &'a toml::value::Table {
+    let root = document.as_table().unwrap();
+    if table.is_empty() {
+        root
+    } else {
+        root[table].as_table().unwrap()
+    }
+}
+
+fn strings(values: &[&str]) -> toml::Value {
+    toml::Value::Array(
+        values
+            .iter()
+            .map(|v| toml::Value::String((*v).to_string()))
+            .collect(),
+    )
+}
+
+#[test]
+fn test_a_config_file_from_before_the_line_rename_loads_every_renamed_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    // What a pre-rename build wrote, built by hand: every renamed key under its
+    // old name, the old column key in the layouts, the old highlighting role.
+    let mut document = toml::Value::try_from(Config::default()).unwrap();
+    let root = document.as_table_mut().unwrap();
+    assert!(root.remove("line_colors").is_some());
+    root.insert(
+        "section_colors".to_string(),
+        toml::Value::try_from(HashMap::from([("palette", vec!["#123456", "#abcdef"])])).unwrap(),
+    );
+    let shortcuts = root["shortcuts"].as_table_mut().unwrap();
+    assert!(shortcuts.remove("toggle_line_labels").is_some());
+    shortcuts.insert("toggle_section_labels".to_string(), strings(&["Ctrl+K"]));
+    let panels = root["panels"].as_table_mut().unwrap();
+    for field in [
+        "new_line_column_order",
+        "new_line_hidden_columns",
+        "new_line_column_widths",
+        "edit_line_column_order",
+        "edit_line_hidden_columns",
+        "edit_line_column_widths",
+    ] {
+        assert!(panels.remove(field).is_some(), "{field}");
+    }
+    panels.insert(
+        "new_section_column_order".to_string(),
+        strings(&["length", "section_id"]),
+    );
+    panels.insert("new_section_hidden_columns".to_string(), strings(&["up"]));
+    panels.insert(
+        "new_section_column_widths".to_string(),
+        toml::Value::try_from(HashMap::from([("section_id", 70)])).unwrap(),
+    );
+    panels.insert(
+        "edit_section_column_order".to_string(),
+        strings(&["comment"]),
+    );
+    panels.insert(
+        "edit_section_hidden_columns".to_string(),
+        strings(&["down"]),
+    );
+    panels.insert(
+        "edit_section_column_widths".to_string(),
+        toml::Value::try_from(HashMap::from([("length", 90)])).unwrap(),
+    );
+    panels.insert(
+        "data_table_shot_hidden_columns".to_string(),
+        strings(&["section_id", "shot_id"]),
+    );
+    root["syntactic_highlighting"]
+        .as_table_mut()
+        .unwrap()
+        .insert(
+            "overrides".to_string(),
+            toml::Value::try_from(HashMap::from([(
+                "default",
+                HashMap::from([("section", "#A335EE"), ("station", "#36b96a")]),
+            )]))
+            .unwrap(),
+        );
+    std::fs::write(&path, toml::to_string(&document).unwrap()).unwrap();
+
+    let loaded = Config::load_from_path(&path).unwrap();
+    assert_eq!(loaded.line_colors.palette, vec!["#123456", "#abcdef"]);
+    assert_eq!(loaded.shortcuts.toggle_line_labels, vec!["Ctrl+K"]);
+    let panels = &loaded.panels;
+    assert_eq!(panels.new_line_column_order, vec!["length", "line_id"]);
+    assert_eq!(panels.new_line_hidden_columns, vec!["up"]);
+    assert_eq!(
+        panels.new_line_column_widths,
+        std::collections::BTreeMap::from([("line_id".to_string(), 70)])
+    );
+    assert_eq!(panels.edit_line_column_order, vec!["comment"]);
+    assert_eq!(panels.edit_line_hidden_columns, vec!["down"]);
+    assert_eq!(
+        panels.edit_line_column_widths,
+        std::collections::BTreeMap::from([("length".to_string(), 90)])
+    );
+    assert!(panels
+        .data_table_shot_hidden_columns
+        .starts_with(&["line_id".to_string(), "shot_id".to_string()]));
+    let roles = &loaded.syntactic_highlighting.overrides["default"];
+    assert_eq!(roles.get("line").map(String::as_str), Some("#A335EE"));
+    assert!(!roles.contains_key("section"));
+}
+
+#[test]
+fn test_a_save_writes_the_pre_rename_names_and_reads_them_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut config = Config::default();
+    config.line_colors.palette = vec!["#010203".to_string()];
+    config.shortcuts.toggle_line_labels = vec!["Ctrl+J".to_string()];
+    config.panels.new_line_column_order = vec!["line_id".to_string(), "length".to_string()];
+    config.panels.edit_line_column_widths =
+        std::collections::BTreeMap::from([("line_id".to_string(), 64)]);
+    config.syntactic_highlighting.overrides.insert(
+        "default".to_string(),
+        HashMap::from([("line".to_string(), "#a335ee".to_string())]),
+    );
+    config.save_to_path(&path).unwrap();
+
+    // An older build requires `section_colors`, so a file without it would
+    // reset every setting there: the file keeps the old vocabulary throughout.
+    let written: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for (table, key) in PRE_RENAME_KEYS {
+        let table = toml_table(&written, table);
+        assert!(table.contains_key(key), "{key} must be written");
+        assert!(
+            !table.contains_key(&key.replace("section", "line")),
+            "{key} must not be written under its new name"
+        );
+    }
+    let panels = toml_table(&written, "panels");
+    assert_eq!(
+        panels["new_section_column_order"],
+        strings(&["section_id", "length"])
+    );
+    assert_eq!(
+        panels["data_table_shot_hidden_columns"].as_array().unwrap()[0],
+        toml::Value::String("section_id".to_string())
+    );
+    assert!(panels["edit_section_column_widths"]
+        .as_table()
+        .unwrap()
+        .contains_key("section_id"));
+    let roles = written["syntactic_highlighting"]["overrides"]["default"]
+        .as_table()
+        .unwrap();
+    assert!(roles.contains_key("section") && !roles.contains_key("line"));
+
+    let loaded = Config::load_from_path(&path).unwrap();
+    assert_eq!(loaded.line_colors.palette, config.line_colors.palette);
+    assert_eq!(
+        loaded.shortcuts.toggle_line_labels,
+        config.shortcuts.toggle_line_labels
+    );
+    assert_eq!(
+        loaded.panels.new_line_column_order,
+        config.panels.new_line_column_order
+    );
+    assert_eq!(
+        loaded.panels.edit_line_column_widths,
+        config.panels.edit_line_column_widths
+    );
+    assert_eq!(
+        loaded.panels.data_table_shot_hidden_columns,
+        config.panels.data_table_shot_hidden_columns
+    );
+    assert_eq!(
+        loaded.syntactic_highlighting.overrides,
+        config.syntactic_highlighting.overrides
+    );
+}
+
+// ========================================================================
+// [export]: retired keys and normalization
+// ========================================================================
+
+/// `[export]` as 0.5.x declares it. Every field is required, and a file that
+/// does not parse there resets every setting.
+#[derive(serde::Deserialize)]
+struct ReleasedExportConfig {
+    default_image_format: String,
+    default_dpi: u32,
+    default_include_satellite: bool,
+    default_include_grid: bool,
+    default_include_labels: bool,
+}
+
+#[test]
+fn test_a_released_build_still_parses_the_export_table_this_build_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut config = Config::default();
+    config.export.default_image_format = "pdf".to_string();
+    config.export.default_dpi = 600;
+    config.export.default_include_labels = false;
+    config.save_to_path(&path).unwrap();
+
+    let written: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let released: ReleasedExportConfig = written["export"].clone().try_into().unwrap();
+    assert_eq!(released.default_image_format, "pdf");
+    assert_eq!(released.default_dpi, 600);
+    assert!(!released.default_include_labels);
+    // The shipped values, so the released Settings page shows what it always did.
+    assert!(released.default_include_satellite);
+    assert!(!released.default_include_grid);
+
+    // ...and the keys do not get in the way of reading the file back here.
+    let loaded = Config::load_from_path(&path).unwrap();
+    assert_eq!(loaded.export.default_image_format, "pdf");
+    assert_eq!(loaded.export.default_dpi, 600);
+    assert!(!loaded.export.default_include_labels);
+}
+
+#[test]
+fn test_loading_repairs_export_defaults_no_export_could_use() {
+    let load = |format: &str, dpi: u32| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        config.export.default_image_format = format.to_string();
+        config.export.default_dpi = dpi;
+        config.save_to_path(&path).unwrap();
+        let export = Config::load_from_path(&path).unwrap().export;
+        (export.default_image_format, export.default_dpi)
+    };
+    let png = |dpi| ("png".to_string(), dpi);
+
+    assert_eq!(load("svg", 150), ("svg".to_string(), 150));
+    assert_eq!(load(" PDF ", 300), ("pdf".to_string(), 300));
+    assert_eq!(load("bmp", 300), png(300), "unknown format");
+    assert_eq!(load("", 300), png(300), "empty format");
+    assert_eq!(load("png", 0), png(72), "the exporter refuses 0 DPI");
+    assert_eq!(load("png", 100_000), png(1200));
+    assert_eq!(load("png", 200), png(200), "in range but not on the menu");
 }

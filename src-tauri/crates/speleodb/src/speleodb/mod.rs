@@ -40,11 +40,12 @@ pub use tls::{clean_endpoint_input, validate_endpoint};
 // [Track A] #186/D-B2: SpeleoDbAction + the structured SpeleoErrorDto cross IPC.
 pub use contract::{EndpointRefusal, SpeleoDbAction, TransportCause};
 pub use models::{
-    DoneResult, Permission, PushResult, RemoteState, SpeleoAccessVerification, SpeleoCollaborator,
-    SpeleoErrorDto, SpeleoFileAccess, SpeleoLinkStatus, SpeleoLocalProjectState, SpeleoLoginResult,
-    SpeleoOpenResult, SpeleoProjectSummary, SpeleoPublishParams, SpeleoPublishResult,
-    SpeleoReadOnlyOpen, SpeleoReleaseContext, SpeleoRevision, SpeleoSessionStatus,
-    StartEditingResult, UnpushedLocalEdits, UpdateResult, Visibility,
+    DiscardLock, DiscardResult, DoneResult, EditingStopped, Permission, PushResult, RemoteState,
+    SpeleoAccessVerification, SpeleoCollaborator, SpeleoErrorDto, SpeleoFileAccess,
+    SpeleoLinkStatus, SpeleoLocalProjectState, SpeleoLoginResult, SpeleoOpenResult,
+    SpeleoProjectSummary, SpeleoPublishParams, SpeleoPublishResult, SpeleoReadOnlyOpen,
+    SpeleoReleaseContext, SpeleoRevision, SpeleoSessionStatus, StartEditingResult,
+    TakeRemoteResult, UnpushedLocalEdits, UpdateResult, Visibility,
 };
 
 /// Errors from the SpeleoDB client and native-file handling.
@@ -75,9 +76,18 @@ pub enum SpeleoDbError {
     ///
     /// `cause` classifies the SDK transport error for translated UI messages.
     /// `detail` preserves diagnostics with request URLs removed.
+    ///
+    /// `nothing_sent` is the transport's proof that the request never left this
+    /// computer: the connection it would have gone out on was never made (S8,
+    /// issue #840). Read off the error where it happened
+    /// (`client::network_error`), because the cause cannot say it: a `Timeout`
+    /// or a `Tls` failure happens both while connecting and after a request
+    /// went out. `false` means "may have been sent", never "was sent". Ask
+    /// through [`SpeleoDbError::nothing_sent`].
     #[error("Network error talking to SpeleoDB: {detail}")]
     Transport {
         cause: TransportCause,
+        nothing_sent: bool,
         detail: String,
     },
     /// The server returned a non-2xx status. `status` is the HTTP code; `message`
@@ -130,6 +140,21 @@ pub enum SpeleoDbError {
         megabytes(.limit)
     )]
     UploadTooLarge { size: u64, limit: u64 },
+    /// Plan 12.1 (rollout): the server refused the project file this build
+    /// writes (`.stalx` version 2): it answered the upload of a version 2 file
+    /// with a refusal whose reason names the file type or the SQLite it
+    /// expected ([`contract::upload_refusal`]), or with a server error saying
+    /// so after which its history showed the upload had not landed. A refusal
+    /// with any other reason is a plain `Status` error carrying that reason.
+    /// Nothing was uploaded; the copy stays dirty and the lock stays held, as
+    /// after any failed push. One message wherever a push runs (Done, Save
+    /// Changes, the close and quit prompts, Publish); `status` and the server's
+    /// own `detail` are for the log. Fails closed (Fatal).
+    #[error(
+        "This SpeleoDB server does not accept projects saved by this version yet. Nothing \
+         was uploaded; your changes are still on this computer"
+    )]
+    UploadFormatRefused { status: u16, detail: String },
     /// [P1] No open remote SpeleoDB project to act on (start editing / done /
     /// update require one). Fails closed (Fatal).
     #[error("no open SpeleoDB project")]
@@ -143,6 +168,15 @@ pub enum SpeleoDbError {
          can still save a copy of it"
     )]
     OtherAccountsCopy { owner: String },
+    /// The project's history names no single latest revision (it forks, or it came
+    /// back empty for a copy downloaded from a revision), so a verb that would
+    /// replace local work has nothing to replace it with but a guess. Nothing was
+    /// replaced.
+    #[error(
+        "SpeleoDB does not name a single latest version of this project, so there is no \
+         version to go back to. Nothing was discarded"
+    )]
+    NoSingleLatestRevision,
     /// The open project changed - or went away - between the moment a SpeleoDB
     /// operation read it and the moment it was ready to commit (a delete, close,
     /// project switch or logout landed inside the network window): Start Editing
@@ -171,6 +205,51 @@ pub enum SpeleoDbError {
         local_path: String,
         last_edit_at: Option<String>,
     },
+}
+
+impl SpeleoDbError {
+    /// Whether the client call that failed this way certainly sent no request:
+    /// the connection was never made ([`Self::Transport`]'s own proof), or the
+    /// call was refused on this computer before one was opened (the endpoint
+    /// policy, the upload size limit, a local file or runtime error).
+    ///
+    /// A WRITE that sent nothing did not happen: it leaves nothing to reconcile,
+    /// look for or hand back (an upload is not one SpeleoDB may still hold, S8;
+    /// an acquire took no lock, demo item 3). Everything else answers `false`,
+    /// which says only that the request may have arrived. About one call's own
+    /// error: a download also reports `Io` for a write to disk after its reply.
+    #[must_use]
+    pub const fn nothing_sent(&self) -> bool {
+        match self {
+            Self::Transport { nothing_sent, .. } => *nothing_sent,
+            Self::InsecureEndpoint { .. } | Self::UploadTooLarge { .. } | Self::Io(_) => true,
+            _ => false,
+        }
+    }
+
+    /// The reason for a sentence the backend shows the user: a transport failure
+    /// by its cause ([`TransportCause::plain_reason`]), never "Network error
+    /// talking to SpeleoDB: <the raw cause>", which is for the log; any other
+    /// error as it displays.
+    #[must_use]
+    pub fn user_reason(&self) -> String {
+        match self {
+            Self::Transport { cause, .. } => cause.plain_reason().to_owned(),
+            other => other.to_string(),
+        }
+    }
+}
+
+impl SpeleoErrorDto {
+    /// [`SpeleoDbError::user_reason`] for an error already turned into its IPC
+    /// shape: the cause when it is a transport failure, else its message.
+    #[must_use]
+    pub fn user_reason(&self) -> String {
+        self.transport.map_or_else(
+            || self.message.clone(),
+            |cause| cause.plain_reason().to_owned(),
+        )
+    }
 }
 
 /// A byte count as decimal megabytes with one decimal, for user-facing text

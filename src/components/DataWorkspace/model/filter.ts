@@ -1,13 +1,13 @@
 /**
- * The Data workspace's row filters: row type, sections, quick filters and the
+ * The Data workspace's row filters: row type, lines, quick filters and the
  * ANDed column conditions.
  *
  * ## Cross-kind semantics (one rule for quick filters and conditions)
  *
  * Station rows and shot rows carry different columns. A predicate on a column
- * that both kinds have (comment, section, issues...) is checked on every row
+ * that both kinds have (comment, line, issues...) is checked on every row
  * directly. A predicate on a column only ONE kind has is checked on that kind,
- * and the other kind follows its neighbours in the section's chain, so the
+ * and the other kind follows its neighbours in the line's chain, so the
  * chain stays readable:
  *
  *  - a SHOT-only predicate (Length > 30, frozen, jumps/references, has issues):
@@ -26,7 +26,7 @@
  *
  * The row-type control only hides a kind afterwards; it never changes which
  * rows match ("Stations" + "Length > 30" = the stations at the ends of long
- * shots). The section filter applies to every row directly.
+ * shots). The line filter applies to every row directly.
  */
 import { getLocaleSeparators, parseLocaleNumber } from '../../common/SpreadsheetGrid/gridClipboard';
 import { shotKindFromFlags } from '../../../types/survey-data';
@@ -194,21 +194,21 @@ export function compileCondition(cond: FilterCondition, col: DataColumnDef, ctx:
   }
 }
 
-/** `${sectionId}:${shotId}` -> Set per section of shot ids with an UNRESOLVED warning. */
+/** `${lineId}:${shotId}` -> Set per line of shot ids with an UNRESOLVED warning. */
 function unresolvedShotIds(ctx: DataModelCtx): Map<number, Set<number>> {
   const out = new Map<number, Set<number>>();
   for (const list of ctx.warningsByShot.values()) {
     for (const w of list) {
       if (w.isResolved) continue;
-      let set = out.get(w.sectionId);
-      if (!set) out.set(w.sectionId, (set = new Set()));
+      let set = out.get(w.lineId);
+      if (!set) out.set(w.lineId, (set = new Set()));
       set.add(w.shotId);
     }
   }
   return out;
 }
 
-/** `${sectionId}:${shotIndex}` keys -> Set of shot indexes per section. */
+/** `${lineId}:${shotIndex}` keys -> Set of shot indexes per line. */
 function frozenShotIndexes(ctx: DataModelCtx): Map<number, Set<number>> {
   const out = new Map<number, Set<number>>();
   for (const key of ctx.frozenShots) {
@@ -233,11 +233,11 @@ function quickPredicates(quick: QuickFilters, ctx: DataModelCtx, groups: Predica
   const { data } = ctx;
   if (quick.issues) {
     const bad = unresolvedShotIds(ctx);
-    groups.shot.push((row) => bad.get(row.sectionId)?.has(row.shotId) === true);
+    groups.shot.push((row) => bad.get(row.lineId)?.has(row.shotId) === true);
   }
   if (quick.frozen) {
     const frozen = frozenShotIndexes(ctx);
-    groups.shot.push((row) => frozen.get(row.sectionId)?.has(row.shotIndex) === true);
+    groups.shot.push((row) => frozen.get(row.lineId)?.has(row.shotIndex) === true);
   }
   if (quick.virtualShots) {
     groups.shot.push((row) => shotKindFromFlags(data.shotFlags[row.g] ?? 0) !== 'Normal');
@@ -276,11 +276,11 @@ function conditionPredicates(
   }
 }
 
-/** True when the filters narrow anything at all (row type, sections, quick, conditions). */
+/** True when the filters narrow anything at all (row type, lines, quick, conditions). */
 export function filtersActive(filters: FilterState): boolean {
   return (
     filters.rowTypes !== 'all' ||
-    filters.sectionIds !== null ||
+    filters.lineIds !== null ||
     Object.values(filters.quick).some(Boolean) ||
     filters.conditions.length > 0
   );
@@ -293,7 +293,7 @@ const all = <R>(preds: readonly ((r: R) => boolean)[], row: R): boolean => {
 
 /**
  * Which rows pass the filters: a mask aligned with `rows` (1 = passes).
- * Section headers are always 0 here - the view decides which headers to keep.
+ * Line headers are always 0 here - the view decides which headers to keep.
  */
 export function applyFilters(
   rows: readonly DataRow[],
@@ -305,12 +305,12 @@ export function applyFilters(
   const groups: PredicateGroups = { station: [], shot: [], both: [] };
   quickPredicates(filters.quick, ctx, groups);
   conditionPredicates(filters.conditions, columns, ctx, groups);
-  const sections = filters.sectionIds === null ? null : new Set(filters.sectionIds);
+  const lines = filters.lineIds === null ? null : new Set(filters.lineIds);
   const keepKind = (kind: DataRow['kind']) =>
     filters.rowTypes === 'all' || (filters.rowTypes === 'stations' ? kind === 'station' : kind === 'shot');
 
   const crossKind = groups.station.length > 0 || groups.shot.length > 0;
-  // Per section: the shot-only verdict per shot index and the station-only
+  // Per line: the shot-only verdict per shot index and the station-only
   // verdict per station index, for the neighbour projection.
   const shotOwn = new Map<number, Uint8Array>();
   const stationOwn = new Map<number, Uint8Array>();
@@ -318,38 +318,38 @@ export function applyFilters(
     const maxShot = new Map<number, number>();
     const maxStation = new Map<number, number>();
     for (const row of rows) {
-      if (row.kind === 'shot') maxShot.set(row.sectionId, Math.max(maxShot.get(row.sectionId) ?? -1, row.shotIndex));
+      if (row.kind === 'shot') maxShot.set(row.lineId, Math.max(maxShot.get(row.lineId) ?? -1, row.shotIndex));
       else if (row.kind === 'station')
-        maxStation.set(row.sectionId, Math.max(maxStation.get(row.sectionId) ?? -1, row.stationIndex));
+        maxStation.set(row.lineId, Math.max(maxStation.get(row.lineId) ?? -1, row.stationIndex));
     }
     for (const [sid, max] of maxShot) shotOwn.set(sid, new Uint8Array(max + 1));
     for (const [sid, max] of maxStation) stationOwn.set(sid, new Uint8Array(max + 2));
     for (const row of rows) {
-      if (sections && !sections.has(row.sectionId)) continue;
+      if (lines && !lines.has(row.lineId)) continue;
       if (row.kind === 'shot' && groups.shot.length > 0 && all(groups.shot, row)) {
-        shotOwn.get(row.sectionId)![row.shotIndex] = 1;
+        shotOwn.get(row.lineId)![row.shotIndex] = 1;
       } else if (row.kind === 'station' && groups.station.length > 0 && all(groups.station, row)) {
-        stationOwn.get(row.sectionId)![row.stationIndex] = 1;
+        stationOwn.get(row.lineId)![row.stationIndex] = 1;
       }
     }
   }
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
-    if (row.kind === 'section') continue;
-    if (sections && !sections.has(row.sectionId)) continue;
+    if (row.kind === 'line') continue;
+    if (lines && !lines.has(row.lineId)) continue;
     if (!keepKind(row.kind)) continue;
     if (!all(groups.both, row)) continue;
     if (row.kind === 'shot') {
-      if (groups.shot.length > 0 && shotOwn.get(row.sectionId)?.[row.shotIndex] !== 1) continue;
+      if (groups.shot.length > 0 && shotOwn.get(row.lineId)?.[row.shotIndex] !== 1) continue;
       if (groups.station.length > 0) {
-        const st = stationOwn.get(row.sectionId);
+        const st = stationOwn.get(row.lineId);
         if (!st || (st[row.shotIndex] !== 1 && st[row.shotIndex + 1] !== 1)) continue;
       }
     } else {
-      if (groups.station.length > 0 && stationOwn.get(row.sectionId)?.[row.stationIndex] !== 1) continue;
+      if (groups.station.length > 0 && stationOwn.get(row.lineId)?.[row.stationIndex] !== 1) continue;
       if (groups.shot.length > 0) {
-        const sh = shotOwn.get(row.sectionId);
+        const sh = shotOwn.get(row.lineId);
         const i0 = row.stationIndex;
         if (!sh || (sh[i0 - 1] !== 1 && sh[i0] !== 1)) continue;
       }

@@ -45,7 +45,12 @@
       "name": "Name",
       "notes": "Notes",
       "status": "Status",
-      "section": "Section"
+      "section": "Line"
+    },
+    "list": {
+      "two": "{{first}} and {{last}}",
+      "many": "{{head}} and {{last}}",
+      "more": "{{head}} and {{count}} more"
     },
     "states": {
       "disabled": "Disabled",
@@ -85,7 +90,7 @@
   "app": {
     "dropOverlay": {
       "title": "Drop to open or import",
-      "existingProject": "Add sections to current project",
+      "existingProject": "Add lines to current project",
       "newProject": "Create new project"
     }
   },
@@ -344,7 +349,7 @@
       },
       "roles": {
         "segment": "Segment",
-        "section": "Section",
+        "section": "Line",
         "shot": "Shot",
         "station": "Station",
         "comment": "Comment",
@@ -453,7 +458,7 @@
         "interface": "Interface",
         "grid": "Grid",
         "font": "Font",
-        "sectionColors": "Section Colors",
+        "sectionColors": "Line Colors",
         "measure": "Measure tool"
       },
       "uiScale": {
@@ -489,8 +494,8 @@
       },
       "sectionColors": {
         "label": "Color palette",
-        "help": "Colors assigned to new sections (click to change)",
-        "aria": "Section color {{index}}"
+        "help": "Colors assigned to new lines (click to change)",
+        "aria": "Line color {{index}}"
       },
       "measurePathColor": {
         "label": "Path highlight color",
@@ -556,11 +561,11 @@
       "title": "Export",
       "sections": {
         "imageFormat": "Image Format",
-        "layers": "Default Layers"
+        "labels": "Default Labels"
       },
       "format": {
         "label": "Default format",
-        "help": "File format for exported images",
+        "help": "The format a map image export starts with",
         "aria": "Default image format",
         "options": {
           "png": "PNG",
@@ -569,31 +574,22 @@
         }
       },
       "dpi": {
-        "label": "Default DPI",
-        "help": "Resolution for exported images",
-        "aria": "Default DPI",
+        "label": "Default resolution",
+        "help": "The resolution a PNG export starts with",
+        "aria": "Default resolution",
         "options": {
-          "screen": "72 DPI (Screen)",
-          "lowPrint": "150 DPI (Low Print)",
-          "standardPrint": "300 DPI (Standard Print)",
-          "highQuality": "600 DPI (High Quality)"
+          "low": "Low (72 DPI)",
+          "medium": "Medium (150 DPI)",
+          "high": "High (300 DPI)",
+          "print": "Print (600 DPI)",
+          "custom": "Custom ({{dpi}} DPI)"
         }
       },
-      "layers": {
-        "satellite": {
-          "label": "Include satellite",
-          "help": "Include satellite imagery layer by default",
-          "aria": "Include satellite imagery"
-        },
-        "grid": {
-          "label": "Include grid",
-          "help": "Include grid overlay by default",
-          "aria": "Include grid overlay"
-        },
-        "labels": {
-          "label": "Include labels",
-          "help": "Include station/shot labels by default",
-          "aria": "Include labels"
+      "labels": {
+        "penetration": {
+          "label": "Penetration-distance labels",
+          "help": "Distance from the entrance, at the far end of each thick passage",
+          "aria": "Penetration-distance labels"
         }
       },
       "validation": {
@@ -940,7 +936,7 @@
         "toggleSatellite": "Toggle Satellite",
         "toggleStationLabels": "Toggle Station IDs",
         "toggleShotLabels": "Toggle Shot Labels",
-        "toggleSectionLabels": "Toggle Section Labels",
+        "toggleSectionLabels": "Toggle Line Labels",
         "fitToBounds": "Fit to Bounds",
         "zoomIn": "Zoom In",
         "zoomOut": "Zoom Out",
@@ -954,6 +950,7 @@
       "title": "Map",
       "sections": {
         "satellite": "Satellite",
+        "providers": "Imagery providers",
         "zoom": "Zoom",
         "controls": "Controls",
         "station": "Station Appearance",
@@ -962,6 +959,120 @@
         "animation": "Animation",
         "warnings": "Warnings"
       },
+      "providers": {
+        "intro": "Add a tile service you are allowed to use, such as imagery your organisation licenses. A provider's API key is kept in Stalagmight's settings file on this computer.",
+        "builtIn": "Built in",
+        "inUse": "In use",
+        "incomplete": "Incomplete",
+        "unavailable": "Unavailable",
+        "empty": "No providers of your own yet.",
+        "add": "Add provider",
+        "edit": "Edit",
+        "remove": "Remove",
+        "editAria": "Edit {{name}}",
+        "removeAria": "Remove {{name}}",
+        "use": "Use",
+        "useAria": "Use {{name}} for satellite imagery",
+        "limit": "You can add up to {{count}} providers.",
+        "unsaved": "Saved when you click Save.",
+        "problems": {
+          "missing_name": "Give the provider a name.",
+          "missing_url": "Enter the tile URL.",
+          "bad_scheme": "The tile URL must start with https:// or http://.",
+          "missing_placeholders": "The tile URL needs {z}, {x} and {y} (or {-y}).",
+          "missing_key": "The tile URL contains {api_key}, so enter the API key.",
+          "no_token": "This build has no Mapbox access token."
+        },
+        "templates": {
+          "label": "Start from",
+          "aria": "Provider template",
+          "blank": "Blank",
+          "esri": "Esri World Imagery"
+        },
+        "license": {
+          "esri": "Stalagmight does not include Esri World Imagery. Add it only if you have an Esri license, such as an ArcGIS account or agreement, that covers using its imagery in Stalagmight.",
+          "terms": "{{licensor}} terms",
+          "confirm": "My {{licensor}} license covers this use"
+        },
+        "editor": {
+          "titleAdd": "Add imagery provider",
+          "titleEdit": "Edit imagery provider",
+          "name": {
+            "label": "Name",
+            "placeholder": "e.g. Agency orthophotos"
+          },
+          "url": {
+            "label": "Tile URL",
+            "placeholder": "e.g. https://tiles.example.com/{z}/{x}/{y}.jpg?key={api_key}",
+            "help": "Use {z}, {x} and {y} for the tile, or {-y} for a TMS service. Put {api_key} where the key goes.",
+            "inlineKey": "This URL seems to contain a key or password. Move it to the API key field and write {api_key} in its place, so it stays hidden on screen.",
+            "cleartextKey": "This URL starts with http://, so the key is sent unencrypted. Use https:// if the service offers it."
+          },
+          "key": {
+            "label": "API key",
+            "help": "Optional. Sent in place of {api_key}. It is never shown on the map or written to the logs.",
+            "show": "Show the key",
+            "hide": "Hide the key"
+          },
+          "attribution": {
+            "label": "Credit on the map",
+            "help": "Shown on the map over the imagery. Most providers require one.",
+            "placeholder": "e.g. © Imagery provider"
+          },
+          "tileSize": {
+            "label": "Tile size",
+            "aria": "Tile size in pixels",
+            "option": "{{size}} px"
+          },
+          "zoom": {
+            "label": "Zoom levels",
+            "help": "The zoom levels the service has tiles for (0 to 24). Further in, the map enlarges the closest level.",
+            "minAria": "Lowest zoom level",
+            "maxAria": "Highest zoom level",
+            "to": "to"
+          },
+          "advanced": "Advanced",
+          "notice": {
+            "label": "Credit in About",
+            "help": "A notice shown in About, such as \"Powered by Esri\"."
+          },
+          "noticeUrl": {
+            "label": "Credit link",
+            "help": "Where the About credit links to."
+          },
+          "serviceInfo": {
+            "label": "ArcGIS service URL",
+            "help": "An ArcGIS MapServer URL ending in ?f=json. Its live source names replace the credit on the map."
+          },
+          "tilemap": {
+            "label": "ArcGIS tilemap URL",
+            "help": "Lets the map skip tiles the service has no imagery for. Use {z}, {x} and {y}."
+          },
+          "useNow": "Use this provider for satellite imagery",
+          "cancel": "Cancel",
+          "test": "Test",
+          "testing": "Testing...",
+          "saveAdd": "Add provider",
+          "saveEdit": "Done",
+          "confirmLicenseFirst": "Confirm your license first.",
+          "testAt": "Tested one tile at zoom {{z}}, over {{latitude}}, {{longitude}} ({{where}}).",
+          "testWhere": {
+            "project": "the open project",
+            "origin": "the satellite GPS origin"
+          },
+          "previewAlt": "Test tile from {{name}}",
+          "testResult": {
+            "ok": "The provider sent imagery.",
+            "denied": "The provider refused the request (HTTP {{status}}). Check the API key, and that your account may use this service.",
+            "not_found": "The provider has no tile here (HTTP 404). Check the URL, or lower the highest zoom level.",
+            "rate_limited": "The provider is limiting requests (HTTP 429). Try again later.",
+            "http_error": "The provider answered HTTP {{status}}. Check the URL.",
+            "unreachable": "The provider could not be reached. Check the URL and your connection.",
+            "not_image": "The provider answered, but not with an image. Check the URL.",
+            "failed": "The test could not run: {{message}}"
+          }
+        }
+      },
       "highlightWarnings": {
         "label": "Switching to warnings tab highlights issues on the map",
         "help": "When you open the Warnings tab, color shots and stations by validation severity (red = error, yellow = warning, green = clear), then restore the previous coloring when you leave.",
@@ -969,11 +1080,13 @@
       },
       "satellite": {
         "provider": {
-          "label": "Tile provider",
-          "help": "Source for satellite imagery tiles",
-          "aria": "Satellite tile provider"
+          "label": "Imagery provider",
+          "help": "Where the satellite imagery comes from. Add more under Imagery providers.",
+          "aria": "Satellite imagery provider"
         },
-        "providerRequiresKey": "{{provider}} (requires API key)",
+        "providerUnavailable": "{{provider}} (unavailable)",
+        "noToken": "This build of Stalagmight has no Mapbox access token, so Mapbox imagery cannot be shown. Add a provider you are allowed to use under Imagery providers.",
+        "providerIncomplete": "{{provider}} cannot be used yet: {{reason}}",
         "enabled": {
           "label": "Enable satellite",
           "help": "Show satellite imagery by default",
@@ -1147,7 +1260,7 @@
       "found": "Stored value",
       "treatAs": "Treat as",
       "treatAsAria": "Type for shot {{number}}",
-      "unnamedSection": "Unnamed section",
+      "unnamedSection": "Unnamed line",
       "note": "Whatever you pick is an ordinary edit - undoable, and saved with the project.",
       "applyFailed": "Could not apply the changes - the project may be read-only. Your selections are still here; close only if you want to leave everything as reference ties.",
       "keepAsReference": "Leave as references",
@@ -1193,7 +1306,85 @@
       "title": "Save Failed",
       "detachTitle": "Detach Failed",
       "pathNotFound": "Stalagmight couldn't save there - the folder no longer exists or the drive is not connected. Choose another location and try again.",
-      "pathTooLong": "Stalagmight couldn't save there - the full path is too long for the system to open. Save to a shorter folder path, or use a shorter file name."
+      "pathTooLong": "Stalagmight couldn't save there - the full path is too long for the system to open. Save to a shorter folder path, or use a shorter file name.",
+      "readOnlyFile": "This project was made with a newer version of Stalagmight, so this version opened it read-only and cannot save it. Update Stalagmight to edit and save it."
+    },
+    "detachLine": {
+      "title": "Detach a Line from This Station",
+      "lead": "{{station}} is where {{count}} lines meet. Choose what comes off:",
+      "leadWaiting": "{{station}} is where {{count}} lines meet.",
+      "checkingPreviews": "Checking what changes for each line...",
+      "previewFailed": "Could not check what detaching {{line}} would change.",
+      "previewFailedReason": "Could not check what detaching {{line}} would change: {{error}}",
+      "previewFailedHint": "Detach stays disabled until the preview loads.",
+      "previewUnavailable": "(preview unavailable)",
+      "comesOff": "{{line}} comes off: it gets back {{name}} (Station ID {{id}}); {{keeper}} keeps station {{station}}.",
+      "explainComesOff": "{{line}} keeps its shots, and a datum or loop closure set on it goes with it. Undo puts it back.",
+      "explain": "The line you detach keeps its shots and gets its own station here. A datum or loop closure set on that line goes with it. The other lines stay joined, and Undo puts it back.",
+      "explainKeeps": "{{others}} keep their shots and come off together on one station of their own here, and a datum or loop closure set on them goes with them. {{line}} keeps this station and its comment. Undo puts it back.",
+      "restores": "{{line}} comes off and gets back the station it had here before the merge.",
+      "keeps_one": "{{line}} keeps this station, and {{others}} comes off.",
+      "keeps_other": "{{line}} keeps this station, and {{others}} come off together: they stay joined.",
+      "copies": "{{line}} comes off with a new station of its own here.",
+      "together": "{{others}}, together ({{line}} keeps this station)",
+      "togetherClicked": "{{others}}, together ({{line}}, the line you clicked, keeps this station)",
+      "results": "After Detach:",
+      "resultOff": "{{line}}: {{name}}, Station ID {{id}} (comes off)",
+      "resultOffNew": "{{line}}: {{name}}, Station ID {{id}} (comes off with a new station)",
+      "resultOffWith": "{{line}}: {{name}}, Station ID {{id}} (comes off with {{joined}})",
+      "resultStays": "{{line}}: {{name}}, Station ID {{id}} (stays)",
+      "thisLine": "{{line}} (the line you clicked)",
+      "notFound": "Station not found.",
+      "close": "Close",
+      "cancel": "Cancel",
+      "confirm": "Detach",
+      "working": "Detaching...",
+      "failed": "Failed to detach the line",
+      "comesBack_one": "It gets back {{name}} (Station ID {{id}}).",
+      "comesBack_other": "They get back {{name}} (Station ID {{id}}).",
+      "comesBackComment": "With its comment: \"{{comment}}\"",
+      "staysInside": "{{station}} (Station ID {{id}}) stays archived inside it: detach {{line}} again to get it back.",
+      "staysInsideWith": "{{station}} (Station ID {{id}}) stays archived inside it, with {{inner}} archived inside {{station}}: detach {{line}} again to get it back.",
+      "insideStation": "{{station}} (Station ID {{id}})",
+      "offTogether_one": "{{lines}} comes off with {{line}}: they were one station before the merge.",
+      "offTogether_other": "{{lines}} come off with {{line}}: they were one station before the merge.",
+      "shownBefore": "{{line}} showed {{station}} here through a loop closure; it will show {{name}}.",
+      "shownElsewhereLead": "Elsewhere, a loop closure or a merge the detach makes changes what these stations show:",
+      "shownElsewhere": "{{line}}: {{after}} where it showed {{before}}",
+      "restLead": "The lines that come off show:",
+      "restFailed": "That choice could not be checked, so the lines that come off show the station chosen for them.",
+      "lettersStay": "A name that took a letter earlier because of this station keeps it."
+    },
+    "saveConflict": {
+      "title": "The project file changed on disk",
+      "thisFile": "the project file",
+      "lead": "Another program changed {{fileName}} after Stalagmight opened it. Saving now would replace that program's changes with yours.",
+      "unsaved": "Your unsaved changes are still here. Choose which version to keep:",
+      "overwrite": "Keep my version",
+      "overwriteDetail": "Save your changes over the file. The other program's changes are lost.",
+      "saveAs": "Save as a new file...",
+      "saveAsDetail": "Keep both: your version goes to a new file and the changed file is left as it is.",
+      "reload": "Use the file's version",
+      "reloadDetail": "Open the file as it is now. Your unsaved changes are lost.",
+      "cancel": "Decide later",
+      "working": "Saving...",
+      "failed": "That did not work: {{error}}",
+      "reloadRefused": "The file can't be opened as it is now, so your unsaved changes were kept: {{error}}",
+      "missing": {
+        "title": "The project file was moved or deleted",
+        "lead": "{{fileName}} was moved or deleted by another program after Stalagmight opened it. Your changes are only in Stalagmight now.",
+        "unsaved": "Your unsaved changes are still here. Choose where to save them:",
+        "overwrite": "Save it where it was",
+        "overwriteDetail": "Save your version where the file was.",
+        "saveAsDetail": "Save your version to a new file."
+      },
+      "exists": {
+        "title": "Another file is in the way",
+        "lead": "A file named {{fileName}} appeared at this location before Stalagmight could save the project there. It is not this project, so nothing was saved over it.",
+        "unsaved": "Your project is still here, with all its changes. Choose where to save it:",
+        "overwriteDetail": "Save your project over that file. The file that appeared there is lost.",
+        "saveAsDetail": "Save your project to a new file and leave that file alone."
+      }
     },
     "importFailure": {
       "commandTitle": "Import Errors",
@@ -1208,18 +1399,22 @@
     },
     "importReceipt": {
       "title": "Imported from {{source}}: {{fileName}}",
-      "sections_one": "{{count}} section",
-      "sections_other": "{{count}} sections",
+      "sections_one": "{{count}} line",
+      "sections_other": "{{count}} lines",
       "shots_one": "{{count}} shot",
       "shots_other": "{{count}} shots",
       "loops_one": "{{count}} loop reconstructed",
       "loops_other": "{{count}} loops reconstructed",
-      "unanchoredInfo_one": "{{count}} section is not connected to a zero datum",
-      "unanchoredInfo_other": "{{count}} sections are not connected to a zero datum",
-      "unanchoredInfoShort_one": "{{count}} section unanchored",
-      "unanchoredInfoShort_other": "{{count}} sections unanchored",
+      "unanchoredInfo_one": "{{count}} line is not connected to a zero datum",
+      "unanchoredInfo_other": "{{count}} lines are not connected to a zero datum",
+      "unanchoredInfoShort_one": "{{count}} line unanchored",
+      "unanchoredInfoShort_other": "{{count}} lines unanchored",
       "zeroDatumCreated": "Zero datum created on \"{{section}}\"",
       "toast": "{{source}} import: {{summary}}",
+      "notesToggle_one": "Notes ({{count}})",
+      "notesToggle_other": "Notes ({{count}})",
+      "notesOverflow_one": "... and {{count}} more note",
+      "notesOverflow_other": "... and {{count}} more notes",
       "viewDetails": "View details",
       "hideDetails": "Hide details",
       "continue": "Continue to map"
@@ -1228,15 +1423,40 @@
       "warningToast": "Merge complete - {{message}}"
     },
     "mergeStations": {
-      "datumShift": "{{piece}} is placed by its own GPS. It moves {{distance}} m to meet the other piece, and its zero datum at {{station}} becomes a GPS fix.",
-      "datumShiftAfterMove": "{{piece}} is placed by its own GPS. The merge moves it to meet the other piece, and its zero datum at {{station}} becomes a GPS fix.",
-      "pieceMore_one": "{{name}} and 1 more section",
-      "pieceMore_other": "{{name}} and {{count}} more sections"
+      "becomesClosure": "These stations are already connected, so merging them would make a loop. A loop closure is created instead.",
+      "datumShift_one": "{{piece}} is placed by its own GPS. It moves {{distance}} m to meet the other piece, and its zero datum at {{station}} becomes a GPS fix.",
+      "datumShift_other": "{{piece}} are placed by their own GPS. They move {{distance}} m to meet the other piece, and their zero datum at {{station}} becomes a GPS fix.",
+      "datumShiftAfterMove_one": "{{piece}} is placed by its own GPS. The merge moves it to meet the other piece, and its zero datum at {{station}} becomes a GPS fix.",
+      "datumShiftAfterMove_other": "{{piece}} are placed by their own GPS. The merge moves them to meet the other piece, and their zero datum at {{station}} becomes a GPS fix.",
+      "moves_one": "{{piece}} moves {{distance}} m onto {{station}}'s position.",
+      "moves_other": "{{piece}} move {{distance}} m onto {{station}}'s position.",
+      "depths": "Depths {{readings}} become {{joined}}: the joined station takes the mean of its depth readings.",
+      "depthReading": "{{depth}} ({{line}})",
+      "depthReadings": "{{depth}} ({{line}}, {{count}} readings)",
+      "alreadyJoined": "{{station}} is already where {{lines}} meet.",
+      "stationA": "Station A:",
+      "stationB": "Station B:",
+      "keepLead": "Keep (the station kept is shown on every line):",
+      "holdsDatum": "(zero datum)",
+      "keepForced": "A loop closure already shows these two stations as one, so its kept station stays.",
+      "renamedLines_one": "{{lines}} will show {{station}}.",
+      "renamedLines_other": "{{lines}} will show {{station}}.",
+      "archived": "{{station}} is archived.",
+      "archivedWithComment": "{{station}} is archived with its comment.",
+      "archivedInside": "{{station}} (Station ID {{id}}), archived inside {{hidden}} by an earlier merge, stays inside it: a second Detach brings it back.",
+      "detachBringsBack": "Detach Line from Station brings {{station}} back.",
+      "repeat": "{{line}} already has a station {{name}} (Station ID {{id}}); it keeps its name, and {{line}} shows {{name}} twice, the junction in {{home}}'s colour.",
+      "repeatLoopEnd": "{{line}} already has a station {{name}} (Station ID {{id}}); it keeps its name, and {{line}} shows {{name}} twice, once at a loop end with the loop mark.",
+      "loopEndShown": "It was the hidden end of a loop closure: the closure stays, and {{station}} is shown at that end too.",
+      "cancel": "Cancel",
+      "confirm": "Merge",
+      "working": "Merging..."
     },
     "importBlocked": {
       "title": "Importing DMP",
       "body": "Switch to Survey mode for import since Plan and Export modes are read-only.",
       "bodyView": "Switch to the Raw Data View for import since the Closures Computed View is read-only.",
+      "bodyFile": "This project was made with a newer version of Stalagmight, so it is open read-only and a DMP cannot be added to it. Update Stalagmight to import into it.",
       "switchToSurvey": "Switch to Survey",
       "switchToMeasured": "Switch to Raw Data View",
       "stayInPlan": "Stay in Plan",
@@ -1275,8 +1495,8 @@
       },
       "summary": {
         "separator": " - ",
-        "sections_one": "{{count}} section",
-        "sections_other": "{{count}} sections",
+        "sections_one": "{{count}} line",
+        "sections_other": "{{count}} lines",
         "shots_one": "{{count}} shot",
         "shots_other": "{{count}} shots",
         "waypoints_one": "{{count}} waypoint",
@@ -1310,7 +1530,7 @@
       "title": "Import Ariane Survey",
       "unitConversion": "Converted from imperial to metric",
       "stats": {
-        "sections": "Sections",
+        "sections": "Lines",
         "shots": "Shots",
         "totalLength": "Total length",
         "lengthValue": "{{length}} m",
@@ -1318,7 +1538,7 @@
         "none": "-"
       },
       "table": {
-        "section": "Section",
+        "section": "Line",
         "shots": "Shots",
         "date": "Date",
         "color": "Color",
@@ -1327,19 +1547,19 @@
         "surveyorsOf": "Surveyors of {{name}}",
         "explorersOf": "Explorers of {{name}}"
       },
-      "sectionsToImport": "Sections to import",
+      "sectionsToImport": "Lines to import",
       "selectedCount": "{{selected}} of {{total}} selected",
-      "selectAllLabel": "Select all sections",
-      "importSectionLabel": "Import section {{name}}",
-      "reanchored_one": "{{count}} section connects to nothing else being imported, so it will be placed at the origin.",
-      "reanchored_other": "{{count}} sections connect to nothing else being imported, so they will be placed at the origin.",
+      "selectAllLabel": "Select all lines",
+      "importSectionLabel": "Import line {{name}}",
+      "reanchored_one": "{{count}} line connects to nothing else being imported, so it will be placed at the origin.",
+      "reanchored_other": "{{count}} lines connect to nothing else being imported, so they will be placed at the origin.",
       "placement": {
         "heading": "Where does this survey go?",
-        "appliesTo": "Applies to \"{{section}}\", the first section imported. Everything else follows the connections recorded in the file.",
+        "appliesTo": "Applies to \"{{section}}\", the first line imported. Everything else follows the connections recorded in the file.",
         "appliesToNothing": "Nothing is selected to import yet.",
         "useFile": "Use the position in the file",
-        "useFileHint": "{{latitude}}, {{longitude}} - recorded on this section.",
-        "useFileElsewhereHint": "{{latitude}}, {{longitude}} - recorded elsewhere in the file, and not normally used on import.",
+        "useFileHint": "{{latitude}}, {{longitude}} - recorded on this line.",
+        "useFileElsewhereHint": "{{latitude}}, {{longitude}} - recorded at another station in the file. The start of this line will be placed there.",
         "origin": "Place at the origin",
         "originHint": "Local coordinates. You can georeference the survey later.",
         "manual": "Enter coordinates",
@@ -1373,23 +1593,24 @@
     },
     "dmpNewImport": {
       "title": "Connection Wizard",
-      "progress": "{{placed}} of {{total}} sections placed",
+      "progress": "{{placed}} of {{total}} lines placed",
       "skipped": "{{count}} skipped",
       "importingZeroDatum": "Setting up zero datum...",
       "calculating": "Finding connections...",
       "connectionHeading": "Suggested Connection",
-      "connectionDescription": "Matching survey data was found between these two sections. Confirm if the connection is correct, or skip to handle it manually.",
+      "connectionDescription": "Matching survey data was found between these two lines. Confirm if the connection is correct, or skip to handle it manually.",
       "connectsTo": "connects to",
-      "station": "station {{index}}",
+      "mergeOption": "{{importStation}} ↔ {{targetStation}}",
       "doesThisLookRight": "Does this connection look right?",
       "showAlternatives": "Show {{count}} alternatives",
       "hideAlternatives": "Hide alternatives",
       "confirm": "Confirm",
       "skip": "Skip",
       "noSuggestions": "No more automatic connections found.",
-      "handoffMessage": "{{count}} sections will be configured manually.",
-      "placing": "Placing {{count}} sections...",
-      "allPlaced": "All sections placed!",
+      "handoffMessage": "{{count}} lines will be configured manually.",
+      "placing_one": "Placing {{count}} line...",
+      "placing_other": "Placing {{count}} lines...",
+      "allPlaced": "All lines placed!",
       "confidence": {
         "high": "High confidence",
         "medium": "Medium confidence",
@@ -1397,20 +1618,20 @@
       },
       "matchedShots": "{{count}} shots matched",
       "cancelWizard": "Cancel Import?",
-      "cancelWizardMessage_one": "{{count}} section has already been imported into the project. Remove it, or keep it and close the wizard?",
-      "cancelWizardMessage_other": "{{count}} sections have already been imported into the project. Remove them, or keep them and close the wizard?",
+      "cancelWizardMessage_one": "{{count}} line has already been imported into the project. Remove it, or keep it and close the wizard?",
+      "cancelWizardMessage_other": "{{count}} lines have already been imported into the project. Remove them, or keep them and close the wizard?",
       "cancelWizardNoImports": "Are you sure you want to cancel the import?",
       "cancelRemoveAndClose": "Remove and close",
       "cancelKeepAndClose": "Keep and close",
       "cancelContinueEditing": "Continue editing",
-      "removeImportedFailed": "Could not remove the imported sections.",
-      "removeImportedSaveFailed": "The sections were removed, but the project could not be saved, so the file on disk still contains them. Try again, or save the project from the main window.",
-      "removeImportedWrongProject": "Could not remove the imported sections: a different project is now open. Close this wizard and remove them from the project they were imported into.",
+      "removeImportedFailed": "Could not remove the imported lines.",
+      "removeImportedSaveFailed": "The lines were removed, but the project could not be saved, so the file on disk still contains them. Try again, or save the project from the main window.",
+      "removeImportedWrongProject": "Could not remove the imported lines: a different project is now open. Close this wizard and remove them from the project they were imported into.",
       "mergeStation": "Merge at",
-      "sectionSettings": "Section Settings",
+      "sectionSettings": "Line Settings",
       "backWizard": "Go Back?",
-      "backWizardMessage_one": "Going back re-runs the import from the start, so the {{count}} section this wizard already imported will be removed first. This can be undone.",
-      "backWizardMessage_other": "Going back re-runs the import from the start, so the {{count}} sections this wizard already imported will be removed first. This can be undone.",
+      "backWizardMessage_one": "Going back re-runs the import from the start, so the {{count}} line this wizard already imported will be removed first. This can be undone.",
+      "backWizardMessage_other": "Going back re-runs the import from the start, so the {{count}} lines this wizard already imported will be removed first. This can be undone.",
       "backWizardNoImports": "Are you sure you want to go back? Connections you have confirmed will be discarded.",
       "backRemoveAndGo": "Remove and go back",
       "overlapMode": "Overlap",
@@ -1421,8 +1642,7 @@
       "noOverlapShots": "No overlapping shots detected for this suggestion.",
       "manualPlacing": {
         "segmentHeader": "Segment {{current}} of {{total}}",
-        "sections": "Sections",
-        "anchorStation": "Anchor: {{section}} stn {{station}}",
+        "sections": "Lines",
         "selectAnchor": "Click a station in the preview to set the anchor point",
         "placementMode": "Placement method",
         "suggestion": "Suggested connection",
@@ -1436,14 +1656,14 @@
         "gpsLat": "Latitude",
         "gpsLng": "Longitude",
         "importStation": "Import station",
-        "section": "Section",
+        "section": "Line",
         "station": "Station",
-        "stationIndexed": "Station {{index}}",
-        "targetSection": "Target section",
+        "stationNamed": "Station {{name}}",
+        "targetSection": "Target line",
         "targetStation": "Target station",
-        "noSections": "No existing sections available",
+        "noSections": "No existing lines available",
         "doNotPlace": "Do not place",
-        "doNotPlaceDescription": "Skip this segment entirely - its sections will not be imported",
+        "doNotPlaceDescription": "Skip this segment entirely - its lines will not be imported",
         "next": "Next"
       }
     },
@@ -1462,6 +1682,8 @@
         "excludedSuffix_other": "{{count}} excluded",
         "invalidSuffix_one": "{{count}} shot with no length, imported as a 1 mm tie",
         "invalidSuffix_other": "{{count}} shots with no length, imported as 1 mm ties",
+        "skippedSuffix_one": "{{count}} skipped: a station tied to itself",
+        "skippedSuffix_other": "{{count}} skipped: stations tied to themselves",
         "datum": "Datum",
         "georeference": "Georeference",
         "noGeoreference": "None"
@@ -1475,7 +1697,7 @@
       },
       "declinationMode": "Declination mode: {{mode}}",
       "backsightsPresent": "· backsights present",
-      "duplicateWarning": "This file has already been imported to this project. Importing again will create duplicate sections.",
+      "duplicateWarning": "This file has already been imported to this project. Importing again will create duplicate lines.",
       "options": {
         "applyCorrections": "Apply per-survey instrument corrections (CORRECTIONS / CORRECTIONS2 lines)",
         "commentsOnStations": "Promote shot comments to the FROM station (Compass convention)",
@@ -1521,7 +1743,7 @@
         "segment": "Segment",
         "date": "Date"
       },
-      "duplicateWarning": "This file has already been imported to this project. Importing again will create duplicate sections.",
+      "duplicateWarning": "This file has already been imported to this project. Importing again will create duplicate lines.",
       "options": {
         "commentsOnStations": "Promote shot comments to the FROM station",
         "includeSplays": "Include anonymous wall / splay shots (as reference shots)"
@@ -1560,12 +1782,37 @@
       },
       "trackFallbackName": "Track {{index}}",
       "routeFallbackName": "Route {{index}}",
-      "duplicateWarning": "This file has already been imported to this project. Importing again will create duplicate sections.",
+      "duplicateWarning": "This file has already been imported to this project. Importing again will create duplicate lines.",
       "cancel": "Cancel",
       "import": "Import",
       "importing": "Importing...",
       "checkingDuplicates": "Checking for duplicates...",
-      "continue": "Continue"
+      "continue": "Continue",
+      "stationFirst": "{{station}} (first)",
+      "stationLast": "{{station}} (last)"
+    },
+    "gpxPlacement": {
+      "title": "GPX Import - Placement",
+      "description": "Review line names and choose which station geo-references each track or route using its GPS coordinates.",
+      "table": {
+        "lineName": "Line Name",
+        "type": "Type",
+        "points": "Points",
+        "zeroDatumStation": "Zero Datum Station"
+      },
+      "types": {
+        "track": "Track",
+        "route": "Route"
+      },
+      "autoNamePlaceholder": "Auto-generated",
+      "nameTooLong": "A line name cannot exceed {{max}} characters",
+      "lineNameAria": "Line name for {{name}}",
+      "zeroDatumAria": "Zero datum station for {{name}}",
+      "empty": "No track or route lines to configure.",
+      "back": "Back",
+      "cancel": "Cancel",
+      "import": "Import",
+      "importing": "Importing..."
     },
     "dmpSelection": {
       "title": "Import DMP File (Step 1)",
@@ -1574,50 +1821,49 @@
       "shots": "{{count}} shots",
       "depth": "Depth: {{range}}",
       "duplicateHashWarning": "File may have been imported before (same hash detected)",
-      "duplicateSectionsWarning": "{{duplicates}} of {{total}} sections already imported (auto-deselected)",
-      "defaultValues": "Default Values (apply to all sections)",
+      "duplicateSectionsWarning": "{{duplicates}} of {{total}} lines already imported (auto-deselected)",
+      "defaultValues": "Default Values (apply to all lines)",
       "dateOverrideLabel": "Date Override",
       "selectAll": "Select All",
       "selectNone": "Select None",
       "invert": "Invert",
-      "selectedCount": "{{selected}} of {{total}} sections selected",
+      "selectedCount": "{{selected}} of {{total}} lines selected",
       "table": {
         "name": "Name",
         "date": "Date",
         "direction": "Direction",
         "shots": "Shots"
       },
-      "selectSectionLabel": "Select section {{name}}",
+      "selectSectionLabel": "Select line {{name}}",
       "alreadyImported": "(already imported)",
       "empty": "(empty)",
       "cancel": "Cancel",
       "checkingDuplicates": "Checking for duplicates...",
-      "continue": "Continue to Section Setup"
+      "continue": "Continue to Line Setup"
     },
     "orphanPlacement": {
-      "title": "Connect Orphaned Sections",
-      "progress": "Section {{current}} of {{total}}",
+      "title": "Connect Orphaned Lines",
+      "progress": "Line {{current}} of {{total}}",
       "skipped": "{{count}} skipped",
       "confidence": {
         "high": "High",
         "medium": "Medium",
         "low": "Low"
       },
-      "sectionNotFound": "Section not found",
+      "sectionNotFound": "Line not found",
       "suggestedConnection": "Suggested Connection",
-      "station": "stn {{index}}",
       "matchedShots_one": "{{count}} shot matched {{direction}}",
       "matchedShots_other": "{{count}} shots matched {{direction}}",
       "matchedShotsResolved_one": "{{count}} shot matched {{direction}}, {{resolved}} resolved at this merge station",
       "matchedShotsResolved_other": "{{count}} shots matched {{direction}}, {{resolved}} resolved at this merge station",
       "score": "{{percent}}% score",
       "mergeAt": "Merge at",
-      "mergeOption": "stn {{importStation}} → {{targetName}} stn {{existingStation}}",
+      "mergeOption": "{{importStation}} ↔ {{targetStation}}",
       "repeat": {
         "heading_one": "{{count}} repeated shot",
         "heading_other": "{{count}} repeated shots",
         "setAll": "Set all:",
-        "hint": "Only the shots between this section's open end and the merge station are treated as the repeat; survey on the other side of the merge station is kept as normal survey, so choose the end of the repeat to resolve all of it. The new copy of each repeated shot is kept as a Reference shot. Choose which reading the existing shot keeps.",
+        "hint": "Only the shots between this line's open end and the merge station are treated as the repeat; survey on the other side of the merge station is kept as normal survey, so choose the end of the repeat to resolve all of it. The new copy of each repeated shot is kept as a Reference shot. Choose which reading the existing shot keeps.",
         "anchored": "The existing survey is tied down at both ends, so its readings stay as they are. The new copies are kept as Reference shots.",
         "choices": {
           "keep_existing": "Keep existing",
@@ -1647,13 +1893,13 @@
       "hideAlternatives": "Hide alternatives",
       "showAlternatives_one": "Show {{count}} alternative",
       "showAlternatives_other": "Show {{count}} alternatives",
-      "alternativeTarget": "{{name}} stn {{index}}",
       "alternativeSummary_one": "{{count}} shot {{direction}} · {{percent}}%",
       "alternativeSummary_other": "{{count}} shots {{direction}} · {{percent}}%",
       "acceptAll": "Accept All",
       "skipAll": "Skip All"
     },
     "editStation": {
+      "nameHint": "Unique on every line that shows this name. Renaming keeps the Station ID.",
       "accuracyLabel": "Accuracy (m)",
       "accuracyHint": "0 puts the computed survey exactly through this GPS. A larger number (a smartwatch is roughly 5 m) trusts the GPS less, and the survey wins most of the gap.",
       "accuracyInvalid": "Enter an accuracy from 0 to {{max}} m.",
@@ -1667,14 +1913,15 @@
       "gap": "GPS is {{distance}} m {{direction}} of the surveyed position.",
       "gapExceeds": "That is more than the {{threshold}} m expected over {{distance}} m of survey from the zero datum that places this survey. Check the GPS reading and the survey; you can still save.",
       "gapExceedsNoDistance": "That is more than the {{threshold}} m expected. Check the GPS reading and the survey; you can still save.",
-      "editingDisabled": "Editing is disabled in the current view"
+      "editingDisabled": "Editing is disabled in the current view",
+      "loopEndDatum": "This station is {{station}}: the datum goes on its own point."
     },
     "zeroDatumSelection": {
-      "title": "Select Zero Datum Section",
-      "subtitle": "A zero datum ties one station to a real-world GPS position, so this section will establish the GPS reference point for this project. All other sections will be positioned relative to this one.",
-      "helpTooltip": "The zero datum is the one station whose GPS coordinates you supply directly. Every other station's position is computed relative to it, so its section becomes the anchor for the whole survey.",
+      "title": "Select Zero Datum Line",
+      "subtitle": "A zero datum ties one station to a real-world GPS position, so this line will establish the GPS reference point for this project. All other lines will be positioned relative to this one.",
+      "helpTooltip": "The zero datum is the one station whose GPS coordinates you supply directly. Every other station's position is computed relative to it, so its line becomes the anchor for the whole survey.",
       "skip": "Skip Zero Datum",
-      "skipCost": "Without a zero datum the survey has no real-world GPS anchor; you can still place sections and set a datum later.",
+      "skipCost": "Without a zero datum the survey has no real-world GPS anchor; you can still place lines and set a datum later.",
       "shotCount": "{{count}} shots",
       "totalLength": "{{length}} total"
     },
@@ -1692,29 +1939,34 @@
       "depthReferenceHint": "Meters, positive = below the surface. Leave blank if unknown.",
       "depthReferenceError": "Depth below surface must be a number.",
       "backConfirm": {
-        "message": "You have unsaved changes. They come back if you return to this section, but are lost if you pick a different one or leave.",
+        "message": "You have unsaved changes. They come back if you return to this line, but are lost if you pick a different one or leave.",
         "discard": "Go Back"
       },
       "confirm": "Confirm Zero Datum",
-      "metadataHeading": "Section Metadata",
+      "metadataHeading": "Line Metadata",
       "shotsHeading": "Shot Data"
     },
     "export": {
       "failed": "Export failed - try a different folder or file name",
+      "succeeded": "Exported to {{file}}",
       "notes": {
         "azimuth-rotated-to-true": "Bearings rotated to true north for Ariane",
-        "azimuth-mixed-unresolved": "Some sections have no declination - Ariane will re-correct all",
-        "gps-anchors-not-written": "Some zero datums could not be written to the file"
+        "azimuth-mixed-unresolved": "Some lines have no declination - Ariane will re-correct all",
+        "gps-anchors-not-written": "Some zero datums could not be written to the file",
+        "station-comments-not-written": "Comments on entrance stations were left out - Ariane has no place for them",
+        "invalid-xml-chars-removed": "Unsupported characters were removed so Ariane can open the file"
       }
     },
     "tmlUnanchoredWarning": {
-      "titleAllUnanchored": "No section is connected to a zero datum",
-      "titlePartial": "Some sections aren't connected to a zero datum",
-      "bodyAllUnanchored": "No section in this project is connected to a zero datum, so the exported file will not be georeferenced - Ariane will not know where in the world the survey sits. Nothing is discarded: every section and shot still exports. Cancel this dialog, then right-click a station in Survey mode and choose \"Set Zero Datum\" to anchor the survey, or continue to export without georeferencing.",
-      "bodyPartial_one": "{{count}} of {{total}} sections is not connected to a zero datum, so no GPS reading places it: it will export at the spot the map shows. Nothing is discarded: every section and shot still exports. Cancel this dialog, then right-click a station in Survey mode and choose \"Set Zero Datum\" to connect it, or continue to export as-is.",
-      "bodyPartial_other": "{{count}} of {{total}} sections are not connected to a zero datum, so no GPS reading places them: they will export at the spot the map shows. Nothing is discarded: every section and shot still exports. Cancel this dialog, then right-click a station in Survey mode and choose \"Set Zero Datum\" to connect them, or continue to export as-is.",
-      "listHeading": "Sections without a zero datum connection",
-      "sectionFallbackName": "Section {{id}}"
+      "titleAllUnanchored": "No line is connected to a zero datum",
+      "titlePartial": "Some lines aren't connected to a zero datum",
+      "bodyAllUnanchored": "No line in this project is connected to a zero datum, so the exported file will not be georeferenced - Ariane will not know where in the world the survey sits. Nothing is discarded: every line and shot still exports. Cancel this dialog, then right-click a station in Survey mode and choose \"Set Zero Datum\" to anchor the survey, or continue to export without georeferencing.",
+      "bodyPartial_one": "{{count}} of {{total}} lines is not connected to a zero datum, so no GPS reading places it: it will export at the spot the map shows. Nothing is discarded: every line and shot still exports. Cancel this dialog, then right-click a station in Survey mode and choose \"Set Zero Datum\" to connect it, or continue to export as-is.",
+      "bodyPartial_other": "{{count}} of {{total}} lines are not connected to a zero datum, so no GPS reading places them: they will export at the spot the map shows. Nothing is discarded: every line and shot still exports. Cancel this dialog, then right-click a station in Survey mode and choose \"Set Zero Datum\" to connect them, or continue to export as-is.",
+      "bodyAllUnanchoredReadOnly": "No line in this project is connected to a zero datum, so the exported file will not be georeferenced - Ariane will not know where in the world the survey sits. Nothing is discarded: every line and shot still exports.",
+      "bodyPartialReadOnly_one": "{{count}} of {{total}} lines is not connected to a zero datum, so no GPS reading places it: it will export at the spot the map shows. Nothing is discarded: every line and shot still exports.",
+      "bodyPartialReadOnly_other": "{{count}} of {{total}} lines are not connected to a zero datum, so no GPS reading places them: they will export at the spot the map shows. Nothing is discarded: every line and shot still exports.",
+      "listHeading": "Lines without a zero datum connection"
     },
     "about": {
       "title": "About Stalagmight",
@@ -1735,18 +1987,18 @@
       }
     },
     "splitSectionHere": {
-      "halvesNotConnected": "The halves are not connected: merge the two cut stations if routes and gas planning should continue across them."
+      "halvesShareStation": "The two halves stay joined: the split station becomes one station on both lines, with its name, comment and datum, so routes and gas planning carry on across it and nothing moves. Editing one half can move the other; to cut them apart, detach a line from the station."
     },
     "combineSections": {
-      "branchesNote_one": "{{names}} stays attached at the join, which becomes a station in the middle of the combined section.",
-      "branchesNote_other": "{{names}} stay attached at the join, which becomes a station in the middle of the combined section.",
+      "branchesNote_one": "{{names}} stays attached at the join, which becomes a station in the middle of the combined line.",
+      "branchesNote_other": "{{names}} stay attached at the join, which becomes a station in the middle of the combined line.",
       "looseEndsNote_one": "{{names}} also ends here but is not merged to the join, so it stays as it is.",
       "looseEndsNote_other": "{{names}} also end here but are not merged to the join, so they stay as they are.",
       "depthNote": "The two ends are recorded {{gap}} apart in depth. The joined station takes the average, so each end moves {{half}} in depth.",
       "summary": "Combining {{kept}} ({{keptShots}}) and {{other}} ({{otherShots}}) at station {{station}}",
       "shots_one": "{{count}} shot",
       "shots_other": "{{count}} shots",
-      "creditTitle": "Survey credit of the combined section ({{shots}})",
+      "creditTitle": "Survey credit of the combined line ({{shots}})",
       "personShots": "{{name}} ({{shots}})",
       "closureJoin": "{{kept}} and {{other}} meet here across a loop closure: the survey puts the two ends {{distance}} apart horizontally.",
       "changesTitle": "Combining also changes:",
@@ -1758,12 +2010,12 @@
       "keptMoves": "{{kept}} is the one that moves, because a zero datum holds {{other}} in place.",
       "rotation": "{{other}}'s bearings turn by {{degrees}} to read against {{kept}}'s north reference, so every station stays where it is.",
       "rotationZero": "{{other}}'s bearings keep their values and follow {{kept}}'s north reference from now on.",
-      "quality": "The combined section keeps {{kept}}'s quality factor ({{keptQuality}}); {{other}}'s was {{otherQuality}}.",
+      "quality": "The combined line keeps {{kept}}'s quality factor ({{keptQuality}}); {{other}}'s was {{otherQuality}}.",
       "offset": "The two join stations were moved by hand by different amounts. The joined station keeps {{fixed}}'s, so {{moving}}'s end moves {{distance}}.",
+      "offsetHeldDatum": "The two join stations were moved by hand by different amounts. The joined station keeps {{fixed}}'s, because a zero datum or GPS fix is set there, so {{moving}}'s end moves {{distance}}.",
+      "offsetHeldAnchor": "The two join stations were moved by hand by different amounts. The joined station keeps {{fixed}}'s, because the Closures Computed View holds the survey there, so {{moving}}'s end moves {{distance}}.",
       "joinedMoves_one": "{{names}} is merged at {{station}} and moves {{distance}} with the joined station, so it stays merged to it.",
       "joinedMoves_other": "{{names}} are merged at {{station}} and move {{distance}} with the joined station, so they stay merged to it.",
-      "repeatedIds_one": "{{count}} of {{other}}'s shots has the same identity as one of {{kept}}'s, and gets a new one.",
-      "repeatedIds_other": "{{count}} of {{other}}'s shots have the same identity as shots of {{kept}}, and get new ones.",
       "passingNote_one": "{{names}} passes through the join and stays merged to the joined station, a crossing.",
       "passingNote_other": "{{names}} pass through the join and stay merged to the joined station, a crossing.",
       "tornTitle_one": "This connection becomes a loop closure:",
@@ -1774,7 +2026,7 @@
       "tornHeld": "<held/> is held by a zero datum and stays where it is.",
       "tornJoinedStation": "The joined station keeps <fixed/>'s position as shown, so the two stations end up more than {{distance}} apart.",
       "tornWhyMoves": "The loop's misclosure moves to the new closure, and the Closures Computed View adjusts it like any other loop.",
-      "tornWhyStays": "Otherwise the combined section would be tied to itself. The Closures Computed View adjusts the closure like any other loop.",
+      "tornWhyStays": "Otherwise the combined line would be tied to itself. The Closures Computed View adjusts the closure like any other loop.",
       "removedSummary_one": "Combining removes 1 connection that would join the two ends of one shot (see Details).",
       "removedSummary_other": "Combining removes {{count}} connections that would each join the two ends of one shot (see Details).",
       "removedTitle_one": "This connection is removed:",
@@ -1796,7 +2048,84 @@
       "replacedByFormerSnap": "Loop closure <a/> to <b/>, left from a snap whose stations had moved apart, becomes an ordinary loop closure on the same two stations and takes its place.",
       "replacedByClosure": "Loop closure <a/> to <b/>, already there, ties the same two stations and takes its place.",
       "replacedWhy_one": "Two loop closures on the same two stations would count one loop twice, so the combine keeps the one the Closures Computed View adjusts. Undo brings this one back.",
-      "replacedWhy_other": "Two loop closures on the same two stations would count one loop twice, so the combine keeps the one the Closures Computed View adjusts. Undo brings these back."
+      "replacedWhy_other": "Two loop closures on the same two stations would count one loop twice, so the combine keeps the one the Closures Computed View adjusts. Undo brings these back.",
+      "joinArchived_one": "{{station}} stays the own station of {{lines}}, which shows {{kept}} from now on; {{station}} and its comment come back with Detach Line from Station, so the comment choice does not apply to it.",
+      "joinArchived_other": "{{station}} stays the own station of {{lines}}, which show {{kept}} from now on; {{station}} and its comment come back with Detach Line from Station, so the comment choice does not apply to it.",
+      "readOnlyView": "Editing is disabled in the current view.",
+      "readOnlyProject": "This project is open read-only, so lines cannot be combined."
+    },
+    "keptStations": {
+      "collisionsLead_one": "One name would then repeat on a line. Choose which station takes a new name:",
+      "collisionsLead_other": "{{count}} names would then repeat on a line. Choose which station takes a new name for each:",
+      "collision": "On {{line}}, {{name}} would name two stations",
+      "rename": "Rename {{station}} (Station ID {{id}}) to {{to}}",
+      "renameComesBack": "Rename the station that comes back ({{station}}, Station ID {{id}}) to {{to}}",
+      "renameKept": "Rename the kept station ({{station}}, Station ID {{id}}) to {{to}}",
+      "renameOwn": "Rename the {{name}} that is on {{line}} now (Station ID {{id}}) to {{to}}",
+      "shownAsThroughClosure": "shown as {{station}} through a loop closure",
+      "editingDisabled": "Editing is disabled in the current view.",
+      "commentHidden": "{{station}}'s comment (\"{{comment}}\") is hidden. Undo brings it back."
+    },
+    "closure": {
+      "keepLead": "Both ends show:",
+      "keepBoth": "Keep both names",
+      "ruleKOtherEndArchived": "{{keep}} cannot be kept here: it would hide {{other}}, which another loop closure already shows as {{shown}}.",
+      "ruleKShowsOtherEnd": "{{keep}} cannot be kept here: a loop closure already shows it as {{other}}.",
+      "ruleKNotAllowed": "{{keep}} cannot be kept here because of another loop closure at these ends.",
+      "keepsBoth": "Each end keeps its own name.",
+      "keepsBothShown": "No name changes.",
+      "staysShownAs": "{{station}} stays shown as {{shown}} through another loop closure.",
+      "hidden": "{{station}} is hidden: its point stays on the map, without a label. Remove Closure brings it back.",
+      "hiddenWithComment": "{{station}} and its comment are hidden: its point stays on the map, without a label. Remove Closure brings them back.",
+      "renamedLines_one": "{{lines}} will show the kept station there.",
+      "renamedLines_other": "{{lines}} will show the kept station there."
+    },
+    "removeClosure": {
+      "rowComesBack": "({{name}} comes back)",
+      "comesBack_one": "{{station}} comes back: {{lines}} shows it again instead of {{shown}}.",
+      "comesBack_other": "{{station}} comes back: {{lines}} show it again instead of {{shown}}.",
+      "commentComesBack": "Its comment comes back too: \"{{comment}}\"",
+      "nothingBack": "Both ends already show their own names, so no name changes.",
+      "nothingBackShown": "No name changes.",
+      "comesBackPlain": "{{station}} comes back."
+    },
+    "shownIdentity": {
+      "titleName": "Rename Station",
+      "titleComment": "Station Comment",
+      "titleBatch": "Edit Stations",
+      "batchLead_one": "One station this edit changes is shown on other lines too:",
+      "batchLead_other": "{{count}} stations this edit changes are shown on other lines too:",
+      "batchBelongs": "On {{line}}, {{name}} belongs to {{home}}.",
+      "batchLoopEnd": "On {{line}}, {{name}} is shown as {{station}} through a loop closure.",
+      "batchLines": "The edit changes it on {{lines}}.",
+      "batchHeld": "Nothing is changed until you choose: the edit is applied whole or not at all.",
+      "batchProceed_one": "Apply the edit",
+      "batchProceed_other": "Apply all {{count}} edits",
+      "belongs": "{{name}} belongs to {{line}}.",
+      "loopEnd": "Shown as {{station}} through a loop closure.",
+      "changes": {
+        "name": "A new name changes it on every line it is on.",
+        "comment": "A new comment changes it on every line it is on.",
+        "both": "A new name and comment change it on every line it is on."
+      },
+      "proceedOn": {
+        "name": "Rename {{station}} to {{to}} on {{lines}}",
+        "comment": "Change the comment of {{station}} on {{lines}}",
+        "both": "Rename {{station}} to {{to}} and change its comment on {{lines}}"
+      },
+      "proceedTo": {
+        "name": "Rename {{station}} to {{to}}",
+        "comment": "Change the comment of {{station}}",
+        "both": "Rename {{station}} to {{to}} and change its comment"
+      },
+      "proceedLoop": {
+        "name": "Rename {{station}}",
+        "comment": "Change the comment of {{station}}",
+        "both": "Change {{station}}"
+      },
+      "removeClosure": "Remove the closure",
+      "detach": "Detach {{line}} to get back its own station {{name}}",
+      "cancel": "Cancel"
     }
   },
   "undo": {
@@ -1860,8 +2189,8 @@
       "referenceShort": "J/R",
       "kindCycleHint": "{{current}} - click for {{next}}",
       "comment": "Comment",
-      "sectionIdShort": "Sec ID",
-      "shotIdShort": "Shot ID"
+      "lineNameShort": "Line",
+      "shotLabelShort": "Shot"
     },
     "headerMenu": {
       "hide": "Hide {{name}}",
@@ -1882,13 +2211,13 @@
       "lrud": "LRUD",
       "reference": "Jump/Reference",
       "comment": "Comment",
-      "sectionId": "Section ID",
-      "shotId": "Shot ID"
+      "lineName": "Line name",
+      "shotLabel": "Shot (from → to)"
     },
     "viewShots": "Shots",
     "viewStations": "Stations",
-    "empty": "No shots in this section.",
-    "stationsEmpty": "No stations in this section.",
+    "empty": "No shots in this line.",
+    "stationsEmpty": "No stations in this line.",
     "frozen": "Geometry locked - part of adjusted network",
     "viewSaveFailed": "Could not save the table layout. Your column widths and visibility may not be restored next time.",
     "workspaceViewSaveFailed": "Could not save the Data view layout. Your columns, row colors and map pane may not be restored next time.",
@@ -1906,10 +2235,10 @@
       "pitchRange": "Inclination must be between -90 and 90",
       "negativeLrud": "Passage dimension cannot be negative"
     },
-    "selectSection": "Select a section to view shots.",
-    "selectSectionPill": "Select this section on the map",
-    "sectionMenu": "Choose section",
-    "rawTableMenu": "Choose table",
+    "selectSection": "Select a line to view shots.",
+    "selectSectionPill": "Select this line on the map",
+    "sectionMenu": "Choose line",
+    "rawTableMenu": "Choose a part of the saved file",
     "multiDeleteUnsupported": "Deleting multiple shots at once isn't supported yet - delete one shot at a time.",
     "removeDraft_one": "Remove draft row",
     "removeDraft_other": "Remove {{count}} draft rows",
@@ -1922,6 +2251,9 @@
     "stationColumns": {
       "index": "Stn",
       "name": "Name",
+      "homeQualifier": "({{line}})",
+      "loopEndQualifier": "(loop end)",
+      "stationId": "Station ID",
       "x": "X",
       "y": "Y",
       "depth": "Depth",
@@ -1933,6 +2265,7 @@
     },
     "stationColumnsMenu": {
       "name": "Name",
+      "stationId": "Station ID",
       "coordsMeters": "Coordinates (m)",
       "coordsGps": "Coordinates (GPS)",
       "depth": "Depth",
@@ -1941,21 +2274,21 @@
       "comment": "Comment"
     },
     "connMenu": {
-      "merged": "Merged with",
+      "merged": "Also on",
       "closures": "Closures with"
     },
     "stationGps": {
       "edit": "Set or edit this station's zero datum"
     },
     "announcement": {
-      "shotSelected": "Selected shot {{shotId}}."
+      "shotSelected": "Selected shot {{shot}}."
     },
     "fullScreen": {
       "enter": "Full screen",
       "exit": "Back to Map"
     },
     "tableSelect": {
-      "sections": "Sections",
+      "sections": "Lines",
       "rawData": "Raw data",
       "readOnly": "(read-only)"
     },
@@ -1967,12 +2300,13 @@
     }
   },
   "dataWorkspace": {
+    "selectOneShot": "Select one shot row to delete it. No cells were cleared.",
     "title": "Data",
     "rowNoun_one": "row",
     "rowNoun_other": "rows",
     "columns": {
       "type": "Row type",
-      "section": "Section",
+      "line": "Line",
       "name": "Station name",
       "fromTo": "From → To",
       "length": "Length (m)",
@@ -2002,7 +2336,7 @@
     },
     "headers": {
       "type": "Type",
-      "section": "Section",
+      "line": "Line",
       "name": "Name",
       "fromTo": "From → To",
       "length": "Len (m)",
@@ -2043,7 +2377,7 @@
     "rowType": {
       "station": "Station",
       "shot": "Shot",
-      "section": "Section"
+      "line": "Line"
     },
     "links": {
       "zeroDatum": "Zero datum",
@@ -2052,8 +2386,8 @@
       "joins": "Joins {{name}}",
       "mergeTitle": "Merged with {{name}} - click to go there",
       "closureTitle": "Loop closure to {{name}} - click to go there",
-      "continuesFromTitle": "This section starts at {{name}} - click to go there",
-      "joinsTitle": "This section ends at {{name}} - click to go there",
+      "continuesFromTitle": "This line starts at {{name}} - click to go there",
+      "joinsTitle": "This line ends at {{name}} - click to go there",
       "misclosureTitle": "Misclosure {{distance}} m, {{percent}} % of the loop",
       "zeroDatumTitle": "Zero datum: the survey's fixed GPS anchor",
       "moreAria_one": "{{count}} more link",
@@ -2068,7 +2402,7 @@
       "revealedColumn": "Shown because it holds search matches"
     },
     "hover": {
-      "section": "Section",
+      "line": "Line",
       "station": "Station",
       "shot": "Shot",
       "name": "Name",
@@ -2100,9 +2434,9 @@
       "onDate": "Survey date {{date}}",
       "yes": "Yes"
     },
-    "section": {
-      "collapse": "Collapse section",
-      "expand": "Expand section",
+    "line": {
+      "collapse": "Collapse line",
+      "expand": "Expand line",
       "continuesFrom": "continues from",
       "counts": "{{stations}} stations · {{shots}} shots · {{length}} m"
     },
@@ -2110,9 +2444,9 @@
       "showOnMap": "Show on map",
       "openInSurvey": "Open in Survey",
       "copyRowName": "Copy row name",
-      "filterToSection": "Filter to this section",
-      "collapseSection": "Collapse section",
-      "expandSection": "Expand section"
+      "filterToLine": "Filter to this line",
+      "collapseLine": "Collapse line",
+      "expandLine": "Expand line"
     },
     "headerMenu": {
       "sortAsc": "Sort ascending",
@@ -2133,11 +2467,11 @@
       "stations_other": "{{countFormatted}} stations",
       "shots_one": "{{countFormatted}} shot",
       "shots_other": "{{countFormatted}} shots",
-      "sections_one": "{{countFormatted}} section",
-      "sections_other": "{{countFormatted}} sections",
+      "lines_one": "{{countFormatted}} line",
+      "lines_other": "{{countFormatted}} lines",
       "showing": "Showing {{shown}} of {{total}}",
-    "collapsed_one": "{{countFormatted}} section collapsed",
-    "collapsed_other": "{{countFormatted}} sections collapsed",
+    "collapsed_one": "{{countFormatted}} line collapsed",
+    "collapsed_other": "{{countFormatted}} lines collapsed",
       "cells_one": "{{countFormatted}} cell",
       "cells_other": "{{countFormatted}} cells",
       "sum": "Σ {{name}} {{value}}",
@@ -2153,7 +2487,7 @@
     },
     "empty": {
       "noProject": "Open or create a project to see its data here.",
-      "noSections": "This project has no sections yet. Draw or import one to fill the table.",
+      "noLines": "This project has no lines yet. Draw or import one to fill the table.",
       "noRows": "No rows match the current filters.",
       "noMatches": "No rows contain “{{query}}”.",
       "noMatchesFiltered": "No rows the filters show contain “{{query}}”.",
@@ -2175,7 +2509,7 @@
     },
     "openInData": {
       "label": "Open in Data",
-      "title": "Open this section in the Data workspace at the selected row"
+      "title": "Open this line in the Data workspace at the selected row"
     },
     "skipped": {
       "summary_one": "{{count}} edit skipped: {{reasons}}",
@@ -2313,15 +2647,15 @@
       "stations": "Stations",
       "shots": "Shots"
     },
-    "sections": {
-      "button": "Sections",
-      "buttonCount": "Sections {{shown}}/{{total}}",
-      "title": "Show only some sections",
-      "search": "Search sections",
-      "all": "All sections",
+    "lines": {
+      "button": "Lines",
+      "buttonCount": "Lines {{shown}}/{{total}}",
+      "title": "Show only some lines",
+      "search": "Search lines",
+      "all": "All lines",
       "only": "Only",
       "onlyTitle": "Show only {{name}}",
-      "noResults": "No sections match",
+      "noResults": "No lines match",
       "count": "{{shown}} of {{total}} shown"
     },
     "filter": {
@@ -2399,7 +2733,7 @@
       "title": "Row background colour",
       "short": {
         "none": "None",
-        "section": "Section",
+        "line": "Line",
         "issues": "Issues",
         "depth": "Depth",
         "distance": "Distance",
@@ -2407,7 +2741,7 @@
       },
       "modes": {
         "none": "None",
-        "section": "Section colour",
+        "line": "Line colour",
         "issues": "Survey issues",
         "depth": "Depth",
         "distance": "Distance from origin",
@@ -2415,7 +2749,7 @@
       },
       "descriptions": {
         "none": "Plain rows.",
-        "section": "Each row takes its section's colour, as on the map.",
+        "line": "Each row takes its line's colour, as on the map.",
         "issues": "Shots by how far their readings disagree; stations follow their worst shot.",
         "depth": "Shallow to deep, with the map's depth palette.",
         "distance": "Near to far along the survey from the distance origin.",
@@ -2436,12 +2770,12 @@
     },
     "view": {
       "button": "View",
-      "title": "Section headers and grouping",
-      "sectionHeaders": "Section headers",
-      "collapseAll": "Collapse all sections",
-      "expandAll": "Expand all sections",
-      "needsHeaders": "Turn on section headers to collapse sections.",
-      "sorted": "Sections can't collapse while the rows are sorted."
+      "title": "Line headers and grouping",
+      "lineHeaders": "Line headers",
+      "collapseAll": "Collapse all lines",
+      "expandAll": "Expand all lines",
+      "needsHeaders": "Turn on line headers to collapse lines.",
+      "sorted": "Lines can't collapse while the rows are sorted."
     },
     "map": {
       "button": "Map",
@@ -2452,9 +2786,9 @@
       "aria": "Active filters",
       "stations": "Stations only",
       "shots": "Shots only",
-      "sections": "Sections: {{names}}",
-      "sectionsMore": "Sections: {{names}} +{{count}}",
-      "sectionsNone": "Sections: none",
+      "lines": "Lines: {{names}}",
+      "linesMore": "Lines: {{names}} +{{count}}",
+      "linesNone": "Lines: none",
       "quick": {
         "issues": "With survey issues",
         "comments": "With comments",
@@ -2499,7 +2833,6 @@
       "resolvedCount": "{{countFormatted}} resolved",
       "hideResolved": "Hide resolved",
       "showResolved": "Show resolved",
-      "location": "Section {{section}} - Shot {{shot}}",
       "markUnresolved": "Mark unresolved",
       "resolve": "Resolve",
       "openShotDetails": "Open shot {{shot}} details",
@@ -2515,6 +2848,7 @@
       "resolveRemaining": "Resolve remaining",
       "resolveSummary": "Resolved {{resolved}}, skipped {{skipped}} - {{remaining}} remaining.",
       "resolveFailed": "Could not apply the fix.",
+      "unresolveFailed": "Could not reopen the warning.",
       "resolveInvalid": "Enter a valid number.",
       "resolveInvalidLength": "Length must be greater than 0.",
       "resolveInvalidAzimuth": "Azimuth must be between -360° and 360°.",
@@ -2551,9 +2885,9 @@
       }
     },
     "labels": {
-      "id": "ID",
+      "shot": "Shot",
       "name": "Name",
-      "section": "Section",
+      "section": "Line",
       "x": "X",
       "y": "Y",
       "depth": "Depth",
@@ -2579,7 +2913,7 @@
     },
     "station": {
       "title": "Station",
-      "center": "Center map on station {{id}}",
+      "center": "Center map on station {{station}}",
       "comment": "Comment",
       "zeroDatum": "Zero datum station",
       "placementDatum": "Placement datum",
@@ -2590,14 +2924,27 @@
       "gpsFixGapExceeds": "That is more than the {{threshold}} m expected. Check the GPS reading and the survey.",
       "gpsReading": "GPS reading (not the surveyed position)",
       "distanceGradientRoot": "Distance gradient root",
-      "mergedWith": "Merged with",
+      "alsoOn": "Also on",
+      "alsoOnHint": "The other lines through this station. Every line shows it by the same name and Station ID. Detach takes a line off and gives it back its own station.",
+      "detachLine": "Detach {{line}} from this station",
       "connected": "Connected",
       "previousShot": "Previous shot",
-      "nextShot": "Next shot"
+      "nextShot": "Next shot",
+      "otherLineShots": "On {{line}}",
+      "archived": "Archived here",
+      "archivedHint": "Stations a merge archived in this one. Each keeps its own name, comment and Station ID, and is shown nowhere until Detach Line from Station on its line brings it back. A station listed under another was archived inside it and comes back with it, still inside it.",
+      "recordInside": "Archived inside {{name}}",
+      "recordOfLines": "{{name}} (Station ID {{id}}), {{lines}}'s own station",
+      "recordHistory": "{{name}} (Station ID {{id}}), no longer on any line",
+      "recordComment": "Comment: {{comment}}",
+      "loopEnd": "Loop closure end, shown as {{station}}",
+      "loopEndOwn": "Its own station {{name}} (Station ID {{id}}) is hidden. Removing the closure brings it back.",
+      "loopEndPosition": "This end's own position:",
+      "belongsTo": "{{name}} belongs to {{line}}."
     },
     "shot": {
       "title": "Shot",
-      "center": "Center map on shot {{id}}",
+      "center": "Center map on shot {{shot}}",
       "inclination": "Inclination",
       "computed": "Computed",
       "lrud": "LRUD",
@@ -2608,11 +2955,10 @@
       "markAs": "Mark as {{kind}}"
     },
     "section": {
-      "title": "Section",
-      "center": "Center map on section {{id}}: {{name}}",
-      "unnamed": "Unnamed section",
-      "display": "Section {{id}} - {{name}}",
-      "statsTitle": "Section stats",
+      "title": "Line",
+      "center": "Center map on line {{name}}",
+      "unnamed": "Unnamed line",
+      "statsTitle": "Line stats",
       "totalLength": "Total length",
       "shotCount": "Shots",
       "avgShot": "Average shot",
@@ -2626,7 +2972,7 @@
       "firstStation": "First station",
       "lastStation": "Last station",
       "contribution": "Contribution",
-      "edit": "Edit section"
+      "edit": "Edit line"
     },
     "projectStats": {
       "title": "Project stats",
@@ -2635,7 +2981,7 @@
       "overview": "Overview",
       "totalLength": "Total length",
       "penetration": "Penetration",
-      "sections": "Sections",
+      "sections": "Lines",
       "shots": "Shots",
       "stations": "Stations",
       "loops": "Loops",
@@ -2647,8 +2993,9 @@
       "firstSurvey": "First survey",
       "latestSurvey": "Latest survey",
       "connections": "Connections",
-      "stationMerges": "Station merges",
-      "zeroDatums": "Zero datums"
+      "junctions": "Junctions",
+      "zeroDatums": "Zero datums",
+      "stationsHint": "Every surveyed point counts once. The two ends of a loop closure count as two, even when they show one name."
     },
     "projectSettings": {
       "open": "Local settings"
@@ -2660,13 +3007,14 @@
       "viaPrefix": " (via ",
       "viaSuffix": ")",
       "metrics": "Path {{path}} | Error {{error}} | {{percent}}",
-      "unavailable": "Closure metrics unavailable"
+      "unavailable": "Closure metrics unavailable",
+      "archives": "{{hidden}}, the loop end, is shown as {{shown}}. Removing the closure brings it back."
     },
     "multiShot": {
       "title_one": "{{count}} shot selected",
       "title_other": "{{count}} shots selected",
-      "summary_one": "{{shots}} shots in 1 section. Changes apply to every selected shot.",
-      "summary_other": "{{shots}} shots in {{count}} sections. Changes apply to every selected shot."
+      "summary_one": "{{shots}} shots in 1 line. Changes apply to every selected shot.",
+      "summary_other": "{{shots}} shots in {{count}} lines. Changes apply to every selected shot."
     }
   },
   "displayMenu": {
@@ -2678,7 +3026,8 @@
       "closureAdjusted": "Closures Computed View",
       "measuredDescription": "Raw measured survey positions.",
       "closureAdjustedDescription": "Loop-closure-corrected positions - read-only.",
-      "noClosures": "No loop closures or GPS fixes to adjust"
+      "noClosures": "No loop closures or GPS fixes to adjust",
+      "placing": "Place or cancel the line on the map first"
     },
     "spacing": {
       "label": "Grid spacing"
@@ -2691,9 +3040,9 @@
       "developer": "Developer"
     },
     "items": {
-      "section": "Section",
+      "section": "Line",
       "stations": "Stations",
-      "sectionNames": "Section names",
+      "sectionNames": "Line names",
       "stationLabels": "Station IDs",
       "stationNames": "Station names",
       "shots": "Shots",
@@ -2717,10 +3066,10 @@
     },
     "descriptions": {
       "stations": "Show station markers",
-      "sectionNames": "Show section labels",
-      "stationLabels": "Show station IDs",
-      "stationNames": "Show station names (e.g. MNemo station numbers) instead of IDs. Stations without a name get no label",
-      "stationNamesUnavailable": "This project has no station names. Stations get names from an MNemo (.dmp) import",
+      "sectionNames": "Show line labels",
+      "stationLabels": "Show each station's Station ID, the number that identifies it across the project",
+      "stationNames": "Show station names (unique within their line) instead of Station IDs",
+      "stationNamesUnavailable": "No station in this project has a name to show",
       "shots": "Show shot lines",
       "jumps": "Show jump shots (swum shortcuts)",
       "referenceShots": "Show reference shots (survey ties)",
@@ -2789,7 +3138,7 @@
       "columns": {
         "name": "Name",
         "path": "Path",
-        "sections": "Sections",
+        "lines": "Lines",
         "length": "Length",
         "edited": "Edited"
       },
@@ -2806,7 +3155,7 @@
         "lastOpened": "Last opened",
         "lastEdited": "Last edited",
         "name": "Name",
-        "sections": "Section count",
+        "sections": "Line count",
         "length": "Total length",
         "ascending": "Ascending",
         "descending": "Descending"
@@ -2822,6 +3171,7 @@
       "open": "Open project",
       "zoom": "Zoom to system",
       "showInFolder": "Show in folder",
+      "restoreBackup": "Restore an earlier copy…",
       "mergeProjects": "Merge {{countFormatted}} projects",
       "remove": "Remove from recent",
       "removeMultiple": "Remove {{countFormatted}} from recent",
@@ -2844,21 +3194,21 @@
       "step": "Step {{current}} of {{total}}: {{label}}",
       "phases": {
         "initializing": "Initializing",
-        "openingDatabase": "Opening database",
+        "openingFile": "Opening the project file",
         "loadingProjectData": "Loading project data",
-        "loadingSections": "Loading sections",
+        "loadingSections": "Loading lines",
         "computingStations": "Computing stations",
         "computingStatistics": "Computing statistics",
         "validatingData": "Validating data",
         "loadingSettings": "Loading settings",
         "finalizing": "Finalizing",
         "takingLong": "Taking longer than expected",
-        "creatingDatabase": "Creating database",
+        "creatingFile": "Creating the project file",
         "initializingProject": "Initializing project",
         "savingSettings": "Saving settings",
         "importParsing": "Reading survey file",
         "importConverting": "Converting to project model",
-        "importApplyingChanges": "Applying sections and merges",
+        "importApplyingChanges": "Applying lines and merges",
         "importFinalizing": "Finalizing import"
       }
     },
@@ -2891,7 +3241,7 @@
         "location": "Location",
         "file": "File",
         "lastModified": "Last modified",
-        "sections": "Sections",
+        "sections": "Lines",
         "totalLength": "Total length",
         "combinedLength": "Combined length",
         "totalStations": "Total stations",
@@ -2905,6 +3255,11 @@
         "save": "Save name",
         "cancel": "Cancel rename",
         "failed": "Failed to rename project"
+      },
+      "renameConflict": {
+        "changed": "Another program changed this project file while renaming it. Nothing was changed - try again.",
+        "missing": "This project file was moved or deleted by another program. Nothing was changed.",
+        "exists": "Another file appeared at this location while renaming. Nothing was changed - try again."
       },
       "actions": {
         "openProject": "Open project",
@@ -2922,7 +3277,7 @@
     "systemCard": {
       "length": "Length",
       "modified": "Edited {{relative}}",
-      "sections": "Sections"
+      "sections": "Lines"
     },
     "tooltip": {
       "length": "Length: {{length}}",
@@ -2960,7 +3315,19 @@
     },
     "attribution": {
       "expandAria": "Show map imagery sources",
-      "collapsed": "by {{source}}"
+      "collapsed": "by {{source}}",
+      "unavailable": {
+        "label": "Satellite imagery unavailable",
+        "openSettings": "Click to open Settings > Map.",
+        "laterInSettings": "You can fix this in Settings > Map after closing this dialog.",
+        "generic": "The selected imagery provider cannot be used.",
+        "no_token": "This build of Stalagmight has no Mapbox access token, so Mapbox imagery cannot load. You can add an imagery provider you are allowed to use.",
+        "missing_name": "The selected imagery provider has no name.",
+        "missing_url": "The selected imagery provider has no tile URL.",
+        "bad_scheme": "The selected imagery provider's tile URL is not a web address.",
+        "missing_placeholders": "The selected imagery provider's tile URL lacks {z}, {x} or {y}.",
+        "missing_key": "The selected imagery provider needs an API key."
+      }
     },
     "readOnlyPill": {
       "resume": "Resume editing",
@@ -2997,7 +3364,7 @@
       "title": "Distance",
       "aria": "Distance scale from {{min}} (near) to {{max}} (far)",
       "fromEntrance": "from entrance",
-      "fromStation": "from {{id}}",
+      "fromStation": "from {{station}}",
       "computing": "Distance: computing…"
     },
     "issueLegend": {
@@ -3080,6 +3447,7 @@
       "pinLimit": "You can pin up to {{count}} palettes. Unpin one to pin another.",
       "noValues": {
         "depth": "This survey has no depths to color.",
+        "depthAllHidden": "All lines are hidden, so there are no depths to color.",
         "distance": "No station is reachable from an entrance, so nothing is colored by distance. Set a zero datum to use this."
       },
       "issuesDefaultPalette": "Default",
@@ -3089,7 +3457,7 @@
       "title": "Gas reach",
       "aria": "Gas-to-reach scale from {{min}} (near) to {{max}} (reachable limit)",
       "fromEntrance": "from entrance",
-      "fromStation": "from {{id}}",
+      "fromStation": "from {{station}}",
       "computing": "Gas reach: computing…",
       "key": {
         "beyondRange": "Beyond gas range",
@@ -3103,7 +3471,8 @@
     },
     "placement": {
       "title": "Placement",
-      "instructions": "Click to place section. Esc for more placement options and metadata changes.",
+      "instructions": "Click to place line. Esc for more placement options and metadata changes.",
+      "committing": "Adding to the project...",
       "snapped": "Snapped to station"
     },
     "merge": {
@@ -3225,15 +3594,15 @@
     }
   },
   "editSection": {
-    "title": "Edit Section",
-    "notFound": "Section not found",
-    "midShot": "This is a mid-section shot.",
-    "midShotExplain": "Split Section keeps geometry fixed but discards other unsaved edits. Shift Geometry deletes the shot and allows downstream stations to move.",
+    "title": "Edit Line",
+    "notFound": "Line not found",
+    "midShot": "This is a mid-line shot.",
+    "midShotExplain": "Split Line keeps geometry fixed but discards other unsaved edits. Shift Geometry deletes the shot and allows downstream stations to move.",
     "shiftUnavailable": "Shift Geometry is not available for this shot.",
     "shiftImpactTitle": "If you choose Shift Geometry, these relationships will update:",
-    "splitSection": "Split Section",
+    "splitSection": "Split Line",
     "shiftGeometry": "Shift Geometry",
-    "reverseSection": "Reverse Section",
+    "reverseSection": "Reverse Line",
     "saving": "Saving...",
     "save": "Save",
     "incompleteRow_one": "Row {{rows}} is missing required values.",
@@ -3244,14 +3613,14 @@
     "frozenNotDeleted_other": "{{count}} shots were kept: their geometry is locked by the closure solve.",
     "incompleteBlocked_one": "1 shot is missing required values. Fill it in or clear the row.",
     "incompleteBlocked_other": "{{count}} shots are missing required values. Fill them in or clear the rows.",
-    "midRunDelete": "Only shots at the start or end of a section can be deleted together. Delete a mid-section shot on its own to choose split or shift."
+    "midRunDelete": "Only shots at the start or end of a line can be deleted together. Delete a mid-line shot on its own to choose split or shift."
   },
   "dmpWizard": {
     "toasts": {
       "emptySections": "Not imported - no shots left to import: {{names}}",
       "sectionIncomplete_one": "\"{{name}}\": 1 shot is missing required values. Fill it in or clear the row.",
       "sectionIncomplete_other": "\"{{name}}\": {{count}} shots are missing required values. Fill them in or clear the rows.",
-      "placementHint": "Placement: Click to place section. Esc for more placement options and metadata changes."
+      "placementHint": "Placement: Click to place line. Esc for more placement options and metadata changes."
     }
   },
   "banners": {
@@ -3260,18 +3629,44 @@
       "permissionDenied": "Folder access denied - check Privacy & Security settings.",
       "pathNotFound": "Save folder unavailable - it was moved, or its drive is not connected.",
       "pathTooLong": "Save path too long - save to a shorter path.",
+      "externallyModified": "The project file was changed by another program. Choose whether to keep your version or the file's.",
+      "externallyMissing": "The project file was moved or deleted by another program. Save to put your version back, or save it as a new file.",
+      "externallyExists": "A different file appeared where the project is saved. Save it as a new file, or save over that file.",
+      "readOnlyFile": "This project was made with a newer Stalagmight and is open read-only.",
       "genericFailure": "Failed to save project",
       "saveNow": "Save now",
+      "dismiss": "Dismiss"
+    },
+    "readOnlyFile": {
+      "lead": "This project was made with a newer version of Stalagmight.",
+      "detail": "It is open read-only: you can view, measure and export it, but edits and saves are turned off so nothing this version does not understand is lost. Update Stalagmight to edit it.",
+      "reasonLabel": "Why"
+    },
+    "conversion": {
+      "lead": "Converted from the old file format.",
+      "upgradedLead": "Upgraded from an earlier version 2 file.",
+      "bringsBack": "Detach Line from Station or Remove Closure brings each one back.",
+      "notYetSaved": "It is saved in the new format the next time you save; the original file is kept and can be restored from Recent Projects (right-click, Restore an earlier copy).",
+      "saved": "Saved in the new format; the original file is kept and can be restored from Recent Projects (right-click, Restore an earlier copy).",
+      "savedAsNewFile": "Saved in the new format as a new file; the original file is unchanged.",
+      "downloaded": "This computer's copy is already converted; the original revision is unchanged on SpeleoDB, in the project's Revision history.",
+      "readOnly": "It is only shown converted: the file is open read-only, so nothing is saved and the file stays as it is.",
+      "details": "Details",
+      "hideDetails": "Hide details",
       "dismiss": "Dismiss"
     },
     "historyDiscarded": {
       "lead": "Edit history could not be read and was discarded.",
       "detail": "Your survey data is unaffected. The next save replaces the unreadable history.",
+      "earlierVersionLead": "Undo history from an earlier version of Stalagmight was not kept.",
+      "earlierVersionDetail": "Your survey data is unaffected. Edits you make from now on can be undone as usual.",
       "dismiss": "Dismiss"
     }
   },
   "saveNotices": {
-    "olderVersionsDropGpsFixes": "Older app versions drop this file's GPS fixes and accuracies on save"
+    "olderVersionsDropGpsFixes": "Older app versions drop this file's GPS fixes and accuracies on save",
+    "legacyConverted": "Saved in the new format; the original is kept in Recent Projects",
+    "legacyConvertedNewFile": "Saved in the new format as a new file; the original is unchanged"
   },
   "updateBanner": {
     "available": "Stalagmight {{version}} is available",
@@ -3288,17 +3683,6 @@
       "restartWaitsForTransfer": "Stalagmight did not restart: a SpeleoDB transfer is still running. Restart to update once it has finished."
     }
   },
-  "integrityRepair": {
-    "toasts": {
-      "issue_one": "issue",
-      "issue_other": "issues",
-      "needWord_one": "needs",
-      "needWord_other": "need",
-      "partial": "Fixed {{fixed}} {{issueWord}}; {{remaining}} {{needWord}} manual attention (recompute or remove drifted loop closures, fix non-finite shots). Save to keep the fix.",
-      "full": "Repaired {{fixed}} {{issueWord}}. Save to keep the fix.",
-      "failed": "Repair failed - nothing was changed. Please try again."
-    }
-  },
   "debugDialog": {
     "toasts": {
       "refreshed": "Logs refreshed",
@@ -3307,7 +3691,11 @@
     }
   },
   "editGate": {
+    "lockLostNotice": "The write lock on this project is no longer yours on SpeleoDB, so this change was not made.",
     "readOnlyNotice": "This project is open read-only - click Start editing to take the write lock.",
+    "readOnlyFileNotice": "This project was made with a newer version of Stalagmight, so it is open read-only. Update Stalagmight to change it.",
+    "readOnlyViewNotice": "Closures Computed View is read-only - switch to Raw Data View to edit.",
+    "readOnlyModeNotice": "This mode is read-only - switch to Survey mode to edit.",
     "commandFailed": "The change could not be applied."
   },
   "importGate": {
@@ -3323,23 +3711,23 @@
   },
   "newSection": {
     "collapse": "Shrink the table",
-    "create": "Create Section",
-    "empty": "Enter at least one shot to create a section.",
+    "create": "Create Line",
+    "empty": "Enter at least one shot to create a line.",
     "expand": "Enlarge the table",
     "incomplete_one": "Row {{rows}} is missing required values. Fill it in or delete the row to continue.",
     "incomplete_other": "Rows {{rows}} are missing required values. Fill them in or delete the rows to continue.",
     "labels": {
       "color": "Color",
-      "name": "Section Name"
+      "name": "Line Name"
     },
     "pasteCapped_one": "{{count}} pasted cell was dropped: the table cannot grow any further.",
     "pasteCapped_other": "{{count}} pasted cells were dropped: the table cannot grow any further.",
     "placeholders": {
       "name": "e.g., Main Line"
     },
-    "readOnly": "Editing is disabled in this mode, so a section cannot be created.",
+    "readOnly": "Editing is disabled in this mode, so a line cannot be created.",
     "shots": "Shots",
-    "title": "Import / Create Section"
+    "title": "Import / Create Line"
   },
   "sectionMetadata": {
     "direction": {
@@ -3347,8 +3735,8 @@
       "out": "Out"
     },
     "help": {
-      "quality": "Higher values apply more closure adjustment to this section.",
-      "reverse": "Numbers the section from the other end; the cave does not move. Left/right measurements are kept as recorded."
+      "quality": "Higher values apply more closure adjustment to this line.",
+      "reverse": "Runs the line from the other end; the cave does not move and every station keeps its name. Left/right measurements are kept as recorded."
     },
     "labels": {
       "color": "Color",
@@ -3358,25 +3746,24 @@
     },
     "placeholders": {
       "color": "#RRGGBB",
-      "name": "Section name"
+      "name": "Line name"
     }
   },
   "sections": {
     "actions": {
-      "add": "Add section",
-      "color": "Change section color",
-      "colorReadOnly": "This view is read-only, so the section color cannot be changed.",
-      "colorReadOnlyProject": "This project is open read-only, so the section color cannot be changed.",
-      "delete": "Delete section",
-      "focus": "Focus this section",
-      "zoom": "Click to select · double-click to zoom to this section"
+      "add": "Add line",
+      "color": "Change line color",
+      "colorReadOnly": "This view is read-only, so the line color cannot be changed.",
+      "colorReadOnlyProject": "This project is open read-only, so the line color cannot be changed.",
+      "delete": "Delete line",
+      "focus": "Focus this line",
+      "zoom": "Click to select · double-click to zoom to this line"
     },
-    "ariaList": "Sections list",
-    "confirmDelete": "Delete this section?",
-    "defaultName": "Section {{id}}",
+    "ariaList": "Lines list",
+    "confirmDelete": "Delete this line?",
     "empty": {
       "action": "Import data",
-      "message": "No sections yet."
+      "message": "No lines yet."
     },
     "focus": {
       "exit": "Exit focus mode",
@@ -3384,6 +3771,80 @@
     },
     "stats": "Shots: {{shots}} | {{length}}",
     "title": "Sections"
+  },
+  "caveSections": {
+    "actions": {
+      "collapse": "Collapse {{name}}",
+      "color": "Change section color",
+      "expand": "Expand {{name}}",
+      "hide": "Hide this section on the map (H)",
+      "hideToggle": "Hide {{name}} on the map",
+      "new": "New Section",
+      "renameLabel": "Section name",
+      "show": "Show this section on the map (H)"
+    },
+    "announce": {
+      "hidden": "{{name}} is hidden on the map",
+      "shown": "{{name}} is shown on the map"
+    },
+    "ariaTree": "Lines, grouped by section",
+    "create": {
+      "hint": "Enter creates the section, Escape cancels.",
+      "hintWithLines_one": "Enter creates the section with its line, Escape cancels.",
+      "hintWithLines_other": "Enter creates the section with its {{lines}} lines, Escape cancels.",
+      "label": "Name of the new section",
+      "notCreated": "No section was created. {{reason}}"
+    },
+    "defaultNameBase": "Section",
+    "detailLabel": "Section",
+    "drag": {
+      "moveTo_one": "Move to {{name}}",
+      "moveTo_other": "Move {{count}} lines to {{name}}",
+      "noTarget_one": "Drop on a section to move this line",
+      "noTarget_other": "Drop on a section to move {{count}} lines"
+    },
+    "headerHint": "Double-click to zoom to this section · Shift+click to add its lines to the selection, Ctrl+click to toggle them · H hides it on the map",
+    "headerHintHidden": "Hidden on the map: show it (H) to zoom to it · Shift+click to add its lines to the selection, Ctrl+click to toggle them",
+    "hiddenLineHint": "Its section is hidden on the map. Selecting the line shows it until you select something else.",
+    "hiddenState": "hidden on the map",
+    "menu": {
+      "alreadyThere_one": "The line is already in this section",
+      "alreadyThere_other": "The lines are already in this section",
+      "alreadyUngrouped_one": "The line is in no section",
+      "alreadyUngrouped_other": "The lines are in no section",
+      "applyColor": "Apply Color to Lines",
+      "applyColorHint_one": "Give its line the section color",
+      "applyColorHint_other": "Give its {{count}} lines the section color",
+      "color": "Color...",
+      "delete": "Delete Section",
+      "deleteHint": "Its lines stay, ungrouped",
+      "hide": "Hide on Map",
+      "moveLinesTo": "Move {{count}} Lines to Section",
+      "moveTo": "Move to Section",
+      "newSectionWithLines": "New Section...",
+      "noLines": "This section has no lines",
+      "noSection": "No Section",
+      "rename": "Rename",
+      "show": "Show on Map",
+      "zoom": "Zoom to Section",
+      "zoomHidden": "Show the section on the map first"
+    },
+    "newLine": {
+      "label": "Section",
+      "none": "No section"
+    },
+    "readOnly": "This view is read-only, so sections cannot be changed.",
+    "readOnlyProject": "This project is open read-only, so sections cannot be changed.",
+    "rename": {
+      "empty": "A section needs a name.",
+      "kept": "The section is still named \"{{name}}\". {{reason}}",
+      "taken": "There is already a section named \"{{name}}\".",
+      "tooLong": "A section name can be at most 200 characters."
+    },
+    "stats_one": "{{lines}} line · {{length}}",
+    "stats_other": "{{lines}} lines · {{length}}",
+    "ungrouped": "Ungrouped",
+    "ungroupedHint": "The lines in no section. Drag a line here to take it out of its section."
   },
   "shotTable": {
     "actions": {
@@ -3426,6 +3887,7 @@
       "saveAs": "Save As",
       "saveACopy": "Save a Copy",
       "saveAndClose": "Save and Close",
+      "saveAndCloseReadOnly": "Nothing to save: use Close Project.",
       "closeProject": "Close Project",
       "projectSettings": "Local settings",
       "projectDetails": "Project Details",
@@ -3447,13 +3909,15 @@
     },
     "status": {
       "depthRange": "Depth range: {{min}} - {{max}}",
-      "summary": "Sections: {{sections}} | Shots: {{shots}} | Length: {{length}}",
+      "summary": "Lines: {{sections}} | Shots: {{shots}} | Length: {{length}}",
       "focusedSection": "Focused: {{name}}",
       "saved": "Saved",
       "saving": "Saving...",
       "unsavedChanges": "Unsaved changes",
       "autoSaveCountdown": "Auto-save in {{seconds}}s",
-      "saveError": "Auto-save didn't run - not saved"
+      "saveError": "Auto-save didn't run - not saved",
+      "readOnly": "Read-only",
+      "oldFormat": "Old format: converted when you save"
     }
   },
   "gasPanel": {
@@ -3490,8 +3954,8 @@
       "remove": "Remove",
       "unreachable": "unreachable",
       "pending": "…",
-      "endpointOutOfReach": "Out of reach on this gas. Turning at {{id}}, on the way there.",
-      "endpointUnusable": "Your endpoint can no longer be reached from here. Showing the deepest point in budget instead, at {{id}} - it is not on the way to your endpoint.",
+      "endpointOutOfReach": "Out of reach on this gas. Turning at {{station}}, on the way there.",
+      "endpointUnusable": "Your endpoint can no longer be reached from here. Showing the deepest point in budget instead, at {{station}} - it is not on the way to your endpoint.",
       "warnUnreachable": "Way point {{n}} cannot be reached, so no route can be planned. Remove it, or reconnect the survey.",
       "warnOverBudget": "The way points alone use more gas than the budget allows. Remove one, or carry more gas.",
       "unresolvedBadge": "station missing",
@@ -3800,7 +4264,7 @@
             "title": "The Three Docks",
             "description": "This is the Survey layout. Plan and Export keep the map and change the panels around it; Data puts its table in their place, with the map beside it on request.",
             "descriptionItems": [
-              "Left: sections (Survey only). Double-click one to frame it.",
+              "Left: the Sections panel with your lines (Survey only). Double-click one to frame it.",
               "Right: detail for the selection. Plan shows the gas plan here, Export the export options.",
               "Bottom: the shot table. Double-click a row to frame it. Plan shows its gear tables here; Export hides it."
             ]
@@ -3810,8 +4274,8 @@
             "description": "Join and cut the survey in Survey mode, in the Raw Data View. One Undo reverses each.",
             "descriptionItems": [
               "Merge tool (M): join two stations.",
-              "Right-click a station at a section end > Combine Section With ... (or Combine Sections... where more meet) to join two sections end to end.",
-              "Right-click a middle station > Split Section Here to cut a section in two."
+              "Right-click a station at a line end > Combine Line With ... (or Combine Lines... where more meet) to join two lines end to end.",
+              "Right-click a middle station > Split Line Here to cut a line in two."
             ]
           },
           "georeference": {
@@ -3833,12 +4297,12 @@
         "title": "DMP Import",
         "steps": {
           "selection": {
-            "title": "Choose Sections",
-            "description": "Pick which DMP sections to import. Single-shot sections are deselected by default. Surveyor and date defaults above apply to everything you select."
+            "title": "Choose Lines",
+            "description": "Pick which lines of the DMP file to import. Single-shot lines are deselected by default. Surveyor and date defaults above apply to everything you select."
           },
           "zeroDatumSelection": {
-            "title": "Pick the Anchor Section",
-            "description": "A zero datum ties one station to a real-world GPS position, and places the sections connected to it. Pick the section that should carry it, or skip and set it later. You can add more later (right-click a station > Set Zero Datum): the first on each connected piece places that piece, later ones become GPS fixes that bend the Closures Computed View without moving the raw survey."
+            "title": "Pick the Anchor Line",
+            "description": "A zero datum ties one station to a real-world GPS position, and places the lines connected to it. Pick the line that should carry it, or skip and set it later. You can add more later (right-click a station > Set Zero Datum): the first on each connected piece places that piece, later ones become GPS fixes that bend the Closures Computed View without moving the raw survey."
           },
           "zeroDatum": {
             "title": "GPS Anchor",
@@ -3872,7 +4336,7 @@
         "steps": {
           "placeOnMap": {
             "title": "Click to Place, Hover to Snap",
-            "description": "Click the map to drop the section; position can be refined later. Hovering near an existing station snaps and merges the two at placement time.",
+            "description": "Click the map to drop the line; position can be refined later. Hovering near an existing station snaps and merges the two at placement time.",
             "descriptionItems": [
               "Ctrl+drag or middle-drag to pan, scroll to zoom.",
               "Once this guide closes, Esc reopens the placement options and metadata."
@@ -3893,7 +4357,7 @@
           "edit": "Edit"
         },
         "items": {
-          "select": "Select stations, shots, or sections.",
+          "select": "Select stations, shots, or lines.",
           "pan": "Move the map view without editing data.",
           "zoom": "Box-zoom to focus on an area. Left/right click zooms in/out.",
           "merge": "Merge stations together.",
@@ -3902,7 +4366,7 @@
           "moveComment": "Reposition an existing comment.",
           "moveStation": "Reposition a station; connected shots follow.",
           "moveShot": "Reposition an individual shot.",
-          "moveSegment": "Move a group of connected sections."
+          "moveSegment": "Move a group of connected lines."
         }
       },
       "map": {
@@ -3928,9 +4392,9 @@
       "azimuthInRange": "Azimuth in {{value}} must be between 0 and 360 degrees.",
       "azimuthOutRange": "Azimuth out {{value}} must be between 0 and 360 degrees.",
       "lengthPositive": "Length must be positive.",
-      "mergeTargetMissing": "Merge target section is required.",
-      "mergeTargetNotFound": "Merge target section not found.",
-      "sectionNotPlaced": "Section has not been placed."
+      "mergeTargetMissing": "Merge target line is required.",
+      "mergeTargetNotFound": "Merge target line not found.",
+      "sectionNotPlaced": "Line has not been placed."
     },
     "section": {
       "duplicateMarker": "Duplicate marker {{marker}}."
@@ -4015,9 +4479,11 @@
     "divergence": {
       "title": "Resolve SpeleoDB conflict",
       "description": "Your local changes and the version on SpeleoDB have diverged. Choose how to resolve it.",
+      "lockLost": "The write lock on this project is no longer yours on SpeleoDB, so editing stopped and your last change was not made. Everything before it is still in this copy. Choose how to go on.",
+      "workDropped": "The import you were placing was closed, because the survey it was being placed on was replaced. Import the file again to go on.",
       "keepLocal": {
         "label": "Keep my local version",
-        "help": "Upload your version to SpeleoDB to resolve the conflict."
+        "help": "Check SpeleoDB again and upload your version if nothing new has landed there. While SpeleoDB has a revision your copy does not contain, this comes back here: to keep your edits then, save them as an unmanaged file."
       },
       "takeRemote": {
         "label": "Take the SpeleoDB version",
@@ -4025,6 +4491,8 @@
         "confirm": {
           "title": "Discard your local changes?",
           "warning": "This permanently destroys your unpushed local edits since the last sync. They are not saved anywhere else and this cannot be undone.",
+          "lockKept": "You keep the write lock and go on editing the SpeleoDB version.",
+          "lockUnchanged": "The write lock is left as it is, and the project stays read-only.",
           "hint": "To keep your work instead, go Back and choose \"Save my version as an unmanaged file\".",
           "back": "Back",
           "destroy": "Destroy and continue",
@@ -4087,6 +4555,10 @@
       "discardFailedTitle": "Could not get the latest version",
       "discardFailedMessage": "The local copy was left as it was."
     },
+    "discardConsent": {
+      "changed": "The project changed after you were asked, so nothing was discarded. Check your changes, then choose again.",
+      "noSingleVersion": "SpeleoDB does not name a single latest version of this project, so there is no version to go back to. Nothing was discarded."
+    },
     "discardChanges": {
       "title": "Discard changes",
       "bodyUnwound": "This copy is at an older version of the survey - you stepped back through its history and have not changed anything. Discarding brings this computer back to the latest version from SpeleoDB.",
@@ -4097,6 +4569,8 @@
       "working": "Working…",
       "doneKeptToast": "Back at the latest version from SpeleoDB, and you still hold the write lock.",
       "doneReleasedToast": "Back at the latest version from SpeleoDB, and the write lock is released.",
+      "doneNotHeldToast": "Back at the latest version from SpeleoDB. There was no write lock of this session's to release.",
+      "startEditingFailed": "Your changes were discarded and the latest version from SpeleoDB is open, but editing did not start",
       "failedTitle": "Could not get the latest version",
       "failedMessage": "The local copy was left as it was."
     },
@@ -4236,31 +4710,39 @@
     },
     "transport": {
       "refused": "Could not connect to SpeleoDB at {{endpoint}}. Check your network connection, the server address, and whether the server is running.",
+      "dropped": "The connection to SpeleoDB at {{endpoint}} was lost before it finished answering. Check your network connection and try again.",
       "timeout": "SpeleoDB at {{endpoint}} did not respond in time. Check your network connection and that the server is running.",
       "dns": "Could not find the SpeleoDB server at {{endpoint}}. Check the address in Settings and your network connection.",
       "tls": "Could not set up a secure connection to SpeleoDB at {{endpoint}}. Check the server's certificate and the address in Settings.",
       "unreachable": "Could not reach SpeleoDB at {{endpoint}}. Check your network connection and that the server is running.",
       "thisServer": "the configured server"
     },
+    "formatRefused": "This SpeleoDB server does not accept projects saved by this version yet. Nothing was uploaded; your changes are still on this computer and the project stays locked for you.",
     "httpExceptions": "localhost, 127.0.0.1 and 192.168.x.x addresses",
     "endpointRefused": {
       "plainHttp": "Did not connect to {{endpoint}}: HTTPS is required. Plain HTTP is allowed only for $t(speleodb.httpExceptions), because it would send your credentials unencrypted. Use an https:// address.",
       "invalidAddress": "{{endpoint}} is not a server address Stalagmight can use. Enter the full address, starting with https:// (or http:// for a server on your own network)."
     },
     "banner": {
-      "pushUnconfirmed": "The upload could not be confirmed. Your changes are kept - click Done again to retry.",
+      "pushUnconfirmed": "SpeleoDB has not confirmed all of your changes. They are kept on this computer. Use Save Changes to upload them again.",
       "pushFailed": "Your changes were NOT uploaded and are still only on this computer. {{message}}",
       "retryPush": "Retry upload",
       "startEditingToRetry": "Start editing to upload",
       "noAnchor": "This survey has no georeferenced zero datum, so SpeleoDB generated no new map geometry. Your data is still stored and shared; any existing online map may be stale."
     },
+    "replaced": {
+      "named": "\"{{message}}\" ({{sha}})",
+      "notice_one": "Your upload replaced {{name}}, uploaded by {{author}} while yours was on its way. Its changes are not in yours. It is still in the SpeleoDB tab's Revision History, where you can view or restore it.",
+      "notice_other": "Your upload replaced {{count}} revisions uploaded by {{author}} while yours was on its way, the latest {{name}}. Their changes are not in yours. They are still in the SpeleoDB tab's Revision History, where you can view or restore them."
+    },
     "heldLocks": {
-      "title": "You hold SpeleoDB write locks",
-      "description_one": "You still hold the write lock on this SpeleoDB project (perhaps from a session that did not exit cleanly). Others cannot edit it until it is released.",
-      "description_other": "You still hold the write lock on {{count}} SpeleoDB projects (perhaps from a session that did not exit cleanly). Others cannot edit them until they are released.",
+      "title": "Your account holds SpeleoDB write locks",
+      "description_one": "Your account holds the write lock on this SpeleoDB project. It may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly. If that session is still editing, releasing the lock lets others change the project under it.",
+      "description_other": "Your account holds the write lock on {{count}} SpeleoDB projects. Each may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly. If that session is still editing, releasing its lock lets others change the project under it.",
+      "notThisComputer": "Held by this account, not by this computer",
       "keep": "Not now",
-      "release": "Release",
-      "releaseOneAria": "Release the write lock on {{name}}",
+      "release": "Release anyway",
+      "releaseOneAria": "Release the write lock on {{name}} anyway",
       "releasing": "Releasing…",
       "releaseFailed": "Could not release the write locks"
     },
@@ -4280,6 +4762,9 @@
       }
     },
     "workspace": {
+      "newerOnServer": "SpeleoDB has a newer revision than this copy.",
+      "newerOnServerResume": "SpeleoDB has a newer revision than this copy. Resume editing downloads it first.",
+    "newerOnServerReload": "SpeleoDB has a newer revision than this copy. Reload Project downloads it, and you go on editing.",
       "disabled": {
         "busy": "Wait for the current SpeleoDB operation to finish.",
         "noAccess": "Your SpeleoDB account has no access to this project.",
@@ -4303,13 +4788,21 @@
     },
     "lockState": {
       "youAreEditing": "You are editing",
+      "checking": "Checking your access…",
       "beingEditedBy": "Currently being edited by {{email}}",
       "readyForEditing": "Ready for editing",
-      "readOnly": "Read-only"
+      "readOnly": "Read-only",
+      "heldByYourAccount": "Read-only - your account holds the write lock",
+      "offlineFree": "Offline - the lock was free when last checked",
+      "offlineHeldBy": "Offline - {{email}} was editing when last checked",
+      "offlineHeldByYou": "Offline - your account held the lock when last checked",
+      "offlineUnknown": "Offline - lock state not known"
     },
     "recentBadge": {
       "remote": "Linked to SpeleoDB",
       "lockedByYou": "Linked to SpeleoDB - you are editing",
+      "heldByThisAccount": "Linked to SpeleoDB - held by this account",
+      "heldNotHere": "Linked to SpeleoDB - held by this account, not by this computer",
       "lockedByOther": "Linked to SpeleoDB - currently being edited by {{email}}"
     },
     "projectListing": {
@@ -4323,9 +4816,12 @@
       },
       "lockedBy": "Currently being edited by {{email}}",
       "lockedByYou": "You are editing",
+      "heldByThisAccount": "Held by this account",
       "unlocked": "Ready for editing",
       "lockUnknown": "Editing status unknown",
-      "offlineCopy": "SpeleoDB is unreachable. Opened the last downloaded copy; it may be out of date."
+      "offlineCopy": "SpeleoDB is unreachable. Opened the last downloaded copy; it may be out of date.",
+      "offlineCopyBehind": "SpeleoDB has a newer revision of this project, but its download did not finish. Opened the copy on this computer, which is older.",
+      "offlineCopyCurrent": "The download from SpeleoDB did not finish. Opened the copy on this computer, which is based on SpeleoDB's latest revision."
     },
     "recentInfo": {
       "prefix": "SpeleoDB: {{name}}",
@@ -4454,13 +4950,27 @@
       "descriptionLabel": "Description",
       "coordinatesHint": "Enter both latitude and longitude, within their valid ranges.",
       "uploadPending": "The project was created on SpeleoDB. Changes remain on this computer; use Save Changes to finish uploading.",
+      "uploadRefused": "The project was created on SpeleoDB, but this SpeleoDB server does not accept projects saved by this version yet, so nothing was uploaded: the project on the server is empty. Your local copy is unchanged.",
       "withoutHistory": "The project's first revision was uploaded without undo history: it is over the SpeleoDB size limit."
     },
     "readOnlyNotice": {
       "title": "Project opened read-only",
+      "stillReadOnlyTitle": "Still read-only",
+      "lockLostTitle": "Editing stopped",
+      "lockLostReleased": "SpeleoDB no longer holds the write lock for your account: it was handed back elsewhere, for example by Stalagmight open on another computer with this account. This project is read-only now, and your changes are kept on this computer. Resume editing takes the lock again.",
+      "lockLostTaken": "{{email}} holds the write lock now, so this project is read-only. Your changes are kept on this computer, and you can upload them once {{email}} has finished.",
+      "lockLostRetaken": "The write lock you were editing under was handed back elsewhere, and your account has taken a new one since, for example in Stalagmight open on another computer. This project is read-only here now, and your changes are kept on this computer. Resume editing edits it here too.",
+      "lockLostPermission": "Your SpeleoDB access no longer allows editing this project, so it is read-only now. Your changes are kept on this computer.",
+      "reloadLockReleased": "SpeleoDB no longer holds the write lock for your account: it was handed back elsewhere, for example by Stalagmight open on another computer with this account. The SpeleoDB version is open read-only. Resume editing takes the lock again.",
+      "reloadLockTaken": "{{email}} holds the write lock now, so the SpeleoDB version is open read-only.",
+      "lockMayBeHeld": "The lock request may have reached SpeleoDB; if it did, Stalagmight hands the lock back when you close the project, or you can try again.",
       "lockedBy": "{{email}} is currently editing this project. You can view it, but you cannot make changes.",
       "unavailable": "The editing lock could not be acquired. You can view this project, but you cannot make changes.",
       "failed": "The editing lock could not be acquired. This project is open read-only.",
+      "reloadedNotEditing": "The SpeleoDB version is open, but editing did not start. Resume editing tries again.",
+      "heldByYourAccount": "Your account already holds this project's write lock. It may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so the project opened read-only. Resume editing edits it here too.",
+      "heldByYourAccountRetry": "SpeleoDB says your own account holds this project's write lock, but editing did not start here. The lock may belong to Stalagmight open on another computer with this account. Resume editing tries again.",
+      "heldByYourAccountKeepsChanges": "Your account already holds this project's write lock. It may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so the project opened read-only. Your changes are kept on this computer, and Resume editing edits it here too.",
       "continue": "Continue read-only"
     },
     "release": {
@@ -4526,6 +5036,7 @@
     "errors": {
       "saveFailed": "Your changes could not be saved on this computer, so nothing was closed.",
       "closeFailed": "The project could not be closed. It is still open.",
+      "projectChanged": "Another project was opened while this was being decided, so nothing was saved or closed.",
       "newerChanges": "You made more changes while uploading. They are still on this computer, so the project stays open."
     },
     "restart": {
@@ -4536,8 +5047,9 @@
       "confirm": "Discard and close"
     },
     "account": {
-      "title": "Discard unsaved changes?",
-      "message": "Changing the account or server discards changes you have not saved yet, including unsaved form changes.",
+      "title": "You have unsaved changes",
+      "message": "\"{{name}}\" has changes you have not saved yet. If you continue, they are lost. Cancel leaves everything as it is.",
+      "messageCanSave": "\"{{name}}\" has changes you have not saved yet. Save them on this computer before you continue, or discard them. Cancel leaves everything as it is.",
       "confirm": "Discard changes"
     },
     "drafts": {
@@ -4545,6 +5057,7 @@
       "message": "You have not sent {{items}} to SpeleoDB yet. If you continue, it is lost.",
       "confirm": "Discard and continue",
       "alsoLost": "You have also not sent {{items}} to SpeleoDB yet. If you continue, it is lost, whichever you choose.",
+      "lostWithDiscard": "You have also not sent {{items}} to SpeleoDB yet. Discarding the changes discards that too.",
       "upload": "the description of your upload",
       "publish": "the SpeleoDB project form"
     },
@@ -4571,7 +5084,7 @@
       "uploadAndSwitch": "Upload and switch",
       "discardAndSignOut": "Discard and disconnect",
       "discardAndSwitch": "Discard and switch",
-      "keepFailed": "Your changes could not be saved on this computer, so they were not kept.",
+      "keepFailed": "Your changes could not be saved on this computer, so you are still connected.",
       "discardBody": "Your changes to \"{{name}}\" will be lost forever:",
       "lostUnsaved": "the changes you have not saved yet",
       "lostUnuploaded": "the changes saved on this computer that are not on SpeleoDB",
@@ -4579,6 +5092,8 @@
       "discardOthersKept": "Only this project is affected: the other projects keep their changes on this computer.",
       "discardFailed": "The changes to \"{{name}}\" could not be discarded.",
       "willRelease": "These projects will be handed back so others can edit them:",
+    "heldUnclaimedBody_one": "Your account holds the write lock on this project, and Stalagmight on this computer did not take it. It may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so disconnecting leaves it held unless you tick Release anyway. If that session is still editing, releasing the lock lets others change the project under it.",
+    "heldUnclaimedBody_other": "Your account holds the write lock on these {{count}} projects, and Stalagmight on this computer did not take them. Each may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so disconnecting leaves them held unless you tick Release anyway. If that session is still editing, releasing its lock lets others change the project under it.",
       "signOut": "Disconnect",
       "switch": "Switch account",
       "releasing": "Handing projects back to SpeleoDB…",
@@ -4588,18 +5103,28 @@
       "signOutAnywayHint": "If you disconnect anyway, these projects stay reserved for you, and nobody else can edit them until you connect again and hand them back.",
       "retry": "Try again",
       "signOutAnyway": "Disconnect anyway",
+      "handedBack": "Already handed back to SpeleoDB: {{names}}. If you stay connected, use Resume editing to edit them again.",
+      "stayConnected": "Stay connected",
+      "stoppedHalfway": "The open project changed meanwhile, so the account was not changed. Projects may already have been handed back to SpeleoDB.",
       "unnamed": "Unnamed project"
     }
   },
   "speleoReleaseFailed": {
     "title": "Couldn't hand back the lock",
     "body": "Stalagmight could not hand back the SpeleoDB lock on \"{{name}}\" before {{action}}. Until it is handed back, nobody else can edit the project.",
+    "bodyMaybeHeld": "Stalagmight could not check whether your account holds the SpeleoDB lock on \"{{name}}\", so it could not hand it back before {{action}}. If your account holds it, nobody else can edit the project until it is handed back.",
     "reason": "What went wrong: {{reason}}",
     "choices": "Retry asks SpeleoDB again and hands the lock back if it is still yours. Close and keep the lock leaves the project reserved for you: the next time you connect to SpeleoDB, Stalagmight offers to release it, and you can also release it on the SpeleoDB website. Cancel keeps the project open, read-only until you resume editing.",
+    "choicesMaybeHeld": "Retry asks SpeleoDB again and hands the lock back if it is yours. Close and keep the lock leaves it as it is: if your account holds it, the next time you connect to SpeleoDB, Stalagmight offers to release it, and you can also release it on the SpeleoDB website. Cancel keeps the project open, read-only until you resume editing.",
     "retry": "Retry",
     "retrying": "Retrying...",
     "keep": "Close and keep the lock",
-    "stillOpen": "The SpeleoDB lock was not handed back, so the project is still open."
+    "stillOpen": "The SpeleoDB lock was not handed back, so the project is still open.",
+    "afterDiscard": {
+      "body": "Your changes were discarded, and \"{{name}}\" is open read-only at the latest version from SpeleoDB. Stalagmight could not hand back the SpeleoDB lock, though. Until it is handed back, nobody else can edit the project.",
+      "choices": "Retry asks SpeleoDB again and hands the lock back if it is still yours. Not now leaves the project reserved for you: Resume editing goes on under the lock, and closing the project tries to hand it back again.",
+      "notNow": "Not now"
+    }
   },
   "projectClose": {
     "failedTitle": "Close Project failed",
@@ -4627,6 +5152,37 @@
     "cellEditor": {
       "hint": "Enter to save, Esc to cancel",
       "done": "Done"
+    }
+  },
+  "identity": {
+    "lineNameEmpty": "A line needs a name.",
+    "lineNameTaken": "A line named \"{{name}}\" already exists. Line names must be unique in the project.",
+    "lineNamesSame": "The two lines need different names.",
+    "stationNameEmpty": "A station needs a name.",
+    "stationNameTaken": "{{line}} already has a station named \"{{name}}\". Station names must be unique within their line.",
+    "stationId": "Station ID",
+    "stationName": "Name",
+    "nameInvalidChars": "A name cannot contain control characters or invisible formatting characters.",
+    "loopEnd": "loop end",
+    "loopEndMarkTitle": "Loop end: a loop closure shows this station here",
+    "loopEndLabel": "{{station}} (loop end on {{line}})",
+    "loopEndPinLabel": "{{own}} (loop end, shown as {{station}})",
+    "loopEndPinLabelLine": "Loop end on {{line}}, shown as {{station}}",
+    "homeMarkTitle": "Belongs to {{line}}",
+    "homeMarkLabel": "({{line}})",
+    "onLineLabel": "(on {{line}})",
+    "foreignLabel": "{{station}} ({{home}})"
+  },
+  "notices": {
+    "identities": {
+      "letter": "{{station}} to {{to}}",
+      "stationId": "Station ID {{id}}",
+      "lettered": "Renamed {{renamed}} so no line shows a name twice.",
+      "restored": "{{station}} (Station ID {{id}}) is shown again.",
+      "commentHidden": "{{station}}'s comment (\"{{comment}}\") is hidden: Undo brings it back.",
+      "unarchived_one": "A loop closure's hidden end shows its own name again.",
+      "unarchived_other": "{{count}} loop closures' hidden ends show their own names again.",
+      "hiddenComment": "{{station}}'s comment (\"{{comment}}\") is hidden: Undo brings it back."
     }
   }
 }

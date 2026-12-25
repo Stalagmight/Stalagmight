@@ -1,5 +1,5 @@
 /**
- * Where a focus request or an app selection for a SECTION lands in the Data
+ * Where a focus request or an app selection for a LINE lands in the Data
  * grid: never on a header the view does not show (a header is never revealed,
  * so such a request would stay pending and block re-anchoring).
  */
@@ -13,44 +13,44 @@ import type { DataRow, DataView } from '../types';
 import { makeCtx } from './dataFixtures';
 
 const ctx = makeCtx();
-const all = buildDataRows(ctx.data, { showSectionHeaders: true });
+const all = buildDataRows(ctx.data, { showLineHeaders: true });
 const indexOf = (rows: readonly DataRow[]) => new Map(rows.map((r, i) => [r.key, i]));
 const model = { rowByKey: new Map(all.map((r) => [r.key, r])) } as unknown as DataModel;
 const viewOf = (rows: DataRow[]) => ({ rows }) as unknown as DataView;
-const section = { type: 'section' as const, sectionId: 2 };
+const line = { type: 'line' as const, lineId: 2 };
 
 describe('focusTargetKey', () => {
-  it('keeps a displayed header and any non-section key', () => {
+  it('keeps a displayed header and any non-line key', () => {
     expect(focusTargetKey('sec:2', all, indexOf(all))).toBe('sec:2');
     expect(focusTargetKey('st:9:9', all, indexOf(all))).toBe('st:9:9');
   });
 
-  it('falls back to the section first displayed row, in display order', () => {
-    const sorted = all.filter((r) => r.kind !== 'section').reverse();
-    const expected = sorted.find((r) => r.sectionId === 2)!.key;
+  it('falls back to the line first displayed row, in display order', () => {
+    const sorted = all.filter((r) => r.kind !== 'line').reverse();
+    const expected = sorted.find((r) => r.lineId === 2)!.key;
     expect(focusTargetKey('sec:2', sorted, indexOf(sorted))).toBe(expected);
   });
 
-  it('is null when nothing of the section is displayed', () => {
-    const only1 = all.filter((r) => r.sectionId === 1);
+  it('is null when nothing of the line is displayed', () => {
+    const only1 = all.filter((r) => r.lineId === 1);
     expect(focusTargetKey('sec:2', only1, indexOf(only1))).toBeNull();
   });
 });
 
-describe('rowKeyForSelection (section)', () => {
+describe('rowKeyForSelection (line)', () => {
   it('maps to the header only when the view shows it', () => {
-    expect(rowKeyForSelection(section, model, viewOf(all))).toBe('sec:2');
-    const sorted = all.filter((r) => r.kind !== 'section').reverse();
-    expect(rowKeyForSelection(section, model, viewOf(sorted))).toBe(sorted.find((r) => r.sectionId === 2)!.key);
+    expect(rowKeyForSelection(line, model, viewOf(all))).toBe('sec:2');
+    const sorted = all.filter((r) => r.kind !== 'line').reverse();
+    expect(rowKeyForSelection(line, model, viewOf(sorted))).toBe(sorted.find((r) => r.lineId === 2)!.key);
   });
 
-  it('falls back to station 0 (revealable) when nothing of the section is displayed', () => {
-    expect(rowKeyForSelection(section, model, viewOf(all.filter((r) => r.sectionId === 1)))).toBe('st:2:0');
+  it('falls back to station 0 (revealable) when nothing of the line is displayed', () => {
+    expect(rowKeyForSelection(line, model, viewOf(all.filter((r) => r.lineId === 1)))).toBe('st:2:0');
   });
 
   it('without a view keeps the model rule', () => {
-    expect(rowKeyForSelection(section, model)).toBe('sec:2');
-    expect(rowKeyForSelection(section, { rowByKey: new Map() } as unknown as DataModel)).toBe('st:2:0');
+    expect(rowKeyForSelection(line, model)).toBe('sec:2');
+    expect(rowKeyForSelection(line, { rowByKey: new Map() } as unknown as DataModel)).toBe('st:2:0');
   });
 });
 
@@ -80,6 +80,6 @@ describe('initialActiveCell', () => {
   });
 
   it('null when there is no entity row', () => {
-    expect(initialActiveCell(all.filter((r) => r.kind === 'section'), DATA_COLUMNS, [])).toBeNull();
+    expect(initialActiveCell(all.filter((r) => r.kind === 'line'), DATA_COLUMNS, [])).toBeNull();
   });
 });

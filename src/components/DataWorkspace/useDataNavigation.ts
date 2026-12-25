@@ -13,7 +13,7 @@ import { useDataWorkspaceStore } from './store';
 import type { DataModel } from './DataModelContext';
 import type { DataColumnKey, DataRow, DataView } from './types';
 import { rowName } from './model/ctx';
-import { parseRowKey, sectionRowKey, shotRowKey, stationRowKey, type ParsedRowKey } from './model/rows';
+import { parseRowKey, lineRowKey, shotRowKey, stationRowKey, type ParsedRowKey } from './model/rows';
 import { shotKeyAt } from './model/links';
 
 export interface DataNav {
@@ -22,7 +22,7 @@ export interface DataNav {
   showOnMap: (row: DataRow) => void;
   openInSurvey: (row: DataRow) => void;
   copyRowNames: (rows: readonly DataRow[]) => void;
-  filterToSection: (sectionId: number) => void;
+  filterToLine: (lineId: number) => void;
   /** Highlight the rows linked to the hovered station (null clears). */
   setHoveredPartners: (keys: readonly string[] | null) => void;
 }
@@ -35,15 +35,15 @@ export function useDataNav(): DataNav | null {
 /** The app selection a row (or a parsed row key) stands for. */
 export function selectionForRow(row: DataRow | ParsedRowKey): Selection {
   if (row.kind === 'station') {
-    return { type: 'station', stationRef: { section_id: row.sectionId, station_index: row.stationIndex } };
+    return { type: 'station', stationRef: { line_id: row.lineId, station_index: row.stationIndex } };
   }
-  if (row.kind === 'shot') return { type: 'shot', sectionId: row.sectionId, shotId: row.shotId };
-  return { type: 'section', sectionId: row.sectionId };
+  if (row.kind === 'shot') return { type: 'shot', lineId: row.lineId, shotId: row.shotId };
+  return { type: 'line', lineId: row.lineId };
 }
 
 /**
- * The row an app selection points at (null for none / multi). A section maps
- * to its header when the view shows it, else to the section's first displayed
+ * The row an app selection points at (null for none / multi). A line maps
+ * to its header when the view shows it, else to the line's first displayed
  * row (sorted, or the header dropped), else to its station 0 - an entity row,
  * which a focus request can reveal; a header never is, so returning one that
  * is not on screen would leave the request pending. Without a view, the header
@@ -51,29 +51,29 @@ export function selectionForRow(row: DataRow | ParsedRowKey): Selection {
  */
 export function rowKeyForSelection(sel: Selection | null, model: DataModel | null, view?: DataView | null): string | null {
   if (!sel) return null;
-  if (sel.type === 'station' && sel.stationRef) return stationRowKey(sel.stationRef.section_id, sel.stationRef.station_index);
-  if (sel.type === 'shot' && sel.sectionId !== undefined && sel.shotId !== undefined) return shotRowKey(sel.sectionId, sel.shotId);
-  if (sel.type === 'section' && sel.sectionId !== undefined) {
-    const sectionId = sel.sectionId;
-    const header = sectionRowKey(sectionId);
+  if (sel.type === 'station' && sel.stationRef) return stationRowKey(sel.stationRef.line_id, sel.stationRef.station_index);
+  if (sel.type === 'shot' && sel.lineId !== undefined && sel.shotId !== undefined) return shotRowKey(sel.lineId, sel.shotId);
+  if (sel.type === 'line' && sel.lineId !== undefined) {
+    const lineId = sel.lineId;
+    const header = lineRowKey(lineId);
     if (view) {
-      const first = view.rows.find((r) => r.sectionId === sectionId);
+      const first = view.rows.find((r) => r.lineId === lineId);
       if (first) return first.key;
     } else if (model?.rowByKey.has(header)) {
       return header;
     }
-    return stationRowKey(sectionId, 0);
+    return stationRowKey(lineId, 0);
   }
   return null;
 }
 
 /** Centre (and zoom) the map on a row: a station at point zoom, a shot on its
- *  midpoint, a section fitted whole. */
+ *  midpoint, a line fitted whole. */
 function centerOn(row: DataRow | ParsedRowKey): void {
   const ui = useUIStore.getState();
-  if (row.kind === 'station') ui.triggerCenterOnStation({ section_id: row.sectionId, station_index: row.stationIndex });
-  else if (row.kind === 'shot') ui.triggerCenterOnShot(row.sectionId, row.shotId);
-  else ui.triggerZoomToSection(row.sectionId);
+  if (row.kind === 'station') ui.triggerCenterOnStation({ line_id: row.lineId, station_index: row.stationIndex });
+  else if (row.kind === 'shot') ui.triggerCenterOnShot(row.lineId, row.shotId);
+  else ui.triggerZoomToLine(row.lineId);
 }
 
 /**
@@ -103,7 +103,7 @@ const FOLLOW_THROTTLE_MS = 160;
 /** A pane that just opened is still being laid out and MapLibre resizes its
  *  canvas on the next observer tick; panning before that centres the row on
  *  the OLD (full-width) viewport, i.e. at the pane's right edge. Same settle
- *  idea as SECTION_FOCUS_REFIT_DELAY_MS in SingleSystemView. */
+ *  idea as LINE_FOCUS_REFIT_DELAY_MS in SingleSystemView. */
 const PANE_OPEN_SETTLE_MS = 320;
 
 export function useDataNavigation(
@@ -140,7 +140,7 @@ export function useDataNavigation(
       // The row becomes the active row first: opening the pane follows the
       // active row, and following a different (stale) one would override the
       // selection made here.
-      if (row.kind !== 'section') {
+      if (row.kind !== 'line') {
         st.setActiveRowKey(row.key);
         st.requestFocus({ rowKey: row.key });
       }
@@ -166,8 +166,8 @@ export function useDataNavigation(
     void navigator.clipboard?.writeText(text).catch(() => undefined);
   }, []);
 
-  const filterToSection = useCallback((sectionId: number) => {
-    useDataWorkspaceStore.getState().setFilters({ sectionIds: [sectionId] });
+  const filterToLine = useCallback((lineId: number) => {
+    useDataWorkspaceStore.getState().setFilters({ lineIds: [lineId] });
   }, []);
 
   // ── Map follow: active row -> map selection + pan (throttled) ───────────
@@ -175,7 +175,7 @@ export function useDataNavigation(
   const pendingFollow = useRef<string | null>(null);
   const lastFollowAt = useRef(0);
   /** The row a map selection just focused: following it would echo the
-   *  selection back (collapsing a multi-selection, turning a section into its
+   *  selection back (collapsing a multi-selection, turning a line into its
    *  station 0) and pan a map the user is already looking at. */
   const fromMap = useRef<string | null>(null);
   const cancelFollow = useCallback(() => {
@@ -200,12 +200,12 @@ export function useDataNavigation(
     lastFollowAt.current = Date.now();
     select(row);
     // Pan, never zoom: the user keeps the zoom they chose. A station pans to
-    // the shot that leaves it (or arrives, at a section end).
-    if (row.kind === 'shot') ui.triggerPanToShot(row.sectionId, row.shotId);
+    // the shot that leaves it (or arrives, at a line end).
+    if (row.kind === 'shot') ui.triggerPanToShot(row.lineId, row.shotId);
     else if (row.kind === 'station') {
-      const key2 = shotKeyAt(m.ctx, row.sectionId, row.stationIndex) ?? shotKeyAt(m.ctx, row.sectionId, row.stationIndex - 1);
+      const key2 = shotKeyAt(m.ctx, row.lineId, row.stationIndex) ?? shotKeyAt(m.ctx, row.lineId, row.stationIndex - 1);
       const shot = key2 ? m.rowByKey.get(key2) : undefined;
-      if (shot?.kind === 'shot') ui.triggerPanToShot(shot.sectionId, shot.shotId);
+      if (shot?.kind === 'shot') ui.triggerPanToShot(shot.lineId, shot.shotId);
     }
   }, [select]);
 
@@ -267,7 +267,7 @@ export function useDataNavigation(
   }, [goToRow]);
 
   return useMemo(
-    () => ({ goToRow, showOnMap, openInSurvey, copyRowNames, filterToSection, setHoveredPartners: setPartners }),
-    [goToRow, showOnMap, openInSurvey, copyRowNames, filterToSection, setPartners],
+    () => ({ goToRow, showOnMap, openInSurvey, copyRowNames, filterToLine, setHoveredPartners: setPartners }),
+    [goToRow, showOnMap, openInSurvey, copyRowNames, filterToLine, setPartners],
   );
 }

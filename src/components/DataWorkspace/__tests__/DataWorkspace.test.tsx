@@ -1,5 +1,5 @@
 /**
- * The Data workspace shell over a synthetic 3-section survey (merge, closure,
+ * The Data workspace shell over a synthetic 3-line survey (merge, closure,
  * zero datum, frozen shot, Jump shot, warnings): interleaved rows, gutter
  * names, rail glyphs, link chips, hover card, edit dispatch, context menu
  * actions, the Back to Data chip and Open in Data.
@@ -34,8 +34,8 @@ import { useProjectStore } from '../../../store/projectStore';
 import { useUIStore } from '../../../store/uiStore';
 import { defaultConfig, type Config } from '../../../types/config';
 import { makeCtx, makeData, makeProject, WARNINGS } from './dataFixtures';
-import { DataSectionHeader } from '../DataSectionHeader';
-import { sectionStatsOf, useDataWorkspaceModel } from '../useDataWorkspaceModel';
+import { DataLineHeader } from '../DataLineHeader';
+import { lineStatsOf, useDataWorkspaceModel } from '../useDataWorkspaceModel';
 import { openRowInSurvey, useDataNavigation, type DataNav } from '../useDataNavigation';
 
 class NoopResizeObserver {
@@ -47,7 +47,7 @@ class NoopResizeObserver {
 const actions = {
   updateShot: vi.fn(() => Promise.resolve({})),
   updateStationComment: vi.fn(() => Promise.resolve({})),
-  updateStationName: vi.fn(() => Promise.resolve({})),
+  setStationName: vi.fn(() => Promise.resolve({})),
   editShotCredit: vi.fn(() => Promise.resolve({})),
   executeBatch: vi.fn((_commands: unknown[]) => Promise.resolve({})),
   setShotKind: vi.fn(() => Promise.resolve({})),
@@ -68,14 +68,14 @@ beforeEach(() => {
     surveyData: makeData(),
     surveyDataAdjusted: null,
     warnings: WARNINGS,
-    frozenShots: [{ section_id: 3, shot_index: 0 }],
+    frozenShots: [{ line_id: 3, shot_index: 0 }],
     ...actions,
   } as never);
   useUIStore.setState({ toasts: [], geometryMode: 'measured', selection: null, multiSelection: [], appMode: 'data', requestPanToShot: null });
   useDataWorkspaceStore.setState({
     ...useDataWorkspaceStore.getInitialState(),
-    tintMode: 'section',
-    showSectionHeaders: true,
+    tintMode: 'line',
+    showLineHeaders: true,
   });
 });
 
@@ -93,7 +93,7 @@ const rowIds = () =>
 const rowNameEl = (part: string) => screen.getByTestId(['data', 'row', 'name', part].join('-'));
 
 describe('DataWorkspace rows and gutter', () => {
-  it('interleaves every section: header, station 0, shot 1, station 1, ...', () => {
+  it('interleaves every line: header, station 0, shot 1, station 1, ...', () => {
     render(<DataWorkspace />);
     expect(rowIds().slice(0, 11)).toEqual([
       'data-row-sec-1',
@@ -116,7 +116,7 @@ describe('DataWorkspace rows and gutter', () => {
     expect(rowNameEl('st-1-1')).toHaveTextContent('1:1A1');
     expect(rowNameEl('sh-1-2')).toHaveTextContent('1:21→2');
     expect(rowNameEl('st-3-3')).toHaveTextContent('3:3');
-    // The section is named by its header, not repeated on every row.
+    // The line is named by its header, not repeated on every row.
     expect(rowNameEl('st-3-3')).not.toHaveTextContent('Downstre');
     expect(rowNameEl('sh-1-2')).not.toHaveTextContent('Main');
   });
@@ -146,15 +146,15 @@ describe('DataWorkspace rows and gutter', () => {
 
   it('shows the counts in the status bar', () => {
     render(<DataWorkspace />);
-    expect(screen.getByTestId('data-status-counts')).toHaveTextContent('21 rows · 12 stations · 9 shots · 3 sections');
+    expect(screen.getByTestId('data-status-counts')).toHaveTextContent('21 rows · 12 stations · 9 shots · 3 lines');
     expect(screen.queryByTestId('data-status-filtered')).toBeNull();
   });
 
-  it('collapsing a section hides its rows and the status bar says so', () => {
+  it('collapsing a line hides its rows and the status bar says so', () => {
     render(<DataWorkspace />);
-    act(() => useDataWorkspaceStore.getState().toggleSectionCollapsed(2));
+    act(() => useDataWorkspaceStore.getState().toggleLineCollapsed(2));
     expect(screen.queryByTestId('data-row-st-2-1')).toBeNull();
-    expect(screen.getByTestId('data-status-collapsed')).toHaveTextContent('1 section collapsed');
+    expect(screen.getByTestId('data-status-collapsed')).toHaveTextContent('1 line collapsed');
     expect(screen.queryByTestId('data-status-filtered')).toBeNull();
   });
 });
@@ -172,7 +172,7 @@ describe('Find in row names', () => {
     expect(nameOf('st-1-1').querySelector('mark, .dw-name-match')).toBeNull();
   });
 
-  it('highlights the whole ID when the match is in the full section name', () => {
+  it('highlights the whole ID when the match is in the full line name', () => {
     find('downstream');
     render(<DataWorkspace />);
     const hit = nameOf('sh-3-2').querySelector('.dw-name-match');
@@ -181,7 +181,7 @@ describe('Find in row names', () => {
     // The first match is the current one: the strong look.
     expect(nameOf('st-3-0').querySelector('.dw-name-match-current')).not.toBeNull();
     expect(nameOf('sh-3-2').querySelector('.dw-name-match-current')).toBeNull();
-    // Rows of other sections do not match.
+    // Rows of other lines do not match.
     expect(nameOf('st-1-1').querySelector('mark, .dw-name-match')).toBeNull();
   });
 });
@@ -203,17 +203,17 @@ describe('DataWorkspace empty state', () => {
   });
 
   it('offers both when the filters and the search narrowing contribute', () => {
-    useDataWorkspaceStore.getState().setFilters({ sectionIds: [1] });
+    useDataWorkspaceStore.getState().setFilters({ lineIds: [1] });
     narrowTo('zzzz');
     render(<DataWorkspace />);
     expect(screen.getByTestId('data-empty-message')).toHaveTextContent('No rows the filters show contain “zzzz”.');
     expect(screen.getByTestId('data-empty-show-all-rows')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('data-empty-clear-filters'));
-    expect(useDataWorkspaceStore.getState().filters.sectionIds).toBeNull();
+    expect(useDataWorkspaceStore.getState().filters.lineIds).toBeNull();
   });
 
   it('searching all rows, the filters do not matter: only Show all rows', () => {
-    useDataWorkspaceStore.getState().setFilters({ sectionIds: [1] });
+    useDataWorkspaceStore.getState().setFilters({ lineIds: [1] });
     narrowTo('zzzz', 'all');
     render(<DataWorkspace />);
     expect(screen.getByTestId('data-empty-message')).toHaveTextContent('No rows contain “zzzz”.');
@@ -221,7 +221,7 @@ describe('DataWorkspace empty state', () => {
   });
 
   it('filters that let nothing through: only Clear filters', () => {
-    useDataWorkspaceStore.getState().setFilters({ sectionIds: [] });
+    useDataWorkspaceStore.getState().setFilters({ lineIds: [] });
     narrowTo('zzzz');
     render(<DataWorkspace />);
     expect(screen.getByTestId('data-empty-message')).toHaveTextContent('No rows match the current filters.');
@@ -261,19 +261,19 @@ describe('DataWorkspace keyboard focus', () => {
   });
 });
 
-describe('DataSectionHeader', () => {
+describe('DataLineHeader', () => {
   it('shows the counts and length, toggles collapse and jumps to the parent', () => {
     const nav = { goToRow: vi.fn() } as unknown as DataNav;
     const ctx = makeCtx();
     render(
-      <DataSectionHeader sectionId={2} ctx={ctx} stats={sectionStatsOf(ctx.data).get(2)} collapsed={false} nav={nav} />,
+      <DataLineHeader lineId={2} ctx={ctx} stats={lineStatsOf(ctx.data).get(2)} collapsed={false} nav={nav} />,
     );
-    expect(screen.getByTestId('data-section-header-2')).toHaveTextContent('Branch B');
-    expect(screen.getByTestId('data-section-counts-2')).toHaveTextContent('3 stations · 2 shots · 10.50 m');
-    fireEvent.click(screen.getByTestId('data-section-toggle-2'));
-    expect(useDataWorkspaceStore.getState().collapsedSections).toEqual([2]);
-    expect(within(screen.getByTestId('data-section-continues-2')).getByText('Main:2')).toHaveClass('font-semibold');
-    fireEvent.click(screen.getByTestId('data-section-continues-2'));
+    expect(screen.getByTestId('data-line-header-2')).toHaveTextContent('Branch B');
+    expect(screen.getByTestId('data-line-counts-2')).toHaveTextContent('3 stations · 2 shots · 10.50 m');
+    fireEvent.click(screen.getByTestId('data-line-toggle-2'));
+    expect(useDataWorkspaceStore.getState().collapsedLines).toEqual([2]);
+    expect(within(screen.getByTestId('data-line-continues-2')).getByText('Main:2')).toHaveClass('font-semibold');
+    fireEvent.click(screen.getByTestId('data-line-continues-2'));
     expect(nav.goToRow).toHaveBeenCalledWith('st:1:2');
   });
 });
@@ -298,7 +298,7 @@ describe('DataWorkspace cells', () => {
     render(<DataWorkspace />);
     fireEvent.click(screen.getByTestId('data-issues-sh-3-3'));
     expect(useUIStore.getState().appMode).toBe('survey');
-    expect(useUIStore.getState().selection).toEqual({ type: 'shot', sectionId: 3, shotId: 303 });
+    expect(useUIStore.getState().selection).toEqual({ type: 'shot', lineId: 3, shotId: 303 });
     expect(resolve).toHaveBeenCalledWith(3, 303);
     resolve.mockRestore();
   });
@@ -327,7 +327,7 @@ describe('DataWorkspace hover card', () => {
       vi.advanceTimersByTime(400);
     });
     const card = screen.getByTestId('data-hover-card-st-1-2');
-    // The title names the section; the ID row adds the chips' "Label:index".
+    // The title names the line; the ID row adds the chips' "Label:index".
     expect(card).toHaveTextContent('Main');
     expect(card).toHaveTextContent('1:2 (Main:2)');
     // The linked station's name is bold, as in the chips.
@@ -337,8 +337,8 @@ describe('DataWorkspace hover card', () => {
 
     fireEvent.click(screen.getByTestId('data-hover-show-on-map-st-1-2'));
     expect(useDataWorkspaceStore.getState().mapPaneOpen).toBe(true);
-    expect(useUIStore.getState().selection).toEqual({ type: 'station', stationRef: { section_id: 1, station_index: 2 } });
-    expect(useUIStore.getState().requestCenterOnStation).toEqual({ section_id: 1, station_index: 2 });
+    expect(useUIStore.getState().selection).toEqual({ type: 'station', stationRef: { line_id: 1, station_index: 2 } });
+    expect(useUIStore.getState().requestCenterOnStation).toEqual({ line_id: 1, station_index: 2 });
   });
 
   const trigger = (part: string) => screen.getByTestId(`data-row-name-${part}`).parentElement!;
@@ -435,14 +435,14 @@ describe('DataWorkspace editing', () => {
   it('commits a station comment through updateStationComment', () => {
     render(<DataWorkspace />);
     typeInto('data-cell-st-1-3-comment', 'Dome');
-    expect(actions.updateStationComment).toHaveBeenCalledWith({ section_id: 1, station_index: 3 }, 'Dome');
+    expect(actions.updateStationComment).toHaveBeenCalledWith({ line_id: 1, station_index: 3 }, 'Dome');
   });
 
-  it('commits a single station name through updateStationName, not a batch', () => {
+  it('commits a single station name through setStationName, not a batch', () => {
     useDataWorkspaceStore.setState({ hiddenColumns: [] });
     render(<DataWorkspace />);
     typeInto('data-cell-st-1-3-name', 'B7');
-    expect(actions.updateStationName).toHaveBeenCalledWith({ section_id: 1, station_index: 3 }, 'B7');
+    expect(actions.setStationName).toHaveBeenCalledWith({ line_id: 1, station_index: 3 }, 'B7');
     expect(actions.executeBatch).not.toHaveBeenCalled();
   });
 
@@ -459,9 +459,9 @@ describe('DataWorkspace editing', () => {
     pasteAt('data-cell-sh-1-1-length', '3\n4\n5');
     expect(actions.executeBatch).toHaveBeenCalledTimes(1);
     expect(actions.executeBatch.mock.calls[0]![0]).toEqual([
-      { type: 'update_shot', section_id: 1, shot_id: 101, updates: { length: 3 } },
-      { type: 'update_shot', section_id: 1, shot_id: 102, updates: { length: 4 } },
-      { type: 'update_shot', section_id: 1, shot_id: 103, updates: { length: 5 } },
+      { type: 'update_shot', line_id: 1, shot_id: 101, updates: { length: 3 } },
+      { type: 'update_shot', line_id: 1, shot_id: 102, updates: { length: 4 } },
+      { type: 'update_shot', line_id: 1, shot_id: 103, updates: { length: 5 } },
     ]);
   });
 
@@ -470,9 +470,9 @@ describe('DataWorkspace editing', () => {
     pasteAt('data-cell-sh-1-1-comment', 'a\nb\nc');
     expect(actions.executeBatch).toHaveBeenCalledTimes(1);
     expect(actions.executeBatch.mock.calls[0]![0]).toEqual([
-      { type: 'update_shot', section_id: 1, shot_id: 101, updates: { comment: 'a' } },
-      { type: 'set_station_comment', station_ref: { section_id: 1, station_index: 1 }, comment: 'b' },
-      { type: 'update_shot', section_id: 1, shot_id: 102, updates: { comment: 'c' } },
+      { type: 'update_shot', line_id: 1, shot_id: 101, updates: { comment: 'a' } },
+      { type: 'set_station_comment', station_ref: { line_id: 1, station_index: 1 }, comment: 'b' },
+      { type: 'update_shot', line_id: 1, shot_id: 102, updates: { comment: 'c' } },
     ]);
   });
 
@@ -492,8 +492,8 @@ describe('DataWorkspace editing', () => {
     expect(copied.split('\n')).toHaveLength(3); // shot 1, station 1 (blank), shot 2
     pasteAt('data-cell-sh-1-3-length', copied);
     expect(actions.executeBatch.mock.calls[0]![0]).toEqual([
-      { type: 'update_shot', section_id: 1, shot_id: 103, updates: { length: 8.25 } },
-      { type: 'update_shot', section_id: 1, shot_id: 104, updates: { length: 6.5 } },
+      { type: 'update_shot', line_id: 1, shot_id: 103, updates: { length: 8.25 } },
+      { type: 'update_shot', line_id: 1, shot_id: 104, updates: { length: 6.5 } },
     ]);
   });
 
@@ -510,35 +510,35 @@ describe('DataWorkspace context menu and shortcuts', () => {
   it('offers Show on map / Open in Survey / Copy / Filter / Collapse', () => {
     render(<DataWorkspace />);
     fireEvent.contextMenu(screen.getByTestId('data-cell-sh-1-2-length'));
-    fireEvent.click(screen.getByText('Filter to this section'));
-    expect(useDataWorkspaceStore.getState().filters.sectionIds).toEqual([1]);
+    fireEvent.click(screen.getByText('Filter to this line'));
+    expect(useDataWorkspaceStore.getState().filters.lineIds).toEqual([1]);
 
     fireEvent.contextMenu(screen.getByTestId('data-cell-sh-1-2-length'));
     fireEvent.click(screen.getByText('Open in Survey'));
     expect(useUIStore.getState().appMode).toBe('survey');
     expect(useDataWorkspaceStore.getState().returnToData).toEqual({ rowKey: 'sh:1:102' });
-    expect(useUIStore.getState().selection).toEqual({ type: 'shot', sectionId: 1, shotId: 102 });
+    expect(useUIStore.getState().selection).toEqual({ type: 'shot', lineId: 1, shotId: 102 });
   });
 
-  it('offers Collapse section only where it works (survey order, headers on)', () => {
+  it('offers Collapse line only where it works (survey order, headers on)', () => {
     const { unmount } = render(<DataWorkspace />);
     fireEvent.contextMenu(screen.getByTestId('data-cell-sh-1-2-length'));
-    expect(screen.getByTestId('data-ctx-toggle-section')).toHaveTextContent('Collapse section');
+    expect(screen.getByTestId('data-ctx-toggle-line')).toHaveTextContent('Collapse line');
     unmount();
 
     useDataWorkspaceStore.setState({ sort: { colKey: 'length', dir: 'asc' } });
     const sorted = render(<DataWorkspace />);
     fireEvent.contextMenu(screen.getByTestId('data-cell-sh-1-2-length'));
     expect(screen.getByTestId('data-ctx-show-on-map')).toBeInTheDocument();
-    expect(screen.queryByTestId('data-ctx-toggle-section')).toBeNull();
+    expect(screen.queryByTestId('data-ctx-toggle-line')).toBeNull();
     sorted.unmount();
 
-    useDataWorkspaceStore.setState({ sort: null, showSectionHeaders: false });
+    useDataWorkspaceStore.setState({ sort: null, showLineHeaders: false });
     render(<DataWorkspace />);
     fireEvent.contextMenu(screen.getByTestId('data-cell-sh-1-2-length'));
     expect(screen.getByTestId('data-ctx-show-on-map')).toBeInTheDocument();
-    expect(screen.queryByTestId('data-ctx-toggle-section')).toBeNull();
-    expect(useDataWorkspaceStore.getState().collapsedSections).toEqual([]);
+    expect(screen.queryByTestId('data-ctx-toggle-line')).toBeNull();
+    expect(useDataWorkspaceStore.getState().collapsedLines).toEqual([]);
   });
 
   it('Alt+M shows the active row on the map', () => {
@@ -546,7 +546,7 @@ describe('DataWorkspace context menu and shortcuts', () => {
     fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-3-length'));
     fireEvent.keyDown(screen.getByTestId('data-workspace'), { key: 'm', code: 'KeyM', altKey: true });
     expect(useDataWorkspaceStore.getState().mapPaneOpen).toBe(true);
-    expect(useUIStore.getState().requestCenterOnShot).toEqual({ sectionId: 1, shotId: 103 });
+    expect(useUIStore.getState().requestCenterOnShot).toEqual({ lineId: 1, shotId: 103 });
   });
 
   it('header menu sorts, hides and adds a filter condition', () => {
@@ -594,7 +594,7 @@ describe('Header menu on a search-revealed column', () => {
 });
 
 describe('Focus requests', () => {
-  it('a first entry starts on station 0 of the first section, never on its header band', () => {
+  it('a first entry starts on station 0 of the first line, never on its header band', () => {
     render(<DataWorkspace />);
     expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:1:0');
     // In the first shown column that applies to a station row (Comment: Depth
@@ -603,7 +603,7 @@ describe('Focus requests', () => {
     expect(screen.getByTestId('data-grid-selection-overlay')).not.toHaveAttribute('data-band-focus');
   });
 
-  it("a header row's gutter is the rail only (the header content names the section); its outline spans the row", () => {
+  it("a header row's gutter is the rail only (the header content names the line); its outline spans the row", () => {
     render(<DataWorkspace />);
     const gutter = screen.getByTestId('data-grid-gutter-10');
     expect(within(gutter).queryByTestId(['data', 'row', 'name', 'sec-2'].join('-'))).toBeNull();
@@ -611,7 +611,7 @@ describe('Focus requests', () => {
     // The header content starts in the gutter, right after the rail.
     const content = screen.getByTestId('data-grid-group-content-10');
     expect(gutter.contains(content)).toBe(true);
-    expect(within(content).getByTestId('data-section-header-2')).toHaveTextContent('Branch B');
+    expect(within(content).getByTestId('data-line-header-2')).toHaveTextContent('Branch B');
     fireEvent.mouseDown(screen.getByTestId('data-grid-group-10'));
     fireEvent.mouseUp(window);
     expect(gutter).toHaveClass('sg-gutter-active');
@@ -639,26 +639,26 @@ describe('Focus requests', () => {
     expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:1:1');
   });
 
-  it('lands a section header request on the section first row while sorted, never reveals a header', () => {
+  it('lands a line header request on the line first row while sorted, never reveals a header', () => {
     useDataWorkspaceStore.setState({ sort: { colKey: 'length', dir: 'asc' } });
     useDataWorkspaceStore.getState().requestFocus({ rowKey: 'sec:2' });
     render(<DataWorkspace />);
-    const firstOfSection = rowIds().find((id) => /^data-row-(st|sh)-2-/.test(id));
-    expect(firstOfSection).toBeDefined();
+    const firstOfLine = rowIds().find((id) => /^data-row-(st|sh)-2-/.test(id));
+    expect(firstOfLine).toBeDefined();
     expect(useDataWorkspaceStore.getState().activeRowKey).toMatch(/^(st|sh):2:/);
     expect(useDataWorkspaceStore.getState().revealRowKeys).toEqual([]);
   });
 
-  it('lands a section header request on station 0 with headers off', () => {
-    useDataWorkspaceStore.setState({ showSectionHeaders: false });
+  it('lands a line header request on station 0 with headers off', () => {
+    useDataWorkspaceStore.setState({ showLineHeaders: false });
     useDataWorkspaceStore.getState().requestFocus({ rowKey: 'sec:2' });
     render(<DataWorkspace />);
     expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:2:0');
   });
 
-  it('drops a section header request when no row of the section passes the filters', () => {
+  it('drops a line header request when no row of the line passes the filters', () => {
     useDataWorkspaceStore.setState({ activeRowKey: 'st:1:1' });
-    useDataWorkspaceStore.getState().setFilters({ sectionIds: [1] });
+    useDataWorkspaceStore.getState().setFilters({ lineIds: [1] });
     useDataWorkspaceStore.getState().requestFocus({ rowKey: 'sec:3' });
     render(<DataWorkspace />);
     expect(useDataWorkspaceStore.getState().revealRowKeys).toEqual([]);
@@ -666,7 +666,7 @@ describe('Focus requests', () => {
   });
 
   it('reveals a requested row the filters hide, and drops a request for a gone row', () => {
-    useDataWorkspaceStore.setState({ collapsedSections: [3] });
+    useDataWorkspaceStore.setState({ collapsedLines: [3] });
     useDataWorkspaceStore.getState().requestFocus({ rowKey: 'sh:3:302' });
     render(<DataWorkspace />);
     expect(useDataWorkspaceStore.getState().revealRowKeys).toEqual(['sh:3:302']);
@@ -680,8 +680,8 @@ describe('Map follow and map selection', () => {
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: true, mapFollow: true });
     render(<DataWorkspace />);
-    const a = { type: 'shot' as const, sectionId: 1, shotId: 103 };
-    const b = { type: 'shot' as const, sectionId: 1, shotId: 104 };
+    const a = { type: 'shot' as const, lineId: 1, shotId: 103 };
+    const b = { type: 'shot' as const, lineId: 1, shotId: 104 };
     act(() => useUIStore.setState({ selection: a, multiSelection: [a, b] }));
     act(() => {
       vi.advanceTimersByTime(500);
@@ -700,8 +700,8 @@ describe('Map follow and map selection', () => {
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(useUIStore.getState().selection).toEqual({ type: 'shot', sectionId: 1, shotId: 102 });
-    expect(useUIStore.getState().requestPanToShot).toEqual({ sectionId: 1, shotId: 102 });
+    expect(useUIStore.getState().selection).toEqual({ type: 'shot', lineId: 1, shotId: 102 });
+    expect(useUIStore.getState().requestPanToShot).toEqual({ lineId: 1, shotId: 102 });
   });
 
   it('opening the map pane pans to the row the user is already on', () => {
@@ -719,7 +719,7 @@ describe('Map follow and map selection', () => {
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(useUIStore.getState().requestPanToShot).toEqual({ sectionId: 1, shotId: 102 });
+    expect(useUIStore.getState().requestPanToShot).toEqual({ lineId: 1, shotId: 102 });
   });
 
   const armFollow = () => {
@@ -792,15 +792,15 @@ describe('Map follow and map selection', () => {
     });
     expect(useDataWorkspaceStore.getState().mapPaneOpen).toBe(true);
     expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:1:3');
-    expect(useUIStore.getState().selection).toEqual({ type: 'station', stationRef: { section_id: 1, station_index: 3 } });
+    expect(useUIStore.getState().selection).toEqual({ type: 'station', stationRef: { line_id: 1, station_index: 3 } });
   });
 
-  it('the status bar names collapsed sections instead of reporting "Showing 0"', () => {
+  it('the status bar names collapsed lines instead of reporting "Showing 0"', () => {
     render(<DataWorkspace />);
     expect(screen.queryByTestId('data-status-collapsed')).toBeNull();
     const ids = useDataWorkspaceStore.getState();
-    act(() => ids.setCollapsedSections([1, 2, 3]));
-    expect(screen.getByTestId('data-status-collapsed')).toHaveTextContent('3 sections collapsed');
+    act(() => ids.setCollapsedLines([1, 2, 3]));
+    expect(screen.getByTestId('data-status-collapsed')).toHaveTextContent('3 lines collapsed');
     // Collapse is not a filter: no "Showing X of Y".
     expect(screen.queryByTestId('data-status-filtered')).toBeNull();
   });
@@ -815,7 +815,7 @@ describe('Map follow and map selection', () => {
     });
     fireEvent.click(screen.getByTestId('data-hover-open-in-survey-st-1-2'));
     expect(useUIStore.getState().appMode).toBe('survey');
-    expect(useUIStore.getState().selection).toEqual({ type: 'station', stationRef: { section_id: 1, station_index: 2 } });
+    expect(useUIStore.getState().selection).toEqual({ type: 'station', stationRef: { line_id: 1, station_index: 2 } });
     expect(useDataWorkspaceStore.getState().focusRequest).toBeNull();
 
     // The map pane header's path (store-only, no guard of its own).
@@ -823,13 +823,13 @@ describe('Map follow and map selection', () => {
     act(() => {
       openRowInSurvey('st:3:2');
     });
-    expect(useUIStore.getState().selection).toEqual({ type: 'station', stationRef: { section_id: 3, station_index: 2 } });
+    expect(useUIStore.getState().selection).toEqual({ type: 'station', stationRef: { line_id: 3, station_index: 2 } });
     expect(useDataWorkspaceStore.getState().focusRequest).toBeNull();
   });
 
   it('focuses the row of a selection made on the map', () => {
     render(<DataWorkspace />);
-    act(() => useUIStore.getState().setSelection({ type: 'station', stationRef: { section_id: 3, station_index: 2 } }));
+    act(() => useUIStore.getState().setSelection({ type: 'station', stationRef: { line_id: 3, station_index: 2 } }));
     expect(useDataWorkspaceStore.getState().focusRequest).toMatchObject({ rowKey: 'st:3:2' });
   });
 });
@@ -839,7 +839,7 @@ describe('Back to Data, map pane header and Open in Data', () => {
     useUIStore.setState({ appMode: 'survey' });
     useDataWorkspaceStore.setState({ returnToData: { rowKey: 'sh:1:102' } });
     render(<BackToDataChip />);
-    // The row ID the gutter shows, with the section for context.
+    // The row ID the gutter shows, with the line for context.
     expect(screen.getByTestId('back-to-data')).toHaveTextContent('Back to Data· 1:2 (Main)');
     fireEvent.click(screen.getByTestId('back-to-data'));
     expect(useUIStore.getState().appMode).toBe('data');
@@ -870,11 +870,11 @@ describe('Back to Data, map pane header and Open in Data', () => {
     expect(useDataWorkspaceStore.getState().mapPaneOpen).toBe(false);
   });
 
-  it('Open in Data filters to the section at the selected row', () => {
-    useUIStore.setState({ appMode: 'survey', selection: { type: 'shot', sectionId: 3, shotId: 302 } });
-    render(<OpenInDataButton sectionId={3} />);
+  it('Open in Data filters to the line at the selected row', () => {
+    useUIStore.setState({ appMode: 'survey', selection: { type: 'shot', lineId: 3, shotId: 302 } });
+    render(<OpenInDataButton lineId={3} />);
     fireEvent.click(screen.getByTestId('data-table-open-in-data'));
-    expect(useDataWorkspaceStore.getState().filters.sectionIds).toEqual([3]);
+    expect(useDataWorkspaceStore.getState().filters.lineIds).toEqual([3]);
     expect(useDataWorkspaceStore.getState().focusRequest).toMatchObject({ rowKey: 'sh:3:302' });
     expect(useUIStore.getState().appMode).toBe('data');
   });

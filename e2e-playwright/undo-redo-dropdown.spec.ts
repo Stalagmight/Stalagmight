@@ -36,9 +36,9 @@ function getMockUndoStack(): MockHistoryItem[] {
     },
     {
       index: 1,
-      description: 'Create section "Main Tunnel"',
+      description: 'Create line "Main Tunnel"',
       timestamp: new Date(Date.now() - 120000).toISOString(), // 2 minutes ago
-      commandType: 'create_section',
+      commandType: 'create_line',
       previewData: {
         changes: [{ field: 'Name', oldValue: '', newValue: 'Main Tunnel' }],
         additionalChanges: 0,
@@ -59,13 +59,13 @@ function getMockUndoStack(): MockHistoryItem[] {
     },
     {
       index: 3,
-      description: 'Merge stations A1 and B2',
+      description: 'Merge stations Main Tunnel / A1 and Side Passage / B2',
       timestamp: null, // Legacy entry without timestamp
       commandType: 'merge_stations',
       previewData: {
         changes: [
-          { field: 'Station A', oldValue: null, newValue: '1:0 (Main Tunnel)' },
-          { field: 'Station B', oldValue: null, newValue: '2:1 (Side Passage)' },
+          { field: 'Station A', oldValue: null, newValue: 'Main Tunnel / A1' },
+          { field: 'Station B', oldValue: null, newValue: 'Side Passage / B2' },
         ],
         additionalChanges: 0,
       },
@@ -77,9 +77,9 @@ function getMockRedoStack(): MockHistoryItem[] {
   return [
     {
       index: 0,
-      description: 'Delete section "Old Tunnel"',
+      description: 'Delete line "Old Tunnel"',
       timestamp: new Date(Date.now() - 300000).toISOString(),
-      commandType: 'delete_section',
+      commandType: 'delete_line',
       previewData: {
         changes: [{ field: 'Name', oldValue: 'Old Tunnel', newValue: '' }],
         additionalChanges: 2,
@@ -215,10 +215,14 @@ async function updateUndoRedoMockConfig(page: Page, config: Partial<MockUndoRedo
 }
 
 /**
- * Helper to create a new project with mock sections/stations.
+ * Helper to create a new project with mock lines/stations.
  * Uses data-testid selectors where available for stability.
  */
-async function createProject(page: Page, name: string): Promise<void> {
+async function createProject(
+  page: Page,
+  name: string,
+  waitForEnabledTestId: 'toolbar-undo-button' | 'toolbar-redo-button' = 'toolbar-undo-button',
+): Promise<void> {
   // Click New Project button - use data-testid or fall back to text selector
   const newProjectBtn = page.getByTestId('new-project-button').or(
     page.locator('button:has-text("New Project"), h3:has-text("New Project")').first()
@@ -248,10 +252,11 @@ async function createProject(page: Page, name: string): Promise<void> {
 
   // Wait for React to re-render with new state - use waitForFunction for reliability
   await page.waitForFunction(
-    () => {
-      const undoBtn = document.querySelector('[data-testid="toolbar-undo-button"]');
-      return undoBtn && !undoBtn.hasAttribute('disabled');
+    (testId) => {
+      const btn = document.querySelector(`[data-testid="${testId}"]`);
+      return btn && !btn.hasAttribute('disabled');
     },
+    waitForEnabledTestId,
     { timeout: 5000 }
   );
 }
@@ -531,9 +536,9 @@ test.describe('Undo/Redo History Dropdown', () => {
       const previewPopup = page.getByTestId('detail-preview-popup');
       await expect(previewPopup).toBeVisible({ timeout: 1000 });
       await expect(previewPopup).toContainText('Station A:');
-      await expect(previewPopup).toContainText('1:0 (Main Tunnel)');
+      await expect(previewPopup).toContainText('Main Tunnel / A1');
       await expect(previewPopup).toContainText('Station B:');
-      await expect(previewPopup).toContainText('2:1 (Side Passage)');
+      await expect(previewPopup).toContainText('Side Passage / B2');
 
       // Should NOT contain arrow symbol (info-only rendering)
       await expect(previewPopup).not.toContainText('→');
@@ -564,13 +569,13 @@ test.describe('Undo/Redo History Dropdown', () => {
         cfg.undoStack = [
           {
             index: 0,
-            description: 'Move section 2',
+            description: 'Move line "Main Tunnel"',
             timestamp: new Date().toISOString(),
-            commandType: 'move_section',
+            commandType: 'move_line',
             previewData: {
               changes: [
                 { field: 'Offset', oldValue: null, newValue: '5.3m NNW, 1.2m down' },
-                { field: 'Section', oldValue: null, newValue: 'Main Tunnel' },
+                { field: 'Line', oldValue: null, newValue: 'Main Tunnel' },
               ],
               additionalChanges: 0,
             },
@@ -591,7 +596,7 @@ test.describe('Undo/Redo History Dropdown', () => {
       await expect(previewPopup).toBeVisible({ timeout: 1000 });
       await expect(previewPopup).toContainText('Offset:');
       await expect(previewPopup).toContainText('5.3m NNW, 1.2m down');
-      await expect(previewPopup).toContainText('Section:');
+      await expect(previewPopup).toContainText('Line:');
       await expect(previewPopup).toContainText('Main Tunnel');
 
       // Should NOT contain arrow symbol (info-only rendering)
@@ -612,9 +617,9 @@ test.describe('Undo/Redo History Dropdown', () => {
             commandType: 'batch',
             previewData: {
               changes: [
-                { field: 'Merge stations 1:0 and 2:1', oldValue: null, newValue: '1:0 \u2194 2:1' },
-                { field: 'Update section 1 metadata', oldValue: null, newValue: '' },
-                { field: 'Delete section "Side"', oldValue: null, newValue: '' },
+                { field: 'Merge stations Main Tunnel / 0 and Side / 1', oldValue: null, newValue: 'Main Tunnel / 0 \u2194 Side / 1' },
+                { field: 'Update line "Main Tunnel" metadata', oldValue: null, newValue: '' },
+                { field: 'Delete line "Side"', oldValue: null, newValue: '' },
               ],
               additionalChanges: 0,
             },
@@ -635,12 +640,12 @@ test.describe('Undo/Redo History Dropdown', () => {
       await expect(previewPopup).toBeVisible({ timeout: 1000 });
 
       // Should show each sub-command description as header
-      await expect(previewPopup).toContainText('Merge stations 1:0 and 2:1');
-      await expect(previewPopup).toContainText('Update section 1 metadata');
-      await expect(previewPopup).toContainText('Delete section "Side"');
+      await expect(previewPopup).toContainText('Merge stations Main Tunnel / 0 and Side / 1');
+      await expect(previewPopup).toContainText('Update line "Main Tunnel" metadata');
+      await expect(previewPopup).toContainText('Delete line "Side"');
 
       // First item has details on a new line below the description
-      await expect(previewPopup).toContainText('1:0 \u2194 2:1');
+      await expect(previewPopup).toContainText('Main Tunnel / 0 \u2194 Side / 1');
     });
 
     test('detail preview shows "No details" for defensive null previewData', async ({ page }) => {
@@ -1213,5 +1218,246 @@ test.describe('Undo/Redo Happy Path - Stack Mutation', () => {
     const callsAfterRedo = await getUndoRedoCalls(page);
     expect(callsAfterRedo).toHaveLength(2);
     expect(callsAfterRedo[1]).toEqual({ cmd: 'redo', index: 0 });
+  });
+});
+
+test.describe('Opposite-Direction Shortcuts (#841 U5)', () => {
+  test('Ctrl+Y and Ctrl+Shift+Z in open Undo menu with empty redo stack do nothing and show no error', async ({ page }) => {
+    await setupTauriMocks(page);
+    await page.goto('/');
+    await extendMocksWithUndoRedo(page, {
+      canUndo: true,
+      canRedo: false,
+      undoStack: getMockUndoStack().slice(0, 1),
+      redoStack: [],
+      mutating: true,
+    });
+    await createProject(page, 'U5 Undo Menu Empty Redo');
+
+    const undoButton = page.getByTestId('toolbar-undo-button');
+    const dropdown = page.getByTestId('toolbar-undo-button-dropdown');
+
+    await undoButton.hover();
+    await expect(dropdown).toBeVisible({ timeout: 1000 });
+    await undoButton.focus();
+
+    await page.keyboard.press('Control+Y');
+    await page.keyboard.press('Control+Shift+Z');
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
+
+    expect(await getUndoRedoCalls(page)).toEqual([]);
+    await expect(page.getByTestId('error-dialog')).not.toBeVisible();
+    await expect(dropdown).toBeVisible();
+  });
+
+  test('Ctrl+Z in open Redo menu with empty undo stack does nothing and show no error', async ({ page }) => {
+    await setupTauriMocks(page);
+    await page.goto('/');
+    await extendMocksWithUndoRedo(page, {
+      canUndo: false,
+      canRedo: true,
+      undoStack: [],
+      redoStack: getMockRedoStack(),
+      mutating: true,
+    });
+    await createProject(page, 'U5 Redo Menu Empty Undo', 'toolbar-redo-button');
+
+    const redoButton = page.getByTestId('toolbar-redo-button');
+    const dropdown = page.getByTestId('toolbar-redo-button-dropdown');
+
+    await redoButton.hover();
+    await expect(dropdown).toBeVisible({ timeout: 1000 });
+    await redoButton.focus();
+
+    await page.keyboard.press('Control+Z');
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
+
+    expect(await getUndoRedoCalls(page)).toEqual([]);
+    await expect(page.getByTestId('error-dialog')).not.toBeVisible();
+    await expect(dropdown).toBeVisible();
+  });
+
+  test('Ctrl+Y in open Undo menu with both stacks populated redoes and refreshes Undo menu', async ({ page }) => {
+    await setupTauriMocks(page);
+    await page.goto('/');
+    await extendMocksWithUndoRedo(page, {
+      undoStack: getMockUndoStack().slice(0, 1),
+      redoStack: getMockRedoStack(),
+      mutating: true,
+    });
+    await createProject(page, 'U5 Both Stacks Redo');
+
+    const undoButton = page.getByTestId('toolbar-undo-button');
+    const dropdown = page.getByTestId('toolbar-undo-button-dropdown');
+
+    await undoButton.hover();
+    await expect(dropdown).toBeVisible({ timeout: 1000 });
+    await undoButton.focus();
+
+    await page.keyboard.press('Control+Y');
+
+    // Redone item moves to the top of the open Undo menu
+    await expect(page.getByTestId('toolbar-undo-button-item-0')).toContainText('Delete line "Old Tunnel"', { timeout: 2000 });
+    await expect(dropdown).toBeVisible();
+    expect(await getUndoRedoCalls(page)).toEqual([{ cmd: 'redo', index: 0 }]);
+    await expect(page.getByTestId('error-dialog')).not.toBeVisible();
+  });
+
+  test('Ctrl+Y failure in open Undo menu reports Redo failed with redo item details', async ({ page }) => {
+    await setupTauriMocks(page);
+    await page.goto('/');
+    await extendMocksWithUndoRedo(page, {
+      canUndo: true,
+      canRedo: true,
+      undoStack: getMockUndoStack().slice(0, 1),
+      redoStack: getMockRedoStack(),
+      mutating: false,
+    });
+    await createProject(page, 'U5 Both Stacks Redo Error');
+
+    // Make redo fail while undo remains healthy
+    await page.evaluate(() => {
+      const originalInvoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke;
+      (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'redo') {
+          return { success: false, warnings: [], error: 'Simulated redo failure' };
+        }
+        return originalInvoke(cmd, args);
+      };
+    });
+
+    const undoChevron = page.getByTestId('undo-chevron');
+    const dropdown = page.getByTestId('toolbar-undo-button-dropdown');
+
+    // Open via chevron click (not hover) so the ErrorDialog backdrop does not
+    // dismiss the dropdown via mouseleave, exercising Escape precedence with both open.
+    await undoChevron.click();
+    await expect(dropdown).toBeVisible({ timeout: 1000 });
+
+    await page.keyboard.press('Control+Y');
+
+    const errorDialog = page.getByTestId('error-dialog');
+    await expect(errorDialog).toBeVisible({ timeout: 2000 });
+    await expect(errorDialog).toContainText('Redo failed');
+    await expect(errorDialog).toContainText('Failed to redo action: "Delete line "Old Tunnel""');
+    await expect(errorDialog).toContainText('Simulated redo failure');
+    await expect(errorDialog).toContainText('delete_line');
+    await expect(errorDialog).not.toContainText('Undo failed');
+    await expect(errorDialog).not.toContainText('Update shot length to 15.5m');
+
+    // First Escape closes the error dialog cleanly (no deadlock with the open dropdown underneath);
+    // second Escape closes the dropdown itself.
+    await page.keyboard.press('Escape');
+    await expect(errorDialog).not.toBeVisible({ timeout: 2000 });
+    await expect(dropdown).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dropdown).not.toBeVisible({ timeout: 2000 });
+  });
+});
+
+test.describe('Undo/Redo History Arrow Target Geometry and Edge Clicks', () => {
+  test.beforeEach(async ({ page }) => {
+    await setupTauriMocks(page);
+    await page.goto('/');
+    await extendMocksWithUndoRedo(page, {
+      canUndo: true,
+      canRedo: true,
+      undoStack: getMockUndoStack(),
+      redoStack: getMockRedoStack(),
+    });
+    await createProject(page, 'History Arrow Target Test');
+  });
+
+  test('chevron target reaches full button height and right edge in normal and condensed modes', async ({ page }) => {
+    const assertFlushGeometry = async (buttonTestId: string, chevronTestId: string) => {
+      const buttonBox = await page.getByTestId(buttonTestId).boundingBox();
+      const chevronBox = await page.getByTestId(chevronTestId).boundingBox();
+      expect(buttonBox).not.toBeNull();
+      expect(chevronBox).not.toBeNull();
+      if (!buttonBox || !chevronBox) return;
+
+      expect(Math.abs(chevronBox.y - buttonBox.y)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs((chevronBox.y + chevronBox.height) - (buttonBox.y + buttonBox.height))).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(chevronBox.height - buttonBox.height)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs((chevronBox.x + chevronBox.width) - (buttonBox.x + buttonBox.width))).toBeLessThanOrEqual(0.5);
+      expect(chevronBox.width).toBeGreaterThanOrEqual(16);
+    };
+
+    await assertFlushGeometry('toolbar-undo-button', 'undo-chevron');
+    await assertFlushGeometry('toolbar-redo-button', 'redo-chevron');
+
+    // Also verify at a narrow viewport where history condenses to icon-only + compact padding.
+    await page.setViewportSize({ width: 700, height: 800 });
+    await expect(page.getByTestId('toolbar-undo-button')).not.toContainText('Undo');
+    await expect(page.getByTestId('toolbar-redo-button')).not.toContainText('Redo');
+    await assertFlushGeometry('toolbar-undo-button', 'undo-chevron');
+    await assertFlushGeometry('toolbar-redo-button', 'redo-chevron');
+  });
+
+  test('clicking right edge, top edge, and bottom edge of Undo/Redo chevron opens history without executing action', async ({ page }) => {
+    const checkEdgeClicks = async (buttonTestId: string, chevronTestId: string, dropdownTestId: string) => {
+      const buttonBox = await page.getByTestId(buttonTestId).boundingBox();
+      const chevronBox = await page.getByTestId(chevronTestId).boundingBox();
+      expect(buttonBox).not.toBeNull();
+      expect(chevronBox).not.toBeNull();
+      if (!buttonBox || !chevronBox) return;
+
+      const edgePoints = [
+        // Right edge of the button itself (where outer button padding used to trigger Undo/Redo)
+        { label: 'right edge', x: buttonBox.x + buttonBox.width - 1, y: buttonBox.y + buttonBox.height / 2 },
+        // Top edge of the button directly above the arrow icon
+        { label: 'top edge', x: chevronBox.x + chevronBox.width / 2, y: buttonBox.y + 1 },
+        // Bottom edge of the button directly below the arrow icon
+        { label: 'bottom edge', x: chevronBox.x + chevronBox.width / 2, y: buttonBox.y + buttonBox.height - 1 },
+      ];
+
+      for (const pt of edgePoints) {
+        await page.mouse.click(pt.x, pt.y);
+        await expect(page.getByTestId(dropdownTestId), `${buttonTestId} ${pt.label}`).toBeVisible({ timeout: 2000 });
+        expect(await getUndoRedoCalls(page), `${buttonTestId} ${pt.label} must not execute action`).toHaveLength(0);
+        // Dismiss cleanly before the next edge click
+        await page.keyboard.press('Escape');
+        await expect(page.getByTestId(dropdownTestId)).toBeHidden({ timeout: 2000 });
+      }
+    };
+
+    await checkEdgeClicks('toolbar-undo-button', 'undo-chevron', 'toolbar-undo-button-dropdown');
+    await checkEdgeClicks('toolbar-redo-button', 'redo-chevron', 'toolbar-redo-button-dropdown');
+
+    // Also verify condensed/compact right-edge click opens history without undoing.
+    await page.setViewportSize({ width: 700, height: 800 });
+    await expect(page.getByTestId('toolbar-undo-button')).not.toContainText('Undo');
+    await checkEdgeClicks('toolbar-undo-button', 'undo-chevron', 'toolbar-undo-button-dropdown');
+
+    // Clicking the label/icon side of the Undo button still executes a single undo.
+    const undoBox = await page.getByTestId('toolbar-undo-button').boundingBox();
+    expect(undoBox).not.toBeNull();
+    if (undoBox) {
+      await page.mouse.click(undoBox.x + 10, undoBox.y + undoBox.height / 2);
+      await page.waitForFunction(
+        () => ((window as unknown as { __UNDO_REDO_CALLS__?: Array<{ cmd: string }> }).__UNDO_REDO_CALLS__ ?? []).length === 1,
+        { timeout: 2000 },
+      );
+      const calls = await getUndoRedoCalls(page);
+      expect(calls[0]).toEqual({ cmd: 'undo', index: 0 });
+    }
+  });
+
+  test('toolbar button width remains stable when chevron visibility changes', async ({ page }) => {
+    const undoButton = page.getByTestId('toolbar-undo-button');
+    const redoButton = page.getByTestId('toolbar-redo-button');
+    const initialUndoWidth = (await undoButton.boundingBox())!.width;
+    const initialRedoWidth = (await redoButton.boundingBox())!.width;
+
+    // Toggle canUndo/canRedo off via store: chevrons hide, widths stay identical.
+    await page.evaluate(() => {
+      const store = (window as unknown as { __E2E_TEST__: { projectStore: { setState: (s: Record<string, unknown>) => void } } }).__E2E_TEST__.projectStore;
+      store.setState({ canUndo: false, canRedo: false });
+    });
+    await expect(page.getByTestId('undo-chevron')).toHaveCSS('visibility', 'hidden');
+    await expect(page.getByTestId('redo-chevron')).toHaveCSS('visibility', 'hidden');
+
+    expect((await undoButton.boundingBox())!.width).toBeCloseTo(initialUndoWidth, 1);
+    expect((await redoButton.boundingBox())!.width).toBeCloseTo(initialRedoWidth, 1);
   });
 });

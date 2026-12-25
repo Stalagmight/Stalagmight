@@ -2,10 +2,10 @@ import { test, expect, type Page } from './fixtures/coverage';
 import {
   setupMockedPage,
   createProject,
-  seedProjectWithSections,
+  seedProjectWithLines,
   waitForMapReady,
   waitForNoDialogs,
-  type SectionSeed,
+  type LineSeed,
 } from './helpers/app';
 
 /**
@@ -17,7 +17,7 @@ import {
  *   (`data-grid-header-<colKey>`, DATA_GRID_PREFIX).
  * - Cell highlights render as `<mark>` inside the cell (MATCH_MARK).
  * The toolbar's own test ids are stable: `data-find-*`, `data-replace-*`,
- * `data-filter-*`, `data-sections-*`, `data-columns-*`, `data-chip-*`,
+ * `data-filter-*`, `data-lines-*`, `data-columns-*`, `data-chip-*`,
  * `data-sort-*`.
  */
 
@@ -37,7 +37,7 @@ const many = (n: number, at: Record<number, string>, lengthOf = (i: number) => 5
   Array.from({ length: n }, (_, i) => shot(lengthOf(i), at[i] ?? null));
 
 /** Four shot comments contain "sump" (one capitalised); the last sits far down the table. */
-const sections: SectionSeed[] = [
+const lines: LineSeed[] = [
   { name: 'Main', direction: 'in', shots: many(30, { 0: 'sump entrance', 3: 'dry passage' }) },
   { name: 'Side', direction: 'in', shots: many(5, { 2: 'Sump pool' }, () => 40) },
   { name: 'Deep', direction: 'in', shots: many(40, { 10: 'sump two', 38: 'deep sump' }) },
@@ -46,7 +46,7 @@ const sections: SectionSeed[] = [
 async function openData(page: Page): Promise<void> {
   await setupMockedPage(page);
   await createProject(page, 'Data Search');
-  await seedProjectWithSections(page, sections);
+  await seedProjectWithLines(page, lines);
   await waitForMapReady(page);
   await waitForNoDialogs(page);
   await page.getByTestId('mode-data').click();
@@ -61,10 +61,10 @@ async function find(page: Page, query: string): Promise<void> {
 
 async function shotComments(page: Page): Promise<(string | null)[]> {
   return page.evaluate(() => {
-    const e2e = (window as unknown as { __E2E_TEST__: { projectStore: { getState: () => { project: { sections: { shots: { comment?: string | null }[] }[] } } } } }).__E2E_TEST__;
+    const e2e = (window as unknown as { __E2E_TEST__: { projectStore: { getState: () => { project: { lines: { shots: { comment?: string | null }[] }[] } } } } }).__E2E_TEST__;
     return e2e.projectStore
       .getState()
-      .project.sections.flatMap((s) => s.shots.map((x) => x.comment ?? null))
+      .project.lines.flatMap((s) => s.shots.map((x) => x.comment ?? null))
       .filter((c) => c !== null);
   });
 }
@@ -136,11 +136,11 @@ test.describe('Data workspace - find / replace', () => {
   });
 
   test('searching all rows shows a filtered-out match, marked as revealed', async ({ page }) => {
-    await page.getByTestId('data-sections-button').click();
-    await page.getByTestId('data-sections-search').fill('Side');
-    await page.locator('[data-testid^="data-sections-only-"]').first().click();
+    await page.getByTestId('data-lines-button').click();
+    await page.getByTestId('data-lines-search').fill('Side');
+    await page.locator('[data-testid^="data-lines-only-"]').first().click();
     await page.keyboard.press('Escape');
-    await expect(page.getByTestId('data-chip-sections')).toHaveText(/Sections: Side/);
+    await expect(page.getByTestId('data-chip-lines')).toHaveText(/Lines: Side/);
     await find(page, 'deep sump');
     await expect(page.getByTestId('data-find-count')).toHaveText('No results');
     await page.getByTestId('data-find-options').click();

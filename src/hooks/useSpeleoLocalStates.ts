@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSpeleoStore } from '../store/speleoStore';
+import { normalizeEndpoint } from '../utils/speleoEndpoint';
 import {
   fetchSpeleoLocalStates,
   type SpeleoLocalStateMap,
@@ -28,15 +30,21 @@ export interface SpeleoLocalStatesResult {
  *
  * Failure is non-fatal by design: `states` stays empty and `failed` goes true, so a
  * list simply renders without accents instead of breaking. Re-runs only when the id
- * SET changes (order and duplicates are normalised away) or when `reload` is
+ * SET changes (order and duplicates are normalised away), when the SpeleoDB session
+ * changes (`lock_claimed_here` is the signed-in account's claim, so the previous
+ * account's answer must not label the next one's locks), or when `reload` is
  * called, so a re-render with a fresh array literal does not re-issue the call.
  */
 export function useSpeleoLocalStates(projectIds: string[]): SpeleoLocalStatesResult {
   // Stable identity for the id SET: the effect keys off this string, so a new array
   // holding the same ids does not refetch.
   const key = useMemo(() => [...new Set(projectIds)].sort().join(','), [projectIds]);
+  const server = useSpeleoStore((s) =>
+    s.session?.loggedIn && s.session.endpoint ? normalizeEndpoint(s.session.endpoint) : '');
   // Bumped by `reload` to re-run the effect for an unchanged key.
   const [nonce, setNonce] = useState(0);
+  const session = useSpeleoStore((s) => s.sessionGeneration);
+  const readFor = useRef(session);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   const [result, setResult] = useState<Omit<SpeleoLocalStatesResult, 'reload'>>({
     states: {},
@@ -59,8 +67,12 @@ export function useSpeleoLocalStates(projectIds: string[]): SpeleoLocalStatesRes
     //
     // The previous map is kept rather than cleared: consumers that gate on `loaded`
     // never see it, and the one that does not (the recents accent) holds its last
-    // known accents for a frame instead of flickering them off and on.
-    setResult((prev) => (prev.loaded ? { ...prev, loaded: false, failed: false } : prev));
+    // known accents for a frame instead of flickering them off and on. Not across a
+    // change of account: a claim it reports is somebody else's.
+    const accountMoved = readFor.current !== session;
+    readFor.current = session;
+    setResult((prev) => (accountMoved ? { states: {}, loaded: false, failed: false }
+      : prev.loaded ? { ...prev, loaded: false, failed: false } : prev));
     let cancelled = false;
     void (async () => {
       try {
@@ -75,7 +87,7 @@ export function useSpeleoLocalStates(projectIds: string[]): SpeleoLocalStatesRes
     return () => {
       cancelled = true;
     };
-  }, [key, nonce]);
+  }, [key, nonce, server, session]);
 
   return useMemo(() => ({ ...result, reload }), [result, reload]);
 }

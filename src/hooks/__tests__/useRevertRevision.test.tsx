@@ -90,7 +90,6 @@ beforeEach(() => {
   });
   useProjectStore.setState({
     refreshProjectState: vi.fn(async () => {}),
-    checkProjectIntegrity: vi.fn(async () => []),
     saveProject: vi.fn(async () => ({ success: true }) as never),
     isDirty: false,
   });
@@ -148,12 +147,12 @@ describe('useRevertRevision - the swapped tree owns no stale entity refs (#258)'
     // the only thing that resets these - so `clearSelection` was the whole reset and
     // merge/comment/measure refs survived. #258 is what makes that dangerous: two
     // `.stalx` under one project are independent databases with independently assigned
-    // section ids, so a picker answer can swap in a DIFFERENT survey whose ids collide,
+    // line ids, so a picker answer can swap in a DIFFERENT survey whose ids collide,
     // and a half-armed merge would resolve its endpoint against the wrong station.
     useUIStore.setState({
-      mergeStationA: { section_id: 1, station_index: 0 },
+      mergeStationA: { line_id: 1, station_index: 0 },
       mergeStationB: null,
-      commentTarget: { sectionId: 1, shotId: 7 } as never,
+      commentTarget: { lineId: 1, shotId: 7 } as never,
     });
     ipc({
       speleodb_start_editing: ok({ kind: 'editing' }),
@@ -218,7 +217,7 @@ describe('useRevertRevision - refusing before it takes anything', () => {
     useProjectStore.setState({ isDirty: true });
     ipc({});
 
-    const outcome = await run({ discardLocal: true });
+    const outcome = await run({ discardLocal: { expected: null } });
 
     expect(outcome).toEqual({ kind: 'unsaved_local' });
     expect(issued()).toEqual([]);
@@ -231,6 +230,19 @@ describe('useRevertRevision - refusing before it takes anything', () => {
 
     expect(outcome).toEqual({ kind: 'locked_by', email: 'other@x' });
     expect(issued()).toEqual(['speleodb_start_editing']);
+  });
+
+  // #840 S3: our own address is no other editor for the dialog to name. The notice
+  // behind it says whose lock it is.
+  it('never names this account as the editor in the way', async () => {
+    useSpeleoStore.setState({ session: { loggedIn: true, userEmail: 'me@x', endpoint: null } });
+    ipc({ speleodb_start_editing: ok({ kind: 'locked_by', email: 'ME@x' }) });
+
+    const outcome = await run();
+
+    expect(outcome).toEqual({ kind: 'lock_failed' });
+    expect(issued()).not.toContain('speleodb_release_lock_acquired_here');
+    expect(issued()).not.toContain('speleodb_restore_revision');
   });
 
   it('reports a divergence and unwinds nothing (the backend released its own lock)', async () => {
@@ -329,7 +341,7 @@ describe('useRevertRevision - unwinding a failed restore', () => {
       speleodb_restore_revision: rejects({ message: 'offline' }),
     });
 
-    const outcome = await run({ discardLocal: true });
+    const outcome = await run({ discardLocal: { expected: null } });
 
     expect(outcome).toMatchObject({ kind: 'restore_failed', lockHeld: true });
     expect(issued()).not.toContain('speleodb_done');

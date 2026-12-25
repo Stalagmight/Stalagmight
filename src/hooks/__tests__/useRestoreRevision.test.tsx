@@ -5,7 +5,7 @@
  *
  * #258 is what makes a leftover plan dangerous here specifically: two `.stalx` under
  * one SpeleoDB project are independent SQLite databases with independently assigned
- * section ids, so a restore can swap in a survey whose ids collide with the old one by
+ * line ids, so a restore can swap in a survey whose ids collide with the old one by
  * construction. A pin or anchor that survives the swap silently renames itself onto
  * whatever station holds that id in the new tree.
  */
@@ -44,7 +44,6 @@ beforeEach(() => {
   useGasPlanStore.getState().reset();
   useProjectStore.setState({
     refreshProjectState: vi.fn(async () => {}),
-    checkProjectIntegrity: vi.fn(async () => []),
     isDirty: true,
   });
   useSpeleoStore.setState({
@@ -60,7 +59,7 @@ describe('useRestoreRevision resets the gas-plan store (#345)', () => {
     // #345 says survives today: `useGasPlanStore.reset()` has exactly one production
     // caller (`applyDisplaySettings`), reached only from `loadProject`/`createProject`,
     // never from this in-place swap.
-    useGasPlanStore.getState().setEndpoint({ section_id: 1, station_index: 2 });
+    useGasPlanStore.getState().setEndpoint({ line_id: 1, station_index: 2 });
     useGasPlanStore.getState().setPushyAck(true);
     useGasPlanStore.setState({
       loadedPlanId: 7,
@@ -74,7 +73,7 @@ describe('useRestoreRevision resets the gas-plan store (#345)', () => {
       },
       anchoredPins: {
         origin: null,
-        endpoint: { section_id: 1, station_index: 2 },
+        endpoint: { line_id: 1, station_index: 2 },
         waypoints: [],
         markedPoints: [],
         stageDropOverrides: [],
@@ -104,7 +103,7 @@ describe('useRestoreRevision resets the gas-plan store (#345)', () => {
       useSpeleoStore.setState({ remoteProjectId: 'p2' });
       return RESTORED;
     });
-    useGasPlanStore.getState().setEndpoint({ section_id: 1, station_index: 2 });
+    useGasPlanStore.getState().setEndpoint({ line_id: 1, station_index: 2 });
 
     const { result } = renderHook(() => useRestoreRevision());
     let applied = true;
@@ -113,7 +112,7 @@ describe('useRestoreRevision resets the gas-plan store (#345)', () => {
     });
 
     expect(applied).toBe(false);
-    expect(useGasPlanStore.getState().endpoint).toEqual({ section_id: 1, station_index: 2 });
+    expect(useGasPlanStore.getState().endpoint).toEqual({ line_id: 1, station_index: 2 });
     expect(useProjectStore.getState().refreshProjectState).not.toHaveBeenCalled();
   });
 });
@@ -183,5 +182,28 @@ describe('useRestoreRevision late replies', () => {
     invokeIpcMock.mockRejectedValue(SESSION_MOVED);
     expect(await settle()).toEqual({ thrown: SESSION_MOVED });
     expect(useProjectStore.getState().refreshProjectState).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A Restore (and so a Revert, whose upload follows it) keeps its edit session
+ * through the in-place swap: the backend carries the bound claim, and the frontend
+ * reconciles through `applySpeleoTreeReplacement` only. A `loadProject` here would
+ * be a project switch whose `cancel_loading` moves the backend's session on and
+ * ends that edit session, so the Revert's upload would find nothing to upload
+ * under (the fuzzer's model did exactly that: farm finding R3-same-account-
+ * overwrite, seed 950443, and sdbdemo2 issue 1 for the other in-place reloads).
+ * A guard: this held before the finding, and must go on holding.
+ */
+describe('useRestoreRevision reconciles in place, never through a project switch', () => {
+  it('calls neither loadProject nor cancel_loading', async () => {
+    const loadProject = vi.fn(async () => ({ success: true }));
+    useProjectStore.setState({ loadProject });
+
+    await run();
+
+    expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_restore_revision', expect.anything());
+    expect(loadProject).not.toHaveBeenCalled();
+    expect(invokeIpcMock.mock.calls.map(([cmd]) => cmd)).not.toContain('cancel_loading');
   });
 });

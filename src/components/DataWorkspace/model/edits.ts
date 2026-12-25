@@ -115,7 +115,7 @@ function shotCommands(row: ShotRow, cells: DataCellEdit[], ctx: DataModelCtx): B
   if (creditCells.length > 0) {
     const credit = shotCredit(ctx, row);
     const edit = creditEditForCells(credit ? { credit } : {}, creditCells);
-    if (edit) out.push({ type: 'edit_shot_credit', targets: { type: 'shots', shots: [[row.sectionId, row.shotId]] }, edit });
+    if (edit) out.push({ type: 'edit_shot_credit', targets: { type: 'shots', shots: [[row.lineId, row.shotId]] }, edit });
   }
 
   const fieldEdits = cells.flatMap((e) => {
@@ -129,14 +129,14 @@ function shotCommands(row: ShotRow, cells: DataCellEdit[], ctx: DataModelCtx): B
   if ('comment' in updates && (updates.comment ?? null) === (ctx.data.shotComments.get(row.g) ?? null)) delete updates.comment;
   if ('kind' in updates && updates.kind === shotKindOf(ctx, row)) delete updates.kind;
   if (Object.keys(updates).length > 0) {
-    out.push({ type: 'update_shot', section_id: row.sectionId, shot_id: row.shotId, updates });
+    out.push({ type: 'update_shot', line_id: row.lineId, shot_id: row.shotId, updates });
   }
   return out;
 }
 
 function stationCommands(row: StationRow, cells: Map<DataColumnKey, DataCellEdit>, ctx: DataModelCtx): BatchCommand[] {
   const out: BatchCommand[] = [];
-  const station_ref = { section_id: row.sectionId, station_index: row.stationIndex };
+  const station_ref = { line_id: row.lineId, station_index: row.stationIndex };
   const comment = cells.get('comment');
   if (comment) {
     const next = typeof comment.value === 'string' && comment.value.trim() !== '' ? comment.value : null;
@@ -146,11 +146,8 @@ function stationCommands(row: StationRow, cells: Map<DataColumnKey, DataCellEdit
   }
   const name = cells.get('name');
   if (name) {
-    // Compared as the backend will store it (controls and bidi marks dropped,
-    // trimmed, clamped): an edit that only differs in what gets stripped is no
-    // edit, and must not cost an undo step or mark the project dirty.
     const next = typeof name.value === 'string' ? sanitizeStationName(name.value) : null;
-    if (next !== (ctx.data.stationNames.get(row.g) ?? null)) {
+    if (next && next !== ctx.data.stationNames.get(row.g)) {
       out.push({ type: 'set_station_name', station_ref, name: next });
     }
   }

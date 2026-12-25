@@ -49,7 +49,7 @@ function persistingBackend(command: string, args?: Record<string, unknown>) {
     if (args.tintMode) p.data_workspace_tint_mode = args.tintMode as string;
     if (args.mapPaneOpen !== undefined) p.data_workspace_map_pane_open = args.mapPaneOpen as boolean;
     if (args.mapPaneWidth !== undefined) p.data_workspace_map_pane_width = args.mapPaneWidth as number;
-    if (args.sectionHeaders !== undefined) p.data_workspace_section_headers = args.sectionHeaders as boolean;
+    if (args.lineHeaders !== undefined) p.data_workspace_line_headers = args.lineHeaders as boolean;
   }
   return Promise.resolve(undefined);
 }
@@ -93,7 +93,7 @@ describe('useDataWorkspaceViewPersistence', () => {
         data_workspace_tint_mode: 'depth',
         data_workspace_map_pane_open: true,
         data_workspace_map_pane_width: 600,
-        data_workspace_section_headers: false,
+        data_workspace_line_headers: false,
       }),
     });
     renderHook(() => useDataWorkspaceViewPersistence());
@@ -102,13 +102,13 @@ describe('useDataWorkspaceViewPersistence', () => {
       viewLoaded: true,
       // Completed and kept in shape: Length joins the shot-only block, after
       // the columns before it.
-      columnOrder: ['comment', 'type', 'section', 'name', 'length', ...defaultOrderWithout('comment', 'type', 'section', 'name', 'length')],
+      columnOrder: ['comment', 'type', 'line', 'name', 'length', ...defaultOrderWithout('comment', 'type', 'line', 'name', 'length')],
       hiddenColumns: ['x'],
       columnWidths: { comment: 300 },
       tintMode: 'depth',
       mapPaneOpen: true,
       mapPaneWidth: 600,
-      showSectionHeaders: false,
+      showLineHeaders: false,
     });
     await advance(1000);
     expect(saves()).toHaveLength(0);
@@ -143,7 +143,7 @@ describe('useDataWorkspaceViewPersistence', () => {
     expect(view().mapPaneWidth).toBe(MAP_PANE_MAX_WIDTH);
     // Unknown keys and repeats dropped, then completed and constrained: a
     // shot-only Length dragged before the identity columns rejoins its block.
-    expect(view().columnOrder).toEqual(['type', 'section', 'name', 'length', ...defaultOrderWithout('type', 'section', 'name', 'length')]);
+    expect(view().columnOrder).toEqual(['type', 'line', 'name', 'length', ...defaultOrderWithout('type', 'line', 'name', 'length')]);
     expect(view().columnWidths).toEqual({ comment: 250, runaway: 2000, sliver: 40 });
     expect(view().hiddenColumns).toEqual([...DATA_DEFAULT_HIDDEN]);
   });
@@ -166,7 +166,7 @@ describe('useDataWorkspaceViewPersistence', () => {
     // What the grid saved before: every column, Issues first, the station
     // Depth between Depth out and Left, Links before Comment, the credit last.
     const old = [
-      'issues', 'type', 'section', 'name', 'fromTo', 'length', 'azimuth', 'azimuth_in', 'azimuth_out', 'inclination',
+      'issues', 'type', 'line', 'name', 'fromTo', 'length', 'azimuth', 'azimuth_in', 'azimuth_out', 'inclination',
       'pitch_in', 'pitch_out', 'depth_in', 'depth_out', 'depth', 'left', 'right', 'up', 'down', 'kind', 'links',
       'comment', 'x', 'y', 'lat', 'long', 'temperature', 'surveyors', 'explorers', 'date',
     ];
@@ -178,11 +178,11 @@ describe('useDataWorkspaceViewPersistence', () => {
   });
 
   it('loads a hand-edited order with the comment inside the block in shape', () => {
-    const order = ['type', 'section', 'name', 'fromTo', 'length', 'comment', ...defaultOrderWithout('type', 'section', 'name', 'fromTo', 'length', 'comment')];
+    const order = ['type', 'line', 'name', 'fromTo', 'length', 'comment', ...defaultOrderWithout('type', 'line', 'name', 'fromTo', 'length', 'comment')];
     useProjectStore.setState({ config: configWith({ data_workspace_column_order: order }) });
     renderHook(() => useDataWorkspaceViewPersistence());
     // Two shot columns before it, many after: it snaps to the near edge, before the block.
-    expect(view().columnOrder).toEqual(['type', 'section', 'name', 'comment', 'fromTo', 'length', ...defaultOrderWithout('type', 'section', 'name', 'comment', 'fromTo', 'length')]);
+    expect(view().columnOrder).toEqual(['type', 'line', 'name', 'comment', 'fromTo', 'length', ...defaultOrderWithout('type', 'line', 'name', 'comment', 'fromTo', 'length')]);
   });
 
   it('keeps an empty hidden list as "show all"', () => {
@@ -213,7 +213,7 @@ describe('useDataWorkspaceViewPersistence', () => {
       tintMode: 'depth',
       mapPaneOpen: true,
       mapPaneWidth: 700,
-      sectionHeaders: true,
+      lineHeaders: true,
     });
     // Published into the cached config before the IPC settles...
     const panels = useProjectStore.getState().config!.panels;
@@ -228,8 +228,8 @@ describe('useDataWorkspaceViewPersistence', () => {
     useProjectStore.setState({ config: configWith() });
     renderHook(() => useDataWorkspaceViewPersistence());
 
-    act(() => view().setShowSectionHeaders(false));
-    act(() => view().setShowSectionHeaders(true));
+    act(() => view().setShowLineHeaders(false));
+    act(() => view().setShowLineHeaders(true));
     await advance(1000);
     expect(saves()).toHaveLength(0);
   });

@@ -8,8 +8,7 @@
  * it from `TOAST_KEYS`.
  */
 export const TOAST_KEYS = {
-  // Integrity / undo-redo
-  INTEGRITY_REPAIR: 'integrity-repair',
+  // Edits / undo-redo
   EDIT_DISABLED: 'edit-disabled',
   /** Catch-all for a command failure no specific handler claims (docs/notifications.md). */
   COMMAND_FAILED: 'command-failed',
@@ -30,6 +29,12 @@ export const TOAST_KEYS = {
    * (#737). One toast lists every closure the delete removed.
    */
   CLOSURE_REMOVED: 'closure-removed',
+  /**
+   * What an action did to station names on its own (RS 7): the letters rule L
+   * gave, archived stations it brought back, loop closure ends that show their
+   * own name again. One toast per action.
+   */
+  STATION_IDENTITIES: 'station-identities',
   GEOMETRY_COMPUTE_FAILED: 'geometry-compute-failed',
   ANCHORED_IDS_ERROR: 'anchored-ids-error',
   MOVE_COMMENT_EMPTY: 'move-comment-empty',
@@ -40,6 +45,10 @@ export const TOAST_KEYS = {
   SPELEODB_OPEN_REMOTE_ERROR: 'speleodb-open-remote-error',
   /** A cached SpeleoDB copy opened read-only because there is no usable session. */
   SPELEODB_READ_ONLY_OPEN: 'speleodb-read-only-open',
+  /** A cached SpeleoDB copy opened offline (unreachable, or SpeleoDB has a newer
+      revision whose download did not finish). Dismissed once a download replaces
+      the copy (`applySpeleoTreeReplacement`). */
+  SPELEODB_OFFLINE_OPEN: 'speleodb-offline-open',
   /** The outcome of removing a downloaded SpeleoDB copy from the home screen. */
   SPELEODB_CACHED_COPY: 'speleodb-cached-copy',
   RENAME: 'rename',
@@ -50,8 +59,8 @@ export const TOAST_KEYS = {
   DATA_TABLE_DELETE: 'data-table-delete',
   DATA_TABLE_VIEW_SAVE: 'data-table-view-save',
   MAP_PALETTE_SAVE: 'map-palette-save',
-  NEW_SECTION_VIEW_SAVE: 'new-section-view-save',
-  EDIT_SECTION_VIEW_SAVE: 'edit-section-view-save',
+  NEW_LINE_VIEW_SAVE: 'new-line-view-save',
+  EDIT_LINE_VIEW_SAVE: 'edit-line-view-save',
   IMPORT_SHOTS_VIEW_SAVE: 'import-shots-view-save',
   /** The Data workspace's persisted view (columns, tint, map pane) failed to save. */
   DATA_WORKSPACE_VIEW_SAVE: 'data-workspace-view-save',
@@ -82,6 +91,8 @@ export const TOAST_KEYS = {
    * file-level compromise. Same code across two exports still collapses.
    */
   EXPORT_NOTE: 'export-note',
+  /** An export wrote its file: the success toast names it (demo finding I-13). */
+  EXPORT_SUCCEEDED: 'export-succeeded',
   WARNING_RESOLVE: 'warning-resolve',
   ZERO_DATUM_INCOMPLETE: 'zero-datum-incomplete',
   /**
@@ -89,6 +100,11 @@ export const TOAST_KEYS = {
    * app drops when it saves the file (#741). Shown once per project per session.
    */
   OLDER_VERSIONS_DROP_GPS_FIXES: 'older-versions-drop-gps-fixes',
+  /**
+   * A save converted a project opened from a 0.6.0 file to the new format,
+   * with no conversion banner showing to say so (demo issue I-5).
+   */
+  LEGACY_CONVERTED: 'legacy-converted',
 
   // SpeleoDB
   SPELEODB_UNLINKED_COPY: 'speleodb-unlinked-copy',
@@ -111,6 +127,7 @@ export const TOAST_KEYS = {
   SPELEODB_UP_TO_DATE: 'speleodb-up-to-date',
   SPELEODB_PUSHED: 'speleodb-pushed',
   SPELEODB_NOT_EDITING: 'speleodb-not-editing',
+  SPELEODB_WORK_DROPPED: 'speleodb-work-dropped',
   SPELEODB_RELEASED: 'speleodb-released',
   SPELEODB_TOOK_REMOTE: 'speleodb-took-remote',
   SPELEODB_LATE_UPLOAD: 'speleodb-late-upload',
@@ -119,10 +136,10 @@ export const TOAST_KEYS = {
   QUIT_AFTER_WORK: 'quit-after-work',
 
   // Dialogs
-  NEW_SECTION_PASTE_CAP: 'new-section-paste-cap',
-  NEW_SECTION_PASTE: 'new-section-paste',
-  EDIT_SECTION_FROZEN_DELETE: 'edit-section-frozen-delete',
-  EDIT_SECTION_MID_RUN_DELETE: 'edit-section-mid-run-delete',
+  NEW_LINE_PASTE_CAP: 'new-line-paste-cap',
+  NEW_LINE_PASTE: 'new-line-paste',
+  EDIT_LINE_FROZEN_DELETE: 'edit-line-frozen-delete',
+  EDIT_LINE_MID_RUN_DELETE: 'edit-line-mid-run-delete',
   DMP_WIZARD_FROZEN_DELETE: 'dmp-wizard-frozen-delete',
   DMP_WIZARD_EMPTY_SECTIONS: 'dmp-wizard-empty-sections',
   DMP_WIZARD_INCOMPLETE: 'dmp-wizard-incomplete',

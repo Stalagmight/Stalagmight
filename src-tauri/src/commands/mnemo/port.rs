@@ -120,6 +120,13 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_lists_only_the_callout_device_for_each_serial_port() {
+        assert!(super::is_callout_device("/dev/cu.usbmodem123"));
+        assert!(!super::is_callout_device("/dev/tty.usbmodem123"));
+    }
+
     const LIMITS: PullLimits = PullLimits {
         firmware: ReplyLimits {
             first_byte: Duration::from_secs(2),

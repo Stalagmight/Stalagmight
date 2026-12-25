@@ -1,6 +1,6 @@
 /**
  * #447 item 1: the create-for-import summary used to interpolate a raw count
- * into a hardcoded plural ("1 sections - 12 shots"). Renders through the real
+ * into a hardcoded plural ("1 lines - 12 shots"). Renders through the real
  * i18next instance (unlike the sibling suite's stubbed `t`) so the `_one`/
  * `_other` plural forms in en.json are actually exercised.
  *
@@ -20,14 +20,20 @@ import { render, screen } from '@testing-library/react';
 import '../../../i18n';
 
 const dialogData: {
-  dmpFile: { sections: Array<{ shots: Array<{ shot_type: string }> }> } | undefined;
-  tmlFile: { sections: unknown[]; cave_name?: string } | undefined;
+  dmpFile: { lines: Array<{ shots: Array<{ shot_type: string }> }> } | undefined;
+  tmlFile: { lines: unknown[]; cave_name?: string } | undefined;
   compassFile:
     | {
         survey_count: number;
         shot_count: number;
         excluded_shot_count?: number;
         invalid_shot_counts?: {
+          non_excluded_corrected: number;
+          non_excluded_uncorrected: number;
+          excluded_corrected: number;
+          excluded_uncorrected: number;
+        };
+        skipped_shot_counts: {
           non_excluded_corrected: number;
           non_excluded_uncorrected: number;
           excluded_corrected: number;
@@ -79,9 +85,9 @@ vi.mock('../../common/Button', () => ({
 
 import NewProjectForImportDialog from '../NewProjectForImportDialog';
 
-function dmpFileWithSections(count: number): { sections: Array<{ shots: Array<{ shot_type: string }> }> } {
+function dmpFileWithSections(count: number): { lines: Array<{ shots: Array<{ shot_type: string }> }> } {
   return {
-    sections: Array.from({ length: count }, () => ({ shots: [{ shot_type: 'Standard' }] })),
+    lines: Array.from({ length: count }, () => ({ shots: [{ shot_type: 'Standard' }] })),
   };
 }
 
@@ -102,37 +108,37 @@ describe('NewProjectForImportDialog summary plurals (#447)', () => {
     resetDialogData();
   });
 
-  it('uses the singular form for exactly one section and one shot (DMP)', () => {
+  it('uses the singular form for exactly one line and one shot (DMP)', () => {
     dialogData.dmpFile = dmpFileWithSections(1);
 
     render(<NewProjectForImportDialog />);
 
-    expect(screen.getByText('1 section - 1 shot')).toBeInTheDocument();
+    expect(screen.getByText('1 line - 1 shot')).toBeInTheDocument();
   });
 
-  it('uses the plural form for multiple sections and shots (DMP)', () => {
+  it('uses the plural form for multiple lines and shots (DMP)', () => {
     dialogData.dmpFile = dmpFileWithSections(3);
 
     render(<NewProjectForImportDialog />);
 
-    expect(screen.getByText('3 sections - 3 shots')).toBeInTheDocument();
+    expect(screen.getByText('3 lines - 3 shots')).toBeInTheDocument();
   });
 
-  it('uses the plural form for zero sections/shots (DMP)', () => {
+  it('uses the plural form for zero lines/shots (DMP)', () => {
     dialogData.dmpFile = dmpFileWithSections(0);
 
     render(<NewProjectForImportDialog />);
 
-    expect(screen.getByText('0 sections - 0 shots')).toBeInTheDocument();
+    expect(screen.getByText('0 lines - 0 shots')).toBeInTheDocument();
   });
 
   it('pluralizes the TML summary and keeps the cave-name suffix', () => {
-    dialogData.tmlFile = { sections: [], cave_name: 'Naharon' };
+    dialogData.tmlFile = { lines: [], cave_name: 'Naharon' };
     dialogData.importType = 'tml';
 
     render(<NewProjectForImportDialog />);
 
-    expect(screen.getByText('0 sections - 0 shots - Naharon')).toBeInTheDocument();
+    expect(screen.getByText('0 lines - 0 shots - Naharon')).toBeInTheDocument();
   });
 
   it('pluralizes the Compass summary (surveys_one) and keeps the cave-name suffix', () => {
@@ -141,6 +147,12 @@ describe('NewProjectForImportDialog summary plurals (#447)', () => {
       shot_count: 1,
       excluded_shot_count: 0,
       invalid_shot_counts: {
+        non_excluded_corrected: 0,
+        non_excluded_uncorrected: 0,
+        excluded_corrected: 0,
+        excluded_uncorrected: 0,
+      },
+      skipped_shot_counts: {
         non_excluded_corrected: 0,
         non_excluded_uncorrected: 0,
         excluded_corrected: 0,
@@ -168,6 +180,12 @@ describe('NewProjectForImportDialog summary plurals (#447)', () => {
         excluded_corrected: 0,
         excluded_uncorrected: 0,
       },
+      skipped_shot_counts: {
+        non_excluded_corrected: 0,
+        non_excluded_uncorrected: 0,
+        excluded_corrected: 0,
+        excluded_uncorrected: 0,
+      },
       cave_name: '',
     };
     dialogData.importType = 'compass';
@@ -177,12 +195,48 @@ describe('NewProjectForImportDialog summary plurals (#447)', () => {
     expect(screen.getByText('2 surveys - 4 shots')).toBeInTheDocument();
   });
 
+  // A station tied to itself with no length is skipped, not tied: the count
+  // drops the ones skipped under the dialog's defaults (corrections on,
+  // excluded shots left out), and only those.
+  it('leaves out the Compass stations tied to themselves that the import skips', () => {
+    dialogData.compassFile = {
+      survey_count: 2,
+      shot_count: 5,
+      excluded_shot_count: 1,
+      invalid_shot_counts: {
+        non_excluded_corrected: 0,
+        non_excluded_uncorrected: 0,
+        excluded_corrected: 0,
+        excluded_uncorrected: 0,
+      },
+      skipped_shot_counts: {
+        non_excluded_corrected: 1,
+        non_excluded_uncorrected: 2,
+        excluded_corrected: 1,
+        excluded_uncorrected: 1,
+      },
+      cave_name: '',
+    };
+    dialogData.importType = 'compass';
+
+    render(<NewProjectForImportDialog />);
+
+    // 5 raw - 1 excluded - 1 skipped (non_excluded_corrected) = 3.
+    expect(screen.getByText('2 surveys - 3 shots')).toBeInTheDocument();
+  });
+
   it('pluralizes the Compass summary (surveys_other) with no cave name', () => {
     dialogData.compassFile = {
       survey_count: 2,
       shot_count: 5,
       excluded_shot_count: 0,
       invalid_shot_counts: {
+        non_excluded_corrected: 0,
+        non_excluded_uncorrected: 0,
+        excluded_corrected: 0,
+        excluded_uncorrected: 0,
+      },
+      skipped_shot_counts: {
         non_excluded_corrected: 0,
         non_excluded_uncorrected: 0,
         excluded_corrected: 0,

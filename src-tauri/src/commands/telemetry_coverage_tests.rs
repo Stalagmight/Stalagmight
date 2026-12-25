@@ -53,21 +53,37 @@ const REMOVED_DIALOGS: &[&str] = &[
 const EXTRA_TOGGLES: &[&str] = &["action.toggle.geometryMode"];
 
 /// Every tile provider must have its per-provider consumption events registered
-/// (#31), so tile counts land as registered events rather than the overflow map.
-/// Catches "added a provider but forgot the telemetry events".
+/// (#31). Catches "added a provider but forgot the telemetry events". Custom
+/// providers all report as `custom`, so a user's provider id never becomes
+/// part of an event name.
 #[test]
 fn every_tile_provider_has_consumption_events() {
-    for info in crate::tile_providers::get_all_provider_info() {
+    let custom = vec![crate::config::CustomTileProviderConfig {
+        id: "custom-user-data".to_string(),
+        name: "Somebody's imagery".to_string(),
+        url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
+        api_key: String::new(),
+        attribution: String::new(),
+        tile_size: 256,
+        min_zoom: 0,
+        max_zoom: 19,
+        attribution_notice: None,
+        attribution_url: None,
+        service_info_url: None,
+        tilemap_url_template: None,
+    }];
+    for info in crate::tile_providers::get_all_provider_info(&custom) {
+        let provider = crate::tile_providers::resolve(&info.name, &custom).unwrap();
         for kind in ["fetch", "revalidate", "cache"] {
-            let event = format!("tile.{kind}.{}", info.name);
+            let event = format!("tile.{kind}.{}", provider.telemetry_name());
             assert!(
                 EVENT_NAMES.iter().any(|&e| e == event),
-                "provider '{}' missing telemetry event '{event}' - add it to EVENT_NAMES \
-                 here and in telemetry-worker/src/registry.ts",
+                "provider '{}' missing telemetry event '{event}' - add it to EVENT_NAMES",
                 info.name
             );
         }
     }
+    assert!(!EVENT_NAMES.iter().any(|e| e.contains("custom-user-data")));
 }
 
 /// Commands registered in `generate_handler![]` that are excluded from

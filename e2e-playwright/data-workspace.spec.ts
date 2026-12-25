@@ -1,27 +1,27 @@
 /**
- * E2E: the Data workspace - one spreadsheet with every section's stations and
+ * E2E: the Data workspace - one spreadsheet with every line's stations and
  * shots interleaved in survey order.
  *
- * Covers entering Data, the interleaved rows and their IDs, the section
+ * Covers entering Data, the interleaved rows and their IDs, the line
  * headers in the gutter and the header corner, editing a shot length and a
  * station comment (and undoing both), a link chip jumping to the merge
  * partner, "Show on map" opening the map pane, "Open in Survey" with the
  * Back-to-Data chip, and "Open in Data" from Survey's docked table.
  *
- * Fully synthetic project: three sections, a merge (Main:2 = Branch B:0) and
+ * Fully synthetic project: three lines, a merge (Main:2 = Branch B:0) and
  * a loop closure (Main:5 -> Sump:3).
  *
  * Parallel-safe: all state is per-page (mocked IPC + `window.__E2E_TEST__` stores).
  */
 import { test, expect, type Page } from './fixtures/coverage';
-import { setupMockedPage, createProject, seedProjectWithSections, type SectionSeed } from './helpers/app';
+import { setupMockedPage, createProject, seedProjectWithLines, type LineSeed } from './helpers/app';
 
-type StationRef = { section_id: number; station_index: number };
+type StationRef = { line_id: number; station_index: number };
 type Stores = {
   __E2E_TEST__: {
     projectStore: {
       getState: () => {
-        project: { sections: Array<{ id: number; shots: Array<{ id: number; length: number }> }> } | null;
+        project: { lines: Array<{ id: number; shots: Array<{ id: number; length: number }> }> } | null;
         stations: Array<{ station_ref: StationRef; comment?: string }>;
         mergeStations: (a: StationRef, b: StationRef) => Promise<unknown>;
         createLoopClosure: (a: StationRef, b: StationRef, strategy: string) => Promise<unknown>;
@@ -29,11 +29,11 @@ type Stores = {
       };
     };
     uiStore: { getState: () => { appMode: string; selection: unknown; setSelection: (s: unknown) => void } };
-    dataWorkspaceStore: { getState: () => { activeRowKey: string | null; mapPaneOpen: boolean; filters: { sectionIds: number[] | null } } };
+    dataWorkspaceStore: { getState: () => { activeRowKey: string | null; mapPaneOpen: boolean; filters: { lineIds: number[] | null } } };
   };
 };
 
-const shot = (az: number, length: number, d1: number, d2: number, extra: Partial<SectionSeed['shots'][number]> = {}) => ({
+const shot = (az: number, length: number, d1: number, d2: number, extra: Partial<LineSeed['shots'][number]> = {}) => ({
   azimuth_in: az,
   azimuth_out: az,
   length,
@@ -46,28 +46,28 @@ const shot = (az: number, length: number, d1: number, d2: number, extra: Partial
   ...extra,
 });
 
-const SEEDS: SectionSeed[] = [
+const SEEDS: LineSeed[] = [
   { name: 'Main', shots: [shot(45, 8, 0, 1), shot(70, 6.5, 1, 2), shot(110, 11, 2, 2), shot(180, 7, 2, 2), shot(250, 9, 2, 1)] },
   { name: 'Branch B', shots: [shot(10, 4.5, 2, 1), shot(355, 6, 1, 0, { kind: 'Jump' })] },
   { name: 'Sump', shots: [shot(90, 5, 1, 2), shot(95, 3, 2, 3), shot(100, 9, 3, 4)] },
 ];
 
-async function sectionIds(page: Page): Promise<number[]> {
-  return page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.projectStore.getState().project!.sections.map((s) => s.id));
+async function lineIds(page: Page): Promise<number[]> {
+  return page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.projectStore.getState().project!.lines.map((s) => s.id));
 }
 
 async function seed(page: Page): Promise<number[]> {
   await setupMockedPage(page);
   await createProject(page, 'Synthetic data workspace');
-  await seedProjectWithSections(page, SEEDS);
-  const [main, branch, sump] = await sectionIds(page);
+  await seedProjectWithLines(page, SEEDS);
+  const [main, branch, sump] = await lineIds(page);
   await page.evaluate(
     async ({ main, branch, sump }) => {
       const st = (window as unknown as Stores).__E2E_TEST__.projectStore.getState();
-      await st.mergeStations({ section_id: main!, station_index: 2 }, { section_id: branch!, station_index: 0 });
+      await st.mergeStations({ line_id: main!, station_index: 2 }, { line_id: branch!, station_index: 0 });
       await (window as unknown as Stores).__E2E_TEST__.projectStore
         .getState()
-        .createLoopClosure({ section_id: main!, station_index: 5 }, { section_id: sump!, station_index: 3 }, 'batch');
+        .createLoopClosure({ line_id: main!, station_index: 5 }, { line_id: sump!, station_index: 3 }, 'batch');
     },
     { main, branch, sump },
   );
@@ -91,7 +91,7 @@ async function editCell(page: Page, testId: string, value: string): Promise<void
 }
 
 test.describe('Data workspace', () => {
-  test('shows every section interleaved, with row names', async ({ page }) => {
+  test('shows every line interleaved, with row names', async ({ page }) => {
     const [main, branch] = await seed(page);
     await enterData(page);
     const ids = await page
@@ -105,7 +105,7 @@ test.describe('Data workspace', () => {
       `data-row-st-${main}-2`,
     ]);
     expect(ids).toContain(`data-row-st-${branch}-0`);
-    // Row names are the canonical IDs only; the section is named by its header.
+    // Row names are the canonical IDs only; the line is named by its header.
     await expect(page.getByTestId(`data-row-name-st-${main}-1`)).toHaveText(new RegExp(`^${main}:1`));
     await expect(page.getByTestId(`data-row-name-sh-${main}-2`)).toHaveText(new RegExp(`^${main}:2`));
     // The junction (Main:2) draws a ring on the rail; a Jump shot a dashed line.
@@ -120,10 +120,10 @@ test.describe('Data workspace', () => {
   });
 
   // Needs the grid's groupContentStart / headerCorner (SpreadsheetGrid).
-  test('section headers start in the gutter; the header corner names a scrolled-away section', async ({ page }) => {
+  test('line headers start in the gutter; the header corner names a scrolled-away line', async ({ page }) => {
     const [main] = await seed(page);
     await enterData(page);
-    const header = page.getByTestId(`data-section-header-${main}`);
+    const header = page.getByTestId(`data-line-header-${main}`);
     await expect(header).toContainText('Main');
     await expect(header).toContainText(`#${main}`);
     // The header's name starts in the gutter, left of the first column.
@@ -131,11 +131,11 @@ test.describe('Data workspace', () => {
     const firstColumn = await page.getByTestId('data-grid-header-length').boundingBox();
     expect(headerBox!.x).toBeLessThan(firstColumn!.x);
     // Its header on screen: nothing in the corner.
-    await expect(page.getByTestId(`data-section-corner-${main}`)).toHaveCount(0);
+    await expect(page.getByTestId(`data-line-corner-${main}`)).toHaveCount(0);
     await page.locator('[data-testid="data-workspace"] [role="grid"]').evaluate((el) => {
       el.scrollTop = 33 * 4;
     });
-    const corner = page.getByTestId(`data-section-corner-${main}`);
+    const corner = page.getByTestId(`data-line-corner-${main}`);
     await expect(corner).toBeVisible();
     await expect(corner).toContainText('Main');
     await expect(corner).toContainText(`#${main}`);
@@ -149,13 +149,13 @@ test.describe('Data workspace', () => {
     const [main] = await seed(page);
     await enterData(page);
     const length = () =>
-      page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.projectStore.getState().project!.sections[0]!.shots[0]!.length);
+      page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.projectStore.getState().project!.lines[0]!.shots[0]!.length);
     const comment = (idx: number) =>
       page.evaluate(
         ({ main, idx }) =>
           (window as unknown as Stores).__E2E_TEST__.projectStore
             .getState()
-            .stations.find((s) => s.station_ref.section_id === main && s.station_ref.station_index === idx)?.comment ?? null,
+            .stations.find((s) => s.station_ref.line_id === main && s.station_ref.station_index === idx)?.comment ?? null,
         { main, idx },
       );
 
@@ -196,7 +196,7 @@ test.describe('Data workspace', () => {
     await expect(page.getByTestId('data-map-pane-header')).toBeVisible();
     await expect
       .poll(() => page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.uiStore.getState().selection))
-      .toEqual({ type: 'station', stationRef: { section_id: main, station_index: 3 } });
+      .toEqual({ type: 'station', stationRef: { line_id: main, station_index: 3 } });
     await page.getByTestId('data-map-pane-close').click();
     await expect(page.getByTestId('data-map-pane-header')).toHaveCount(0);
   });
@@ -208,7 +208,7 @@ test.describe('Data workspace', () => {
     await page.keyboard.press('Alt+s');
     await expect.poll(() => appMode(page)).toBe('survey');
     const chip = page.getByTestId('back-to-data');
-    // The row ID the gutter shows, with the section for context.
+    // The row ID the gutter shows, with the line for context.
     await expect(chip).toContainText(`${main}:3 (Main)`);
     await chip.click();
     await expect.poll(() => appMode(page)).toBe('data');
@@ -216,18 +216,41 @@ test.describe('Data workspace', () => {
     await expect(page.getByTestId('back-to-data-chip')).toHaveCount(0);
   });
 
-  test('"Open in Data" from Survey\'s table opens Data filtered to the section', async ({ page }) => {
+  test('"Open in Data" from Survey\'s table opens Data filtered to the line', async ({ page }) => {
     const [, branch] = await seed(page);
     await page.evaluate((branch) => {
-      (window as unknown as Stores).__E2E_TEST__.uiStore.getState().setSelection({ type: 'station', stationRef: { section_id: branch, station_index: 1 } });
+      (window as unknown as Stores).__E2E_TEST__.uiStore.getState().setSelection({ type: 'station', stationRef: { line_id: branch, station_index: 1 } });
     }, branch);
     await page.keyboard.press('Control+3');
     await page.getByTestId('data-table-open-in-data').click();
     await expect(page.getByTestId('data-workspace')).toBeVisible();
     await expect
-      .poll(() => page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.dataWorkspaceStore.getState().filters.sectionIds))
+      .poll(() => page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.dataWorkspaceStore.getState().filters.lineIds))
       .toEqual([branch]);
     await expect.poll(() => activeRowKey(page)).toBe(`st:${branch}:1`);
     await expect(page.locator('[data-testid^="data-row-st-"]').first()).toHaveAttribute('data-testid', `data-row-st-${branch}-0`);
   });
+});
+
+test('Data gutter Delete confirms a zero-length shot and Cancel preserves its fields', async ({ page }) => {
+  await setupMockedPage(page);
+  await createProject(page, 'Zero and tie');
+  await seedProjectWithLines(page, [{
+    name: 'Main',
+    shots: [shot(45, 0, 0, 0, { comment: 'Check zero' }), shot(45, 0.001, 0, 0)],
+  }]);
+  const [main] = await lineIds(page);
+  await enterData(page);
+  const row = page.getByTestId(`data-row-sh-${main}-1`);
+  const dialog = page.getByTestId('confirm-dialog');
+  await row.click();
+  await page.keyboard.press('Delete');
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId(`data-cell-sh-${main}-1-comment`)).toHaveText('Check zero');
+  await row.click();
+  await page.keyboard.press('Delete');
+  await dialog.getByRole('button', { name: 'Delete' }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.projectStore
+    .getState().project!.lines[0]!.shots.map((s) => s.length))).toEqual([0.001]);
 });

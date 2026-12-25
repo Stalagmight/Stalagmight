@@ -4,13 +4,19 @@ use anyhow::Result;
 use chrono::{Datelike, NaiveDate};
 
 use crate::models::azimuth_reference::{AzimuthReference, CorrectionSource, NorthReference};
-use crate::models::section::{ImportClosure, ImportPlacement, ImportSectionConfig};
+use crate::models::import_receipt::ImportReceipt;
+use crate::models::line::{ImportClosure, ImportLineConfig, ImportPlacement};
 use crate::models::shot::{ShotData, ShotKind};
 use crate::models::station::GpsCoordinates;
+use crate::models::survey::MAX_MEASUREMENT_M;
+use crate::parsers::geo::{
+    is_coincident_tie_length, round_survey_azimuth, round_survey_degrees, round_survey_length,
+    round_survey_meters,
+};
 
 use super::{
     ParsedSurvey, ParsedWalls, WallsFile, WallsImportOptions, WallsRef, WallsSurveySummary,
-    WallsVector, SECTION_COLORS,
+    WallsVector, LINE_COLORS,
 };
 
 // ---------------------------------------------------------------------------
@@ -110,7 +116,9 @@ pub(crate) fn is_importable_shot(v: &WallsVector, include_splays: bool) -> bool 
         _ => 0.0,
     };
     let bearing_tie = !v.is_depth_gauge && v.azimuth_in.is_some();
-    !(v.length_m <= 0.0 && !(v.is_depth_gauge && depth_delta > 0.0) && !bearing_tie)
+    !(is_coincident_tie_length(v.length_m)
+        && !(v.is_depth_gauge && depth_delta > 0.0)
+        && !bearing_tie)
 }
 
 /// Build the import-dialog preview from parsed data.
@@ -205,7 +213,7 @@ pub(crate) struct AnchorGeo {
 pub fn convert_walls_to_import_configs(
     parsed: &ParsedWalls,
     opts: &WallsImportOptions,
-) -> Result<(Vec<ImportSectionConfig>, Vec<ImportClosure>, Vec<String>)> {
+) -> Result<(Vec<ImportLineConfig>, Vec<ImportClosure>, Vec<String>)> {
     let mut warnings = parsed.warnings.clone();
 
     // Every `#Fix` with a geographic position is a candidate GPS anchor. Each
@@ -220,6 +228,8 @@ pub fn convert_walls_to_import_configs(
         surveyor: Option<String>,
         date: Option<NaiveDate>,
         vectors: Vec<KeptVector>,
+        /// The survey's segment path, for the auto-grouping (#327).
+        segment: String,
     }
     struct KeptVector {
         from: String,
@@ -248,6 +258,9 @@ pub fn convert_walls_to_import_configs(
         /// What this vector's stored reading IS: a compass reading, or the
         /// already-true-north bearing a RECT vector's E/N components imply.
         north: NorthReference,
+        /// Per-shot warnings that only apply if the line carrying this vector
+        /// lands in the project.
+        landed_warnings: Vec<String>,
     }
 
     let mut kept: Vec<KeptSurvey> = Vec::new();
@@ -319,8 +332,9 @@ pub fn convert_walls_to_import_configs(
             } else {
                 NorthReference::Magnetic
             };
+            let mut vec_landed_warnings = Vec::new();
             if convergence.abs() > f64::EPSILON {
-                warnings.push(format!(
+                vec_landed_warnings.push(format!(
                     "Shot {}->{}: the file applies a {convergence:.2} degree grid convergence. \
                      Stalagmight draws in true north, so the convergence was NOT applied - only \
                      the declination.",
@@ -333,11 +347,12 @@ pub fn convert_walls_to_import_configs(
 
             // The model stores azimuth as a plain f64, so an omitted/unreadable
             // bearing collapses to 0° (due north). That is correct for a plumb
-            // shot but silently wrong for anything else - surface it.
+            // shot but silently wrong for anything else - surface it only if
+            // the line actually lands.
             if v.azimuth_in.is_none() && !v.is_depth_gauge {
                 let plumb = v.inc_deg.map(|i| i.abs() >= 89.5).unwrap_or(false);
                 if !plumb {
-                    warnings.push(format!(
+                    vec_landed_warnings.push(format!(
                         "Shot {}->{}: missing or unreadable azimuth; recorded as 0° (due north).",
                         v.from, v.to
                     ));
@@ -351,11 +366,9 @@ pub fn convert_walls_to_import_configs(
                     // Exactly one depth column was supplied (the other was `--` or
                     // absent). The leg's vertical change is unknown, so it is
                     // integrated as flat and the unmeasured station inherits its
-                    // neighbour's depth - surface that rather than asserting a
-                    // zero gain silently. (A genuine depth-gauge reading for that
-                    // station from another leg still overrides the estimate.)
+                    // neighbour's depth - surface that only if the line lands.
                     (Some(_), None) | (None, Some(_)) => {
-                        warnings.push(format!(
+                        vec_landed_warnings.push(format!(
                             "Shot {}->{}: dive leg is missing a depth reading; its \
                              vertical change was treated as zero.",
                             v.from, v.to
@@ -366,7 +379,9 @@ pub fn convert_walls_to_import_configs(
                 }
             } else {
                 let inc = v.inc_deg.unwrap_or(0.0);
-                let mut g = v.length_m * inc.to_radians().sin();
+                // No length, no vertical step: a negative length must not flip
+                // the shot vertically in the elevation graph.
+                let mut g = v.length_m.max(0.0) * inc.to_radians().sin();
                 // IncH adjusts the vertical of non-plumb CT shots. Require a real
                 // measured distance: a zero-length coincident-station bearing tie
                 // must not pick up a spurious IncH vertical offset.
@@ -404,6 +419,7 @@ pub fn convert_walls_to_import_configs(
                 azimuth_correction,
                 correction_source,
                 north,
+                landed_warnings: vec_landed_warnings,
             });
         }
         if kept_vectors.is_empty() {
@@ -414,6 +430,7 @@ pub fn convert_walls_to_import_configs(
             surveyor: survey.surveyor.clone(),
             date: survey.date,
             vectors: kept_vectors,
+            segment: survey.segment.trim().to_string(),
         });
     }
 
@@ -426,9 +443,9 @@ pub fn convert_walls_to_import_configs(
     let depths = build_station_depths(&edges, &known_depth, &anchor_depths, &mut warnings);
     let depth_of = |s: &str| depths.get(s).copied().unwrap_or(0.0);
 
-    // Pass 2a: split each survey into head-to-tail chains -> sections.
+    // Pass 2a: split each survey into head-to-tail chains -> lines.
     struct PendingChain {
-        section_index: u32,
+        line_index: u32,
         names: Vec<String>,
         shots: Vec<ShotData>,
         station_comments: Vec<(u32, String)>,
@@ -436,61 +453,81 @@ pub fn convert_walls_to_import_configs(
         surveyor: Option<String>,
         date: Option<NaiveDate>,
         azimuth_reference: AzimuthReference,
+        /// The survey's segment path (auto-grouping); empty for none.
+        segment: String,
+        /// Per-line warnings emitted only if this chain lands in the project.
+        landed_warnings: Vec<String>,
     }
-    // The model has no zero-length shot (it can't place two stations at one
-    // point as a leg), so a Walls zero-length coincident-station tie is nudged to
-    // a negligible length and counted here for a single aggregated warning.
-    use crate::parsers::geo::COINCIDENT_TIE_EPSILON_M;
-    let mut coincident_ties = 0usize;
+    // Coincident-station ties (length in [-MAX_MEASUREMENT_M, 0]) flow through
+    // unchanged so `import_funnel` converts them to `COINCIDENT_TIE_EPSILON_M`,
+    // refuses out-of-bounds lengths (`< -MAX_MEASUREMENT_M`), and counts only
+    // ties on lines that actually land.
     let mut chains: Vec<PendingChain> = Vec::new();
-    for survey in &kept {
+    for survey in &mut kept {
         let split = split_into_chains(&survey.vectors, |v| (v.from.as_str(), v.to.as_str()));
         let multi = split.len() > 1;
         for (chain_idx, chain) in split.iter().enumerate() {
             if chain.is_empty() {
                 continue;
             }
-            let section_index = chains.len() as u32;
+            let line_index = chains.len() as u32;
             let mut names = Vec::with_capacity(chain.len() + 1);
             names.push(survey.vectors[chain[0]].from.clone());
             for &idx in chain {
                 names.push(survey.vectors[idx].to.clone());
             }
             let mut shots = Vec::with_capacity(chain.len());
+            let mut chain_landed_warnings: Vec<String> = Vec::new();
             for (pos, &idx) in chain.iter().enumerate() {
+                for warning in std::mem::take(&mut survey.vectors[idx].landed_warnings) {
+                    ImportReceipt::push_capped_warning(&mut chain_landed_warnings, warning);
+                }
                 let v = &survey.vectors[idx];
-                let depth_in = depth_of(&v.from);
-                let depth_out = depth_of(&v.to);
+                let raw_depth_in = depth_of(&v.from);
+                let raw_depth_out = depth_of(&v.to);
+                let raw_dz = (raw_depth_out - raw_depth_in).abs();
+                // Round at the importer output boundary (0.1 mm / 0.001 deg)
+                // AFTER graph depth integration finishes in full f64 precision.
+                let depth_in = round_survey_meters(raw_depth_in);
+                let depth_out = round_survey_meters(raw_depth_out);
+                let dz = round_survey_meters((depth_out - depth_in).abs());
                 // Slope length must be >= |Δdepth| or the model can't form the
-                // triangle; clamp up (with a warning if the gap is material).
-                let dz = (depth_out - depth_in).abs();
-                let length = if v.length_m < dz {
+                // triangle; clamp up (with a warning if the gap is material)
+                // when there is a real vertical step and the length is within
+                // the measurement bound. Out-of-bounds negative lengths
+                // (`< -MAX_MEASUREMENT_M`) and coincident-station ties (`<= 0.0`)
+                // stay untouched so `import_funnel` handles them consistently.
+                // Do not clamp a valid steep shot just because rounding the
+                // endpoints pushed dz above the tape reading. In that case
+                // round_survey_length must preserve the horizontal component.
+                let length = if dz > 0.0
+                    && v.length_m >= -MAX_MEASUREMENT_M
+                    && v.length_m < dz
+                    && v.length_m < raw_dz
+                {
                     if dz - v.length_m > 0.05 {
-                        warnings.push(format!(
-                            "Shot {}->{}: slope length {:.2} m < depth change {:.2} m; clamped",
-                            v.from, v.to, v.length_m, dz
-                        ));
+                        ImportReceipt::push_capped_warning(
+                            &mut chain_landed_warnings,
+                            format!(
+                                "Shot {}->{}: slope length {:.2} m < depth change {:.2} m; clamped",
+                                v.from, v.to, v.length_m, dz
+                            ),
+                        );
                     }
                     dz
+                } else if v.length_m > 0.0 {
+                    // Rounded so the horizontal leg stays put (a plumb leg
+                    // stays plumb), never below the rounded depth change and
+                    // never collapsing to a 0.0 coincident tie.
+                    round_survey_length(v.length_m, raw_dz, depth_in, depth_out).max(dz)
                 } else {
                     v.length_m
-                };
-                // A zero-length leg that survived the keep filter is a
-                // coincident-station tie (e.g. `A B 0 0 0` equating two names, or
-                // a bearing with no tape). The model rejects length == 0, so nudge
-                // it to a negligible length: the two stations stay connected and
-                // effectively coincident instead of failing the whole import.
-                let length = if length <= 0.0 {
-                    coincident_ties += 1;
-                    COINCIDENT_TIE_EPSILON_M
-                } else {
-                    length
                 };
                 // Resolve this shot's FROM-station LRUD honoring `#Units LRUD`. A
                 // From-typed leg contributes its own LRUD; a To-typed leg's LRUD
                 // belongs to its TO station - i.e. the FROM of the NEXT shot - so
                 // it is adopted from the previous leg in the chain. (A To survey
-                // thus shifts each cross-section one shot forward; the final To
+                // thus shifts each cross-line one shot forward; the final To
                 // station's LRUD has no outgoing shot and is dropped.)
                 let own_lrud = if v.lrud_is_to {
                     (None, None, None, None)
@@ -508,20 +545,22 @@ pub fn convert_walls_to_import_configs(
                     // Walls files carry no shot identity; every shot gets a
                     // fresh mint.
                     uuid: None,
-                    azimuth_in: v.azimuth_in,
-                    azimuth_out: v.azimuth_out,
+                    azimuth_in: round_survey_azimuth(v.azimuth_in),
+                    azimuth_out: round_survey_azimuth(v.azimuth_out),
                     length,
                     depth_in,
                     depth_out,
-                    pitch_in: v.pitch_in,
-                    pitch_out: v.pitch_out,
-                    left,
-                    right,
-                    up,
-                    down,
+                    // Do NOT clamp to [-90, 90]: preserve out-of-range pitches
+                    // for Validator's non-ignorable INVALID_PITCH error (H2).
+                    pitch_in: v.pitch_in.map(round_survey_degrees),
+                    pitch_out: v.pitch_out.map(round_survey_degrees),
+                    left: left.map(round_survey_meters),
+                    right: right.map(round_survey_meters),
+                    up: up.map(round_survey_meters),
+                    down: down.map(round_survey_meters),
                     comment: v.comment.clone(),
                     // A Walls splay (anonymous `-`/`--` endpoint) is a passage
-                    // cross-section, not a swum leg, so it seeds as Reference and
+                    // cross-line, not a swum leg, so it seeds as Reference and
                     // the chain classifier refines it at import finalize (#27 q10).
                     kind: if v.is_reference {
                         ShotKind::Reference
@@ -548,7 +587,7 @@ pub fn convert_walls_to_import_configs(
             } else {
                 survey.label.clone()
             };
-            // #438: one reference per section, so the chain's per-vector
+            // #438: one reference per line, so the chain's per-vector
             // corrections have to agree. They do for every ordinary survey (one
             // `Decl=`, one datum). When they do not - a `Decl=` changed
             // mid-survey, or RECT vectors mixed with compass ones - no single
@@ -590,7 +629,7 @@ pub fn convert_walls_to_import_configs(
                         // geometry - only what the UI may say about it and what
                         // the export may recompute. Taking `chain[0]`'s over a
                         // chain whose vectors disagree would attribute the whole
-                        // section to whichever entry happened to come first.
+                        // line to whichever entry happened to come first.
                         let source = if declared.all(|(_, _, s)| s == source) {
                             source
                         } else {
@@ -600,24 +639,29 @@ pub fn convert_walls_to_import_configs(
                     }
                     Some(_) => {
                         for (shot, &idx) in shots.iter_mut().zip(chain.iter()) {
-                            let correction = survey.vectors[idx].azimuth_correction;
-                            shot.azimuth_in = (shot.azimuth_in + correction).rem_euclid(360.0);
-                            shot.azimuth_out = (shot.azimuth_out + correction).rem_euclid(360.0);
+                            let v = &survey.vectors[idx];
+                            shot.azimuth_in =
+                                round_survey_azimuth(v.azimuth_in + v.azimuth_correction);
+                            shot.azimuth_out =
+                                round_survey_azimuth(v.azimuth_out + v.azimuth_correction);
                         }
-                        warnings.push(format!(
-                            "Section '{}': the shots declare more than one declination, which a \
-                             single section-level north reference cannot express. Each shot's own \
-                             correction was applied to its readings and the section is recorded \
-                             as true north.",
-                            label
-                        ));
+                        ImportReceipt::push_capped_warning(
+                            &mut chain_landed_warnings,
+                            format!(
+                                "Line '{}': the shots declare more than one declination, which a \
+                                 single line-level north reference cannot express. Each shot's own \
+                                 correction was applied to its readings and the line is recorded \
+                                 as true north.",
+                                label
+                            ),
+                        );
                         AzimuthReference::true_north(CorrectionSource::FileDeclared)
                     }
                     None => AzimuthReference::default(),
                 }
             };
             chains.push(PendingChain {
-                section_index,
+                line_index,
                 names,
                 shots,
                 station_comments,
@@ -625,43 +669,55 @@ pub fn convert_walls_to_import_configs(
                 surveyor: survey.surveyor.clone(),
                 date: survey.date,
                 azimuth_reference,
+                segment: survey.segment.clone(),
+                landed_warnings: chain_landed_warnings,
             });
         }
-    }
-
-    if coincident_ties > 0 {
-        warnings.push(format!(
-            "{coincident_ties} zero-length coincident-station tie(s) were given a \
-             negligible {COINCIDENT_TIE_EPSILON_M} m length so they import as valid shots \
-             (the model has no zero-length shot)."
-        ));
     }
 
     // Pass 2b: spanning-tree placement over chain connectivity. Each component
     // is rooted at a fixed station (ZeroDatum) when it contains one, else at
     // Origin; the rest of the component chains to its root via FromImporting.
-    let placements = place_chains(
+    let mut placements = place_chains(
         &chains.iter().map(|c| c.names.clone()).collect::<Vec<_>>(),
         &anchors,
         &mut warnings,
         |idx| chains[idx].label.clone(),
     );
 
-    // Pass 2c: loop closures for shared stations that aren't tree edges.
-    let closures = build_closures(
-        &chains
-            .iter()
-            .map(|c| (c.section_index, c.names.clone()))
-            .collect::<Vec<_>>(),
-        &placements,
+    // Pass 2c: loop closures for shared stations not already unified by
+    // spanning-tree placement.
+    let closures = crate::parsers::chain_closures::build_chain_closures(
+        chains.iter().enumerate().map(|(ci, chain)| {
+            (
+                chain.line_index,
+                chain.names.as_slice(),
+                placements.placement[ci].as_ref(),
+            )
+        }),
     );
 
+    // Auto-grouping (#327): every line of a survey in a segment joins a
+    // Section named after the segment. Resolve into an owned table before
+    // emitting configs so `chains[ci].landed_warnings` can be moved out.
+    let chain_sections: Vec<Option<String>> = {
+        let segment_sections = segment_section_names(chains.iter().map(|c| c.segment.as_str()));
+        chains
+            .iter()
+            .map(|c| segment_sections.get(c.segment.as_str()).cloned())
+            .collect()
+    };
+
     // Emit configs in BFS creation order.
-    let mut configs: Vec<ImportSectionConfig> = Vec::with_capacity(chains.len());
+    let mut configs: Vec<ImportLineConfig> = Vec::with_capacity(chains.len());
     for &ci in &placements.creation_order {
+        let mut landed_warnings = std::mem::take(&mut chains[ci].landed_warnings);
+        for warning in std::mem::take(&mut placements.landed_warnings[ci]) {
+            ImportReceipt::push_capped_warning(&mut landed_warnings, warning);
+        }
         let chain = &chains[ci];
         // The team are the surveyors of every shot of the survey, on its date;
-        // the credit rides on the shots, so the section template stays empty.
+        // the credit rides on the shots, so the line template stays empty.
         // One allocation for the whole survey: every shot shares it
         // (`ShotData::credit`), however long the team line and the survey.
         let credit = crate::models::SurveyCredit::from_team(chain.surveyor.as_deref(), chain.date)
@@ -676,13 +732,14 @@ pub fn convert_walls_to_import_configs(
                 shot
             })
             .collect();
-        configs.push(ImportSectionConfig {
+        configs.push(ImportLineConfig {
+            cave_section: chain_sections[ci].clone(),
             reverse: false,
-            section_index: chain.section_index,
+            line_index: chain.line_index,
             name: Some(chain.label.clone()),
             surveyor: None,
             date: None,
-            color: SECTION_COLORS[chain.section_index as usize % SECTION_COLORS.len()].to_string(),
+            color: LINE_COLORS[chain.line_index as usize % LINE_COLORS.len()].to_string(),
             direction: None,
             quality: 1.0,
             shots,
@@ -691,10 +748,12 @@ pub fn convert_walls_to_import_configs(
                 .unwrap_or(ImportPlacement::Origin),
             station_comments: chain.station_comments.clone(),
             station_names: Vec::new(),
+            station_external: external_names(&chain.names),
             azimuth_reference: Some(chain.azimuth_reference),
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings,
         });
     }
     topological_sort_configs(&mut configs);
@@ -709,8 +768,54 @@ pub fn convert_walls_to_import_configs(
     Ok((configs, closures, warnings))
 }
 
+/// The Section name for each non-empty segment path (#327): its last
+/// component (`Cave/North branch` -> `North branch`), or the whole path when
+/// another path in the same import ends in the same component, so two
+/// different segments never fall into one Section.
+/// A chain's station names as the stations' external ids, by chain index
+/// (plan 10.5): the identity the Walls file gives each station. An anonymous
+/// wall endpoint has no name of its own (its graph name is synthetic), so it
+/// gets none.
+fn external_names(names: &[String]) -> Vec<(u32, String)> {
+    names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| !name.is_empty() && !name.starts_with('\u{1}'))
+        .map(|(i, name)| (u32::try_from(i).unwrap_or(u32::MAX), name.clone()))
+        .collect()
+}
+
+pub(crate) fn segment_section_names<'a>(
+    segments: impl Iterator<Item = &'a str>,
+) -> HashMap<&'a str, String> {
+    let paths: std::collections::BTreeSet<&str> = segments.filter(|s| !s.is_empty()).collect();
+    let last = |path: &str| -> String {
+        path.rsplit('/')
+            .map(str::trim)
+            .find(|part| !part.is_empty())
+            .unwrap_or(path)
+            .to_string()
+    };
+    let mut by_last: HashMap<String, usize> = HashMap::new();
+    for path in &paths {
+        *by_last.entry(last(path)).or_insert(0) += 1;
+    }
+    paths
+        .into_iter()
+        .map(|path| {
+            let short = last(path);
+            let name = if by_last.get(&short).copied().unwrap_or(0) > 1 {
+                path.to_string()
+            } else {
+                short
+            };
+            (path, name)
+        })
+        .collect()
+}
+
 /// The declination for one vector, and where the number came from (#438 - the
-/// provenance is recorded on the section so the UI can explain it).
+/// provenance is recorded on the line so the UI can explain it).
 pub(crate) fn resolve_declination(
     v: &WallsVector,
     georef: &Option<WallsRef>,
@@ -760,7 +865,7 @@ pub(crate) fn survey_label(survey: &ParsedSurvey) -> String {
     } else if !survey.name.trim().is_empty() {
         survey.name.trim().to_string()
     } else {
-        "Unnamed section".to_string()
+        "Unnamed line".to_string()
     }
 }
 
@@ -978,16 +1083,15 @@ pub(crate) fn build_station_depths(
 pub(crate) struct Placements {
     pub(crate) placement: Vec<Option<ImportPlacement>>,
     pub(crate) creation_order: Vec<usize>,
-    /// For each chain: (parent chain index, merge station index) when joined.
-    pub(crate) merge_station: Vec<Option<u32>>,
-    pub(crate) parent: Vec<Option<usize>>,
+    /// Per-chain placement warnings emitted only if that chain lands.
+    pub(crate) landed_warnings: Vec<Vec<String>>,
 }
 
 /// Spanning-tree placement over chain connectivity. Each connected component is
 /// rooted at a fixed station (ZeroDatum) when it contains one, else at Origin;
 /// every other chain in the component merges to its discoverer via
-/// FromImporting, and shared stations that aren't the tree edge become loop
-/// closures (see [`build_closures`]). At most ONE zero datum is emitted per
+/// FromImporting, and shared stations not unified by placement become loop
+/// closures (see [`crate::parsers::chain_closures::build_chain_closures`]). At most ONE zero datum is emitted per
 /// component - the model forbids multiple datums per merge component - so extra
 /// fixed stations in the same connected survey ride along via merges + closures
 /// rather than becoming separate datums.
@@ -1009,8 +1113,8 @@ pub(crate) fn place_chains(
     // than a full clique: O(k) edges instead of O(k²) for a station shared by k
     // chains. Every adjacency edge still corresponds to a shared station (so each
     // spanning-tree merge is valid) and the connected components are identical;
-    // loop closures for the other shared occurrences are emitted separately in
-    // `build_closures`.
+    // loop closures for the other shared occurrences are emitted separately by
+    // `build_chain_closures`.
     let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); n];
     for occ in occurrences.values() {
         let hub = occ[0];
@@ -1076,8 +1180,7 @@ pub(crate) fn place_chains(
         .collect();
 
     let mut placement: Vec<Option<ImportPlacement>> = vec![None; n];
-    let mut merge_station: Vec<Option<u32>> = vec![None; n];
-    let mut parent: Vec<Option<usize>> = vec![None; n];
+    let mut landed_warnings: Vec<Vec<String>> = vec![Vec::new(); n];
     let mut visited = vec![false; n];
     let mut creation_order: Vec<usize> = Vec::with_capacity(n);
     let have_any_anchor = !anchors.is_empty();
@@ -1133,8 +1236,8 @@ pub(crate) fn place_chains(
         } else {
             placement[root] = Some(ImportPlacement::Origin);
             if have_any_anchor {
-                warnings.push(format!(
-                    "Section '{}' is a separate component with no fixed station; placed at origin.",
+                landed_warnings[root].push(format!(
+                    "Line '{}' is a separate component with no fixed station; placed at origin.",
                     label_of(root)
                 ));
             }
@@ -1153,11 +1256,9 @@ pub(crate) fn place_chains(
                 if let Some((child_st, parent_st)) = shared_station(nb, p) {
                     placement[nb] = Some(ImportPlacement::FromImporting {
                         import_station: child_st,
-                        target_section_index: p as u32,
+                        target_line_index: p as u32,
                         target_station_index: parent_st,
                     });
-                    merge_station[nb] = Some(child_st);
-                    parent[nb] = Some(p);
                 }
                 visited[nb] = true;
                 creation_order.push(nb);
@@ -1169,84 +1270,26 @@ pub(crate) fn place_chains(
     Placements {
         placement,
         creation_order,
-        merge_station,
-        parent,
+        landed_warnings,
     }
-}
-
-/// Emit loop closures for shared stations that aren't the spanning-tree edge.
-pub(crate) fn build_closures(
-    chains: &[(u32, Vec<String>)],
-    placements: &Placements,
-) -> Vec<ImportClosure> {
-    let mut canonical: HashMap<&str, (u32, u32)> = HashMap::new();
-    for (section_index, names) in chains {
-        for (k, name) in names.iter().enumerate() {
-            canonical
-                .entry(name.as_str())
-                .and_modify(|prev| {
-                    if *section_index < prev.0 {
-                        *prev = (*section_index, k as u32);
-                    }
-                })
-                .or_insert((*section_index, k as u32));
-        }
-    }
-    let mut closures = Vec::new();
-    let mut seen: HashSet<(u32, u32, u32, u32)> = HashSet::new();
-    for (ci, (section_index, names)) in chains.iter().enumerate() {
-        let merge_st = placements.merge_station[ci];
-        let parent_section = placements.parent[ci].map(|p| chains[p].0);
-        for (k, name) in names.iter().enumerate() {
-            if let Some(&(canon_sec, canon_st)) = canonical.get(name.as_str()) {
-                // The canonical occurrence itself needs no closure.
-                if canon_sec == *section_index && canon_st == k as u32 {
-                    continue;
-                }
-                // A station revisited later within the SAME chain (a contiguous
-                // intra-chain loop, e.g. A->B->C->A) is the same physical station
-                // as its canonical occurrence and must be tied by an
-                // intra-section closure - fall through to emit it. The
-                // already-joined-by-merge shortcut only applies to cross-section
-                // ties.
-                if canon_sec != *section_index
-                    && Some(k as u32) == merge_st
-                    && parent_section == Some(canon_sec)
-                {
-                    continue;
-                }
-                let key = (*section_index, k as u32, canon_sec, canon_st);
-                if seen.insert(key) {
-                    closures.push(ImportClosure {
-                        from_section_index: *section_index,
-                        from_station_index: k as u32,
-                        to_section_index: canon_sec,
-                        to_station_index: canon_st,
-                    });
-                }
-            }
-        }
-    }
-    closures
 }
 
 /// Reorder configs so any `FromImporting` target precedes its dependent.
-pub(crate) fn topological_sort_configs(configs: &mut Vec<ImportSectionConfig>) {
+pub(crate) fn topological_sort_configs(configs: &mut Vec<ImportLineConfig>) {
     if configs.len() <= 1 {
         return;
     }
     let pos_of: HashMap<u32, usize> = configs
         .iter()
         .enumerate()
-        .map(|(i, c)| (c.section_index, i))
+        .map(|(i, c)| (c.line_index, i))
         .collect();
     let dep: Vec<Option<usize>> = configs
         .iter()
         .map(|c| match &c.placement {
             ImportPlacement::FromImporting {
-                target_section_index,
-                ..
-            } => pos_of.get(target_section_index).copied(),
+                target_line_index, ..
+            } => pos_of.get(target_line_index).copied(),
             _ => None,
         })
         .collect();
@@ -1277,7 +1320,7 @@ pub(crate) fn topological_sort_configs(configs: &mut Vec<ImportSectionConfig>) {
             order.push(i);
         }
     }
-    let mut reordered: Vec<Option<ImportSectionConfig>> = configs.drain(..).map(Some).collect();
+    let mut reordered: Vec<Option<ImportLineConfig>> = configs.drain(..).map(Some).collect();
     for idx in order {
         if let Some(config) = reordered[idx].take() {
             configs.push(config);

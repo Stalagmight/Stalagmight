@@ -64,12 +64,8 @@ forever. `session.ts` still warns (advisorily) when the running major differs fr
 exists.
 
 Reproduce with the `Agent Harness (on-demand)` workflow (`workflow_dispatch`). It
-runs on the self-hosted runner, so it consumes no *included* Actions minutes - but
-that runner also serves the merge gate, and `ci.yml`'s picker spills `check` to
-paid hosted runners whenever it is busy, so dispatching this during a merge window
-is not free in practice. The runner image carries webkit's `-dev` packages for
-`cargo test` but not the WebDriver daemon, so the job installs `webkit2gtk-driver`
-and `tauri-driver` (xvfb is usually already there) - about 40s combined.
+runs on GitHub-hosted Ubuntu 24.04 and installs Tauri build dependencies,
+WebKitWebDriver, Xvfb and the pinned version of tauri-driver.
 
 If `app_start` ever does fail with `UND_ERR_INVALID_ARG`, suspect `HTTP_PROXY` /
 `NO_PROXY` in the environment first - the Node >= 26 shared-dispatcher cause is
@@ -250,17 +246,13 @@ children). That default is a deliberate trade, not inertia.
 
 **What release costs you.** `debug_assertions` is off, so these stop running:
 
-- Every `debug_assert!` in a live path - `core/state/command_comment.rs:71`,
-  four in `core/loading.rs`, `models/project/reverse.rs:379`,
-  `models/project/classify.rs:244`, `core/state/undo_restore.rs:264`,
-  `core/state/speleodb_pull.rs:1685`, `persistence/sqlite.rs:519`. Each is an
-  invariant check the app performs on itself during exactly the mutations a
-  fuzzer drives.
-- `Project::debug_assert_merge_alignment` (`models/project/offsets.rs:546`), whose
-  whole body is `#[cfg(debug_assertions)]`. In debug it emits a `tracing::error!`
-  when a merge ends up more than 5 cm out of alignment inside a single command;
-  that line rides the ring buffer into the harness's error-log oracle. In release
-  the check does not exist, so that class of drift becomes invisible.
+- Every `debug_assert!` in a live path - four in `core/loading.rs` (the load
+  progress phases), one in `core/state/config.rs` and three in
+  `models/disk_names.rs` (the `.plnx` on-disk vocabulary). Each is an
+  invariant check the app performs on itself. (The station-graph model checks
+  its invariants with `Project::validate` after every command, in release
+  too, so the old merge-alignment `debug_assert` has no successor: a junction
+  is one station and cannot drift.)
 - Rust's debug-only integer-overflow panics: an overflow that aborts loudly in
   debug wraps silently in release.
 - `[profile.release]` sets `strip = true`, so a crash marker's
@@ -469,10 +461,10 @@ Interaction (each runs a cheap oracle sweep after; findings ride the result unde
 | `file_dialog_answer(triggerTestid, kind, path\|paths\|cancel)` | Click the named UI control, answer the picker it opens, and verify that exact answer was consumed. |
 | `store_action(store, action, args?)` | Call a Zustand action (async-aware). |
 | `eval(script, args?)` | Async function body in the webview; returns its value. |
-| `ipc(command, args?)` | `window.__TAURI__.core.invoke`; e.g. `get_recent_logs_since`, `check_project_integrity`. |
+| `ipc(command, args?)` | `window.__TAURI__.core.invoke`; e.g. `get_recent_logs_since`, `has_unsaved_changes`. |
 | `map_view(set?)` | Read or set the MapLibre view (center/zoom/bearing). |
 | `map_click(lngLat, button?)` | Click a visible geographic point through the ordinary or placement path, reject half-open viewport edges, and require the map interaction sequence to advance. |
-| `map_feature_click(featureType, sectionId, shotId?/stationIndex?, button?, verifySelection?)` | Resolve current WebGL geometry by semantic identity, arm a one-use overlap preference, drive the MapLibre pipeline, and prove this click was processed. Selection is also verified by default. |
+| `map_feature_click(featureType, lineId, shotId?/stationIndex?, button?, verifySelection?)` | Resolve current WebGL geometry by semantic identity, arm a one-use overlap preference, drive the MapLibre pipeline, and prove this click was processed. Selection is also verified by default. |
 | `seed(mode, name?, projectName?)` | Open a fixture / fractal fixture (`e2e/fixtures/`), or create a basic empty project. |
 | `driver_script(script, timeoutMs?)` | Node-context async body with `browser`/`ipc`/`evalInApp`/`readStore`/`callAction`/`log` in scope, under the mutex, for tight loops (one MCP call per action is too slow). On timeout the helpers (and the `browser` proxy) are disabled so a still-running body cannot keep driving the app outside the mutex. |
 
@@ -508,14 +500,14 @@ back to back on one session.
 
 | Scenario | What it asserts |
 |---|---|
-| `seed-large-project` | A fractal fixture opens cleanly into a multi-section single-system view. |
-| `undo-redo-churn` | Create N sections, undo N + redo N; the cheap state signature returns to baseline. |
+| `seed-large-project` | A fractal fixture opens cleanly into a multi-line single-system view. |
+| `undo-redo-churn` | Create N lines, undo N + redo N; the cheap state signature returns to baseline. |
 | `undo-redo-fuzz` | Seeded random mutations interleaved with random undo/redo walks; an EXACT normalized `get_project_state` roundtrip at every history depth (see below). |
-| `undo-persistence-fuzz` | Builds an undo stack covering every reachable `UndoData` variant, saves/closes/reopens it, then walks the whole RESTORED history down and back up (see below). |
+| `undo-persistence-fuzz` | Builds an undo stack across a fixed multi-command coverage plan (keyed to the historical `UndoData`-era command map), saves/closes/reopens it, then walks the whole RESTORED history down and back up (see below). |
 | `dialog-cycling` | Opening/closing dialogs leaves no residue and no DOM growth. |
 | `tool-switch-spam` | `activeTool` tracks every switch. |
 | `map-storm` | A seeded `jumpTo` barrage does not stall the main thread. |
-| `save-under-churn` | Mutate+save leaves `isDirty=false`, no `.tmp`, and reopens clean. |
+| `save-under-churn` | Mutate+save leaves `isDirty=false`, checks for leftover `*.stalx.tmp` (known gap, #890: does not match the unique `<prefix>.<pid>.<seq>.<rand>.tmp` names of the current atomic writer), and reopens clean. |
 | `import-repeatedly` | Re-importing a `.tml` keeps the undo stack at or under 100. |
 | `import-dialog-fuzz` | Generates DMP/Ariane/Compass/Walls/GPX files and walks the real import UI at random; per-step coherence plus a per-flow undo-roundtrip / residue / accounting / receipt / temp-file contract (see below). |
 | `export-roundtrip-fuzz` | Exports every format through the Export workspace panel and the raw store action at hostile destination paths; file/result agreement, refusal parity, a svg/png/pdf differential, byte identity, round-trip convergence, shot survival, and every way out of the workspace returning to the mode it was entered from (see below). |
@@ -543,17 +535,18 @@ bridge only after a comparison has already failed.
 A full run today (release, HEAD) costs about 135 ms/iteration on the fractal
 fixture and 217 ms/iteration on naharon, against 104 / 189 before the extra
 oracles - so the undoTo/redoTo equivalence check, the per-step invariant suite,
-the integrity delta and the save/reload boundary together add roughly 30% and 15%
-respectively. On naharon, `integrityMs` is ~4% of step time and `canonicalMs` ~7%;
-the rest is still the app. Save/close/reopen is charged outside the fused step,
+the integrity delta (since retired) and the save/reload boundary together add
+roughly 30% and 15% respectively. On naharon, the delta's `integrityMs` was ~4%
+of step time and `canonicalMs` ~7%; the rest is still the app. Save/close/reopen is charged outside the fused step,
 at roughly a second per round trip.
 
 That leaves the bridge at roughly 6% of a step. Measured on fractal seed 4 x60
 (90 steps, `actionMs`/`observeMs`/`canonicalMs` are reported as metrics): 4775 ms
 in the store action's own `flushPlanAnchors` + command + `refreshProjectState` +
-`checkProjectIntegrity` chain, 810 ms in the three read-only IPC reads, 132 ms
+`checkProjectIntegrity` chain (that last re-check is gone with the integrity
+banner), 810 ms in the three read-only IPC reads, 132 ms
 canonicalizing, ~390 ms of WebDriver. The action chain is the boundary coverage
-that found the `updateSection` and undo-fails-outright bugs, so it stays; further
+that found the `updateLine` and undo-fails-outright bugs, so it stays; further
 speedup has to come from parallelism, which is what `agent:fuzz-matrix` is for.
 
 The starting point is chosen and cleaned rather than inherited. The scenario
@@ -563,9 +556,10 @@ history stacks are empty. Tracked fixtures ship with a stack
 (`undo_persist_limit`, 20 rows in the fractal fixture and 2 in naharon), and a
 scenario that models undo depth must not fuzz on top of somebody else's entries
 or burn the headroom below the 100-entry limit. `stripUndoHistory`
-(`e2e/agent/lib/fixtures.ts`) is the harness-side replica of the app's own
-`Database::clear_undo_history_at`, and refuses any path inside `e2e/fixtures/`
-so it can only ever touch a temp copy.
+(`e2e/agent/lib/fixtures.ts`) empties a v2 file's `history` member and leaves a
+legacy SQLite file as it is (the tracked fixtures are old SQLite files, and the
+app drops a migrated file's history on open), and refuses any path inside
+`e2e/fixtures/` so it can only ever touch a temp copy.
 
 | Env var | Effect |
 |---|---|
@@ -575,18 +569,21 @@ so it can only ever touch a temp copy.
 | `STALAGMIGHT_FUZZ_ALLOW_KNOWN_BUGS` | INERT. It used to keep a run going past a mismatch that was entirely a classified known bug; every classifier is deleted now that the findings are fixed, so there is nothing left to allow. Still read, and still named in the failure's `reproduce:` line, so a tolerant-looking invocation cannot be mistaken for one that relaxed something. |
 
 Fixture choice is load-bearing, not cosmetic. The fractal fixture has no loop
-closures, no zero datums and a non-null surveyor on all 32 sections; naharon has
-all three plus 13 null-surveyor sections, and half the bugs below are only
+closures, no zero datums and a non-null surveyor on all 32 lines; naharon has
+all three plus 13 null-surveyor lines, and half the bugs below are only
 reachable there.
 
-Three oracles run, not one. The **roundtrip** comparison above; an **absolute
+Two oracles run, not one. The **roundtrip** comparison above, and an **absolute
 invariant** suite (`checkProjectInvariants`) run in-page on every observed state,
 because the roundtrip only sees drift BETWEEN states and a command that corrupts
 the project with an undo that faithfully restores the corruption matches at every
-depth; and an **integrity delta**, which records
-`check_project_integrity`'s own verdict per depth and asserts every history move
-restores it. The invariant suite deliberately does not re-check what the integrity
-checker owns - the split, and why, is in `fuzzOracleCore.ts`.
+depth. The invariant suite deliberately does not re-check what the app's own
+`Project::validate` owns - the split, and why, is in `fuzzOracleCore.ts`. A third,
+the **integrity delta** (`check_project_integrity`'s verdict per depth), is
+retired with that command: the app validates every edit, import and
+file-decoded history step itself and rolls back, with an error log the sweeps
+report, whatever would break the survey, so the verdict was empty at every
+depth (`undoRedoFuzz.ts` has the reasoning).
 
 About 10% of history moves are taken as a MULTI-step `undoTo`/`redoTo` jump - the
 history dropdown's path - verified against the same snapshots single steps
@@ -618,36 +615,36 @@ STALAGMIGHT_FUZZ_STREAM=v3 pnpm agent:scenario undo-redo-fuzz --seed 1 --iterati
 STALAGMIGHT_FUZZ_STREAM=v3 pnpm agent:fuzz-matrix --seeds 1..4 --workers 1 --iterations 40
 ```
 
-`import_sections` and the four `execute_*_import` commands push ONE undo entry
-covering an arbitrary number of new sections, placements, station comments and
+`import_lines` and the four `execute_*_import` commands push ONE undo entry
+covering an arbitrary number of new lines, placements, station comments and
 in-place edits to shots that were already there. That is the widest single
-command in the app, and it is a `ProjectSnapshotPair` - the entry family findings
-8 and 11 both lived in. v3 adds fifteen generators for it
+command in the app - historically a `ProjectSnapshotPair` on the pre-changeset
+engine (the entry family findings 8 and 11 both lived in), and now a single
+multi-line `HistoryEntry` / `Changeset` recorded through `run_recorded`. v3 adds fifteen generators for it
 (`e2e/agent/scenarios/undoRedoFuzzImportActions.ts`), about 24% of a balanced
 run's draws:
 
-- **`importSectionsSynthetic`** - fully synthetic `ImportSectionConfig` batches:
-  0 to 6 sections under a 24-shot cap, all six `ImportPlacement` variants,
+- **`importLinesSynthetic`** - fully synthetic `ImportLineConfig` batches:
+  0 to 6 lines under a 24-shot cap, all six `ImportPlacement` variants,
   duplicate names inside one batch, `reverse`, `station_comments` past the end of
-  a section, and refs the targeting digest says are no longer live (the shape a
-  placement takes when it names a section the run has since deleted).
-- **`importSectionsNonFinite`** - one guarded shot field poisoned. This is really
+  a line, and refs the targeting digest says are no longer live (the shape a
+  placement takes when it names a line the run has since deleted).
+- **`importLinesNonFinite`** - one guarded shot field poisoned. This is really
   the NULL family: `JSON.stringify` spells `NaN` and `Infinity` as `null` on the
   WebDriver bridge exactly as it does on the real `invoke`, which is the whole
   premise of `src/utils/importPayloadGuard.ts`.
-- **`importSectionsWithOverlap`** - `existing_shot_updates`, the DMP wizard's
+- **`importLinesWithOverlap`** - `existing_shot_updates`, the DMP wizard's
   overlap interpolation, aimed at the doubly-anchored range the wizard's
   `useMemo` greys out. The backend refuses it independently
-  (`command_import.rs` collects zero datums, datum-backed merges and aligned
-  closures into `anchor_indices` and skips the section when one sits on each
-  side), and that parity is only testable if something sends the payload the UI
-  will not.
+  (`core/state/import_overlap.rs` skips a line whose updated shots sit between
+  two anchored stations), and that parity is only testable if something sends
+  the payload the UI will not.
 - **The four file importers** plus the parse-only `importDmp`, on files built by
   `surveyFileSpecs.ts` / `surveyFileCorrupt.ts` - the same writers
   `import-dialog-fuzz` uses, never a fixture.
 - **The cheap probes** - `calculateFileHash`, `checkDuplicateImport`,
-  `checkSectionHashes`, `suggestImportPlacement`, `saveAfterImport`.
-- **The motif pair** - `createMotifSection` plants a section whose shots are a
+  `checkLineHashes`, `suggestImportPlacement`, `saveAfterImport`.
+- **The motif pair** - `createMotifLine` plants a line whose shots are a
   motif derived from a small integer key, and `probeSuggestMotif` asks
   `suggest_import_placement` for that same motif jittered well inside the
   suggester's cutoffs. Both are pure, so the shrinker can re-derive either half;
@@ -733,9 +730,9 @@ problem rather than a transcription. `Refs::learn`
 (`src-tauri/crates/core/src/core/state/fuzz_undo_tests.rs`) pairs what a
 recorded move created against what the replayed move created POSITIONALLY, with
 `zip` and no length check - sound only because every existing `Op` creates a
-fixed number of entities (at most one section, one shot, one closure; `BatchOp`
+fixed number of entities (at most one line, one shot, one closure; `BatchOp`
 has no creating variant at all). An import creates an arbitrary number in one
-move, and `execute_import_sections` drops sections whose placement does not
+move, and `execute_import_lines` drops lines whose placement does not
 resolve, so a replay that places one fewer would pair a PREFIX, silently, and
 the shrinker would minimize toward the mis-pairing instead of toward the bug.
 Whoever adds it has to give `learn` a checked, arity-aware pairing first.
@@ -753,9 +750,9 @@ lines are kept verbatim as regression checks, and they are GREEN.
 The last one to close was found by this tier after the earlier waves: **finding
 11's residue**. That fix re-applied the save heals to a restored project as a
 CARRY-FORWARD from the live project, so a `ProjectSnapshotPair` recorded before a
-save that RE-CREATES a section (a batch containing a create, a range-split, ...)
+save that RE-CREATES a line (a batch containing a create, a range-split, ...)
 still came back without the gauge anchors the save captured - there was no live
-section to carry them from, and roughly half the seeds on either fixture reached
+line to carry them from, and roughly half the seeds on either fixture reached
 it. `pnpm agent:fuzz-shrink` cut fractal seed 1 x40 to two steps for it:
 `executeBatch(...+crtSec+...)` then `save`. Closed in b9d6b14b by making snapshot
 pairs self-refreshing walls - an undo re-records the entry's `after` half from
@@ -776,8 +773,14 @@ Every iteration is one complete, independent cycle:
 
 1. open a fresh copy of the fixture with its persisted undo history stripped;
 2. run a fixed COVERAGE PLAN (`undoPersistenceCoverage.ts`) whose targets and
-   values are seeded but whose SET and ORDER are not, so the stack carries every
-   `UndoData` variant a live command can produce;
+   values are seeded but whose SET and ORDER are not. **Staleness note (#890)**: the
+   live Rust backend replaced per-command `UndoData` enum variants with a single
+   uniform `HistoryEntry` / `Changeset` model (`core/undo.rs`,
+   `models/src/survey/changeset/entry.rs`), while `undoPersistenceCoverage.ts`
+   still retains its historical `UndoData`-era command-type mapping; its
+   "variant coverage" check therefore exercises that broad set of command types
+   across save/reopen, but does **not** establish exhaustive coverage of all
+   live `HistoryEntry` / `Changeset` shapes;
 3. assert the shot ids really have diverged from positional order (the collision
    precondition), rather than assuming the plan produced it;
 4. undo a few entries so the REDO stack is non-empty at save time;
@@ -786,28 +789,29 @@ Every iteration is one complete, independent cycle:
    top, **through the restored redo entries**, which nothing else in the harness
    had ever exercised.
 
-The plan's order is the load-bearing part, and it is not the obvious one.
-`Shot::id` is serialized inside a project snapshot, so `UndoData::ProjectSnapshotPair`
-restores the PRE-SAVE id space wholesale and heals every stale id beyond it: a
-snapshot-pair entry is a WALL, and the exposed window is exactly "from the depth
-the reload lands on, down to the first pair beneath it". The first arrangement put
-all the pairs above the id-bearing entries and 60 iterations found nothing new;
-inverted - pairs as low as their preconditions allow, every id-bearing entry
-contiguous at the top - two defects fell out on the third iteration.
+Historically (on the pre-changeset `UndoData` engine), the plan's order was
+load-bearing because `Shot::id` was serialized inside whole-project snapshots:
+`UndoData::ProjectSnapshotPair` restored the pre-save id space wholesale and
+acted as a wall hiding stale-id bugs beneath it, so putting snapshot-pair
+commands low and id-bearing entries contiguous at the top exposed two defects on
+the third iteration. On the current changeset engine, every entry is a uniform
+`HistoryEntry` with uuid-keyed shot runs, so that wall no longer exists, though
+the scenario keeps the same step ordering.
 
 Beyond the main fuzzer's three oracles it adds two of its own: COVERAGE (every
-variant a guaranteed plan step promises must be present on the RESTORED stack)
-and STACK SURVIVAL (both lengths must equal what they were at save time). Six
-`UndoData` variants are reported once per run as out of scope: `MergeInfo`,
-`UnmergeInfo`, `StationMoveInfo`, `ShotSnapshot`, `SectionSnapshot` and
-`ProjectSnapshot` still have restore arms in `undo()` but have no live producer
-left, so a project whose history was stripped can never construct one.
+restored entry's `commandType` must be recognized by the historical
+`VARIANT_BY_COMMAND_TYPE` table, and on full non-replay runs every guaranteed
+historical variant group must appear on the RESTORED stack - note several
+commands map to `Delta`, and shrinker replay skips the guarantee) and STACK
+SURVIVAL (both lengths must equal what they were at save time). The harness
+still reports legacy `ProjectSnapshotPair` once per run as out of scope from
+the pre-changeset mapping.
 
 | Env var | Effect |
 |---|---|
 | `STALAGMIGHT_FUZZ_FIXTURE` | Same as the main fuzzer: which `.stalx` to build on, by basename. |
 | `STALAGMIGHT_FUZZ_ALLOW_KNOWN_BUGS` | INERT here too - bug 1, bug 8 and findings 11/12/13 are fixed and their classifiers deleted, so there is nothing to walk past. |
-| `STALAGMIGHT_PERSIST_FUZZ_DELETE_IN_TARGET` | `1` moves the plan's mid-section delete onto the section the shot entries target. That was finding 13's repro, and it used to be terminal: the stale id ran past the renumbered range, the undo failed, and the unwind could not continue. The wedge is fixed, so the flag now walks the whole restored stack (measured: 3 cycles x 19 entries); it stays off by default because the two arrangements are different id-space shapes and the plan's coverage promises are written against the default. |
+| `STALAGMIGHT_PERSIST_FUZZ_DELETE_IN_TARGET` | `1` moves the plan's mid-line delete onto the line the shot entries target. That was finding 13's repro, and it used to be terminal: the stale id ran past the renumbered range, the undo failed, and the unwind could not continue. The wedge is fixed, so the flag now walks the whole restored stack (measured: 3 cycles x 19 entries); it stays off by default because the two arrangements are different id-space shapes and the plan's coverage promises are written against the default. |
 
 It found two new bugs, both written up on issue #413 and both now FIXED
 (b9c9d649), their `open_undo_bugs_tests.rs` tests un-ignored. **Finding 12**:
@@ -816,7 +820,7 @@ WRONG shot - `UndoData::InverseCommand` and `UndoData::PreviousValues { shot_id 
 both named a shot by its in-session id, and `redo_inner`'s catch-all re-executed
 the original command with the same id. It needed no delete, unlike bug 8; one
 insert-before was enough, and nothing about the resulting project looked wrong.
-**Finding 13**: when the section HAS had a shot deleted, the allocator has run
+**Finding 13**: when the line HAS had a shot deleted, the allocator has run
 past the renumbered range, so the stale id missed instead of colliding - the undo
 failed outright, `undo_inner` pushed the entry back, and the history was WEDGED
 with every entry beneath it unreachable.
@@ -857,8 +861,9 @@ store actions.
 An EPISODE opens a fresh fixture and runs a few FLOWS with no reload between
 them; a FLOW is one input file from an entry point to whatever ends it.
 Per-step oracles cover the screen table, the error boundary, the project
-invariants, unexpected error dialogs and wedges, plus an integrity check after
-any step that pushed an undo entry. Per-flow oracles are in
+invariants, unexpected error dialogs and wedges (an import the app's own
+validation rolls back logs an error, which the IPC-contract log read reports).
+Per-flow oracles are in
 `e2e/agent/lib/importFlowOracles.ts`: the undo roundtrip, dialog/placement/context
 residue, the receipt's numbers against the project's delta, the receipt's own
 rendering, and leftover staging files.
@@ -1049,10 +1054,10 @@ pnpm agent:fuzz-matrix --scenario export-roundtrip-fuzz \
   --axis STALAGMIGHT_FUZZ_EXPORT_FORMATS=csv,json,tml,png,svg,pdf --seeds 1..2
 ```
 
-The oracles (X1-X10, X8 retired), the two probe results it recorded rather than asserted (the
-`.plnx` x image guard asymmetry, and the inert `ExportSettings` config
-defaults), and the findings it produced are all written up in the scenario
-file's header, each with the `reproduce:` line that still runs.
+The nine oracles, the probe result it recorded rather than asserted (the
+`.plnx` x image guard asymmetry), and the findings it produced are all written
+up in the scenario file's header, each with the `reproduce:` line that still
+runs.
 
 **A recorded run replays as its whole STRUCTURE.** Per episode the trace carries
 a `reload` step, one `export` step per move, and one `oracle` step per
@@ -1092,9 +1097,9 @@ rather than the absolute depths and counts the re-hangs as a metric.
 
 Closing them let X5 run on that fixture for the first time, and finding 6 is its
 own correction: the chain settles at the THIRD export there, not the second,
-because the first import inherits its section order from the source project
+because the first import inherits its line order from the source project
 rather than deriving it. T3 and T4 are byte-identical, no boundary moves and no
-shot changes section - so X5 now asserts a fixed POINT rather than a fixed index
+shot changes line - so X5 now asserts a fixed POINT rather than a fixed index
 and reports `x5:settledAt:N`.
 
 Both fixtures are green.
@@ -1128,7 +1133,7 @@ makes it affordable as a `#[test]`. See docs/testing-recipes.md for how to run i
 and its soak.
 
 It is not a replacement. It cannot see the projectStore actions or the IPC
-serialization, which is where the `updateSection` double-option bug (finding 5)
+serialization, which is where the `updateLine` double-option bug (finding 5)
 was found and where the undo-fails-outright bug (finding 6) surfaced. Equally it
 sees two things the harness cannot: `station_offsets` / `station_comments`, which
 `ProjectIpc` omits entirely, and the app's own `#[cfg(test)]`
@@ -1184,7 +1189,7 @@ ones) and prints what it restored. It has to happen before `./scenarios` is
 imported - the fuzz scenarios freeze those knobs into module-level constants at
 import time - which is why both `agent:scenario` and `agent:fuzz-shrink` import
 the registry dynamically. A trace recorded by a different scenario, or on a
-different fixture, is REFUSED: the steps carry resolved section and shot ids, so
+different fixture, is REFUSED: the steps carry resolved line and shot ids, so
 replaying them against another project drives moves at ids that do not exist
 there and reports an invented failure (or none) while the operator believes they
 are looking at the recorded one.
@@ -1244,14 +1249,14 @@ Both results are 1-minimal, and both replay deterministically twice. The finding
 12 one is the better demonstration: its minimal list is
 
 ```
-1. createSection(shots=3)
+1. createLine(shots=3)
 2. createShot(s=32,before=3200000)
 3. setShotKind(s=32,shot=3200003,Jump)
 4. save
 ```
 
 which is, step for step, the synthetic Rust test that was written for that
-finding by hand - create a section, insert before the first shot so the ids stop
+finding by hand - create a line, insert before the first shot so the ids stop
 matching positional order, mark a shot whose id will land on a different slot,
 save. The shrinker got there from a 20-step cycle without being told what the bug
 was. Its 20 divergent rejections are the guard doing its job: subsets that still
@@ -1277,7 +1282,7 @@ message are indistinguishable to it. The bug 1 shrink above lands on
 `executeBatch(...)` + `save`, whose failure is really finding 11 (a pre-save
 snapshot pair reverting the save's gauge capture) - `undo-redo-fuzz` has no
 classifier that separates the two, so both read as
-`create-section-redo-drops-gauge-anchors`. The shrinker did exactly what it
+`create-line-redo-drops-gauge-anchors`. The shrinker did exactly what it
 promises; the ambiguity is in the message. Read the minimal action list before
 writing the test, and if it does not look like the bug you started from, that
 ambiguity is the reason. (`undo-persistence-fuzz` names the entry each move
@@ -1289,13 +1294,15 @@ consumed, which is what resolves it there.)
   even if the process survived), React error-boundary probe, new error/warn ring
   lines since an internal cursor. A `dropped`/`ring-overflow` warning means the
   500-entry ring rotated past the cursor.
-- **Full sweep** (`check_problems`): cheap sweep plus `check_project_integrity`
-  (`save_blocked` = fatal, non-empty messages = error), leftover write-staging
-  files (`*.stalx.tmp`, `*.download.tmp`, `*.vacuum.tmp`) beside
-  `projectStore.projectPath`, `get_memory_stats` vs a session baseline
-  (total RSS > baseline*1.5 + 300MB = warning, with per-process breakdown), and
-  a read-only responsiveness probe (a hung IPC = possible command-lock deadlock,
-  fatal).
+- **Full sweep** (`check_problems`): cheap sweep plus leftover write-staging
+  files (`*.stalx.tmp`, `*.download.tmp`, `*.vacuum.tmp` via
+  `isLeftoverTempName` in `e2e/agent/lib/oracles.ts` - **known coverage gap,
+  #890**: like `saveUnderChurn.ts`, this suffix allowlist misses the unique
+  `<prefix>.<pid>.<seq>.<rand>.tmp` staging names written by the current
+  `stalx_v2::write_atomic_slices` writer) beside `projectStore.projectPath`,
+  `get_memory_stats` vs a session baseline (total RSS > baseline*1.5 + 300MB =
+  warning, with per-process breakdown), and a read-only responsiveness probe (a
+  hung IPC = possible command-lock deadlock, fatal).
 
 Findings are deduped by kind+message. The first fatal/error occurrence captures
 a screenshot + `finding.json` + any crash markers into `findings/<n>/` and emits

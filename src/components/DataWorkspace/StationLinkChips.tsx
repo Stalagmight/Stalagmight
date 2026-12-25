@@ -77,7 +77,7 @@ function itemTitle(item: LinkItem, ctx: DataModelCtx, t: TFunction): string {
 
 function chipColor(item: LinkItem): string {
   if (item.kind === 'zero') return 'var(--cc-zero-datum)';
-  if (item.kind === 'branch') return 'var(--sh-section)';
+  if (item.kind === 'branch') return 'var(--sh-line)';
   if (item.kind === 'merge') return 'var(--sh-merge)';
   const c = item.closure;
   // Tinted by the error level; the station colour while not computed.
@@ -85,7 +85,7 @@ function chipColor(item: LinkItem): string {
 }
 
 function chipTestId(item: LinkItem, part: string): string {
-  const target = item.target ? `${item.target.section_id}-${item.target.station_index}` : '';
+  const target = item.target ? `${item.target.line_id}-${item.target.station_index}` : '';
   switch (item.kind) {
     case 'zero':
       return `data-chip-zero-${part}`;

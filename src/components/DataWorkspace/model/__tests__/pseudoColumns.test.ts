@@ -16,7 +16,7 @@ import { viewState } from './fixtures';
 import { focusColumn } from '../../toolbar/useFindNavigation';
 
 const ctx = makeCtx();
-const rows = buildDataRows(ctx.data, { showSectionHeaders: true });
+const rows = buildDataRows(ctx.data, { showLineHeaders: true });
 const station = (key: string): StationRow => {
   const r = rows.find((x: DataRow) => x.key === key);
   if (!r || r.kind !== 'station') throw new Error(`no station ${key}`);
@@ -37,7 +37,7 @@ describe('stationLinkItems', () => {
   it('keeps the station name apart from the prose (the chips set it bold)', () => {
     const [closure] = stationLinkItems(ctx, station('st:1:4'));
     expect(closure).toMatchObject({ kind: 'closure', before: 'Closes to ', name: 'Downstre…sump 1A:3', after: '' });
-    expect(closure!.target).toEqual({ section_id: 3, station_index: 3 });
+    expect(closure!.target).toEqual({ line_id: 3, station_index: 3 });
     const [zero] = stationLinkItems(ctx, station('st:1:0'));
     expect(zero).toMatchObject({ kind: 'zero', name: null, target: null });
     const [branch] = stationLinkItems(ctx, station('st:2:0'));
@@ -84,9 +84,9 @@ describe('find in the links (ROW_LINKS_KEY)', () => {
     // "Junction" (after the shot-only block).
     const v = buildDataView(rows, COLUMNS, ctx, viewState({ search: search('Main|Branch|Junction', { regex: true }), hiddenColumns: [] }));
     const st = v.matches.filter((m) => m.rowKey === 'st:1:2').map((m) => m.colKey);
-    // Row name ("Main"), the section column (before the block), the links
+    // Row name ("Main"), the line column (before the block), the links
     // (at the block), the comment (after it).
-    expect(st).toEqual([ROW_NAME_KEY, 'section', ROW_LINKS_KEY, 'comment']);
+    expect(st).toEqual([ROW_NAME_KEY, 'line', ROW_LINKS_KEY, 'comment']);
   });
 
   it('a replace counts links matches as locked and never plans them', () => {

@@ -1,5 +1,6 @@
+import i18n from '../i18n';
 import { useGasPlanStore } from '../store/gasPlanStore';
-import { useProjectStore } from '../store/projectStore';
+import { nextProjectOpenGeneration, useProjectStore } from '../store/projectStore';
 import {
   speleoProjectSessionStillCurrent,
   type SpeleoProjectSessionIdentity,
@@ -7,6 +8,10 @@ import {
 } from '../store/speleoStore';
 import { useUIStore } from '../store/uiStore';
 import { runTreeReplacement } from './projectTransition';
+import { HISTORY_BANNER_CLEARED } from '../store/projectHistoryBannerActions';
+import { TOAST_KEYS } from './toastKeys';
+import { FILE_STATUS_CLEARED } from '../store/projectFileStatusActions';
+import { AUTOSAVE_FAILURE_CLEARED } from '../store/projectSaveActions';
 
 /**
  * Reconcile every frontend store after the backend replaces the open survey tree in place.
@@ -36,6 +41,10 @@ export async function applySpeleoTreeReplacement(
     if (issuedFor && !speleoProjectSessionStillCurrent(issuedFor)) return false;
 
     const ui = useUIStore.getState();
+    // The reset below ends a placement: say so, or the line just vanishes.
+    if (ui.placementMode !== null) {
+      ui.showToast(i18n.t('speleodb.divergence.workDropped'), TOAST_KEYS.SPELEODB_WORK_DROPPED, 'warning');
+    }
     ui.clearSelection();
     ui.resetToolTransientsForProjectSwitch();
     ui.setDistanceGradientOrigin(null);
@@ -45,27 +54,39 @@ export async function applySpeleoTreeReplacement(
     await useProjectStore.getState().refreshProjectState();
     if (issuedFor && !speleoProjectSessionStillCurrent(issuedFor)) return false;
 
-    useProjectStore.setState({ isDirty: false });
-    void useProjectStore.getState().checkProjectIntegrity();
-    // [#473] Re-ask whether the SWAPPED tree could read its history.
+    // Re-ask whether the SWAPPED tree could read its history.
     //
     // This seam is the reason the check belongs here rather than in the App effect that
     // normally drives it. That effect keys on `file_path` + `isLoading`, and an in-place
     // revision swap changes NEITHER: the backend closes and reopens DIFFERENT bytes at
     // the SAME path (`speleodb_revisions.rs`), and the frontend deliberately does not
-    // call `loadProject` (it would short-circuit on the already-open project), so the
-    // effect never re-fires. Without this a restored revision with an unreadable history
+    // call `loadProject` (it would short-circuit on the already-open project, and
+    // its `cancel_loading` would move the backend's session on and end the edit
+    // session the reload kept), so the effect never re-fires. Without this a restored revision with an unreadable history
     // showed no banner at all, and restoring a clean revision left the previous tree's
     // banner standing over a healthy project.
     //
-    // Both fields are reset in ONE synchronous write, before the async re-read. Clearing
-    // only the dismissal would leave the PREVIOUS tree's `historyDiscarded` on screen
-    // until the reply lands, which flashes a false data-loss banner over a healthy
-    // project - the reply then corrects it, but the flash is the same wrong claim the
-    // banner exists to avoid making.
+    // All per-session state resets in ONE synchronous write, before the async re-read,
+    // advancing `projectOpenGeneration` on a real replacement so autosave drops any
+    // pre-swap timers/saves and returns to idle without flashing "Saved" over
+    // discarded edits.
     if (treeReplaced) {
-      useProjectStore.setState({ historyDiscarded: false, historyDiscardedDismissed: false });
+      // A revision from SpeleoDB replaced the copy: the open's offline-open toast
+      // no longer describes what is on screen.
+      ui.dismissToastsByKey(TOAST_KEYS.SPELEODB_OFFLINE_OPEN);
+      useProjectStore.setState({
+        projectOpenGeneration: nextProjectOpenGeneration(),
+        isDirty: false,
+        ...AUTOSAVE_FAILURE_CLEARED,
+        ...HISTORY_BANNER_CLEARED,
+        ...FILE_STATUS_CLEARED,
+      });
       void useProjectStore.getState().checkHistoryDiscarded();
+      // The new bytes may be a version 2 file a newer Stalagmight wrote, or an
+      // old-format revision the backend converted: ask about them as a load does.
+      void useProjectStore.getState().checkFileStatus();
+    } else {
+      useProjectStore.setState({ isDirty: false, ...AUTOSAVE_FAILURE_CLEARED });
     }
     await useSpeleoStore.getState().refreshLinkStatus();
     if (issuedFor && !speleoProjectSessionStillCurrent(issuedFor)) return false;

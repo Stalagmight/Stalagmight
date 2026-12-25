@@ -6,7 +6,7 @@
  * deliberately: the row model, the column registry, the view pipeline and the
  * toolbar all meet here.
  */
-import type { SurveyData, SectionMetadata } from '../../types/survey-data';
+import type { SurveyData, LineMetadata } from '../../types/survey-data';
 import type { Project } from '../../types/project';
 import type { ProjectWarning, BatchCommand } from '../../types/commands';
 import type { DecimalPrecision } from '../../types/config';
@@ -14,30 +14,30 @@ import type { TFunction } from 'i18next';
 
 // ─── Rows ──────────────────────────────────────────────────────────────────
 
-export type DataRowKind = 'section' | 'station' | 'shot';
+export type DataRowKind = 'line' | 'station' | 'shot';
 
 interface DataRowBase {
   /** Unique across kinds and stable while the topology is unchanged:
-   *  `sec:<sectionId>`, `st:<sectionId>:<stationIndex>`, `sh:<sectionId>:<shotId>`. */
+   *  `sec:<lineId>`, `st:<lineId>:<stationIndex>`, `sh:<lineId>:<shotId>`. */
   key: string;
   kind: DataRowKind;
-  sectionId: number;
-  /** Index of the section in `SurveyData.sections` (declaration order). */
-  sectionOrder: number;
+  lineId: number;
+  /** Index of the line in `SurveyData.lines` (declaration order). */
+  lineOrder: number;
   /** Position in the full, unfiltered, unsorted survey-order row list. Used as
    *  the stable tiebreak when sorting and to decide rail adjacency. */
   order: number;
 }
 
-/** Optional group header that opens each section (toggle `showSectionHeaders`).
- *  Not editable; carries the collapse chevron and section-level facts. */
-export interface SectionHeaderRow extends DataRowBase {
-  kind: 'section';
+/** Optional group header that opens each line (toggle `showLineHeaders`).
+ *  Not editable; carries the collapse chevron and line-level facts. */
+export interface LineHeaderRow extends DataRowBase {
+  kind: 'line';
 }
 
 export interface StationRow extends DataRowBase {
   kind: 'station';
-  /** 0-based station index within the section (station i = start of shot i). */
+  /** 0-based station index within the line (station i = start of shot i). */
   stationIndex: number;
   /** Global station index into the SurveyData station arrays. */
   g: number;
@@ -45,23 +45,23 @@ export interface StationRow extends DataRowBase {
 
 export interface ShotRow extends DataRowBase {
   kind: 'shot';
-  /** 0-based index of the shot within its section (from station shotIndex to shotIndex+1). */
+  /** 0-based index of the shot within its line (from station shotIndex to shotIndex+1). */
   shotIndex: number;
-  /** 1-based position shown to users, as `formatShotId(sectionId, position)`. */
+  /** 1-based position shown to users, as `formatShotId(lineId, position)`. */
   position: number;
   shotId: number;
   /** Global shot index into the SurveyData shot arrays. */
   g: number;
 }
 
-export type DataRow = SectionHeaderRow | StationRow | ShotRow;
+export type DataRow = LineHeaderRow | StationRow | ShotRow;
 export type DataEntityRow = StationRow | ShotRow;
 
 // ─── Columns ───────────────────────────────────────────────────────────────
 
 export type DataColumnKey =
   | 'type'
-  | 'section'
+  | 'line'
   | 'name'
   | 'fromTo'
   | 'length'
@@ -146,14 +146,14 @@ export interface DataModelCtx {
   /** Active geometry (measured or closure-adjusted) - coordinates come from here. */
   data: SurveyData;
   project: Project;
-  sectionsById: Map<number, SectionMetadata>;
-  /** Unique, <= 16 char section labels used in row names. */
-  sectionLabels: Map<number, string>;
-  /** Full display name per section (`name` or "Section <id>"). */
-  sectionNames: Map<number, string>;
-  /** Unresolved + resolved warnings keyed `${sectionId}:${shotId}`. */
+  linesById: Map<number, LineMetadata>;
+  /** Unique, <= 16 char line labels used in row names. */
+  lineLabels: Map<number, string>;
+  /** Full display name per line (`name` or "Line <id>"). */
+  lineNames: Map<number, string>;
+  /** Unresolved + resolved warnings keyed `${lineId}:${shotId}`. */
   warningsByShot: Map<string, ProjectWarning[]>;
-  /** Frozen shots keyed `${sectionId}:${shotIndex}`. */
+  /** Frozen shots keyed `${lineId}:${shotIndex}`. */
   frozenShots: Set<string>;
   /** Decimal places for lengths / depths / coordinates. */
   precision: number;
@@ -189,8 +189,8 @@ export interface DataEditPlan {
 
 // ─── View state (store) ────────────────────────────────────────────────────
 
-export type TintMode = 'none' | 'section' | 'issues' | 'depth' | 'distance' | 'type';
-export const TINT_MODES: readonly TintMode[] = ['none', 'section', 'issues', 'depth', 'distance', 'type'];
+export type TintMode = 'none' | 'line' | 'issues' | 'depth' | 'distance' | 'type';
+export const TINT_MODES: readonly TintMode[] = ['none', 'line', 'issues', 'depth', 'distance', 'type'];
 
 export type RowTypeFilter = 'all' | 'stations' | 'shots';
 
@@ -219,8 +219,8 @@ export interface QuickFilters {
 
 export interface FilterState {
   rowTypes: RowTypeFilter;
-  /** null = every section. */
-  sectionIds: number[] | null;
+  /** null = every line. */
+  lineIds: number[] | null;
   quick: QuickFilters;
   /** ANDed. */
   conditions: FilterCondition[];
@@ -254,8 +254,8 @@ export interface SearchState {
 
 /**
  * The find's row-name pseudo-column: the row ID the gutter shows
- * ("0:5", `rowIdLabel`) followed by the section's full name, so a search for a
- * section's name finds its rows although no column holds it. Searched under the
+ * ("0:5", `rowIdLabel`) followed by the line's full name, so a search for a
+ * line's name finds its rows although no column holds it. Searched under the
  * 'visible' and 'all' column scopes (the gutter is always shown), not under
  * 'custom'; read-only (`lockReason: 'computed'`); never a grid column - a match
  * highlights the row name in the gutter. At most one match per row.

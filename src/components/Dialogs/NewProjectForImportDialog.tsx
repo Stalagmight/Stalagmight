@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { getErrorMessage } from '../../utils/ipc';
@@ -19,8 +20,15 @@ import { computeTmlImportStats } from '../../utils/tmlImportStats';
  */
 export default function NewProjectForImportDialog() {
   const { t } = useTranslation();
-  const { closeDialog, dialogData, openDialog, setImportContext } = useUIStore();
-  const { createProject } = useProjectStore();
+  const { closeDialog, dialogData, openDialog, setImportContext } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      dialogData: s.dialogData,
+      openDialog: s.openDialog,
+      setImportContext: s.setImportContext,
+    })),
+  );
+  const { createProject } = useProjectStore(useShallow((s) => ({ createProject: s.createProject })));
 
   const dmpFile = dialogData.dmpFile as DmpFile | undefined;
   const tmlFile = dialogData.tmlFile as TmlFile | undefined;
@@ -146,7 +154,7 @@ export default function NewProjectForImportDialog() {
     try {
       // Capture the entry-point source before createProject: its setView('single')
       // clears the pending project-action source, but the follow-up import command
-      // in THIS same flow (import_sections / execute*Import) peeks the SAME source.
+      // in THIS same flow (import_lines / execute*Import) peeks the SAME source.
       // Re-arm it after the project is created so the import is attributed to the
       // same entry point as create_project_full (the import command clears it).
       const importSource = peekProjectActionSource();
@@ -163,8 +171,8 @@ export default function NewProjectForImportDialog() {
       //
       // It does NOT make the whole wizard transactional, and does not claim to.
       // Once the eager anchor import lands, the file is real; cancelling after
-      // that removes the sections and saves the emptied project through
-      // (`withdrawImportedSections`), and the file stays where the user asked
+      // that removes the lines and saves the emptied project through
+      // (`withdrawImportedLines`), and the file stays where the user asked
       // for it - see docs/dmp-import.md.
       const result = await createProject(
         name.trim(),
@@ -242,10 +250,10 @@ export default function NewProjectForImportDialog() {
           <div className="p-3 bg-accent-10 border border-accent-20 rounded text-sm">
             <div className="font-medium mb-1">{t('dialogs.newProjectForImport.importingFrom.dmp')}</div>
             <div className="text-text-secondary">
-              {t('dialogs.newProjectForImport.summary.sections', { count: dmpFile.sections.length })}
+              {t('dialogs.newProjectForImport.summary.sections', { count: dmpFile.lines.length })}
               {t('dialogs.newProjectForImport.summary.separator')}
               {t('dialogs.newProjectForImport.summary.shots', {
-                count: dmpFile.sections.reduce(
+                count: dmpFile.lines.reduce(
                   (acc, s) => acc + s.shots.filter((sh) => sh.shot_type === 'Standard').length,
                   0
                 ),
@@ -257,7 +265,7 @@ export default function NewProjectForImportDialog() {
           <div className="p-3 bg-accent-10 border border-accent-20 rounded text-sm">
             <div className="font-medium mb-1">{t('dialogs.newProjectForImport.importingFrom.tml')}</div>
             <div className="text-text-secondary">
-              {t('dialogs.newProjectForImport.summary.sections', { count: tmlStats.totalSections })}
+              {t('dialogs.newProjectForImport.summary.sections', { count: tmlStats.totalLines })}
               {t('dialogs.newProjectForImport.summary.separator')}
               {t('dialogs.newProjectForImport.summary.shots', { count: tmlStats.totalShots })}
               {tmlFile.cave_name
@@ -289,11 +297,16 @@ export default function NewProjectForImportDialog() {
               {t('dialogs.newProjectForImport.summary.separator')}
               {/* This dialog has no include-excluded / apply-corrections toggles
                   of its own - it hands off to CompassImportDialog, which
-                  defaults to `include_excluded: false`, so the landing count
-                  here subtracts only the excluded shots; zero-length shots
-                  land as 1 mm ties (#818). */}
+                  defaults to `include_excluded: false, apply_corrections:
+                  true`, so the landing count here subtracts the excluded
+                  shots and the stations tied to themselves skipped under
+                  those defaults (`skipped_shot_counts.non_excluded_corrected`);
+                  other zero-length shots land as 1 mm ties (#818). */}
               {t('dialogs.newProjectForImport.summary.shots', {
-                count: compassFile.shot_count - compassFile.excluded_shot_count,
+                count:
+                  compassFile.shot_count -
+                  compassFile.excluded_shot_count -
+                  compassFile.skipped_shot_counts.non_excluded_corrected,
               })}
               {compassFile.cave_name
                 ? `${t('dialogs.newProjectForImport.summary.separator')}${compassFile.cave_name}`

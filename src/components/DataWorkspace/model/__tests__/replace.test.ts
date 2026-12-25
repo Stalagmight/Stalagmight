@@ -4,7 +4,7 @@ import { expandReplacement, planReplace, replaceInText, type ReplaceSpec } from 
 import { buildDataView } from '../view';
 import { EMPTY_SEARCH } from '../../store';
 import { ROW_NAME_KEY, type DataColumnKey, type DataRow, type SearchMatch } from '../../types';
-import { makeColumns, makeCtx, makeData, makeRows, viewState, type SectionSeed } from './fixtures';
+import { makeColumns, makeCtx, makeData, makeRows, viewState, type LineSeed } from './fixtures';
 
 const spec = (query: string, replacement: string, o: Partial<ReplaceSpec> = {}): ReplaceSpec => ({
   query,
@@ -76,7 +76,7 @@ describe('replaceInText', () => {
 });
 
 describe('planReplace', () => {
-  const SECTIONS: SectionSeed[] = [
+  const LINES: LineSeed[] = [
     {
       id: 1,
       name: 'Main',
@@ -86,7 +86,7 @@ describe('planReplace', () => {
   ];
 
   function setup(ctxOpts: Parameters<typeof makeCtx>[1] = {}) {
-    const data = makeData(SECTIONS);
+    const data = makeData(LINES);
     const rows = makeRows(data);
     const ctx = makeCtx(data, ctxOpts);
     const columns = makeColumns();
@@ -136,10 +136,10 @@ describe('planReplace', () => {
 
   it('counts a row-name match as read-only and never edits it', () => {
     const { ctx, model, matchesFor } = setup();
-    // "Main" is only in the section's full name, which the row name search
+    // "Main" is only in the line's full name, which the row name search
     // covers (the gutter shows "1:0" ...): one read-only match per row.
-    // (The Section column, shown in this setup, also holds "Main": leave it out.)
-    const matches = matchesFor('main').filter((m) => m.colKey !== 'section');
+    // (The Line column, shown in this setup, also holds "Main": leave it out.)
+    const matches = matchesFor('main').filter((m) => m.colKey !== 'line');
     expect(matches.length).toBe(7);
     expect(matches.every((m) => m.colKey === ROW_NAME_KEY && m.lockReason === 'computed')).toBe(true);
     const plan = planReplace(matches, model, ctx, spec('main', 'x'));

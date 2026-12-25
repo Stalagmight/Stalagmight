@@ -57,7 +57,7 @@ beforeEach(() => {
   });
   useUIStore.setState({ exportReturnMode: null });
   useSpeleoStore.setState({ link: null, projectLinkKind: 'local', session: null });
-  useProjectStore.setState({ project: { file_path: '/synthetic.stalx', sections: [], zero_datums: [] } as never });
+  useProjectStore.setState({ project: { file_path: '/synthetic.stalx', lines: [], zero_datums: [] } as never });
   useExportStore.setState({ exporting: false });
   useUIStore.getState().setAppMode('data');
   useUIStore.getState().enterExport();
@@ -139,7 +139,7 @@ describe('no other way out of Export while an export is being written', () => {
 
   it('every shortcut is inert, Escape included; Escape still closes a dialog', () => {
     renderHook(() => useKeyboardShortcuts());
-    const selection = { type: 'station' as const, stationRef: { section_id: 0, station_index: 1 } };
+    const selection = { type: 'station' as const, stationRef: { line_id: 0, station_index: 1 } };
     act(() => ui().setSelection(selection));
     startExporting();
     const press = (init: KeyboardEventInit) => act(() => {

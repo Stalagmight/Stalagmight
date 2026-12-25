@@ -75,7 +75,7 @@ describe('Data toolbar labels', () => {
     rowWidth = 860;
     render(<Harness model={makeModel()} />);
     expect(labelled()).toBe(true);
-    expect(screen.getByTestId('data-sections-button')).toHaveTextContent('Sections');
+    expect(screen.getByTestId('data-lines-button')).toHaveTextContent('Lines');
   });
 
   it('drop to icons once it does not, keeping the label as the accessible name and tooltip', () => {
@@ -84,10 +84,10 @@ describe('Data toolbar labels', () => {
     rowWidth = 850;
     resize();
     expect(labelled()).toBe(false);
-    const sections = screen.getByTestId('data-sections-button');
-    expect(sections).not.toHaveTextContent('Sections');
-    expect(sections).toHaveAttribute('aria-label', 'Sections');
-    expect(sections).toHaveAttribute('title');
+    const lines = screen.getByTestId('data-lines-button');
+    expect(lines).not.toHaveTextContent('Lines');
+    expect(lines).toHaveAttribute('aria-label', 'Lines');
+    expect(lines).toHaveAttribute('title');
     expect(screen.getByTestId('data-map-toggle')).toHaveAttribute('aria-label', 'Map');
   });
 

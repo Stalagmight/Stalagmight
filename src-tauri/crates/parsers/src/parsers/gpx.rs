@@ -1,8 +1,9 @@
 //! GPX (GPS Exchange Format) file parser.
 //!
 //! Parses GPX 1.0 and 1.1 files containing waypoints, tracks, and routes.
-//! Converts GPS data into import-ready section configurations.
+//! Converts GPS data into import-ready line configurations.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -12,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::models::geo::{haversine_distance, initial_bearing};
+use crate::models::station_naming::name_characters_refusal;
 use crate::models::{
-    AzimuthReference, CorrectionSource, GpsCoordinates, ImportPlacement, ImportSectionConfig,
-    ShotData, ShotKind,
+    clamp_section_name, is_section_color, AzimuthReference, CorrectionSource, GpsCoordinates,
+    ImportLineConfig, ImportPlacement, ShotData, ShotKind, MAX_SECTION_NAME_CHARS,
 };
 
 /// GPX bearings are derived from coordinates (`initial_bearing`), so they are
@@ -100,11 +102,11 @@ pub struct GpxRoutePoint {
     pub time: Option<String>,
 }
 
-/// Per-section placement for GPX import (tracks/routes from Step 2).
+/// Per-line placement for GPX import (tracks/routes from Step 2).
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../bindings/")]
-pub struct GpxSectionPlacement {
-    pub section_index: u32,
+pub struct GpxLinePlacement {
+    pub line_index: u32,
     pub placement: ImportPlacement,
     pub name: Option<String>,
     pub color: String,
@@ -731,7 +733,7 @@ fn parse_route_point_children(
 // Conversion to import configs
 // ============================================================================
 
-/// Section color palette for imported GPX sections.
+/// Line color palette for imported GPX lines.
 const GPX_COLORS: &[&str] = &[
     "#2ecc71", "#3498db", "#9b59b6", "#e67e22", "#1abc9c", "#e74c3c", "#f39c12", "#2980b9",
     "#8e44ad", "#27ae60",
@@ -794,11 +796,11 @@ fn shots_from_points(points: &[(f64, f64, Option<f64>)], depth_inverted: bool) -
 
 /// Convert waypoints into zero-datum import configs.
 ///
-/// Each waypoint becomes a single-station section (0 shots) placed at its GPS coordinates.
+/// Each waypoint becomes a single-station line (0 shots) placed at its GPS coordinates.
 pub fn waypoints_to_import_configs(
     waypoints: &[GpxWaypoint],
     start_index: u32,
-) -> Result<Vec<ImportSectionConfig>> {
+) -> Result<Vec<ImportLineConfig>> {
     let mut configs = Vec::new();
 
     for (i, wpt) in waypoints.iter().enumerate() {
@@ -821,10 +823,11 @@ pub fn waypoints_to_import_configs(
             }
         }
 
-        configs.push(ImportSectionConfig {
+        configs.push(ImportLineConfig {
+            cave_section: None,
             reverse: false,
-            section_index: idx,
-            name: wpt.name.clone(),
+            line_index: idx,
+            name: sanitized_source_name(wpt.name.as_deref()),
             surveyor: None,
             date: None,
             color: GPX_COLORS[color_idx].to_string(),
@@ -837,10 +840,12 @@ pub fn waypoints_to_import_configs(
             },
             station_comments,
             station_names: Vec::new(),
+            station_external: Vec::new(),
             azimuth_reference: Some(GPX_AZIMUTH_REFERENCE),
             explorers: None,
             override_date: None,
             surveyors: None,
+            landed_warnings: Vec::new(),
         });
     }
 
@@ -850,21 +855,22 @@ pub fn waypoints_to_import_configs(
 /// Convert a track segment into an import config.
 fn track_segment_to_config(
     seg: &GpxTrackSegment,
-    section_index: u32,
+    line_index: u32,
     name: Option<String>,
     color: &str,
     placement: ImportPlacement,
     depth_inverted: bool,
-) -> ImportSectionConfig {
+) -> ImportLineConfig {
     let points: Vec<(f64, f64, Option<f64>)> = seg
         .points
         .iter()
         .map(|p| (p.latitude, p.longitude, p.elevation))
         .collect();
 
-    ImportSectionConfig {
+    ImportLineConfig {
+        cave_section: None,
         reverse: false,
-        section_index,
+        line_index,
         name,
         surveyor: None,
         date: None,
@@ -875,31 +881,80 @@ fn track_segment_to_config(
         placement,
         station_comments: Vec::new(),
         station_names: Vec::new(),
+        station_external: Vec::new(),
         azimuth_reference: Some(GPX_AZIMUTH_REFERENCE),
         explorers: None,
         override_date: None,
         surveyors: None,
+        landed_warnings: Vec::new(),
     }
+}
+
+/// Sanitize and clamp a GPX-sourced name (`<name>` in XML), returning `None`
+/// if nothing remains after removing forbidden/control characters and trimming.
+fn sanitized_source_name(raw: Option<&str>) -> Option<String> {
+    raw.map(clamp_section_name).filter(|s| !s.is_empty())
+}
+
+/// Format a multi-segment GPX track name (`<base> seg <n>`), clamping `<base>`
+/// before appending the suffix so ` seg <n>` is never truncated off near
+/// `MAX_SECTION_NAME_CHARS`.
+fn multi_segment_track_name(base: &str, seg_i: usize) -> String {
+    let suffix = format!(" seg {}", seg_i + 1);
+    let max_base_chars = MAX_SECTION_NAME_CHARS.saturating_sub(suffix.chars().count());
+    let clamped_base: String = base.chars().take(max_base_chars).collect();
+    let clamped_base = clamped_base.trim_end();
+    let final_base = if clamped_base.is_empty() {
+        "Track"
+    } else {
+        clamped_base
+    };
+    format!("{final_base}{suffix}")
+}
+
+/// Validate an explicit placement name override from IPC.
+///
+/// Returns `Ok(None)` when absent or whitespace-only after trimming (so
+/// resolution falls back to the GPX source name), `Err` if the trimmed name
+/// contains forbidden control, zero-width, bidi, or BOM characters or exceeds
+/// `MAX_SECTION_NAME_CHARS`, or `Ok(Some(trimmed))`.
+fn validated_override_name(raw: Option<&str>) -> Result<Option<String>> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    let trimmed = text.trim();
+    if let Some(msg) = name_characters_refusal("line", trimmed) {
+        bail!("{msg}");
+    }
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_SECTION_NAME_CHARS {
+        bail!("A line name cannot exceed {MAX_SECTION_NAME_CHARS} characters");
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 /// Convert a route into an import config.
 fn route_to_config(
     rte: &GpxRoute,
-    section_index: u32,
+    line_index: u32,
+    name: Option<String>,
     color: &str,
     placement: ImportPlacement,
     depth_inverted: bool,
-) -> ImportSectionConfig {
+) -> ImportLineConfig {
     let points: Vec<(f64, f64, Option<f64>)> = rte
         .points
         .iter()
         .map(|p| (p.latitude, p.longitude, p.elevation))
         .collect();
 
-    ImportSectionConfig {
+    ImportLineConfig {
+        cave_section: None,
         reverse: false,
-        section_index,
-        name: rte.name.clone(),
+        line_index,
+        name,
         surveyor: None,
         date: None,
         color: color.to_string(),
@@ -909,79 +964,89 @@ fn route_to_config(
         placement,
         station_comments: Vec::new(),
         station_names: Vec::new(),
+        station_external: Vec::new(),
         azimuth_reference: Some(GPX_AZIMUTH_REFERENCE),
         explorers: None,
         override_date: None,
         surveyors: None,
+        landed_warnings: Vec::new(),
     }
 }
 
 /// Convert a GPX file into import configs.
 ///
-/// Waypoints are always placed as zero-datum sections. Track/route sections
+/// Waypoints are always placed as zero-datum lines. Track/route lines
 /// use the provided placements (from Step 2 of the import dialog).
 ///
-/// If `placements` is empty, track/route sections default to zero-datum
+/// If `placements` is empty, track/route lines default to zero-datum
 /// placement at their first station.
 pub fn convert_gpx_to_import_configs(
     gpx: &GpxFile,
     import_waypoints: bool,
     import_tracks: bool,
     import_routes: bool,
-    placements: &[GpxSectionPlacement],
+    placements: &[GpxLinePlacement],
     depth_inverted: bool,
-) -> Result<Vec<ImportSectionConfig>> {
+) -> Result<Vec<ImportLineConfig>> {
     let mut configs = Vec::new();
-    let mut section_index = 0u32;
+    let mut line_index = 0u32;
 
-    // Waypoints → zero-datum sections
+    // Pre-index placements once (first entry wins on duplicate line_index) so
+    // lookup stays O(1) per segment/route instead of quadratic on large GPX files.
+    let mut placement_map: HashMap<u32, &GpxLinePlacement> =
+        HashMap::with_capacity(placements.len());
+    for p in placements {
+        placement_map.entry(p.line_index).or_insert(p);
+    }
+
+    // Waypoints -> zero-datum lines
     if import_waypoints {
-        let wpt_configs = waypoints_to_import_configs(&gpx.waypoints, section_index)?;
-        section_index += wpt_configs.len() as u32;
+        let wpt_configs = waypoints_to_import_configs(&gpx.waypoints, line_index)?;
+        line_index += wpt_configs.len() as u32;
         configs.extend(wpt_configs);
     }
 
-    // Tracks → sections
+    // Tracks -> lines
     if import_tracks {
         for trk in &gpx.tracks {
             for (seg_i, seg) in trk.segments.iter().enumerate() {
                 if seg.points.len() < 2 {
-                    section_index += 1;
+                    line_index += 1;
                     continue;
                 }
 
                 let first_pt = seg.points.first();
-                let (placement, sec_name, color) =
-                    resolve_placement(section_index, placements, first_pt, || {
+                let (placement, line_name, color) =
+                    resolve_placement(line_index, &placement_map, first_pt, || {
+                        let source_name = sanitized_source_name(trk.name.as_deref());
                         if trk.segments.len() == 1 {
-                            trk.name.clone()
+                            source_name
                         } else {
-                            Some(format!(
-                                "{} seg {}",
-                                trk.name.as_deref().unwrap_or("Track"),
-                                seg_i + 1
+                            Some(multi_segment_track_name(
+                                source_name.as_deref().unwrap_or("Track"),
+                                seg_i,
                             ))
                         }
                     })?;
 
                 configs.push(track_segment_to_config(
                     seg,
-                    section_index,
-                    sec_name,
+                    line_index,
+                    line_name,
                     &color,
                     placement,
                     depth_inverted,
                 ));
-                section_index += 1;
+                line_index += 1;
             }
         }
     }
 
-    // Routes → sections
+    // Routes -> lines
     if import_routes {
         for rte in &gpx.routes {
             if rte.points.len() < 2 {
-                section_index += 1;
+                line_index += 1;
                 continue;
             }
 
@@ -993,42 +1058,51 @@ pub fn convert_gpx_to_import_configs(
                 time: p.time.clone(),
             });
 
-            let (placement, _sec_name, color) =
-                resolve_placement(section_index, placements, first_as_trkpt.as_ref(), || {
-                    rte.name.clone()
+            let (placement, line_name, color) =
+                resolve_placement(line_index, &placement_map, first_as_trkpt.as_ref(), || {
+                    sanitized_source_name(rte.name.as_deref())
                 })?;
 
             configs.push(route_to_config(
                 rte,
-                section_index,
+                line_index,
+                line_name,
                 &color,
                 placement,
                 depth_inverted,
             ));
-            section_index += 1;
+            line_index += 1;
         }
     }
 
     Ok(configs)
 }
 
-/// Resolve placement for a track/route section.
+/// Resolve placement for a track/route line.
 ///
 /// Uses user-provided placement from Step 2 if available, otherwise falls back
-/// to zero-datum at the first point.
+/// to zero-datum at the first point. Name resolution follows a 3-tier order:
+/// explicit validated non-empty placement override -> sanitized GPX source
+/// name -> `None` (so core import assigns a generated name).
 fn resolve_placement(
-    section_index: u32,
-    placements: &[GpxSectionPlacement],
+    line_index: u32,
+    placement_map: &HashMap<u32, &GpxLinePlacement>,
     first_point: Option<&GpxTrackPoint>,
     default_name: impl FnOnce() -> Option<String>,
 ) -> Result<(ImportPlacement, Option<String>, String)> {
-    if let Some(p) = placements.iter().find(|p| p.section_index == section_index) {
-        return Ok((p.placement.clone(), p.name.clone(), p.color.clone()));
+    let default_color = GPX_COLORS[line_index as usize % GPX_COLORS.len()];
+    if let Some(p) = placement_map.get(&line_index) {
+        let name = validated_override_name(p.name.as_deref())?.or_else(default_name);
+        let color = if is_section_color(&p.color) {
+            p.color.clone()
+        } else {
+            default_color.to_string()
+        };
+        return Ok((p.placement.clone(), name, color));
     }
 
     // Default: zero datum at first point
-    let color_idx = section_index as usize % GPX_COLORS.len();
-    let color = GPX_COLORS[color_idx].to_string();
+    let color = default_color.to_string();
     let name = default_name();
 
     let placement = if let Some(pt) = first_point {
@@ -1197,7 +1271,7 @@ mod tests {
         assert_eq!(configs.len(), 2);
 
         let c0 = &configs[0];
-        assert_eq!(c0.section_index, 0);
+        assert_eq!(c0.line_index, 0);
         assert_eq!(c0.name.as_deref(), Some("Cave Entrance"));
         assert!(c0.shots.is_empty());
         assert!(matches!(&c0.placement, ImportPlacement::ZeroDatum { .. }));
@@ -1237,11 +1311,11 @@ mod tests {
         let gpx = parse_gpx_str(SIMPLE_GPX).unwrap();
         let configs = convert_gpx_to_import_configs(&gpx, true, true, true, &[], false).unwrap();
 
-        // 2 waypoints + 1 track segment + 1 route = 4 sections
+        // 2 waypoints + 1 track segment + 1 route = 4 lines
         assert_eq!(configs.len(), 4);
 
         for (i, c) in configs.iter().enumerate() {
-            assert_eq!(c.section_index, i as u32);
+            assert_eq!(c.line_index, i as u32);
         }
     }
 
@@ -1462,8 +1536,8 @@ mod tests {
     #[test]
     fn custom_placement_override() {
         let gpx = parse_gpx_str(SIMPLE_GPX).unwrap();
-        let placements = vec![GpxSectionPlacement {
-            section_index: 0,
+        let placements = vec![GpxLinePlacement {
+            line_index: 0,
             placement: ImportPlacement::Origin,
             name: Some("Custom Name".to_string()),
             color: "#ff0000".to_string(),
@@ -1475,6 +1549,294 @@ mod tests {
         assert_eq!(configs[0].name.as_deref(), Some("Custom Name"));
         assert_eq!(configs[0].color, "#ff0000");
         assert!(matches!(configs[0].placement, ImportPlacement::Origin));
+    }
+
+    #[test]
+    fn track_and_route_name_precedence_with_placements() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1">
+  <trk>
+    <name>Surface Path</name>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"/>
+      <trkpt lat="45.501" lon="-90.499"/>
+    </trkseg>
+  </trk>
+  <trk>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"/>
+      <trkpt lat="45.501" lon="-90.499"/>
+    </trkseg>
+  </trk>
+  <trk>
+    <name>Multi Path</name>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"/>
+      <trkpt lat="45.501" lon="-90.499"/>
+    </trkseg>
+    <trkseg>
+      <trkpt lat="45.502" lon="-90.498"/>
+      <trkpt lat="45.503" lon="-90.497"/>
+    </trkseg>
+  </trk>
+  <rte>
+    <name>Planned Route</name>
+    <rtept lat="45.5" lon="-90.5"/>
+    <rtept lat="45.502" lon="-90.498"/>
+  </rte>
+  <rte>
+    <name>South Approach</name>
+    <rtept lat="45.5" lon="-90.5"/>
+    <rtept lat="45.502" lon="-90.498"/>
+  </rte>
+  <rte>
+    <rtept lat="45.5" lon="-90.5"/>
+    <rtept lat="45.502" lon="-90.498"/>
+  </rte>
+</gpx>"#;
+
+        let gpx = parse_gpx_str(xml).unwrap();
+        let make_placement = |line_index: u32, name: Option<&str>| GpxLinePlacement {
+            line_index,
+            placement: ImportPlacement::Origin,
+            name: name.map(str::to_string),
+            color: "#3498db".to_string(),
+        };
+
+        // 0: named track + None -> keeps GPX track name ("Surface Path")
+        // 1: unnamed track + None -> None (core generates "Line N")
+        // 2: multi-seg track seg 1 + blank override -> keeps "Multi Path seg 1"
+        // 3: multi-seg track seg 2 + explicit override -> "East Leg" (trimmed)
+        // 4: named route + explicit override -> "North"
+        // 5: named route + None -> keeps GPX route name ("South Approach")
+        // 6: unnamed route + None -> None (core generates "Line N")
+        let placements = vec![
+            make_placement(0, None),
+            make_placement(1, None),
+            make_placement(2, Some("   ")),
+            make_placement(3, Some("  East Leg  ")),
+            make_placement(4, Some("North")),
+            make_placement(5, None),
+            make_placement(6, None),
+        ];
+
+        let configs =
+            convert_gpx_to_import_configs(&gpx, false, true, true, &placements, false).unwrap();
+        let names: Vec<_> = configs.iter().map(|c| c.name.as_deref()).collect();
+        assert_eq!(
+            names,
+            vec![
+                Some("Surface Path"),
+                None,
+                Some("Multi Path seg 1"),
+                Some("East Leg"),
+                Some("North"),
+                Some("South Approach"),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn unnamed_track_and_route_accept_explicit_placement_override() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1">
+  <trk>
+    <name>   </name>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"/>
+      <trkpt lat="45.501" lon="-90.499"/>
+    </trkseg>
+  </trk>
+  <rte>
+    <name>   </name>
+    <rtept lat="45.5" lon="-90.5"/>
+    <rtept lat="45.502" lon="-90.498"/>
+  </rte>
+</gpx>"#;
+
+        let gpx = parse_gpx_str(xml).unwrap();
+
+        // Missing placements: whitespace-only GPX names normalize to None.
+        let defaults = convert_gpx_to_import_configs(&gpx, false, true, true, &[], false).unwrap();
+        assert_eq!(defaults[0].name, None);
+        assert_eq!(defaults[1].name, None);
+
+        // Explicit overrides take precedence on both unnamed track and unnamed route.
+        let placements = vec![
+            GpxLinePlacement {
+                line_index: 0,
+                placement: ImportPlacement::Origin,
+                name: Some("Named Track".to_string()),
+                color: "#2ecc71".to_string(),
+            },
+            GpxLinePlacement {
+                line_index: 1,
+                placement: ImportPlacement::Origin,
+                name: Some("Named Route".to_string()),
+                color: "#3498db".to_string(),
+            },
+        ];
+        let overridden =
+            convert_gpx_to_import_configs(&gpx, false, true, true, &placements, false).unwrap();
+        assert_eq!(overridden[0].name.as_deref(), Some("Named Track"));
+        assert_eq!(overridden[1].name.as_deref(), Some("Named Route"));
+    }
+
+    #[test]
+    fn waypoint_offset_and_skipped_single_point_segment_align_placement_indices() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1">
+  <wpt lat="45.5" lon="-90.5"><name>Entry</name></wpt>
+  <trk>
+    <name>Short Seg</name>
+    <trkseg><trkpt lat="45.5" lon="-90.5"/></trkseg>
+  </trk>
+  <trk>
+    <name>Surface Path</name>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"/>
+      <trkpt lat="45.501" lon="-90.499"/>
+    </trkseg>
+  </trk>
+  <rte>
+    <name>Short Route</name>
+    <rtept lat="45.5" lon="-90.5"/>
+  </rte>
+  <rte>
+    <name>Old Route</name>
+    <rtept lat="45.5" lon="-90.5"/>
+    <rtept lat="45.502" lon="-90.498"/>
+  </rte>
+</gpx>"#;
+
+        let gpx = parse_gpx_str(xml).unwrap();
+        // line_index 0 = waypoint, 1 = skipped 1-pt track, 2 = Surface Path,
+        // 3 = skipped 1-pt route, 4 = Old Route. Duplicate entries for index 4
+        // must follow first-wins semantics.
+        let placements = vec![
+            GpxLinePlacement {
+                line_index: 2,
+                placement: ImportPlacement::Origin,
+                name: None,
+                color: "not-a-hex-color".to_string(),
+            },
+            GpxLinePlacement {
+                line_index: 4,
+                placement: ImportPlacement::Origin,
+                name: Some("North".to_string()),
+                color: "#123456".to_string(),
+            },
+            GpxLinePlacement {
+                line_index: 4,
+                placement: ImportPlacement::Origin,
+                name: Some("Second Entry Ignored".to_string()),
+                color: "#654321".to_string(),
+            },
+        ];
+
+        let configs =
+            convert_gpx_to_import_configs(&gpx, true, true, true, &placements, false).unwrap();
+        assert_eq!(configs.len(), 3);
+        assert_eq!(configs[0].name.as_deref(), Some("Entry"));
+        assert_eq!(configs[1].name.as_deref(), Some("Surface Path"));
+        assert_eq!(configs[1].color, GPX_COLORS[2]);
+        assert_eq!(configs[2].name.as_deref(), Some("North"));
+        assert_eq!(configs[2].color, "#123456");
+    }
+
+    #[test]
+    fn hostile_source_names_are_sanitized_and_clamped_and_hostile_overrides_rejected() {
+        let long_name = "A".repeat(MAX_SECTION_NAME_CHARS + 50);
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1">
+  <wpt lat="45.5" lon="-90.5"><name>&#xFEFF;   </name></wpt>
+  <trk>
+    <name>Main&#x202E;&#x200B;
+Path</name>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"/>
+      <trkpt lat="45.501" lon="-90.499"/>
+    </trkseg>
+  </trk>
+  <rte>
+    <name>{long_name}</name>
+    <rtept lat="45.5" lon="-90.5"/>
+    <rtept lat="45.502" lon="-90.498"/>
+  </rte>
+</gpx>"#
+        );
+
+        let gpx = parse_gpx_str(&xml).unwrap();
+        let configs = convert_gpx_to_import_configs(&gpx, true, true, true, &[], false).unwrap();
+        // BOM-only waypoint sanitizes to None instead of leaking U+FEFF.
+        assert_eq!(configs[0].name, None);
+        // Track strips U+202E/U+200B and replaces newline with space.
+        assert_eq!(configs[1].name.as_deref(), Some("Main Path"));
+        // Route name is clamped to MAX_SECTION_NAME_CHARS.
+        assert_eq!(
+            configs[2].name.as_deref().map(|s| s.chars().count()),
+            Some(MAX_SECTION_NAME_CHARS)
+        );
+
+        // Explicit IPC overrides containing forbidden characters or exceeding the cap are rejected.
+        let bad_overrides = [
+            "\u{202E}North".to_string(),
+            "No\u{200B}rth".to_string(),
+            "\u{FEFF}".to_string(),
+            "North\0".to_string(),
+            "North\nSouth".to_string(),
+            "X".repeat(MAX_SECTION_NAME_CHARS + 1),
+        ];
+        for bad in bad_overrides {
+            let placements = vec![GpxLinePlacement {
+                line_index: 1,
+                placement: ImportPlacement::Origin,
+                name: Some(bad.clone()),
+                color: "#2ecc71".to_string(),
+            }];
+            let err = convert_gpx_to_import_configs(&gpx, true, true, true, &placements, false)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("line name"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
+
+        // Exact MAX_SECTION_NAME_CHARS multi-byte UTF-8 override is accepted
+        // (counted in Unicode scalar values, not UTF-8 bytes).
+        let exact_cap = "é".repeat(MAX_SECTION_NAME_CHARS);
+        let placements = vec![GpxLinePlacement {
+            line_index: 1,
+            placement: ImportPlacement::Origin,
+            name: Some(exact_cap.clone()),
+            color: "#2ecc71".to_string(),
+        }];
+        let ok_configs =
+            convert_gpx_to_import_configs(&gpx, true, true, true, &placements, false).unwrap();
+        assert_eq!(ok_configs[1].name.as_deref(), Some(exact_cap.as_str()));
+
+        // Multi-segment track near MAX_SECTION_NAME_CHARS preserves its " seg N" suffix.
+        let multi_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1">
+  <trk>
+    <name>{long_name}</name>
+    <trkseg><trkpt lat="45.5" lon="-90.5"/><trkpt lat="45.501" lon="-90.499"/></trkseg>
+    <trkseg><trkpt lat="45.502" lon="-90.498"/><trkpt lat="45.503" lon="-90.497"/></trkseg>
+  </trk>
+</gpx>"#
+        );
+        let multi_gpx = parse_gpx_str(&multi_xml).unwrap();
+        let multi_cfgs =
+            convert_gpx_to_import_configs(&multi_gpx, false, true, false, &[], false).unwrap();
+        let seg1 = multi_cfgs[0].name.as_deref().unwrap();
+        let seg2 = multi_cfgs[1].name.as_deref().unwrap();
+        assert!(seg1.ends_with(" seg 1"), "got {seg1:?}");
+        assert!(seg2.ends_with(" seg 2"), "got {seg2:?}");
+        assert!(seg1.chars().count() <= MAX_SECTION_NAME_CHARS);
+        assert!(seg2.chars().count() <= MAX_SECTION_NAME_CHARS);
     }
 
     /// A GPX exported by a Windows tool can carry a UTF-8 BOM ahead of its XML

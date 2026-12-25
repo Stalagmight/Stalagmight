@@ -3,7 +3,7 @@
  * navigation reveals -> "only rows with matches" -> sort.
  *
  * Definitions the toolbar, the grid and the status bar rely on:
- * - A section is collapsed only while it has a header row (`showSectionHeaders`)
+ * - A line is collapsed only while it has a header row (`showLineHeaders`)
  *   and the view is in survey order; with no header on screen there is nothing
  *   to expand it from, so collapse is ignored (headers off, or sorted).
  * - The find searches only while the find bar is open (`search.open`) and the
@@ -12,7 +12,7 @@
  *   and shows the hidden ones that match (`revealedRowKeys`).
  * - Navigation reveals (`revealRowKeys`) are shown even under "only rows with
  *   matches": the user asked to see that row.
- * - A section header is kept (survey order only) when its section shows at
+ * - A line header is kept (survey order only) when its line shows at
  *   least one row, or when it is collapsed and has rows passing the filters
  *   (so it can be expanded again).
  * - `filteredCount` counts the entity rows that pass the filters; collapse,
@@ -21,7 +21,7 @@
  *   offset. Hidden columns holding a match under the 'all' / 'custom' column
  *   scopes are listed in `revealedColumns` and sit at their place in the
  *   column order.
- * - The row name (`ROW_NAME_KEY`: the gutter's row ID + the section's
+ * - The row name (`ROW_NAME_KEY`: the gutter's row ID + the line's
  *   full name) is searched like an always-shown first column under the
  *   'visible' and 'all' column scopes (not 'custom', which lists real
  *   columns): at most one read-only match per row, before its cell matches.
@@ -51,7 +51,7 @@ import { issuesText, rowWarnings } from './columns';
 
 export type DataViewInput = Pick<
   DataWorkspaceState,
-  'filters' | 'sort' | 'collapsedSections' | 'search' | 'hiddenColumns' | 'columnOrder' | 'revealRowKeys'
+  'filters' | 'sort' | 'collapsedLines' | 'search' | 'hiddenColumns' | 'columnOrder' | 'revealRowKeys'
 >;
 
 const appliesTo = (col: DataColumnDef, row: DataEntityRow): boolean =>
@@ -80,24 +80,24 @@ export function buildDataView(
   const pass = applyFilters(rows, columns, ctx, state.filters);
   let totalCount = 0;
   let filteredCount = 0;
-  const headerSections = new Set<number>();
+  const headerLines = new Set<number>();
   for (let i = 0; i < n; i++) {
     const row = rows[i]!;
-    if (row.kind === 'section') headerSections.add(row.sectionId);
+    if (row.kind === 'line') headerLines.add(row.lineId);
     else {
       totalCount++;
       filteredCount += pass[i]!;
     }
   }
 
-  // 2. Collapse: only sections that have a header to expand from, and never
+  // 2. Collapse: only lines that have a header to expand from, and never
   // while sorted (the headers are dropped then, so nothing could expand them).
   const sortCol = state.sort ? columns.find((c) => c.key === state.sort!.colKey) : undefined;
   const sorted = state.sort !== null && sortCol !== undefined;
-  const collapsed = new Set(sorted ? [] : state.collapsedSections.filter((id) => headerSections.has(id)));
+  const collapsed = new Set(sorted ? [] : state.collapsedLines.filter((id) => headerLines.has(id)));
   const shown = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
-    if (pass[i] && !collapsed.has(rows[i]!.sectionId)) shown[i] = 1;
+    if (pass[i] && !collapsed.has(rows[i]!.lineId)) shown[i] = 1;
   }
 
   // Navigation reveals (applied before search so a revealed row is searched
@@ -107,7 +107,7 @@ export function buildDataView(
   if (navKeys.size > 0) {
     for (let i = 0; i < n; i++) {
       const row = rows[i]!;
-      if (row.kind !== 'section' && !shown[i] && navKeys.has(row.key)) navReveal[i] = 1;
+      if (row.kind !== 'line' && !shown[i] && navKeys.has(row.key)) navReveal[i] = 1;
     }
   }
 
@@ -128,7 +128,7 @@ export function buildDataView(
     // (no column to hide): searched like shown columns, but not under the
     // 'custom' scope, which lists real columns.
     const searchPseudo = search.columnScope !== 'custom';
-    const sectionHit = new Map<number, [number, number] | null>();
+    const lineHit = new Map<number, [number, number] | null>();
     // A station's links sit where the shot-only block starts (the chips span
     // it): before the first column at or after it in display order.
     const linksAt = linksColumnPosition(ordered);
@@ -148,10 +148,10 @@ export function buildDataView(
     };
     outer: for (let i = 0; i < n; i++) {
       const row = rows[i]!;
-      if (row.kind === 'section') continue;
+      if (row.kind === 'line') continue;
       if (search.rowScope === 'visible' && !shown[i] && !navReveal[i]) continue;
       if (searchPseudo) {
-        const hit = rowNameMatch(ctx, row, compiled, sectionHit);
+        const hit = rowNameMatch(ctx, row, compiled, lineHit);
         if (hit) {
           rowMatches[i] = [{ rowKey: row.key, colKey: ROW_NAME_KEY, start: hit[0], end: hit[1], lockReason: 'computed' }];
           if (++matchTotal >= MAX_SEARCH_MATCHES) {
@@ -195,18 +195,18 @@ export function buildDataView(
   const display = new Uint8Array(n);
   const revealedRowKeys = new Set<string>();
   const narrow = searching && search.onlyMatchingRows;
-  const sectionShowsRow = new Set<number>();
-  const sectionHasPassing = new Set<number>();
+  const lineShowsRow = new Set<number>();
+  const lineHasPassing = new Set<number>();
   for (let i = 0; i < n; i++) {
     const row = rows[i]!;
-    if (row.kind === 'section') continue;
-    if (pass[i]) sectionHasPassing.add(row.sectionId);
+    if (row.kind === 'line') continue;
+    if (pass[i]) lineHasPassing.add(row.lineId);
     const searchReveal = searching && search.rowScope === 'all' && !shown[i] && rowMatches[i] !== undefined;
     let on = shown[i] === 1 || navReveal[i] === 1 || searchReveal;
     if (on && narrow && rowMatches[i] === undefined && !navKeys.has(row.key)) on = false;
     if (!on) continue;
     display[i] = 1;
-    sectionShowsRow.add(row.sectionId);
+    lineShowsRow.add(row.lineId);
     if (!shown[i]) revealedRowKeys.add(row.key);
   }
 
@@ -220,10 +220,10 @@ export function buildDataView(
     viewRows = [];
     for (let i = 0; i < n; i++) {
       const row = rows[i]!;
-      if (row.kind === 'section') {
+      if (row.kind === 'line') {
         const keep =
-          sectionShowsRow.has(row.sectionId) ||
-          (!narrow && collapsed.has(row.sectionId) && sectionHasPassing.has(row.sectionId));
+          lineShowsRow.has(row.lineId) ||
+          (!narrow && collapsed.has(row.lineId) && lineHasPassing.has(row.lineId));
         if (keep) viewRows.push(row);
       } else if (display[i]) viewRows.push(row);
     }

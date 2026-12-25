@@ -50,7 +50,25 @@ it('conversion preserves a linked copy after an unconfirmed initial upload witho
   expect(useSpeleoStore.getState().link?.hasUnpushedEdits).toBe(true);
   expect(useSpeleoStore.getState().projectLinkKind).toBe('remote');
 });
+it('a server that refused the file format is reported as such, never downloaded over and never published twice', async () => {
+  // Plan 12.1: the server project is empty and the local copy keeps the work.
+  mock.ipc.mockImplementation(async (cmd) => cmd === 'speleodb_publish'
+    ? { ...published, upload_format_refused: true }
+    : { ...status, has_unpushed_edits: true });
+  expect((await publishProjectAndReopen(params)).outcome).toBe('upload_refused');
+  expect(load).not.toHaveBeenCalled();
+  expect(mock.acquire).not.toHaveBeenCalled();
+  expect(useSpeleoStore.getState().link?.hasUnpushedEdits).toBe(true);
+  expect(useSpeleoStore.getState().projectLinkKind).toBe('remote');
+  // The copy is linked now, so a second Publish is stale before any IPC.
+  expect((await publishProjectAndReopen(params)).outcome).toBe('stale');
+  expect(mock.ipc.mock.calls.filter(([cmd]) => cmd === 'speleodb_publish')).toHaveLength(1);
+});
 it('conversion preserves newer edits made during creation instead of discarding them for a fresh download', async () => {
+  useProjectStore.setState({
+    autosaveFailure: 'The project file was changed by another program.',
+    autosaveFailureKind: 'externally-modified',
+  });
   mock.ipc.mockImplementation(async (cmd) => {
     if (cmd === 'speleodb_publish') {
       useProjectStore.setState({ projectTreeGeneration: 1, isDirty: true });
@@ -60,6 +78,10 @@ it('conversion preserves newer edits made during creation instead of discarding 
   });
   expect((await publishProjectAndReopen(params)).outcome).toBe('upload_pending');
   expect(useProjectStore.getState().isDirty).toBe(true);
+  // Once creation repoints file_path to the new cache copy, the old local
+  // file's autosave failure must not stay stuck on the linked project.
+  expect(useProjectStore.getState().autosaveFailure).toBeNull();
+  expect(useProjectStore.getState().autosaveFailureKind).toBeNull();
   expect(load).not.toHaveBeenCalled();
 });
 it.each(['download', 'offline', 'load'])('conversion keeps the created remote identity after a failed %s', async (failure) => {
@@ -89,10 +111,16 @@ it.each(['project', 'account'])('conversion does not apply a late creation resul
   expect(mock.acquire).not.toHaveBeenCalled();
 });
 it('conversion leaves the local project and unsaved work intact when server creation fails', async () => {
+  useProjectStore.setState({
+    autosaveFailure: 'The project file was changed by another program.',
+    autosaveFailureKind: 'externally-modified',
+  });
   mock.ipc.mockRejectedValue(new Error('Create failed'));
   await expect(publishProjectAndReopen(params)).rejects.toThrow('Create failed');
   expect(useProjectStore.getState().project?.file_path).toBe('/local.stalx');
   expect(useProjectStore.getState().isDirty).toBe(true);
+  expect(useProjectStore.getState().autosaveFailure).toBe('The project file was changed by another program.');
+  expect(useProjectStore.getState().autosaveFailureKind).toBe('externally-modified');
   expect(useSpeleoStore.getState().link).toBeNull();
   expect(load).not.toHaveBeenCalled();
 });

@@ -5,6 +5,7 @@ import { useResizeHandle } from './useResizeHandle';
 import type { PanelReveal } from './usePanelReveal';
 import { PANEL_RESIZE_GRACE_MS, PANEL_SLIDE_MS } from './layoutConstants';
 import { clamp } from '../../utils/clamp';
+import { FULLSCREEN_TOP } from './chromeMetrics';
 
 /** Width/height of the always-present closed-state opener bar (px). */
 export const BAR = 12;
@@ -192,7 +193,7 @@ function DockComponent({
 
   // Let a sibling (the side bars) track this panel's edge live during its drag.
   // The cleanup clears the flag if this Dock unmounts mid-drag (project/view
-  // switch, fullscreen toggle, section-focus collapse): otherwise the parent's
+  // switch, fullscreen toggle, line-focus collapse): otherwise the parent's
   // sibling-resizing flag would stick true and permanently suspend the sibling
   // panels' open/close easing for the rest of the session.
   // Measure the overlay wrapper and the tab box so the tab anchors can be clamped
@@ -403,7 +404,7 @@ function DockComponent({
           (fullscreen ? (
             <div
               className="fixed inset-x-0 bottom-0 z-40 bg-panel"
-              style={{ top: 'var(--toolbar-h, 48px)' }}
+              style={{ top: FULLSCREEN_TOP }}
             >
               {children}
             </div>

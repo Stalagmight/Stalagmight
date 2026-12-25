@@ -2,7 +2,7 @@
  * Shared layout bounds for the SingleSystemView panels.
  *
  * The bottom data-table ResizablePanel enforces these min/max heights, and the
- * section-focus height clamp (#50) reuses them so the focus height can never
+ * line-focus height clamp (#50) reuses them so the focus height can never
  * drift out of the panel's own resize bounds if either is changed.
  */
 export const DATA_TABLE_MIN_HEIGHT = 100;
@@ -35,7 +35,7 @@ export const WIZARD_MAP_PANEL_MAX_WIDTH = 900;
  * remainder, so without a floor the remainder absorbs every shortfall.
  *
  * Sized from the widest row those columns hold: the MNemo wizard's paired
- * "Section" + "Station" selects with their labels (~300px before the selects
+ * "Line" + "Station" selects with their labels (~300px before the selects
  * start truncating their option text), plus the card padding they sit in.
  * It bites only when the window is narrower than
  * `stored width + this` - at the 480px default that is a window under ~800px.
@@ -144,8 +144,8 @@ export const MAP_MIN_HEIGHT = 200;
  *
  * Shared with the on-map imagery attribution bar: the bar runs along the map's
  * bottom edge and ends flush against this tab's left edge, so the two read as
- * one row and neither obstructs the other (Esri requires the source names stay
- * unobstructed, and the tab drew straight over them before).
+ * one row and neither obstructs the other (imagery providers require their
+ * credit to stay unobstructed, and the tab drew straight over it before).
  *
  * The bar's own inset is NOT derived from this constant. It is measured: the
  * Dock reports its tab's viewport rect through `onTabBoundsChange`, and

@@ -1,3 +1,7 @@
+//! The SQLite (pre-version-2) path. Inputs are synthetic projects built with
+//! the frozen 0.6.0 model and written by its own save (`stalagmight-legacy`'s
+//! test-only `writer`), so they are exactly what an old build wrote.
+
 #![expect(clippy::unwrap_used, reason = "test assertions")]
 #![expect(
     clippy::float_cmp,
@@ -6,17 +10,24 @@
 
 use std::path::{Path, PathBuf};
 
-use stalagmight_models::station::{GpsCoordinates, LoopClosure as ModelClosure, StationRef};
-use stalagmight_models::{
-    ClosureStrategy, Project, SectionData, ShotData, ShotKind as ModelShotKind, SurveyDirection,
+use stalagmight_legacy::models::station::{
+    GpsCoordinates, LoopClosure as ModelClosure, StationRef,
 };
-use stalagmight_persistence::persistence::Database;
+use stalagmight_legacy::models::{
+    ClosureStrategy, LineData, Project, ShotData, ShotKind as ModelShotKind, SurveyDirection,
+};
+use stalagmight_legacy::persistence::Database;
 use tempfile::TempDir;
 
 use super::{
-    read_bytes, read_file, read_file_with, CountLimits, Direction, InvalidKind, Limit, ReadError,
-    ReadOptions, ShotKind, StationId, SUPPORTED_SCHEMA_VERSION,
+    read_bytes, read_file, read_file_with, CountLimits, Direction, FileFormat, InvalidKind, Limit,
+    ReadError, ReadOptions, ShotKind, StationId, Survey, SUPPORTED_SCHEMA_VERSION,
 };
+
+/// The namespace the readers derive missing shot uuids in (the legacy
+/// crate's, shared with this crate's earlier releases).
+const DERIVED_UUID_NAMESPACE: uuid::Uuid =
+    uuid::Uuid::from_u128(0x6f1d_2c3e_8b4a_4e57_9c1d_5a7e_0b3f_2d91);
 
 thread_local! {
     /// Runs right after the load inside every read on this thread: stands in for
@@ -26,11 +37,11 @@ thread_local! {
 }
 
 /// Install an [`AFTER_LOAD`] hook for the rest of this test's thread.
-fn after_load(hook: impl Fn() + 'static) {
+pub(super) fn after_load(hook: impl Fn() + 'static) {
     AFTER_LOAD.with(|slot| *slot.borrow_mut() = Box::new(hook));
 }
 
-fn invalid_kind(err: &ReadError) -> Option<InvalidKind> {
+pub(super) fn invalid_kind(err: &ReadError) -> Option<InvalidKind> {
     match err {
         ReadError::Invalid { kind, .. } => Some(*kind),
         _ => None,
@@ -38,8 +49,8 @@ fn invalid_kind(err: &ReadError) -> Option<InvalidKind> {
 }
 
 /// 30-degree descents (length 10, dz 5), pitch stored with `sign`.
-fn descending(name: &str, sign: f64, count: usize) -> SectionData {
-    SectionData {
+fn descending(name: &str, sign: f64, count: usize) -> LineData {
+    LineData {
         name: Some(name.to_string()),
         surveyor: Some("user1".to_string()),
         date: None,
@@ -61,7 +72,7 @@ fn descending(name: &str, sign: f64, count: usize) -> SectionData {
     }
 }
 
-fn save(dir: &TempDir, project: &Project) -> PathBuf {
+pub(super) fn save(dir: &TempDir, project: &Project) -> PathBuf {
     let path = dir.path().join("synthetic.stalx");
     Database::open(&path)
         .unwrap()
@@ -78,17 +89,17 @@ fn set_user_version(path: &Path, version: i32) {
 }
 
 /// Two sections, one merge, one datum, one closure, one comment, two names.
-fn full_project() -> Project {
+pub(super) fn full_project() -> Project {
     let mut project = Project::new("Synthetic".to_string(), Some("Nowhere".to_string()));
-    project.add_section(descending("Main", 1.0, 4));
+    project.add_line(descending("Main", 1.0, 4));
     let mut side = descending("Side", 1.0, 2);
     side.direction = Some(SurveyDirection::Out);
     side.shots[0].left = Some(1.5);
     side.shots[1].kind = ModelShotKind::Jump;
     side.shots[1].comment = Some("sump".to_string());
-    project.add_section(side);
+    project.add_line(side);
 
-    let (main, side) = (project.sections[0].id, project.sections[1].id);
+    let (main, side) = (project.lines[0].id, project.lines[1].id);
     project
         .merge_stations(StationRef::new(main, 2), StationRef::new(side, 0))
         .unwrap();
@@ -121,6 +132,66 @@ fn full_project() -> Project {
     project
 }
 
+/// The name the survey gives position `at`.
+pub(super) fn name_at(survey: &Survey, at: StationId) -> String {
+    survey
+        .station_names
+        .iter()
+        .find(|n| n.station == at)
+        .map(|n| n.name.clone())
+        .unwrap_or_default()
+}
+
+/// On every section, positions that show a station of the section's own
+/// have different names (the app's invariant N8, which since RS-FX5 counts
+/// native slots only): a junction shows its one name on every section
+/// through it, a loop end a closure archives shows the name of the station
+/// `shown_as` maps it to, and only a station shown twice on one section (a
+/// closure with both ends on it) repeats a name there. The reader does not
+/// say which junction position is the dotted one (another section's
+/// station), so junction positions and loop ends are left out of the check.
+pub(super) fn assert_names_unique_per_section(survey: &Survey) {
+    let shown_at = |at: StationId| {
+        let section = survey.sections.iter().find(|s| s.id == at.section_id)?;
+        let id = *section.station_ids.get(at.index as usize)?;
+        Some(survey.shown_as.get(&id).copied().unwrap_or(id))
+    };
+    let mut sections_of: std::collections::HashMap<u32, std::collections::BTreeSet<u32>> =
+        std::collections::HashMap::new();
+    for section in &survey.sections {
+        for &id in &section.station_ids {
+            sections_of.entry(id).or_default().insert(section.id);
+        }
+    }
+    let exempt = |at: StationId| {
+        let Some(section) = survey.sections.iter().find(|s| s.id == at.section_id) else {
+            return true;
+        };
+        let Some(&id) = section.station_ids.get(at.index as usize) else {
+            return true;
+        };
+        survey.shown_as.contains_key(&id) || sections_of.get(&id).is_some_and(|s| s.len() > 1)
+    };
+    for section in &survey.sections {
+        let mut seen: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
+        for name in survey
+            .station_names
+            .iter()
+            .filter(|n| n.station.section_id == section.id && !exempt(n.station))
+        {
+            let Some(shown) = shown_at(name.station) else {
+                continue;
+            };
+            let first = *seen.entry(name.name.as_str()).or_insert(shown);
+            assert_eq!(
+                first, shown,
+                "section {}: {:?} names two stations",
+                section.id, name.name
+            );
+        }
+    }
+}
+
 #[test]
 fn reads_every_part_of_a_current_file() {
     let dir = TempDir::new().unwrap();
@@ -128,6 +199,9 @@ fn reads_every_part_of_a_current_file() {
 
     let survey = read_file(&path).unwrap();
 
+    assert_eq!(survey.format, FileFormat::Sqlite);
+    assert_eq!(survey.format_version, 1);
+    assert_eq!(survey.newer_content, None);
     assert_eq!(survey.schema_version, SUPPORTED_SCHEMA_VERSION);
     assert_eq!(survey.name, "Synthetic");
     assert_eq!(survey.location.as_deref(), Some("Nowhere"));
@@ -150,24 +224,57 @@ fn reads_every_part_of_a_current_file() {
         section_id: section,
         index,
     };
+    // The merge is one junction station now: one Station ID on both sections,
+    // listed as a pair of positions.
     assert_eq!(survey.station_merges.len(), 1);
     assert_eq!(survey.station_merges[0].a, id(main.id, 2));
     assert_eq!(survey.station_merges[0].b, id(side.id, 0));
+    assert_eq!(main.station_ids.len(), 5);
+    assert_eq!(side.station_ids.len(), 3);
+    assert_eq!(side.station_ids[0], main.station_ids[2]);
+    let mut every: Vec<u32> = main
+        .station_ids
+        .iter()
+        .chain(&side.station_ids)
+        .copied()
+        .collect();
+    every.sort_unstable();
+    every.dedup();
+    assert_eq!(
+        every.len(),
+        7,
+        "seven stations, one of them on both sections"
+    );
     assert_eq!(survey.zero_datums.len(), 1);
     assert_eq!(survey.zero_datums[0].station, id(main.id, 0));
     assert_eq!(survey.zero_datums[0].latitude, 20.5);
     assert_eq!(survey.loop_closures.len(), 1);
     assert_eq!(survey.loop_closures[0].id, 7);
     assert_eq!(survey.loop_closures[0].b, id(side.id, 2));
+    assert!(!survey.loop_closures[0].tie);
     assert_eq!(survey.station_comments.len(), 1);
     assert_eq!(survey.station_comments[0].station, id(main.id, 4));
     assert_eq!(survey.station_comments[0].text, "lead");
-    let names: Vec<_> = survey
-        .station_names
-        .iter()
-        .map(|n| (n.station, n.name.as_str()))
-        .collect();
-    assert_eq!(names, [(id(main.id, 0), "0"), (id(main.id, 4), "17")]);
+    // Every position has a name once the survey is read (an unnamed station
+    // is seeded from its index, as the app does on open). The junction keeps
+    // Main's "2" on both sections (RS 8.3: Main is longer, Side's own start
+    // is archived). The closure archives Side:2 (Main:4 is on the longer
+    // line), so that slot shows Main:4's "17" (RS 9: the shown name per
+    // slot, `shown_as` naming the kept end); its own "2" is shown nowhere
+    // and is never lettered.
+    let name = |at: StationId| name_at(&survey, at);
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|i| name(id(main.id, i))),
+        ["0", "1", "2", "3", "17"]
+    );
+    assert_eq!([0, 1, 2].map(|i| name(id(side.id, i))), ["2", "1", "17"]);
+    assert_eq!(
+        survey.shown_as.get(&side.station_ids[2]),
+        Some(&main.station_ids[4]),
+        "the archived end maps to its kept end"
+    );
+    assert_eq!(survey.station_names.len(), 8);
+    assert_names_unique_per_section(&survey);
     assert_eq!(survey.unresolved_references, 0);
     assert!(survey.stations.is_none(), "positions are opt-in");
 }
@@ -191,7 +298,7 @@ fn an_old_file_is_migrated_before_it_is_read() {
     // it. A raw read would return -30 here.
     let dir = TempDir::new().unwrap();
     let mut project = Project::new("Legacy".to_string(), None);
-    project.add_section(descending("OldConvention", -1.0, 4));
+    project.add_line(descending("OldConvention", -1.0, 4));
     let path = save(&dir, &project);
     set_user_version(&path, 11);
 
@@ -231,9 +338,11 @@ fn an_oversized_input_is_refused_before_it_is_read() {
 
 #[test]
 fn bytes_that_are_not_a_stalx_are_invalid() {
-    // An empty file is a valid empty SQLite database, so it fails as "no project".
+    // Neither format: an empty file has no SQLite header (SQLite would take it
+    // as an empty database, but it holds no project either way).
     for (bytes, want) in [
-        (b"".as_slice(), InvalidKind::NoProjectData),
+        (b"".as_slice(), InvalidKind::NotSqlite),
+        (b"{\"format\":\"other\"}".as_slice(), InvalidKind::NotSqlite),
         (b"not a database".as_slice(), InvalidKind::NotSqlite),
         (&[0u8; 4096], InvalidKind::NotSqlite),
     ] {
@@ -384,24 +493,40 @@ fn an_expired_deadline_interrupts_a_long_statement() {
            INSERT INTO filler SELECT x FROM n;",
     );
 
-    let err =
-        Database::open_existing_untrusted(&path, i32::MAX, std::time::Duration::from_nanos(1))
-            .map(|_| ())
-            .map_err(super::invalid)
-            .unwrap_err();
+    let open = stalagmight_legacy::OpenOptions {
+        sqlite_deadline: std::time::Duration::from_nanos(1),
+        with_adjusted: false,
+        ..Default::default()
+    };
+    let interrupted = stalagmight_legacy::open_path(&path, &open).unwrap_err();
+    // The frozen open reports an interrupt as text only; it still classifies
+    // as the deadline when the read's own clock has time left.
+    let later = std::time::Instant::now() + std::time::Duration::from_mins(1);
+    let err = super::sqlite::legacy_error(interrupted, later);
 
     assert_eq!(invalid_kind(&err), Some(InvalidKind::Deadline), "{err}");
 }
 
 /// A v18 file written before station names has no `station_names` table; it
-/// still reads, with no names.
+/// still reads, every station named after its index (the app's seed).
 #[test]
-fn a_file_without_station_names_reads_with_none() {
+fn a_file_without_station_names_reads_with_seeded_names() {
     let path = with_schema_sql("DROP TABLE station_names;");
 
     let survey = read_file(&path).unwrap();
 
-    assert!(survey.station_names.is_empty());
+    // One per position, seeded from the index; the junction has Main's on
+    // both sections, and Side:2, the closure's archived end, shows its kept
+    // end Main:4's seeded "4" (RS 8.3 and 9, as above).
+    assert_eq!(survey.station_names.len(), 8);
+    let (main, side) = (survey.sections[0].id, survey.sections[1].id);
+    let name = |section_id, index| name_at(&survey, StationId { section_id, index });
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|i| name(main, i)),
+        ["0", "1", "2", "3", "4"]
+    );
+    assert_eq!([0, 1, 2].map(|i| name(side, i)), ["2", "1", "4"]);
+    assert_names_unique_per_section(&survey);
     assert_eq!(survey.station_comments.len(), 1);
     assert_eq!(survey.schema_version, SUPPORTED_SCHEMA_VERSION);
 }
@@ -413,7 +538,9 @@ fn a_dangling_station_name_is_dropped_and_counted() {
 
     let survey = read_file(&path).unwrap();
 
-    assert_eq!(survey.station_names.len(), 1);
+    // The dangling name is dropped and counted; its station reads seeded.
+    assert_eq!(survey.station_names.len(), 8);
+    assert!(!survey.station_names.iter().any(|n| n.name == "17"));
     assert_eq!(survey.unresolved_references, 1);
 }
 
@@ -518,7 +645,7 @@ fn positions_report_their_datum_anchor_and_the_frame_datum() {
     // Main carries the datum at its start; Side is merged into Main, so it shares
     // the anchor; Loose is connected to nothing, so it floats.
     let mut project = full_project();
-    project.add_section(descending("Loose", 1.0, 2));
+    project.add_line(descending("Loose", 1.0, 2));
     let dir = TempDir::new().unwrap();
     let path = save(&dir, &project);
 
@@ -550,8 +677,8 @@ fn every_list_is_sorted_and_reads_are_deterministic() {
     // Store merges and closures in the reverse of their sorted order, so only the
     // reader's own sort can put them right.
     let mut project = full_project();
-    project.add_section(descending("Third", 1.0, 3));
-    let (main, third) = (project.sections[0].id, project.sections[2].id);
+    project.add_line(descending("Third", 1.0, 3));
+    let (main, third) = (project.lines[0].id, project.lines[2].id);
     project
         .merge_stations(StationRef::new(main, 1), StationRef::new(third, 0))
         .unwrap();
@@ -644,7 +771,7 @@ fn the_frame_datum_anchors_its_component_even_when_it_is_not_the_lowest() {
     // file can carry one. Put a datum on Side (merged into Main) FIRST, so it is
     // the frame datum although Main's datum has the lower station id.
     let mut project = full_project();
-    let side = project.sections[1].id;
+    let side = project.lines[1].id;
     let key = project.key_for_ref(StationRef::new(side, 1)).unwrap();
     let mut extra = project.zero_datums[0].clone();
     extra.station_ref = key;
@@ -671,9 +798,9 @@ fn the_frame_datum_anchors_its_component_even_when_it_is_not_the_lowest() {
 /// LOWER station than its placement datum (#741).
 fn project_with_a_fix() -> (Project, u32) {
     let mut project = full_project();
-    let loose = project.add_section(descending("Loose", 1.0, 2)).id;
+    let loose = project.add_line(descending("Loose", 1.0, 2)).id;
     project.ensure_shot_uuids();
-    let datum = |project: &Project, index, lat| stalagmight_models::ZeroDatum {
+    let datum = |project: &Project, index, lat| stalagmight_legacy::models::ZeroDatum {
         station_ref: project.key_for_ref(StationRef::new(loose, index)).unwrap(),
         gps: GpsCoordinates::new(lat, -87.4, 0.0).unwrap(),
         accuracy_m: Some(3.0),
@@ -746,6 +873,35 @@ fn zero_datum_extras_are_counted_against_their_own_cap() {
     .is_ok());
 }
 
+/// `station_ids` rows (one per station) are capped like `station_names`.
+#[test]
+fn station_ids_are_counted_against_their_own_cap() {
+    let dir = TempDir::new().unwrap();
+    let mut project = full_project();
+    project.ensure_station_identities();
+    let path = save(&dir, &project);
+    let options = ReadOptions::default().count_limits(CountLimits::default().station_ids(7));
+
+    let err = read_file_with(&path, &options).unwrap_err();
+
+    assert!(
+        matches!(
+            err,
+            ReadError::TooComplex {
+                what: Limit::StationIds,
+                count: 8,
+                max: 7
+            }
+        ),
+        "{err}"
+    );
+    assert!(read_file_with(
+        &path,
+        &ReadOptions::default().count_limits(CountLimits::default().station_ids(8))
+    )
+    .is_ok());
+}
+
 #[test]
 #[expect(clippy::panic, reason = "the panic is the input under test")]
 fn a_panic_during_the_read_becomes_an_internal_error() {
@@ -778,7 +934,7 @@ fn the_private_copy_goes_in_the_given_temp_dir_and_is_removed() {
 
 #[test]
 fn the_correction_source_tells_a_recorded_zero_from_nothing_recorded() {
-    use stalagmight_models::{AzimuthReference, CorrectionSource as Source};
+    use stalagmight_legacy::models::{AzimuthReference, CorrectionSource as Source};
 
     let dir = TempDir::new().unwrap();
     let survey = read_file(&save(&dir, &full_project())).unwrap();
@@ -844,7 +1000,7 @@ fn an_id_two_sections_hold_is_derived_for_the_later_one_the_way_the_app_does() {
         "d1d1d1d1-0000-4000-8000-000000000001",
         "d1d1d1d1-0000-4000-8000-000000000002",
     ];
-    let copy = || SectionData {
+    let copy = || LineData {
         shots: IDS
             .iter()
             .map(|id| ShotData {
@@ -858,8 +1014,8 @@ fn an_id_two_sections_hold_is_derived_for_the_later_one_the_way_the_app_does() {
         ..Default::default()
     };
     let mut project = Project::new("Copies".to_string(), None);
-    project.add_section(copy());
-    project.add_section(copy());
+    project.add_line(copy());
+    project.add_line(copy());
     let dir = TempDir::new().unwrap();
     let path = save(&dir, &project);
 
@@ -879,7 +1035,12 @@ fn an_id_two_sections_hold_is_derived_for_the_later_one_the_way_the_app_does() {
     let later = first.sections[1].id;
     let renamed: Vec<(String, bool)> = IDS
         .iter()
-        .map(|id| (stalagmight_models::reminted_shot_uuid(later, id), true))
+        .map(|id| {
+            (
+                stalagmight_legacy::models::reminted_shot_uuid(later, id),
+                true,
+            )
+        })
         .collect();
     assert_eq!(
         ids(1),
@@ -892,10 +1053,10 @@ fn an_id_two_sections_hold_is_derived_for_the_later_one_the_way_the_app_does() {
 fn anchored_positions_carry_lat_lon_and_datums_carry_their_residual() {
     let mut project = full_project();
     // Fore- and back-sight both 90: Main really runs due east.
-    for shot in &mut project.sections[0].shots {
+    for shot in &mut project.lines[0].shots {
         shot.azimuth_out = 90.0;
     }
-    project.add_section(descending("Loose", 1.0, 2));
+    project.add_line(descending("Loose", 1.0, 2));
     let dir = TempDir::new().unwrap();
     let path = save(&dir, &project);
 
@@ -937,7 +1098,7 @@ fn anchored_positions_carry_lat_lon_and_datums_carry_their_residual() {
 fn a_datum_the_stored_offsets_no_longer_honour_has_a_large_residual() {
     // A second datum whose GPS disagrees with where the survey puts its station.
     let mut project = full_project();
-    let side = project.sections[1].id;
+    let side = project.lines[1].id;
     let mut extra = project.zero_datums[0].clone();
     extra.station_ref = project.key_for_ref(StationRef::new(side, 2)).unwrap();
     extra.gps = GpsCoordinates::new(20.6, -87.4, 0.0).unwrap();
@@ -1038,11 +1199,8 @@ fn a_derived_uuid_steps_past_one_the_file_already_holds() {
             |r| r.get(0),
         )
         .unwrap();
-    let squat = uuid::Uuid::new_v5(
-        &super::DERIVED_UUID_NAMESPACE,
-        format!("{section}/1/").as_bytes(),
-    )
-    .to_string();
+    let squat =
+        uuid::Uuid::new_v5(&DERIVED_UUID_NAMESPACE, format!("{section}/1/").as_bytes()).to_string();
     conn.execute_batch(&format!(
         "UPDATE shots SET uuid = '{squat}'
            WHERE rowid = (SELECT rowid FROM shots ORDER BY section_id, sequence_order LIMIT 1);
@@ -1065,58 +1223,77 @@ fn a_derived_uuid_steps_past_one_the_file_already_holds() {
 #[test]
 fn station_positions_are_bit_exact_with_the_apps_own_open() {
     // A merge group, a datum, a loop closure and a loose section, read once by
-    // the reader and once the way the app opens a file; every position must be
-    // the same f64, not merely close.
+    // the reader and once the way the app opens an old file (the frozen 0.6.0
+    // open, then the conversion); every position must be the same f64, not
+    // merely close.
     let mut project = full_project();
     let template = project.station_merges.iter().next().cloned().unwrap();
     let hub = project
-        .key_for_ref(StationRef::new(project.sections[0].id, 1))
+        .key_for_ref(StationRef::new(project.lines[0].id, 1))
         .unwrap();
     for i in 0..50 {
-        let id = project.add_section(descending(&format!("S{i}"), 1.0, 2)).id;
+        let id = project.add_line(descending(&format!("S{i}"), 1.0, 2)).id;
         let start = project.key_for_ref(StationRef::new(id, 0)).unwrap();
         project
             .station_merges
-            .push(stalagmight_models::station::StationMerge {
+            .push(stalagmight_legacy::models::station::StationMerge {
                 station_a: hub.clone(),
                 station_b: start,
                 merged_at: template.merged_at,
             });
     }
-    project.add_section(descending("Loose", 1.0, 3));
+    project.add_line(descending("Loose", 1.0, 3));
     let dir = TempDir::new().unwrap();
     let path = save(&dir, &project);
     let app_copy = dir.path().join("app.stalx");
     std::fs::copy(&path, &app_copy).unwrap();
 
     let survey = read_file_with(&path, &ReadOptions::default().with_stations(true)).unwrap();
-    let mut app = Database::open_existing(&app_copy)
-        .unwrap()
-        .load_project()
-        .unwrap();
-    app.assign_closure_ids();
-    app.redrive_offsets_after_load();
-    let mut expected: Vec<(StationId, [u64; 3])> = app
-        .compute_station_coordinates()
+    // The app opens an old file through the same conversion: its
+    // station-graph positions must be the reader's, bit for bit.
+    let app = stalagmight_persistence::persistence::migrate::migrate_path(&app_copy).unwrap();
+    let raw = app.project.raw_positions();
+    let mut expected: Vec<(StationId, [u64; 3])> = raw
+        .slots(&app.project)
         .into_iter()
         .map(|s| {
-            let c = s.coordinates;
             (
-                StationId::from(s.station_ref),
-                [c.x.to_bits(), c.y.to_bits(), c.z.to_bits()],
+                StationId::from(s.slot),
+                [s.x.to_bits(), s.y.to_bits(), s.z.to_bits()],
             )
         })
         .collect();
     expected.sort_by_key(|(id, _)| *id);
-    let actual: Vec<(StationId, [u64; 3])> = survey
-        .stations
-        .unwrap()
+    let stations = survey.stations.unwrap();
+    let actual: Vec<(StationId, [u64; 3])> = stations
         .iter()
         .map(|p| (p.station, [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]))
         .collect();
 
     assert_eq!(actual.len(), expected.len());
     assert_eq!(actual, expected);
+
+    // And they agree with what 0.6.0 showed for the file (the conversion's
+    // own verification bound: a micrometre of offset-cascade dust per hop).
+    let legacy =
+        stalagmight_legacy::open_path(&app_copy, &stalagmight_legacy::OpenOptions::default())
+            .unwrap();
+    assert_eq!(legacy.raw_positions.len(), stations.len());
+    for p in &stations {
+        let slot = stalagmight_legacy::Slot {
+            line_id: p.station.section_id,
+            station_index: p.station.index,
+        };
+        let [x, y, z] = legacy.raw_positions[&slot];
+        assert!(
+            (x - p.x).abs() < 1e-5 && (y - p.y).abs() < 1e-5 && (z - p.z).abs() < 1e-9,
+            "{:?}: 0.6.0 ({x}, {y}, {z}) vs ({}, {}, {})",
+            p.station,
+            p.x,
+            p.y,
+            p.z
+        );
+    }
 }
 
 #[test]
@@ -1178,8 +1355,8 @@ fn schema_rows_retyped_in_another_case_are_refused() {
 #[test]
 fn shots_carry_their_survey_credit() {
     let mut project = full_project();
-    let person = |n: &str, e: Option<&str>| stalagmight_models::Person::new(n, e).unwrap();
-    project.sections[0].shots[0].set_credit(stalagmight_models::SurveyCredit {
+    let person = |n: &str, e: Option<&str>| stalagmight_legacy::models::Person::new(n, e).unwrap();
+    project.lines[0].shots[0].set_credit(stalagmight_legacy::models::SurveyCredit {
         surveyors: vec![person("Ann", Some("ann@example.org")), person("Bo", None)],
         explorers: vec![person("Ex", None)],
         date: "2024-04-05".parse().ok(),
@@ -1205,9 +1382,9 @@ fn shots_carry_their_survey_credit() {
 fn credit_rows_are_counted_against_their_own_caps() {
     let mut project = full_project();
     // An email: the legacy column cannot carry it, so every shot needs a row.
-    let explorer = stalagmight_models::Person::new("Ex", Some("ex@example.org")).unwrap();
-    for shot in &mut project.sections[0].shots {
-        shot.set_credit(stalagmight_models::SurveyCredit {
+    let explorer = stalagmight_legacy::models::Person::new("Ex", Some("ex@example.org")).unwrap();
+    for shot in &mut project.lines[0].shots {
+        shot.set_credit(stalagmight_legacy::models::SurveyCredit {
             explorers: vec![explorer.clone()],
             ..Default::default()
         });
@@ -1279,10 +1456,91 @@ fn a_huge_legacy_surveyor_is_read_bounded_and_shared() {
     let main = &survey.sections[0];
     assert_eq!(
         main.shots[0].surveyors.len(),
-        stalagmight_models::MAX_PEOPLE_PER_ROLE
+        stalagmight_legacy::models::MAX_PEOPLE_PER_ROLE
     );
     assert!(main
         .shots
         .iter()
         .all(|s| std::sync::Arc::ptr_eq(&s.surveyors, &main.shots[0].surveyors)));
+}
+
+/// The Section tables (#327) are counted against their own caps before the
+/// load builds them, like every other side table.
+#[test]
+fn section_rows_are_counted_against_their_own_caps() {
+    let dir = TempDir::new().unwrap();
+    let mut project = full_project();
+    let (main, side) = (project.lines[0].id, project.lines[1].id);
+    let upper = project.add_section("Upper".to_string(), "#123456".to_string());
+    project.add_section("Lower".to_string(), "#654321".to_string());
+    project.set_line_section(main, Some(upper));
+    project.set_line_section(side, Some(upper));
+    let path = save(&dir, &project);
+
+    let refused = |limits: CountLimits| {
+        read_file_with(&path, &ReadOptions::default().count_limits(limits)).unwrap_err()
+    };
+    assert!(
+        matches!(
+            refused(CountLimits::default().cave_sections(1)),
+            ReadError::TooComplex {
+                what: Limit::CaveSections,
+                count: 2,
+                max: 1
+            }
+        ),
+        "the section list"
+    );
+    assert!(
+        matches!(
+            refused(CountLimits::default().cave_section_lines(1)),
+            ReadError::TooComplex {
+                what: Limit::CaveSectionLines,
+                count: 2,
+                max: 1
+            }
+        ),
+        "the memberships"
+    );
+    assert!(read_file_with(
+        &path,
+        &ReadOptions::default().count_limits(
+            CountLimits::default()
+                .cave_sections(2)
+                .cave_section_lines(2)
+        )
+    )
+    .is_ok());
+}
+
+/// A merge that closes a loop cannot be one station: the conversion keeps it
+/// as a rigid tie, listed with the closures and flagged.
+#[test]
+fn a_merge_that_closes_a_loop_reads_as_a_tie_closure() {
+    let mut project = full_project();
+    project.loop_closures.clear();
+    let (main, side) = (project.lines[0].id, project.lines[1].id);
+    let template = project.station_merges.iter().next().cloned().unwrap();
+    project
+        .station_merges
+        .push(stalagmight_legacy::models::station::StationMerge {
+            station_a: project.key_for_ref(StationRef::new(main, 4)).unwrap(),
+            station_b: project.key_for_ref(StationRef::new(side, 2)).unwrap(),
+            merged_at: template.merged_at,
+        });
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &project);
+
+    let survey = read_file(&path).unwrap();
+
+    let ties: Vec<_> = survey.loop_closures.iter().filter(|c| c.tie).collect();
+    assert_eq!(ties.len(), 1, "{:?}", survey.loop_closures);
+    let ends = [ties[0].a, ties[0].b];
+    let id = |section_id, index| StationId { section_id, index };
+    assert!(
+        ends.contains(&id(main, 4)) && ends.contains(&id(side, 2)),
+        "{ends:?}"
+    );
+    // The other merge is still the one junction.
+    assert_eq!(survey.station_merges.len(), 1);
 }

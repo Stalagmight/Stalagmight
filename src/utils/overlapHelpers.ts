@@ -13,11 +13,11 @@
 
 import type { ShotKind } from '../types/ipc/ShotKind';
 import { circularMeanDegrees } from './angles';
-import { normalizeAzimuth } from './azimuth';
+import { averageAzimuth, normalizeAzimuth } from './azimuth';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
-/** A shot-like shape from a target section (existing project or another import). */
+/** A shot-like shape from a target line (existing project or another import). */
 export interface TargetShotLike {
   azimuth_in: number;
   azimuth_out: number;
@@ -115,7 +115,7 @@ export function computeOverlapIds(
  *
  * The DMP wizard trims these shots from the not-yet-committed import; the
  * orphan-placement dialog resolves the same shots through `computeOverlapPairs`
- * (#681). Either way, acting past the merge station would cut the section off.
+ * (#681). Either way, acting past the merge station would cut the line off.
  *
  * Front: shots 0..mergeImportStation-1
  * Back:  shots mergeImportStation..(importStationIndex-1)
@@ -141,10 +141,10 @@ export function computeActionableIds(
 }
 
 /**
- * Map an overlap shot ID to the corresponding target section shot index.
+ * Map an overlap shot ID to the corresponding target line shot index.
  *
  * The mapping depends on whether the overlap is at the Front or Back of the
- * import section, and whether the direction is forward or reverse:
+ * import line, and whether the direction is forward or reverse:
  *
  * Front + forward:  existingStationIndex + k
  * Front + reverse:  (existingStationIndex - 1) - k
@@ -174,7 +174,7 @@ export function computeTargetShotIndex(
   }
 }
 
-/** One repeated shot: the new section's copy and the existing shot it repeats. */
+/** One repeated shot: the new line's copy and the existing shot it repeats. */
 export interface OverlapPair {
   orphanShotIndex: number;
   targetShotIndex: number;
@@ -182,13 +182,13 @@ export interface OverlapPair {
 
 /**
  * The repeated shots a placement resolves, each paired with the existing shot it
- * repeats, in new-section shot order (#681).
+ * repeats, in new-line shot order (#681).
  *
  * The "Merge at" station decides how long the repeat is: only the shots on the
  * dangling side of it count (Front: before it, Back: after it). Shots past it
- * are new survey carrying the section on, and must stay Normal - a Reference leg
+ * are new survey carrying the line on, and must stay Normal - a Reference leg
  * costs infinity in Plan mode by default, so marking them would cut the rest of
- * the section off. The dialog's default, the end of the repeat, takes it all.
+ * the line off. The dialog's default, the end of the repeat, takes it all.
  */
 export function computeOverlapPairs(params: OverlapParams, mergeImportStation: number): OverlapPair[] {
   return [...computeActionableIds(params.importStationIndex, params.matchedShots, mergeImportStation)]
@@ -251,33 +251,51 @@ export function avgNullable(a: number | null, b: number | null): number | null {
   return (a + b) / 2;
 }
 
+/** How far apart two bearings are, in degrees in [0, 180]; NaN when either is not finite. */
+function degreesApart(bearing: number, other: number): number {
+  const apart = normalizeAzimuth(bearing - other);
+  return apart > 180 ? 360 - apart : apart;
+}
+
 /**
  * Reverse a target shot's direction so it matches the opposite traversal direction.
  *
- * Mirrors `reverse_shots` in `src-tauri/src/models/project/reverse.rs` step for
- * step, because the two placements must agree: this runs on the import preview
- * and the backend runs on the committed section.
+ * Mirrors `reversed_azimuths` / `reverse_shots` in
+ * `src-tauri/crates/models/src/shot_reverse.rs` step for step, because the two
+ * placements must agree: this runs on the import preview and the backend runs
+ * on the committed line.
  *
- * Two things the naive `(x + 180) % 360` got wrong:
+ * Three things the naive `(x + 180) % 360` got wrong:
  *
  * - JS `%` is TRUNCATED, so its result is only in `(-360, 360)`. An out-of-range
  *   reading came straight back out of range: `(-200 + 180) % 360 === -20`, a
  *   non-ignorable `INVALID_AZIMUTH` at whole-degree scale. Normalising both
  *   readings up front, as the backend does, closes that for either branch.
- * - Readings exactly 180 apart are DEGENERATE: reciprocate-and-swap maps the
- *   pair to itself, so the shot keeps its old bearing while everything around it
- *   turns around. The backend swaps such a pair instead, which flips the
- *   arbitrary tie-break `average_azimuth` resolves the undefined mean with.
- *   Without that branch this disagreed with the backend by a full 180 degrees:
- *   `{45, 225}` came back `{45, 225}` against the backend's `{225, 45}`.
+ * - Readings 180 apart are DEGENERATE: reciprocate-and-swap maps the pair to
+ *   itself, so the shot keeps its old bearing while everything around it turns
+ *   around. The backend swaps such a pair instead, which flips the arbitrary
+ *   tie-break `averageAzimuth` resolves the undefined mean with. Without that
+ *   branch this disagreed with the backend by a full 180 degrees: `{45, 225}`
+ *   came back `{45, 225}` against the backend's `{225, 45}`.
+ * - "180 apart" is decided by the bearing, not by the difference of the
+ *   readings: a pair is degenerate exactly when swapping it turns its
+ *   `averageAzimuth`. A bit-exact `(out - in) % 360 === 180` missed readings
+ *   typed exactly opposite whose float difference is one ulp off 180
+ *   (`338.1 - 158.1` is `180.00000000000003`), which `averageAzimuth` still
+ *   resolves by its tie-break, so the shot did not turn. And a reciprocated pair
+ *   that rounding left on the tie with its bearing unturned is swapped back.
  */
 export function reverseTargetShot(shot: TargetShotLike): TargetShotLike {
   const azimuthIn = normalizeAzimuth(shot.azimuth_in);
   const azimuthOut = normalizeAzimuth(shot.azimuth_out);
-  const antipodal = normalizeAzimuth(azimuthOut - azimuthIn) === 180;
-  const [reversedIn, reversedOut] = antipodal
+  const bearing = averageAzimuth(azimuthIn, azimuthOut);
+  const antipodal = degreesApart(bearing, averageAzimuth(azimuthOut, azimuthIn)) > 90;
+  let [reversedIn, reversedOut] = antipodal
     ? [azimuthOut, azimuthIn]
     : [normalizeAzimuth(azimuthOut + 180), normalizeAzimuth(azimuthIn + 180)];
+  if (!antipodal && degreesApart(averageAzimuth(reversedIn, reversedOut), bearing) < 90) {
+    [reversedIn, reversedOut] = [reversedOut, reversedIn];
+  }
   return {
     azimuth_in: reversedIn,
     azimuth_out: reversedOut,

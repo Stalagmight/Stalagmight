@@ -102,7 +102,7 @@ const NOT_A_CACHE_DIR_REFUSAL: &str = "This copy's folder links to another place
 Stalagmight does not remove anything through it. Nothing was removed.";
 
 /// Which account a cached copy belongs to, relative to the signed-in session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(rename_all = "snake_case")]
 pub enum SpeleoCacheOwnership {
@@ -478,6 +478,7 @@ impl AppState {
                                  SpeleoDB website."
                             ),
                             severity: WarningSeverity::Warning,
+                            parts: None,
                         });
                         result.with_warnings(warnings)
                     }
@@ -782,6 +783,7 @@ impl AppState {
             return LockHandBack::Unknown(reason.clone());
         }
         let insecure_http = self.speleodb_insecure_http();
+        let watch = self.speleodb_watch_lock(&endpoint, &token, project_id);
         match crate::speleodb::client::get_project_probe(
             &endpoint,
             &token,
@@ -789,13 +791,16 @@ impl AppState {
             project_id,
         ) {
             Ok(remote) => {
-                let holder = remote.active_mutex.as_ref().map(|m| m.user.as_str());
+                let holder = super::speleodb_lock_loss::holder_of(&remote);
+                self.speleodb_settle_lock_watch(&watch, holder);
                 if !super::speleodb::lock_held_by_me(holder, Some(&email)) {
                     return LockHandBack::NotHeld;
                 }
             }
             Err(e) => {
-                let reason = e.to_string();
+                // Shown in the removal's warning: a transport failure by its cause,
+                // never the raw diagnostic.
+                let reason = e.user_reason();
                 if matches!(e, crate::speleodb::SpeleoDbError::Transport { .. }) {
                     server.unreachable = Some(reason.clone());
                 }
@@ -811,7 +816,7 @@ impl AppState {
                 );
                 LockHandBack::Released
             }
-            Err(e) => LockHandBack::Unknown(e.message),
+            Err(e) => LockHandBack::Unknown(e.user_reason()),
         }
     }
 
@@ -850,6 +855,7 @@ impl AppState {
                         "The copy was removed, but some of its files could not be ({e})."
                     ),
                     severity: WarningSeverity::Warning,
+                    parts: None,
                 });
                 result.with_warnings(warnings)
             }

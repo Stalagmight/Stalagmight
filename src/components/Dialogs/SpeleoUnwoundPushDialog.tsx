@@ -5,8 +5,10 @@ import { useProjectStore } from '../../store/projectStore';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useUIStore } from '../../store/uiStore';
 import { useSpeleoActions } from '../../hooks/useSpeleoActions';
-import { getErrorMessage } from '../../utils/ipc';
-import { closeExitStillCurrent, handBackProject, performQuit, readPendingExit } from '../../utils/quit';
+import { describeSpeleoError } from '../../utils/speleoError';
+import { projectChangedSinceAsked, useDiscardConsent } from '../../utils/speleoDiscardConsent';
+import { abandonUpdateRestart, closeExitStillCurrent, handBackProject, performQuit, readPendingExit } from '../../utils/quit';
+import { landedOverReplacedRevisions } from '../../utils/speleoReplacedRevisions';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
@@ -49,6 +51,8 @@ export default function SpeleoUnwoundPushDialog() {
   const message = typeof dialogData.message === 'string' ? dialogData.message : null;
   const mode = dialogData.mode === 'push' ? 'push' : 'release';
   const [busy, setBusy] = useState(false);
+  const [changed, setChanged] = useState(false);
+  const consent = useDiscardConsent(true);
 
   // [#303] The exit this confirmation interrupted, when it was raised out of one. `done`
   // short-circuits here from the quit and close prompts too, and those prompts are the
@@ -64,7 +68,14 @@ export default function SpeleoUnwoundPushDialog() {
   const owner = useRef(identity);
   if (owner.current.data !== dialogData) owner.current = identity;
   const issuedFor = owner.current;
-  useEffect(() => { setBusy(false); }, [dialogData]);
+  const { askAgain } = consent;
+  const askedFor = useRef(dialogData);
+  useEffect(() => {
+    setBusy(false);
+    setChanged(false);
+    // Raised again over itself: a new question, about the project as it is now.
+    if (askedFor.current !== dialogData) { askedFor.current = dialogData; askAgain(); }
+  }, [dialogData, askAgain]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const current = () => mounted.current &&
     useUIStore.getState().activeDialog === 'speleodb-unwound-push' &&
@@ -103,11 +114,19 @@ export default function SpeleoUnwoundPushDialog() {
   const discardAndLock = async () => {
     if (stopIfStale()) return;
     setBusy(true);
+    setChanged(false);
     try {
       // Keeps the lock: this branch exists so the user can carry on from the latest.
       // [#303] See SpeleoDiscardChangesDialog: the backend refuses an unacknowledged
       // discard, and this dialog's whole body is the acknowledgement.
-      const outcome = await discardChanges(true);
+      const agreed = await consent.given();
+      if (stopIfStale()) return;
+      const outcome = await discardChanges(true, agreed);
+      if (outcome === 'diverged') {
+        // Opened here too: App opens it only when a divergence is newly recorded.
+        openDialog('speleodb-divergence');
+        return;
+      }
       if (stopIfStale()) return;
       if (outcome === 'editing') {
         showToast(t('speleodb.unwoundPush.discardedToast'), TOAST_KEYS.SPELEODB_DISCARDED, 'success');
@@ -120,9 +139,15 @@ export default function SpeleoUnwoundPushDialog() {
       returnToCaller();
     } catch (e) {
       if (stopIfStale()) return;
+      if (projectChangedSinceAsked(e)) {
+        askAgain();
+        setChanged(true);
+        setBusy(false);
+        return;
+      }
       openDialog('error', {
         title: t('speleodb.unwoundPush.discardFailedTitle'),
-        message: getErrorMessage(e, t('speleodb.unwoundPush.discardFailedMessage')),
+        message: describeSpeleoError(e, t('speleodb.unwoundPush.discardFailedMessage')),
       });
       setBusy(false);
     }
@@ -161,6 +186,18 @@ export default function SpeleoUnwoundPushDialog() {
     const resolved = await done(message, { acceptOlderVersion: true, isCurrent: current });
     if (stopIfStale()) return;
     if (resolved?.kind === 'released') {
+      // R3: the upload landed on top of revisions another session pushed meanwhile,
+      // and the banner behind this dialog names them. The quit or close would take
+      // that report away unread, so it stops here as the exit prompt does: the
+      // dialog goes, the banner shows, the project stays open. The lock is back and
+      // nothing is left to upload, so the next close or quit asks nothing.
+      if (landedOverReplacedRevisions(resolved)) {
+        trackDialogComplete('speleodb-unwound-push');
+        if (pendingExit.kind === 'quit') abandonUpdateRestart();
+        setUploadContinuation(null);
+        closeDialog();
+        return;
+      }
       if (useProjectStore.getState().isDirty || useSpeleoStore.getState().link?.hasUnpushedEdits) { setBusy(false); return; }
       trackDialogComplete('speleodb-unwound-push');
       const treeGeneration = useProjectStore.getState().projectTreeGeneration;
@@ -204,6 +241,12 @@ export default function SpeleoUnwoundPushDialog() {
           {t('speleodb.unwoundPush.warning')}
         </p>
         <p className="text-xs text-text-secondary">{t('speleodb.unwoundPush.discardHint')}</p>
+
+        {changed && (
+          <p role="alert" className="text-sm text-error" data-testid="speleodb-unwound-push-changed">
+            {t('speleodb.discardConsent.changed')}
+          </p>
+        )}
 
         <SpeleoPushFailureNotice />
 

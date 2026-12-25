@@ -9,7 +9,7 @@
  * read; it closes on scroll, on any mouse press outside it and when a context
  * menu opens. Hovering a linked station highlights its partner rows.
  */
-import { memo, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Tooltip } from '../common/Tooltip';
 import { EyeIcon, PinIcon } from '../common/icons';
@@ -29,7 +29,7 @@ import { dataRowPart } from './dataTestIds';
 import type { DataNav } from './useDataNavigation';
 
 export const DATA_GUTTER_WIDTH = 232;
-/** The tint stripe + link rail at the gutter's left: a section header row's
+/** The tint stripe + link rail at the gutter's left: a line header row's
  *  content starts right after it (the grid's `groupContentInset`). */
 export const GUTTER_RAIL_LANE = GUTTER_STRIPE + RAIL_WIDTH;
 const NAME_LEFT = GUTTER_RAIL_LANE + 4;
@@ -44,7 +44,7 @@ interface Props {
   revealed: RevealReason;
   nav: DataNav;
   /** Find matches on the row name (ROW_NAME_KEY): offsets into
-   *  `rowNameSearchText`, i.e. the shown ID, a line break, the section's
+   *  `rowNameSearchText`, i.e. the shown ID, a line break, the line's
    *  full name. */
   nameMarks?: CellMarks | undefined;
   /** A station's links when no shot-only column is shown (their chips have
@@ -60,7 +60,7 @@ interface Props {
 
 /**
  * The gutter ID with its find highlight: a match inside the shown ID is
- * marked like a cell's (`sg-mark`); a match in the section's full name (not
+ * marked like a cell's (`sg-mark`); a match in the line's full name (not
  * shown in the gutter) highlights the whole ID (`dw-name-match`).
  */
 function NameText({ text, marks }: { text: string; marks: CellMarks | undefined }) {
@@ -80,13 +80,13 @@ function HoverName({
   row,
   ctx,
   nav,
-  anchorRef,
+
   children,
 }: {
   row: DataEntityRow;
   ctx: DataModelCtx;
   nav: DataNav;
-  anchorRef: RefObject<HTMLElement | null>;
+
   children: ReactNode;
 }) {
   const [hovered, setHovered] = useState(false);
@@ -118,14 +118,14 @@ function HoverName({
         tooltipTestId={`data-hover-${dataRowPart(row)}`}
         openDelayMs={350}
         closeDelayMs={250}
-        placement="right"
-        anchorRef={anchorRef}
+        placement="side"
+        opaque
         open={suppressed ? false : undefined}
         onHoverChange={(on) => {
           setHovered(on);
           if (!on) setSuppressed(false);
           if (row.kind !== 'station') return;
-          const keys = on ? linkedRowKeys(stationLinks(ctx, row.sectionId, row.stationIndex, row.g)) : [];
+          const keys = on ? linkedRowKeys(stationLinks(ctx, row.lineId, row.stationIndex, row.g)) : [];
           nav.setHoveredPartners(keys.length > 0 ? keys : null);
         }}
         content={<DataHoverCard row={row} />}
@@ -140,7 +140,7 @@ function DataRowLabelImpl({ row, ctx, rail, tint, revealed, nav, nameMarks, gutt
   const { t } = useTranslation();
   const gutterRef = useRef<HTMLDivElement>(null);
   const part = dataRowPart(row);
-  if (row.kind === 'section') {
+  if (row.kind === 'line') {
     // A header row's gutter holds only the rail's branch elbow: the header's
     // own content (dot, name, counts) starts right after the rail, drawn by
     // the grid over the gutter (`groupContentStart: 'gutter'`).
@@ -178,7 +178,7 @@ function DataRowLabelImpl({ row, ctx, rail, tint, revealed, nav, nameMarks, gutt
       {tint && <span className="absolute inset-y-0 left-0 w-[3px]" style={{ backgroundColor: tint }} aria-hidden="true" />}
       {rail && <DataRail cell={rail} />}
       <div className="flex min-w-0 flex-1 items-center" style={{ paddingLeft: NAME_LEFT }}>
-        <HoverName row={row} ctx={ctx} nav={nav} anchorRef={gutterRef}>
+        <HoverName row={row} ctx={ctx} nav={nav}>
           {name}
         </HoverName>
       </div>

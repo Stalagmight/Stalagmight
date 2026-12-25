@@ -30,7 +30,7 @@ const m = (
  *  (`columnWidths`) and wins. */
 export const DATA_COLUMNS: readonly DataColumnMeta[] = [
   m('type', 'identity', 'both', 'enum', 72),
-  m('section', 'identity', 'both', 'text', 160),
+  m('line', 'identity', 'both', 'text', 160),
   m('name', 'station', 'station', 'text', 96, { editable: true }),
   // The shot-only block: one contiguous run, other columns only before or
   // after it (model/columnGroups.ts constrainDataColumnOrder).
@@ -70,7 +70,7 @@ export const DATA_COLUMN_BY_KEY: ReadonlyMap<DataColumnKey, DataColumnMeta> = ne
  *  `panels.data_workspace_hidden_columns`). */
 export const DATA_DEFAULT_HIDDEN: readonly DataColumnKey[] = [
   'type',
-  'section',
+  'line',
   'name',
   'fromTo',
   'azimuth_in',

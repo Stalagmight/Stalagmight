@@ -1,12 +1,17 @@
 use super::AppState;
-use crate::core::{CommandResult, PersistStack, UndoStack};
-use crate::models::{Project, SectionId};
-use crate::persistence::Database;
+use crate::core::CommandResult;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
-/// `CommandResult` warning code of a save whose file holds GPS fixes or stored
-/// accuracies, which an older build drops when it saves the file (#741).
-pub(crate) const OLDER_BUILDS_DROP_GPS_FIXES: &str = "OLDER_BUILDS_DROP_GPS_FIXES";
+use super::conversion_notice::ConversionFile;
+use super::legacy_upgrade::{self, UpgradeError};
+use super::open_file::{
+    guard_refusal, next_file_session_id, FileOrigin, FileState, SavedV2, READ_ONLY_FILE_CODE,
+};
+use crate::models::survey::Project;
+use crate::persistence::stalx_v2::{
+    write_atomic, CachedV2, Guard, History, Mode, ValidatedProject, WriteError,
+};
 
 /// What a failed save actually was, once the error chain and the destination
 /// have both been consulted. Each variant except `Other` carries a marker the
@@ -95,7 +100,7 @@ fn probe_destination_dir(dir: &Path) -> DirProbe {
     let probe = dir.join(format!(
         ".stalagmight-write-probe-{}-{}",
         std::process::id(),
-        PROBE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        PROBE_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     match create_write_probe(&probe) {
         Ok(file) => {
@@ -179,292 +184,187 @@ pub(super) fn save_failure(context: &str, target: &Path, err: &anyhow::Error) ->
     }
 }
 
-/// The undo-less heals a save applies to the LIVE project, in one place.
-///
-/// Every one of them mutates the open project with **no undo entry of its own**,
-/// which is what makes them interesting: a `ProjectSnapshotPair` captured before
-/// a save holds the pre-heal project in both halves, so undoing (or redoing) an
-/// unrelated entry recorded before the save would otherwise revert the heal and
-/// make the project at a given undo depth depend on the route taken to reach it
-/// (issue #413, finding 11). [`reapply_heals_after_restore`] is the other half
-/// of that fix and documents, heal by heal, which of these a restore re-applies.
-///
-/// Called AFTER the unresolvable-cross-reference gate in [`AppState::save_project`],
-/// deliberately: two of these (the non-finite sanitize above all) are destructive,
-/// and a REFUSED save must leave the open project byte-for-byte unchanged.
-fn apply_save_heals(project: &mut Project) {
-    // Mint UUIDs for any shot still missing one (pre-v6 .stalx
-    // files loaded today come back with NULL uuid columns). The UUID
-    // is the station identity every cross-reference anchors to
-    // (`StationKey::AfterShot`), and it is what keeps the `.tml`
-    // SpeleoDB renders byte-stable across re-exports, so it has to be
-    // settled BEFORE the SQLite write rather than minted per-consumer.
-    project.ensure_shot_uuids();
-    // Re-mint any within-section duplicate shot UUID before refs are resolved
-    // to positional form for persistence. resolve_key snaps AfterShot(uuid) to
-    // the FIRST matching shot, so a ref anchored on a later duplicate would be
-    // written to the wrong station - duplicate_shot_uuid is a Critical violation
-    // that the unresolvable-cross-reference save gate does NOT catch (the
-    // ref still resolves, just to the wrong shot). Re-minting is lossless and
-    // non-destructive: the kept (first) occurrence keeps its UUID so refs
-    // anchored on it stay faithful, and it clears the Critical so the heal isn't
-    // re-detected on the next load. (Mirrors the load-path dedup in
-    // redrive_offsets_after_load; non-destructive, unlike dropping a dangling
-    // ref, so unlike those it is safe to auto-heal on save rather than block.)
-    project.ensure_unique_shot_uuids();
-
-    // Capture the least-squares gauge pair for any section that lacks one (#24), now that
-    // every shot is guaranteed a UUID. Recording the station the section is ALREADY using
-    // means capturing never moves anybody's coordinates; from here on the gauge is named by
-    // a pair of shots rather than re-derived from an index that a later append can shift.
-    project.capture_missing_gauge_anchors();
-
-    // Drop section_offsets for sections that no longer exist. An orphan entry
-    // (a section removed via a path that bypassed cleanup) is dead data, and the
-    // SQLite section_offsets row carries a FOREIGN KEY to sections(id) - writing
-    // it aborts the ENTIRE save with a generic FK error rather than routing the
-    // user to Repair. Lossless (matches repair_structural_integrity), so heal on
-    // save. (orphan_section_offset is Critical but the save gate only sees
-    // station cross-refs, not section_offsets.)
-    let existing_sections: std::collections::HashSet<SectionId> =
-        project.sections.iter().map(|s| s.id).collect();
-    project
-        .section_offsets
-        .retain(|sid, _| existing_sections.contains(sid));
-
-    // Sanitize non-finite (NaN/inf) section offsets before persisting, mirroring
-    // the load-boundary guard and the shot sanitize below. section_offsets has no
-    // other finite guard, and a non-finite offset would either be coerced to NULL
-    // by SQLite (a NaN, aborting the save) or persist (an inf) and poison every
-    // world coordinate for that component on the next load.
-    //
-    // Through `write_section_offset`, not by rewriting the tuple in place: a
-    // fully-sanitized offset is (0, 0), which means "not displaced", and this
-    // map spells that as an ABSENT key. Writing the zero row instead persisted
-    // an inert entry the same project reached by any other route would not have
-    // - the exact shape `write_section_offset` exists to prevent (#413 finding
-    // 2) - and the row then had to be loaded, cascaded over and re-saved.
-    let non_finite: Vec<SectionId> = project
-        .section_offsets
-        .iter()
-        .filter(|(_, offset)| !offset.0.is_finite() || !offset.1.is_finite())
-        .map(|(id, _)| *id)
-        .collect();
-    for id in non_finite {
-        let offset = project.section_offset(id);
-        let finite = (
-            if offset.0.is_finite() { offset.0 } else { 0.0 },
-            if offset.1.is_finite() { offset.1 } else { 0.0 },
-        );
-        Project::write_section_offset(&mut project.section_offsets, id, finite);
-    }
-
-    // Sanitize non-finite (NaN/inf) shot geometry before binding. A NaN cannot
-    // be stored in a `REAL NOT NULL` column (SQLite coerces it to NULL → the
-    // INSERT aborts the whole save), and an inf would persist and only be
-    // neutralized on the next load. The load path already sanitizes, so mirror
-    // it here so a save can neither abort nor write unusable geometry.
-    // (non_finite_geometry is a detect-only Critical that Repair can't auto-fix,
-    // so blocking the save would strand the user; neutralizing matches the load
-    // round-trip - the value was already unusable.)
-    for section in &mut project.sections {
-        for shot in &mut section.shots {
-            shot.sanitize_non_finite();
-        }
-    }
+/// How the save treats a destination that is not what it last read or wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnDisk {
+    /// The guard (plan 6.5): refuse with
+    /// [`EXTERNALLY_MODIFIED_CODE`](super::EXTERNALLY_MODIFIED_CODE).
+    Checked,
+    /// Replace it (the user chose Overwrite after the guard refused).
+    Overwrite,
 }
 
-/// The gauge pairs a recorded snapshot holds, by section id (sections with a
-/// pair only): what the EDIT on the other side of a snapshot pair wrote, as
-/// opposed to a pair a save captured after the entry was recorded.
-pub(crate) type RecordedGauges = std::collections::HashMap<SectionId, (String, Option<String>)>;
+/// The generator a save writes (`generator`), the app's version when the
+/// host set it ([`set_generator`]).
+static GENERATOR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// Read just the gauge pairs out of a project snapshot. serde skips every
-/// other field, so this costs one scan of the text, not a project. `None` when
-/// the snapshot does not parse.
-pub(super) fn recorded_gauge_pairs(snapshot: &str) -> Option<RecordedGauges> {
-    #[derive(serde::Deserialize)]
-    struct GaugeOf {
-        id: SectionId,
-        #[serde(default)]
-        gauge_shot_uuid: Option<String>,
-        #[serde(default)]
-        gauge_neighbour_uuid: Option<String>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Gauges {
-        #[serde(default)]
-        sections: Vec<GaugeOf>,
-    }
-    let gauges: Gauges = serde_json::from_str(snapshot).ok()?;
-    Some(
-        gauges
-            .sections
-            .into_iter()
-            .filter_map(|s| Some((s.id, (s.gauge_shot_uuid?, s.gauge_neighbour_uuid))))
-            .collect(),
-    )
+/// Set the `generator` string every save writes (`Stalagmight <version>`);
+/// called once by the app at startup.
+pub fn set_generator(version: &str) {
+    let _ = GENERATOR.set(format!("Stalagmight {version}"));
 }
 
-/// Bring a project restored from an undo/redo snapshot up to the standard a
-/// saved project is held to, so a history move cannot revert a save's heal
-/// (issue #413, finding 11).
-///
-/// `live` is the project being replaced - what the heals have already been
-/// applied to.
-///
-/// The full save-time set is [`apply_save_heals`]; this is the subset a RESTORE
-/// may re-apply, decided per heal rather than wholesale, because a restore that
-/// changes more than the save changed is a new route-dependence rather than a
-/// fix:
-///
-/// * `ensure_shot_uuids` - RE-APPLIED. Pure fill-in: it only touches a shot with
-///   no uuid, and it cannot alter one that has it. (A no-op in practice today -
-///   `Section::new` mints, and the load path mints - which is exactly why it is
-///   safe to keep as a guarantee.)
-/// * `capture_missing_gauge_anchors` - RE-APPLIED AS A CARRY-FORWARD, not as a
-///   fresh capture. The anchors `live` holds are copied onto any restored
-///   section that has none AND CAN RESOLVE THEM, so the pair a save recorded
-///   survives the undo. It is deliberately NOT the unconditional capture:
-///   minting anchors for a project that has never been saved would have a
-///   restore invent state no save authorised, and the restored project would
-///   then differ from the state it is supposed to be restoring. Neither
-///   direction can OVERWRITE an anchor - both the app's capture and this
-///   carry-forward skip a section that already has one - so the pair a section
-///   is pinned to never moves.
-///
-/// # The half of finding 11 this does NOT cover, and what does
-///
-/// KEPT, not superseded, by `AppState::refresh_snapshot_pair_counterpart`
-/// (`undo.rs`) - the two cover different halves of a history move and the split
-/// is exact:
-///
-/// * THIS covers the half being RESTORED. It reaches into a payload recorded
-///   before a heal and brings it up to date, which nothing else can do: the
-///   payload is the only record of that state, so if the restore did not repair
-///   it the heal would simply be reverted.
-/// * THE REFRESH covers the half being LEFT BEHIND, by re-recording it from the
-///   live project. That is what makes the reverse move exact - and it is the only
-///   thing that can, because this carry-forward is a LIVE-SECTION LOOKUP and a
-///   snapshot pair whose halves disagree about whether a section EXISTS (a
-///   `Batch` holding a `CreateSection`, `execute_delete_shot_range_split`'s
-///   re-created tail) has no live counterpart at the moment the section comes
-///   back (#413, finding 11's re-creation residue).
-///
-/// Neither subsumes the other, and this one is also on the path of every
-/// `ProjectSnapshot`, rollback and load-time restore, where there is no pair to
-/// refresh at all.
-/// * `ensure_unique_shot_uuids` - NOT re-applied. It RE-MINTS an existing uuid,
-///   which is not fill-in, and the pre-repair state of a `duplicate_shot_uuid`
-///   Repair is a snapshot that intentionally holds duplicates: undoing that
-///   Repair has to restore them exactly (`restore_snapshot_into` says the same
-///   thing about its legacy-canonicalization block, and
-///   `undo_of_duplicate_uuid_repair_restores_the_duplicates` pins it).
-/// * the orphan `section_offsets` retain - NOT re-applied. It DROPS state rather
-///   than filling it in, and an orphan key is inert until the next save: every
-///   consumer looks offsets up by an id in `sections`, and the save runs its own
-///   retain before the FK-bearing write. Restoring it faithfully keeps undo an
-///   exact inverse.
-/// * the non-finite sanitize - NOT re-applied. It is destructive, which is why
-///   the save runs it only after the save gate and why a refused save
-///   deliberately leaves it undone. An undo must not rewrite the user's values;
-///   the load and save boundaries neutralize them where it matters.
-///
-/// `edited`: for a step through a snapshot pair, the gauge pairs the half
-/// being LEFT BEHIND held when it was recorded. A live pair equal to one of
-/// them is the edit's own (a combine that pins its kept section's gauge on the
-/// station it was on), not a save's capture, so it is not carried across: the
-/// restored half did not have it, and the step is an exact inverse.
-pub(super) fn reapply_heals_after_restore(
-    restored: &mut Project,
-    live: Option<&Project>,
-    edited: Option<&RecordedGauges>,
-) {
-    restored.ensure_shot_uuids();
-    let Some(live) = live else {
-        return;
+pub(super) fn generator() -> String {
+    GENERATOR
+        .get()
+        .cloned()
+        .unwrap_or_else(|| crate::persistence::stalx_v2::DEFAULT_GENERATOR.to_string())
+}
+
+/// The app-data folder the pre-upgrade originals go to (plan 7.2.10).
+pub(super) fn upgrade_backup_dir() -> Option<PathBuf> {
+    Some(crate::app_dirs::data_local_dir()?.join("backups"))
+}
+
+/// Maximum UTF-8 byte length of a single filename component on Linux (ext4),
+/// macOS (APFS), and Windows (NTFS, where UTF-16 code units are always <= UTF-8
+/// bytes).
+pub(super) const MAX_FILENAME_BYTES: usize = 255;
+
+/// Bytes added around `<stem>` by the longest generated pre-upgrade backup name:
+/// `.<stem>.<12-hex-key>.<26-byte-UTC-stamp>.pre-v2.stalx.partial`.
+const UPGRADE_BACKUP_OVERHEAD_BYTES: usize = 1 + 14 + 26 + 13 + 8;
+
+/// Cap on the `<stem>` portion of [`upgrade_backup_prefix`] so both the staged
+/// `.partial` file and the final `.pre-v2.stalx` file stay within
+/// [`MAX_FILENAME_BYTES`].
+const MAX_UPGRADE_BACKUP_STEM_BYTES: usize = MAX_FILENAME_BYTES - UPGRADE_BACKUP_OVERHEAD_BYTES;
+
+/// Truncate `s` to at most `max_bytes` UTF-8 bytes without splitting a
+/// multi-byte character.
+pub(super) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Stable 48-bit FNV-1a key formatted as 12 lowercase hex characters. Used for
+/// collision-free filename disambiguation, never as a security boundary.
+pub(super) fn fnv1a_48_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:012x}", hash >> 16)
+}
+
+/// Whether `path`'s final filename component alone exceeds the OS single-component
+/// limit (255 bytes on Unix; 255 UTF-16 code units on Windows). Used to ensure
+/// `InvalidFilename` is only treated as "file cannot exist" when the basename
+/// itself is impossible, keeping `PATH_MAX` failures fail-closed.
+pub(super) fn filename_exceeds_component_limit(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
     };
-    for section in &mut restored.sections {
-        if section.gauge_shot_uuid.is_some() {
-            continue;
-        }
-        let Some(healed) = live
-            .sections
-            .iter()
-            .find(|candidate| candidate.id == section.id)
-        else {
-            continue;
-        };
-        let Some(gauge_shot) = healed.gauge_shot_uuid.as_deref() else {
-            continue;
-        };
-        let edits_own =
-            edited
-                .and_then(|pairs| pairs.get(&section.id))
-                .is_some_and(|(shot, neighbour)| {
-                    shot == gauge_shot
-                        && neighbour.as_deref() == healed.gauge_neighbour_uuid.as_deref()
-                });
-        if edits_own {
-            continue;
-        }
-        // Matched by id, but the pair names shots BY UUID - and the section this
-        // is being copied onto is a DIFFERENT state of that id, which need not
-        // hold them. `DeleteShot` records a snapshot pair; save while the undo
-        // has the deleted shot back, and the pair a save captures names a shot
-        // the `after` half never had.
-        //
-        // A pair that does not resolve is not a weaker pin, it is no pin at all,
-        // and it is worse than none: `Project::gauge_index` silently falls back
-        // to the index rule, and `capture_missing_gauge_anchors` skips every
-        // section whose `gauge_shot_uuid.is_some()` - so the section stays on the
-        // fallback, and the gauge walks onto a new far station the next time the
-        // section is extended, which is the whole defect the pair exists to
-        // prevent (#24). Leaving the anchors as the snapshot had them (unset) is
-        // what lets the next save capture a pair the section can actually
-        // resolve.
-        let holds = |uuid: &str| {
-            section
-                .shots
-                .iter()
-                .any(|s| s.uuid.as_deref() == Some(uuid))
-        };
-        // The neighbour is legitimately absent for a single-shot section, so
-        // "unset" passes and only a RECORDED one has to resolve.
-        if !holds(gauge_shot) || !healed.gauge_neighbour_uuid.as_deref().is_none_or(holds) {
-            continue;
-        }
-        section.gauge_shot_uuid = healed.gauge_shot_uuid.clone();
-        section.gauge_neighbour_uuid = healed.gauge_neighbour_uuid.clone();
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        name.encode_wide().count() > MAX_FILENAME_BYTES
     }
+    #[cfg(not(windows))]
+    {
+        name.as_encoded_bytes().len() > MAX_FILENAME_BYTES
+    }
+}
+
+/// The name prefix of the pre-upgrade originals kept for the project file at
+/// `original`: `<stem>.<path key>.`, then the UTC stamp and `.pre-v2.stalx`.
+/// The key is a hash of the file's full path (its folder resolved), so two
+/// projects with the same file name in different folders (or long names that
+/// truncate to the same stem prefix) never share their backups in the one
+/// app-data folder. A long stem is capped on a UTF-8 character boundary so the
+/// generated backup and staging filenames stay within filesystem limits. A file
+/// moved after its upgrade no longer lists the original kept before the move;
+/// it is still in the folder.
+pub(super) fn upgrade_backup_prefix(original: &Path) -> String {
+    let raw_stem = original
+        .file_stem()
+        .map_or_else(|| "project".into(), |s| s.to_string_lossy().into_owned());
+    let stem = truncate_utf8_bytes(&raw_stem, MAX_UPGRADE_BACKUP_STEM_BYTES);
+    let full = match (original.parent(), original.file_name()) {
+        (Some(folder), Some(name)) => {
+            let folder = if folder.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                folder
+            };
+            folder
+                .canonicalize()
+                .unwrap_or_else(|_| folder.to_path_buf())
+                .join(name)
+        }
+        _ => original.to_path_buf(),
+    };
+    let key = fnv1a_48_hex(full.as_os_str().as_encoded_bytes());
+    format!("{stem}.{key}.")
 }
 
 impl AppState {
-    /// True when the open project's initial save is still deferred - it was created
-    /// with no save path and has never been written to disk, so it has no `.stalx`
-    /// file and no Recent Projects entry yet. Used to durably persist a brand-new
-    /// project on its first import (#92), at the command every import path funnels
-    /// through, so the fix survives changes to the import UI. Backed by an explicit
-    /// flag (set at deferred creation, cleared on save/open/load) rather than
-    /// inferred from the DB handle or file existence, both of which are ambiguous.
+    /// [#92] Whether the open project's initial save is still deferred.
     pub fn initial_save_deferred(&self) -> bool {
-        self.initial_save_deferred
-            .load(std::sync::atomic::Ordering::Relaxed)
+        self.initial_save_deferred.load(Ordering::Relaxed)
     }
 
     pub(super) fn save_project(&self, path: Option<PathBuf>) -> CommandResult {
         self.save_project_at_generation(path, None)
     }
 
+    /// Save, refusing if the SpeleoDB session changed since `expected_generation`.
     pub(super) fn save_project_at_generation(
         &self,
         path: Option<PathBuf>,
         expected_generation: Option<u64>,
     ) -> CommandResult {
-        let Ok(mut proj_guard) = self.project.lock() else {
-            return CommandResult::failure("Failed to lock project".to_string());
-        };
+        self.save_with(path, expected_generation, OnDisk::Checked)
+    }
 
+    /// Save over a file another program changed since it was opened (the
+    /// guard's "Overwrite" answer).
+    pub fn save_project_overwriting(&self, path: Option<PathBuf>) -> CommandResult {
+        let Ok(_cmd_guard) = self.command_lock.lock() else {
+            return CommandResult::failure("Failed to acquire command lock".to_string());
+        };
+        self.save_with(path, None, OnDisk::Overwrite)
+    }
+
+    /// The history a write of the open file carries (0.6.0's
+    /// `history_rows_to_persist`): the newest `general.undo_persist_limit`
+    /// entries of each stack, or both stacks whole when the project's history
+    /// rides to SpeleoDB (Full mode, bounded by bytes instead). Takes the
+    /// `undo_stack` and `config` locks; the caller holds `file`.
+    pub(super) fn history_to_persist(&self, file: &FileState) -> History {
+        let window = (!self
+            .undo_policy_for(file.speleo_link().as_ref())
+            .unlimited_depth())
+        .then(|| self.get_config().general.undo_persist_limit);
+        self.undo_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .persisted_window(window)
+    }
+
+    /// The save (plan 6.5): validate, encode in memory, write atomically with
+    /// the external-modification guard. `path` `None` saves to the open
+    /// file; an explicit `path` on a SpeleoDB-managed project writes a
+    /// detached copy (no link, no SpeleoDB state, no inherited history) and
+    /// leaves the session on the managed file. The first save of a legacy
+    /// file upgrades it, after backing up the original.
+    fn save_with(
+        &self,
+        path: Option<PathBuf>,
+        expected_generation: Option<u64>,
+        on_disk: OnDisk,
+    ) -> CommandResult {
+        let mut proj_guard = self
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if expected_generation
             .is_some_and(|generation| self.speleodb_session_generation() != generation)
         {
@@ -473,122 +373,80 @@ impl AppState {
         let Some(project) = proj_guard.as_mut() else {
             return CommandResult::failure("No project open".to_string());
         };
-
-        // Refuse to persist a project with unresolvable cross-references (a station an
-        // endpoint anchors on was deleted) BEFORE the heals below mutate the live
-        // project. The heals (UUID mint/dedup, orphan-offset drop, and the DESTRUCTIVE
-        // non-finite sanitize) do NOT affect this predicate - it depends only on
-        // section existence and anchor resolution - so checking first is equivalent
-        // for the block decision but guarantees a REFUSED save leaves the open project
-        // byte-for-byte unchanged (the non-finite sanitize rewrites shot values to
-        // finite defaults with no undo entry, so mutating on a refused save would
-        // silently lose the user's data).
-        //
-        // This applies to AUTO-SAVE as well as manual saves: AUTO-SAVE MUST NEVER
-        // PERSIST A BROKEN PROJECT. When the project is broken the save is refused (no
-        // file written) and the caller surfaces that auto-save did not run (the
-        // auto-save indicator + the integrity banner); the user restores integrity via
-        // Repair, after which saves resume. This is the single chokepoint that
-        // guarantees only sound projects reach disk.
-        if project.has_unresolvable_cross_references() {
-            let count = project
-                .check_structural_integrity()
-                .iter()
-                .filter(|v| {
-                    matches!(
-                        v.category.as_str(),
-                        "dangling_merge_ref"
-                            | "dangling_closure_ref"
-                            | "dangling_zero_datum_ref"
-                            | "orphan_station_offset"
-                            | "orphan_station_comment"
-                    )
-                })
-                .count();
-            tracing::error!(
-                count,
-                purpose = "block persisting unresolvable cross-references",
-                "Refused to save project with dangling cross-references"
-            );
+        let open_path = project.file_path.clone();
+        // An explicit destination always lands on a `.stalx` (0.6.0: Save As
+        // to `cave` writes `cave.stalx`).
+        let path = path.map(|p| {
+            if p.extension().is_none_or(|ext| ext != "stalx") {
+                p.with_extension("stalx")
+            } else {
+                p
+            }
+        });
+        let Some(target) = path.clone().or_else(|| open_path.clone()) else {
+            return CommandResult::failure("The project has no file to save to".to_string());
+        };
+        let to_open_file = open_path.as_ref().is_some_and(|p| same_file(p, &target));
+        let validated = match ValidatedProject::validate(project) {
+            Ok(validated) => validated,
+            Err(violations) => {
+                let first = &violations[0];
+                tracing::error!(
+                    count = violations.len(),
+                    purpose = "never write an invalid survey",
+                    "Refused to save a project that breaks an invariant"
+                );
+                return CommandResult::failure(format!("Can't save: {first}"));
+            }
+        };
+        let _io_guard = self
+            .file_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file = self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if file.extras.read_only.is_some() {
             return CommandResult::failure(format!(
-                "Can't save: the project has {count} unresolved cross-reference{} \
-                 (a station they point to was deleted). Use \"Repair\" in the \
-                 integrity banner, then save.",
-                if count == 1 { "" } else { "s" }
+                "{READ_ONLY_FILE_CODE}: this project was made with a newer Stalagmight; \
+                 it is open read-only and cannot be saved"
             ));
         }
-
-        // The undo-less heals, all of them, in `apply_save_heals` - which is
-        // also what a snapshot restore consults so an undo of an entry recorded
-        // BEFORE this save cannot revert them (#413, finding 11).
-        apply_save_heals(project);
-        // [#741] Decided on the healed project the file is written from.
-        let older_builds_drop_fixes = crate::persistence::holds_datum_extras(project);
-
-        // Don't let geometric corruption persist silently: a release-mode warning
-        // when drifted merges are about to be written. (The frontend re-checks
-        // after save and offers a repair via the integrity banner.)
-        let misaligned = project.check_merge_alignment();
-        if !misaligned.is_empty() {
-            tracing::warn!(
-                count = misaligned.len(),
-                purpose = "flag misaligned merges before persisting",
-                "Saving a project with drifted station merges"
-            );
-            for violation in &misaligned {
-                tracing::warn!(category = %violation.category, "{}", violation.message);
-            }
-        }
-
-        // Determine save path and ensure .stalx extension
-        let is_implicit_save = path.is_none();
-        let save_path = path.or_else(|| project.file_path.clone());
-        let mut save_path = match save_path {
-            Some(p) => {
-                // Ensure .stalx extension
-                if p.extension().is_none_or(|ext| ext != "stalx") {
-                    p.with_extension("stalx")
-                } else {
-                    p
-                }
-            }
-            None => return CommandResult::failure("No save path specified".to_string()),
-        };
-
-        // On the first implicit save (path omitted), avoid overwriting an existing file.
-        // Deferred new projects can reserve a canonical path; if it now exists, auto-rename.
-        let has_open_database = self.database.lock().map(|db| db.is_some()).unwrap_or(false);
-        if is_implicit_save && !has_open_database {
-            let candidate_path = Self::next_available_project_path(&save_path);
-            if candidate_path != save_path {
+        // The first implicit save of a project never written (a deferred new
+        // project's reserved path): a file that appeared there meanwhile is
+        // not ours, so the save moves to the next free name, as 0.6.0 did,
+        // instead of offering to overwrite a stranger's file.
+        let (target, empty_placeholder) = if path.is_none() && file.origin == FileOrigin::New {
+            let free = Self::next_available_project_path(&target);
+            if free != target {
                 tracing::warn!(
-                    requested_path = ?save_path,
-                    selected_path = ?candidate_path,
+                    requested_path = ?target,
+                    selected_path = ?free,
                     purpose = "avoid overwriting existing project on first implicit save",
                     "Implicit first save path already exists; using auto-renamed path"
                 );
-                save_path = candidate_path;
             }
-        }
-
-        // The destination folder has to be there before anything is opened.
-        // SQLite answers a deleted folder or an unmapped drive with the same
-        // errno-free "unable to open database file" as a genuine denial, so
-        // asking first is what lets the user be told which one it is instead of
-        // being handed a raw database error (#429).
-        if let Some(parent) = save_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            // An empty file there is a placeholder (Android's document picker
+            // creates one before it returns the path), which 0.6.0 wrote over.
+            let placeholder =
+                std::fs::symlink_metadata(&free).is_ok_and(|m| m.is_file() && m.len() == 0);
+            (free, placeholder)
+        } else {
+            (target, false)
+        };
+        // The destination folder has to be there: say so instead of relaying
+        // the write's raw "No such file or directory" (#429).
+        if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
             let reachable = match parent.try_exists() {
                 Ok(present) => present,
-                // A folder whose metadata cannot be read at all - a removed
-                // stick, a dropped share - cannot host the save either. A
-                // permission error is the one exception: the folder IS there,
-                // and the pipeline below classifies that denial with its own
-                // guidance.
+                // A permission error means the folder IS there; the write's
+                // own failure classifies that denial.
                 Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
             };
             if !reachable {
                 tracing::warn!(
-                    path = ?save_path,
+                    path = ?target,
                     parent = ?parent,
                     purpose = "persist edits safely",
                     "Save refused: the destination folder is not reachable"
@@ -597,768 +455,219 @@ impl AppState {
                     "{}: Cannot save to {}: the folder no longer exists or the drive is not \
                      connected",
                     crate::core::loading::PATH_NOT_FOUND_CODE,
-                    save_path.display()
+                    target.display()
                 ));
             }
         }
-
-        // Create a temporary file path in the same directory (for atomic rename)
-        let temp_path = save_path.with_extension("stalx.tmp");
-        tracing::info!(
-            final_path = ?save_path,
-            temp_path = ?temp_path,
-            purpose = "persist edits safely",
-            "Starting safe save operation"
-        );
-
-        // Load display settings from current database or in-memory cache
-        let display_settings = {
-            let db_guard = self.database.lock().ok();
-            let from_db = db_guard
-                .as_ref()
-                .and_then(|db| db.as_ref())
-                .and_then(|db| db.load_display_settings().ok())
-                .unwrap_or_default();
-
-            // If DB had settings, use those; otherwise use the in-memory cache
-            if from_db.is_empty() {
-                self.display_settings_cache
-                    .lock()
-                    .map(|cache| cache.clone())
-                    .unwrap_or_default()
-            } else {
-                from_db
-            }
-        };
-
-        // Resolved (ignored) warnings live in their own table, not in the Project
-        // model, so save_project() won't carry them. Snapshot them from the
-        // current database and re-apply to the fresh save file below, otherwise
-        // every save would drop the user's "Ignore" acknowledgements (issue #57).
-        //
-        // [#517] The read is `load_resolved_warnings_verbatim`, not the load
-        // path's `load_resolved_warnings`: it takes the table in whatever shape
-        // the file has (a pre-v8 file with no `shot_uuid`, e.g. one whose
-        // migration chain a forged `PRAGMA user_version` skipped) instead of
-        // failing on the one missing column. What it still cannot read is
-        // refused below rather than guessed at.
-        let carried_ignores = {
-            // Recover a poisoned lock rather than silently dropping every ignore.
-            let db_guard = self.database.lock().unwrap_or_else(|e| e.into_inner());
-            match db_guard.as_ref() {
-                Some(db) => db.load_resolved_warnings_verbatim(),
-                None => Ok(Vec::new()),
-            }
-        }
-        // ...plus the ignores an "Add .stalx" carried in for sections this file
-        // has never held (#674): THIS save is the first that can write them.
-        // They ride the same remap and section filter as every other row.
-        .map(|mut rows| {
-            rows.extend(self.pending_ignores());
-            rows
-        });
-        let resolved_warnings: Vec<_> = match carried_ignores {
-            Ok(rows) => {
-                // Drop rows whose section no longer exists. resolved_warnings has
-                // a FOREIGN KEY on section_id and the carry-over re-inserts in a
-                // single transaction - one orphaned row (e.g. a section deleted
-                // after a warning on it was ignored; delete_section is in-memory
-                // only and never prunes this table) would abort the whole
-                // transaction and silently drop EVERY still-valid ignore.
-                let section_ids: std::collections::HashSet<_> =
-                    project.sections.iter().map(|s| s.id).collect();
-                // Re-derive each UUID-keyed row's stored (section_id, shot_id)
-                // from the live shot's CURRENT position so two distinct live
-                // shots never share a (section_id, shot_id) in the fresh save
-                // file (issue #57). save_project writes shot_id =
-                // section_id*FEATURE_ID_STRIDE + sequence_order, so we derive
-                // the same value from the in-memory project; load regenerates
-                // ids with this identical formula. Without this, a renumber that
-                // lands a different shot on a stale UUID-keyed row's old position
-                // would let INSERT OR REPLACE (against UNIQUE(section_id, shot_id,
-                // warning_code)) silently delete the older shot's still-valid
-                // ignore.
-                // Key by (section_id, uuid), not uuid alone: shot UUIDs are unique
-                // across the live project, but a STORED row may name an id that
-                // two sections held before the load renamed one copy, and only
-                // its section says which shot it meant (issue #57 / Codex).
-                let live_positions: std::collections::HashMap<(SectionId, &str), (SectionId, u32)> =
-                    project
-                        .sections
-                        .iter()
-                        .flat_map(|s| {
-                            s.shots.iter().enumerate().filter_map(move |(seq, sh)| {
-                                sh.uuid.as_deref().map(|u| {
-                                    (
-                                        (s.id, u),
-                                        (
-                                            s.id,
-                                            s.id * crate::models::FEATURE_ID_STRIDE + seq as u32,
-                                        ),
-                                    )
-                                })
-                            })
-                        })
-                        .collect();
-                // Index live shots by their CURRENT (section_id, shot_id) → (uuid,
-                // saved position). A position-keyed (NULL-uuid) row written before
-                // its shot's UUID was persisted (resolve_warning on a pre-v6 or
-                // not-yet-saved shot) is upgraded here: THIS save persists every
-                // shot's UUID, so we re-key such a row to the shot's saved position
-                // AND its now-persisted UUID. Without this, its stale in-memory
-                // shot_id could point at a different shot (or none) after an
-                // insert/delete on the next load (issue #57 / Codex).
-                let live_by_id: std::collections::HashMap<
-                    (SectionId, u32),
-                    (&str, (SectionId, u32)),
-                > = project
-                    .sections
-                    .iter()
-                    .flat_map(|s| {
-                        s.shots.iter().enumerate().filter_map(move |(seq, sh)| {
-                            sh.uuid.as_deref().map(|u| {
-                                (
-                                    (s.id, sh.id),
-                                    (
-                                        u,
-                                        (
-                                            s.id,
-                                            s.id * crate::models::FEATURE_ID_STRIDE + seq as u32,
-                                        ),
-                                    ),
-                                )
-                            })
-                        })
-                    })
-                    .collect();
-                let homes = super::warnings::ShotHomes::of(project);
-                // Remap each UUID-keyed row to its shot's live position; DROP a
-                // UUID-keyed row whose shot was deleted (UUID no longer live) - it
-                // can never match a live shot by UUID on reload, so it is dead.
-                // Keeping it with its stale id would let it collide (under
-                // UNIQUE(section_id, shot_id, warning_code) + INSERT OR REPLACE)
-                // with a live shot that a renumber moved onto that position, and
-                // REPLACE could drop either row depending on insert order - i.e.
-                // silently lose the live shot's still-valid ignore. Dropping dead
-                // rows here also stops them accumulating across saves. NULL-uuid
-                // (legacy, position-keyed) rows are kept and matched by position
-                // (the load-time backfill upgrades the ones that map to a shot).
-                rows.into_iter()
-                    .filter_map(|mut r| {
-                        match r.shot_uuid.as_deref() {
-                            Some(uuid) => {
-                                // Look up by (section_id, uuid). A row stored against
-                                // an id the load renamed (a cross-section repeat in a
-                                // file saved before shot UUIDs were project-wide
-                                // unique) names its shot through the derived id, and
-                                // is re-keyed to it here: this save persists it.
-                                let live = crate::models::live_shot_uuid_for_stored(
-                                    r.section_id,
-                                    uuid,
-                                    |id| live_positions.contains_key(&(r.section_id, id)),
-                                );
-                                // A shot a split or combine moved to another
-                                // section keeps its uuid: re-key the row to its
-                                // new section rather than drop it.
-                                let (home, live_uuid) = match live {
-                                    Some(live) => (r.section_id, live),
-                                    None => (homes.moved_to(r.section_id, uuid)?, uuid.to_string()),
-                                };
-                                let &(sec, shot) =
-                                    live_positions.get(&(home, live_uuid.as_str()))?;
-                                r.shot_uuid = Some(live_uuid);
-                                r.section_id = sec;
-                                r.shot_id = shot;
-                                Some(r)
-                            }
-                            None => {
-                                // Upgrade a position-keyed row to its shot's saved
-                                // position + now-persisted UUID when its (section_id,
-                                // shot_id) still maps to a live shot. A row that maps
-                                // to NO live shot is DEAD (its shot was deleted) - DROP
-                                // it: carrying it forward would let the load-time
-                                // position backfill re-attach it to whatever shot now
-                                // occupies that saved position, suppressing an
-                                // unrelated shot's warning (issue #57 / Codex).
-                                let &(uuid, (sec, shot)) =
-                                    live_by_id.get(&(r.section_id, r.shot_id))?;
-                                r.shot_uuid = Some(uuid.to_string());
-                                r.section_id = sec;
-                                r.shot_id = shot;
-                                Some(r)
-                            }
-                        }
-                    })
-                    // Then drop any (legacy) row whose section no longer exists so
-                    // the FK on section_id holds for every carried-over row.
-                    .filter(|r| section_ids.contains(&r.section_id))
-                    .collect()
-            }
-            // [#517] REFUSE the save. This snapshot is not a nicety the save
-            // can do without: the pipeline builds a FRESH `.stalx.tmp` and
-            // renames it over the destination, so the file's ignore list is
-            // rebuilt from exactly these rows. Continuing with `Vec::new()`
-            // wrote a file with zero ignores and destroyed the old one in the
-            // same stroke - every "Ignore" the user ever recorded, gone, on a
-            // save reported as successful.
-            //
-            // Refusing loses nothing: no temp file exists yet, the destination
-            // is untouched, and the rows stay in the file that still holds
-            // them. It is also the only channel that reaches the user - a
-            // `CommandResult.warnings` entry on a SUCCESSFUL save is read by
-            // nothing on the frontend (`projectStore.saveProject` inspects the
-            // list only for `DATABASE_NOT_REOPENED`), whereas a failure is
-            // routed to the error dialog / autosave banner by
-            // `surfaceSaveFailure`.
-            //
-            // The verbatim read above already absorbs every legacy SHAPE, and
-            // coerces every hostile VALUE, so what remains here is STRUCTURAL:
-            // a missing key column, an unreadable `sqlite_master`, a step error
-            // from a corrupt page. A single nonsense row must never land here -
-            // that would make one poisoned cell in a file the user merely opened
-            // into a project that can never be saved again. The project's survey
-            // data is exportable meanwhile, so the user is not walled in.
-            //
-            // The message carries `IGNORES_UNREADABLE` because an unmarked
-            // failure is routed to Review & Repair whenever the integrity check
-            // is also unhappy, and Review & Repair cannot fix this - see
-            // `saveErrors.ts` / `surfaceSaveFailure`. The quoted cause is clamped:
-            // SQLite error text embeds the attacker's own identifiers.
-            Err(e) => {
-                tracing::error!(
-                    error = %e,
-                    purpose = "carry resolved warnings across save",
-                    "Refused to save: the resolved-warnings table could not be read, and the \
-                     save would rebuild the file without the user's ignores"
-                );
-                return CommandResult::failure(format!(
-                    "{}: Can't save: this project's list of ignored warnings could not be read \
-                     ({}). Saving would rewrite the file without them, so nothing was written - \
-                     the file on disk is unchanged.",
-                    crate::core::loading::IGNORES_UNREADABLE_CODE,
-                    crate::core::loading::clamp_quoted_error(&e.to_string()),
-                ));
-            }
-        };
-
-        // [Track B] (#191, D-B13c) The SpeleoDB hand-off link (speleo_link) lives
-        // in its own table, not the Project model, so save_project() won't carry
-        // it. The save pipeline writes a FRESH temp .stalx and atomically renames
-        // it over the destination, so without this snapshot+re-apply a local save
-        // would DROP the link entirely - silently un-remoting the project and
-        // clearing has_unpushed_edits (exactly the "local save NEVER clears the
-        // dirty bit" invariant). Snapshot it here and re-apply to the fresh file
-        // below. base_commit_sha + the dirty bit are carried verbatim.
-        let speleo_link = {
-            let db_guard = self.database.lock().unwrap_or_else(|e| e.into_inner());
-            db_guard
-                .as_ref()
-                .and_then(|db| db.load_speleo_link().ok().flatten())
-        };
-
-        // Save a Copy: an EXPLICIT destination on a SpeleoDB-managed project does
-        // not relocate the session - it writes a detached copy WITHOUT the
-        // `speleo_link` row and leaves the session on the managed file. A managed
-        // project is usable at exactly one path (its cache slot - see
-        // `speleodb_foreign`), so carrying the link to an arbitrary destination
-        // would mint the second linked copy that module exists to refuse. The
-        // predicate is safe for every in-tree caller: `speleodb_publish` and the
-        // Ariane adopt both save to the cache path while the project is STILL
-        // UNLINKED (the link is stamped after - pinned by
-        // `publish_relocates_into_the_cache_before_it_stamps_the_link`), and
-        // `speleodb_upload`'s pre-push flush is an implicit save.
-        let copy_only = speleo_link.is_some() && !is_implicit_save;
-        if copy_only {
-            // Refuse the managed file itself as the copy's destination: writing an
-            // unlinked copy over it would strip the managed project's link in
-            // place - the one outcome this whole arrangement exists to prevent.
-            // Both spellings of "itself" are checked: the open file, and the
-            // project's canonical cache slot (they are normally the same file, but
-            // `same_file` cannot bridge them when one side does not resolve).
-            let names_the_managed_file = project
-                .file_path
-                .as_ref()
-                .is_some_and(|open| same_file(open, &save_path))
-                || speleo_link.as_ref().is_some_and(|link| {
-                    super::speleodb::validate_project_id(&link.project_id).is_ok()
-                        && super::speleodb_local_state::cache_root().is_some_and(|root| {
-                            super::speleodb_local_state::is_the_cached_copy(
-                                &root,
-                                &link.project_id,
-                                &save_path,
-                            )
-                        })
-                });
-            if names_the_managed_file {
-                return CommandResult::failure(format!(
-                    "\"{}\" is the managed copy of \"{}\" - Save a Copy needs a \
-                     different destination. Use Save to save the project itself.",
-                    save_path.display(),
-                    project.name
-                ));
-            }
-        }
-        // [#303] The Unwind chain pointer needs the same treatment, and for a sharper
-        // reason than "it would be lost". Losing it is documented as benign - the next
-        // Unwind restarts from BASE - but the pointer is also what EXCUSES the dirty bit
-        // a walk leaves behind. Dropped here, a copy the user only unwound reads as
-        // holding un-pushed work nobody warned them about, so the confirmation and the
-        // backend guard disagree: the dialog resolved the flag before an autosave, the
-        // guard re-derived it after, and the Unwind failed on press with "this copy holds
-        // un-pushed edits that the undo history no longer covers". A scripted run never
-        // sees it because nothing saves in between; a person pausing between two Unwinds
-        // hits it every time.
-        // A detached copy deliberately sheds both markers, so it does not need to read
-        // them. For a managed save, keep absence distinct from a read error: if either
-        // marker cannot be preserved, the selected fail-closed policy is to save the
-        // survey with no undo history rather than publish unclassified inherited rows.
-        let marker_snapshot = if copy_only {
-            Ok((None, None))
+        let detached = file.extras.speleodb.is_some() && path.is_some() && !to_open_file;
+        let encoded_display_seq = file.display_seq;
+        let encoded_dirty_seq = file.dirty_seq;
+        let mut extras = file.extras.clone();
+        extras.generator = generator();
+        extras.history = self.history_to_persist(&file);
+        let expected_fp = file.fingerprint.clone();
+        let older = file.origin == FileOrigin::Legacy || file.upgrade_pending;
+        // Release `file` before encoding and disk I/O (while still holding
+        // `file_io_lock`) so mid-save display toggles never wait on CPU-bound
+        // serialization or fsync and follow up cleanly after the save.
+        drop(file);
+        let mode = if detached {
+            Mode::DetachedCopy
         } else {
-            let db_guard = self.database.lock().unwrap_or_else(|e| e.into_inner());
-            match db_guard.as_ref() {
-                Some(db) => db.load_speleo_undo_chain().and_then(|chain| {
-                    db.load_speleo_undo_watermark()
-                        .map(|watermark| (chain, watermark))
-                }),
-                None => Ok((None, None)),
-            }
+            Mode::Normal
         };
-        let (speleo_undo_chain, speleo_undo_watermark, mut marker_preservation_failed) =
-            match marker_snapshot {
-                Ok((chain, watermark)) => (chain, watermark, false),
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        purpose = "save without unclassified inherited undo history (#303)",
-                        "Could not read the undo-chain metadata; the saved file will drop Undo and Redo history"
-                    );
-                    (None, None, true)
-                }
-            };
-
-        // Remove any leftover temp file from previous failed saves
-        if temp_path.exists() {
-            let _ = std::fs::remove_file(&temp_path);
-        }
-
-        // Save to temporary file first
-        let mut db = match Database::open(&temp_path) {
-            Ok(db) => db,
+        let (mut bytes, layout) = match crate::persistence::stalx_v2::encode_validated_with_layout(
+            validated, &extras, mode,
+        ) {
+            Ok((bytes, _, layout)) => (bytes, Some(layout)),
             Err(e) => {
-                // Clean up temp file on failure
-                let _ = std::fs::remove_file(&temp_path);
-                return save_failure("Failed to create save file", &save_path, &e);
+                tracing::error!(error = %e, "Encoding the project failed");
+                return CommandResult::failure(format!("Can't save: {e}"));
             }
         };
-
-        if let Err(e) = db.save_project(project) {
-            // Clean up temp file on failure
-            drop(db);
-            let _ = std::fs::remove_file(&temp_path);
-            tracing::error!(
-                error = %e,
-                purpose = "persist edits safely",
-                "Save failed; temp file cleaned up"
-            );
-            return save_failure("Failed to save project", &save_path, &e);
-        }
-
-        // Copy display settings to the new database
-        for (key, value) in &display_settings {
-            if let Err(e) = db.save_display_setting(key, value) {
-                tracing::warn!(
-                    key = %key,
-                    error = %e,
-                    purpose = "preserve display settings on save",
-                    "Failed to copy display setting"
-                );
-            }
-        }
-
-        // Carry over resolved (ignored) warnings so they survive the save.
-        if !resolved_warnings.is_empty() {
-            if let Err(e) = db.save_resolved_warnings_bulk(&resolved_warnings) {
-                tracing::warn!(
-                    error = %e,
-                    purpose = "preserve resolved warnings on save",
-                    "Failed to copy resolved warnings"
-                );
-            }
-        }
-
-        // [Track B] (#191, D-B13c) Carry the SpeleoDB hand-off link forward so a
-        // local save never un-remotes the project or clears the dirty bit. The
-        // dirty bit is set-only here - only a later server push clears it.
-        // EXCEPT on a copy save, where dropping the row is the whole point: the
-        // copy is a plain unmanaged project.
-        // [#303] The chain position and the inherited-history watermark join the link
-        // under the SAME guard, rather than each carrying their own: all three describe
-        // this machine's relationship to the SERVER, so a copy that has deliberately shed
-        // its link must shed them too. A copy that kept the watermark and was later linked
-        // would have its own first push cut the user's history as "inherited". Grouped
-        // because the per-site version of this rule has already been missed once.
-        if !copy_only {
-            if let Some(link) = &speleo_link {
-                if let Err(e) = db.save_speleo_link(Some(link)) {
-                    tracing::warn!(
-                        error = %e,
-                        purpose = "preserve SpeleoDB hand-off link on save",
-                        "Failed to copy speleo_link onto the fresh save file"
-                    );
+        // A SpeleoDB copy whose survey is BASE's again (an edit taken back) holds
+        // no un-uploaded work: its mark goes with this write (S2).
+        let (mark_cleared, layout) = if !detached {
+            match super::speleodb_base_survey::clear_stale_mark(&bytes, &mut extras) {
+                Some(cleared) => {
+                    bytes = cleared;
+                    (true, None)
                 }
+                None => (false, layout),
             }
-            // [#303] ...and the Unwind chain position with it. Only written when one exists:
-            // `None` is already the fresh file's state, and writing it unconditionally would
-            // mean every save of every project touched this table for nothing.
-            if let Some(sha) = &speleo_undo_chain {
-                if let Err(e) = db.save_speleo_undo_chain(Some(sha)) {
-                    marker_preservation_failed = true;
-                    tracing::warn!(
-                        error = %e,
-                        purpose = "preserve the Unwind chain position on save (#303)",
-                        "Failed to copy speleo_undo_chain onto the fresh save file; Undo and \
-                         Redo history will be removed from the saved file"
-                    );
-                }
-            }
-
-            // [#303] Likewise the inherited-history watermark.
-            if let Some(ts) = &speleo_undo_watermark {
-                if let Err(e) = db.save_speleo_undo_watermark(Some(ts)) {
-                    marker_preservation_failed = true;
-                    tracing::warn!(
-                        error = %e,
-                        purpose = "preserve the inherited-history watermark on save (#303)",
-                        "Failed to copy speleo_undo_watermark onto the fresh save file; Undo and \
-                         Redo history will be removed from the saved file"
-                    );
-                }
-            }
-        }
-
-        // Persist history while the file is still staged. A partial undo/redo rewrite
-        // must never be renamed into place: try the pair atomically, and if it fails,
-        // atomically clear both stacks and continue with a visible warning.
-        let mut history_dropped = match self.persist_or_clear_undo_stacks_into(&db) {
-            Ok(dropped) => dropped,
-            Err(e) => {
-                drop(db);
-                let _ = std::fs::remove_file(&temp_path);
-                return save_failure("Failed to finalize undo history", &save_path, &e);
-            }
+        } else {
+            (false, layout)
         };
-        if marker_preservation_failed {
-            if let Err(e) = db.clear_history_stacks() {
-                drop(db);
-                let _ = std::fs::remove_file(&temp_path);
-                return save_failure("Failed to remove unclassified undo history", &save_path, &e);
-            }
-            history_dropped = true;
-            // Keep the fresh file coherent where possible. History is already empty, so
-            // failure here cannot expose inherited rows and must not turn the selected
-            // continue-saving policy back into a refused save.
-            if let Err(e) = db.save_speleo_undo_chain(None) {
-                tracing::warn!(error = %e, "Could not clear the saved undo-chain pointer");
-            }
-            if let Err(e) = db.save_speleo_undo_watermark(None) {
-                tracing::warn!(error = %e, "Could not clear the saved undo watermark");
-            }
-        }
-
-        // Close the temp database before renaming
-        drop(db);
-
-        if copy_only {
-            // The destination is provably NOT the live file (refused above), so
-            // the live connection stays open, the session keeps its file_path and
-            // database handle, and no cache is invalidated. Rename the temp into
-            // place, list the copy, and report it via `unlinked_copy_path` -
-            // deliberately NOT `saved_path`, which the frontend treats as "the
-            // open project now lives here".
-            if let Err(e) = std::fs::rename(&temp_path, &save_path) {
-                let _ = std::fs::remove_file(&temp_path);
-                let e = anyhow::Error::from(e);
-                tracing::error!(
-                    error = %e,
-                    purpose = "write a detached unlinked copy",
-                    "Failed to rename temp file to the copy destination"
-                );
-                return save_failure("Failed to finalize save", &save_path, &e);
-            }
-            drop(proj_guard);
-            self.note_recent_project(&save_path);
-            tracing::info!(
-                path = ?save_path,
-                purpose = "write a detached unlinked copy",
-                "Saved an unlinked copy of a SpeleoDB-managed project"
-            );
-            let mut result =
-                CommandResult::success().with_unlinked_copy_path(save_path.display().to_string());
-            Self::warn_history_dropped(&mut result, history_dropped);
-            Self::warn_older_builds_drop_fixes(&mut result, older_builds_drop_fixes);
-            return result;
-        }
-
-        // Close our own persistent connection to the destination BEFORE the
-        // rename. Windows refuses to rename a file over a destination that
-        // still has an open handle: SQLite's Connection opens the file without
-        // FILE_SHARE_DELETE, so MoveFileEx(REPLACE_EXISTING) fails with
-        // "Access is denied" (os error 5). Unix renames over an open file fine
-        // (the live handle keeps pointing at the old inode), which is why this
-        // only bit Windows. We reopen below - at save_path on success (existing
-        // logic), or at the prior path here if the rename fails - so the
-        // session keeps a working connection either way.
-        let closed_open_db = self
-            .database
-            .lock()
-            .map(|mut db| db.take().is_some())
-            .unwrap_or(false);
-
-        // Atomically rename temp file to final destination
-        // This is safe: if rename fails, original file is untouched
-        if let Err(e) = std::fs::rename(&temp_path, &save_path) {
-            let _ = std::fs::remove_file(&temp_path);
-            // The destination is untouched. If we just closed our live
-            // connection, reopen the previously-open project so subsequent
-            // saves, undo persistence, and the implicit-save overwrite guard
-            // keep working instead of operating with no open database.
-            if closed_open_db {
-                if let Some(prev_path) = project.file_path.clone() {
-                    if let Ok(reopened) = Database::open(&prev_path) {
-                        if let Ok(mut database) = self.database.lock() {
-                            *database = Some(reopened);
-                        }
-                    }
-                }
-            }
-            let e = anyhow::Error::from(e);
-            tracing::error!(
-                error = %e,
-                purpose = "persist edits safely",
-                "Failed to rename temp file to final destination"
-            );
-            return save_failure("Failed to finalize save", &save_path, &e);
-        }
-
-        // The `.stalx` is now written, so the initial save is no longer deferred.
-        // Set this BEFORE the reopen below: that path returns early on failure, and
-        // the project is persisted regardless of whether the handle reopens.
-        self.initial_save_deferred
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        // The file now holds every pending ignore (#674) - still under the
-        // project guard the carry-over read them under, so none can slip in
-        // between. The detached-copy branch above returns before this: the
-        // session's own file did not receive them.
-        self.clear_pending_ignores();
-
-        // The installed file deliberately has no history because its chain metadata
-        // could not be classified safely. Drop the live mirror at the same commit point:
-        // otherwise a later save can write these same unclassified rows straight back
-        // into the now-valid database and undo the fail-closed fallback.
-        if marker_preservation_failed {
-            let mut undo_stack = self
-                .undo_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            undo_stack.clear();
-            undo_stack.set_inherited_through(None);
-        }
-
-        // Reopen the database at the final path
-        let db = match Database::open(&save_path) {
-            Ok(db) => db,
-            Err(e) => {
-                tracing::error!(
-                    error = %e,
-                    purpose = "reopen saved project for continued editing",
-                    "Failed to reopen saved database (file was saved successfully)"
-                );
-                // File was saved but can't be reopened - subsequent operations
-                // (undo persistence, display settings) will fail. Clear the stale
-                // database handle so callers don't use it.
-                project.file_path = Some(save_path.clone());
-                if let Ok(mut database) = self.database.lock() {
-                    *database = None;
-                }
-                drop(proj_guard);
-                // Distinct code (not the generic "SYSTEM") so the frontend can keep
-                // databaseOpen=false and leave DB-backed actions (e.g. Ignore)
-                // disabled until the project is reopened (issue #57 / Codex).
-                let mut result = CommandResult::success();
-                Self::warn_history_dropped(&mut result, history_dropped);
-                Self::warn_older_builds_drop_fixes(&mut result, older_builds_drop_fixes);
-                result.warnings.push(crate::core::ValidationWarning {
-                    code: "DATABASE_NOT_REOPENED".to_string(),
-                    message: "File saved, but database could not be reopened. Some features may not work until the project is reopened.".to_string(),
-                    severity: crate::core::WarningSeverity::Warning,
-                });
-                return result;
-            }
+        let guard = match (on_disk, to_open_file, expected_fp.as_ref()) {
+            (OnDisk::Overwrite, _, _) => Guard::Overwrite,
+            (OnDisk::Checked, true, Some(fp)) => Guard::Expect(fp),
+            (OnDisk::Checked, true, None) if empty_placeholder => Guard::Overwrite,
+            // The first write of a project created in this session: its path
+            // was chosen free; something appearing there meanwhile is not ours.
+            (OnDisk::Checked, true, None) => Guard::Absent,
+            // An explicit destination the save dialog confirmed.
+            (OnDisk::Checked, false, _) => Guard::Overwrite,
         };
-
-        // Update file path after successful save
-        project.file_path = Some(save_path.clone());
-
-        // Publish the reopened handle before a replacement project can take the slot.
-        if let Ok(mut database) = self.database.lock() {
-            *database = Some(db);
-        }
-        drop(proj_guard);
-
-        // Clear in-memory cache since settings are now persisted to DB
-        self.clear_display_settings_cache();
-        self.invalidate_adjusted_cache();
-
-        // Add to recent projects and persist to config
-        self.note_recent_project(&save_path);
-
-        let save_path_str = save_path.display().to_string();
-        tracing::info!(
-            path = ?save_path,
-            purpose = "persist edits safely",
-            "Project saved successfully"
-        );
-        let mut result = CommandResult::success().with_path(save_path_str);
-        Self::warn_history_dropped(&mut result, history_dropped);
-        Self::warn_older_builds_drop_fixes(&mut result, older_builds_drop_fixes);
-        result
-    }
-
-    /// [#741] The saved file holds GPS fixes or stored accuracies, in the side
-    /// table `zero_datum_extras`. A build from before it writes a fresh file
-    /// without that table on its next save, so it drops them, and neither
-    /// build can tell afterwards. Reported on every such save; the frontend
-    /// shows it once per project per session. Not the `"SYSTEM"` code, which
-    /// belongs to the deferred-save contract.
-    fn warn_older_builds_drop_fixes(result: &mut CommandResult, holds: bool) {
-        if holds {
-            result.warnings.push(crate::core::ValidationWarning {
-                code: OLDER_BUILDS_DROP_GPS_FIXES.to_owned(),
-                message: "Older versions of the app drop this project's GPS fixes and accuracies when they save it.".to_owned(),
-                severity: crate::core::WarningSeverity::Warning,
-            });
-        }
-    }
-
-    fn warn_history_dropped(result: &mut CommandResult, dropped: bool) {
-        if dropped {
-            result.warnings.push(crate::core::ValidationWarning {
-                code: "UNDO_HISTORY_DROPPED".to_owned(),
-                message: "The project was saved, but its Undo and Redo history could not be preserved and was removed.".to_owned(),
-                severity: crate::core::WarningSeverity::Warning,
-            });
-        }
-    }
-
-    pub(super) fn persist_or_clear_undo_stacks_into(&self, db: &Database) -> anyhow::Result<bool> {
-        let undo_stack = self
-            .undo_stack
+        // The first write over a legacy file makes the original whole and keeps
+        // it in the backups folder before the rename (`legacy_upgrade`). So
+        // does a Save As (or Save a Copy) over ANOTHER legacy file: the JSON
+        // file must never land beside that file's SQLite sidecars, which an old
+        // build would roll into it (review finding D-migration-upgrade-10), and
+        // the 0.6.0 file it replaces is kept in Recovery like any upgraded one.
+        // The first write over a version 2 file an earlier build wrote keeps
+        // that original in Recovery the same way (plan 2026-11-23 RS 8.2).
+        let upgrade = !detached && to_open_file && older;
+        // A Save As elsewhere of a project opened from an older file writes its
+        // first file in this build's format too, leaving the older file as it
+        // was.
+        let converted = match (detached, older) {
+            (false, true) if to_open_file => Some(ConversionFile::Saved),
+            (false, true) => Some(ConversionFile::SavedAsNewFile),
+            _ => None,
+        };
+        let over_legacy = !to_open_file && holds_legacy_file(&target);
+        let written = if upgrade || over_legacy {
+            legacy_upgrade::upgrade(&target, &bytes, guard)
+                .map_err(|failure| (failure.error, failure.settled))
+        } else {
+            write_atomic(&target, &bytes, guard).map_err(|e| (UpgradeError::Write(e), None))
+        };
+        let mut file = self
+            .file
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (undo_rows, redo_rows) = self.history_rows_to_persist(db, &undo_stack);
-        match db.replace_history_stacks_with_timestamps(undo_rows, redo_rows) {
-            Ok(()) => Ok(false),
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    purpose = "save project without partial undo history",
-                    "Could not persist the complete Undo and Redo history; saving with both stacks empty"
-                );
-                db.clear_history_stacks()?;
-                Ok(true)
-            }
-        }
-    }
-
-    /// Persist an already-locked stack. The confirmed-push path uses this while it
-    /// holds the live database and undo guards, so no late edit can land between
-    /// pruning memory and rewriting SQLite.
-    pub(super) fn persist_locked_undo_stacks_into(
-        &self,
-        db: &Database,
-        undo_stack: &UndoStack,
-    ) -> bool {
-        // [#303] A Full-mode SpeleoDB-linked project persists its WHOLE history (bounded
-        // by the byte budget, not by a count) because that history is what rides in the
-        // next commit and gives undo its cross-commit reach. Everything else - local
-        // projects, Disabled mode - keeps the `undo_persist_limit` window unchanged.
-        //
-        // The link is read from the LOCAL `db` handle rather than through
-        // `undo_policy()`: `self.database` still points at the pre-save handle when the
-        // normal save calls this, so asking the AppState would consult the wrong file.
-        let (undo_rows, redo_rows) = self.history_rows_to_persist(db, undo_stack);
-        match db.replace_history_stacks_with_timestamps(undo_rows, redo_rows) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    purpose = "preserve undo and redo history atomically",
-                    "Failed to persist undo and redo stacks"
-                );
-                false
-            }
-        }
-    }
-
-    fn history_rows_to_persist(
-        &self,
-        db: &Database,
-        undo_stack: &UndoStack,
-    ) -> (
-        Vec<(String, String, Option<String>)>,
-        Vec<(String, String, Option<String>)>,
-    ) {
-        let count_limit = {
-            let policy = self.undo_policy_for(db.load_speleo_link().ok().flatten().as_ref());
-            if policy.unlimited_depth() {
-                None
-            } else {
-                Some(
-                    self.config
-                        .lock()
-                        .map(|c| c.general.undo_persist_limit)
-                        .unwrap_or(20),
-                )
+        let fingerprint = match written {
+            Ok(fp) => fp,
+            Err((error, settled)) => {
+                if let (Some(settled), true) = (settled, to_open_file) {
+                    // The original was settled in place (same survey, other
+                    // bytes): the next save's guard expects what is there now.
+                    file.fingerprint = Some(settled);
+                }
+                return match error {
+                    UpgradeError::Write(
+                        e @ (WriteError::ExternallyModified { .. } | WriteError::Exists { .. }),
+                    ) => {
+                        tracing::warn!(error = %e, "Save refused: the file changed on disk");
+                        CommandResult::failure(guard_refusal(&e))
+                    }
+                    UpgradeError::Write(WriteError::Io { error, .. }) => {
+                        save_failure("Failed to save", &target, &anyhow::Error::from(error))
+                    }
+                    UpgradeError::Sidecar { path, error } => save_failure(
+                        "Failed to save",
+                        &target,
+                        &anyhow::Error::from(error)
+                            .context(format!("could not remove {}", path.display())),
+                    ),
+                    e @ (UpgradeError::Unfinished(_) | UpgradeError::Backup(_)) => {
+                        tracing::error!(error = %e, "Could not prepare the legacy original for its upgrade");
+                        CommandResult::failure(format!("Can't save: {e}"))
+                    }
+                };
             }
         };
-
-        // Every save writes the WHOLE (windowed) stack, because the pipeline above
-        // built a fresh temp file and renamed it over the target: the reopened `db`
-        // has no undo tables to add to. See `UndoStack::rows_to_persist`.
-        let undo_rows = undo_stack.rows_to_persist(PersistStack::Undo, count_limit);
-
-        // [#303] Redo is persisted in EVERY mode, including Full, where that means a
-        // save can write up to 2x `UNDO_BYTE_BUDGET_BYTES` - the budget is applied to
-        // the two stacks independently.
-        //
-        // That doubling is deliberate and was re-decided after review, so do not
-        // "fix" it by skipping redo in Full mode: that change was made and reversed.
-        // The reasoning is that 64 MiB is a CEILING, not growth - each stack is
-        // bounded by the budget, and a confirmed push clears the undo history - and
-        // that persisting redo is what keeps a redo branch alive across a close and
-        // reopen. Dropping it bought a smaller save on exactly the projects whose
-        // saves are largest, and cost redo-after-reopen on all of them, which is the
-        // worse end of the trade.
-        //
-        // None of the redo half reaches the server either way: `redo_stack` is
-        // unconditionally in `PUSH_SNAPSHOT_LOCAL_TABLES`, so this is local-only cost
-        // for a local-only feature.
-        let redo_rows = undo_stack.rows_to_persist(PersistStack::Redo, count_limit);
-        (undo_rows, redo_rows)
+        if detached {
+            drop(file);
+            drop(_io_guard);
+            drop(proj_guard);
+            self.note_recent_project(&target);
+            tracing::info!(path = ?target, "Saved an unlinked copy of a SpeleoDB-managed project");
+            return CommandResult::success().with_unlinked_copy_path(target.display().to_string());
+        }
+        project.file_path = Some(target.clone());
+        let mutated_mid_save = file.dirty_seq != encoded_dirty_seq;
+        if mark_cleared && !mutated_mid_save {
+            file.extras.local.speleodb.unpushed_edits = false;
+        }
+        let written = bytes.len();
+        let saved_v2 = match layout {
+            Some(layout) => {
+                SavedV2::Indexed(CachedV2::from_encoded(std::sync::Arc::from(bytes), layout))
+            }
+            None => SavedV2::Raw(std::sync::Arc::from(bytes)),
+        };
+        if !to_open_file {
+            file.session_id = next_file_session_id();
+        }
+        file.path = Some(target.clone());
+        file.saved_bytes = Some((fingerprint.clone(), saved_v2));
+        file.fingerprint = Some(fingerprint);
+        file.origin = FileOrigin::V2;
+        file.upgrade_pending = false;
+        file.dirty = mutated_mid_save;
+        file.persisted_display = extras.local.display;
+        file.display_persisted_seq = file.display_persisted_seq.max(encoded_display_seq);
+        file.display_attempted_seq = file.display_attempted_seq.max(encoded_display_seq);
+        let follow_up_display = file.display_seq > file.display_persisted_seq;
+        file.local_pending = follow_up_display;
+        file.local_pending_asks = false;
+        file.saved_history = extras.history;
+        file.history_unread = false;
+        if !follow_up_display {
+            self.display_persist.clear_scheduled_work();
+        }
+        drop(file);
+        drop(_io_guard);
+        drop(proj_guard);
+        if follow_up_display {
+            let _ = self.display_persist.schedule();
+        }
+        self.initial_save_deferred.store(false, Ordering::Relaxed);
+        self.note_recent_project(&target);
+        tracing::info!(
+            path = ?target,
+            bytes = written,
+            upgraded = upgrade,
+            replaced_legacy = over_legacy,
+            purpose = "persist project",
+            "Saved project"
+        );
+        // A migrated project's 0.6.0 dive-plan pins can only be read right
+        // while its record parity is in memory, and this save is the last
+        // moment it is (the reopened file is version 2). A no-op without one,
+        // so it runs after every save (a migrated SpeleoDB download is saved
+        // as version 2 without being an upgrade here). Never fails the save.
+        match self.upgrade_dive_plan_anchors() {
+            Ok(0) => {}
+            Ok(plans) => tracing::info!(plans, "Rewrote the dive plans' 0.6.0 anchors"),
+            Err(e) => tracing::warn!(
+                error = %e,
+                purpose = "upgrade dive-plan anchors on the upgrading save",
+                "Could not rewrite the dive plans' 0.6.0 anchors; they keep the 0.6.0 form"
+            ),
+        }
+        let mut result = CommandResult::success();
+        result.saved_path = Some(target.display().to_string());
+        result.legacy_converted = converted;
+        result.speleodb_unpushed_cleared = mark_cleared.then_some(true);
+        result
     }
 
     /// Put `path` at the head of the recent-projects list and persist it to
     /// config. Takes no state locks other than `recent_projects` + `config`;
     /// callers must NOT hold `project` (the save paths drop it first).
-    fn note_recent_project(&self, path: &Path) {
+    pub(super) fn note_recent_project(&self, path: &Path) {
         if let Ok(mut recent) = self.recent_projects.lock() {
-            recent.retain(|p| p != path);
-            recent.insert(0, path.to_path_buf());
+            let already_head = recent.first().map(PathBuf::as_path) == Some(path);
+            if !already_head {
+                recent.retain(|p| p != path);
+                recent.insert(0, path.to_path_buf());
+            }
             if let Ok(mut config) = self.config.lock() {
                 recent.truncate(config.general.recent_projects_max);
+                // OPT-03: skip redundant `config.save()` (2 `sync_all()` fsyncs)
+                // when `path` is already head of `recent_projects` in config.
+                if config.general.recent_projects == *recent
+                    && !self.recents_save_pending.load(Ordering::Relaxed)
+                {
+                    return;
+                }
                 config.general.recent_projects.clone_from(&recent);
-                if let Err(e) = config.save() {
+                let result = config.save();
+                self.recents_save_pending
+                    .store(result.is_err(), Ordering::Relaxed);
+                if let Err(e) = result {
                     tracing::warn!(
                         error = %e,
                         purpose = "persist recent projects list",
@@ -1369,119 +678,93 @@ impl AppState {
         }
     }
 
-    /// Drop the open project's resources.
-    ///
-    /// Every lock here is RECOVERED from poisoning rather than skipped. A poisoned
-    /// mutex means some earlier call panicked while holding it; the guarded values
-    /// are `Option<Project>` / `Option<Database>` / the undo stack, and setting
-    /// them to `None`/empty is precisely the recovery - there is no half-written
-    /// state to protect. Skipping the drop, by contrast, is never safe: a caller
-    /// that renames a new file over the project (a cache replace, a delete) relies
-    /// on the live SQLite handle and its 256 MB mmap being gone, and a skipped drop
-    /// is the exact SIGBUS / `MoveFileEx`-denied hazard that close exists to prevent.
     pub(super) fn close_project(&self) -> CommandResult {
-        tracing::debug!("close_project: acquiring project lock");
-        let mut proj = self.project.lock().unwrap_or_else(|e| e.into_inner());
+        let mut proj = self
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.close_open_project_locked(&mut proj)
     }
 
-    /// [`close_project`](Self::close_project)'s teardown, with the `project` guard
-    /// supplied by the caller so that a caller which must first DECIDE whether to
-    /// close can decide and close under ONE acquisition.
-    ///
-    /// `delete_project` is that caller: it closes only when the `.stalx` it is
-    /// about to hand to the OS delete is the file backing the open project, and
-    /// doing the check through `open_project_path` (which releases the lock) and
-    /// only then calling `close_project` (which re-acquires it) is a TOCTOU - a
-    /// load that finished installing a DIFFERENT project in that gap had ITS
-    /// database handle and undo stack torn down while the delete went on to remove
-    /// the original file.
-    ///
-    /// Holding `project` across the `database` and `undo_stack` acquisitions below
-    /// is the ordering the rest of the state layer already uses - `save_project`
-    /// holds its `project` guard while it takes both - and no path acquires either
-    /// of those BEFORE `project`, so it cannot deadlock. Calling
-    /// [`close_project`](Self::close_project) with the guard held, by contrast,
-    /// would self-deadlock on its own first acquisition.
-    ///
-    /// The caller owns the poison recovery for the `project` lock (both of this
-    /// function's callers use `PoisonError::into_inner`, for the reason spelled out
-    /// on `close_project`); the locks taken here recover it themselves.
+    /// Drop the open project and everything that describes it. The caller
+    /// holds the `project` guard (passed in). Unsaved changes are the
+    /// caller's to have asked about.
     pub(super) fn close_open_project_locked(&self, project: &mut Option<Project>) -> CommandResult {
-        tracing::debug!("close_project: dropping project");
+        let io_guard = self
+            .file_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.close_open_project_under_io_lock(project, &io_guard, true)
+    }
+
+    /// [`Self::close_open_project_locked`] when the caller already holds
+    /// `file_io_lock`. Pass `flush_outgoing_display = false` when the caller
+    /// already folded live in-memory display settings into replacement bytes on
+    /// disk under `io_guard`.
+    pub(super) fn close_open_project_under_io_lock(
+        &self,
+        project: &mut Option<Project>,
+        io_guard: &std::sync::MutexGuard<'_, ()>,
+        flush_outgoing_display: bool,
+    ) -> CommandResult {
+        if flush_outgoing_display {
+            if let Err(error) = self.display_persist.flush_under_io_lock(io_guard) {
+                tracing::warn!(
+                    error = %error,
+                    purpose = "flush pending display settings before closing project",
+                    "Could not flush pending display settings on project close"
+                );
+            }
+        } else {
+            self.display_persist.clear_scheduled_work();
+        }
+        *self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = FileState::default();
         *project = None;
-        // A session boundary: the caller holds the `project` guard (it passed it
-        // in), which is the bump rule (`speleodb_session`). Covers close, delete
-        // and the project switch, which all route through here.
+        // A session boundary: the caller holds the `project` guard, which is the
+        // bump rule (`speleodb_session`).
         self.bump_speleodb_session();
-        // An add's pending ignores (#674) die with the project they belong to.
-        self.clear_pending_ignores();
-        // So does the record of renamed shot ids: it describes this project only.
-        self.load_renamed_shots
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        // [#473] The discarded-history banner describes the OPEN project; with none
-        // open there is nothing for it to describe. Cleared here as well as on every
-        // load commit, so closing a project takes its banner with it rather than
-        // leaving it up over the welcome screen.
+        self.bump_revision();
         self.set_history_discarded(false);
-        tracing::debug!("close_project: project dropped");
-
-        tracing::debug!("close_project: acquiring database lock");
         {
-            let mut db = self.database.lock().unwrap_or_else(|e| e.into_inner());
-            tracing::debug!("close_project: dropping database");
-            *db = None;
-            tracing::debug!("close_project: database dropped");
-        }
-
-        tracing::debug!("close_project: acquiring undo_stack lock");
-        {
-            let mut undo_stack = self.undo_stack.lock().unwrap_or_else(|e| e.into_inner());
-            tracing::debug!("close_project: clearing undo stack");
+            let mut undo_stack = self
+                .undo_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             undo_stack.clear();
-            // [#303] Back onto the configured entry window: the next project to open is
-            // local until a link says otherwise.
+            undo_stack.set_inherited_through(None);
+            // [#303] Back onto the configured entry window.
             undo_stack.use_count_limit();
-            tracing::debug!("close_project: undo stack cleared");
         }
-
-        // Clear display settings cache
-        self.clear_display_settings_cache();
-        self.invalidate_adjusted_cache();
-        // [Track B] (#191) Nothing is open: back to unmanaged (see
-        // `speleodb_edit_gate`); the closed session's claim stays a pointer only.
+        *self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.speleodb_set_open_gate(None);
-
         tracing::info!(purpose = "release project resources", "Project closed");
-        tracing::debug!("close_project: returning success");
         CommandResult::success()
     }
 
-    /// The path of the `.stalx` currently open, when one is open and it has been
-    /// saved somewhere (a never-saved project has no `file_path`).
-    ///
-    /// Recovers a poisoned lock rather than reporting "nothing open": every caller
-    /// uses this to decide whether the live handle / live link belongs to a file it
-    /// is about to touch, and answering "no" on a poisoned mutex is the unsafe
-    /// direction in both.
     pub(super) fn open_project_path(&self) -> Option<PathBuf> {
-        let guard = self.project.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().and_then(|p| p.file_path.clone())
+        self.open_file_path()
     }
 }
 
-/// Whether two paths denote the same file on disk.
-///
-/// Canonicalization resolves `.`/`..`, symlinks, and (on Windows) case/short-name
-/// differences, so two spellings of the open project's path still compare equal.
-/// When either side cannot be canonicalized - most commonly because `dest` does
-/// not exist yet (a first pull into an empty cache) - it cannot be the file a live
-/// connection is holding unless it is LITERALLY the same path, so fall back to a
-/// plain comparison instead of guessing.
-///
-/// Shared with `speleodb_local_state`, where the same question ("is the open
-/// project THIS file?") decides whether the live in-memory link may vouch for a
-/// copy that could not be read.
+/// Whether `path` holds a legacy (SQLite) `.stalx`, read from its first bytes.
+/// Anything unreadable or absent is not one.
+fn holds_legacy_file(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut head = Vec::with_capacity(64);
+    std::fs::File::open(path)
+        .and_then(|file| file.take(64).read_to_end(&mut head))
+        .is_ok_and(|_| {
+            crate::persistence::stalx_v2::sniff(&head)
+                == crate::persistence::stalx_v2::Format::Legacy
+        })
+}
+
 pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(ca), Ok(cb)) => ca == cb,

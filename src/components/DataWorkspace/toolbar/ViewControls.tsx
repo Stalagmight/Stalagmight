@@ -1,6 +1,6 @@
 /**
  * The small view controls of the toolbar: the row-type segmented control, the
- * View menu (section headers, collapse / expand all) and the map pane toggle.
+ * View menu (line headers, collapse / expand all) and the map pane toggle.
  */
 import { useContext, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -55,14 +55,14 @@ export function RowTypeControl() {
 
 export function ViewMenu({ ctx }: { ctx: DataModelCtx }) {
   const { t } = useTranslation();
-  const showSectionHeaders = useDataWorkspaceStore((s) => s.showSectionHeaders);
-  const setShowSectionHeaders = useDataWorkspaceStore((s) => s.setShowSectionHeaders);
-  const collapsedSections = useDataWorkspaceStore((s) => s.collapsedSections);
-  const setCollapsedSections = useDataWorkspaceStore((s) => s.setCollapsedSections);
+  const showLineHeaders = useDataWorkspaceStore((s) => s.showLineHeaders);
+  const setShowLineHeaders = useDataWorkspaceStore((s) => s.setShowLineHeaders);
+  const collapsedLines = useDataWorkspaceStore((s) => s.collapsedLines);
+  const setCollapsedLines = useDataWorkspaceStore((s) => s.setCollapsedLines);
   const sorted = useDataWorkspaceStore((s) => s.sort !== null);
-  const allIds = ctx.data.sections.map((s) => s.id);
-  const canCollapse = showSectionHeaders && !sorted;
-  const why = !showSectionHeaders ? t('dataToolbar.view.needsHeaders') : sorted ? t('dataToolbar.view.sorted') : undefined;
+  const allIds = ctx.data.lines.map((s) => s.id);
+  const canCollapse = showLineHeaders && !sorted;
+  const why = !showLineHeaders ? t('dataToolbar.view.needsHeaders') : sorted ? t('dataToolbar.view.sorted') : undefined;
 
   return (
     <ToolbarMenu
@@ -76,19 +76,19 @@ export function ViewMenu({ ctx }: { ctx: DataModelCtx }) {
       <label className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 hover:bg-accent-10">
         <input
           type="checkbox"
-          checked={showSectionHeaders}
-          onChange={(e) => setShowSectionHeaders(e.target.checked)}
-          data-testid="data-view-section-headers"
+          checked={showLineHeaders}
+          onChange={(e) => setShowLineHeaders(e.target.checked)}
+          data-testid="data-view-line-headers"
         />
-        {t('dataToolbar.view.sectionHeaders')}
+        {t('dataToolbar.view.lineHeaders')}
       </label>
       <MenuDivider />
       <button
         type="button"
         className="flex w-full rounded px-2 py-1 text-left hover:bg-accent-10 disabled:cursor-not-allowed disabled:opacity-50"
-        disabled={!canCollapse || collapsedSections.length === allIds.length}
+        disabled={!canCollapse || collapsedLines.length === allIds.length}
         title={why}
-        onClick={() => setCollapsedSections(allIds)}
+        onClick={() => setCollapsedLines(allIds)}
         data-testid="data-view-collapse-all"
       >
         {t('dataToolbar.view.collapseAll')}
@@ -96,9 +96,9 @@ export function ViewMenu({ ctx }: { ctx: DataModelCtx }) {
       <button
         type="button"
         className="flex w-full rounded px-2 py-1 text-left hover:bg-accent-10 disabled:cursor-not-allowed disabled:opacity-50"
-        disabled={!canCollapse || collapsedSections.length === 0}
+        disabled={!canCollapse || collapsedLines.length === 0}
         title={why}
-        onClick={() => setCollapsedSections([])}
+        onClick={() => setCollapsedLines([])}
         data-testid="data-view-expand-all"
       >
         {t('dataToolbar.view.expandAll')}

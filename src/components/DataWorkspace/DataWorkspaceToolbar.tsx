@@ -1,7 +1,7 @@
 /**
  * The Data workspace's own toolbar, above the grid:
  *   find box (toggles, count, prev / next, replace, options), with the replace
- *   box under it while replace is open | row type | Sections | Filter |
+ *   box under it while replace is open | row type | Lines | Filter |
  *   Columns | Tint | View | ... Map
  *   then the active filter chips (while anything narrows the view).
  * The find box shrinks first (to its narrowest, then up to MAX_FIND_PX when
@@ -17,7 +17,7 @@ import { useDataWorkspaceStore } from './store';
 import type { DataView } from './types';
 import { FindBar } from './toolbar/FindBar';
 import { ReplaceRow } from './toolbar/ReplaceRow';
-import { SectionsPicker } from './toolbar/SectionsPicker';
+import { LinesPicker } from './toolbar/LinesPicker';
 import { FilterMenu } from './toolbar/FilterMenu';
 import { ColumnsMenu } from './toolbar/ColumnsMenu';
 import { TintMenu } from './toolbar/TintMenu';
@@ -100,7 +100,7 @@ function Toolbar({ model, view }: { model: DataModel; view: DataView }) {
             )}
           </div>
           <RowTypeControl />
-          <SectionsPicker ctx={model.ctx} />
+          <LinesPicker ctx={model.ctx} />
           <FilterMenu model={model} />
           <ColumnsMenu revealed={view.revealedColumns} />
           <TintMenu ctx={model.ctx} />

@@ -1,3 +1,4 @@
+import { editNeedsOwnerPrompt } from '../../Dialogs/ShownIdentityPrompt';
 /**
  * Column logic for the Data workspace (values, display text, edit locks, parse).
  *
@@ -49,11 +50,11 @@ const FROZEN_LOCKED = new Set<DataColumnKey>([
 ]);
 
 export function isShotFrozen(ctx: DataModelCtx, row: ShotRow): boolean {
-  return ctx.frozenShots.has(`${row.sectionId}:${row.shotIndex}`);
+  return ctx.frozenShots.has(`${row.lineId}:${row.shotIndex}`);
 }
 
 export function shotWarnings(ctx: DataModelCtx, row: ShotRow): ProjectWarning[] {
-  return ctx.warningsByShot.get(`${row.sectionId}:${row.shotId}`) ?? [];
+  return ctx.warningsByShot.get(`${row.lineId}:${row.shotId}`) ?? [];
 }
 
 const stationWarningCache = new WeakMap<Map<string, ProjectWarning[]>, Map<string, ProjectWarning[]>>();
@@ -69,13 +70,13 @@ export function stationWarnings(ctx: DataModelCtx, row: StationRow): ProjectWarn
     };
     for (const list of ctx.warningsByShot.values()) {
       for (const w of list) {
-        for (const ref of w.datumRefs ?? []) add(`${ref.section_id}:${ref.station_index}`, w);
-        if (typeof w.datumStationIndex === 'number') add(`${w.sectionId}:${w.datumStationIndex}`, w);
+        for (const ref of w.datumRefs ?? []) add(`${ref.line_id}:${ref.station_index}`, w);
+        if (typeof w.datumStationIndex === 'number') add(`${w.lineId}:${w.datumStationIndex}`, w);
       }
     }
     stationWarningCache.set(ctx.warningsByShot, index);
   }
-  return index.get(`${row.sectionId}:${row.stationIndex}`) ?? [];
+  return index.get(`${row.lineId}:${row.stationIndex}`) ?? [];
 }
 
 export function rowWarnings(ctx: DataModelCtx, row: DataEntityRow): ProjectWarning[] {
@@ -298,7 +299,7 @@ const typeText = (row: DataEntityRow, ctx: DataModelCtx) =>
     ? tr(ctx, 'dataWorkspace.rowType.station', 'Station')
     : tr(ctx, 'dataWorkspace.rowType.shot', 'Shot');
 
-const sectionText = (row: DataEntityRow, ctx: DataModelCtx) => ctx.sectionNames.get(row.sectionId) ?? String(row.sectionId);
+const lineText = (row: DataEntityRow, ctx: DataModelCtx) => ctx.lineNames.get(row.lineId) ?? String(row.lineId);
 
 const nameText = (row: DataEntityRow, ctx: DataModelCtx) => {
   const s = asStation(row);
@@ -311,7 +312,7 @@ export function fromToText(row: DataEntityRow, ctx: DataModelCtx): string {
   if (!s) return '';
   const names = ctx.data.stationNames;
   const end = (index: number) => {
-    const g = stationGlobalIndex(ctx.data).get(s.sectionId)?.get(index);
+    const g = stationGlobalIndex(ctx.data).get(s.lineId)?.get(index);
     const name = g === undefined ? '' : displayStationName(names.get(g));
     return name !== '' ? name : String(index);
   };
@@ -328,7 +329,7 @@ const kindText = (row: DataEntityRow, ctx: DataModelCtx) => {
 
 const LOGIC: Record<DataColumnKey, Logic> = {
   type: { text: typeText, value: textValue(typeText) },
-  section: { text: sectionText, value: textValue(sectionText) },
+  line: { text: lineText, value: textValue(lineText) },
   name: { text: nameText, value: textValue(nameText), coerce: (raw) => parseOptionalText(raw.trim()) },
   fromTo: { text: fromToText, value: textValue(fromToText) },
   length: shotNumber('shotLength', (c) => decimalsOf(c).length, false),
@@ -409,6 +410,8 @@ function lockReasonFor(meta: DataColumnMeta, logic: Logic, row: DataEntityRow, c
   if (!appliesTo(meta, row)) return 'na';
   if (!meta.editable || !logic.coerce) return 'computed';
   if (ctx.editingBlocked) return 'blocked';
+  // Shared identities must go through Survey's owner confirmation.
+  if (row.kind === 'station' && editNeedsOwnerPrompt(ctx.data.stationShown?.get(row.g))) return 'blocked';
   if (logic.frozenLocks && FROZEN_LOCKED.has(meta.key) && row.kind === 'shot' && isShotFrozen(ctx, row)) return 'frozen';
   return null;
 }

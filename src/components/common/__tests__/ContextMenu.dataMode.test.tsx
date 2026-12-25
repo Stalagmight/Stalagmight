@@ -2,7 +2,7 @@
  * The map's survey (editing) context menu in the Data workspace.
  *
  * Data is editable and its map pane is the same map, so a right-click there gets
- * Survey's full menu (Combine Sections and all). With the pane closed there is
+ * Survey's full menu (Combine Lines and all). With the pane closed there is
  * no map, so nothing may open the map's mutation menu: it renders nothing.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -11,11 +11,11 @@ import { useDataWorkspaceStore } from '../../DataWorkspace/store';
 
 // Never answers: these tests only ask whether the question was asked at all.
 const queryCombineCandidate = vi.fn(() => new Promise(() => {}));
-vi.mock('../../../utils/combineSections', () => ({
+vi.mock('../../../utils/combineLines', () => ({
   queryCombineCandidates: () => queryCombineCandidate(),
-  queryCombineCandidateForSections: () => queryCombineCandidate(),
-  combinePreview: () => ({ sections: [], stations: [] }),
-  combinePreviewAll: () => ({ sections: [], stations: [] }),
+  queryCombineCandidateForLines: () => queryCombineCandidate(),
+  combinePreview: () => ({ lines: [], stations: [] }),
+  combinePreviewAll: () => ({ lines: [], stations: [] }),
 }));
 
 let dialogData: Record<string, unknown> = {};
@@ -27,7 +27,7 @@ const uiState = () => ({
   openDialog,
   setActiveTool: vi.fn(),
   setMergeStationA: vi.fn(),
-  triggerZoomToSection: vi.fn(),
+  triggerZoomToLine: vi.fn(),
   multiSelection: [],
   geometryMode: 'measured',
   appMode,
@@ -42,7 +42,7 @@ vi.mock('../../../store/uiStore', () => ({
 const shot = (id: number) => ({ id, length: 5, azimuth_in: 0, azimuth_out: 0, depth_in: 0, depth_out: 0 });
 vi.mock('../../../store/projectStore', () => ({
   useProjectStore: () => ({
-    project: { sections: [{ id: 1, name: 'Main', shots: [shot(1), shot(2), shot(3)] }], station_merges: [] },
+    project: { lines: [{ id: 1, name: 'Main', shots: [shot(1), shot(2), shot(3)] }], station_merges: [] },
     stations: [],
     setShotKind: vi.fn(),
     unmergeStations: vi.fn(),
@@ -67,11 +67,11 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 
 import ContextMenu from '../ContextMenu';
 
-const combineRow = () => screen.queryByRole('button', { name: 'Combine Sections...' });
+const combineRow = () => screen.queryByRole('button', { name: 'Combine Lines...' });
 
 function openOnEnd() {
   dialogData = {
-    target: { type: 'station', ref: { section_id: 1, station_index: 3 } },
+    target: { type: 'station', ref: { line_id: 1, station_index: 3 } },
     position: { x: 10, y: 10 },
     survivesScroll: true,
   };
@@ -85,7 +85,7 @@ describe('ContextMenu in Data', () => {
     useDataWorkspaceStore.setState({ mapPaneOpen: true });
   });
 
-  it('gives the open map pane the full survey menu, Combine Sections included', () => {
+  it('gives the open map pane the full survey menu, Combine Lines included', () => {
     openOnEnd();
     expect(screen.getByTestId('context-menu')).toBeInTheDocument();
     expect(combineRow()).not.toBeNull();

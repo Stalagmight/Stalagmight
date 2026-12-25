@@ -142,7 +142,7 @@ The cog beside the Survey Issues legend (`IssueLegend.tsx` ->
   average that counts it once.
 
 The levels never touch the validator: which shots get a warning, and the
-thresholds in Project Settings, are unchanged (the popover says so). While
+thresholds in Local settings, are unchanged (the popover says so). While
 Survey Issues paints the map, loop-closure lines and their labels use the same
 palette and the closure levels; otherwise they keep their color bands.
 
@@ -159,7 +159,9 @@ animation frame. The commit arrives through `MapCanvas` as usual.
 `preview_svg_export`: the palette baked into 256 `#rrggbb` entries and the
 export's Levels range. Absent fields keep the original export. The Export
 panel's histogram comes from `export_value_histogram`, over the export's own
-auto range: station depths from the adjusted solve (the range also spans the
-shot depth readings) for depth, the entrance distance field for distance. It is
-refetched when the kind, the project, the reference-leg setting or the
-closure-adjustment settings change.
+auto range: station depths from the adjusted solve for visible lines (excluding
+hidden Sections' lines, with the range also spanning those lines' shot depth
+readings) for depth, and the full-survey entrance distance field for distance
+(keeping hidden intermediate lines in the graph so routes do not shorten). It is
+refetched when the kind, the project, the reference-leg setting, the
+closure-adjustment settings, or (for depth) the hidden Sections change.

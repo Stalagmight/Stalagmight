@@ -6,10 +6,10 @@ import { COLUMNS, col, makeCtx } from '../../__tests__/dataFixtures';
 import type { DataEntityRow, DataRow } from '../../types';
 
 const ctx = makeCtx();
-const rows = buildDataRows(ctx.data, { showSectionHeaders: false });
+const rows = buildDataRows(ctx.data, { showLineHeaders: false });
 const row = (key: string): DataEntityRow => {
   const r = rows.find((x: DataRow) => x.key === key);
-  if (!r || r.kind === 'section') throw new Error(`no row ${key}`);
+  if (!r || r.kind === 'line') throw new Error(`no row ${key}`);
   return r;
 };
 
@@ -65,7 +65,7 @@ describe('buildColumnDefs', () => {
   it('identifies rows', () => {
     expect(col('type').text(row('st:1:1'), ctx)).toBe('Station');
     expect(col('type').text(row('sh:1:101'), ctx)).toBe('Shot');
-    expect(col('section').text(row('sh:3:301'), ctx)).toBe('Downstream sump 1A');
+    expect(col('line').text(row('sh:3:301'), ctx)).toBe('Downstream sump 1A');
     expect(col('name').text(row('st:1:1'), ctx)).toBe('A1');
     expect(col('fromTo').text(row('sh:1:101'), ctx)).toBe('0 → A1');
     expect(col('fromTo').text(row('sh:1:103'), ctx)).toBe('2 → 3');
@@ -150,7 +150,7 @@ describe('buildColumnDefs', () => {
 
   it('reads the survey credit of the shot', () => {
     const credited = makeCtx();
-    credited.project.sections[0]!.shots[0]!.credit = {
+    credited.project.lines[0]!.shots[0]!.credit = {
       surveyors: [{ name: 'Ann', email: 'ann@example.com' }],
       explorers: [],
       date: '2026-03-01',
@@ -158,7 +158,7 @@ describe('buildColumnDefs', () => {
     expect(col('surveyors').text(row('sh:1:101'), credited)).toBe('Ann <ann@example.com>');
     expect(col('date').text(row('sh:1:101'), credited)).toBe('2026-03-01');
     expect(col('explorers').text(row('sh:1:102'), credited)).toBe('');
-    delete credited.project.sections[0]!.shots[0]!.credit;
+    delete credited.project.lines[0]!.shots[0]!.credit;
   });
 
   it('reads float32 slots back as the decimals that were stored', () => {

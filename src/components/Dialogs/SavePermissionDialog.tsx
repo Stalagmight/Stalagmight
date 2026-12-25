@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { useUIStore } from '../../store/uiStore';
 import { isMac } from '../../utils/shortcuts';
@@ -24,9 +25,16 @@ const MACOS_PRIVACY_SETTINGS_URL =
  * exists for the user who needs their hand held to the right pane.
  */
 export default function SavePermissionDialog() {
-  const { closeDialog, dialogData } = useUIStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
   const mac = isMac();
-  const context = dialogData.context === 'open' ? 'open' : 'save';
+  const context =
+    dialogData.context === 'open'
+      ? 'open'
+      : dialogData.context === 'create'
+        ? 'create'
+        : 'save';
 
   const handleClose = useCallback(() => {
     trackDialogComplete('save-permission');
@@ -41,7 +49,16 @@ export default function SavePermissionDialog() {
     void openUrl(MACOS_PRIVACY_SETTINGS_URL).catch(() => setSettingsOpenFailed(true));
   }, []);
 
-  const action = context === 'open' ? 'open this project' : 'save your changes';
+  const action =
+    context === 'open'
+      ? 'open this project'
+      : context === 'create'
+        ? 'create this project'
+        : 'save your changes';
+  const reassurance =
+    context === 'create'
+      ? 'Your existing projects were not changed.'
+      : 'Your data is not corrupted.';
 
   return (
     <DialogWrapper title="Folder Access Needed" onClose={handleClose} size="md" data-testid="save-permission-dialog">
@@ -52,7 +69,7 @@ export default function SavePermissionDialog() {
           {mac
             ? 'This usually happens after a macOS or app update, which can reset previously-granted folder permissions.'
             : 'This usually happens when the folder is read-only, is owned by another account, or is held by security software.'}
-          {' '}<span className="text-text-primary">Your data is not corrupted.</span>
+          {' '}<span className="text-text-primary">{reassurance}</span>
         </p>
 
         {mac ? (
@@ -72,8 +89,17 @@ export default function SavePermissionDialog() {
           </div>
         ) : (
           <div className="p-3 bg-surface-alt rounded text-sm text-text-secondary">
-            Check that Stalagmight has permission to read and write the folder where your
-            {' '}<code>.stalx</code> files are stored, then restart the app and try again.
+            {context === 'create' ? (
+              <>
+                Choose a writable folder, or check that Stalagmight has permission to write to the
+                {' '}target folder where your <code>.stalx</code> files are stored, and try again.
+              </>
+            ) : (
+              <>
+                Check that Stalagmight has permission to read and write the folder where your
+                {' '}<code>.stalx</code> files are stored, then restart the app and try again.
+              </>
+            )}
           </div>
         )}
 

@@ -2,7 +2,7 @@
  * The hover card on a row name: everything about the station / shot that the
  * columns may not show, with the merges and closures spelled out and the
  * navigation actions at hand. Values reuse the column texts so they read
- * exactly like the cells. Its title names the section (the gutter shows only
+ * exactly like the cells. Its title names the line (the gutter shows only
  * the row ID), and the ID row adds the "<label>:<index>" name the link chips
  * use.
  */
@@ -40,8 +40,8 @@ export function DataHoverCard({ row }: { row: DataEntityRow }) {
   const { ctx } = model;
   const part = dataRowPart(row);
   const text = (key: DataColumnKey) => model.columnByKey.get(key)?.text(row, ctx) ?? '';
-  const section = ctx.sectionsById.get(row.sectionId);
-  const fullName = ctx.sectionNames.get(row.sectionId) ?? String(row.sectionId);
+  const line = ctx.linesById.get(row.lineId);
+  const fullName = ctx.lineNames.get(row.lineId) ?? String(row.lineId);
 
   const goTo = (ref: StationRef, label: ReactNode, testSuffix: string) => (
     <button
@@ -60,23 +60,23 @@ export function DataHoverCard({ row }: { row: DataEntityRow }) {
 
   const header = (
     <div className="mb-1.5 flex items-center gap-1.5 text-sm">
-      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: section?.color }} aria-hidden="true" />
+      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: line?.color }} aria-hidden="true" />
       <span className="truncate font-semibold">{fullName}</span>
-      <span className="shrink-0 text-text-secondary">{`#${row.sectionId}`}</span>
+      <span className="shrink-0 text-text-secondary">{`#${row.lineId}`}</span>
     </div>
   );
 
   let body: ReactNode;
   if (row.kind === 'station') {
-    const links = stationLinks(ctx, row.sectionId, row.stationIndex, row.g);
+    const links = stationLinks(ctx, row.lineId, row.stationIndex, row.g);
     const name = stationDisplayName(ctx, row.g);
-    const shotIn = shotKeyAt(ctx, row.sectionId, row.stationIndex - 1);
-    const shotOut = shotKeyAt(ctx, row.sectionId, row.stationIndex);
+    const shotIn = shotKeyAt(ctx, row.lineId, row.stationIndex - 1);
+    const shotOut = shotKeyAt(ctx, row.lineId, row.stationIndex);
     const shotLabel = (key: string | null, position: number) => {
       const r = key ? model.rowByKey.get(key) : undefined;
       if (!r || r.kind !== 'shot') return null;
       const len = model.columnByKey.get('length')?.text(r, ctx) ?? '';
-      return `${shotIdLabel(row.sectionId, position)} · ${len} m`;
+      return `${shotIdLabel(row.lineId, position)} · ${len} m`;
     };
     const issue = stationIssueLevel(ctx, row);
     // "Closes to <name>": the prose normal, the station name bold (as the chips).
@@ -84,7 +84,7 @@ export function DataHoverCard({ row }: { row: DataEntityRow }) {
     body = (
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
         <Row label={t('dataWorkspace.hover.station')}>
-          {`${rowIdLabel(row)} (${stationName(ctx, row.sectionId, row.stationIndex)})`}
+          {`${rowIdLabel(row)} (${stationName(ctx, row.lineId, row.stationIndex)})`}
         </Row>
         {name && <Row label={t('dataWorkspace.hover.name')}>{name}</Row>}
         <Row label={t('dataWorkspace.hover.xy')}>{`${text('x')} / ${text('y')} m`}</Row>
@@ -96,11 +96,11 @@ export function DataHoverCard({ row }: { row: DataEntityRow }) {
           <Row label={t('dataWorkspace.hover.merges')}>
             <span className="flex flex-wrap gap-x-2" data-testid={`data-hover-merges-${part}`}>
               {links.merges.map((m) => (
-                <span key={`${m.section_id}-${m.station_index}`}>
+                <span key={`${m.line_id}-${m.station_index}`}>
                   {goTo(
                     m,
-                    <span className="font-semibold">{stationName(ctx, m.section_id, m.station_index)}</span>,
-                    `${m.section_id}-${m.station_index}`,
+                    <span className="font-semibold">{stationName(ctx, m.line_id, m.station_index)}</span>,
+                    `${m.line_id}-${m.station_index}`,
                   )}
                 </span>
               ))}
@@ -111,15 +111,15 @@ export function DataHoverCard({ row }: { row: DataEntityRow }) {
           <Row label={t('dataWorkspace.hover.closures')}>
             <span className="flex flex-col" data-testid={`data-hover-closures-${part}`}>
               {links.closures.map((c) => (
-                <span key={`${c.closureId}-${c.partner.section_id}-${c.partner.station_index}`}>
+                <span key={`${c.closureId}-${c.partner.line_id}-${c.partner.station_index}`}>
                   {goTo(
                     c.partner,
                     <>
                       {closesTo[0]}
-                      <span className="font-semibold">{stationName(ctx, c.partner.section_id, c.partner.station_index)}</span>
+                      <span className="font-semibold">{stationName(ctx, c.partner.line_id, c.partner.station_index)}</span>
                       {closesTo[1]}
                     </>,
-                    `${c.partner.section_id}-${c.partner.station_index}`,
+                    `${c.partner.line_id}-${c.partner.station_index}`,
                   )}
                   {misclosureText(ctx, c.misclosure, c.errorPct) && (
                     <span className="ml-1.5 tabular-nums text-text-secondary">{misclosureText(ctx, c.misclosure, c.errorPct)}</span>
@@ -147,7 +147,7 @@ export function DataHoverCard({ row }: { row: DataEntityRow }) {
     const names = (people: readonly { name: string }[]) => people.map((p) => normalizeName(p.name)).join(', ');
     body = (
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
-        <Row label={t('dataWorkspace.hover.shot')}>{`${rowIdLabel(row)} (${shotName(ctx, row.sectionId, row.position)})`}</Row>
+        <Row label={t('dataWorkspace.hover.shot')}>{`${rowIdLabel(row)} (${shotName(ctx, row.lineId, row.position)})`}</Row>
         <Row label={t('dataWorkspace.hover.fromTo')}>{text('fromTo')}</Row>
         <Row label={t('dataWorkspace.columns.length')}>{text('length')}</Row>
         <Row label={t('dataWorkspace.columns.azimuth')}>{`${text('azimuth')} (${text('azimuth_in')} / ${text('azimuth_out')})`}</Row>
@@ -227,11 +227,11 @@ export function stationIssueLevel(ctx: DataModelCtx, row: Extract<DataEntityRow,
     }
   };
   consider(rowWarnings(ctx, row));
-  const sec = ctx.sectionsById.get(row.sectionId);
+  const sec = ctx.linesById.get(row.lineId);
   if (sec) {
     for (const i of [row.stationIndex - 1, row.stationIndex]) {
       if (i < 0 || i >= sec.shotCount) continue;
-      consider(ctx.warningsByShot.get(`${row.sectionId}:${ctx.data.shotIds[sec.shotOffset + i]}`) ?? []);
+      consider(ctx.warningsByShot.get(`${row.lineId}:${ctx.data.shotIds[sec.shotOffset + i]}`) ?? []);
     }
   }
   return level;

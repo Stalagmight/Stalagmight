@@ -1,6 +1,7 @@
 import { finishSpeleoSettings } from '../../utils/finishSpeleoSettings';
 import { useState, useEffect, useCallback, useRef, useMemo, useId } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import type { TFunction } from 'i18next';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
@@ -12,7 +13,7 @@ import {
   CATEGORIES,
   type SettingsCategory,
 } from './SettingsSidebar';
-import { GeneralSettings } from './settings/GeneralSettings';
+import { GeneralSettings, isGeneralConfigValid } from './settings/GeneralSettings';
 import { UnitsSettings } from './settings/UnitsSettings';
 import { GasSettings } from './settings/GasSettings';
 import { DisplaySettings } from './settings/DisplaySettings';
@@ -28,7 +29,7 @@ import type { Config } from '../../types/config';
 import {
   defaultConfig,
   getThemedDisplayDefaults,
-  getThemedSectionColorDefaults,
+  getThemedLineColorDefaults,
 } from '../../types/config';
 import type { ResolvedTheme } from '../../store/uiStore';
 import { trackDialogComplete } from '../../utils/telemetry';
@@ -105,7 +106,7 @@ export function getCategoryDefaults(
     case 'display':
       return {
         display: getThemedDisplayDefaults(resolvedTheme),
-        section_colors: getThemedSectionColorDefaults(resolvedTheme),
+        line_colors: getThemedLineColorDefaults(resolvedTheme),
       };
     case 'map':
       return {
@@ -117,6 +118,9 @@ export function getCategoryDefaults(
           shot: { ...defaultConfig.map.shot },
           snap: { ...defaultConfig.map.snap },
           animation: { ...defaultConfig.map.animation },
+          // The user's own imagery providers (and their API keys) are data,
+          // not preferences, like the DPV rig above: a reset keeps them.
+          custom_providers: (current?.map.custom_providers ?? []).map((p) => ({ ...p })),
         },
       };
     case 'validation':
@@ -189,6 +193,9 @@ function validateAllCategories(config: Config): Partial<Record<SettingsCategory,
   const errors: Partial<Record<SettingsCategory, boolean>> = {};
 
   try {
+    // General validation (shared rules, see GeneralSettings.tsx)
+    errors.general = config?.general ? !isGeneralConfigValid(config.general) : false;
+
     // Map validation - with defensive access
     const map = config?.map;
     const mapHasError = !!(
@@ -241,10 +248,11 @@ function mergeConfig(base: Config, updates: Partial<Config>): Config {
     general: { ...base.general },
     units: { ...base.units },
     display: { ...base.display },
-    section_colors: { palette: [...base.section_colors.palette] },
+    line_colors: { palette: [...base.line_colors.palette] },
     map: {
       ...base.map,
       satellite_gps_origin: { ...base.map.satellite_gps_origin },
+      custom_providers: (base.map.custom_providers ?? []).map((p) => ({ ...p })),
       controls: { ...base.map.controls },
       station: { ...base.map.station },
       shot: { ...base.map.shot },
@@ -287,8 +295,8 @@ function mergeConfig(base: Config, updates: Partial<Config>): Config {
   if (updates.display) {
     result.display = { ...result.display, ...updates.display };
   }
-  if (updates.section_colors) {
-    result.section_colors = { ...result.section_colors, ...updates.section_colors };
+  if (updates.line_colors) {
+    result.line_colors = { ...result.line_colors, ...updates.line_colors };
   }
   if (updates.map) {
     result.map = {
@@ -393,7 +401,9 @@ export default function SettingsDialog() {
   const resolvedTheme = useUIStore((s) => s.resolvedTheme);
   const setThemePreview = useUIStore((s) => s.setThemePreview);
   const setSyntacticHighlightPreview = useUIStore((s) => s.setSyntacticHighlightPreview);
-  const { config, updateConfig } = useProjectStore();
+  const { config, updateConfig } = useProjectStore(
+    useShallow((s) => ({ config: s.config, updateConfig: s.updateConfig })),
+  );
 
   // Credential drafts are transient and are never applied by Settings Save.
   const clearPendingAuth = useSpeleoStore((s) => s.clearPendingAuth);

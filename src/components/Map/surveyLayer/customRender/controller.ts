@@ -15,9 +15,9 @@
  * removes the dead layer and calls `onFatal(reason)` so the app surfaces an error
  * state (a toast) rather than falling back to stock.
  *
- * Hit-testing does NOT depend on the stock layers: candidate-section discovery
- * runs against the SoA geometry index (SurveyLayer.hitCandidateSections ->
- * geometryIndex.sectionsIntersectingBox), so hiding the stock layers leaves
+ * Hit-testing does NOT depend on the stock layers: candidate-line discovery
+ * runs against the SoA geometry index (SurveyLayer.hitCandidateLines ->
+ * geometryIndex.linesIntersectingBox), so hiding the stock layers leaves
  * hover / select / station+segment move fully working. Labels, overlays, and
  * the vector-tile publish path are likewise untouched.
  */
@@ -39,21 +39,34 @@ import {
   buildCircleBuffers,
   computeLineDim,
   computeCircleDim,
-  recomputeLineSection,
+  recomputeLineShots,
   recomputeStation,
-  recomputeSectionAllReference,
+  recomputeLineAllReference,
   writeCircleDrawOrder,
   writeLineDrawOrder,
+  activeStationSeverity,
+  compactCircleSeverity,
   recomputeLineColors,
   recomputeCircleColors,
   type StationRel,
   type CustomRenderExclusion,
-  type LineSectionInputs,
+  type LineShotInputs,
   type CircleStationInputs,
 } from './tessellate';
 import { makeColorResolvers } from './colorResolvers';
 import { makePreviewResolvers, segmentShotOrder, writePreviewColors } from './previewResolvers';
-import { planIncrementalUpdate, planColorOnlyUpdate, coalesceVertexRuns } from './incremental';
+import {
+  planIncrementalUpdate,
+  planColorOnlyUpdate,
+  coalesceVertexRuns,
+  sameGpsOrigin,
+  sameColorGlobals,
+} from './incremental';
+import {
+  EMPTY_HIDDEN_LINES,
+  diffHiddenLineIds,
+  applyHiddenLinesToBuffers,
+} from './visibilityMask';
 import { SurveyCustomLayer, type CustomRenderData } from './surveyCustomLayer';
 import {
   highlightSizeMul,
@@ -123,7 +136,7 @@ export interface CustomSyncParams {
   stationRadiusPx: number;
   stationStrokePx: number;
   /** Configured highlight sizes (C2), absolute CSS px. When present they drive
-   *  the shot line + station radius bump for a hovered / selected section via
+   *  the shot line + station radius bump for a hovered / selected line via
    *  ratios over the base size; absent = the historical 2x/1.5x (shot) and
    *  1.5x/1.25x (station) defaults. Independent config keys `map.shot.hover_width`
    *  / `selection_width` + `map.station.hover_radius` / `selection_radius`. */
@@ -134,16 +147,69 @@ export interface CustomSyncParams {
   /** Features to omit from the buffers, mirroring the stock bulk layers'
    *  move-drag setFilter exclusions. Absent / undefined = draw everything. */
   exclude?: CustomRenderExclusion | undefined;
+  /** Lines hidden by hidden Sections. Evaluated as a visibility
+   *  mask via `a_hide` over shared uncompacted geometry buffers so toggling a
+   *  section updates only the changed lines' hide vertex ranges via
+   *  `gl.bufferSubData` instead of compacting `SurveyData` or rebuilding GPU
+   *  buffers. Absent / empty = all lines visible. */
+  hiddenLineIds?: ReadonlySet<number> | undefined;
+}
+
+/** Precomputed projection + lookup products cached on the geometry controller,
+ *  shared with `SurveyLabelController` so label rebuilds skip re-scanning and
+ *  re-projecting the whole survey when the geometry did not change. */
+export interface CachedCustomGeometry {
+  anchorX: number;
+  anchorY: number;
+  stationRel: StationRel;
+  lookup: Map<number, Map<number, number>>;
+  allReference: Float32Array;
+  /** Per-line anchor-relative mercator AABB `[minX, minY, maxX, maxY]` in
+   *  `surveyData.lines` declaration order (4 floats per line). */
+  lineBounds: Float32Array;
+  /** Line id -> declaration index in `surveyData.lines` (indexes `lineBounds`). */
+  lineIdxById: ReadonlyMap<number, number>;
+  /** Per-line `[segStart, segCount]` from `LineBuffers.lineRanges` so label
+   *  ordinal accounting can skip off-viewport lines in O(1). */
+  lineRanges: Uint32Array;
+}
+
+/** Write line `si`'s anchor-relative mercator station AABB into `bounds[si*4..]`. */
+function writeLineBounds(
+  bounds: Float32Array,
+  si: number,
+  inner: ReadonlyMap<number, number> | undefined,
+  stationRel: StationRel,
+): void {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  if (inner) {
+    for (const g of inner.values()) {
+      const x = stationRel[g * 2]!;
+      const y = stationRel[g * 2 + 1]!;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  const o = si * 4;
+  bounds[o] = minX;
+  bounds[o + 1] = minY;
+  bounds[o + 2] = maxX;
+  bounds[o + 3] = maxY;
 }
 
 export type { CustomRenderExclusion } from './tessellate';
 
 /**
  * Current dimming set mirroring the stock move-tool paint state (#customRender).
- * `anchoredSectionIds` dims every station + shot of those sections (move-segment,
- * SurveyLayer.setAnchoredSections); the immovable `featureId` sets dim specific
+ * `anchoredLineIds` dims every station + shot of those lines (move-segment,
+ * SurveyLayer.setAnchoredLines); the immovable `featureId` sets dim specific
  * stations / shots (move-station / move-shot, SurveyLayer.setImmovableFeatures).
- * `featureId = sectionId * FEATURE_ID_STRIDE + stationIndex | shotId`, matching
+ * `featureId = lineId * FEATURE_ID_STRIDE + stationIndex | shotId`, matching
  * the stock layers' `['get','featureId']` matching. Held on the controller so a
  * layer re-create (re-enable / re-sync) re-applies it during the next build.
  *
@@ -152,7 +218,7 @@ export type { CustomRenderExclusion } from './tessellate';
  * anchored/immovable dim (1.0) - full dim wins on overlap (see {@link dimPredicates}).
  */
 export interface CustomDimState {
-  anchoredSectionIds: ReadonlySet<number>;
+  anchoredLineIds: ReadonlySet<number>;
   immovableStationFeatureIds: ReadonlySet<number>;
   immovableShotFeatureIds: ReadonlySet<number>;
   gasDimStationFeatureIds: ReadonlySet<number>;
@@ -171,7 +237,7 @@ export interface CustomDimState {
 const EMPTY_FEATURE_SET: ReadonlySet<number> = new Set<number>();
 
 const EMPTY_DIM: CustomDimState = {
-  anchoredSectionIds: EMPTY_FEATURE_SET,
+  anchoredLineIds: EMPTY_FEATURE_SET,
   immovableStationFeatureIds: EMPTY_FEATURE_SET,
   immovableShotFeatureIds: EMPTY_FEATURE_SET,
   gasDimStationFeatureIds: EMPTY_FEATURE_SET,
@@ -189,7 +255,7 @@ export const GAS_DIM_LEVEL = 0.5;
  *  shared by the geometry `setDimming` and label `setDimming` calls SurveyLayer
  *  pushes the SAME state to. */
 export function buildCustomDimState(
-  anchoredSectionIds: ReadonlySet<number>,
+  anchoredLineIds: ReadonlySet<number>,
   immovableStationFeatureIds: ReadonlySet<number>,
   immovableShotFeatureIds: ReadonlySet<number>,
   gasReachMode: boolean,
@@ -197,7 +263,7 @@ export function buildCustomDimState(
   planIdleDim = false,
 ): CustomDimState {
   return {
-    anchoredSectionIds, immovableStationFeatureIds, immovableShotFeatureIds,
+    anchoredLineIds, immovableStationFeatureIds, immovableShotFeatureIds,
     gasDimStationFeatureIds: gasReachMode ? gasBeyondReachFeatureIds(gasReachState?.stations) : EMPTY_FEATURE_SET,
     gasDimShotFeatureIds: gasReachMode ? gasBeyondReachFeatureIds(gasReachState?.shots) : EMPTY_FEATURE_SET,
     planIdleDim,
@@ -208,7 +274,7 @@ export function buildCustomDimState(
 const EMPTY_EXCLUSION: CustomRenderExclusion = {};
 
 /** Emphasis levels stored in the per-vertex highlight flag, mirroring the stock
- *  feature-state bumps. Hover wins over selection when a section is in both
+ *  feature-state bumps. Hover wins over selection when a line is in both
  *  (matches the stock paint case order: `hover` before `selected`). */
 const HIGHLIGHT_HOVER = 2;
 const HIGHLIGHT_SELECT = 1;
@@ -254,21 +320,28 @@ export class SurveyCustomController {
    *  per-vertex hide flag over the FULL buffers instead of omitting features (a
    *  rebuild), and re-applied on every build so a mid-drag flush stays hidden. */
   private hideState: CustomRenderExclusion = EMPTY_EXCLUSION;
-  /** The three section-emphasis sources, merged per section into a highlight
+  /** Lines hidden by hidden Sections, applied via the same
+   *  per-vertex `a_hide` attribute as drag-hide so both compose cleanly without
+   *  compacting `SurveyData` or rebuilding buffers. */
+  private sectionHiddenLines: ReadonlySet<number> = EMPTY_HIDDEN_LINES;
+  /** Line id -> declaration index in `lastSurveyData.lines`, for O(1) lookup of
+   *  changed lines' vertex ranges in `lineBufs.lineRanges`. */
+  private lineIdxById: Map<number, number> | null = null;
+  /** The three line-emphasis sources, merged per line into a highlight
    *  LEVEL (hover 2 > selection 1 > none 0) applied as the per-vertex highlight
    *  flag and re-applied on every build so a mid-interaction flush stays
    *  emphasized. `segmentHoverState` is the Move-Segment connected set
-   *  (setHighlight); `sectionHoverState` is single-section / panel-row hover
-   *  (setSectionHover); `sectionSelectState` is the selected section
-   *  (setSectionSelect). Hover (segment or section) both map to level 2, matching
+   *  (setHighlight); `lineHoverState` is single-line / panel-row hover
+   *  (setLineHover); `lineSelectState` is the selected line
+   *  (setLineSelect). Hover (segment or line) both map to level 2, matching
    *  the stock `hover` feature-state; selection maps to level 1 (stock
-   *  `selected`). Anchored sections are excluded from segment-hover upstream. */
+   *  `selected`). Anchored lines are excluded from segment-hover upstream. */
   private segmentHoverState: ReadonlySet<number> = EMPTY_FEATURE_SET;
-  private sectionHoverState: ReadonlySet<number> = EMPTY_FEATURE_SET;
-  private sectionSelectState: ReadonlySet<number> = EMPTY_FEATURE_SET;
-  /** The section drawn above every rank (the selection's; see
-   *  {@link setRaisedSection}), or null. Re-applied on every build. */
-  private raisedSectionId: number | null = null;
+  private lineHoverState: ReadonlySet<number> = EMPTY_FEATURE_SET;
+  private lineSelectState: ReadonlySet<number> = EMPTY_FEATURE_SET;
+  /** The line drawn above every rank (the selection's; see
+   *  {@link setRaisedLine}), or null. Re-applied on every build. */
+  private raisedLineId: number | null = null;
   /** Cached build products backing the cheap dim-only refresh (setDimming),
    *  the drag hide refresh (setDragHide), and the incremental edit path: the
    *  last CustomRenderData (its per-vertex arrays are rewritten in place) plus
@@ -284,6 +357,7 @@ export class SurveyCustomController {
   private previewOrder: { data: CustomRenderData; order: Uint32Array } | null = null;
   private lastStationRel: StationRel | null = null;
   private lastAllReference: Float32Array | null = null;
+  private lastLineBounds: Float32Array | null = null;
 
   constructor(
     map: MaplibreMap,
@@ -309,26 +383,72 @@ export class SurveyCustomController {
     // A disposed (unmounted) or fatal (dead GL) controller never rebuilds.
     if (this.disposed || this.fatal) return;
     const prevParams = this.lastParams;
+    const prevHidden = this.sectionHiddenLines;
+    const nextHidden = params.hiddenLineIds ?? EMPTY_HIDDEN_LINES;
     this.lastParams = params;
-    // Fast paths (active layer + a prior snapshot to diff against): a geometry
-    // edit that left the SoA layout unchanged re-emits just the changed sections;
-    // a pure global recolor (overlay / theme / depth-mode toggle) with unchanged
-    // geometry re-uploads just the two color buffers. Either beats a full rebuild.
+    this.sectionHiddenLines = nextHidden;
+    // Fast paths (active layer + a prior snapshot to diff against):
+    //  0. Pure visibility / size-only / no-op sync on identical SurveyData:
+    //     skip O(N) layout/anchor/coord scans and sub-upload only the changed
+    //     lines' `a_hide` ranges.
+    //  1. Incremental edit: re-emit only the changed lines' vertex ranges.
+    //  2. Color-only global recolor: re-upload only the color buffers.
+    // Either beats a full rebuild.
     if (this.active && this.layer && prevParams) {
       if (this.previewed) {
         // A preview left approximate colours behind: recolour exactly (or, if the
         // geometry moved under the preview, fall through to a full build).
         this.previewed = false;
-        if (this.tryColorOnly(prevParams, params, true)) return;
+        if (this.tryColorOnly(prevParams, params, true)) {
+          this.applySectionHideDelta(prevHidden, nextHidden);
+          return;
+        }
       } else {
-        if (this.tryIncremental(prevParams, params)) return;
-        if (this.tryColorOnly(prevParams, params)) return;
+        if (this.tryVisibilityOnly(prevParams, params, prevHidden, nextHidden)) return;
+        if (this.tryIncremental(prevParams, params)) {
+          this.applySectionHideDelta(prevHidden, nextHidden);
+          return;
+        }
+        if (this.tryColorOnly(prevParams, params)) {
+          this.applySectionHideDelta(prevHidden, nextHidden);
+          return;
+        }
       }
     }
     this.previewed = false;
     const data = this.build(params);
     if (!this.active) this.enable(data);
     else this.layer?.update(data);
+  }
+
+  /**
+   * Read-only view of the controller's cached projection + lookup products when
+   * they match `(surveyData, gpsOrigin)`, so `SurveyLabelController` can reuse
+   * them without re-scanning and re-projecting the whole survey.
+   */
+  getCachedGeometry(surveyData: SurveyData, gpsOrigin: GpsOrigin | null): CachedCustomGeometry | null {
+    if (
+      !this.lastData ||
+      !this.lastStationRel ||
+      !this.lastLookup ||
+      !this.lastAllReference ||
+      !this.lastLineBounds ||
+      !this.lineIdxById ||
+      this.lastSurveyData !== surveyData ||
+      !sameGpsOrigin(this.lastParams?.gpsOrigin ?? null, gpsOrigin)
+    ) {
+      return null;
+    }
+    return {
+      anchorX: this.lastData.anchorX,
+      anchorY: this.lastData.anchorY,
+      stationRel: this.lastStationRel,
+      lookup: this.lastLookup,
+      allReference: this.lastAllReference,
+      lineBounds: this.lastLineBounds,
+      lineIdxById: this.lineIdxById,
+      lineRanges: this.lastData.line.lineRanges,
+    };
   }
 
   /** Mirror setShowShots: show/hide the custom-rendered shots. Cheap - flips a
@@ -545,7 +665,7 @@ export class SurveyCustomController {
     const dims = this.hasDimming() ? this.dimPredicates(surveyData) : null;
     const hides = this.hasHide() ? this.hidePredicates(surveyData) : null;
     const highlights = this.hasHighlight() ? this.highlightPredicates(surveyData) : null;
-    const line = buildLineBuffers(
+    const lineBufs = buildLineBuffers(
       surveyData, stationRel, lookup, res.colorForShot, params.exclude,
       res.useDepthEndpoints ? res.colorForShotEndpoints : undefined,
       dims?.dimForShot, hides?.hideForShot, highlights?.highlightForShot,
@@ -556,37 +676,45 @@ export class SurveyCustomController {
     );
 
     const raised = this.raisedFlags(surveyData, lookup, params.exclude);
-    if (raised) {
-      writeLineDrawOrder(line, raised.line);
-      writeCircleDrawOrder(circle, raised.circle);
-    }
+    const circleSeverity = this.circleSeverityScores(surveyData, colorCtx, params.exclude);
+    if (raised) writeLineDrawOrder(lineBufs, raised.line);
+    if (raised || circleSeverity) writeCircleDrawOrder(circle, raised?.circle, circleSeverity);
 
-    const data: CustomRenderData = { anchorX, anchorY, line, circle, ...this.sizeFields(params) };
+    const data: CustomRenderData = { anchorX, anchorY, line: lineBufs, circle, ...this.sizeFields(params) };
 
-    const totalBytes = line.byteLength + circle.byteLength;
+    const totalBytes = lineBufs.byteLength + circle.byteLength;
     debugLog('[customRender] build', {
       ms: +(performance.now() - t0).toFixed(1),
-      shotSegments: line.segmentCount,
+      shotSegments: lineBufs.segmentCount,
       stations: circle.stationCount,
-      lineMB: +(line.byteLength / 1048576).toFixed(2),
+      lineMB: +(lineBufs.byteLength / 1048576).toFixed(2),
       circleMB: +(circle.byteLength / 1048576).toFixed(2),
       totalMB: +(totalBytes / 1048576).toFixed(2),
     });
-    // Cache products so setDimming / setDragHide / the incremental edit path can
-    // recompute just the affected arrays in place.
+    // Cache products so setDimming / setDragHide / visibility-mask / incremental
+    // paths can recompute just the affected arrays in place.
+    const lineIdxById = new Map<number, number>();
+    const lineBounds = new Float32Array(surveyData.lines.length * 4);
+    for (let i = 0; i < surveyData.lines.length; i++) {
+      const id = surveyData.lines[i]!.id;
+      lineIdxById.set(id, i);
+      writeLineBounds(lineBounds, i, lookup.get(id), stationRel);
+    }
     this.lastData = data;
     this.lastLookup = lookup;
     this.lastSurveyData = surveyData;
     this.lastStationRel = stationRel;
     this.lastAllReference = allReference;
+    this.lineIdxById = lineIdxById;
+    this.lastLineBounds = lineBounds;
     return data;
   }
 
-  /** True when some anchored section, immovable feature, gas-dim feature, or the
+  /** True when some anchored line, immovable feature, gas-dim feature, or the
    *  plan-idle tint is currently set. */
   private hasDimming(): boolean {
     return (
-      this.dimState.anchoredSectionIds.size > 0 ||
+      this.dimState.anchoredLineIds.size > 0 ||
       this.dimState.immovableStationFeatureIds.size > 0 ||
       this.dimState.immovableShotFeatureIds.size > 0 ||
       this.dimState.gasDimStationFeatureIds.size > 0 ||
@@ -596,24 +724,24 @@ export class SurveyCustomController {
   }
 
   /** Per-station / per-shot dim LEVEL predicates for the current {@link dimState}:
-   *  a feature dims fully (1) when its section is anchored OR its featureId is
+   *  a feature dims fully (1) when its line is anchored OR its featureId is
    *  immovable; else it dims at {@link GAS_DIM_LEVEL} (0.5) when its featureId is
    *  beyond the active gas-reach budget OR the plan-idle tint (#395 revision) is
    *  on (every feature dims) - full dim wins on overlap either way. */
   private dimPredicates(surveyData: SurveyData): {
     dimForStation: (g: number) => number;
-    dimForShot: (globalShotIdx: number, sectionId: number) => number;
+    dimForShot: (globalShotIdx: number, lineId: number) => number;
   } {
     const {
-      anchoredSectionIds, immovableStationFeatureIds, immovableShotFeatureIds,
+      anchoredLineIds, immovableStationFeatureIds, immovableShotFeatureIds,
       gasDimStationFeatureIds, gasDimShotFeatureIds, planIdleDim,
     } = this.dimState;
     return {
       dimForStation: (g: number): number => {
-        const sid = surveyData.stationSectionIds[g]!;
+        const sid = surveyData.stationLineIds[g]!;
         const fid = sid * FEATURE_ID_STRIDE + surveyData.stationIndices[g]!;
         if (
-          anchoredSectionIds.has(sid) ||
+          anchoredLineIds.has(sid) ||
           (immovableStationFeatureIds.size > 0 && immovableStationFeatureIds.has(fid))
         ) {
           return 1;
@@ -621,10 +749,10 @@ export class SurveyCustomController {
         const gasDim = gasDimStationFeatureIds.size > 0 && gasDimStationFeatureIds.has(fid);
         return gasDim || planIdleDim ? GAS_DIM_LEVEL : 0;
       },
-      dimForShot: (globalShotIdx: number, sectionId: number): number => {
-        const fid = sectionId * FEATURE_ID_STRIDE + surveyData.shotIds[globalShotIdx]!;
+      dimForShot: (globalShotIdx: number, lineId: number): number => {
+        const fid = lineId * FEATURE_ID_STRIDE + surveyData.shotIds[globalShotIdx]!;
         if (
-          anchoredSectionIds.has(sectionId) ||
+          anchoredLineIds.has(lineId) ||
           (immovableShotFeatureIds.size > 0 && immovableShotFeatureIds.has(fid))
         ) {
           return 1;
@@ -636,61 +764,73 @@ export class SurveyCustomController {
   }
 
   /** True when a drag is hiding some feature (drag active). */
-  private hasHide(): boolean {
+  private hasDragHide(): boolean {
     return (
-      (this.hideState.sectionIds?.size ?? 0) > 0 ||
+      (this.hideState.lineIds?.size ?? 0) > 0 ||
       (this.hideState.stationGlobalIndices?.size ?? 0) > 0 ||
       (this.hideState.shotGlobalIndices?.size ?? 0) > 0
     );
   }
 
-  /** Per-station / per-shot hide predicates for the current {@link hideState}:
-   *  a feature hides when its section, its global station index, or its global
-   *  shot index is in the drag-exclusion set. Mirrors the build-time exclusion
-   *  skip so a marked vertex collapses exactly where an omitted one would vanish. */
+  /** True when either a hidden Section or an active drag is hiding features. */
+  private hasHide(): boolean {
+    return this.sectionHiddenLines.size > 0 || this.hasDragHide();
+  }
+
+  /** Per-station / per-shot hide predicates combining hidden Sections and the
+   *  active drag-exclusion set: a feature hides when its line is section-hidden
+   *  OR its line / global station index / global shot index is drag-excluded. */
   private hidePredicates(surveyData: SurveyData): {
     hideForStation: (g: number) => boolean;
-    hideForShot: (globalShotIdx: number, sectionId: number) => boolean;
+    hideForShot: (globalShotIdx: number, lineId: number) => boolean;
   } {
-    const { sectionIds, stationGlobalIndices, shotGlobalIndices } = this.hideState;
+    const { lineIds, stationGlobalIndices, shotGlobalIndices } = this.hideState;
+    const sectionHidden = this.sectionHiddenLines;
     return {
-      hideForStation: (g: number): boolean =>
-        stationGlobalIndices?.has(g) === true ||
-        sectionIds?.has(surveyData.stationSectionIds[g]!) === true,
-      hideForShot: (globalShotIdx: number, sectionId: number): boolean =>
-        shotGlobalIndices?.has(globalShotIdx) === true || sectionIds?.has(sectionId) === true,
+      hideForStation: (g: number): boolean => {
+        const sid = surveyData.stationLineIds[g]!;
+        return (
+          sectionHidden.has(sid) ||
+          stationGlobalIndices?.has(g) === true ||
+          lineIds?.has(sid) === true
+        );
+      },
+      hideForShot: (globalShotIdx: number, lineId: number): boolean =>
+        sectionHidden.has(lineId) ||
+        shotGlobalIndices?.has(globalShotIdx) === true ||
+        lineIds?.has(lineId) === true,
     };
   }
 
-  /** True when any emphasis source has a section (hover / selection active). */
+  /** True when any emphasis source has a line (hover / selection active). */
   private hasHighlight(): boolean {
     return (
       this.segmentHoverState.size > 0 ||
-      this.sectionHoverState.size > 0 ||
-      this.sectionSelectState.size > 0
+      this.lineHoverState.size > 0 ||
+      this.lineSelectState.size > 0
     );
   }
 
-  /** Merged emphasis level for one section: hover (2) if in either hover source,
+  /** Merged emphasis level for one line: hover (2) if in either hover source,
    *  else selection (1) if selected, else none (0). Hover wins over selection,
    *  matching the stock paint case order (`hover` before `selected`). */
-  private highlightLevel(sectionId: number): number {
-    if (this.segmentHoverState.has(sectionId) || this.sectionHoverState.has(sectionId)) {
+  private highlightLevel(lineId: number): number {
+    if (this.segmentHoverState.has(lineId) || this.lineHoverState.has(lineId)) {
       return HIGHLIGHT_HOVER;
     }
-    if (this.sectionSelectState.has(sectionId)) return HIGHLIGHT_SELECT;
+    if (this.lineSelectState.has(lineId)) return HIGHLIGHT_SELECT;
     return HIGHLIGHT_NONE;
   }
 
   /**
    * The size multiplier the circle shader draws a station marker at (radius and
-   * stroke both scale by it): a hovered / selected section's markers take the
+   * stroke both scale by it): a hovered / selected line's markers take the
    * configured highlight size, which wins over the zero-datum 2x, else 1 - the
    * `sizeMul` choice in the circle vertex shader (`shaders.ts`). The station
    * pick sizes the drawn disc with it (`SurveyGeometryIndex.nearestStation`).
    */
-  stationSizeMul(sectionId: number, zeroDatum: boolean): number {
-    const level = this.highlightLevel(sectionId);
+  stationSizeMul(lineId: number, zeroDatum: boolean): number {
+    const level = this.highlightLevel(lineId);
     const d = this.lastData;
     if (level === HIGHLIGHT_HOVER && d) return d.circleHoverSizeMul;
     if (level === HIGHLIGHT_SELECT && d) return d.circleSelectSizeMul;
@@ -698,13 +838,13 @@ export class SurveyCustomController {
   }
 
   /**
-   * The width multiplier the line shader draws a section's shots at: the
-   * configured hover / selection width of a highlighted section, else 1 (the
+   * The width multiplier the line shader draws a line's shots at: the
+   * configured hover / selection width of a highlighted line, else 1 (the
    * `widthMul` choice in the line vertex shader). The shot pick sizes the drawn
    * line with it (`SurveyGeometryIndex.nearestShot`).
    */
-  shotWidthMul(sectionId: number): number {
-    const level = this.highlightLevel(sectionId);
+  shotWidthMul(lineId: number): number {
+    const level = this.highlightLevel(lineId);
     const d = this.lastData;
     if (level === HIGHLIGHT_HOVER && d) return d.lineHoverWidthMul;
     if (level === HIGHLIGHT_SELECT && d) return d.lineSelectWidthMul;
@@ -712,21 +852,21 @@ export class SurveyCustomController {
   }
 
   /** Per-station / per-shot highlight predicates resolving the merged emphasis
-   *  level for a feature's section (0 none, 1 selection, 2 hover). */
+   *  level for a feature's line (0 none, 1 selection, 2 hover). */
   private highlightPredicates(surveyData: SurveyData): {
     highlightForStation: (g: number) => number;
-    highlightForShot: (globalShotIdx: number, sectionId: number) => number;
+    highlightForShot: (globalShotIdx: number, lineId: number) => number;
   } {
     return {
       highlightForStation: (g: number): number =>
-        this.highlightLevel(surveyData.stationSectionIds[g]!),
-      highlightForShot: (_globalShotIdx: number, sectionId: number): number =>
-        this.highlightLevel(sectionId),
+        this.highlightLevel(surveyData.stationLineIds[g]!),
+      highlightForShot: (_globalShotIdx: number, lineId: number): number =>
+        this.highlightLevel(lineId),
     };
   }
 
   /**
-   * Update the anchored / immovable dim set (SurveyLayer.setAnchoredSections /
+   * Update the anchored / immovable dim set (SurveyLayer.setAnchoredLines /
    * setImmovableFeatures). Rare (fires on move-tool activation, not per frame),
    * so it takes the cheap path: recompute ONLY the two per-vertex dim arrays
    * from the cached SoA + exclusion and re-upload just those GPU buffers, no
@@ -765,14 +905,15 @@ export class SurveyCustomController {
       return;
     }
     const survey = this.lastSurveyData;
-    // The live drag path never uses a build-time exclusion, so the hide arrays
-    // span the full (uncompacted) buffers; computeLine/CircleDim double as the
-    // per-vertex flag builders for any predicate.
-    const lineHide = this.hasHide()
-      ? computeLineDim(survey, this.lastLookup, this.hidePredicates(survey).hideForShot)
+    const exclude = this.lastParams?.exclude;
+    // Combine section-hidden lines with drag-hide so ending a drag never
+    // unhides hidden Sections.
+    const hides = this.hasHide() ? this.hidePredicates(survey) : null;
+    const lineHide = hides
+      ? computeLineDim(survey, this.lastLookup, hides.hideForShot, exclude)
       : new Float32Array(this.lastData.line.vertexCount);
-    const circleHide = this.hasHide()
-      ? computeCircleDim(survey, this.hidePredicates(survey).hideForStation)
+    const circleHide = hides
+      ? computeCircleDim(survey, hides.hideForStation, exclude)
       : new Float32Array(this.lastData.circle.vertexCount);
     this.lastData.line.hide = lineHide;
     this.lastData.circle.hide = circleHide;
@@ -781,80 +922,182 @@ export class SurveyCustomController {
   }
 
   /**
+   * Fast path when `SurveyData` identity, GPS origin, and color globals are
+   * all unchanged (e.g. hiding/showing a Section, temporary reveal on click,
+   * or a style-size update). Avoids the O(N) layout/anchor/coord scans of
+   * `planIncrementalUpdate` and sub-uploads only the changed lines' `a_hide`
+   * ranges via `gl.bufferSubData`.
+   */
+  private tryVisibilityOnly(
+    prevParams: CustomSyncParams,
+    params: CustomSyncParams,
+    prevHidden: ReadonlySet<number>,
+    nextHidden: ReadonlySet<number>,
+  ): boolean {
+    if (!this.lastData || !this.layer || !this.lastSurveyData) return false;
+    if (prevParams.exclude || params.exclude) return false;
+    if (params.surveyData !== this.lastSurveyData) return false;
+    if (!sameGpsOrigin(prevParams.gpsOrigin, params.gpsOrigin)) return false;
+    if (!sameColorGlobals(prevParams.colorCtx, params.colorCtx)) return false;
+
+    const sizes = this.sizeFields(params);
+    const sizeChanged =
+      this.lastData.lineHalfWidthPx !== sizes.lineHalfWidthPx ||
+      this.lastData.circleRadiusPx !== sizes.circleRadiusPx ||
+      this.lastData.circleStrokePx !== sizes.circleStrokePx ||
+      this.lastData.aaPx !== sizes.aaPx ||
+      this.lastData.lineHoverWidthMul !== sizes.lineHoverWidthMul ||
+      this.lastData.lineSelectWidthMul !== sizes.lineSelectWidthMul ||
+      this.lastData.circleHoverSizeMul !== sizes.circleHoverSizeMul ||
+      this.lastData.circleSelectSizeMul !== sizes.circleSelectSizeMul;
+    if (sizeChanged) Object.assign(this.lastData, sizes);
+
+    const hideChanged = this.applySectionHideDelta(prevHidden, nextHidden);
+    if (sizeChanged && !hideChanged) this.map.triggerRepaint();
+    return true;
+  }
+
+  /**
+   * Patch and sub-upload ONLY the `a_hide` vertex ranges for lines whose
+   * hidden state flipped between `prevHidden` and `nextHidden`. Returns true
+   * when any GPU hide upload was performed.
+   */
+  private applySectionHideDelta(
+    prevHidden: ReadonlySet<number>,
+    nextHidden: ReadonlySet<number>,
+  ): boolean {
+    const changed = diffHiddenLineIds(prevHidden, nextHidden);
+    if (changed.length === 0) return false;
+    const layer = this.layer;
+    const data = this.lastData;
+    const lookup = this.lastLookup;
+    const survey = this.lastSurveyData;
+    const lineIdxById = this.lineIdxById;
+    if (!this.active || !layer || !data || !lookup || !survey || !lineIdxById) return false;
+    if (this.lastParams?.exclude) return false;
+
+    const hasDrag = this.hasDragHide();
+    const { hideForShot, hideForStation } = this.hidePredicates(survey);
+    const delta = applyHiddenLinesToBuffers(
+      changed,
+      nextHidden,
+      survey,
+      lineIdxById,
+      lookup,
+      data.line,
+      data.circle,
+      hasDrag,
+      hideForShot,
+      hideForStation,
+    );
+    if (!delta.anyChanged) return false;
+
+    if (delta.lineRuns === null || delta.circleRuns === null) {
+      // Many fragmented lines changed: one full hide upload beats dozens of
+      // tiny sub-uploads.
+      layer.updateHide(data.line.hide, data.circle.hide);
+    } else {
+      for (const [vStart, vCount] of delta.lineRuns) {
+        layer.uploadLineHideRange(vStart, vCount);
+      }
+      for (const [vStart, vCount] of delta.circleRuns) {
+        layer.uploadCircleHideRange(vStart, vCount);
+      }
+    }
+    this.map.triggerRepaint();
+    return true;
+  }
+
+  /**
    * Emphasize the hovered connected segment (SurveyLayer.setHoveredSegment for
    * the Move Segment tool) at hover level. Pass an empty array to clear (hover
    * leaves geometry / drag begins). See {@link refreshHighlight}.
    */
-  setHighlight(sectionIds: readonly number[]): void {
-    this.segmentHoverState = sectionIds.length > 0 ? new Set(sectionIds) : EMPTY_FEATURE_SET;
+  setHighlight(lineIds: readonly number[]): void {
+    this.segmentHoverState = lineIds.length > 0 ? new Set(lineIds) : EMPTY_FEATURE_SET;
     this.refreshHighlight();
   }
 
   /**
-   * Emphasize the single hovered / panel-row-hovered section at hover level
-   * (SurveyLayer.setHoveredSection). Empty array clears. The stock renderer used
+   * Emphasize the single hovered / panel-row-hovered line at hover level
+   * (SurveyLayer.setHoveredLine). Empty array clears. The stock renderer used
    * the same `hover` feature-state the Move-Segment set does, so both feed the
    * hover level here. See {@link refreshHighlight}.
    */
-  setSectionHover(sectionIds: readonly number[]): void {
-    this.sectionHoverState = sectionIds.length > 0 ? new Set(sectionIds) : EMPTY_FEATURE_SET;
+  setLineHover(lineIds: readonly number[]): void {
+    this.lineHoverState = lineIds.length > 0 ? new Set(lineIds) : EMPTY_FEATURE_SET;
     this.refreshHighlight();
   }
 
   /**
-   * Emphasize the selected section at the (smaller) selection level
-   * (SurveyLayer.setSelectedSection). Empty array clears. When a section is both
+   * Emphasize the selected line at the (smaller) selection level
+   * (SurveyLayer.setSelectedLine). Empty array clears. When a line is both
    * selected and hovered the merge yields hover level (hover wins). See
    * {@link refreshHighlight}.
    */
-  setSectionSelect(sectionIds: readonly number[]): void {
-    this.sectionSelectState = sectionIds.length > 0 ? new Set(sectionIds) : EMPTY_FEATURE_SET;
+  setLineSelect(lineIds: readonly number[]): void {
+    this.lineSelectState = lineIds.length > 0 ? new Set(lineIds) : EMPTY_FEATURE_SET;
     this.refreshHighlight();
   }
 
-  /** Clear every emphasis source (segment hover, section hover, selection) in one
+  /** Clear every emphasis source (segment hover, line hover, selection) in one
    *  refresh. Cheaper + clearer than three empty setters at a clear-all site. */
   clearHighlights(): void {
     this.segmentHoverState = EMPTY_FEATURE_SET;
-    this.sectionHoverState = EMPTY_FEATURE_SET;
-    this.sectionSelectState = EMPTY_FEATURE_SET;
+    this.lineHoverState = EMPTY_FEATURE_SET;
+    this.lineSelectState = EMPTY_FEATURE_SET;
     this.refreshHighlight();
   }
 
   /**
-   * Draw one section's lines and markers above every other section, whatever
-   * their kinds (null: none). SurveyLayer raises the selection's section - the
-   * selected section, or the section of the selected station or shot - so the
+   * Draw one line's shots and markers above every other line, whatever
+   * their kinds (null: none). SurveyLayer raises the selection's line - the
+   * selected line, or the line of the selected station or shot - so the
    * whole of it shows where it runs over the real line; the hit test gives it
-   * the click there too (`ResolveOptions.raisedSectionId`). Only the two index
+   * the click there too (`ResolveOptions.raisedLineId`). Only the two index
    * buffers change: they are rewritten and re-uploaded when an order moved.
    * State is stored regardless, so the next build reproduces it.
    */
-  setRaisedSection(sectionId: number | null): void {
-    if (this.raisedSectionId === sectionId) return;
-    this.raisedSectionId = sectionId;
+  setRaisedLine(lineId: number | null): void {
+    if (this.raisedLineId === lineId) return;
+    this.raisedLineId = lineId;
     const { layer, lastData, lastLookup, lastSurveyData } = this;
     if (!this.active || !layer || !lastData || !lastLookup || !lastSurveyData) return;
     const raised = this.raisedFlags(lastSurveyData, lastLookup, this.lastParams?.exclude);
+    const circleSeverity = this.lastParams
+      ? this.circleSeverityScores(lastSurveyData, this.lastParams.colorCtx, this.lastParams.exclude)
+      : null;
     const lineMoved = writeLineDrawOrder(lastData.line, raised?.line);
-    const circleMoved = writeCircleDrawOrder(lastData.circle, raised?.circle);
+    const circleMoved = writeCircleDrawOrder(lastData.circle, raised?.circle, circleSeverity);
     if (lineMoved) layer.uploadLineIndices();
     if (circleMoved) layer.uploadCircleIndices();
     if (lineMoved || circleMoved) this.map.triggerRepaint();
   }
 
-  /** Per-vertex raised flags for the draw-order writers (the raised section's
+  /** Active per-station Survey Issues severity scores for circle draw order, or
+   *  null whenever Survey Issues is not painting station fills (line/depth mode
+   *  or an overlay / plan-idle / comment tint overriding it). */
+  private circleSeverityScores(
+    survey: SurveyData,
+    colorCtx: DisplayColorContext,
+    exclude?: CustomRenderExclusion,
+  ): Float32Array | null {
+    const scores = activeStationSeverity(colorCtx);
+    return scores ? compactCircleSeverity(survey, scores, exclude) : null;
+  }
+
+  /** Per-vertex raised flags for the draw-order writers (the raised line's
    *  shots and stations), in the buffers' layout; null when none is raised. */
   private raisedFlags(
     survey: SurveyData,
     lookup: Map<number, Map<number, number>>,
     exclude?: CustomRenderExclusion,
   ): { line: Float32Array; circle: Float32Array } | null {
-    const sid = this.raisedSectionId;
+    const sid = this.raisedLineId;
     if (sid === null) return null;
     return {
-      line: computeLineDim(survey, lookup, (_g, sectionId) => sectionId === sid, exclude),
-      circle: computeCircleDim(survey, (g) => survey.stationSectionIds[g] === sid, exclude),
+      line: computeLineDim(survey, lookup, (_g, lineId) => lineId === sid, exclude),
+      circle: computeCircleDim(survey, (g) => survey.stationLineIds[g] === sid, exclude),
     };
   }
 
@@ -886,7 +1129,7 @@ export class SurveyCustomController {
   }
 
   /**
-   * Try to apply an edit incrementally (only the changed sections' vertex
+   * Try to apply an edit incrementally (only the changed lines' vertex
    * ranges) instead of a full rebuild. Returns false to fall back to build().
    * Requires an active layer with cached products; `planIncrementalUpdate` gates
    * on layout / color-global / anchor / gps stability (see incremental.ts).
@@ -894,12 +1137,12 @@ export class SurveyCustomController {
   private tryIncremental(prevParams: CustomSyncParams, params: CustomSyncParams): boolean {
     const prev = this.lastSurveyData;
     const layer = this.layer;
-    const line = this.lastData?.line;
+    const lineBufs = this.lastData?.line;
     const circle = this.lastData?.circle;
     const rel = this.lastStationRel;
     const allRef = this.lastAllReference;
     const lookup = this.lastLookup;
-    if (!prev || !layer || !this.lastData || !line || !circle || !rel || !allRef || !lookup) return false;
+    if (!prev || !layer || !this.lastData || !lineBufs || !circle || !rel || !allRef || !lookup) return false;
     // A build-time exclusion (tests) compacts the buffers, breaking the g↦[4g]
     // station map the incremental path relies on; only the live (full) path is
     // eligible.
@@ -924,7 +1167,7 @@ export class SurveyCustomController {
     const dims = this.hasDimming() ? this.dimPredicates(next) : null;
     const hides = this.hasHide() ? this.hidePredicates(next) : null;
     const highlights = this.hasHighlight() ? this.highlightPredicates(next) : null;
-    const lineInputs: LineSectionInputs = {
+    const lineInputs: LineShotInputs = {
       colorForShot: res.colorForShot,
       colorForShotEndpoints: res.useDepthEndpoints ? res.colorForShotEndpoints : undefined,
       dimForShot: dims?.dimForShot,
@@ -939,7 +1182,7 @@ export class SurveyCustomController {
       highlightForStation: highlights?.highlightForStation,
     };
 
-    // Re-emit each dirty section's line range + its stations (all-reference
+    // Re-emit each dirty line's segment range + its stations (all-reference
     // first, since a station read depends on it), collecting station slots.
     // Both index buffers draw by rank (the real line on top), so a kind edit -
     // which moves its shots between ranks, and maybe stations - redoes the
@@ -947,14 +1190,14 @@ export class SurveyCustomController {
     const circleSlots: number[] = [];
     let rankMoved = false;
     let anyKindEdited = false;
-    for (const si of plan.dirtySectionIdxs) {
-      const section = next.sections[si]!;
-      const inner = lookup.get(section.id);
-      // A station's kind mask reads only its section's shot kinds (the layout is
+    for (const si of plan.dirtyLineIdxs) {
+      const line = next.lines[si]!;
+      const inner = lookup.get(line.id);
+      // A station's kind mask reads only its line's shot kinds (the layout is
       // fixed by the plan's gate), so only a kind edit can move a rank: snapshot
       // the ranks just then, not on every position edit.
       let kindsEdited = false;
-      for (let i = section.shotOffset; i < section.shotOffset + section.shotCount; i++) {
+      for (let i = line.shotOffset; i < line.shotOffset + line.shotCount; i++) {
         if (prev.shotFlags[i] !== next.shotFlags[i]) {
           kindsEdited = true;
           break;
@@ -962,7 +1205,7 @@ export class SurveyCustomController {
       }
       if (kindsEdited) anyKindEdited = true;
       const rankBefore = kindsEdited && inner ? Array.from(inner.values(), (g) => stationKindRank(allRef[g]!)) : null;
-      recomputeSectionAllReference(next, lookup, section, allRef);
+      recomputeLineAllReference(next, lookup, line, allRef);
       if (inner) {
         let k = 0;
         for (const g of inner.values()) {
@@ -971,16 +1214,18 @@ export class SurveyCustomController {
           circleSlots.push(g);
         }
       }
-      recomputeLineSection(line, si, next, rel, lookup, lineInputs);
+      recomputeLineShots(lineBufs, si, next, rel, lookup, lineInputs);
+      if (this.lastLineBounds) writeLineBounds(this.lastLineBounds, si, inner, rel);
     }
     const raised = anyKindEdited || rankMoved ? this.raisedFlags(next, lookup) : null;
-    if (anyKindEdited && writeLineDrawOrder(line, raised?.line)) layer.uploadLineIndices();
-    if (rankMoved && writeCircleDrawOrder(circle, raised?.circle)) layer.uploadCircleIndices();
+    const circleSeverity = rankMoved ? this.circleSeverityScores(next, params.colorCtx) : null;
+    if (anyKindEdited && writeLineDrawOrder(lineBufs, raised?.line)) layer.uploadLineIndices();
+    if (rankMoved && writeCircleDrawOrder(circle, raised?.circle, circleSeverity)) layer.uploadCircleIndices();
 
-    // Sub-upload: one contiguous line range per section; coalesced station runs.
-    for (const si of plan.dirtySectionIdxs) {
-      const segStart = line.sectionRanges[si * 2]!;
-      const segCount = line.sectionRanges[si * 2 + 1]!;
+    // Sub-upload: one contiguous segment range per line; coalesced station runs.
+    for (const si of plan.dirtyLineIdxs) {
+      const segStart = lineBufs.lineRanges[si * 2]!;
+      const segCount = lineBufs.lineRanges[si * 2 + 1]!;
       layer.uploadLineVertexRange(segStart * 4, segCount * 4);
     }
     circleSlots.sort((a, b) => a - b);
@@ -1008,10 +1253,10 @@ export class SurveyCustomController {
   private tryColorOnly(prevParams: CustomSyncParams, params: CustomSyncParams, force = false): boolean {
     const prev = this.lastSurveyData;
     const layer = this.layer;
-    const line = this.lastData?.line;
+    const lineBufs = this.lastData?.line;
     const circle = this.lastData?.circle;
     const lookup = this.lastLookup;
-    if (!prev || !layer || !this.lastData || !line || !circle || !lookup) return false;
+    if (!prev || !layer || !this.lastData || !lineBufs || !circle || !lookup) return false;
     if (prevParams.exclude || params.exclude) return false;
     const next = params.surveyData;
     if (
@@ -1025,11 +1270,19 @@ export class SurveyCustomController {
 
     const res = makeColorResolvers(next, params.colorCtx);
     recomputeLineColors(
-      line, next, lookup, res.colorForShot,
+      lineBufs, next, lookup, res.colorForShot,
       res.useDepthEndpoints ? res.colorForShotEndpoints : undefined,
     );
     recomputeCircleColors(circle, next, res.fillForStation, res.strokeForStation);
-    layer.updateColors(line.colorFrom, line.colorTo, circle.fill, circle.stroke);
+    layer.updateColors(lineBufs.colorFrom, lineBufs.colorTo, circle.fill, circle.stroke);
+    const prevSeverity = this.circleSeverityScores(prev, prevParams.colorCtx);
+    const nextSeverity = this.circleSeverityScores(next, params.colorCtx);
+    if (force || prevSeverity !== nextSeverity) {
+      const raised = this.raisedFlags(next, lookup);
+      if (writeCircleDrawOrder(circle, raised?.circle, nextSeverity)) {
+        layer.uploadCircleIndices();
+      }
+    }
 
     // Cache coherence: geometry buffers are untouched; refresh the survey ref +
     // size uniforms (a size-only change rides here with no extra upload).
@@ -1051,16 +1304,16 @@ export class SurveyCustomController {
     const params = this.lastParams;
     const data = this.lastSurveyData;
     const layer = this.layer;
-    const line = this.lastData?.line;
+    const lineBufs = this.lastData?.line;
     const circle = this.lastData?.circle;
     const lookup = this.lastLookup;
-    if (!params || params.exclude || !data || !layer || !line || !circle || !lookup) return false;
+    if (!params || params.exclude || !data || !layer || !lineBufs || !circle || !lookup) return false;
     const built = this.lastData!;
     if (this.previewOrder?.data !== built) {
       this.previewOrder = { data: built, order: segmentShotOrder(data, lookup) };
     }
-    writePreviewColors(data, this.previewOrder.order, makePreviewResolvers(data, colorCtx), line, circle.fill);
-    layer.updateColors(line.colorFrom, line.colorTo, circle.fill, circle.stroke);
+    writePreviewColors(data, this.previewOrder.order, makePreviewResolvers(data, colorCtx), lineBufs, circle.fill);
+    layer.updateColors(lineBufs.colorFrom, lineBufs.colorTo, circle.fill, circle.stroke);
     this.previewed = true;
     this.map.triggerRepaint();
     return true;
@@ -1108,6 +1361,9 @@ export class SurveyCustomController {
     this.lastSurveyData = null;
     this.lastStationRel = null;
     this.lastAllReference = null;
+    this.lastLineBounds = null;
+    this.lineIdxById = null;
+    this.sectionHiddenLines = EMPTY_HIDDEN_LINES;
   }
 
   destroy(): void {

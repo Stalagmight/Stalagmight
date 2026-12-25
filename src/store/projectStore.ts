@@ -1,6 +1,6 @@
 import { confirmWorkspaceDrafts } from '../utils/workspaceDrafts';
 import { autoAcquireSpeleoLock, useSpeleoReadOnlyNotice } from '../utils/autoAcquireSpeleoLock';
-import { createSaveProjectAction } from './projectSaveActions';
+import { AUTOSAVE_FAILURE_CLEARED, createSaveProjectAction } from './projectSaveActions';
 import { runDeduplicatedProjectLoad } from '../utils/projectLoadRequests';
 import { create } from 'zustand';
 import i18n from '../i18n';
@@ -9,35 +9,39 @@ import { trackCommand, setSource, peekProjectActionSource, clearProjectActionSou
 import { debugLog } from '../utils/debugLog';
 import { extractFilename } from '../utils/path';
 import type { SaveErrorKind } from '../utils/saveErrors';
-import { exportScaleInputsFrom, withColorScales } from '../utils/exportOptions';
+import { exportScaleInputsFrom, withColorScales, withHiddenLines } from '../utils/exportOptions';
 import { useColorScaleStore } from './colorScaleStore';
 import {
   isEditDisabledError,
+  isReadOnlyFileError,
   isReverifyDivergedError,
   READ_ONLY_EDIT_NOTICE,
+  READ_ONLY_FILE_NOTICE,
 } from '../utils/editErrors';
 import { hasAdjustmentInputs } from '../utils/closures';
 import { notifyRemovedClosures } from '../utils/closureRemovalToast';
+import { notifyIdentityChanges } from '../utils/identityNotice';
+import { lineNameOf } from '../utils/stationIdentity';
 import { useAdjustmentReportStore } from './adjustmentReportStore';
 import { afterSurveyEdit, applyEditAftermath, beforeSurveyEdit, type SurveyEdit } from '../utils/reverseAftermath';
 import { useUIStore } from './uiStore';
-import { surfaceSaveFailure } from '../utils/saveFeedback';
+import { splitSecondHalfColor } from '../utils/colors';
+import { surfaceCommandFailure, surfaceSaveFailure } from '../utils/saveFeedback';
 import { useGlobalViewStore } from './globalViewStore';
-import { useSpeleoStore } from './speleoStore';
+import { useSpeleoStore, syncEditDisabled } from './speleoStore';
 import { useExportStore } from './exportStore';
 import type {
   Project,
-  ProjectState,
   ProjectMetadata,
   Station,
   ProjectStats,
-  SectionData,
-  SectionUpdates,
+  LineData,
+  LineUpdates,
   ShotData,
   ShotUpdates,
   ShotKind,
   VirtualShotMode,
-  SectionId,
+  LineId,
   ShotId,
   StationRef,
   GpsCoordinates,
@@ -46,30 +50,62 @@ import type {
   FrozenShotRef,
 } from '../types/project';
 import type { ExistingShotUpdate } from '../types/ipc/ExistingShotUpdate';
-import type { ReversedSection } from '../types/ipc/ReversedSection';
+import type { ReversedLine } from '../types/ipc/ReversedLine';
 import type { SpeleoManagedFile } from '../types/ipc/SpeleoManagedFile';
 import type { NewerSchema } from '../types/ipc/NewerSchema';
 import { newerSchemaMessage } from '../utils/newerSchema';
 import type { Config } from '../types/config';
 import type { AzimuthReference } from '../types/ipc/AzimuthReference';
-import type { CommandResult, CommentHolder, ConnectivityResult, DmpFile, TmlFile, TmlRootPlacement, CompassFile, WallsFile, GpxFile, GpxSectionPlacement, ExportImageOptions, ProjectWarning, BatchCommand, UndoHistoryItem, ImportSectionConfig, PlacementSuggestion, IntegrityRepairResult, IntegrityCheckResult } from '../types/commands';
+import type { StationRename } from '../types/ipc/StationRename';
+import type { DiscardAnswer } from '../utils/speleoDiscardConsent';
+import type { CommandResult, CommentHolder, ConnectivityResult, DmpFile, TmlFile, TmlRootPlacement, CompassFile, WallsFile, GpxFile, GpxLinePlacement, ExportImageOptions, ProjectWarning, BatchCommand, UndoHistoryItem, ImportLineConfig, PlacementSuggestion } from '../types/commands';
 
-/** Additive import-receipt provenance (#391) - see `import_sections` (Rust) for the fields' meaning. */
+/** A merge's or a closure's answers in its dialog (RS 4.1, 5.2). */
+export interface KeptStationAnswers {
+  keep?: number;
+  renames?: StationRename[];
+}
+
+/** A detach's answers in its dialog (RS 4.2). */
+export interface DetachAnswers {
+  renames?: StationRename[];
+  restKeep?: number;
+}
+
+/** Additive import-receipt provenance (#391) - see `import_lines` (Rust) for the fields' meaning. */
 export interface ImportReceiptProvenance {
   sourceLabel?: string;
   sourceFileName?: string;
-  sectionsFound?: number;
+  linesFound?: number;
 }
 import type { CreateProjectFullResult } from '../types/loading';
-import type { UnrecognisedShotKind } from '../types/ipc/UnrecognisedShotKind';
+import { askAboutUnrecognisedShotKinds } from './unrecognisedShotKinds';
 import type { SurveyData } from '../types/survey-data';
-import { emptySurveyData, surveyDataFromLegacy, surveyDataWithAdjustedStations, withGpsFixFlags } from '../types/survey-data';
+import { emptySurveyData, lazyStationArray, surveyDataFromLegacy, surveyDataWithAdjustedCoords, withGpsFixFlags } from '../types/survey-data';
+import { findLineById, isFrozenShotInList } from '../types/survey-index';
+import {
+  getAdjustedStationsBinary,
+  getProjectStateBinary,
+  loadProjectFullBinary,
+  reloadProjectFullBinary,
+} from '../utils/loadProjectBinary';
 import { createProjectConfigActions, type ProjectConfigActions } from './projectConfigActions';
 import { createProjectShotActions, type ProjectShotActions } from './projectShotActions';
-import { createSectionStructureActions, type SectionStructureActions } from './sectionStructureActions';
+import { createLineStructureActions, type LineStructureActions } from './lineStructureActions';
+import { createCaveSectionActions, type CaveSectionActions } from './caveSectionActions';
 import { createProjectHistoryBannerActions, HISTORY_BANNER_CLEARED, type ProjectHistoryBannerActions, type ProjectHistoryBannerState } from './projectHistoryBannerActions';
+import { createProjectFileStatusActions, FILE_STATUS_CLEARED, type ProjectFileStatusActions, type ProjectFileStatusState } from './projectFileStatusActions';
+import { createProjectWarningActions, type ProjectWarningActions } from './projectWarningActions';
 import { runProjectSwitch, runConfirmedProjectSwitch, reserveProjectRequest, isProjectRequestCurrent, beginProjectMutation, isProjectMutationCurrent } from '../utils/projectTransition';
+import {
+  captureCommandSession,
+  projectSwitched,
+  sessionChanged,
+  type CommandSession,
+} from './projectSession';
+export { projectSwitched };
 import { releaseFailed, resolveReleaseFailure, settleOpenLockBeforeLeaving } from '../utils/speleoReleaseFailure';
+import { ownSpeleoRelease } from '../utils/speleoLockLost';
 import { TOAST_KEYS } from '../utils/toastKeys';
 
 type ShotUpdatesPatch = Partial<ShotUpdates>;
@@ -132,11 +168,12 @@ function nextProjectTreeGeneration(): number {
   return projectTreeGenerationCounter;
 }
 
-// Monotonic sequence so overlapping fire-and-forget integrity checks are
-// last-issued-wins: an earlier check that resolves after a newer one was started
-// must not clobber the newer result (e.g. a manual save's check racing a Repair's
-// check on the same project, where the project-identity guard can't tell them apart).
-let integrityCheckSeq = 0;
+let projectOpenGenerationCounter = 0;
+
+export function nextProjectOpenGeneration(): number {
+  projectOpenGenerationCounter += 1;
+  return projectOpenGenerationCounter;
+}
 
 /**
  * Parsed error from Tauri backend.
@@ -164,7 +201,7 @@ export function emptyCommandResult(
     success,
     warnings,
     error: success ? null : (error ?? null),
-    section_ids: [],
+    line_ids: [],
   };
 }
 
@@ -219,9 +256,11 @@ export interface LoadProjectOutcome {
    * must not roll anything back on it. Never set together with `success: true`.
    */
   superseded?: boolean;
+  /** Why a reload (`reload: true`, the save prompt's "Use the file's version") replaced nothing: the session and its unsaved changes are as they were. */
+  error?: string;
 }
 
-export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBannerActions, ProjectHistoryBannerState, ProjectShotActions, SectionStructureActions {
+export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBannerActions, ProjectHistoryBannerState, ProjectFileStatusActions, ProjectFileStatusState, ProjectWarningActions, ProjectShotActions, LineStructureActions, CaveSectionActions {
   // State
   project: Project | null;
   /**
@@ -231,6 +270,14 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
    * not change.
    */
   projectTreeGeneration: number;
+  /**
+   * Monotonic identity of the open PROJECT: moves when a project is loaded,
+   * created or closed, never on an edit, refresh or save. View state that
+   * belongs to one project (the data table's line, row and column, demo
+   * finding I-12) is keyed on it, so the next project starts fresh even when
+   * its line ids are the previous one's.
+   */
+  projectOpenGeneration: number;
   /**
    * Whether the open project is backed by an on-disk database. A new project
    * created with a deferred initial save reserves `project.file_path` but leaves
@@ -244,7 +291,7 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
    * Struct-of-Arrays representation of the loaded project's bulk
    * data (shots + stations). Lives alongside `project` and `stations`
    * during the Phase-A migration; once consumers are migrated this
-   * becomes the primary representation and `project.sections[].shots`
+   * becomes the primary representation and `project.lines[].shots`
    * + `stations` go away.
    */
   surveyData: SurveyData | null;
@@ -274,9 +321,9 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
   autosaveFailure: string | null;
   /**
    * What KIND of failure `autosaveFailure` describes (#517). The message is
-   * already user-ready, so this exists only for routing: the banner yields to
-   * the integrity banner for an ordinary failure, and must NOT yield for one
-   * Review & Repair cannot fix. Kept beside the message and cleared with it.
+   * already user-ready, so this exists only for routing: `useAutoSave` pauses on
+   * a failure no retry can fix and resumes when it clears. Kept beside the
+   * message and cleared with it.
    */
   autosaveFailureKind: SaveErrorKind | null;
   clearAutosaveFailure: () => void;
@@ -301,16 +348,14 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
   cancelLoading: () => Promise<void>;
 
   /** Load a project using the consolidated load_project_full command */
-  loadProject: (path: string, opts?: { accessConfirmed?: boolean; request?: number; acquireLock?: boolean }) => Promise<LoadProjectOutcome>;
+  loadProject: (path: string, opts?: { accessConfirmed?: boolean; request?: number; acquireLock?: boolean; reload?: boolean }) => Promise<LoadProjectOutcome>;
   /** Create a new project (legacy, still supported) */
   createProject: (name: string, projectLocation?: string, options?: CreateProjectOptions) => Promise<CommandResult>;
   /**
    * Save the project. `isAutosave` marks a QUIET, BACKGROUND save - one the user
-   * did not ask for and is not waiting on - and suppresses two bits of UI churn
-   * for it: the save-permission dialog (which would otherwise reopen on every
-   * retry while folder access is denied) and the post-save integrity re-check
-   * (skipped unless the project entered the save already flagged, since the save
-   * path auto-heals some issues).
+   * did not ask for and is not waiting on - and suppresses the save-permission
+   * dialog for it (which would otherwise reopen on every retry while folder
+   * access is denied).
    *
    * It also crosses IPC, where it does exactly one thing: name the trigger in
    * the backend's log line (#429). The save itself is byte-for-byte identical
@@ -324,6 +369,8 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
    * save-after-import) must not.
    */
   saveProject: (path?: string, isAutosave?: boolean) => Promise<CommandResult>;
+  /** The save prompt's Overwrite answer to a save refused because another program changed the file (`EXTERNALLY_MODIFIED`). */
+  saveProjectOverwriting: () => Promise<CommandResult>;
   /**
    * Persist the project after a DMP import completes (#92). Imports bypass the
    * dirty/save machinery, so the change would otherwise be lost. For a NEW
@@ -345,18 +392,18 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
    * A release that fails or is uncertain closes nothing and raises "Couldn't hand
    * back the lock" (Retry / Close and keep the lock / Cancel, which resolves
    * 'Cancelled'). `releaseLock: false` is the exit prompt's "Keep the lock";
-   * `discardLocal: true` its confirmed "Discard changes" (local copy removed, then
+   * `discardLocal` its confirmed "Discard changes" (local copy removed, then
    * the lock released). A close the backend reports as failed leaves the project
    * open: editing is shown paused until the link status is refreshed, and the
    * caller shows the error.
    */
-  closeProject:(opts?: { releaseLock?: boolean; discardLocal?: boolean; request?: number; isCurrent?: () => boolean }) => Promise<CommandResult>;
+  closeProject:(opts?: { releaseLock?: boolean; discardLocal?: DiscardAnswer; request?: number; isCurrent?: () => boolean }) => Promise<CommandResult>;
   refreshProjectState: () => Promise<void>;
   /**
    * Mark the project dirty (unsaved changes) without running a command. The DMP
-   * import wizard applies sections via direct `import_sections` IPC calls that
+   * import wizard applies lines via direct `import_lines` IPC calls that
    * bypass `executeCommand`, so they don't set `isDirty` themselves; the wizard
-   * calls this after each successful batch so the imported sections register as
+   * calls this after each successful batch so the imported lines register as
    * unsaved - powering autosave and the project-close guard (`handleCloseProject`).
    * (Window-close during the wizard is guarded separately, by `isImportInProgress`
    * in App.tsx.) (#110)
@@ -368,92 +415,58 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
    * the caller can fall back to the measured view rather than getting stuck).
    */
   loadAdjustedGeometry: () => Promise<boolean>;
-  /** Check if a shot (by section_id + shot index) is frozen */
-  isShotFrozen: (sectionId: number, shotIndex: number) => boolean;
-  /** Structural-integrity issues found in the open project (empty = sound). */
-  integrityIssues: string[];
-  /** True once the user dismissed the integrity banner for the CURRENT issue set.
-   * Suppresses the banner so a re-check after a save (or a failed autosave) can't
-   * resurrect a banner the user explicitly dismissed; reset automatically when the
-   * issue set changes (genuinely new issues re-show). Ignored while
-   * `integritySaveBlocked` is true (a save-blocking project can't hide Repair). */
-  integrityDismissed: boolean;
-  /** True when the open project has unresolvable cross-references - the exact
-   * condition that refuses both manual and auto-save. While true the integrity
-   * banner stays shown and non-dismissable so the Repair entry point can't be
-   * hidden on a project that can't be saved. */
-  integritySaveBlocked: boolean;
-  /** Whether the "Review & Repair" integrity dialog is open. Lifted here (not
-   * App-local) so a blocked manual save can route the user straight to Repair
-   * instead of showing a generic error window. */
-  integrityDialogOpen: boolean;
-  /** Open the Review & Repair integrity dialog. */
-  openIntegrityDialog: () => void;
-  /** Close the Review & Repair integrity dialog. */
-  closeIntegrityDialog: () => void;
-  /** Re-check the open project's structural integrity, updating integrityIssues. */
-  checkProjectIntegrity: () => Promise<string[]>;
-  /** Repair structural integrity; returns {fixed, remaining} and refreshes
-   * integrityIssues from the true post-repair state (remaining>0 = detect-only
-   * issues that need manual attention). */
-  repairProjectIntegrity: () => Promise<IntegrityRepairResult>;
-  /** Dismiss the integrity warning without repairing. */
-  dismissIntegrityIssues: () => void;
-  refreshWarnings: () => Promise<void>;
-  resolveWarning: (sectionId: number, shotId: number, warningCode: string, comment?: string) => Promise<boolean>;
-  unresolveWarning: (sectionId: number, shotId: number, warningCode: string) => Promise<void>;
+  /** Check if a shot (by line_id + shot index) is frozen */
+  isShotFrozen: (lineId: number, shotIndex: number) => boolean;
   loadRecentProjects: () => Promise<void>;
   removeFromRecentProjects: (path: string) => Promise<CommandResult>;
   deleteProject: (path: string) => Promise<CommandResult>;
   mergeProjects: (sourcePaths: string[], outputPath: string, outputName: string, archiveOriginals: boolean) => Promise<CommandResult>;
 
-  createSection: (data: SectionData) => Promise<CommandResult>;
-  createSectionAndMerge: (
-    data: SectionData,
-    importStationIndex: number,
-    targetStation: StationRef,
-    closureStrategy: ClosureStrategy
-  ) => Promise<CommandResult>;
-  updateSection: (sectionId: SectionId, updates: SectionUpdates) => Promise<CommandResult>;
-  deleteSection: (sectionId: SectionId) => Promise<CommandResult>;
+  createLine: (data: LineData, caveSectionId?: number | null) => Promise<CommandResult>;
+  updateLine: (lineId: LineId, updates: LineUpdates) => Promise<CommandResult>;
+  deleteLine: (lineId: LineId) => Promise<CommandResult>;
   /**
-   * Reverse a section end-to-end so the far end becomes station 0 (#24).
+   * Reverse a line end-to-end so the far end becomes station 0 (#24).
    * Geometry is preserved - every station keeps its world coordinate and only
    * the numbering direction changes. `swapLeftRight` also mirrors the left/right
    * passage dimensions; it is opt-in because whether LRUD was recorded facing
    * along travel is a survey convention we cannot infer, so the user is asked.
    */
-  reverseSection: (sectionId: SectionId, swapLeftRight: boolean) => Promise<CommandResult>;
+  reverseLine: (lineId: LineId, swapLeftRight: boolean) => Promise<CommandResult>;
 
-  createShot: (sectionId: SectionId, shot: ShotData, afterShotId?: ShotId, beforeShotId?: ShotId) => Promise<CommandResult>;
-  updateShot: (sectionId: SectionId, shotId: ShotId, updates: ShotUpdatesPatch) => Promise<CommandResult>;
-  deleteShot: (sectionId: SectionId, shotId: ShotId) => Promise<CommandResult>;
-  deleteShotAndSplit: (sectionId: SectionId, shotId: ShotId, nameA: string, nameB: string) => Promise<CommandResult>;
-  deleteLastShotAndSection: (sectionId: SectionId, shotId: ShotId) => Promise<CommandResult>;
-  deleteShotRangeSplit: (sectionId: SectionId, startShotId: ShotId, endShotId: ShotId, nameA: string, nameB: string) => Promise<CommandResult>;
-  deleteShotRangeShift: (sectionId: SectionId, startShotId: ShotId, endShotId: ShotId) => Promise<CommandResult>;
-  setShotKind: (sectionId: SectionId, shotId: ShotId, kind: ShotKind) => Promise<CommandResult>;
+  createShot: (lineId: LineId, shot: ShotData, afterShotId?: ShotId, beforeShotId?: ShotId) => Promise<CommandResult>;
+  updateShot: (lineId: LineId, shotId: ShotId, updates: ShotUpdatesPatch) => Promise<CommandResult>;
+  deleteShot: (lineId: LineId, shotId: ShotId) => Promise<CommandResult>;
+  deleteShotAndSplit: (lineId: LineId, shotId: ShotId, nameA: string, nameB: string) => Promise<CommandResult>;
+  deleteLastShotAndLine: (lineId: LineId, shotId: ShotId) => Promise<CommandResult>;
+  deleteShotRangeSplit: (lineId: LineId, startShotId: ShotId, endShotId: ShotId, nameA: string, nameB: string) => Promise<CommandResult>;
+  deleteShotRangeShift: (lineId: LineId, startShotId: ShotId, endShotId: ShotId) => Promise<CommandResult>;
+  setShotKind: (lineId: LineId, shotId: ShotId, kind: ShotKind) => Promise<CommandResult>;
 
-  mergeStations: (stationA: StationRef, stationB: StationRef) => Promise<CommandResult>;
-  unmergeStations: (stationRef: StationRef) => Promise<CommandResult>;
-  unmergeStationPair: (stationA: StationRef, stationB: StationRef) => Promise<CommandResult>;
+  /** Kept and archived stations (RS 4.1, 4.2, 5.2, 5.3): `keep` is the
+   *  Station ID kept (a merge: absent keeps the stationary station; a
+   *  closure: absent keeps both names), `renames` the dialog's answers to
+   *  the name collisions (absent: no dialog, rule L letters them and the
+   *  result's `identities` says so), `restKeep` the record the remaining
+   *  junction shows after a detach. The kept-station dialogs pass them. */
+  mergeStations: (stationA: StationRef, stationB: StationRef, answers?: KeptStationAnswers) => Promise<CommandResult>;
+  unmergeStations: (stationRef: StationRef, answers?: DetachAnswers) => Promise<CommandResult>;
+  unmergeStationPair: (stationA: StationRef, stationB: StationRef, answers?: DetachAnswers) => Promise<CommandResult>;
   checkMergeConnectivity: (stationA: StationRef, stationB: StationRef) => Promise<ConnectivityResult>;
-  createLoopClosure: (stationA: StationRef, stationB: StationRef, closureStrategy: ClosureStrategy) => Promise<CommandResult>;
-  removeLoopClosure: (closureId: bigint) => Promise<CommandResult>;
+  createLoopClosure: (stationA: StationRef, stationB: StationRef, closureStrategy: ClosureStrategy, answers?: KeptStationAnswers) => Promise<CommandResult>;
+  removeLoopClosure: (closureId: bigint, answers?: { renames?: StationRename[] }) => Promise<CommandResult>;
   updateStationComment: (stationRef: StationRef, comment: string | null) => Promise<CommandResult>;
-  /** Set or clear a station's name; `null`/blank removes it (backend trims + cleans). */
-  updateStationName: (stationRef: StationRef, name: string | null) => Promise<CommandResult>;
   moveComment: (source: CommentHolder, target: CommentHolder, swap: boolean) => Promise<CommandResult>;
   /** `accuracyM`: the GPS accuracy in metres (#741); 0 is a hard pin, and
    *  omitted means the backend default (0). `entrance`: the user's answer to
    *  "is this station an entrance?"; omitted keeps the stored answer. */
   setZeroDatum: (stationRef: StationRef, coordinates: GpsCoordinates, options?: { fitToBounds?: boolean; accuracyM?: number; entrance?: boolean }) => Promise<CommandResult>;
   removeZeroDatum: (stationRef: StationRef) => Promise<CommandResult>;
-  moveSection: (sectionId: SectionId, offset: Coordinates) => Promise<CommandResult>;
-  moveSegment: (sectionId: SectionId, offset: Coordinates) => Promise<CommandResult>;
+  moveLine: (lineId: LineId, offset: Coordinates) => Promise<CommandResult>;
+  moveSegment: (lineId: LineId, offset: Coordinates) => Promise<CommandResult>;
   moveStation: (stationRef: StationRef, newPosition: Coordinates) => Promise<CommandResult>;
-  getConnectedSectionIds: (sectionId: SectionId) => Promise<number[]>;
-  getAnchoredSectionIds: () => Promise<number[]>;
+  getConnectedLineIds: (lineId: LineId) => Promise<number[]>;
+  getAnchoredLineIds: () => Promise<number[]>;
 
   undo: () => Promise<CommandResult>;
   redo: () => Promise<CommandResult>;
@@ -468,7 +481,7 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
 
   importDmp: (path: string) => Promise<DmpFile>;
   parseTml: (path: string) => Promise<TmlFile>;
-  executeTmlImport: (path: string, fileHash?: string | null, includeExcluded?: boolean, commentsOnStations?: boolean, virtualShotMode?: VirtualShotMode, selectedSections?: number[] | null, rootPlacement?: TmlRootPlacement | null) => Promise<CommandResult>;
+  executeTmlImport: (path: string, fileHash?: string | null, includeExcluded?: boolean, commentsOnStations?: boolean, virtualShotMode?: VirtualShotMode, selectedLines?: number[] | null, rootPlacement?: TmlRootPlacement | null) => Promise<CommandResult>;
   parseCompass: (path: string) => Promise<CompassFile>;
   executeCompassImport: (path: string, fileHash?: string | null, includeExcluded?: boolean, applyCorrections?: boolean, commentsOnStations?: boolean) => Promise<CommandResult>;
   parseWalls: (path: string) => Promise<WallsFile>;
@@ -480,10 +493,10 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
   /** Rename a recent project's display name by path (project need not be open). */
   setProjectNameForPath: (path: string, name: string) => Promise<CommandResult>;
   parseGpx: (path: string) => Promise<GpxFile>;
-  executeGpxImport: (path: string, fileHash: string | null, importWaypoints: boolean, importTracks: boolean, importRoutes: boolean, sectionPlacements: GpxSectionPlacement[], depthInverted: boolean) => Promise<CommandResult>;
+  executeGpxImport: (path: string, fileHash: string | null, importWaypoints: boolean, importTracks: boolean, importRoutes: boolean, linePlacements: GpxLinePlacement[], depthInverted: boolean) => Promise<CommandResult>;
   calculateFileHash: (path: string) => Promise<string>;
   checkDuplicateImport: (hash: string) => Promise<boolean>;
-  checkSectionHashes: (hashes: string[]) => Promise<boolean[]>;
+  checkLineHashes: (hashes: string[]) => Promise<boolean[]>;
   /**
    * `existingShotUpdates` is the overlap interpolation the DMP wizard computes
    * client-side (`applyAllOverlapTreatments`). It is LAST rather than in the
@@ -491,10 +504,10 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
    * call's argument positions untouched. Optional and defaulted to `null`, which
    * the backend reads as "no updates".
    */
-  importSections: (
-    sections: ImportSectionConfig[],
+  importLines: (
+    lines: ImportLineConfig[],
     fileHash?: string | null,
-    sectionHashes?: string[] | null,
+    lineHashes?: string[] | null,
     virtualShotMode?: VirtualShotMode,
     provenance?: ImportReceiptProvenance,
     existingShotUpdates?: ExistingShotUpdate[] | null,
@@ -511,6 +524,15 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
   exportImage: (path: string, options: ExportImageOptions) => Promise<void>;
 }
 
+/** The colour a delete-and-split gives its second half, a new line, as Split
+ *  Line Here does (demo finding I-9); `undefined` (the backend keeps the
+ *  line's colour) when the line is not in the project. */
+function splitColorB(project: Project | null, lineId: LineId): string | undefined {
+  const line = findLineById(project?.lines, lineId);
+  if (!line) return undefined;
+  return splitSecondHalfColor(project?.lines, line.color, useUIStore.getState().resolvedTheme);
+}
+
 /**
  * Detect partial failure in multi-step undo/redo.
  * Backend returns "Undo failed at step N of M: reason" (or "Redo failed...")
@@ -523,29 +545,12 @@ function isPartialMultiStepFailure(error: string | null): boolean {
   return parseInt(match[1], 10) > 1;
 }
 
-/**
- * Whether the project changed identity between issuing a command and its reply (#24).
- *
- * `created_at` alone: it is immutable for the life of a project, whereas `file_path` changes on
- * a first save or a Save As - keying on that made the guard reject replies that were perfectly
- * valid and silently leave the frontend's positional refs on the wrong physical station.
- *
- * A missing value on either side is NOT a switch. Before the first refresh the store may hold
- * no project at all, and a closed project resolves to no sections, which the transform builder
- * already reduces to a no-op. Only two DIFFERENT identities mean the reply belongs to a project
- * that is no longer open - and because section ids are small per-project integers, those entries
- * would otherwise match sections in whatever is now open.
- */
-export function projectSwitched(before: string | null, after: string | null): boolean {
-  return before !== null && after !== null && before !== after;
-}
-
 /** What every seam returns for a request whose project changed out from under it. */
 const PROJECT_CHANGED = 'The project changed before this action could run.';
 
 /** The commands that funnel through the backend's `finalize_deferred_import`. */
 const IMPORT_COMMANDS = new Set([
-  'import_sections',
+  'import_lines',
   'execute_tml_import',
   'execute_compass_import',
   'execute_walls_import',
@@ -634,6 +639,7 @@ function clearOpenProjectState(set: (partial: Partial<ProjectStore>) => void): v
   set({
     project: null,
     projectTreeGeneration: nextProjectTreeGeneration(),
+    projectOpenGeneration: nextProjectOpenGeneration(),
     databaseOpen: false,
     stations: [],
     surveyData: null,
@@ -642,13 +648,8 @@ function clearOpenProjectState(set: (partial: Partial<ProjectStore>) => void): v
     stats: null,
     frozenShots: [],
     isDirty: false,
-    autosaveFailure: null,
-    autosaveFailureKind: null,
-    integrityIssues: [],
-    integrityDismissed: false,
-    integritySaveBlocked: false,
-    integrityDialogOpen: false,
-    ...HISTORY_BANNER_CLEARED,
+    ...AUTOSAVE_FAILURE_CLEARED,
+    ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
   });
   // Losing a project bypasses the setView() cleanup funnel, so drop the gas
   // sub-mode (#38) here too - a stale overlay/panel must not outlive the project.
@@ -664,120 +665,70 @@ function clearOpenProjectState(set: (partial: Partial<ProjectStore>) => void): v
 }
 
 export const useProjectStore = create<ProjectStore>((set, get) => {
-  /** True when the project a request was ISSUED against is no longer the open one (#24). */
-  const lostProject = (key: string | null) => projectSwitched(key, get().project?.created_at ?? null);
-  /** Shared helper: invoke IPC command, refresh state on success, mark dirty. */
+  let undoStateRequestSeq = 0;
+  /** True when the session a request was ISSUED against is no longer the current one. */
+  const lostSession = (issued: CommandSession) => sessionChanged(issued, get());
+  /** Shared helper: invoke IPC command, refresh state on real change, mark dirty. */
   const executeCommand = async (
     command: string,
     args: Record<string, unknown> | undefined,
     meta: { purpose: string; fields?: Record<string, unknown> }
   ): Promise<CommandResult> => {
-    // Captured when the user ISSUES the command, not when the queue gets round to it. The two
-    // differ once a mutation can wait behind another: project load/create/close do not go
-    // through the queue, so B can open while this entry is still waiting, and reading the
-    // identity inside the callback would capture B and run A's section ids against B's
-    // sections - which, since section ids are small per-project integers, would mostly RESOLVE.
-    const requestProjectKey = get().project?.created_at ?? null;
-    return runSerialized(() => executeCommandInner(command, args, meta, requestProjectKey));
+    // Captured when the user ISSUES the command, not when the queue gets round to it.
+    const issued = captureCommandSession(get());
+    return runSerialized(() => executeCommandInner(command, args, meta, issued));
   };
 
   const executeCommandInner = async (
     command: string,
     args: Record<string, unknown> | undefined,
     meta: { purpose: string; fields?: Record<string, unknown> },
-    requestProjectKey: string | null
+    issued: CommandSession,
   ): Promise<CommandResult> => {
-    // Refuse before the IPC leaves: a command issued against a project that is no longer open
-    // must not mutate whatever replaced it.
-    if (lostProject(requestProjectKey)) return emptyCommandResult(false, PROJECT_CHANGED);
+    // Refuse before the IPC leaves: a command issued against a session that is no longer
+    // current must not mutate whatever replaced it.
+    if (lostSession(issued)) return emptyCommandResult(false, PROJECT_CHANGED);
     try {
-      // #310: anchor the gas-plan pins against the survey as it stands BEFORE this edit - a pin
-      // placed a moment ago may still be sitting on the debounce. No-op for a plan with no pins.
-      const edit = await beforeSurveyEdit(get().project?.sections);
-      // Re-checked AFTER the flush: it is a real IPC round trip, and project load/create/close do
-      // not go through the mutation queue, so a project can open while it is in flight. The guard
-      // above ran before that window existed, and `args` were captured against the OUTGOING
-      // project - whose section ids, being small per-project integers, would mostly RESOLVE in
-      // whatever is now open.
-      if (lostProject(requestProjectKey)) return emptyCommandResult(false, PROJECT_CHANGED);
+      // Anchor gas-plan pins against the survey as it stands before this edit.
+      // Pass SoA line metadata when available so `beforeSurveyEdit` never
+      // triggers lazy `line.shots` getters on untouched lines.
+      const edit = await beforeSurveyEdit(get().surveyData?.lines ?? get().project?.lines);
+      // Re-checked AFTER the flush: a project can open/close while the flush is in flight.
+      if (lostSession(issued)) return emptyCommandResult(false, PROJECT_CHANGED);
       const result = await invokeIpc<CommandResult>(command, args, meta);
       if (result.success) {
-        // Re-resolve those pins BEFORE the refetch: the reach-field effect keys on modified_at,
-        // so a stale pin sent here would paint a route through the wrong station for a frame.
-        if (!lostProject(requestProjectKey)) await afterSurveyEdit(edit);
+        if (result.no_change || lostSession(issued)) return result;
+        // Re-resolve those pins BEFORE the refetch.
+        await afterSurveyEdit(edit);
+        if (lostSession(issued)) return result;
         await get().refreshProjectState();
-        // The frontend's own POSITIONAL refs (the distance-gradient origin) are mirrored HERE
-        // rather than by the caller, so a reverse
-        // and an undo can never interleave: both routes now apply their aftermath in the same
-        // place, in completion order, immediately after the refresh they belong to. A dialog
-        // continuation doing it later could land AFTER a concurrent undo had already mirrored
-        // the origin back, re-applying the forward shift onto restored numbering - silently,
-        // since every index stays in range.
-        if (!lostProject(requestProjectKey)) {
-          applyEditAftermath(result.reversed_sections, get().project?.sections ?? [], edit);
-        }
+        if (lostSession(issued)) return result;
+        applyEditAftermath(result.reversed_lines, get().surveyData?.lines ?? get().project?.lines ?? [], edit);
         set({ isDirty: true });
+        notifyIdentityChanges(result, (lineId) =>
+          lineNameOf({ lines: get().project?.lines, surveyData: get().surveyData }, lineId),
+        );
         noteImportResolvedDeferredSave(command, result, set);
-        // #204: mirror the backend's mark_remote_dirty so the SpeleoDB action shell
-        // knows there are un-pushed edits (drives the button's push&release-with-
-        // comment flow). No-op for a local project (no link).
-        //
-        // [#303] Both halves, not just the dirty bit: `execute` pairs mark_remote_dirty
-        // with speleodb_forget_unwind_position (commands.rs:757-761), so a forward edit
-        // also stops the copy being "merely unwound". Mirroring through `markDirty`
-        // alone was a no-op here - an unwound copy is already dirty - which left the
-        // discard prompts offering to throw away the edit that just landed.
+        // Mirror both the SpeleoDB dirty bit and forward-edit mark for linked copies.
         useSpeleoStore.getState().markForwardEdit();
-        // A command can RESOLVE (or surface) an integrity issue - e.g. removing a
-        // drifted loop closure clears its banner entry - so re-check, mirroring
-        // executeUndoRedo. refreshProjectState doesn't re-check, and the next save
-        // may be an autosave (which skips its own post-save re-check to avoid churn),
-        // so without this the banner/dialog can keep showing an already-fixed issue
-        // until a manual save or reload.
-        await get().checkProjectIntegrity();
       } else {
-        // executeCommand used to be SILENT on a rejected CommandResult (no refresh,
-        // no feedback). That left optimistic UI desynced from backend truth - the
-        // #191 read-only edit gate's "shots vanish on drag" bug: a committed drag
-        // preview stayed rendered because the success-only refresh never fired.
-        // ALWAYS re-sync the view to backend truth, discarding the phantom edit.
+        if (lostSession(issued)) return result;
         await get().refreshProjectState();
-        // Surface a read-only rejection (EDIT_DISABLED) as a single friendly notice
-        // across ALL edit paths (drag, dialogs, shortcuts) - a blocked drag was
-        // otherwise a silent no-op. Other failures keep their existing handling
-        // (dialogs show an inline error), so validation errors aren't double-toasted.
-        // Full edit-state UX (suppress this, offer "Start editing") is owned by #204.
-        // #202: a re-verify divergence (lost lock / moved tip) routes to the
-        // divergence prompt instead of the plain read-only notice - the dialog is
-        // the feedback, and the backend already dropped its edit gate.
-        if (isReverifyDivergedError(result.error)) {
-          useSpeleoStore.getState().notifyReverifyDivergence();
-        } else if (isEditDisabledError(result.error)) {
-          useUIStore.getState().showToast(READ_ONLY_EDIT_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
-        } else {
-          // Catch-all (docs/notifications.md): a failure no specific handler
-          // claims must not die silently. Dialogs own their inline errors and
-          // are open when they issue commands, so the catch-all yields to them.
-          // The context menu is the exception: it issues commands but renders
-          // no errors (its actions await the command before closing), so it
-          // must not suppress.
-          const dialog = useUIStore.getState().activeDialog;
-          if (dialog === null || dialog === 'context-menu') {
-            useUIStore
-              .getState()
-              .showToast(result.error ?? i18n.t('editGate.commandFailed'), TOAST_KEYS.COMMAND_FAILED, 'error');
-          }
-        }
+        if (lostSession(issued)) return result;
+        const current = get();
+        const projectChanged = issued.openPath !== null && current.project?.file_path !== issued.openPath;
+        surfaceCommandFailure(result.error, {
+          command,
+          args,
+          openPath: issued.openPath,
+          projectSwitched: projectChanged,
+        });
       }
       return result;
     } catch (e) {
-      // A genuine IPC/transport rejection (rare - distinct from a returned
-      // {success:false}) would otherwise skip the re-sync above and strand an
-      // optimistic edit (a committed drag preview) hidden forever - the same
-      // "vanishing shots" failure. Re-sync the view first (the re-render drains
-      // the scheduled drag-preview restore), THEN re-throw so every caller's
-      // existing error handling (dialog catch blocks, etc.) is unchanged.
-      await get().refreshProjectState();
+      if (!lostSession(issued)) {
+        await get().refreshProjectState();
+      }
       throw e;
     }
   };
@@ -790,10 +741,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     toastId: string,
     checkPartialFailure: boolean,
   ): Promise<CommandResult> => {
-    // Captured at ISSUE time - see `executeCommand`.
-    const requestProjectKey = get().project?.created_at ?? null;
+    const issued = captureCommandSession(get());
     return runSerialized(() =>
-      executeUndoRedoInner(command, args, meta, toastId, checkPartialFailure, requestProjectKey)
+      executeUndoRedoInner(command, args, meta, toastId, checkPartialFailure, issued)
     );
   };
 
@@ -803,85 +753,58 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     meta: { purpose: string; fields?: Record<string, unknown> },
     toastId: string,
     checkPartialFailure: boolean,
-    requestProjectKey: string | null,
+    issued: CommandSession,
   ): Promise<CommandResult> => {
-    if (lostProject(requestProjectKey)) return emptyCommandResult(false, PROJECT_CHANGED);
-    let result: CommandResult;
-    // #24: undoing (or redoing) a reverse renumbers station i back to N - i, so
-    // every positional StationRef the frontend holds - the gas-plan pins, the
-    // distance-gradient origin - keeps its index and starts naming the OPPOSITE
-    // physical station, silently and persistably. The backend reports what it
-    // renumbered on the result (undo/redo of a reverse re-reverses the same
-    // sections), one entry per reversing STEP with the shot count in force at it,
-    // so compose them and re-mirror once the refreshed state lands. Absent on
-    // everything else, which is the common case and costs nothing.
-    let reversedSections: readonly ReversedSection[] | undefined;
+    if (lostSession(issued)) return emptyCommandResult(false, PROJECT_CHANGED);
+    let result: CommandResult = emptyCommandResult(false, PROJECT_CHANGED);
+    let reversedLines: readonly ReversedLine[] | undefined;
     let edit: SurveyEdit | undefined;
+    let shouldRefresh = false;
     try {
-      edit = await beforeSurveyEdit(get().project?.sections); // #310, see executeCommandInner
-      // Re-checked after the flush for the same reason executeCommandInner does: the flush is a
-      // real round trip, and a project can open across it while `args` still name the outgoing
-      // one. Returning from inside the `try` still runs the `finally`, which is correct rather
-      // than merely tolerable: its remap and its aftermath carry the same guard and skip
-      // themselves, and the refresh + integrity re-check simply re-read whatever is now open -
-      // exactly what already happens today when the switch is caught one guard later.
-      if (lostProject(requestProjectKey)) return emptyCommandResult(false, PROJECT_CHANGED);
+      edit = await beforeSurveyEdit(get().surveyData?.lines ?? get().project?.lines); // #310, see executeCommandInner
+      if (lostSession(issued)) return result;
       result = await invokeIpc<CommandResult>(command, args, meta);
+      if (lostSession(issued)) return result;
       if (result.success) {
-        reversedSections = result.reversed_sections;
+        if (result.no_change) return result;
+        shouldRefresh = true;
+        reversedLines = result.reversed_lines;
         set({ isDirty: true });
-        // #204: an undo/redo mutates the remote project too - mirror the backend
-        // dirty bit into the SpeleoDB store (no-op for a local project).
         useSpeleoStore.getState().markDirty();
       } else {
+        shouldRefresh = true;
         if (checkPartialFailure && isPartialMultiStepFailure(result.error)) {
           set({ isDirty: true });
           useSpeleoStore.getState().markDirty();
-          // A partial multi-step failure still renumbered: the steps BEFORE the
-          // failing one already flipped their sections and cannot be rolled back,
-          // which is why the backend attaches the entries it applied to the
-          // failure return too. Dropping them here would leave the plan pins and
-          // the distance origin mirrored onto the opposite physical stations with
-          // no error the user could connect to it.
-          reversedSections = result.reversed_sections;
+          reversedLines = result.reversed_lines;
         }
-        // A read-only rejection (EDIT_DISABLED) gets the same friendly notice +
-        // dedup key as executeCommand, not the raw coded string - mashing Ctrl+Z
-        // on a read-only remote project shows one tidy toast, not "EDIT_DISABLED:…".
-        // A #202 re-verify divergence routes to the divergence prompt instead.
         if (isReverifyDivergedError(result.error)) {
           useSpeleoStore.getState().notifyReverifyDivergence();
         } else if (isEditDisabledError(result.error)) {
+          if (issued.openPath === null || get().project?.file_path === issued.openPath) syncEditDisabled();
           useUIStore.getState().showToast(READ_ONLY_EDIT_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
+        } else if (isReadOnlyFileError(result.error)) {
+          useUIStore.getState().showToast(READ_ONLY_FILE_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
         } else {
           useUIStore.getState().showToast(result.error ?? i18n.t('editGate.commandFailed'), toastId, 'error');
         }
       }
     } catch (e) {
       result = emptyCommandResult(false, String(e));
-      useUIStore.getState().showToast(result.error ?? i18n.t('editGate.commandFailed'), toastId, 'error');
-    } finally {
-      // #310: re-resolve the plan pins before the refetch (see executeCommandInner). In the
-      // `finally` because a PARTIAL multi-step undo renumbered too, and its pins need it just
-      // as much as a clean one's do.
-      if (!lostProject(requestProjectKey)) await afterSurveyEdit(edit);
-      await get().refreshProjectState();
-      // #24: same project-switch guard as executeCommand. Section ids are small per-project
-      // integers, so entries from the OUTGOING project would otherwise match sections in
-      // whatever is now open and mirror that project's origin instead.
-      // The per-step counts come off the wire; the REFRESHED project supplies only
-      // the range to clamp into, which is the numbering the origin now has to fit.
-      // A multi-step undo_to can walk past a CreateShot, so the post-range count
-      // is NOT the divisor the earlier steps mirrored against - composing the
-      // entries is what keeps those steps landing on the right station.
-      if (!lostProject(requestProjectKey)) {
-        applyEditAftermath(reversedSections, get().project?.sections ?? [], edit);
+      if (!lostSession(issued)) {
+        shouldRefresh = true;
+        useUIStore.getState().showToast(result.error ?? i18n.t('editGate.commandFailed'), toastId, 'error');
       }
-      // Undo/redo can change which cross-references resolve - e.g. undoing a
-      // Repair restores the dropped dangling refs, redoing a delete removes a
-      // station an offset anchored on - so re-check integrity, otherwise the
-      // banner and save-block go stale (showing clean while the project isn't).
-      await get().checkProjectIntegrity();
+    } finally {
+      if (shouldRefresh && !lostSession(issued)) {
+        await afterSurveyEdit(edit);
+        if (!lostSession(issued)) {
+          await get().refreshProjectState();
+        }
+        if (!lostSession(issued)) {
+          applyEditAftermath(reversedLines, get().surveyData?.lines ?? get().project?.lines ?? [], edit);
+        }
+      }
     }
     return result;
   };
@@ -890,6 +813,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   // Initial state
   project: null,
   projectTreeGeneration: 0,
+  projectOpenGeneration: 0,
   databaseOpen: false,
   stations: [],
   surveyData: null,
@@ -900,15 +824,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   frozenShots: [],
   warnings: [],
   recentProjects: [],
-  integrityIssues: [],
-  integrityDismissed: false,
-  integritySaveBlocked: false,
-  integrityDialogOpen: false,
-  ...HISTORY_BANNER_CLEARED,
+  ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
   config: null,
   loading: { ...initialLoadingState },
-  autosaveFailure: null,
-  autosaveFailureKind: null,
+  ...AUTOSAVE_FAILURE_CLEARED,
   canUndo: false,
   canRedo: false,
   isDirty: false,
@@ -917,10 +836,13 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   // Config (loadConfig / updateConfig / updateGasConfig / setConfig live in projectConfigActions.ts)
   ...createProjectConfigActions(set, get),
   ...createProjectHistoryBannerActions(set, get),
+  ...createProjectFileStatusActions(set, get),
+  ...createProjectWarningActions(set, get, nextProjectTreeGeneration),
   // splitShotAtDistance / editShotCredit live in projectShotActions.ts
   ...createProjectShotActions(executeCommand),
-  // splitSection / combineSections live in sectionStructureActions.ts
-  ...createSectionStructureActions(executeCommand),
+  // splitLine / combineLines live in lineStructureActions.ts
+  ...createLineStructureActions(executeCommand),
+  ...createCaveSectionActions(executeCommand), // Sections (#327), caveSectionActions.ts
 
   // Loading state actions
   startLoading: (projectName: string, projectPath: string) => {
@@ -934,11 +856,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         isLoading: true,
         projectName,
         projectPath,
-        phase: 'opening_database',
+        phase: 'opening_file',
         lastEventTime: Date.now(),
       },
-      autosaveFailure: null, // A new project's autosave state starts clean
-      autosaveFailureKind: null,
+      // Do not clear autosaveFailure/autosaveFailureKind here: if this load,
+      // reload, or create fails, the previous dirty project stays open and its
+      // warning banner and paused autosave must stay intact.
     });
     return newClientOpId;
   },
@@ -993,7 +916,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   //
   // Current same-path requests share decoding and geometry work. Ownership is
   // reserved before preflight; operation IDs protect dispatched loads afterward.
-  loadProject: (path: string, opts?: { accessConfirmed?: boolean; request?: number; acquireLock?: boolean }) =>
+  loadProject: (path: string, opts?: { accessConfirmed?: boolean; request?: number; acquireLock?: boolean; reload?: boolean }) =>
     runDeduplicatedProjectLoad(path, opts?.request, (request) => {
     const actionSource = peekProjectActionSource();
     let openedRemote = false;
@@ -1035,10 +958,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         // Binary IPC: msgpack envelope + typed-array byte buffers for shots
         // and stations. The decoder reconstructs the same shape as the legacy
         // `load_project_full` JSON response so the rest of the load pipeline
-        // doesn't need to change. See utils/loadProjectBinary.ts.
-        const { loadProjectFullBinary } = await import('../utils/loadProjectBinary');
-        if (!current()) return superseded;
-        const result = await loadProjectFullBinary(path);
+        // doesn't need to change. See utils/loadProjectBinary.ts. A reload
+        // (`reload`, the open file read again in place of the session) is
+        // ONE backend operation: only a read that opened replaced the session.
+        const result = await (opts?.reload ? reloadProjectFullBinary() : loadProjectFullBinary(path));
         // The await above includes both the Rust handler runtime AND the
         // JS-side msgpack decode + typed-array materialization.
         const tIpcDone = performance.now();
@@ -1058,7 +981,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         // loads. The source is still armed (setView clears it below). Deduped
         // same-path calls returned before the async body ran, so this fires once
         // per actual load.
-        trackCommand('load_project_full', actionSource);
+        trackCommand(opts?.reload ? 'reload_project_full_binary' : 'load_project_full', actionSource);
 
         // Set backend loadingId from result for event correlation
         get().setLoadingProgress({ loadingId: result.loadingId });
@@ -1074,6 +997,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         set({
           project: result.project,
           projectTreeGeneration: nextProjectTreeGeneration(),
+          projectOpenGeneration: nextProjectOpenGeneration(),
           stations: result.stations,
           surveyData: result.surveyData,
           // Adjusted geometry is lazily (re)fetched by the map when the adjusted
@@ -1089,16 +1013,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
           // A loaded project is backed by its on-disk database.
           databaseOpen: true,
           isDirty: false,
-          // Reset integrity state on project switch so a dismissal from the
-          // previous project can never carry over and suppress this one's banner.
-          // The post-load integrity-check effect in App.tsx (keyed on
-          // project.file_path + loading.isLoading) repopulates it for the new
-          // project once this load settles.
-          integrityIssues: [],
-          integrityDismissed: false,
-          integritySaveBlocked: false,
-          integrityDialogOpen: false,
-          ...HISTORY_BANNER_CLEARED,
+          ...AUTOSAVE_FAILURE_CLEARED, ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
         });
         const tSetDone = performance.now();
         recordPerfTiming('store set(project+stations)', tSetDone - tSetStart);
@@ -1121,9 +1036,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
 
         // Apply display settings to UI store (merge, don't overwrite)
         useUIStore.getState().applyDisplaySettings(result.displaySettings);
+        useUIStore.getState().pruneHiddenSections(result.project.cave_sections); // #327
         useUIStore.getState().triggerFitToBounds();
         // Reset the Details panel to the project-level view on open (#54): a
-        // stale shot/station/section selection from a previous project/session
+        // stale shot/station/line selection from a previous project/session
         // must not carry over.
         useUIStore.getState().clearSelection();
         // Same hazard for tool state (#275 B1): an armed move-comment pickup or
@@ -1161,35 +1077,20 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         // every held lock reads as "locked by other").
         void useSpeleoStore.getState().refreshSession();
 
-        // #27: shots whose stored `kind` this build could not read. The backend
-        // already failed them closed to Reference (so nothing routes through a
-        // leg it could not parse) and hands them over exactly once, but that is
-        // a substitution the user never agreed to - ask what they should be.
-        // Staleness-guarded: a user who switched projects before this resolved
-        // must not get a dialog about a file that is no longer open. The list
-        // has already been consumed from the backend, so losing this dialog
-        // loses the prompt for the session, leaving substitutions unreviewed.
-        try {
-          const found = await invokeIpc<UnrecognisedShotKind[]>(
-            'take_unrecognised_shot_kinds',
-            // Scoped to THIS load: a cancelled load runs on to its next
-            // checkpoint, so without the id an abandoned project's shot ids
-            // could be handed to the one actually open.
-            { loadingId: result.loadingId },
-            { purpose: 'resolve unreadable shot kinds' }
-          );
-          const st = get();
-          if (st.project !== null && st.loading.clientOpId === clientOpId && found.length > 0) {
-            useUIStore.getState().openDialog('unrecognised-shot-kind', { shots: found });
-          }
-        } catch {
-          /* best-effort: the shots are already safely Reference either way */
-        }
+        // #27: ask what the shots with an unreadable stored kind should be,
+        // only while this load's project is still the open one.
+        await askAboutUnrecognisedShotKinds(result.loadingId, () => get().project !== null && get().loading.clientOpId === clientOpId);
 
         return current() ? { success: true } : superseded;
       } catch (e) {
         if (!current() || get().loading.clientOpId !== clientOpId) return superseded;
         const error = parseLoadError(e);
+        // A reload that replaced nothing: the save prompt says why, over the session it kept.
+        if (opts?.reload) {
+          get().resetLoading();
+          clearProjectActionSource();
+          return { success: false, error: error.message };
+        }
 
         // Handle ALREADY_OPEN specially - not an error, just switch view
         if (error.code === 'ALREADY_OPEN') {
@@ -1315,6 +1216,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     await get().cancelLoading();
     if (!current()) return emptyCommandResult(false, 'Superseded');
 
+    const priorAutosaveFailure = get().autosaveFailure;
+    const priorAutosaveFailureKind = get().autosaveFailureKind;
     const clientOpId = get().startLoading(name, '');
     // A deferred initial save reserves file_path but leaves the backend database
     // unopened, so DB-backed actions (e.g. ignoring a warning) can't run yet.
@@ -1322,7 +1225,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
 
     try {
       // Attribute the create to its entry point (peek: a DMP import-into-new
-      // flow also fires import_sections, which peeks the same source).
+      // flow also fires import_lines, which peeks the same source).
       const actionSource = peekProjectActionSource();
       if (actionSource) setSource(actionSource);
       dispatched = true;
@@ -1348,6 +1251,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
       set({
         project: result.project,
         projectTreeGeneration: nextProjectTreeGeneration(),
+        projectOpenGeneration: nextProjectOpenGeneration(),
         // A deferred new project has no on-disk database until the first save.
         databaseOpen: !deferred,
         stations: [],
@@ -1358,12 +1262,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         frozenShots: [],
         warnings: [],
         isDirty: false,
-        // Reset integrity state on project switch (see loadProject).
-        integrityIssues: [],
-        integrityDismissed: false,
-        integritySaveBlocked: false,
-        integrityDialogOpen: false,
-        ...HISTORY_BANNER_CLEARED,
+        ...AUTOSAVE_FAILURE_CLEARED, ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
       });
 
       // #270: a freshly created project is local by construction - it has no
@@ -1389,17 +1288,47 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
       // Create failed - drop the entry-point source (no auto-reset) so it can't
       // mis-attribute a later, unrelated project command. Mirrors loadProject.
       clearProjectActionSource();
+      // Restore the open project's ongoing autosave warning that startLoading
+      // cleared optimistically before the IPC failed.
+      if (get().project !== null && priorAutosaveFailure !== null) {
+        set({
+          autosaveFailure: priorAutosaveFailure,
+          autosaveFailureKind: priorAutosaveFailureKind,
+        });
+      }
       const error = parseLoadError(e);
-      get().setLoadingError(error.message, error.details);
+      // Handle PERMISSION identically to loadProject: open folder-access
+      // guidance instead of leaving a stuck loading error behind. Clear any
+      // pending import context because replacing the active dialog unmounts
+      // NewProjectForImportDialog without invoking its cancel handler.
+      if (error.code === 'PERMISSION') {
+        get().resetLoading();
+        const ui = useUIStore.getState();
+        ui.setImportContext(null);
+        ui.openDialog('save-permission', {
+          detail: error.message,
+          context: 'create',
+        });
+        return emptyCommandResult(false, error.message);
+      }
+      // When a project is already open (SingleSystemView has no GlobalView
+      // loading overlay) or a dialog is open to render the error inline, reset
+      // loading instead of leaving loading.isLoading wedged true.
+      if (get().project !== null || useUIStore.getState().activeDialog !== null) {
+        get().resetLoading();
+      } else {
+        get().setLoadingError(error.message, error.details);
+      }
       return emptyCommandResult(false, error.message);
     }
     }),
 
   saveProject: createSaveProjectAction(set, get),
+  saveProjectOverwriting: () => createSaveProjectAction(set, get, 'save_project_overwriting')(),
 
   markDirty: () => set({ isDirty: true }),
 
-  clearAutosaveFailure: () => set({ autosaveFailure: null, autosaveFailureKind: null }),
+  clearAutosaveFailure: () => set({ ...AUTOSAVE_FAILURE_CLEARED }),
 
   saveAfterImport: async (): Promise<boolean> => {
     // Import into an existing project: just mark dirty so we don't silently
@@ -1419,21 +1348,17 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     }
     // New project: the initial save is deferred, so the import is invisible until
     // a real save writes the .stalx and adds it to Recent Projects. Do that now.
-    // (The backend import_sections command also resolves this as a durable
+    // (The backend import_lines command also resolves this as a durable
     // safety net; this gives the immediate, complete save with correct dirty state.)
     let result: CommandResult;
     try {
       result = await get().saveProject();
     } catch (e) {
-      // A reject (e.g. IPC transport failure) means saveProject never ran its
-      // integrity recheck, so `integritySaveBlocked` may be stale -
-      // skipIntegrityRouting keeps the router from wrongly opening Review &
-      // Repair. The project stays dirty (close-guarded).
+      // A reject (e.g. IPC transport failure): the project stays dirty
+      // (close-guarded) and the error dialog says why.
       console.error('[import] save after import failed:', e);
       set({ isDirty: true });
-      surfaceSaveFailure(e instanceof Error ? e.message : String(e), useUIStore.getState().openDialog, {
-        skipIntegrityRouting: true,
-      });
+      surfaceSaveFailure(e instanceof Error ? e.message : String(e), useUIStore.getState().openDialog);
       return false;
     }
     if (!result.success) {
@@ -1481,12 +1406,16 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         dispatched = true;
         // Default: release a held SpeleoDB lock (never over un-uploaded edits -
         // the backend keeps it). The exit prompt's "Keep the lock" passes
-        // `releaseLock: false`; its confirmed "Discard changes" `discardLocal: true`.
-        const close = (releaseLock: boolean, discardLocal = false) => invokeIpc<CommandResult>('close_project',
-          { releaseLock, discardLocal }, { purpose: 'close project and release resources' });
-        let result = await close(opts?.releaseLock ?? true, opts?.discardLocal === true);
+        // `releaseLock: false`; its confirmed "Discard changes" `discardLocal`,
+        // with what it was agreed to over: a project changed since is not discarded.
+        const close = (releaseLock: boolean, discard?: DiscardAnswer) => ownSpeleoRelease(closeContext.remoteProjectId, () => invokeIpc<CommandResult>('close_project',
+          { releaseLock, discardLocal: discard !== undefined, ...discard }, { purpose: 'close project and release resources' }));
+        let result = await close(opts?.releaseLock ?? true, opts?.discardLocal);
         // A release that failed or is uncertain closed nothing: ask (Retry / Close and keep the lock / Cancel).
-        if (releaseFailed(result)) { reconcileFailedClose(); result = await resolveReleaseFailure('close', result, close); }
+        if (releaseFailed(result)) {
+          reconcileFailedClose();
+          result = await resolveReleaseFailure('close', result, close, closeContext.link?.editState === 'editing');
+        }
         if (result.success && isProjectMutationCurrent(request)) {
           clearOpenProjectState(set);
         } else if (!result.success) {
@@ -1502,88 +1431,42 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     }, request);
   },
 
-  isShotFrozen: (sectionId: number, shotIndex: number) => {
-    return get().frozenShots.some(
-      (f) => f.section_id === sectionId && f.shot_index === shotIndex
-    );
+  isShotFrozen: (lineId: number, shotIndex: number) => {
+    return isFrozenShotInList(get().frozenShots, lineId, shotIndex);
   },
 
   refreshProjectState: async () => {
+    const issued = captureCommandSession(get());
     try {
-      debugLog('[projectStore] refreshProjectState: invoking get_project_state...');
-      const state = await invokeIpc<ProjectState | null>('get_project_state', undefined, {
-        purpose: 'refresh project state in UI',
-      });
-      debugLog('[projectStore] refreshProjectState: got state, sections:', state?.project?.sections?.length);
+      debugLog('[projectStore] refreshProjectState: invoking get_project_state_binary...');
+      const state = await getProjectStateBinary();
+      debugLog('[projectStore] refreshProjectState: got state, lines:', state?.project?.lines?.length);
+      if (lostSession(issued)) return;
       if (state) {
-        // Build the SoA layout alongside the legacy shapes for the
-        // duration of the Phase-A migration. After Phase A.6 this is
-        // the only shape stored; project loses .sections[i].shots.
-        const surveyData = withGpsFixFlags(surveyDataFromLegacy(state.project.sections, state.stations), state.project.zero_datums);
         set({
           project: state.project,
           projectTreeGeneration: nextProjectTreeGeneration(),
           stations: state.stations,
-          surveyData,
-          // Any edit changes measured geometry → the cached adjusted view is stale.
-          // Drop it; the map re-fetches lazily if the adjusted mode is active.
+          surveyData: state.surveyData,
           stationsAdjusted: null,
           surveyDataAdjusted: null,
           stats: state.stats,
           frozenShots: state.frozen_shots,
+          warnings: state.warnings,
         });
+        if (!projectSwitched(issued.projectKey, state.project.created_at ?? null)) {
+          useUIStore.getState().pruneHiddenSections(state.project.cave_sections);
+        }
+      } else {
+        set({ warnings: [] });
       }
+      const afterInstall = captureCommandSession(get());
       debugLog('[projectStore] refreshProjectState: calling refreshUndoState...');
       await get().refreshUndoState();
-      // Also refresh warnings
-      await get().refreshWarnings();
+      if (lostSession(afterInstall)) return;
       debugLog('[projectStore] refreshProjectState: done');
     } catch (e) {
       console.error('Failed to refresh project state:', e);
-    }
-  },
-
-  refreshWarnings: async () => {
-    try {
-      const warnings = await invokeIpc<ProjectWarning[]>('get_project_warnings', undefined, {
-        purpose: 'refresh validation warnings',
-      });
-      set({ warnings });
-    } catch (e) {
-      console.error('Failed to refresh warnings:', e);
-      set({ warnings: [] });
-    }
-  },
-
-  resolveWarning: async (sectionId: number, shotId: number, warningCode: string, comment?: string): Promise<boolean> => {
-    try {
-      await invokeIpc(
-        'resolve_warning',
-        { sectionId, shotId, warningCode, comment },
-        { purpose: 'acknowledge validation warning', fields: { sectionId, shotId, warningCode } }
-      );
-      useSpeleoStore.getState().markForwardEdit();
-      await get().refreshWarnings();
-      return true;
-    } catch (e) {
-      // Surface failure to the caller (e.g. the shot no longer exists) so the
-      // resolve flow doesn't report a suppression that never persisted (#57).
-      console.error('Failed to resolve warning:', e);
-      return false;
-    }
-  },
-
-  unresolveWarning: async (sectionId: number, shotId: number, warningCode: string) => {
-    try {
-      await invokeIpc(
-        'unresolve_warning',
-        { sectionId, shotId, warningCode },
-        { purpose: 'reopen validation warning', fields: { sectionId, shotId, warningCode } }
-      );
-      useSpeleoStore.getState().markForwardEdit();
-      await get().refreshWarnings();
-    } catch (e) {
-      console.error('Failed to unresolve warning:', e);
     }
   },
 
@@ -1603,133 +1486,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
       console.error('Failed to load recent projects:', e);
     }
   },
-
-  checkProjectIntegrity: async () => {
-    // The check is fire-and-forget (the post-load App effect, the after-every-
-    // command wrapper, a failed save) and the backend scans whatever project is
-    // currently loaded with no path argument. Correlate the result with the
-    // project that was active when it STARTED: if the user switches or closes
-    // projects while the check is in flight, a late-resolving result must not
-    // overwrite the new project's freshly-reset banner/save-block state.
-    // clientOpId bumps on every load (catches a switch); file_path catches a
-    // close (project → null).
-    const pathAtStart = get().project?.file_path ?? null;
-    const opAtStart = get().loading.clientOpId;
-    const mySeq = ++integrityCheckSeq;
-    try {
-      const result = await invokeIpc<IntegrityCheckResult>('check_project_integrity', undefined, {
-        purpose: 'check project structural integrity after load',
-      });
-      const cur = get();
-      if (
-        mySeq !== integrityCheckSeq ||
-        cur.project === null ||
-        (cur.project.file_path ?? null) !== pathAtStart ||
-        cur.loading.clientOpId !== opAtStart
-      ) {
-        // Drop this result if it has been superseded. Two ways:
-        // 1. A NEWER check was issued after this one started (last-issued-wins) -
-        //    so an earlier check can't clobber a fresher result even on the SAME
-        //    project (e.g. a save's fire-and-forget check racing a Repair's check,
-        //    which the project-identity guard below can't tell apart).
-        // 2. The project switched/closed mid-check. The explicit project===null
-        //    check is needed for the UNSAVED case: file_path stays null and
-        //    closeProject doesn't bump clientOpId, so without it a late result would
-        //    repopulate the banner with no project loaded (leaking onto the global view).
-        return [];
-      }
-      const issues = result.messages;
-      set((state) => {
-        // Keep a dismissal sticky across re-checks (e.g. after every save) as long
-        // as the issue SET is unchanged; reset it when the set genuinely changes so
-        // newly-appeared issues re-show the banner. Compare order-independently:
-        // the backend's message order isn't stable (orphan offset/comment messages
-        // come from HashMap iteration), so a positional compare could spuriously
-        // reset a dismissal - and thus resurface a banner - on a mere reorder.
-        const prev = [...state.integrityIssues].sort();
-        const next = [...issues].sort();
-        const unchanged =
-          prev.length === next.length && prev.every((v, i) => v === next[i]);
-        return {
-          integrityIssues: issues,
-          integritySaveBlocked: result.save_blocked,
-          integrityDismissed: unchanged ? state.integrityDismissed : false,
-          // Keep the Review & Repair dialog flag consistent with what's actually
-          // rendered (the dialog gate is integrityDialogOpen && issues.length > 0).
-          // When the last issue clears - via Repair or a command that resolved it -
-          // close the dialog explicitly, so the flag can't linger true-but-hidden
-          // and pop the dialog back open if a later issue reappears.
-          integrityDialogOpen: issues.length === 0 ? false : state.integrityDialogOpen,
-        };
-      });
-      return issues;
-    } catch (e) {
-      console.error('Failed to check project integrity:', e);
-      return [];
-    }
-  },
-
-  repairProjectIntegrity: async () => {
-    try {
-      const result = await invokeIpc<IntegrityRepairResult>('repair_project_integrity', undefined, {
-        purpose: 'repair project structural integrity',
-      });
-      // Repair mutates the project; refresh derived state so the UI reflects it.
-      await get().refreshProjectState();
-      // Repair records a snapshot-pair undo entry, so refresh undo/redo
-      // availability - the Undo button must enable so the user can revert it.
-      await get().refreshUndoState();
-      // Re-check rather than assuming clean: some issues are detect-only and not
-      // auto-repairable (a drifted aligned loop closure - recompute/remove it;
-      // non-finite shot geometry - fix the data), so reflect the TRUE post-repair
-      // state instead of clearing the banner on issues that still exist.
-      await get().checkProjectIntegrity();
-      // A repair that actually changed the project leaves unsaved edits: mark the
-      // store dirty so auto-save runs and the close prompt fires. Otherwise a
-      // project that was clean (isDirty false) when the user clicked Repair still
-      // looks "saved", and the fix is silently lost on close/reopen.
-      //
-      // Key on `result.changed`, NOT `result.fixed > 0`: the repair always
-      // re-solves offsets, which heals sub-tolerance drift that never counted as a
-      // violation, so a genuine fix can report fixed === 0. `changed` is the
-      // backend's honest "the snapshot was mutated" signal (the same condition
-      // under which it records the undo entry), so it dirties on those silent
-      // fixes too while still leaving a true no-op repair clean.
-      if (result.changed) {
-        set({ isDirty: true });
-        // #204/fix 8: a repair that actually mutated the project makes a remote
-        // SpeleoDB project un-pushed-dirty too - mirror the backend dirty bit (as
-        // executeCommand/executeUndoRedo do) so the SpeleoDB tab offers the upload &
-        // prompts for a commit message rather than reading "editing clean". No-op
-        // for a local project (no link).
-        // [#303] `repair_integrity` pairs it with speleodb_forget_unwind_position under
-        // the same `changed` guard this branch is under (commands.rs:467-473), so mirror
-        // both halves.
-        useSpeleoStore.getState().markForwardEdit();
-      }
-      return result;
-    } catch (e) {
-      // Do NOT fabricate a successful no-op { fixed: 0, remaining: 0 }: a thrown
-      // repair (an IPC rejection during window/app teardown, a serialization
-      // failure, or a backend panic - note the command itself is infallible, so a
-      // normal backend Err is not a trigger) must be distinguishable from a genuine
-      // clean repair. Otherwise the caller shows a fake "Repaired 0 issues" success
-      // toast and swallows the error. Re-throw so the caller surfaces the failure
-      // and keeps the Repair entry point open. (integrityIssues / integritySaveBlocked
-      // are untouched here, so the banner and save-block stay correct.)
-      console.error('Failed to repair project integrity:', e);
-      throw e;
-    }
-  },
-
-  // Hide the banner without clearing integrityIssues, so a re-check after a save
-  // (which re-detects the same set) can't resurrect it; the flag is reset when the
-  // issue set actually changes. Keeping the issues populated also lets the
-  // Review & Repair dialog still open them.
-  dismissIntegrityIssues: () => set({ integrityDismissed: true }),
-
-  openIntegrityDialog: () => set({ integrityDialogOpen: true }),
-  closeIntegrityDialog: () => set({ integrityDialogOpen: false }),
 
   removeFromRecentProjects: async (path: string) => {
     try {
@@ -1764,7 +1520,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         { purpose: 'permanently delete project', fields: { path } }
       );
       // Deleting the file backing the OPEN project closes it - the backend tears
-      // its own session down (project, SQLite handle, undo stack) - so the
+      // its own session down (project, file state, undo stack) - so the
       // frontend has to follow. Without that the UI kept rendering the deleted
       // project as open, and the next autosave tick, which does not care that the
       // file is gone, failed the save with "No project open" and surfaced that as
@@ -1780,11 +1536,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
       // project is seconds of work to learn one bit.)
       //
       // `result.success` is deliberately NOT a precondition. The backend closes
-      // BEFORE handing the `.stalx` to the OS trash, and it has to: SQLite holds
-      // the file open without `FILE_SHARE_DELETE`, so on Windows the trash fails
-      // with "Access is denied" while that handle lives, and a close-afterwards
-      // would never be reached. A trash that is then denied for some other reason
-      // (no write access to the parent directory) therefore returns FAILURE with
+      // BEFORE handing the `.stalx` to the OS trash. 0.6.0 had to: SQLite held the
+      // file open without `FILE_SHARE_DELETE`, so on Windows the trash failed with
+      // "Access is denied" while that handle lived. A version 2 file is read and
+      // written whole and holds no handle; the order stays. A trash that is then
+      // denied for some other reason (no write access to the parent directory)
+      // therefore returns FAILURE with
       // the session already gone, and a success-only guard left the frontend
       // rendering a phantom project with no backend behind it. The recents refresh
       // below stays success-only for the opposite reason: on that branch the file
@@ -1800,10 +1557,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     }
   }),
 
-  // Section operations
-  createSection: async (data: SectionData) => {
+  // Line operations
+  createLine: async (data: LineData, caveSectionId?: number | null) => {
     return executeCommand(
-      'create_section',
+      'create_line',
       {
         name: data.name,
         surveyor: data.surveyor,
@@ -1812,119 +1569,93 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         direction: data.direction,
         quality: data.quality,
         shots: data.shots,
+        caveSectionId: caveSectionId ?? null, // the New Line dialog's target Section (#327)
       },
       {
-        purpose: 'add section to project',
+        purpose: 'add line to project',
         fields: { name: data.name ?? 'unnamed', shot_count: data.shots?.length ?? 0 },
       }
     );
   },
 
-  createSectionAndMerge: async (
-    data: SectionData,
-    importStationIndex: number,
-    targetStation: StationRef,
-    closureStrategy: ClosureStrategy
-  ) => {
+  updateLine: async (lineId: LineId, updates: LineUpdates) => {
     return executeCommand(
-      'create_section_and_merge',
-      {
-        name: data.name,
-        surveyor: data.surveyor,
-        date: data.date,
-        color: data.color,
-        direction: data.direction,
-        quality: data.quality,
-        shots: data.shots,
-        importStationIndex,
-        targetStation,
-        closureStrategy,
-      },
-      {
-        purpose: 'add section and merge stations',
-        fields: { name: data.name ?? 'unnamed', shot_count: data.shots?.length ?? 0 },
-      }
+      'update_line',
+      { lineId, updates },
+      { purpose: 'update line metadata', fields: { lineId } }
     );
   },
 
-  updateSection: async (sectionId: SectionId, updates: SectionUpdates) => {
-    return executeCommand(
-      'update_section',
-      { sectionId, updates },
-      { purpose: 'update section metadata', fields: { sectionId } }
-    );
-  },
-
-  deleteSection: async (sectionId: SectionId) => {
+  deleteLine: async (lineId: LineId) => {
     return notifyRemovedClosures(await executeCommand(
-      'delete_section',
-      { sectionId },
-      { purpose: 'remove section from project', fields: { sectionId } }
+      'delete_line',
+      { lineId },
+      { purpose: 'remove line from project', fields: { lineId } }
     ));
   },
 
-  reverseSection: async (sectionId: SectionId, swapLeftRight: boolean) => {
+  reverseLine: async (lineId: LineId, swapLeftRight: boolean) => {
     return executeCommand(
-      'reverse_section',
-      { sectionId, swapLeftRight },
+      'reverse_line',
+      { lineId, swapLeftRight },
       {
-        purpose: 'reverse section numbering end-to-end',
-        fields: { sectionId, swapLeftRight },
+        purpose: 'reverse line numbering end-to-end',
+        fields: { lineId, swapLeftRight },
       }
     );
   },
 
   // Shot operations
-  createShot: async (sectionId: SectionId, shot: ShotData, afterShotId?: ShotId, beforeShotId?: ShotId) => {
+  createShot: async (lineId: LineId, shot: ShotData, afterShotId?: ShotId, beforeShotId?: ShotId) => {
     return executeCommand(
       'create_shot',
       {
-        sectionId,
+        lineId,
         shot,
         afterShotId: afterShotId ?? null,
         beforeShotId: beforeShotId ?? null,
       },
       {
-        purpose: 'add shot to section',
-        fields: { sectionId, afterShotId: afterShotId ?? null, beforeShotId: beforeShotId ?? null },
+        purpose: 'add shot to line',
+        fields: { lineId, afterShotId: afterShotId ?? null, beforeShotId: beforeShotId ?? null },
       }
     );
   },
 
-  updateShot: async (sectionId: SectionId, shotId: ShotId, updates: ShotUpdatesPatch) => {
+  updateShot: async (lineId: LineId, shotId: ShotId, updates: ShotUpdatesPatch) => {
     return executeCommand(
       'update_shot',
-      { sectionId, shotId, updates },
-      { purpose: 'update shot measurements', fields: { sectionId, shotId } }
+      { lineId, shotId, updates },
+      { purpose: 'update shot measurements', fields: { lineId, shotId } }
     );
   },
 
-  deleteShot: async (sectionId: SectionId, shotId: ShotId) => {
+  deleteShot: async (lineId: LineId, shotId: ShotId) => {
     return notifyRemovedClosures(await executeCommand(
       'delete_shot',
-      { sectionId, shotId },
-      { purpose: 'delete shot from section', fields: { sectionId, shotId } }
+      { lineId, shotId },
+      { purpose: 'delete shot from line', fields: { lineId, shotId } }
     ));
   },
 
-  deleteShotAndSplit: async (sectionId: SectionId, shotId: ShotId, nameA: string, nameB: string) => {
+  deleteShotAndSplit: async (lineId: LineId, shotId: ShotId, nameA: string, nameB: string) => {
     return notifyRemovedClosures(await executeCommand(
       'delete_shot_and_split',
-      { sectionId, shotId, nameA, nameB },
-      { purpose: 'delete shot and split section', fields: { sectionId, shotId } }
+      { lineId, shotId, nameA, nameB, colorB: splitColorB(get().project, lineId) },
+      { purpose: 'delete shot and split line', fields: { lineId, shotId } }
     ));
   },
 
-  deleteLastShotAndSection: async (sectionId: SectionId, shotId: ShotId) => {
+  deleteLastShotAndLine: async (lineId: LineId, shotId: ShotId) => {
     return notifyRemovedClosures(await executeCommand(
-      'delete_last_shot_and_section',
-      { sectionId, shotId },
-      { purpose: 'remove single-shot section', fields: { sectionId, shotId } }
+      'delete_last_shot_and_line',
+      { lineId, shotId },
+      { purpose: 'remove single-shot line', fields: { lineId, shotId } }
     ));
   },
 
   deleteShotRangeSplit: async (
-    sectionId: SectionId,
+    lineId: LineId,
     startShotId: ShotId,
     endShotId: ShotId,
     nameA: string,
@@ -1932,48 +1663,48 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   ) => {
     return notifyRemovedClosures(await executeCommand(
       'delete_shot_range_split',
-      { sectionId, startShotId, endShotId, nameA, nameB },
-      { purpose: 'delete shot range and split section', fields: { sectionId, startShotId, endShotId } }
+      { lineId, startShotId, endShotId, nameA, nameB, colorB: splitColorB(get().project, lineId) },
+      { purpose: 'delete shot range and split line', fields: { lineId, startShotId, endShotId } }
     ));
   },
 
-  deleteShotRangeShift: async (sectionId: SectionId, startShotId: ShotId, endShotId: ShotId) => {
+  deleteShotRangeShift: async (lineId: LineId, startShotId: ShotId, endShotId: ShotId) => {
     return notifyRemovedClosures(await executeCommand(
       'delete_shot_range_shift',
-      { sectionId, startShotId, endShotId },
-      { purpose: 'delete shot range and close gap', fields: { sectionId, startShotId, endShotId } }
+      { lineId, startShotId, endShotId },
+      { purpose: 'delete shot range and close gap', fields: { lineId, startShotId, endShotId } }
     ));
   },
 
-  setShotKind: async (sectionId: SectionId, shotId: ShotId, kind: ShotKind) => {
+  setShotKind: async (lineId: LineId, shotId: ShotId, kind: ShotKind) => {
     return executeCommand(
       'set_shot_kind',
-      { sectionId, shotId, kind },
-      { purpose: 'set shot kind (permanent/jump/reference)', fields: { sectionId, shotId, kind } }
+      { lineId, shotId, kind },
+      { purpose: 'set shot kind (permanent/jump/reference)', fields: { lineId, shotId, kind } }
     );
   },
 
   // Station operations
-  mergeStations: async (stationA: StationRef, stationB: StationRef) => {
+  mergeStations: async (stationA: StationRef, stationB: StationRef, answers?: KeptStationAnswers) => {
     return notifyRemovedClosures(await executeCommand(
       'merge_stations',
-      { stationA, stationB },
-      { purpose: 'connect survey sections', fields: { stationA, stationB } }
+      { stationA, stationB, ...answers },
+      { purpose: 'connect survey lines', fields: { stationA, stationB } }
     ));
   },
 
-  unmergeStations: async (stationRef: StationRef) => {
+  unmergeStations: async (stationRef: StationRef, answers?: DetachAnswers) => {
     return notifyRemovedClosures(await executeCommand(
       'unmerge_stations',
-      { stationRef },
+      { stationRef, ...answers },
       { purpose: 'disconnect merged stations', fields: { stationRef } }
     ));
   },
 
-  unmergeStationPair: async (stationA: StationRef, stationB: StationRef) => {
+  unmergeStationPair: async (stationA: StationRef, stationB: StationRef, answers?: DetachAnswers) => {
     return notifyRemovedClosures(await executeCommand(
       'unmerge_station_pair',
-      { stationA, stationB },
+      { stationA, stationB, ...answers },
       { purpose: 'disconnect selected merged station pair', fields: { stationA, stationB } }
     ));
   },
@@ -1986,18 +1717,18 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     );
   },
 
-  createLoopClosure: async (stationA: StationRef, stationB: StationRef, closureStrategy: ClosureStrategy) => {
+  createLoopClosure: async (stationA: StationRef, stationB: StationRef, closureStrategy: ClosureStrategy, answers?: KeptStationAnswers) => {
     return executeCommand(
       'create_loop_closure',
-      { stationA, stationB, closureStrategy },
+      { stationA, stationB, closureStrategy, ...answers },
       { purpose: 'add loop closure for accuracy', fields: { stationA, stationB, closureStrategy } }
     );
   },
 
-  removeLoopClosure: async (closureId: bigint) => {
+  removeLoopClosure: async (closureId: bigint, answers?: { renames?: StationRename[] }) => {
     return executeCommand(
       'remove_loop_closure',
-      { closureId: Number(closureId) },
+      { closureId: Number(closureId), ...answers },
       { purpose: 'remove loop closure', fields: { closureId: closureId.toString() } }
     );
   },
@@ -2016,27 +1747,49 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
 
     set({ adjustedLoading: true });
     try {
-      const adjusted = await invokeIpc<Station[]>('get_adjusted_stations', undefined, {
-        purpose: 'closure-adjusted geometry view',
-      });
-      // Discard if the project OR the closure-adjustment config changed while the
-      // solve was in flight (a refreshProjectState / updateConfig nulled the cache
-      // but the project ref is unchanged on a config-only change), otherwise we'd
-      // cache geometry solved against stale sigmas. The map effect re-fetches once
-      // `adjustedLoading` clears.
-      if (get().project !== project || get().config !== config) {
-        set({ adjustedLoading: false });
-        return true;
+      let surveyDataAdjusted: SurveyData;
+      let stationsAdjusted: Station[];
+      if (surveyData) {
+        const coords = await getAdjustedStationsBinary();
+        if (get().project !== project || get().config !== config) {
+          set({ adjustedLoading: false });
+          return true;
+        }
+        if (coords.length === surveyData.stationCount * 3) {
+          surveyDataAdjusted = withGpsFixFlags(
+            surveyDataWithAdjustedCoords(surveyData, coords),
+            project.zero_datums,
+          );
+          stationsAdjusted = lazyStationArray(surveyDataAdjusted);
+        } else {
+          // Slot-count mismatch (e.g. backend closed or out-of-band edit landed
+          // before the store refreshed): never cache measured coords as
+          // adjusted, which would strand the UI in a read-only view showing
+          // measured geometry. Clear loading and report failure so the caller
+          // reverts safely.
+          console.warn(
+            `Adjusted station coord count mismatch: got ${coords.length}, expected ${surveyData.stationCount * 3}`,
+          );
+          set({ adjustedLoading: false });
+          return false;
+        }
+      } else {
+        const adjusted = await invokeIpc<Station[]>('get_adjusted_stations', undefined, {
+          purpose: 'closure-adjusted geometry view',
+        });
+        if (get().project !== project || get().config !== config) {
+          set({ adjustedLoading: false });
+          return true;
+        }
+        surveyDataAdjusted = withGpsFixFlags(
+          surveyDataFromLegacy(project.lines, adjusted),
+          project.zero_datums,
+        );
+        stationsAdjusted = lazyStationArray(surveyDataAdjusted);
       }
-      // Reuse the measured shot columns (identical under closure adjustment) and
-      // rebuild only the station columns, so entering/restoring the adjusted view
-      // never force-materializes the lazy `section.shots` getters (#mem). Fall
-      // back to the full legacy walk only if the measured SoA is somehow absent.
-      const adjustedData = surveyData ? surveyDataWithAdjustedStations(surveyData, adjusted) : surveyDataFromLegacy(project.sections, adjusted);
-      const surveyDataAdjusted = withGpsFixFlags(adjustedData, project.zero_datums);
-      set({ stationsAdjusted: adjusted, surveyDataAdjusted, adjustedLoading: false });
+      set({ stationsAdjusted, surveyDataAdjusted, adjustedLoading: false });
       // What this solve left out (#737); a failed part also has a Warnings entry.
-      void useAdjustmentReportStore.getState().load(adjusted, get().refreshWarnings);
+      void useAdjustmentReportStore.getState().load(stationsAdjusted, get().refreshWarnings);
       return true;
     } catch (e) {
       console.warn('Failed to load adjusted geometry:', e);
@@ -2052,9 +1805,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
       { purpose: 'update station comment', fields: { stationRef } }
     );
   },
-
-  updateStationName: async (stationRef: StationRef, name: string | null) =>
-    executeCommand('set_station_name', { stationRef, name }, { purpose: 'update station name', fields: { stationRef } }),
 
   moveComment: async (source: CommentHolder, target: CommentHolder, swap: boolean) => {
     return executeCommand(
@@ -2089,19 +1839,19 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     ));
   },
 
-  moveSection: async (sectionId: SectionId, offset: Coordinates) => {
+  moveLine: async (lineId: LineId, offset: Coordinates) => {
     return executeCommand(
-      'move_section',
-      { sectionId, offset },
-      { purpose: 'reposition section for alignment', fields: { sectionId } }
+      'move_line',
+      { lineId, offset },
+      { purpose: 'reposition line for alignment', fields: { lineId } }
     );
   },
 
-  moveSegment: async (sectionId: SectionId, offset: Coordinates) => {
+  moveSegment: async (lineId: LineId, offset: Coordinates) => {
     return executeCommand(
       'move_segment',
-      { sectionId, offset },
-      { purpose: 'move connected segment', fields: { sectionId } }
+      { lineId, offset },
+      { purpose: 'move connected segment', fields: { lineId } }
     );
   },
 
@@ -2113,19 +1863,19 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     );
   },
 
-  getConnectedSectionIds: async (sectionId: SectionId) => {
+  getConnectedLineIds: async (lineId: LineId) => {
     return await invokeIpc<number[]>(
-      'get_rigid_connected_section_ids',
-      { sectionId },
-      { purpose: 'query connected section ids', fields: { sectionId } }
+      'get_rigid_connected_line_ids',
+      { lineId },
+      { purpose: 'query connected line ids', fields: { lineId } }
     );
   },
 
-  getAnchoredSectionIds: async () => {
+  getAnchoredLineIds: async () => {
     return await invokeIpc<number[]>(
-      'get_anchored_section_ids',
+      'get_anchored_line_ids',
       undefined,
-      { purpose: 'query anchored section ids' }
+      { purpose: 'query anchored line ids' }
     );
   },
 
@@ -2155,12 +1905,17 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   },
 
   refreshUndoState: async () => {
+    const seq = ++undoStateRequestSeq;
+    const hadProject = get().project !== null;
+    const issued = captureCommandSession(get());
     try {
       const [canUndo, canRedo] = await Promise.all([
         invokeIpc<boolean>('can_undo', undefined, { purpose: 'check undo availability' }),
         invokeIpc<boolean>('can_redo', undefined, { purpose: 'check redo availability' }),
       ]);
-      set({ canUndo, canRedo });
+      if (seq === undoStateRequestSeq && hadProject === (get().project !== null) && !lostSession(issued)) {
+        set({ canUndo, canRedo });
+      }
     } catch (e) {
       console.error('Failed to refresh undo state:', e);
     }
@@ -2190,7 +1945,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     });
   },
 
-  executeTmlImport: async (path: string, fileHash?: string | null, includeExcluded?: boolean, commentsOnStations?: boolean, virtualShotMode?: VirtualShotMode, selectedSections?: number[] | null, rootPlacement?: TmlRootPlacement | null) => {
+  executeTmlImport: async (path: string, fileHash?: string | null, includeExcluded?: boolean, commentsOnStations?: boolean, virtualShotMode?: VirtualShotMode, selectedLines?: number[] | null, rootPlacement?: TmlRootPlacement | null) => {
     const s = peekProjectActionSource();
     if (s) setSource(s);
     try {
@@ -2205,7 +1960,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
           virtualShotMode: virtualShotMode ?? null,
           // #425: null on either means "no filter" / "decide the root placement
           // the way you always did", so an older caller behaves unchanged.
-          selectedSections: selectedSections ?? null,
+          selectedLines: selectedLines ?? null,
           rootPlacement: rootPlacement ?? null,
         },
         { purpose: 'import Ariane TML/TMLU', fields: { path } }
@@ -2298,11 +2053,47 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   },
 
   setProjectNameForPath: async (path: string, name: string) => {
-    return executeCommand(
-      'set_project_name_for_path',
-      { path, name },
-      { purpose: 'rename a recent project', fields: { path } }
-    );
+    const issued = captureCommandSession(get());
+    const hadOpenProject = issued.projectKey !== null || issued.openPath !== null;
+    return runSerialized(async () => {
+      if (lostSession(issued) || (!hadOpenProject && get().project !== null)) {
+        return emptyCommandResult(false, PROJECT_CHANGED);
+      }
+      const result = await invokeIpc<CommandResult>(
+        'set_project_name_for_path',
+        { path, name },
+        { purpose: 'rename a recent project', fields: { path } },
+      );
+      if (result.success) {
+        if (!result.no_change && hadOpenProject && !lostSession(issued) && get().project !== null) {
+          await get().refreshProjectState();
+          if (!lostSession(issued) && get().project !== null) {
+            useSpeleoStore.getState().markForwardEdit();
+            try {
+              const dirty = await invokeIpc<boolean>('has_unsaved_changes', undefined, {
+                purpose: 'sync unsaved-changes state after renaming open project',
+              });
+              if ((typeof dirty === 'boolean' ? dirty : true) && !lostSession(issued)) {
+                set({ isDirty: true });
+              }
+            } catch {
+              if (!lostSession(issued)) set({ isDirty: true });
+            }
+          }
+        }
+      } else {
+        const current = get();
+        const currentOpenPath = current.project?.file_path ?? null;
+        const projectChanged = lostSession(issued) || issued.openPath !== currentOpenPath;
+        surfaceCommandFailure(result.error, {
+          command: 'set_project_name_for_path',
+          args: { path, name },
+          openPath: issued.openPath,
+          projectSwitched: projectChanged,
+        });
+      }
+      return result;
+    });
   },
 
   parseGpx: async (path: string) => {
@@ -2312,7 +2103,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     });
   },
 
-  executeGpxImport: async (path: string, fileHash: string | null, importWaypoints: boolean, importTracks: boolean, importRoutes: boolean, sectionPlacements: GpxSectionPlacement[], depthInverted: boolean) => {
+  executeGpxImport: async (path: string, fileHash: string | null, importWaypoints: boolean, importTracks: boolean, importRoutes: boolean, linePlacements: GpxLinePlacement[], depthInverted: boolean) => {
     const s = peekProjectActionSource();
     if (s) setSource(s);
     try {
@@ -2324,7 +2115,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
           importWaypoints,
           importTracks,
           importRoutes,
-          sectionPlacements,
+          linePlacements,
           depthInverted,
         },
         { purpose: 'import GPX file', fields: { path } }
@@ -2350,17 +2141,17 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     });
   },
 
-  checkSectionHashes: async (hashes: string[]) => {
-    return await invokeIpc<boolean[]>('check_section_hashes', { hashes }, {
-      purpose: 'detect duplicate section imports',
+  checkLineHashes: async (hashes: string[]) => {
+    return await invokeIpc<boolean[]>('check_line_hashes', { hashes }, {
+      purpose: 'detect duplicate line imports',
       fields: { count: hashes.length },
     });
   },
 
-  importSections: async (
-    sections: ImportSectionConfig[],
+  importLines: async (
+    lines: ImportLineConfig[],
     fileHash?: string | null,
-    sectionHashes?: string[] | null,
+    lineHashes?: string[] | null,
     virtualShotMode?: VirtualShotMode,
     provenance?: ImportReceiptProvenance,
     existingShotUpdates?: ExistingShotUpdate[] | null,
@@ -2369,11 +2160,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     if (s) setSource(s);
     try {
       return await executeCommand(
-        'import_sections',
+        'import_lines',
         {
-          sections,
+          lines,
           fileHash: fileHash ?? null,
-          sectionHashes: sectionHashes ?? null,
+          lineHashes: lineHashes ?? null,
           // The command has taken these since the overlap work; this wrapper
           // could not express them, so the only route to the overlap path was
           // the DMP wizard's direct `invokeIpc`. Optional and null-defaulted, so
@@ -2382,9 +2173,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
           virtualShotMode: virtualShotMode ?? null,
           sourceLabel: provenance?.sourceLabel ?? null,
           sourceFileName: provenance?.sourceFileName ?? null,
-          sectionsFound: provenance?.sectionsFound ?? null,
+          linesFound: provenance?.linesFound ?? null,
         },
-        { purpose: 'apply imported sections', fields: { section_count: sections.length } }
+        { purpose: 'apply imported lines', fields: { line_count: lines.length } }
       );
     } finally {
       // Terminal flow: the project is already open, so there's no
@@ -2407,8 +2198,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   suggestImportPlacement: async (
     shots: ShotData[],
     // What `shots` are measured against (#438). Pass the same value the
-    // `ImportSectionConfig` will carry: the matcher compares these bearings
-    // against existing sections' and scores them in one frame, so omitting it
+    // `ImportLineConfig` will carry: the matcher compares these bearings
+    // against existing lines' and scores them in one frame, so omitting it
     // falls back to the project default and mis-scores a real overlap by the
     // difference of the two corrections.
     azimuthReference?: AzimuthReference | null,
@@ -2438,7 +2229,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     // The command returns NOTES (#438): what the single-flag `.tml` format
     // could not carry about this project's north references. Empty for an
     // ordinary project. Raised here rather than in `ExportControls` so every
-    // route reaches the user - the Export workspace panel and this action
+    // route reaches the user - the modal, the Export-mode panel and this action
     // called directly.
     const notes = await invokeIpc<string[]>('export_tml', { path }, {
       purpose: 'export project as Ariane TML',
@@ -2467,9 +2258,15 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     // Stamped here, not at the callers (#360): this is the one funnel every
     // image export passes through. Unconditional - the option is inert for the
     // non-depth modes. See `utils/exportOptions.ts`.
+    // The hidden Sections' lines are left out, like on the map; stamped here
+    // for the same one-funnel reason.
     await invokeIpc('export_image', {
       path,
-      options: withColorScales(options, exportScaleInputsFrom(get().config?.map_palette, useColorScaleStore.getState())),
+      options: withHiddenLines(
+        withColorScales(options, exportScaleInputsFrom(get().config?.map_palette, useColorScaleStore.getState())),
+        get().project?.lines,
+        useUIStore.getState().hiddenSections,
+      ),
     }, {
       purpose: 'export map image',
       fields: { path, format: options.format },

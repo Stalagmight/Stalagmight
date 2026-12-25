@@ -90,7 +90,7 @@ beforeEach(() => {
         location: null,
         file_path: '/cache/dirty.stalx',
         modified_at: '2026-07-26T00:00:00Z',
-        section_count: 1,
+        line_count: 1,
         total_length: 10,
         station_count: 2,
         gps_center: null,
@@ -142,7 +142,7 @@ describe('HeldLockResumeDialog local-edit join (#270)', () => {
 
     await userEvent.click(await screen.findByTestId(`speleodb-held-lock-continue-${DIRTY}`));
 
-    await waitFor(() => expect(loadProjectMock).toHaveBeenCalledWith('/cache/dirty.stalx'));
+    await waitFor(() => expect(loadProjectMock).toHaveBeenCalledWith('/cache/dirty.stalx', { acquireLock: false }));
     await waitFor(() =>
       expect(invokeIpcMock.mock.calls.some((c) => c[0] === 'speleodb_start_editing')).toBe(true),
     );
@@ -275,7 +275,7 @@ describe('HeldLockResumeDialog local-edit join (#270)', () => {
 
     await userEvent.click(await screen.findByTestId(`speleodb-held-lock-continue-${DIRTY}`));
 
-    await waitFor(() => expect(loadProjectMock).toHaveBeenCalledWith('/cache/dirty.stalx'));
+    await waitFor(() => expect(loadProjectMock).toHaveBeenCalledWith('/cache/dirty.stalx', { acquireLock: false }));
     await waitFor(() =>
       expect(invokeIpcMock.mock.calls.some((c) => c[0] === 'speleodb_start_editing')).toBe(true),
     );

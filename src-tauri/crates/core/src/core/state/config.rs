@@ -282,8 +282,13 @@ impl AppState {
             && serde_json::to_value(&existing.speleodb).ok()
                 == serde_json::to_value(&config.speleodb).ok();
         let old_cache_enabled = existing.cache.tile_cache_enabled;
+        let old_undo_history_limit = existing.general.undo_history_limit;
         config.normalize_except_shortcuts();
         let new_cache_enabled = config.cache.tile_cache_enabled;
+        let retired_providers = crate::config::retired_tile_namespaces(
+            &existing.map.custom_providers,
+            &config.map.custom_providers,
+        );
 
         if let Err(e) = config.save() {
             tracing::error!(
@@ -314,6 +319,15 @@ impl AppState {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .forget();
+            self.clear_collaborator_cache();
+        }
+
+        // A custom provider that was removed, or now fetches different tiles,
+        // takes its stored imagery with it. The tiles could not be served any
+        // more (the namespace moved on); this only frees the disk. A cache that
+        // is off is cleaned when it next opens (`init_tile_cache`).
+        if !retired_providers.is_empty() {
+            self.forget_provider_tiles(&retired_providers);
         }
 
         // Sync tile cache if cache setting changed
@@ -321,7 +335,8 @@ impl AppState {
             if let Ok(mut cache_guard) = self.tile_cache.lock() {
                 if new_cache_enabled {
                     // Enable cache - create new cache
-                    match Self::init_tile_cache(&config) {
+                    // `config` is the one just saved, so it is real.
+                    match Self::init_tile_cache(&config, true) {
                         Ok(cache) => {
                             tracing::info!(purpose = "enable offline tiles", "Tile cache enabled");
                             *cache_guard = Some(cache);
@@ -340,6 +355,18 @@ impl AppState {
                     *cache_guard = None;
                 }
             }
+        }
+
+        // Sync live undo_stack history limit and depth policy on whole-config saves
+        // (and any partial write that alters the limit) so Settings changes take
+        // effect immediately, matching `reload_config_locked`.
+        if door != ConfigWrite::Partial
+            || old_undo_history_limit != config.general.undo_history_limit
+        {
+            self.sync_undo_limits_from_config(
+                config.general.undo_history_limit,
+                config.speleodb.undo_mode.resolved(),
+            );
         }
 
         Ok(Locked::Done(AfterConfigWrite { release }))
@@ -411,8 +438,15 @@ impl AppState {
         };
 
         // Publish the new source before allowing lazy credential restoration.
-        // Keep config locked so a parallel session read cannot restore the old file.
+        // Keep config locked so a parallel session read cannot restore the old file,
+        // and `project` (outside it, as a sign-in takes them) so a late 401 for the
+        // old token cannot check it here and then drop the new one
+        // (`speleodb_forget_rejected`).
         {
+            let _project = self
+                .project
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut cfg = self
                 .config
                 .lock()
@@ -428,6 +462,7 @@ impl AppState {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .reload_credentials();
+                self.clear_collaborator_cache();
             }
         }
 
@@ -436,23 +471,20 @@ impl AppState {
             recent.clone_from(&new_config.general.recent_projects);
         }
 
-        // Sync undo_stack history limit from config.
-        //
-        // [#303] `set_history_limit` records the new count but only re-arms the COUNT
-        // bound; a Full-mode SpeleoDB project stays on the byte budget, so a settings
-        // save cannot silently truncate the history its next push is meant to carry.
-        // The recorded count still takes effect the moment the project goes back onto a
-        // count window (closed, or switched to Disabled).
-        if let Ok(mut undo) = self.undo_stack.lock() {
-            undo.set_history_limit(new_config.general.undo_history_limit);
+        // Sync live undo_stack history limit and depth policy from the reloaded config.
+        self.sync_undo_limits_from_config(
+            new_config.general.undo_history_limit,
+            new_config.speleodb.undo_mode.resolved(),
+        );
+
+        // Same housekeeping as a settings save, for a hand-edited provider list.
+        let retired = crate::config::retired_tile_namespaces(
+            &previous.map.custom_providers,
+            &new_config.map.custom_providers,
+        );
+        if !retired.is_empty() {
+            self.forget_provider_tiles(&retired);
         }
-        // ...and the BOUND itself, which `set_history_limit` deliberately will not touch.
-        // The global `speleodb.undo_mode` can change in the same save. An already-open
-        // linked project has an explicit value and therefore stays unchanged; local/no
-        // project state remains on the count window. `sync_undo_depth_limit`'s own doc
-        // lists config reload as a site it must be called from, so keep the re-arm here.
-        // Sequenced after the block above so no lock is held across it.
-        self.sync_undo_depth_limit();
         Locked::Done(AfterConfigWrite { release })
     }
 }
@@ -920,5 +952,43 @@ mod tests {
                 Some("https://sdb.example.com")
             );
         });
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "synthetic tile cache setup")]
+mod tile_cleanup_tests {
+    use super::*;
+    use crate::cache::TileCache;
+
+    /// A config that could not be read stands in as the defaults, which list
+    /// none of the user's providers: their tiles must survive that start.
+    #[test]
+    fn an_unreadable_config_keeps_custom_provider_tiles_and_a_real_one_drops_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = TileCache::open(dir.path(), 100, 30).unwrap();
+        for provider in ["mapbox", "esri", "custom-a@0badf00d"] {
+            let policy = crate::cache::tiles::CachePolicy {
+                max_age_seconds: Some(86_400),
+                ..crate::cache::tiles::CachePolicy::default()
+            };
+            cache
+                .put(provider, 1, 0, 0, b"tile", "image/jpeg", policy, None)
+                .unwrap();
+        }
+        let defaults = Config::default();
+        assert_eq!(
+            AppState::drop_unreachable_tiles(&mut cache, &defaults, false),
+            0
+        );
+        assert!(cache.get("custom-a@0badf00d", 1, 0, 0).is_some());
+        assert!(cache.get("esri", 1, 0, 0).is_some());
+        assert_eq!(
+            AppState::drop_unreachable_tiles(&mut cache, &defaults, true),
+            2
+        );
+        assert!(cache.get("custom-a@0badf00d", 1, 0, 0).is_none());
+        assert!(cache.get("esri", 1, 0, 0).is_none());
+        assert!(cache.get("mapbox", 1, 0, 0).is_some());
     }
 }

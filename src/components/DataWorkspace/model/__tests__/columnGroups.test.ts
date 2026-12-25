@@ -48,7 +48,7 @@ describe('constrainDataColumnOrder', () => {
 
   it('a shot-only column dragged out to the far left goes back to the start edge', () => {
     const fixed = constrainDataColumnOrder(drag(DEFAULT, ['kind'], 'type'));
-    expect(fixed.slice(0, 5)).toEqual(['type', 'section', 'name', 'kind', 'fromTo']);
+    expect(fixed.slice(0, 5)).toEqual(['type', 'line', 'name', 'kind', 'fromTo']);
   });
 
   it('a shot-only column dragged one past its block neighbour comes straight back', () => {
@@ -59,14 +59,14 @@ describe('constrainDataColumnOrder', () => {
 
   it('a comment dropped inside the block snaps to the nearest edge', () => {
     const nearStart = constrainDataColumnOrder(drag(DEFAULT, ['comment'], 'length'));
-    expect(nearStart.slice(0, 5)).toEqual(['type', 'section', 'name', 'comment', 'fromTo']);
+    expect(nearStart.slice(0, 5)).toEqual(['type', 'line', 'name', 'comment', 'fromTo']);
     const nearEnd = constrainDataColumnOrder(drag(DEFAULT, ['comment'], 'date'));
     expect(nearEnd.indexOf('comment')).toBe(nearEnd.indexOf('date') + 1);
     expect(contiguous(nearStart) && contiguous(nearEnd)).toBe(true);
   });
 
   it('a station-only or both-kinds column dropped inside snaps out too', () => {
-    for (const key of ['depth', 'x', 'name', 'type', 'section'] as DataColumnKey[]) {
+    for (const key of ['depth', 'x', 'name', 'type', 'line'] as DataColumnKey[]) {
       const fixed = constrainDataColumnOrder(drag(DEFAULT, [key], 'down'));
       expect(contiguous(fixed), key).toBe(true);
       // Down sits past the middle of the block: the end edge.
@@ -128,7 +128,7 @@ describe('normalizeColumnOrder', () => {
   it('completes a partial order the way the grid shows it, then constrains it', () => {
     expect(normalizeColumnOrder(['comment'])).toEqual(['comment', ...DEFAULT.filter((k) => k !== 'comment')]);
     const lengthFirst = normalizeColumnOrder(['length']);
-    expect(lengthFirst.slice(0, 5)).toEqual(['type', 'section', 'name', 'length', 'fromTo']);
+    expect(lengthFirst.slice(0, 5)).toEqual(['type', 'line', 'name', 'length', 'fromTo']);
     expect(contiguous(lengthFirst)).toBe(true);
   });
 });

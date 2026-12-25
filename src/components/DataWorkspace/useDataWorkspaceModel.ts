@@ -23,28 +23,28 @@ import type { DataModel } from './DataModelContext';
 import type { DataColumnDef, DataColumnKey, DataModelCtx, DataRow } from './types';
 import { buildColumnDefs } from './model/columns';
 import { buildDataRows } from './model/rows';
-import { buildSectionLabels, cleanSectionName } from './model/sectionLabels';
+import { buildLineLabels, cleanLineName } from './model/lineLabels';
 
 /** Column logic is static: build it once. */
 const COLUMN_DEFS: DataColumnDef[] = buildColumnDefs();
 const COLUMN_BY_KEY = new Map<DataColumnKey, DataColumnDef>(COLUMN_DEFS.map((c) => [c.key, c]));
 
-export interface SectionStats {
+export interface LineStats {
   stations: number;
   shots: number;
   /** Surveyed length in metres (Reference shots excluded, as the stats do). */
   length: number;
 }
 
-/** Per-section station / shot counts and surveyed length, from the SoA. */
-export function sectionStatsOf(data: SurveyData): Map<number, SectionStats> {
+/** Per-line station / shot counts and surveyed length, from the SoA. */
+export function lineStatsOf(data: SurveyData): Map<number, LineStats> {
   const stations = new Map<number, number>();
   for (let g = 0; g < data.stationCount; g++) {
-    const sid = data.stationSectionIds[g]!;
+    const sid = data.stationLineIds[g]!;
     stations.set(sid, (stations.get(sid) ?? 0) + 1);
   }
-  const out = new Map<number, SectionStats>();
-  for (const sec of data.sections) {
+  const out = new Map<number, LineStats>();
+  for (const sec of data.lines) {
     let length = 0;
     for (let i = sec.shotOffset; i < sec.shotOffset + sec.shotCount; i++) {
       if (countsTowardLength(shotKindFromFlags(data.shotFlags[i] ?? 0))) length += data.shotLength[i]!;
@@ -55,7 +55,7 @@ export function sectionStatsOf(data: SurveyData): Map<number, SectionStats> {
 }
 
 export interface DataWorkspaceModel extends DataModel {
-  sectionStats: Map<number, SectionStats>;
+  lineStats: Map<number, LineStats>;
 }
 
 export function useDataWorkspaceModel(): DataWorkspaceModel | null {
@@ -65,29 +65,29 @@ export function useDataWorkspaceModel(): DataWorkspaceModel | null {
   const data = useProjectStore((s) => selectActiveSurveyData(s, geometryMode));
   const warnings = useProjectStore((s) => s.warnings);
   const frozenShots = useProjectStore((s) => s.frozenShots);
-  const showSectionHeaders = useDataWorkspaceStore((s) => s.showSectionHeaders);
+  const showLineHeaders = useDataWorkspaceStore((s) => s.showLineHeaders);
   const editingBlocked = useEditingBlocked();
   const decimals = useDecimalPrecision();
   const language = i18n.language;
 
-  const sectionInfo = useMemo(() => {
+  const lineInfo = useMemo(() => {
     if (!data) return null;
-    const defaultName = (id: number) => t('sections.defaultName', { id });
+    const defaultName = (id: number) => t('lines.defaultName', { id });
     return {
-      sectionsById: new Map(data.sections.map((s) => [s.id, s])),
-      sectionLabels: buildSectionLabels(data.sections, defaultName),
-      sectionNames: new Map(data.sections.map((s) => [s.id, cleanSectionName(s.name) || defaultName(s.id)])),
-      sectionStats: sectionStatsOf(data),
+      linesById: new Map(data.lines.map((s) => [s.id, s])),
+      lineLabels: buildLineLabels(data.lines, defaultName),
+      lineNames: new Map(data.lines.map((s) => [s.id, cleanLineName(s.name) || defaultName(s.id)])),
+      lineStats: lineStatsOf(data),
     };
   }, [data, t]);
 
-  const rows = useMemo<DataRow[]>(() => (data ? buildDataRows(data, { showSectionHeaders }) : []), [data, showSectionHeaders]);
+  const rows = useMemo<DataRow[]>(() => (data ? buildDataRows(data, { showLineHeaders }) : []), [data, showLineHeaders]);
   const rowByKey = useMemo(() => new Map(rows.map((r) => [r.key, r])), [rows]);
 
   const warningsByShot = useMemo(() => {
     const m = new Map<string, ProjectWarning[]>();
     for (const w of warnings) {
-      const k = `${w.sectionId}:${w.shotId}`;
+      const k = `${w.lineId}:${w.shotId}`;
       const list = m.get(k);
       if (list) list.push(w);
       else m.set(k, [w]);
@@ -95,16 +95,16 @@ export function useDataWorkspaceModel(): DataWorkspaceModel | null {
     return m;
   }, [warnings]);
 
-  const frozen = useMemo(() => new Set(frozenShots.map((f) => `${f.section_id}:${f.shot_index}`)), [frozenShots]);
+  const frozen = useMemo(() => new Set(frozenShots.map((f) => `${f.line_id}:${f.shot_index}`)), [frozenShots]);
 
   return useMemo(() => {
-    if (!project || !data || !sectionInfo) return null;
+    if (!project || !data || !lineInfo) return null;
     const ctx: DataModelCtx = {
       data,
       project,
-      sectionsById: sectionInfo.sectionsById,
-      sectionLabels: sectionInfo.sectionLabels,
-      sectionNames: sectionInfo.sectionNames,
+      linesById: lineInfo.linesById,
+      lineLabels: lineInfo.lineLabels,
+      lineNames: lineInfo.lineNames,
       warningsByShot,
       frozenShots: frozen,
       precision: decimals.length,
@@ -115,6 +115,6 @@ export function useDataWorkspaceModel(): DataWorkspaceModel | null {
       editingBlocked,
       t,
     };
-    return { rows, rowByKey, columns: COLUMN_DEFS, columnByKey: COLUMN_BY_KEY, ctx, sectionStats: sectionInfo.sectionStats };
-  }, [project, data, sectionInfo, rows, rowByKey, warningsByShot, frozen, decimals, language, editingBlocked, t]);
+    return { rows, rowByKey, columns: COLUMN_DEFS, columnByKey: COLUMN_BY_KEY, ctx, lineStats: lineInfo.lineStats };
+  }, [project, data, lineInfo, rows, rowByKey, warningsByShot, frozen, decimals, language, editingBlocked, t]);
 }

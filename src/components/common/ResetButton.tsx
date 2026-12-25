@@ -4,6 +4,8 @@ interface ResetButtonProps {
   onReset: () => void;
   /** Already at the default: the button greys out and does nothing. */
   isDefault: boolean;
+  /** Externally disabled (e.g. read-only project settings). */
+  disabled?: boolean | undefined;
   /** Overrides the "Reset to default" tooltip / accessible name. */
   title?: string | undefined;
   'data-testid'?: string | undefined;
@@ -13,16 +15,19 @@ interface ResetButtonProps {
  * The small circular-arrow "reset to default" button the Settings rows use,
  * shared so the map's colour-scale controls reset the same way.
  */
-export function ResetButton({ onReset, isDefault, title, 'data-testid': testId }: ResetButtonProps) {
+export function ResetButton({ onReset, isDefault, disabled = false, title, 'data-testid': testId }: ResetButtonProps) {
   const { t } = useTranslation();
+  const isDisabled = isDefault || disabled;
   const label = title ?? t('settings.common.resetToDefault');
   return (
     <button
       type="button"
-      onClick={onReset}
-      disabled={isDefault}
+      onClick={() => {
+        if (!isDisabled) onReset();
+      }}
+      disabled={isDisabled}
       className={`p-1 rounded hover:bg-panel transition-colors ${
-        !isDefault ? 'text-text-secondary hover:text-text-primary' : 'text-border cursor-not-allowed'
+        !isDisabled ? 'text-text-secondary hover:text-text-primary' : 'text-border cursor-not-allowed'
       }`}
       title={label}
       aria-label={label}

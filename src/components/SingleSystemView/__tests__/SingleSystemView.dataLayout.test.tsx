@@ -42,7 +42,7 @@ vi.mock('../../DataWorkspace/BackToDataChip', () => ({
 vi.mock('../Toolbar', () => ({ default: () => <div data-testid="toolbar" /> }));
 vi.mock('../SpeleoBanner', () => ({ SpeleoBanner: () => null }));
 vi.mock('../LeftWorkspace', () => ({ LeftWorkspace: () => <div data-testid="left-workspace-stub" /> }));
-vi.mock('../SectionsPanel', () => ({ default: () => <div data-testid="sections-panel-stub" /> }));
+vi.mock('../LinesPanel', () => ({ default: () => <div data-testid="lines-panel-stub" /> }));
 vi.mock('../DetailPanel', () => ({ default: () => <div data-testid="detail-panel-stub" /> }));
 vi.mock('../DataTable', () => ({ default: () => <div data-testid="docked-data-table-stub" /> }));
 vi.mock('../GasPlanPanel', () => ({ GasPlanPanel: () => <div data-testid="gas-plan-panel-stub" /> }));
@@ -62,8 +62,8 @@ vi.mock('../../../hooks/useAutoSave', () => ({
 vi.mock('../../../store/speleoCollaboratorsStore', () => ({ useCollaboratorsSync: () => {} }));
 vi.mock('../../../hooks/useProject', () => ({
   useProject: () => ({
-    project: { name: 'Synthetic cave', file_path: '/tmp/synthetic.stalx', sections: [] },
-    stats: { section_count: 0, shot_count: 0, total_length: 0 },
+    project: { name: 'Synthetic cave', file_path: '/tmp/synthetic.stalx', lines: [] },
+    stats: { line_count: 0, shot_count: 0, total_length: 0 },
     handleSaveProject: vi.fn(),
     canUndo: false,
     canRedo: false,
@@ -107,7 +107,7 @@ beforeEach(() => {
     detailPanelMode: 'pin',
     dataTableOpen: true,
     dataTableMode: 'pin',
-    focusedSectionId: null,
+    focusedLineId: null,
     dataTableFullScreen: false,
     placementMode: null,
   });

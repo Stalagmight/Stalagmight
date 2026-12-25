@@ -1,3 +1,4 @@
+import { oneLineCellText } from './gridCellText';
 /**
  * One rendered grid row: the frozen gutter cell plus either the per-column
  * cells or, for a group-header row, a single full-width band.
@@ -207,7 +208,7 @@ function GridRowInner<Row>(props: GridRowProps<Row>) {
                 // Plain text truncates with an ellipsis + tooltip.
                 content = (
                   <span className="sg-cell-text" title={text || undefined}>
-                    {marks && text ? <MarkedText text={text} marks={marks} /> : text}
+                    {marks && text ? <MarkedText text={text} marks={marks} /> : col.multiline && text ? oneLineCellText(text) : text}
                   </span>
                 );
               }

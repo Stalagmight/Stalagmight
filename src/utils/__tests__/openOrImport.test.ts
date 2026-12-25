@@ -49,6 +49,7 @@ beforeEach(() => {
   useProjectStore.setState({
     project: null,
     isDirty: false,
+    fileReadOnlyReason: null,
     loadProject,
     importDmp,
     parseGpx,
@@ -248,6 +249,23 @@ describe('routeOpenedFile - read-only-map import guard (#243)', () => {
     expect(useUIStore.getState().dialogData).toMatchObject({ path: '/cave/survey.dmp', cause: 'mode' });
   });
 
+  // A file made with a newer Stalagmight is read-only whatever the view: the
+  // prompt must not offer the view's switch, whose re-route lands here again.
+  it('blocks a DMP import into a read-only (newer-version) file with its own cause, not the view switch', async () => {
+    useProjectStore.setState({ project: { name: 'X' } as never, fileReadOnlyReason: 'newer version' } as never);
+    useUIStore.setState({ appMode: 'survey', geometryMode: 'measured' });
+    await routeOpenedFile('/cave/survey.dmp');
+    expect(importDmp).not.toHaveBeenCalled();
+    expect(useUIStore.getState().activeDialog).toBe('import-blocked');
+    expect(useUIStore.getState().dialogData).toMatchObject({ path: '/cave/survey.dmp', cause: 'file' });
+    // The switch's re-route (residualReadOnlyToast) raises the same file cause,
+    // never a loop through the view prompt.
+    useUIStore.setState({ activeDialog: null, dialogData: {} });
+    await routeOpenedFile('/cave/survey.dmp', 'Import Failed', { residualReadOnlyToast: true });
+    expect(useUIStore.getState().dialogData).toMatchObject({ cause: 'file' });
+    expect(importDmp).not.toHaveBeenCalled();
+  });
+
   it('blocks a DMP import in Export (measured fallback) with the same import-blocked prompt', async () => {
     useUIStore.setState({ appMode: 'export', geometryMode: 'measured' });
     await routeOpenedFile('/cave/survey.dmp');
@@ -387,7 +405,7 @@ describe('routeOpenedFile - import context (#411)', () => {
   const parseWalls = vi.fn();
 
   beforeEach(() => {
-    parseTml.mockResolvedValue({ sections: [] });
+    parseTml.mockResolvedValue({ lines: [] });
     parseCompass.mockResolvedValue({ survey_count: 0 });
     parseWalls.mockResolvedValue({ project_name: 'W' });
     parseGpx.mockResolvedValue({ waypoints: [] });
@@ -424,7 +442,7 @@ describe('routeOpenedFile - import context (#411)', () => {
   // The DMP branch is the one that always declared its context; pin both halves so
   // deleting either `setImportContext` call fails here rather than in the field.
   it('declares a new-project import context for a DMP with no project open', async () => {
-    importDmp.mockResolvedValue({ sections: [] });
+    importDmp.mockResolvedValue({ lines: [] });
     await routeOpenedFile('/cave/survey.dmp');
     expect(useUIStore.getState().activeDialog).toBe('new-project-for-import');
     expect(useUIStore.getState().importContext).toBe('new-project');
@@ -432,7 +450,7 @@ describe('routeOpenedFile - import context (#411)', () => {
 
   it('declares an existing-project import context for a DMP into an open project', async () => {
     useProjectStore.setState({ project: { name: 'X' } as never });
-    importDmp.mockResolvedValue({ sections: [] });
+    importDmp.mockResolvedValue({ lines: [] });
     await routeOpenedFile('/cave/survey.dmp');
     expect(useUIStore.getState().activeDialog).toBe('dmp-selection');
     expect(useUIStore.getState().importContext).toBe('existing-project');
@@ -525,7 +543,7 @@ describe('routeOpenedFile - import context (#411)', () => {
   // calls startPlacementMode() and then closeDialog() so the user can work the
   // map, leaving activeDialog null while saveAfterImport is still to come.
   it('refuses a file during manual placement, when no dialog is open at all', async () => {
-    importDmp.mockResolvedValue({ sections: [] });
+    importDmp.mockResolvedValue({ lines: [] });
     await routeOpenedFile('/cave/survey.dmp');
     expect(useUIStore.getState().importContext).toBe('new-project');
 
@@ -547,12 +565,15 @@ describe('routeOpenedFile - import context (#411)', () => {
   // Both placement exits must clear the signal, or the guard would wedge the
   // router for the rest of the session.
   it.each([
-    ['confirmed', () => useUIStore.getState().confirmPlacement()],
+    ['confirmed', () => {
+      useUIStore.getState().updatePlacementCursor({ x: 0, y: 0, z: 0 });
+      return useUIStore.getState().confirmPlacement();
+    }],
     ['cancelled', () => useUIStore.getState().cancelPlacementMode()],
   ])('routes again once placement is %s', async (_label, endPlacement) => {
     useUIStore.getState().startPlacementMode({} as never, 0);
     useUIStore.getState().closeDialog();
-    endPlacement();
+    await endPlacement();
     expect(useUIStore.getState().placementMode).toBeNull();
 
     await routeOpenedFile('/cave/track.tml');
@@ -586,7 +607,7 @@ describe('routeOpenedFile - default project name prefers the file-carried name (
       label: 'TML cave_name',
       path: '/cave/exports/some-file.tml',
       mock: parseTml,
-      base: { sections: [] },
+      base: { lines: [] },
       field: 'cave_name',
       fallback: 'some-file',
     },
@@ -622,7 +643,7 @@ describe('routeOpenedFile - default project name prefers the file-carried name (
   });
 
   it.each([
-    { label: 'TML cave_name', path: '/cave/exports/some-file.tml', mock: parseTml, base: { sections: [] }, field: 'cave_name' },
+    { label: 'TML cave_name', path: '/cave/exports/some-file.tml', mock: parseTml, base: { lines: [] }, field: 'cave_name' },
     { label: 'Compass cave_name', path: '/cave/exports/some-file.mak', mock: parseCompass, base: { survey_count: 0, shot_count: 0 }, field: 'cave_name' },
     { label: 'Walls project_name', path: '/cave/exports/some-file.wpj', mock: parseWalls, base: { resolved_survey_count: 0, shot_count: 0 }, field: 'project_name' },
     { label: 'GPX name', path: '/cave/exports/some-file.gpx', mock: parseGpxFile, base: { waypoints: [], tracks: [], routes: [] }, field: 'name' },
@@ -633,11 +654,11 @@ describe('routeOpenedFile - default project name prefers the file-carried name (
   });
 
   it.each([
-    { label: 'TML cave_name empty', path: '/cave/exports/some-file.tml', mock: parseTml, base: { sections: [] }, field: 'cave_name', value: '' },
+    { label: 'TML cave_name empty', path: '/cave/exports/some-file.tml', mock: parseTml, base: { lines: [] }, field: 'cave_name', value: '' },
     { label: 'Compass cave_name empty', path: '/cave/exports/some-file.mak', mock: parseCompass, base: { survey_count: 0, shot_count: 0 }, field: 'cave_name', value: '' },
     { label: 'Walls project_name empty', path: '/cave/exports/some-file.wpj', mock: parseWalls, base: { resolved_survey_count: 0, shot_count: 0 }, field: 'project_name', value: '' },
     { label: 'GPX name null', path: '/cave/exports/some-file.gpx', mock: parseGpxFile, base: { waypoints: [], tracks: [], routes: [] }, field: 'name', value: null },
-    { label: 'TML cave_name whitespace-only', path: '/cave/exports/some-file.tml', mock: parseTml, base: { sections: [] }, field: 'cave_name', value: '   ' },
+    { label: 'TML cave_name whitespace-only', path: '/cave/exports/some-file.tml', mock: parseTml, base: { lines: [] }, field: 'cave_name', value: '   ' },
   ])('$label: falls back to the filename', async ({ path, mock, base, field, value }) => {
     mock.mockResolvedValue({ ...base, [field]: value });
     await routeOpenedFile(path);
@@ -671,7 +692,7 @@ describe('routeOpenedFile - hideReportHint is scoped to the parse call, not the 
   });
 
   it('keeps the report-a-bug hint when something OTHER than the parser throws (a routing/store bug)', async () => {
-    parseTml.mockResolvedValue({ sections: [], cave_name: 'Naharon' });
+    parseTml.mockResolvedValue({ lines: [], cave_name: 'Naharon' });
     // A throw from routing code AFTER a successful parse - not a file problem.
     useUIStore.setState({
       setImportContext: () => {

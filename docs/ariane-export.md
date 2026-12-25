@@ -25,15 +25,15 @@ The user chooses between the two formats in the save dialog's file-type filter.
 |----------------|-------------|-------|
 | `project.name` | `caveName` | |
 | Always `"m"` | `unit` | Export is always metric (internal model is metric) |
-| Derived from the sections' north references | `useMagneticAzimuth` | See "Azimuth convention" below (#438) |
+| Derived from the lines' north references | `useMagneticAzimuth` | See "Azimuth convention" below (#438) |
 | `project.surface_elevation` | `firstStartAbsoluteElevation` | 0.0 if unknown |
 
 ### Azimuth convention (#438)
 
-The flag is file-level and the references are per section, so the exporter picks
+The flag is file-level and the references are per line, so the exporter picks
 one of three shapes:
 
-Only a section that DECLARES something votes. A section whose correction source
+Only a line that DECLARES something votes. A line whose correction source
 is `unknown` - every `.dmp`, and any `.tml` with no georeference - is raw
 magnetic with nothing on record; it constrains the document to be magnetic and
 otherwise abstains. Counting it as "correction 0" would make the ordinary case
@@ -42,10 +42,10 @@ every bearing and declaring true north about readings known to be magnetic.
 
 | Project | `useMagneticAzimuth` | Azimuths written |
 |---------|----------------------|------------------|
-| Nothing declared, or every declared section magnetic with one correction | `true` | exactly as stored - Ariane applies its own declination |
-| Every section true north | `false` | exactly as stored |
-| Declared corrections disagree, or any section is grid-referenced, AND every section has a correction on record | `false` | each section's correction applied, so the document is uniformly true north |
-| Any of those, but at least one section has NO correction on record | `true` | as stored, with an export note: a section whose offset from true north is unknown cannot be rotated into true north, so the rewrite is refused rather than shipping an unrotated bearing under a true-north flag |
+| Nothing declared, or every declared line magnetic with one correction | `true` | exactly as stored - Ariane applies its own declination |
+| Every line true north | `false` | exactly as stored |
+| Declared corrections disagree, or any line is grid-referenced, AND every line has a correction on record | `false` | each line's correction applied, so the document is uniformly true north |
+| Any of those, but at least one line has NO correction on record | `true` | as stored, with an export note: a line whose offset from true north is unknown cannot be rotated into true north, so the rewrite is refused rather than shipping an unrotated bearing under a true-north flag |
 
 The third case is the only one that changes a number on the way out, and it
 changes only the FILE: the project keeps its measured readings. The third and
@@ -54,7 +54,7 @@ per `AzimuthExport::note_code`, the copy is the frontend's) and log the long
 form.
 
 **Round-trip cost of that third case.** Re-importing such a file reads the
-rotated bearings as measured true-north ones, so the per-section corrections are
+rotated bearings as measured true-north ones, so the per-line corrections are
 gone and the export/re-import multiset of azimuths legitimately differs - the
 same class of documented lossiness as the LRUD zero/null collision below. The
 first two cases round-trip byte-identically.
@@ -76,23 +76,25 @@ self-contained, is the third case above and is lossy in the other direction. See
 the import side's [Azimuth convention](ariane-import.md#azimuth-convention-438)
 for where each correction comes from.
 
-### Section-level fields
+### Line-level fields
 
-These are written per-shot since Ariane stores section metadata on every shot row:
+Ariane has no separate line record: each Stalagmight line becomes an Ariane
+section, named in every row's `Section` / `SC` element, so the line's metadata
+is written per shot:
 
 | Internal field | TML element | Notes |
 |----------------|-------------|-------|
-| `section.name` | `Section` / `SC` | Falls back to `"Section {id}"` if unnamed |
+| `line.name` | `Section` / `SC` | Falls back to `"Line {id}"` if unnamed |
 | shot credit (#329) | `Explorer` / `EX` | Per ROW, from the shot's own surveyors and explorers. Always the entity-escaped element form `<Explorer>e1, e2</Explorer><Surveyor>s1, s2</Surveyor>` when anyone is credited, a role with nobody left empty (#719): a plain single value is read as a surveyor by this importer but shown as the explorer by Ariane and read as explorers by openspeleo-lib, so only the element form names the role for every reader. `"unknown"` when nobody is credited. Within a role names are joined with `", "`: the import reads every Ariane field as a name list, with no `Last, First` rule. `<` and `>` are dropped from exported names so no name can move people between roles. A `,` or `;` inside one name cannot round-trip (Ariane separates people with commas). The import reads every row back to the same people on the same shot. A START row takes the credit of the shot it leads into; a CLOSURE row takes the credit of the row it hangs off. |
 | shot credit date | `Date` / `DT` | Per row, the shot's own survey date; `"2000-01-01"` if unset. A CLOSURE row takes the date of the row it hangs off, see [Loop closures](#loop-closures) |
-| `section.color` (`#RRGGBB`) | `Color` / `CL` | Converted to Ariane format `0xRRGGBBff` |
+| `line.color` (`#RRGGBB`) | `Color` / `CL` | Converted to Ariane format `0xRRGGBBff` |
 
 ### Shot-level fields
 
 | Internal field | TML element | Notes |
 |----------------|-------------|-------|
-| Sequential integer | `ID` | Assigned starting from 0, incrementing across all sections |
-| Previous shot ID | `FromID` / `FRID` | Chains shots linearly within a section; START has -1 |
+| Station ID of the station the row ends at | `ID` | A START's is the station it stands on; CLOSURE rows and GPS-fix STARTs are numbered above the highest Station ID. See [ID assignment](#id-assignment) |
+| Station ID of the station the row starts from | `FromID` / `FRID` | Chains the rows of a line; a line entered at a junction hangs off the junction's row; START has -1 |
 | `shot.azimuth_in` | `Azimut` / `AZ` | Front-sight azimuth |
 | `shot.azimuth_out` | - | Not exported. Ariane does not encode backsight azimuth. |
 | `shot.length` | `Length` / `LG` | |
@@ -100,7 +102,7 @@ These are written per-shot since Ariane stores section metadata on every shot ro
 | `shot.depth_in` | `DepthIn` / `DPI` | -1.0 sentinel when equal to previous `depth_out` |
 | `shot.pitch_in` | `Inclination` / `INC` | 0.0 if unset. Collides with a genuinely measured level shot (`Some(0.0)`) the same way LRUD does; see the "Inclination zero/null collision" entry in [Ariane import](ariane-import.md) for the import-side rule that keeps this from fabricating validator warnings on re-import (#482). |
 | LRUD | `Left`/`Right`/`Up`/`Down` | `0.0` for `None` - Ariane's format has no null, so an UNMEASURED passage dimension and one MEASURED as zero are written as the same `0.0`. See [The LRUD zero/null collision](#the-lrud-zeronull-collision). |
-| `shot.comment` | `Comment` / `CM` | Empty string if unset. Also carries the **to-station's** `project.station_comments` entry, joined with the shot comment via the ZWSP marker - see [Station-comment co-encoding](#station-comment-co-encoding). |
+| `shot.comment` | `Comment` / `CM` | Empty string if unset. Also carries the comment of the station the row ends at (`Station.comment`), joined with the shot comment via the ZWSP marker - see [Station-comment co-encoding](#station-comment-co-encoding). |
 | `shot.kind` | `Type` / `TY` | Both `Jump` and `Reference` export as `VIRTUAL`; `Normal` as `REAL`. Ariane has a single virtual category, so the #27 distinction is lossy on export by design (q9) and is preserved locally instead. |
 | `shot.uuid` | `UUID` / `UU` | Emitted for every block that stands for a real project shot - the forward blocks and the reversed / pre-zero-datum legs alike; omitted on the blocks the exporter synthesizes (START, CLOSURE, and the SpeleoDB VIRTUAL padding shot), and on a sidecar shot whose value is a per-document repeat or not a v4. See [Shot UUIDs](#shot-uuids). |
 | - | `Locked` / `LCK` | `false` for normal shots, `true` for START |
@@ -111,74 +113,78 @@ These are written per-shot since Ariane stores section metadata on every shot ro
 ## Shot UUIDs
 
 Every real forward shot carries its persistent `shot.uuid` into the export as
-`<UUID>` (`<UU>` in `.tmlu`). This is what makes a re-export of an unchanged
-project **byte-identical**, which the SpeleoDB push depends on: the `.tml` is
-rendered as a sidecar so the server can regenerate GeoJSON.
-`Project::ensure_shot_uuids` settles the UUIDs before every save and before that
-render, so nothing is minted per-export (a project loaded but never saved is the
-one case where a UUID is minted on the fly, and it is persisted by the next
-save).
+`<UUID>` (`<UU>` in `.tmlu`), so a re-export of an unchanged project is
+**byte-identical**. Every shot of the model holds a uuid (the model mints one
+when a line is built without it), so nothing is minted per export;
+`export_uuid` still mints for an empty value, a fallback that keeps the writer
+total.
 
-A shot UUID is unique across the whole project:
+A shot UUID is unique across the whole project. It is an invariant of the
+model (`Project::validate`, invariant 1 of the
+[survey model](survey-model.md)):
 
-- **Doors rename repeats.** An Ariane import, `create_section_and_merge`, project
-  merge and Add .stalx bring ids from outside. Each renames the ids its new
-  sections share with the project (`Project::reassign_repeated_shot_uuids`): the
-  project keeps its id, the newcomer gets a derived replacement
-  (`reminted_shot_uuid`, a v5 hash of the section and the old id re-stamped as a
-  v4, so the SpeleoDB sidecar keeps it). Importing the same file twice therefore
-  gives the second copy derived ids, and only the first copy round-trips to the
-  file's `<UUID>`s.
-- **The load heals older files.** A file saved before this can hold one id in
-  several sections. The load keeps it in the lowest section and gives the others
-  the derived replacement (`Project::make_shot_uuids_project_unique`), and
-  translates the persisted undo/redo history through the same renames (see
-  [Undo/Redo](undo-redo.md#a-loaded-history-follows-the-loads-shot-uuid-heal)).
-  Derived, so every open of an unsaved file agrees.
-- **The integrity check flags a repeat** (`duplicate_shot_uuid_across_sections`,
-  Critical). The guard refuses only NEWLY introduced corruption, so on a project
-  that is otherwise sound a door that forgot its rename is rolled back; on one
-  that already holds a Critical violation (for example after undoing a Repair) it
-  is not, and the next load heals the repeat instead.
-- **The export keeps a safety net.** `build_export_shots` still settles repeats
-  after assembling the full shot list, for the one state that can hold one in
-  memory: an undo of an integrity Repair restores the recorded state verbatim
-  until the next load heals it. The user export re-mints later occurrences
-  (`remint_duplicate_uuids`), and the SpeleoDB sidecar drops them
+- **Doors re-mint repeats.** An import (`LineBuilder::claim_uuid` in the import
+  funnel), Add .stalx and Merge Projects bring ids from outside. A newcomer
+  whose id the project already holds gets a derived replacement
+  (`reminted_shot_uuid_avoiding`, a v5 hash of the line and the old id
+  re-stamped as a v4, so the SpeleoDB sidecar keeps it); the project keeps
+  its own. Importing the same file twice therefore gives the second copy
+  derived ids, and only the first copy round-trips to the file's `<UUID>`s.
+- **Older files are healed when they are converted.** A legacy (SQLite) file
+  saved before this can hold one id in several lines. The frozen 0.6.0 reader
+  keeps it in the lowest line and gives the others the derived replacement
+  (`make_shot_uuids_project_unique` in `crates/legacy`), so the migrated
+  project holds each id once; a legacy file's undo history is not kept (see
+  [Undo/Redo](undo-redo.md#persisted-entries)). Derived, so every open of an
+  unsaved file agrees.
+- **A version 2 file that repeats a shot uuid is refused** at load (it breaks
+  the invariant), with the repair offer.
+- **Every edit and every history step is validated** (an edit that would break
+  an invariant is rolled back; a history step read from a file is rolled back
+  from a copy of the project, [Undo/Redo](undo-redo.md)), so a project the
+  app holds never repeats a uuid.
+- **The export keeps a safety net** that a valid project never trips: after
+  the rows are built, the user export re-mints a later occurrence of a uuid
+  (`remint_duplicate_uuids`), and the SpeleoDB sidecar drops it
   (`harden_for_speleodb`), because a repeat would alias two shots onto one
   GeoJSON feature id.
 
-Keys stored OUTSIDE the project against an id the load renamed - an ignored
-warning, a dive-plan point - still find their shot through the derived id
-(`live_shot_uuid_for_stored`), and the next save re-keys an ignore to it. They
-try the first derived candidate only. A replacement is stepped past it only when
-the file itself already holds that derived value on another shot of the section,
-and then a key stored against the old id names that other shot - one the same
-file could have named directly.
+Keys stored OUTSIDE the project against an id a heal renamed - a dive-plan
+anchor, a legacy file's ignored warning while it is converted - still find
+their shot through the derived id (`live_shot_uuid_for_stored`); the
+conversion re-keys an ignore to the shot's final uuid. They try the first
+derived candidate only. A replacement is stepped past it only when the file
+itself already holds that derived value on another shot of the line, and then
+a key stored against the old id names that other shot - one the same file
+could have named directly.
 
 So a consumer may key a shot on `<UUID>` alone, within one document and across
-re-exports. The one exception is the in-memory state an undo of a Repair puts
-back, whose repeat the export re-mints per export until the next open heals it.
+re-exports.
 
-The importer reads the element back (#423): a `<UUID>`/`<UU>` on a `<SurveyData>`
-row becomes that shot's identity verbatim, so an Ariane-authored file that leaves
-and returns keeps the same per-shot ids instead of getting a fresh set. The value
-is not validated or coerced into a canonical v4 - coercing would recreate exactly
-the identity churn the carry exists to prevent - so `Shot::uuid` is no longer
-guaranteed to be a v4 we minted. Two consequences follow: an empty element means
-"no identity" and gets a fresh mint, and a non-v4 value is dropped from the
-SpeleoDB sidecar by `speleodb_uuid`, costing that shot its GeoJSON feature id in
-the server preview (Ariane writes v4s, so this bites only hand-edited or
-third-party files). A file that repeats a `<UUID>` inside one section is
-repaired, not rejected: `Section::new` keeps the FIRST occurrence and mints a
-fresh id for the rest, restoring the in-section uniqueness `resolve_key` needs.
+The importer reads the element back (#423) in two stages so an Ariane-authored
+file that leaves and returns keeps its per-shot ids instead of getting a fresh
+set. First, `foreign_shot_uuid` (`parsers/tml/mod.rs`) trims surrounding
+whitespace and rejects empty strings, values over **128 UTF-8 bytes**, and
+values containing control or XML-invalid characters without coercing the value
+into a canonical v4 (coercing would recreate the identity churn the carry exists
+to prevent). Second, `claim_uuid` (`core/state/import_funnel.rs`, feeding
+`Shot::from_data`) enforces `MAX_SHOT_UUID_CHARS` (**128 characters**,
+`models/src/survey/types.rs`), keeps only the FIRST occurrence of a `<UUID>`
+repeated within one line (minting a fresh id for later repeats), and re-mints
+any `<UUID>` already held by another line in the project
+(`reminted_shot_uuid_avoiding`) so shot uuids stay project-unique. Because
+valid non-v4 strings are adopted verbatim, `Shot::uuid` is not guaranteed to be
+a v4 we minted; under the inactive SpeleoDB sidecar compatibility profile (see
+[The SpeleoDB sidecar profile](#the-speleodb-sidecar-profile)), `speleodb_uuid`
+drops non-v4 values (Ariane itself writes v4s, so this affects only hand-edited
+or third-party files).
 
 Ariane 26.3.0's own Save fills any row missing `<UUID>` with a fresh v4
 (verified 2026-07-31), so the synthesized-shot gaps above do not survive a
 round-trip through Ariane itself. Every consumer of the file *as we export
 it* - SpeleoDB, the GeoJSON feature ids - still sees the omissions.
-It exists for the SpeleoDB render and for any consumer that wants a stable
-per-shot key. Ariane 26+ round-trips it; Ariane 25 and older drop it silently,
+It exists for the SpeleoDB sidecar profile and for any consumer that wants a
+stable per-shot key. Ariane 26+ round-trips it; Ariane 25 and older drop it silently,
 which is harmless here.
 
 ## Topology
@@ -188,17 +194,17 @@ per entrance, matching what Ariane itself writes for multi-entrance caves.
 
 ### START shots - one per entrance
 
-The **root section** and any section left parentless after link resolution (a
-genuinely detached component) each get a synthesized START shot with
-`FromID = -1`. A START carries the GPS of the datum on its own station; the
+The **root line** and the first line of every other connected piece each get
+a synthesized START shot with `FromID = -1` (see
+[Line connectivity](#line-connectivity) for which line roots a piece). A START carries the GPS of the datum on its own station; the
 entrance split puts the START on that station. A START with no datum of its own
 carries the GPS of where the raw survey puts its station, relative to the frame
 datum (see [no two STARTs on one point](#no-two-starts-on-one-point)). An
 unanchored START would land at lat/lon 0, and the view would open on the
 Atlantic. A component's
-entrance is a section holding a **placement** datum; a GPS fix never roots one.
-All other sections connect to their parent via `FromID` on their first
-real/reference shot.
+entrance is a line holding a **placement** datum; a GPS fix never roots one.
+All other lines connect to the line they were reached from via `FromID` on
+their first row, which hangs off the junction's row.
 
 ### Every datum is written as a START (#741)
 
@@ -216,16 +222,16 @@ Stalagmight itself such a fix is not an entrance for Plan mode or penetration.
 
 
 - A datum on an entrance's station is written on that entrance's START.
-- A datum anywhere else - a GPS fix part-way through a section, or at a
-  section's first station that a merge aliases onto its parent - gets a
+- A datum anywhere else - a GPS fix part-way through a line, or on a
+  junction a child line starts from - gets a
   **zero-length START of its own at its GPS, tied to the fix station by a
   zero-length CLOSURE** (`FromID` = the fix station's row,
   `ClosureToID` = the new START). That is the shape Ariane's own files use for
   a loop that ends on an entrance, and it adds no station: the START is a leaf
   and the CLOSURE carries no length. Both are minted after every other row and
-  take the section name, colour, date and people of the row the tie hangs off
-  (the row that ends at the fix station; for a station a merge aliases onto
-  its parent, the parent's row). The START sits at that row's depth.
+  take the line name, colour, date and people of the row the tie hangs off
+  (the one row that ends at the fix station: at a junction, the row of the
+  line the walk reached it on). The START sits at that row's depth.
 
 Datums claim Ariane nodes in list order, so the placement datum always claims
 its node first. A datum is **unwritten**, and the export returns the
@@ -253,7 +259,7 @@ exempt. Writing the fixes would turn a file that drew into a blank one, or
 have the orphan guard refuse it over closures the user never made.
 
 On re-import, the in-repo importer drops START rows and skips a closure whose
-target is a START with no section hanging off it, so the fix rows come back as
+target is a START with no line hanging off it, so the fix rows come back as
 the same stations and legs. The fix's GPS is not read back as a datum. The
 import receipt carries up to two counted warnings, each one line for all the
 fixes together:
@@ -262,12 +268,12 @@ fixes together:
   the number of fixes. The tie's target is a START nothing hangs off, which
   the importer keeps no trace of, so it cannot tell it from a station the
   exclusion filter removed.
-- "N sections had no shots after filtering and were dropped", with `N` the
-  number of fixes part-way along a section. Such a tie hangs off a row the
+- "N lines had no shots after filtering and were dropped", with `N` the
+  number of fixes part-way along a line. Such a tie hangs off a row the
   next row also hangs off, which the parser reads as a branch: a one-row
-  section holding only the CLOSURE, dropped empty. Any loop closure from a
-  station part-way along a section does the same, fix or not. A fix at the
-  end of a section continues that section and raises no such line.
+  line holding only the CLOSURE, dropped empty. Any loop closure from a
+  station part-way along a line does the same, fix or not. A fix at the
+  end of a line continues that line and raises no such receipt entry.
 
 Both blame filtering the user never did. The importer would need to keep the
 file's START ids (`TmlFile` is an IPC type, so that is not a local change) to
@@ -282,9 +288,9 @@ and a re-import of the file, put a datum-less piece of survey on top of the
 frame's entrance, wherever the map showed it.
 
 The app does not let such a piece keep a loop closure back to the survey: after
-every command and on load, a closure that is the only link between two pieces
-becomes a merge (`convert_orphan_closures_to_merges`), so "merge, close the loop,
-unmerge" ends with the piece merged again. The collapse is therefore reachable
+every topology edit, a closure that is the only link between two pieces
+becomes a junction (the orphan-closure sweep, `models::survey::sweep`), so
+"merge, close the loop, detach" ends with the piece joined again. The collapse is therefore reachable
 only from a project built outside the app, but the misplaced piece is not: any separate
 piece with no datum of its own exported onto the frame's entrance.
 
@@ -315,30 +321,62 @@ invariant on the exporter alone:
   write an orphan root alongside closures (user profile), and warns when a
   file carries orphans without closures.
 
-### Section connectivity
+### Line connectivity
 
-Parent-child relationships are derived from `station_merges`. When section B's entry station merges with a station in section A, section B's first shot has its `FromID` set to the Ariane ID of the corresponding station in section A.
+The walk reads the station graph (plan Deviations X2, `export/tml_survey.rs`):
 
-When a root section is split at a non-zero zero datum, the generated pre-zero segment is exported in reverse direction. Its azimuth is always synthesized as `azimuth_in + 180°` (normalized), not from `azimuth_out`.
+- **Roots.** The frame datum's line roots the document; with no datum, the
+  first line in list order that shares no station with a line of lower id.
+  Every other connected piece is rooted at its first line in list order that
+  holds a placement datum, else its first line.
+- **Children.** Lines are visited breadth first from each root through their
+  junctions: a line's children are the unvisited lines it shares a station
+  with, in line-id order, each entered at the station the two share (one, in
+  a valid project: two would close a loop). A junction is one station, so every line through it
+  is adjacent to every other; the walk expands each station once, so it is
+  linear in the slots however many lines meet at one station.
+- **Rows.** Each line is walked once, outwards from the station it was entered
+  at: its shots after that station forwards, the ones before it reversed
+  (`"<line> (reversed)"`). A child line's first row has its `FromID` set to the
+  junction's Station ID, which is the id of the parent's row ending there.
+
+When a root line is split at a non-zero zero datum, the generated pre-zero segment is exported in reverse direction (`"<line> (pre-zero-datum)"`). Its azimuth is always synthesized as `azimuth_in + 180°` (normalized), not from `azimuth_out`.
 
 ### Loop closures
 
-`loop_closures` are exported as CLOSURE-type shots with `ClosureToID` / `CID` pointing to the target station's Ariane ID. These encode the same loop-closure metadata that Ariane uses internally.
+Every loop closure (`Tie`s included: a migrated cycle-closing merge is a loop like any other) is exported as a CLOSURE-type shot from its first station's row, with `ClosureToID` / `CID` pointing to the second station's Station ID. These encode the same loop-closure metadata that Ariane uses internally.
 
 A CLOSURE row carries the date and people of the row it hangs off (its
-`FromID`). A CLOSURE off a station part-way along a section re-imports as a
-one-row branch section of its own, and the importer evaluates the declination
-at the earliest section date in the file. Written undated, the row took the
+`FromID`). A CLOSURE off a station part-way along a line re-imports as a
+one-row branch line of its own, and the importer evaluates the declination
+at the earliest survey date in the file. Written undated, the row took the
 `2000-01-01` stand-in, which dragged that epoch back and turned the whole
 re-imported survey (1.8 degrees for a synthetic 2015 survey).
 
 ### ID assignment
 
-IDs are assigned sequentially starting from 0:
-- Root section: START (ID 0), then shots (ID 1, 2, …)
-- Subsequent sections: shots continue the global counter
-- CLOSURE shots are appended at the end
-- Each GPS fix's START and its tying CLOSURE come last, one pair per fix
+IDs are Station IDs, so they are stable across exports and need not start at
+0 or be contiguous (plan Deviations X1):
+
+- a REAL or VIRTUAL row's `ID` is the Station ID of the station it ends at,
+  its `FromID` that of the station it starts from;
+- a START's `ID` is the Station ID of the station it stands on;
+- CLOSURE rows, then each GPS fix's START and its tying CLOSURE (one pair per
+  fix), are numbered from the highest Station ID + 1, in that order.
+
+IDs are node ids (the station graph's vertices), not the identity the app
+shows (kept and archived stations, RS 9): Ariane keys geometry by id and
+writes no station names. A junction is one node, so it has its kept
+station's Station ID; a loop end a closure archives (shown in the app as its
+kept end) is a point of its own, so it keeps its own Station ID as its node
+number although the app shows that id nowhere.
+
+In a valid project every `ID` is unique: each line is walked once, from the
+one station it shares with the lines walked before it (the forest invariant),
+so each station ends exactly one row (or stands under one START), and the
+synthesized rows are numbered above every station. `harden_for_speleodb`
+still checks the sidecar for a repeated `ID` (it would fail the whole file
+on the server), and logs one as an error.
 
 ## Color Format Conversion
 
@@ -347,8 +385,8 @@ Internal `#RRGGBB` hex colors are converted to Ariane's `0xRRGGBBff` format (8-d
 ## The LRUD zero/null collision
 
 `ExportShot.left` and its three siblings are plain `f64`, filled with
-`shot.left.unwrap_or(0.0)` (`export/tml.rs:893-896` and the three reversed-leg
-constructors beside it), because Ariane's `Left`/`Right`/`Up`/`Down` elements
+`shot.left.unwrap_or(0.0)` (`line_rows` in `export/tml_survey.rs`, forward
+and reversed rows alike), because Ariane's `Left`/`Right`/`Up`/`Down` elements
 have no null. So the file cannot distinguish these two facts about a passage:
 
 - **unmeasured** - nobody put a tape across it (`None` in the model);
@@ -377,11 +415,15 @@ so, not because the oracle was losing.
 
 Ariane's `.tml` format has one `<Comment>` field per shot and no per-station
 comment field, so a Stalagmight station comment otherwise has nowhere to live
-in `.tml`. To round-trip both `shot.comment` and `project.station_comments`
-through Ariane, the exporter packs both into the shot's `<Comment>`:
+in `.tml`. To round-trip both `shot.comment` and the station comment
+(`Station.comment`) through Ariane, the exporter packs both into the shot's
+`<Comment>`:
 
-- Each station comment is attached to the shot whose **`to` station** matches
-  it - the shot that "creates" that station, i.e. the one at `shot_index + 1`.
+- Each station comment is attached to the one REAL or VIRTUAL row that ends at
+  the station (its `ID` is the station's), so a junction's one comment, its
+  kept station's, is written once (plan Deviations X4). A loop end a closure
+  archives writes no comment: its own comment is hidden in the app (RS 9),
+  and the kept end's is written at the kept end.
 - Shot vs station lines inside the resulting Comment are distinguished by a
   zero-width-space (`U+200B`) prefix: lines prefixed with `ZWSP` are shot
   comments; lines without the prefix are station comments.
@@ -401,42 +443,28 @@ Caveats:
 
 The fold walks the emitted REAL/VIRTUAL shots and skips START (its `"START"`
 content is hardcoded) and CLOSURE (no `to` station in the create-station sense).
-Every station whose Ariane id **is** the START shot's therefore loses its comment
-on export. Three ways a station ends up there:
+A station whose only row is a START therefore loses its comment on export:
 
-- **Root station 0.** In an unsplit root section, station 0 *is* the START shot,
-  so a comment on it is dropped. Add the note one shot downstream if you need it
-  to survive.
-- **The primary zero datum's station.** When the root section is split at a
-  non-zero zero datum, the datum's own station is aliased onto the synthesized
-  START shot, so a comment on that station is dropped too - even though a real
-  shot of the project sits at that index.
-- **A station merged onto either of the above.** The parent-link pass maps a
-  merged child station to the *parent's* Ariane id, so a child station merged
-  into root station 0 (or into the aliased datum station) inherits the START id
-  and is dropped with it.
+- **An entrance's station.** The station an entrance line's START stands on
+  (station 0 of an unsplit root line, or the datum's station when the line is
+  split at a mid-line datum) has no REAL row ending at it, so a comment on it
+  is dropped. Add the note one shot downstream if you need it to survive. A
+  junction is one station, so a child line starting on that station does not
+  bring the comment back.
 
 Comments that survive but move:
 
 - **Stations before the zero-datum split index.** Those stations are emitted on
-  the reverse `"<Section> (pre-zero-datum)"` leg, so their comments are folded
+  the reverse `"<line name> (pre-zero-datum)"` leg, so their comments are folded
   onto that synthetic leg's shots. The text survives, but it re-imports onto a
-  *fabricated* section that never existed in the project - not onto the section
+  *fabricated* line that never existed in the project - not onto the line
   the surveyor wrote it in.
-- **Two StationRefs on one Ariane shot.** When a child section's station 0 is
-  merged into a parent station that *is* a real shot, both refs alias that shot
-  id, so both station comments are concatenated into its exported Comment
-  (sorted by `(section_id, station_index)` for reproducibility).
 
-A fourth, rarer drop: a station the Ariane topology does not represent at all
-(nothing in the exporter's station-to-node map), which is what happens when the
-shape of a merge leaves a station with no node of its own.
-
-Every one of these drops emits a `tracing::debug!` naming the section id and
-station index (plus the Ariane node id where there is one), so a lost comment is
-diagnosable from a debug-level log rather than silent. Which comments get dropped
-is deliberately unchanged - the logging exists so the loss is observable, not to
-change the behaviour.
+Every drop emits a `tracing::debug!` naming the station id, so a lost comment is
+diagnosable from a debug-level log, and an export that dropped any returns the
+`station-comments-not-written` note, which the app shows as a warning
+("Comments on entrance stations were left out"; 0.6.0 said nothing, demo
+issue N-14).
 
 The same split logic is applied in reverse on `.tml` import
 (`models::comment_split::split`) when the import dialog's "comments on
@@ -455,7 +483,9 @@ one is broken it either fails the whole file or silently skips the map - the
 upload still returns 200, so nothing surfaces to the user.
 
 `export_tml` and `export_tml_for_speleodb` therefore build the same document
-under different profiles. The **user** profile is what it has always been, down
+under different profiles. No push renders the sidecar today: since the move to
+the SpeleoDB SDK a push uploads the project file only. The profile is kept,
+and its tests pin it, for when the co-push returns. The **user** profile is what it has always been, down
 to the byte. The **sidecar** profile additionally:
 
 | Concession | Why |
@@ -465,7 +495,7 @@ to the byte. The **sidecar** profile additionally:
 | Re-emits every `<Date>` as an ISO calendar date (`YYYY-MM-DD`), year clamped to `[1900, 2035]` | A missing, empty or non-ISO date fails the whole file; outside IGRF's range the declination silently becomes 0.0. Only `YYYY-MM-DD` is parsed - anything else, including a full ISO 8601 datetime, falls back to the placeholder and loses its real survey date |
 | Emits `<UUID>` only for a v4 not already used in the file | The field is typed `UUID4`; a repeat aliases two shots onto one GeoJSON feature (the model keeps shot UUIDs unique; this is the safety net) |
 | Nudges a zero latitude or longitude by a micro-degree, and clamps out-of-range ones | Both components must exceed `1e-7` or the map is skipped, so a survey on the equator or the prime meridian gets none. No datum still means no anchor |
-| Replaces U+220E in section and explorer names with a space | The server hashes the section-identity fields joined with that character |
+| Replaces U+220E in line and explorer names with a space | The server groups shots into lines by hashing the line-identity fields joined with that character |
 | Normalises `Azimut` for every shot type | Only REAL shots are normalised server-side |
 
 None of this touches the project: the transformations run on the export
@@ -477,13 +507,35 @@ dropped or capped.
 
 | Component | File | Role |
 |-----------|------|------|
-| Export logic | `src-tauri/crates/export/src/export/tml.rs` | XML generation, ZIP packaging, topology resolution, the two profiles |
+| Rows | `src-tauri/crates/export/src/export/tml_survey.rs` | The walk over the station graph, Station IDs, comments, CLOSURE rows; `export_tml` and `export_tml_for_speleodb` (re-exported as `export::survey`) |
+| Export logic | `src-tauri/crates/export/src/export/tml.rs` | XML generation, ZIP packaging, the GPS stamp, the geometry repair, the orphan guard, the two profiles |
+| XML text safety | `src-tauri/crates/export/src/export/xml.rs` | Shared XML 1.0 illegal-character stripping (C0 controls other than tab/LF/CR, plus `U+FFFE`/`U+FFFF`) and escaping |
 | Export command | `src-tauri/src/commands/export.rs` | `export_tml` IPC handler |
-| SpeleoDB sidecar | `src-tauri/crates/core/src/core/state/speleodb_push.rs` | `speleodb_render_tml` renders the co-push sidecar via `export_tml_for_speleodb` |
+| SpeleoDB sidecar | `export_tml_for_speleodb` | The sidecar profile; nothing in a push calls it today (see above) |
 | Store method | `src/store/projectStore.ts` | `exportTml()` frontend binding |
 | Export workspace | `src/components/SingleSystemView/ExportPanel.tsx`, `src/components/Dialogs/ExportControls.tsx` | UI with the TML format option (Survey Data -> TML) and the unanchored-sections notice |
 
+## XML 1.0 text sanitization
+
+Every text element written into `.tml` and `.tmlu` (cave name, line names,
+comments, explorers, dates, UUIDs) is filtered to XML 1.0's `Char` production
+before markup escaping: C0 control characters `U+0000`-`U+001F` other than tab
+(`\t`), line feed (`\n`), and carriage return (`\r`), plus `U+FFFE` and
+`U+FFFF`, are removed from the exported XML so strict XML readers never reject
+the file. Legal whitespace, XML metacharacters (escaped as `&amp;`, `&lt;`,
+etc.), normal Unicode, and the ZWSP comment marker (`U+200B`) are preserved
+intact, and the in-app project data is not modified. When any characters are
+removed, `export_tml` logs the count and returns the `invalid-xml-chars-removed`
+export note so the UI surfaces a non-blocking warning toast.
+
 ## Limitations
+
+- Kept and archived stations do not round-trip (declared, RS 9): Ariane has
+  no names, so a re-imported file has no archived stations (the identities
+  a merge archived are not written) and no closure archives (every closure
+  re-imports archiving an end by the import's own rule). Ariane ids follow
+  the nodes, so they change once where an upgrade or a merge kept the moving
+  station.
 
 - Shape/cross-section geometry (`Shape`/`SH` elements) is not exported (not stored in the internal model)
 - GPS coordinates are not written per-shot: latitude and longitude are `0.0`

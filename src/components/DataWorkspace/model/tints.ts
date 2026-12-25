@@ -1,6 +1,6 @@
 /**
  * Row tints for the Data workspace, mirroring the map's Display colour modes:
- * section colour, Survey Issues severity, depth ramp, along-cave distance, and
+ * line colour, Survey Issues severity, depth ramp, along-cave distance, and
  * a quiet station / shot distinction. Pure: the colour functions (the map's
  * own `issueScoreColor` / `depthColorFor` / distance scale, bound to the theme
  * and the user's palette + Levels) are injected by `useDataTint`, so this file
@@ -12,21 +12,21 @@
 import type { DistanceField } from '../../../types/project';
 import type { DataModelCtx, DataRow, TintMode } from '../types';
 
-/** Station distance by `sectionId:stationIndex` (null = unreachable). */
+/** Station distance by `lineId:stationIndex` (null = unreachable). */
 export type DistanceIndex = Map<string, number | null>;
 
 export function buildDistanceIndex(field: DistanceField): DistanceIndex {
   const m: DistanceIndex = new Map();
   for (let i = 0; i < field.station_refs.length; i++) {
     const r = field.station_refs[i]!;
-    m.set(`${r.section_id}:${r.station_index}`, field.distances[i] ?? null);
+    m.set(`${r.line_id}:${r.station_index}`, field.distances[i] ?? null);
   }
   return m;
 }
 
 export interface TintInputs {
   mode: TintMode;
-  ctx: Pick<DataModelCtx, 'data' | 'sectionsById'>;
+  ctx: Pick<DataModelCtx, 'data' | 'linesById'>;
   /** Survey Issues scores per GLOBAL shot / station index (`computeIssueScores`). */
   issueScores?: { shotScore: Float32Array; stationScore: Float32Array } | null;
   /** Score (0..3) -> colour, the map's ramp with the user's palette. */
@@ -42,11 +42,11 @@ export const TYPE_TINT = {
   shot: 'var(--sh-shot)',
 } as const;
 
-function shotDistance(inputs: TintInputs, sectionId: number, shotIndex: number): number | null {
+function shotDistance(inputs: TintInputs, lineId: number, shotIndex: number): number | null {
   const index = inputs.distance?.index;
   if (!index) return null;
-  const a = index.get(`${sectionId}:${shotIndex}`);
-  const b = index.get(`${sectionId}:${shotIndex + 1}`);
+  const a = index.get(`${lineId}:${shotIndex}`);
+  const b = index.get(`${lineId}:${shotIndex + 1}`);
   return a == null || b == null ? null : (a + b) / 2;
 }
 
@@ -54,8 +54,8 @@ function shotDistance(inputs: TintInputs, sectionId: number, shotIndex: number):
 export function rowTint(row: DataRow, inputs: TintInputs): string | null {
   const { mode, ctx } = inputs;
   if (mode === 'none') return null;
-  const sectionColor = ctx.sectionsById.get(row.sectionId)?.color ?? null;
-  if (row.kind === 'section' || mode === 'section') return sectionColor;
+  const lineColor = ctx.linesById.get(row.lineId)?.color ?? null;
+  if (row.kind === 'line' || mode === 'line') return lineColor;
   switch (mode) {
     case 'type':
       return TYPE_TINT[row.kind];
@@ -77,8 +77,8 @@ export function rowTint(row: DataRow, inputs: TintInputs): string | null {
       if (!inputs.distance) return null;
       const value =
         row.kind === 'shot'
-          ? shotDistance(inputs, row.sectionId, row.shotIndex)
-          : (inputs.distance.index.get(`${row.sectionId}:${row.stationIndex}`) ?? null);
+          ? shotDistance(inputs, row.lineId, row.shotIndex)
+          : (inputs.distance.index.get(`${row.lineId}:${row.stationIndex}`) ?? null);
       return value === null || value < 0 ? null : inputs.distance.color(value);
     }
     default:
@@ -144,8 +144,8 @@ function sampleStops(color: (v: number) => string | null, min: number, max: numb
 
 /**
  * Legend for the toolbar's tint menu: a gradient with min / max labels for the
- * ramps, swatches for the type mode, null for 'none' and 'section' (every
- * section keeps its own colour; the sections picker shows them).
+ * ramps, swatches for the type mode, null for 'none' and 'line' (every
+ * line keeps its own colour; the lines picker shows them).
  */
 export function tintLegend(mode: TintMode, inputs: TintInputs, f: LegendFormat): TintLegend | null {
   switch (mode) {

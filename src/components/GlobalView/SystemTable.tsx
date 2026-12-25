@@ -38,6 +38,9 @@ interface SystemTableProps {
   /** #270: per-project LOCAL state (un-pushed edits), fetched once for the whole
       list. Empty when the fetch failed - which simply means no row is accented. */
   localStates?: SpeleoLocalStateMap;
+  /** SpeleoDB projects a recent file is linked to: with `localStates`, where this
+      account's lock on a remote row was taken (`resolveSpeleoLock`). */
+  linkedProjectIds?: ReadonlySet<string>;
   /** Toggle/apply sorting when a sortable column header is clicked. */
   onSort: (field: RecentSortField) => void;
   onSelect: (filePath: string, ctrlKey: boolean) => void;
@@ -63,7 +66,7 @@ interface ColumnDef {
 const COLUMNS: ColumnDef[] = [
   { key: 'name', field: 'name', align: 'left' },
   { key: 'path', align: 'left' },
-  { key: 'sections', field: 'sections', align: 'right' },
+  { key: 'lines', field: 'lines', align: 'right' },
   { key: 'length', field: 'length', align: 'right' },
   { key: 'edited', field: 'last_edited', align: 'left' },
 ];
@@ -110,6 +113,7 @@ export function SystemTable({
   remoteProjects,
   myEmail,
   localStates = {},
+  linkedProjectIds,
   onSort,
   onSelect,
   onOpen,
@@ -210,7 +214,8 @@ export function SystemTable({
               myEmail,
               remoteProjects,
               localStates,
-              { ...remoteSummaries, [item.projectId]: item.summary },
+              remoteSummaries,
+              linkedProjectIds?.has(item.projectId) ?? true,
             ), item.cached);
             return (
               <tr
@@ -319,7 +324,7 @@ export function SystemTable({
                   />
                 )}
               </td>
-              <td className={`${cellClass} text-right tabular-nums`}>{formatNumber(project.section_count)}</td>
+              <td className={`${cellClass} text-right tabular-nums`}>{formatNumber(project.line_count)}</td>
               <td className={`${cellClass} text-right tabular-nums`}>{formatLength(project.total_length)}</td>
               <td className={`${cellClass} text-text-secondary`}>
                 <Tooltip content={absolute(project.modified_at)}>

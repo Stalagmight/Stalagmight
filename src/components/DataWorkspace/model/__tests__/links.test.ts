@@ -5,9 +5,9 @@ import { COLORS, makeCtx, ref } from '../../__tests__/dataFixtures';
 import type { DataRow } from '../../types';
 
 const ctx = makeCtx();
-const g = (sectionId: number, index: number) => {
+const g = (lineId: number, index: number) => {
   for (let i = 0; i < ctx.data.stationCount; i++) {
-    if (ctx.data.stationSectionIds[i] === sectionId && ctx.data.stationIndices[i] === index) return i;
+    if (ctx.data.stationLineIds[i] === lineId && ctx.data.stationIndices[i] === index) return i;
   }
   throw new Error('station');
 };
@@ -21,7 +21,7 @@ describe('stationLinks', () => {
     expect(stationLinks(ctx, 1, 0, g(1, 0)).zeroDatum).toBe(true);
   });
 
-  it('finds the parent of a branch section start', () => {
+  it('finds the parent of a branch line start', () => {
     const start = stationLinks(ctx, 2, 0, g(2, 0));
     expect(start.branchFrom).toEqual(ref(1, 2));
     expect(start.junction).toBe(true);
@@ -43,7 +43,7 @@ describe('stationLinks', () => {
 });
 
 describe('branch parentage', () => {
-  it('two sections starting at one point: only the later continues from the earlier', () => {
+  it('two lines starting at one point: only the later continues from the earlier', () => {
     const data = makeCtx().data;
     const g10 = g(1, 0);
     const g20 = g(2, 0);
@@ -57,14 +57,14 @@ describe('branch parentage', () => {
 });
 
 describe('buildRail', () => {
-  const all = buildDataRows(ctx.data, { showSectionHeaders: true });
+  const all = buildDataRows(ctx.data, { showLineHeaders: true });
   const byKey = (rail: ReturnType<typeof buildRail>, rows: DataRow[], key: string) => rail![rows.findIndex((r) => r.key === key)]!;
 
   it('is absent when the view is sorted', () => {
     expect(buildRail(all, ctx, false)).toBeNull();
   });
 
-  it('draws dots, junction rings, zero datum and closure markers in the section colour', () => {
+  it('draws dots, junction rings, zero datum and closure markers in the line colour', () => {
     const rail = buildRail(all, ctx, true);
     expect(byKey(rail, all, 'st:1:0')).toMatchObject({ node: 'dot', zeroDatum: true, color: COLORS[1], above: null });
     expect(byKey(rail, all, 'st:1:2')).toMatchObject({ node: 'ring' });
@@ -81,21 +81,21 @@ describe('buildRail', () => {
     expect(byKey(rail, all, 'st:2:1')).toMatchObject({ above: { style: 'solid' }, below: { style: 'dashed' } });
   });
 
-  it('elbows a branch section in from its parent on the header row', () => {
+  it('elbows a branch line in from its parent on the header row', () => {
     const rail = buildRail(all, ctx, true);
     expect(byKey(rail, all, 'sec:2')).toMatchObject({ kind: 'header', elbow: { parentColor: COLORS[1], down: true } });
     expect(byKey(rail, all, 'st:2:0')).toMatchObject({ above: { style: 'solid', edge: 'edge' }, elbow: null });
   });
 
   it('elbows on station 0 itself without headers', () => {
-    const rows = buildDataRows(ctx.data, { showSectionHeaders: false });
+    const rows = buildDataRows(ctx.data, { showLineHeaders: false });
     const rail = buildRail(rows, ctx, true);
     expect(byKey(rail, rows, 'st:2:0')).toMatchObject({ above: null, elbow: { parentColor: COLORS[1], down: false } });
   });
 
   it('marks rows omitted by a filter', () => {
-    const rows = buildDataRows(ctx.data, { showSectionHeaders: false }).filter(
-      (r) => !['sh:1:102', 'st:1:2', 'sh:1:103'].includes(r.key) && r.sectionId === 1,
+    const rows = buildDataRows(ctx.data, { showLineHeaders: false }).filter(
+      (r) => !['sh:1:102', 'st:1:2', 'sh:1:103'].includes(r.key) && r.lineId === 1,
     );
     // Main: st0 sh1 st1 | (sh2 st2 sh3 omitted) | st3 sh4 st4
     const rail = buildRail(rows, ctx, true);

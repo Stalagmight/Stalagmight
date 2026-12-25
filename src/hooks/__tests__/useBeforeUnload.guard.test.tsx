@@ -56,7 +56,7 @@ function Harness({
   onConfirm,
 }: {
   shouldBlock: boolean;
-  guard: () => boolean;
+  guard: () => boolean | Promise<boolean>;
   onConfirm?: () => Promise<void>;
 }) {
   useBeforeUnload(shouldBlock, 'discard?', onConfirm, guard);
@@ -104,6 +104,41 @@ describe('useBeforeUnload - the in-app exit guard', () => {
 
     await pressWindowX();
 
+    expect(destroyMock).not.toHaveBeenCalled();
+  });
+
+  /**
+   * `guardQuit` asks the backend's unsaved-changes flag before it decides
+   * (pre-PR review finding 2), so the guard is awaited: its answer still
+   * decides the close, and a second X during the ask joins this attempt
+   * instead of running the guard (and the destroy) a second time.
+   */
+  it('awaits an async guard, and a close request during its ask joins the attempt', async () => {
+    let answer: (tookOver: boolean) => void = () => {};
+    const guard = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+    render(<Harness shouldBlock={false} guard={guard} />);
+    await flush();
+
+    const first = pressWindowX();
+    await flush();
+    expect(guard).toHaveBeenCalledTimes(1);
+    await pressWindowX();
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(destroyMock).not.toHaveBeenCalled();
+
+    answer(false);
+    await first;
+    expect(destroyMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts the close when an async guard took it over', async () => {
+    const guard = vi.fn(async () => true);
+    render(<Harness shouldBlock={false} guard={guard} />);
+    await flush();
+
+    await pressWindowX();
+
+    expect(guard).toHaveBeenCalledTimes(1);
     expect(destroyMock).not.toHaveBeenCalled();
   });
 
@@ -259,10 +294,10 @@ describe('useBeforeUnload - every cancellable prompt precedes the irreversible a
 
 /**
  * [#270] The tier-1 cleanup is destructive by contract ("e.g. delete placed
- * sections"), so it may only run once the close is actually going ahead. It used to
+ * lines"), so it may only run once the close is actually going ahead. It used to
  * run inside the tier-1 confirmation, ABOVE the tier-2 guard - so a close the guard
  * then aborted had already performed the deletions: the user gets their prompt,
- * cancels, keeps working, and the sections are gone anyway.
+ * cancels, keeps working, and the lines are gone anyway.
  */
 describe('useBeforeUnload - the tier-1 cleanup waits for the tier-2 guard', () => {
   it('does NOT run the cleanup when the guard aborts the close', async () => {

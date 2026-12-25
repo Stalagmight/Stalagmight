@@ -4,14 +4,13 @@ import { useEffect, useCallback, useState, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
 import { useProjectStore } from './store/projectStore';
-import { useUIStore } from './store/uiStore';
+import { isDmpImportUnderWay, useUIStore } from './store/uiStore';
 import { useSpeleoStore } from './store/speleoStore';
 import { useGasPlanStore, selectIsPlanDirty } from './store/gasPlanStore';
 import { useShallow } from 'zustand/react/shallow';
 import { invokeIpc, getErrorMessage } from './utils/ipc';
 import {
   surfaceSaveFailure,
-  shouldShowAutosaveBanner,
   completeImportToSingleView,
   finishImportWithoutOrphanSuggestions,
 } from './utils/saveFeedback';
@@ -36,45 +35,50 @@ import GlobalView from './components/GlobalView/GlobalView';
 import SingleSystemView from './components/SingleSystemView/SingleSystemView';
 import SplashScreen from './components/SplashScreen/SplashScreen';
 import OnboardingOverlay from './components/Onboarding/OnboardingOverlay';
-import { ImportDialog, NewProjectDialog, NewProjectForImportDialog, DmpSelectionDialog, DmpNewImportDialog, ZeroDatumSelectionDialog, ZeroDatumConfigDialog, TmlImportDialog, CompassImportDialog, WallsImportDialog, GpxSelectionDialog, GpxPlacementDialog, ConfirmDialog, ReverseSectionDialog, DeleteShotChoiceDialog, BulkDeleteDialog, MergeDialog, ClosureDialog, MergeProjectsDialog, DrawShotDialog, EditSectionDialog, EditShotDialog, EditStationDialog, UnmergeStationsDialog, RemoveClosureDialog, UnsavedChangesDialog, ErrorDialog, ImportBlockedDialog, SavePermissionDialog, OverwriteConfirmDialog, DeleteProjectDialog, SectionAdjustDialog, SettingsDialog, ProjectSettingsDialog, SplitSectionDialog, SplitSectionHereDialog, MnemoImportDialog, CombineSectionsDialog, InsertStationDialog, CorruptionRecoveryDialog, DebugDialog, SwapCommentsDialog, OrphanPlacementDialog, KeyboardShortcutsDialog, TelemetryOptInDialog, OpenFromSpeleoDbDialog, PublishToSpeleoDbDialog, SpeleoDoneDialog, SpeleoDivergenceDialog, SpeleoRestoreDialog, SpeleoUnwoundPushDialog, SpeleoDiscardChangesDialog, SpeleoRevertDialog, SpeleoNoPermissionDialog, HeldLockResumeDialog, UnrecognisedShotKindDialog, SpeleoUnpushedLocalDialog, SpeleoManagedFileDialog, ImportReceiptDialog, ImportAsNewProjectDialog, AddOrOpenProjectDialog, LaunchOpenConfirmDialog } from './components/Dialogs';
+import { ImportDialog, NewProjectDialog, NewProjectForImportDialog, DmpSelectionDialog, DmpNewImportDialog, ZeroDatumSelectionDialog, ZeroDatumConfigDialog, TmlImportDialog, CompassImportDialog, WallsImportDialog, GpxSelectionDialog, GpxPlacementDialog, ConfirmDialog, ReverseLineDialog, DeleteShotChoiceDialog, BulkDeleteDialog, MergeDialog, ClosureDialog, MergeProjectsDialog, DrawShotDialog, EditLineDialog, EditShotDialog, EditStationDialog, UnmergeStationsDialog, SaveConflictDialog, RemoveClosureDialog, ShownIdentityEditDialog, UnsavedChangesDialog, ErrorDialog, ImportBlockedDialog, SavePermissionDialog, OverwriteConfirmDialog, DeleteProjectDialog, LineAdjustDialog, SettingsDialog, ProjectSettingsDialog, SplitLineDialog, SplitLineHereDialog, MnemoImportDialog, CombineLinesDialog, InsertStationDialog, CorruptionRecoveryDialog, DebugDialog, SwapCommentsDialog, OrphanPlacementDialog, KeyboardShortcutsDialog, TelemetryOptInDialog, OpenFromSpeleoDbDialog, PublishToSpeleoDbDialog, SpeleoDoneDialog, SpeleoDivergenceDialog, SpeleoRestoreDialog, SpeleoUnwoundPushDialog, SpeleoDiscardChangesDialog, SpeleoRevertDialog, SpeleoNoPermissionDialog, HeldLockResumeDialog, UnrecognisedShotKindDialog, SpeleoUnpushedLocalDialog, SpeleoManagedFileDialog, ImportReceiptDialog, ImportAsNewProjectDialog, AddOrOpenProjectDialog, LaunchOpenConfirmDialog } from './components/Dialogs';
 import { initTelemetry, flushTelemetry, setProjectActionSource } from './utils/telemetry';
 import { ContextMenu, ToastStack } from './components/common';
 import { UpdateBanner } from './components/UpdateBanner';
+import { ConversionNoticeBanner } from './components/ConversionNoticeBanner';
 import { MemoryProbe } from './components/MemoryProbe/MemoryProbe';
 import type { DmpSelectionConfig } from './components/Dialogs/DmpSelectionDialog';
 import type { ZeroDatumConfigResult } from './components/Dialogs/ZeroDatumConfigDialog';
 import type { OrphanPlacementSuggestion } from './types/commands';
-import { TOAST_KEYS } from './utils/toastKeys';
 import { ZERO_DATUM_CARRY_KEY, readCarriedZeroDatumConfig, carryZeroDatumConfig } from './utils/zeroDatumCarry';
 
 function App() {
   const { t } = useTranslation();
-  const { project, stations, loading, loadConfig, config, isDirty, setConfig } = useProjectStore();
-  const integrityIssues = useProjectStore((s) => s.integrityIssues);
-  const integrityDismissed = useProjectStore((s) => s.integrityDismissed);
-  const integritySaveBlocked = useProjectStore((s) => s.integritySaveBlocked);
-  const checkProjectIntegrity = useProjectStore((s) => s.checkProjectIntegrity);
-  const repairProjectIntegrity = useProjectStore((s) => s.repairProjectIntegrity);
-  const dismissIntegrityIssues = useProjectStore((s) => s.dismissIntegrityIssues);
-  const integrityDialogOpen = useProjectStore((s) => s.integrityDialogOpen);
-  const openIntegrityDialog = useProjectStore((s) => s.openIntegrityDialog);
-  const closeIntegrityDialog = useProjectStore((s) => s.closeIntegrityDialog);
+  const { project, stations, loading, loadConfig, config, isDirty, setConfig } = useProjectStore(
+    useShallow((s) => ({
+      project: s.project,
+      stations: s.stations,
+      loading: s.loading,
+      loadConfig: s.loadConfig,
+      config: s.config,
+      isDirty: s.isDirty,
+      setConfig: s.setConfig,
+    })),
+  );
   const historyDiscarded = useProjectStore((s) => s.historyDiscarded);
+  const historyDiscardedEarlierVersion = useProjectStore((s) => s.historyDiscardedEarlierVersion);
   const historyDiscardedDismissed = useProjectStore((s) => s.historyDiscardedDismissed);
   const checkHistoryDiscarded = useProjectStore((s) => s.checkHistoryDiscarded);
   const dismissHistoryDiscarded = useProjectStore((s) => s.dismissHistoryDiscarded);
+  const fileReadOnlyReason = useProjectStore((s) => s.fileReadOnlyReason);
+  const conversionNotice = useProjectStore((s) => s.conversionNotice);
+  const checkFileStatus = useProjectStore((s) => s.checkFileStatus);
+  const dismissConversionNotice = useProjectStore((s) => s.dismissConversionNotice);
   const autosaveFailure = useProjectStore((s) => s.autosaveFailure);
-  const autosaveFailureKind = useProjectStore((s) => s.autosaveFailureKind);
   const clearAutosaveFailure = useProjectStore((s) => s.clearAutosaveFailure);
   const saveProject = useProjectStore((s) => s.saveProject);
-  const [repairingIntegrity, setRepairingIntegrity] = useState(false);
   const {
     view,
     setView,
     activeDialog,
     dialogData,
     dmpImportWizardPhase,
-    placementMode,
+    placing,
+    dmpImportUnderWay,
     closeDialog,
     openDialog,
     initPanels,
@@ -86,7 +90,9 @@ function App() {
     activeDialog: s.activeDialog,
     dialogData: s.dialogData,
     dmpImportWizardPhase: s.dmpImportWizardPhase,
-    placementMode: s.placementMode,
+    // Booleans: `placementMode` itself is replaced on every pointer move.
+    placing: s.placementMode !== null,
+    dmpImportUnderWay: isDmpImportUnderWay(s),
     closeDialog: s.closeDialog,
     openDialog: s.openDialog,
     initPanels: s.initPanels,
@@ -108,7 +114,9 @@ function App() {
     // tab offers "Resolve synchronization conflict" whenever the status reports the
     // conflict (`remoteState === 'conflict'`). No re-open loop: `openDialog` doesn't
     // touch `divergence`, so this only runs when the divergence itself changes.
-    if (speleoDivergence !== null) {
+    // An action refused over a lost lock may have opened the prompt itself, with the
+    // form to come back to: opening it again would drop that (#840 S9).
+    if (speleoDivergence !== null && useUIStore.getState().activeDialog !== 'speleodb-divergence') {
       openDialog('speleodb-divergence');
     }
   }, [speleoDivergence, openDialog]);
@@ -165,16 +173,16 @@ function App() {
   // Track whether we're hovering with a valid import file (DMP/TML/TMLU)
   const [isDraggingImport, setIsDraggingImport] = useState(false);
 
-  // Determine if import dialog is open and has placed sections
+  // Determine if import dialog is open and has placed lines
   // This is used to show a confirmation when closing the app
   const isImportInProgress = useMemo(() => {
     // Also block during DMP selection if we have a parsed file
     if (activeDialog === 'dmp-selection' && dialogData.dmpFile) {
       return true;
     }
-    // Block during the DMP placing wizard - it holds un-finalized, in-memory
-    // imported/placed sections that an OS window-close would otherwise drop (#110).
-    if (activeDialog === 'dmp-import-new' && dialogData.dmpFile) {
+    // Block for the whole DMP wizard, its map placements included - it holds
+    // un-finalized lines that an OS window-close would otherwise drop.
+    if (dmpImportUnderWay) {
       return true;
     }
     // Block during GPX selection/placement dialog
@@ -186,7 +194,7 @@ function App() {
       return true;
     }
     return false;
-  }, [activeDialog, dialogData]);
+  }, [activeDialog, dialogData, dmpImportUnderWay]);
 
   // Guard the app close during an import, OR with unsaved dive-plan edits (#244).
   // The gas store persists across mode switches now, so a dirty (loaded + diverged)
@@ -225,18 +233,10 @@ function App() {
     }
   }, [config?.general.telemetry_enabled]);
 
-  // After a project loads, check its structural integrity so corruption already
-  // on disk (older versions / external edits) surfaces a warn + repair banner (#17).
-  useEffect(() => {
-    if (project?.file_path && !loading.isLoading) {
-      void checkProjectIntegrity();
-    }
-  }, [project?.file_path, loading.isLoading, checkProjectIntegrity]);
-
-  // [#473] ...and whether that load could read the project's edit history at all.
-  // Same key as the integrity check, for the same reason: both describe the file
-  // that just finished loading, and asking before it settles would describe the
-  // previous one.
+  // [#473] After a project loads, ask whether that load could read the
+  // project's edit history at all. Keyed on the file and the end of the load:
+  // it describes the file that just finished loading, and asking before it
+  // settles would describe the previous one.
   //
   // The backend can also reopen a project WITHOUT a frontend load - the SpeleoDB
   // replace/pull/revision paths close and reopen internally - and neither dep here
@@ -263,8 +263,11 @@ function App() {
   useEffect(() => {
     if (project?.file_path && !loading.isLoading) {
       void checkHistoryDiscarded();
+      // The file's own status (`.stalx` v2): read-only because a newer
+      // Stalagmight made it, and the old-format conversion notice (taken once).
+      void checkFileStatus();
     }
-  }, [project?.file_path, loading.isLoading, checkHistoryDiscarded]);
+  }, [project?.file_path, loading.isLoading, checkHistoryDiscarded, checkFileStatus]);
 
   // Hide splash once config has loaded (or immediately if splash is disabled)
   useEffect(() => {
@@ -344,7 +347,7 @@ function App() {
    * guards.
    */
   const handleDroppedFile = useCallback(async (filePath: string) => {
-    // Tag the entry point so the routed import command (import_sections /
+    // Tag the entry point so the routed import command (import_lines /
     // create_project_full / execute*Import) is attributed to drag-drop, like the
     // toolbar / menu / keyboard paths all set their source. routeOpenedFile clears
     // it on every terminal/abandon path.
@@ -467,7 +470,7 @@ function App() {
       hasProject: project !== null,
       activeDialog,
       dmpImportWizardPhase,
-      placementModeActive: placementMode !== null,
+      placementModeActive: placing,
       loadingProject: loading.isLoading,
       splashVisible: splashMounted,
       configLoaded: config !== null,
@@ -478,7 +481,7 @@ function App() {
       project !== null,
       activeDialog,
       dmpImportWizardPhase,
-      placementMode !== null,
+      placing,
       loading.isLoading,
       splashMounted,
       config !== null,
@@ -545,85 +548,8 @@ function App() {
     void store.updateConfig(nextConfig);
   }, []);
 
-  const handleRepairIntegrity = async () => {
-    setRepairingIntegrity(true);
-    try {
-      const { fixed, remaining } = await repairProjectIntegrity();
-      const issueWord = t('integrityRepair.toasts.issue', { count: fixed });
-      const message =
-        remaining > 0
-          ? t('integrityRepair.toasts.partial', {
-              fixed,
-              remaining,
-              issueWord,
-              needWord: t('integrityRepair.toasts.needWord', { count: remaining }),
-            })
-          : t('integrityRepair.toasts.full', { fixed, issueWord });
-      useUIStore
-        .getState()
-        .showToast(message, TOAST_KEYS.INTEGRITY_REPAIR, remaining > 0 ? 'warning' : 'success');
-      // Close the dialog only when fully clean. Read the AUTHORITATIVE store state
-      // (the same integrityIssues the banner and the dialog render-gate use) rather
-      // than the point-in-time `remaining` - a command or undo that interleaved
-      // during the repair's awaits could have changed the real issue set, and
-      // repairProjectIntegrity awaits its post-repair checkProjectIntegrity before
-      // resolving, so integrityIssues is already fresh here.
-      if (useProjectStore.getState().integrityIssues.length === 0) {
-        closeIntegrityDialog();
-      }
-    } catch {
-      // repairProjectIntegrity re-throws on a real failure (e.g. the IPC rejected
-      // during teardown) rather than reporting a fake no-op success. Surface it and
-      // keep the dialog open - integrityIssues is untouched, so the banner/save-block
-      // stay correct and the user can retry.
-      useUIStore
-        .getState()
-        .showToast(
-          t('integrityRepair.toasts.failed'),
-          TOAST_KEYS.INTEGRITY_REPAIR,
-          'error',
-        );
-    } finally {
-      setRepairingIntegrity(false);
-    }
-  };
-
   return (
     <div className="h-full bg-background text-text-primary flex flex-col relative" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
-      {/* Integrity warning banner (corruption found on load/save) */}
-      {integrityIssues.length > 0 && (integritySaveBlocked || !integrityDismissed) && !loading.isLoading && (
-        <div
-          className="bg-warning-10 border-b border-warning-20 px-4 py-2 flex items-center gap-3 text-sm"
-          role="alert"
-          data-testid="integrity-banner"
-        >
-          <span className="text-warning font-medium flex-1 min-w-0">
-            This project has {integrityIssues.length} integrity{' '}
-            {integrityIssues.length === 1 ? 'issue' : 'issues'} that may affect your survey.
-            {integritySaveBlocked && ' Saving is paused until you repair them.'}
-          </span>
-          <button
-            onClick={() => openIntegrityDialog()}
-            className="px-3 py-1 rounded bg-accent text-white text-xs"
-            data-testid="integrity-review-button"
-          >
-            Review &amp; Repair
-          </button>
-          {/* Dismiss is offered only for non-blocking (detect-only) issues. When
-              saving is blocked, the banner stays so the Repair entry point can't
-              be hidden on a project that can't be saved. */}
-          {!integritySaveBlocked && (
-            <button
-              onClick={dismissIntegrityIssues}
-              className="px-2 py-1 text-text-secondary hover:text-text text-xs"
-              data-testid="integrity-dismiss-button"
-            >
-              Dismiss
-            </button>
-          )}
-        </div>
-      )}
-
       {/* [#473] Discarded-history banner. A history table the backend could not read
           is replaced by an empty stack so the project still opens - the right call -
           but that silently costs the user every undo AND redo entry they had, which
@@ -638,9 +564,9 @@ function App() {
           data-testid="history-discarded-banner"
         >
           <span className="text-warning font-medium flex-1 min-w-0">
-            {t('banners.historyDiscarded.lead')}{' '}
+            {t(historyDiscardedEarlierVersion ? 'banners.historyDiscarded.earlierVersionLead' : 'banners.historyDiscarded.lead')}{' '}
             <span className="text-text-secondary font-normal">
-              {t('banners.historyDiscarded.detail')}
+              {t(historyDiscardedEarlierVersion ? 'banners.historyDiscarded.earlierVersionDetail' : 'banners.historyDiscarded.detail')}
             </span>
           </span>
           <button
@@ -653,17 +579,44 @@ function App() {
         </div>
       )}
 
+      {/* Read-only file banner (`.stalx` v2, plan 6.4): the file was made with a
+          newer Stalagmight (a feature or survey field this build does not know),
+          so edits, undo and saves are refused and the editing controls are
+          gated (useEditingBlocked). An ongoing condition with nothing to do
+          here but update, so a banner with no button and no dismiss: it stays
+          as long as the project is open, like the reason. */}
+      {fileReadOnlyReason !== null && project && !loading.isLoading && (
+        <div
+          className="bg-warning-10 border-b border-warning-20 px-4 py-2 flex items-center gap-3 text-sm"
+          role="status"
+          data-testid="read-only-file-banner"
+        >
+          <span className="text-warning font-medium flex-1 min-w-0">
+            {t('banners.readOnlyFile.lead')}{' '}
+            <span className="text-text-secondary font-normal">{t('banners.readOnlyFile.detail')}</span>
+          </span>
+          <span
+            className="text-text-secondary text-xs truncate max-w-[40%]"
+            title={fileReadOnlyReason}
+            data-testid="read-only-file-reason"
+          >
+            {t('banners.readOnlyFile.reasonLabel')}: {fileReadOnlyReason}
+          </span>
+        </div>
+      )}
+
+      {/* Conversion notice (plan 7.2.10, demo issue I-5): an old-format
+          (SQLite) file whose conversion changed what a line shows. The backend
+          hands it over once; the banner follows the converting save and stays
+          until dismissed (ConversionNoticeBanner). */}
+      {conversionNotice !== null && project && !loading.isLoading && (
+        <ConversionNoticeBanner notice={conversionNotice} onDismiss={dismissConversionNotice} />
+      )}
+
       {/* Autosave-failure banner (docs/notifications.md: an ongoing "your latest
           changes are not on disk" condition is banner-class, not modal and not a
-          repeating toast). When saving is integrity-blocked the integrity banner
-          above already owns the "saving is paused" story, so this one yields -
-          except for a failure Repair cannot fix; see shouldShowAutosaveBanner. */}
-      {shouldShowAutosaveBanner({
-        autosaveFailure,
-        autosaveFailureKind,
-        integritySaveBlocked,
-        integrityIssueCount: integrityIssues.length,
-      }) && project && !loading.isLoading && (
+          repeating toast). */}
+      {autosaveFailure !== null && project && !loading.isLoading && (
         <div
           className="bg-warning-10 border-b border-warning-20 px-4 py-2 flex items-center gap-3 text-sm"
           role="status"
@@ -676,19 +629,19 @@ function App() {
             onClick={() => {
               void (async () => {
                 const result = await saveProject().catch((e: unknown) => {
-                  surfaceSaveFailure(getErrorMessage(e, t('banners.autosave.genericFailure')), openDialog, {
-                    skipIntegrityRouting: true,
-                  });
+                  surfaceSaveFailure(getErrorMessage(e, t('banners.autosave.genericFailure')), openDialog);
                   return null;
                 });
                 // A manual retry that still fails gets the full user-initiated
-                // treatment (permission guidance / Review & Repair / error dialog).
+                // treatment (permission guidance / save prompt / error dialog).
                 if (result && !result.success) {
                   surfaceSaveFailure(result.error, openDialog);
                 }
               })();
             }}
-            className="px-3 py-1 rounded bg-accent text-white text-xs"
+            // Mid-placement the project may hold part of an import.
+            disabled={placing}
+            className="px-3 py-1 rounded bg-accent text-white text-xs disabled:opacity-50 disabled:cursor-not-allowed"
             data-testid="autosave-save-button"
           >
             {t('banners.autosave.saveNow')}
@@ -705,64 +658,6 @@ function App() {
 
       {/* In-app update banner (#579): available / downloading / ready to restart. */}
       <UpdateBanner />
-
-      {/* Integrity details + repair dialog */}
-      {integrityDialogOpen && integrityIssues.length > 0 && (
-        <div
-          className="fixed inset-0 z-[1000] bg-overlay flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="integrity-dialog-title"
-          data-testid="integrity-dialog"
-          onClick={() => !repairingIntegrity && closeIntegrityDialog()}
-        >
-          <div
-            className="bg-panel border border-border rounded-lg shadow-xl w-full max-w-xl max-h-[80vh] flex flex-col"
-            data-testid="integrity-dialog-panel"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 border-b border-border">
-              <h2 id="integrity-dialog-title" className="font-medium text-text-primary">
-                Project integrity ({integrityIssues.length}{' '}
-                {integrityIssues.length === 1 ? 'issue' : 'issues'})
-              </h2>
-            </div>
-            <div className="px-4 py-3 overflow-auto">
-              <p className="text-sm text-text-secondary mb-3">
-                The following problems were found in this project. Repairing drops invalid
-                references and realigns drifted station merges; valid survey data is kept. Save the
-                project afterwards to make the fix permanent.
-              </p>
-              <ul
-                className="list-disc list-inside space-y-1 text-sm text-text-primary"
-                data-testid="integrity-dialog-list"
-              >
-                {integrityIssues.map((issue, i) => (
-                  <li key={i} className="break-words">{issue}</li>
-                ))}
-              </ul>
-            </div>
-            <div className="px-4 py-3 border-t border-border flex justify-end gap-2">
-              <button
-                onClick={() => closeIntegrityDialog()}
-                disabled={repairingIntegrity}
-                className="px-3 py-1.5 rounded border border-border text-sm hover:bg-background disabled:opacity-50"
-                data-testid="integrity-dialog-cancel"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleRepairIntegrity}
-                disabled={repairingIntegrity}
-                className="px-3 py-1.5 rounded bg-accent text-white text-sm disabled:opacity-50"
-                data-testid="integrity-dialog-repair"
-              >
-                {repairingIntegrity ? 'Repairing…' : 'Repair'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Splash screen overlay */}
       {splashMounted && (
@@ -853,7 +748,7 @@ function App() {
                 dmpFile: dialogData.dmpFile,
                 filePath: dialogData.filePath,
                 selectionConfig: dialogData.selectionConfig,
-                zeroDatumSectionIndex: (dialogData.zeroDatumConfig as ZeroDatumConfigResult).sectionIndex,
+                zeroDatumLineIndex: (dialogData.zeroDatumConfig as ZeroDatumConfigResult).lineIndex,
                 [ZERO_DATUM_CARRY_KEY]: dialogData.zeroDatumConfig,
               });
             } else {
@@ -863,7 +758,7 @@ function App() {
               });
             }
           }}
-          onComplete={async (newSectionIds?: number[], receipt?: import('./types/ipc/ImportReceipt').ImportReceipt) => {
+          onComplete={async (newLineIds?: number[], receipt?: import('./types/ipc/ImportReceipt').ImportReceipt) => {
             // Persist the freshly-imported project before anything else (#92) -
             // including before handing off to orphan placement - so the import
             // can never be lost. If the save failed, an error/permission dialog is
@@ -883,12 +778,12 @@ function App() {
             // `finishImportWithoutOrphanSuggestions` sits outside it and
             // completes the import exactly once, so a throw partway through
             // IT can never fall through to a duplicate completion.
-            if (newSectionIds?.length) {
+            if (newLineIds?.length) {
               let suggestions: OrphanPlacementSuggestion[] = [];
               try {
                 suggestions = await invokeIpc<OrphanPlacementSuggestion[]>(
                   'suggest_orphan_placements',
-                  { newlyImportedSectionIds: newSectionIds },
+                  { newlyImportedLineIds: newLineIds },
                   { purpose: 'suggest orphan placements after DMP import' }
                 );
               } catch {
@@ -898,7 +793,7 @@ function App() {
                 openDialog('orphan-placement', { suggestions, receipt });
                 return;
               }
-              await finishImportWithoutOrphanSuggestions('dmp-import-new', importUi, newSectionIds, receipt);
+              await finishImportWithoutOrphanSuggestions('dmp-import-new', importUi, newLineIds, receipt);
               return;
             }
             // The shared exit, not a hand-rolled copy of it (#477). The inline
@@ -933,18 +828,18 @@ function App() {
               selectionConfig: dialogData.selectionConfig,
             });
           }}
-          onSelectSection={(sectionIndex) => {
-            // Re-seed the carry (#534) only when the re-picked section matches
+          onSelectLine={(lineIndex) => {
+            // Re-seed the carry (#534) only when the re-picked line matches
             // the one it was entered for - `carryZeroDatumConfig` owns that
             // decision so App.tsx and the routing tests share one expression.
             openDialog('zero-datum-config', {
               dmpFile: dialogData.dmpFile,
               filePath: dialogData.filePath,
               selectionConfig: dialogData.selectionConfig,
-              zeroDatumSectionIndex: sectionIndex,
+              zeroDatumLineIndex: lineIndex,
               [ZERO_DATUM_CARRY_KEY]: carryZeroDatumConfig(
                 readCarriedZeroDatumConfig(dialogData),
-                sectionIndex
+                lineIndex
               ),
             });
           }}
@@ -954,19 +849,19 @@ function App() {
         <ZeroDatumConfigDialog
           dmpFile={dialogData.dmpFile as import('./types/commands').DmpFile}
           selectionConfig={dialogData.selectionConfig as DmpSelectionConfig}
-          sectionIndex={dialogData.zeroDatumSectionIndex as number}
+          lineIndex={dialogData.zeroDatumLineIndex as number}
           filePath={dialogData.filePath as string}
           // Set by the wizard's Back handler above (one hop), OR relayed
           // through zero-datum-selection's own Back/forward pass when the
-          // same section is re-picked (#534). A first visit, or a different
-          // section pick, has no previous answers and the dialog falls back
+          // same line is re-picked (#534). A first visit, or a different
+          // line pick, has no previous answers and the dialog falls back
           // to its defaults.
           initialConfig={readCarriedZeroDatumConfig(dialogData)}
           onCancel={closeDialog}
           onBack={(current) => {
             // Hand back the dialog's LIVE state, not just what it opened with
             // (#534) - a first-visit Back (no prior carry at all) still has
-            // something worth restoring on a same-section forward pass.
+            // something worth restoring on a same-line forward pass.
             openDialog('zero-datum-selection', {
               dmpFile: dialogData.dmpFile,
               filePath: dialogData.filePath,
@@ -1012,32 +907,34 @@ function App() {
         <GpxPlacementDialog />
       ) : null}
       {activeDialog === 'confirm-delete' && <ConfirmDialog />}
-      {activeDialog === 'reverse-section' && <ReverseSectionDialog />}
+      {activeDialog === 'reverse-line' && <ReverseLineDialog />}
       {activeDialog === 'delete-shot-choice' && <DeleteShotChoiceDialog />}
       {activeDialog === 'bulk-delete' && <BulkDeleteDialog />}
       {activeDialog === 'merge' && <MergeDialog />}
       {activeDialog === 'closure' && <ClosureDialog />}
       {activeDialog === 'merge-projects' && <MergeProjectsDialog />}
       {activeDialog === 'draw-shot' && <DrawShotDialog />}
-      {activeDialog === 'edit-section' && <EditSectionDialog />}
+      {activeDialog === 'edit-line' && <EditLineDialog />}
       {activeDialog === 'edit-shot' && <EditShotDialog />}
       {activeDialog === 'edit-station' && <EditStationDialog />}
       {activeDialog === 'unmerge-stations' && <UnmergeStationsDialog />}
       {activeDialog === 'remove-closure' && <RemoveClosureDialog />}
+      {activeDialog === 'shown-identity-edit' && <ShownIdentityEditDialog />}
       {activeDialog === 'unsaved-changes' && <UnsavedChangesDialog />}
       {activeDialog === 'error' && <ErrorDialog />}
       {activeDialog === 'import-blocked' && <ImportBlockedDialog />}
       {activeDialog === 'save-permission' && <SavePermissionDialog />}
       {activeDialog === 'confirm-overwrite' && <OverwriteConfirmDialog />}
+      {activeDialog === 'save-conflict' && <SaveConflictDialog />}
       {activeDialog === 'delete-project' && <DeleteProjectDialog />}
       {activeDialog === 'context-menu' && <ContextMenu />}
-      {activeDialog === 'section-adjust' && <SectionAdjustDialog />}
+      {activeDialog === 'line-adjust' && <LineAdjustDialog />}
       {activeDialog === 'settings' && <SettingsDialog />}
       {activeDialog === 'project-settings' && <ProjectSettingsDialog />}
-      {activeDialog === 'split-section' && <SplitSectionDialog />}
-      {activeDialog === 'split-section-here' && <SplitSectionHereDialog />}
+      {activeDialog === 'split-line' && <SplitLineDialog />}
+      {activeDialog === 'split-line-here' && <SplitLineHereDialog />}
       {activeDialog === 'mnemo-import' && <MnemoImportDialog />}
-      {activeDialog === 'combine-sections' && <CombineSectionsDialog />}
+      {activeDialog === 'combine-lines' && <CombineLinesDialog />}
       {activeDialog === 'insert-station' && <InsertStationDialog />}
       {activeDialog === 'corruption-recovery' && <CorruptionRecoveryDialog />}
       {activeDialog === 'debug' && <DebugDialog />}

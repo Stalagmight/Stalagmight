@@ -50,7 +50,10 @@ restart, a Playwright test cannot cover it. Write a Rust test.
 | A behavior that spans views, panels, or the map | Playwright spec |
 | New Tauri IPC command | Rust unit tests for the logic, **plus** a mock handler in `e2e-playwright/mocks/tauri-ipc.ts` (a vitest tripwire fails until you add one - see recipes) |
 | Backend logic (parser, model, solver) | Rust unit tests |
+| A survey operation or derived view (`models::survey`) | Rust test in `stalagmight-models` beside the operation, plus a case in its property test when it is a new kind of edit |
+| The `.stalx` format, or how an old file converts | Rust test in `stalagmight-persistence` (`stalx_v2/`, `migrate/`) |
 | Anything touching disk, persistence, or app restart | Rust command-layer test - no frontend tier can see it |
+| A user-visible behaviour change of the core | Rust test; declare it (plan Status, CHANGELOG). The characterisation dump shows what changed when run on demand before and after (not a CI gate) |
 | Bug fix | Regression test at the **lowest** tier that can catch it. Prefer unit/component over E2E |
 
 Component-local behavior ("clicking X calls Y", "dialog renders Z in state W")
@@ -58,6 +61,26 @@ belongs in a component test, not a Playwright spec: it runs in milliseconds
 instead of seconds, and it fails with a stack trace instead of a screenshot.
 Reach for Playwright when the assertion needs the real router, the real map, or
 two panels talking to each other.
+
+### The backend tiers of the survey
+
+The station-graph redesign put the survey, its file and its history in layers,
+each tested on its own and against the one below it:
+
+| Layer | Where | What its tests hold it to |
+|---|---|---|
+| Model (`models::survey`) | `crates/models/src/survey/*_tests.rs`, `edit/`, `changeset/` | `validate()` after every operation; refusals change nothing; seeds replay bit for bit; undo and redo exact to the bit; derived views deterministic under reordering |
+| File (`persistence::stalx_v2`) | `crates/persistence/src/persistence/stalx_v2/format_v2_*_tests.rs`, `decode_fuzz_tests.rs` | byte fixpoint, canonical form, versioning and `requires` gating, unknown content, hostile input, limits, crash timing |
+| Migration (`persistence::migrate`) | `crates/persistence/src/persistence/migrate/` | every old file converts to what the frozen 0.6.0 reader (`crates/legacy`) showed, within the declared classes; the wire payloads match 0.6.0's |
+| App core (`AppState`) | `crates/core/src/core/state/*_tests.rs` | the pipeline, every command family and recipe, open and save, SpeleoDB, recovery; the undo, metamorphic, format, crash, adversarial, concurrency and saving fuzzers |
+| Behaviour as a whole | `characterization_dump_tests.rs` (the K goldens) | 18 scenarios. In CI: each step succeeds or is refused as scripted, nothing panics, and a full undo/redo round trip comes back identical. The dump's contents are compared only on demand (once with 0.6.0's, plan C18); 0.6.0 parity in CI rests on the migration and wire-equivalence suites and the frozen-model cross-checks |
+
+Tests never read or commit a project file they did not write: surveys are built
+with the model's API or through `AppState` commands and saved into a `TempDir`;
+an old-format file is written at run time with the frozen 0.6.0 save (the legacy
+crate's `writer` feature) or copied from the tracked `e2e/fixtures/`. The
+commands and knobs for each gate are in
+[Testing Recipes](testing-recipes.md#the-rust-fuzz-and-property-gates).
 
 ## Smoke vs. full (Playwright only)
 
@@ -67,7 +90,7 @@ work:
 | Tier | What | When it runs |
 |------|------|--------------|
 | **Smoke** | tests tagged `@smoke` (count them with `--grep @smoke`) | `e2e-smoke.yml`, on every PR/push its `paths-ignore` does not skip |
-| **Full** | the entire Playwright suite | `nightly-e2e.yml`, 07:00 UTC daily, skipped when nothing merged in the last 2 days; upstream repo only (it needs the self-hosted runner - on a fork, run `pnpm test:ui` locally) |
+| **Full** | the entire Playwright suite | `nightly-e2e.yml`, 07:00 UTC daily, skipped when nothing merged in the last 2 days; upstream repo only, on GitHub-hosted Ubuntu |
 
 - **Tag `@smoke` only if the test covers a critical path *and* is reliable.**
   Append the tag to the test title: `test('does X @smoke', ...)`. Selection is
@@ -91,14 +114,19 @@ The authoritative list of commands to run before pushing is the **Pre-Push
 Checklist in [`CLAUDE.md`](../CLAUDE.md)** - it is kept in sync with the
 workflows, and is not repeated here.
 
-Three workflows gate `master`:
+Three workflows gate `master` and `release/**` branches.
 
-- **`ci.yml` (`check`)** - the Rust and TypeScript gate: `cargo fmt --check`
-  (root package + every workspace member), `cargo clippy --workspace` at deny
-  level, `cargo test --workspace --features telemetry`, `tsc`, the
-  agent-harness typecheck, the Vitest suite, and the file-size / read-only-gating
-  tripwires. Each tripwire runs its own `:test` fixture first, so the rule itself
-  is pinned.
+- **`ci.yml` (`check`)** collects the [parallel job results](releasing.md#ci-githubworkflowsciyml).
+  GitHub-hosted Linux runs the full offline Rust workspace and both vendored
+  suites. macOS and Windows run focused library tests on pushes and PRs.
+  All three check bundled SQLite options. Use the manual runner benchmark
+  with `cargo` for full macOS and Windows coverage, also required before release packaging.
+  Linux also checks the generated `src-tauri/bindings/` tree for modified or
+  untracked files. Other jobs run `cargo fmt --check` (root and workspace members),
+  deny-level Clippy, release-profile `cargo check`, `cargo package --no-verify`
+  for `stalx-reader` and its internal crates, `./scripts/test-release.sh`, `tsc`,
+  the agent-harness typecheck, Vitest, and the UI test ID, file-size and
+  read-only checks with their fixture suites. Live SpeleoDB tests run on pushes.
 - **`e2e-smoke.yml` (`smoke`)** - in order: `pnpm lint:e2e-parallel` (the
   Playwright parallel-safety scanner), `pnpm typecheck:playwright`,
   `pnpm test:mock-contract`, `pnpm lint:pw-timing:test`, then the `@smoke`
@@ -108,8 +136,11 @@ Three workflows gate `master`:
   steps live here rather than in `check` because `check` path-ignores
   `e2e-playwright/**` - the very changes they guard.
 - **`leak-scan.yml`** - `lint:private-leaks` + `lint:no-em-dash` over the whole
-  tracked tree, plus `lint:third-party` (THIRD-PARTY-LICENSES.md against the
-  hashes of the two lockfiles, the generator and its cargo-about config). It is
+  tracked tree, `lint:third-party` (`THIRD-PARTY-LICENSES.md` against the
+  hashes of the two lockfiles, the generator and its cargo-about config),
+  `lint:updater-pubkey` (updater public-key/endpoint guard), and
+  `gen:updater-manifest:test` (updater manifest generator fixtures), with every
+  guard running its `:test` fixture suite first. It is
   the one workflow with **no** `paths-ignore`, because `check` and `smoke` both
   skip `**/*.md` and `docs/**` - exactly where a leak, a Unicode dash or a stale
   attribution bundle lands.
@@ -182,10 +213,10 @@ and the focus trap need. Both are required.
 | Dialogs | `<name>-dialog` | `new-project-dialog` |
 | Form inputs | `<field>-input` | `project-name-input` |
 | Statistics | `stats-<metric>` | `stats-total-length` |
-| Detail panel links | `<type>-<sectionId>-<position>-link` | `station-2-5-link`, `shot-2-3-link` |
-| Section links | `section-<sectionId>-link` | `section-2-link` |
+| Detail panel links | `<type>-<lineId>-<position>-link` | `station-2-5-link`, `shot-2-3-link` |
+| Line links | `line-<lineId>-link` | `line-2-link` |
 | Center-map buttons | `center-<type>-button` | `center-station-button` |
-| Detail views | `<type>-detail` | `station-detail`, `section-detail` |
+| Detail views | `<type>-detail` | `station-detail`, `line-detail` |
 
 Keep an id stable once a test uses it. Renaming one is a breaking change to the
 suite.

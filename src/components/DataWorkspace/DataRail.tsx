@@ -4,7 +4,7 @@
  * border and the slices join into one continuous rail. Station dot / junction
  * ring, the shot line (solid Normal, dashed Jump, dotted Reference), the zero
  * datum ring, the closure arrow, break marks where a filter omitted rows, and
- * the elbow a branch section takes off its parent's station.
+ * the elbow a branch line takes off its parent's station.
  */
 import type { ReactElement } from 'react';
 import type { RailCell, RailLine, RailSegment } from './model/links';

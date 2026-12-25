@@ -1,3361 +1,683 @@
-use std::collections::{HashMap, VecDeque};
+//! The undo and redo stacks of the station-graph model (plan 8,
+//! `docs/undo-redo.md`).
+//!
+//! Every step is one [`UndoEntry`]: a [`HistoryEntry`] (time, kind, the label
+//! worded at record time, stable refs, recorded preview rows, and the
+//! id-keyed [`Changeset`](crate::models::survey::Changeset)) plus its
+//! persisted text. One entry serves both stacks: undo steps its changeset
+//! back, redo forward, and nothing is re-encoded on a step.
+//!
+//! **How an entry is held (C0 decision).** The stack keeps the decoded
+//! `HistoryEntry` AND its canonical text:
+//! - the changeset of an entry captured in this session carries the session
+//!   shot ids of every line it touches (in memory only, U8), so an in-session
+//!   undo or redo gives every shot its id back exactly; an entry decoded from
+//!   a file has none and its steps mint ids from the line allocators;
+//! - the text is `encode_entry(entry)`, computed once at push (or read from
+//!   the file), so the byte budget counts exactly what a save writes and what
+//!   a push carries, and a save copies the text instead of re-encoding the
+//!   whole history every autosave.
+//!
+//! The heap a changeset takes is a small multiple of its text (not measured);
+//! the budget bounds the persisted size, which is what the 4 MiB Full-mode
+//! ceiling (plan 8.3) and the 5 MiB push cap are about.
+
+use std::collections::VecDeque;
+use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 
-use super::Command;
-use crate::models::{
-    GpsCoordinates, LoopClosure, SectionData, SectionId, SectionIdentity, ShotData, ShotId,
-    StationRef, SurveyCredit,
-};
+use crate::models::survey::changeset::{decode_entry, EntryError, EntryLimits};
+use crate::models::survey::HistoryEntry;
+use crate::persistence::stalx_v2::{History, RawJson};
 
-mod added_content;
-mod budget;
-mod history_credit;
-pub mod history_view;
-mod persistence;
-pub(crate) mod snapshot_fixes;
-mod uuid_remap;
+pub mod history_item;
 
-pub use added_content::{extend_unique_hashes, AddedContent, CarriedIgnore};
+pub use history_item::{command_kind, FieldChange, PreviewData, UndoHistoryItem};
 
-/// Serialize a section-offset map in KEY order rather than in `HashMap`
-/// iteration order.
-///
-/// These maps ride inside the undo/redo payloads, which are persisted as
-/// gzipped JSON in the `.stalx`. `HashMap` hands serde its entries in an order
-/// that differs per map instance, so a load-then-save re-serialized the SAME
-/// payload with the keys transposed and the file changed for no reason -
-/// measured as `{"3":null,"2":[...]}` one save and `{"2":[...],"3":null}` the
-/// next. That is what made the save/load fixpoint check RE-ROLL rather than
-/// settle (issue #413, finding 23; same class as finding 21). The map type is
-/// unchanged - only what it writes is pinned.
-fn ordered_section_offsets<S>(
-    map: &HashMap<SectionId, Option<(f64, f64)>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: serde::Serializer,
-{
-    map.iter()
-        .collect::<std::collections::BTreeMap<_, _>>()
-        .serialize(serializer)
-}
+/// The Full-mode history budget of a SpeleoDB-linked project: at most this
+/// many bytes of persisted entries (both stacks), oldest evicted first. Plan
+/// 8.3 lowered it from 32 MiB (sized for gzip in SQLite) to 4 MiB of JSON.
+pub const UNDO_BYTE_BUDGET_BYTES: usize = 4 * 1024 * 1024;
 
-/// Default maximum number of undo entries to keep in memory
-const DEFAULT_UNDO_HISTORY_LIMIT: usize = 100;
+/// The Count-mode persistence byte cap (local projects and SpeleoDB Disabled
+/// mode): bounds total persisted history bytes across both stacks (`undo +
+/// redo`) to 8 MiB of raw entry JSON, while always keeping at least the newest
+/// 1 entry of each eligible non-empty stack (soft-cap exception, SIZE-03/H11).
+pub const COUNT_MODE_PERSIST_BYTE_CAP: usize = 8 * 1024 * 1024;
 
-pub(crate) use crate::persistence::undo_limits::ENTRY_OVERHEAD_BYTES;
-pub use crate::persistence::undo_limits::{MAX_PERSISTED_HISTORY_ROWS, UNDO_BYTE_BUDGET_BYTES};
+/// Secondary byte ceiling for local and Disabled-mode count-bounded stacks
+/// (`DepthLimit::Count`): prevents 100 huge entries (e.g. large imports or
+/// Add `.stalx` steps) from retaining unbounded memory while still keeping
+/// the newest undo entry and newest redo entry even if a single entry alone
+/// exceeds the ceiling.
+pub const LOCAL_UNDO_BYTE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 
-/// How a stack's depth is bounded.
-///
-/// Two shapes rather than one number, because the two are not interchangeable: a
-/// count window is what a local project (and Disabled mode) has always had, and a byte
-/// budget is what makes Full mode's "full depth since the last commit" survivable. See
-/// [`UNDO_BYTE_BUDGET_BYTES`].
+/// The active depth bound of the stacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DepthLimit {
-    /// At most N entries, oldest evicted first. Local projects and Disabled mode.
+    /// At most N undo entries (and N redo entries), oldest evicted first,
+    /// also bounded by the stack's local byte ceiling
+    /// ([`LOCAL_UNDO_BYTE_BUDGET_BYTES`] by default) while always keeping the
+    /// newest entry of each non-empty stack when N >= 1. Local projects and
+    /// Disabled mode.
     Count(usize),
-    /// At most N bytes of estimated serialized size, oldest evicted first. Full mode
-    /// on a SpeleoDB-linked project.
+    /// At most N bytes of persisted entries over both stacks, oldest undo
+    /// entries evicted first, then the furthest redo entries. Full mode on a
+    /// SpeleoDB-linked project.
     Bytes(usize),
 }
 
-/// Which stack [`UndoStack::rows_to_persist`] reads.
+/// Why a persisted history was dropped whole on load (the banner says which).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PersistStack {
-    Undo,
-    Redo,
+pub enum HistoryDropped {
+    /// Written by an earlier history format (or the SQLite format: every
+    /// migrated legacy file drops its history, plan 7.2.8).
+    EarlierVersion,
+    /// An entry this build could not read (a later build's, or damaged).
+    Unreadable,
 }
 
-/// Undo/redo stack
-#[derive(Debug)]
-#[expect(clippy::struct_field_names)]
-pub struct UndoStack {
-    /// Commands that can be undone
-    undo_stack: VecDeque<UndoEntry>,
-    /// Commands that can be redone
-    redo_stack: VecDeque<UndoEntry>,
-    /// Running estimated byte total for `undo_stack`.
-    undo_bytes: usize,
-    /// Running estimated byte total for `redo_stack`.
-    redo_bytes: usize,
-    /// Maximum entries to keep in memory
-    history_limit: usize,
-    /// [#303] The active bound. `Count(history_limit)` unless the open project is a
-    /// Full-mode linked one, in which case `Bytes(UNDO_BYTE_BUDGET_BYTES)`.
-    ///
-    /// Kept alongside `history_limit` rather than replacing it so that switching a
-    /// project back to a count window (closing it, flipping the mode to Disabled)
-    /// restores the user's configured number without having to re-read the config.
-    depth_limit: DepthLimit,
-    /// [#303] The inherited-history watermark, mirrored from `speleo_undo_watermark` so
-    /// [`Self::next_stamp`] can stay above it.
-    ///
-    /// The push cuts every undo row stamped at or before this instant, on the grounds
-    /// that it came off another machine with a loaded revision rather than being authored
-    /// here (`repair::cut_inherited_undo_rows`). Staying above it is therefore the
-    /// difference between the user's new entry shipping and being deleted.
-    ///
-    /// Mirrored rather than read live because the authoritative copy lives in the
-    /// database, and the lock order is database-then-`undo_stack`: reading it from inside
-    /// a method that already holds this stack would invert that. Kept in sync by
-    /// `speleodb_set_inherited_through`, the single funnel every set and clear goes
-    /// through, and seeded on load beside the entries themselves.
-    inherited_through: Option<DateTime<Utc>>,
+impl HistoryDropped {
+    fn of(error: &EntryError) -> Self {
+        match error {
+            EntryError::Version(found)
+                if *found
+                    < u64::from(
+                        crate::models::survey::changeset::OLDEST_HISTORY_FORMAT_VERSION,
+                    ) =>
+            {
+                Self::EarlierVersion
+            }
+            _ => Self::Unreadable,
+        }
+    }
 }
 
-/// Entry in the undo stack
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Where an [`UndoEntry`] originated.
+///
+/// Entries created from a validated in-session edit (`Session`) were captured
+/// between two validated states in `AppState`'s execute pipeline and do not
+/// need a whole-project backup clone or post-step `Project::validate()` on
+/// undo/redo. Entries decoded from persisted bytes (`Decoded`) are untrusted
+/// input and always step against a rollback snapshot with post-step
+/// validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryOrigin {
+    /// Captured from a validated edit in the current session.
+    Session,
+    /// Decoded from persisted file data (`.stalx`, SpeleoDB download, restore).
+    Decoded,
+}
+
+/// One step of the history.
+#[derive(Debug, Clone)]
 pub struct UndoEntry {
-    /// The command that was executed
-    pub command: Command,
-    /// Data needed to undo this command
-    pub undo_data: UndoData,
-    /// Timestamp when the command was executed (None for legacy entries)
-    #[serde(default)]
-    pub timestamp: Option<DateTime<Utc>>,
-    /// [#303] Serialized byte length of `command`, measured once when the entry was
-    /// pushed. `None` for an entry restored from disk (nothing persists it) or built by a
-    /// test literal. [`UndoStack::estimated_size`] deliberately charges those restored
-    /// commands the historical 512-byte flat estimate instead of reserializing them;
-    /// their undo payload is still counted separately and normally dominates the entry.
-    ///
-    /// The byte budget bounds what a Full-mode save gzips and what the next commit
-    /// carries, and `command_json` is half of what gets written - but `estimated_size`
-    /// charged the command a flat `ENTRY_OVERHEAD`, so a `Batch` of an entire import
-    /// counted as 512 bytes against a 32 MiB ceiling whose own doc names Batch as the
-    /// motivating case.
-    ///
-    /// Measured at push rather than at trim, and stored rather than recomputed, because
-    /// the two are not the same cost: pushing happens once per edit, trimming happens on
-    /// every push after every edit. This mirrors what the snapshot variants already get
-    /// for free - they hold their serialized `String`, so their length is exact and cheap
-    /// to read; the command is still structured, so it has to be measured deliberately.
-    #[serde(default, skip_serializing)]
-    pub command_bytes: Option<usize>,
+    entry: HistoryEntry,
+    raw: RawJson,
+    origin: EntryOrigin,
+    /// Lazily cached bounded preview for changeset-backed entries without
+    /// recorded preview rows. Carried with the entry across undo/redo steps.
+    preview_cache: OnceLock<Option<PreviewData>>,
 }
 
-/// One shot's survey credit across a credit edit, addressed by the uuid that
-/// survives a save (see [`UndoData::ShotCredits`]).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ShotCreditChange {
-    pub section_id: SectionId,
-    /// The shot's persistent uuid; the executor mints one for a shot that had
-    /// none, so every recorded change is addressable after a reload.
-    pub shot_uuid: String,
-    pub before: SurveyCredit,
-    pub after: SurveyCredit,
-    /// The IN-SESSION id, only meaningful between `generate_undo_data` and
-    /// `finalize_undo_data` of the one `execute()` that recorded it. Never
-    /// persisted: the loader renumbers ids.
-    #[serde(skip)]
-    pub shot_id: ShotId,
+impl UndoEntry {
+    /// Encode `entry` directly into canonical `RawJson` (the text a save
+    /// writes), without re-parsing the freshly serialized JSON.
+    ///
+    /// Tracks origin explicitly from the entry's changeset: a changeset
+    /// captured in this session (`Changeset::is_from_session`) gets
+    /// [`EntryOrigin::Session`]; one decoded from persisted data (or stripped
+    /// via `forget_session_ids`) stays [`EntryOrigin::Decoded`]. Callers
+    /// constructing a session entry must have already validated both states
+    /// the changeset bridges.
+    pub fn new(mut entry: HistoryEntry) -> Result<Self, EntryError> {
+        entry.fit_limits(&EntryLimits::default());
+        let raw = RawJson::encode_history_entry(&entry)?;
+        let origin = if entry.changes.is_from_session() {
+            EntryOrigin::Session
+        } else {
+            EntryOrigin::Decoded
+        };
+        Ok(Self {
+            entry,
+            raw,
+            origin,
+            preview_cache: OnceLock::new(),
+        })
+    }
+
+    /// Decode an entry a file holds. Always marked [`EntryOrigin::Decoded`].
+    pub fn decode(raw: &RawJson, limits: &EntryLimits) -> Result<Self, EntryError> {
+        let entry = decode_entry(raw.as_str(), limits)?;
+        Ok(Self {
+            entry,
+            raw: raw.clone(),
+            origin: EntryOrigin::Decoded,
+            preview_cache: OnceLock::new(),
+        })
+    }
+
+    pub fn entry(&self) -> &HistoryEntry {
+        &self.entry
+    }
+
+    pub fn raw(&self) -> &RawJson {
+        &self.raw
+    }
+
+    /// Where this entry came from (captured in this session vs decoded from
+    /// persisted file bytes).
+    pub fn origin(&self) -> EntryOrigin {
+        self.origin
+    }
+
+    /// Whether this entry was decoded from persisted input and therefore
+    /// requires the rollback clone and post-step validation guard.
+    pub fn is_decoded(&self) -> bool {
+        self.origin == EntryOrigin::Decoded
+    }
+
+    /// The bounded preview of this entry, computed once and cached for
+    /// changeset-backed entries.
+    pub fn preview_data(&self) -> PreviewData {
+        history_item::preview_cached(&self.entry, &self.preview_cache)
+    }
+
+    /// The history item of this entry at `index` of its stack, reusing its
+    /// cached preview.
+    pub fn history_item(&self, index: usize) -> UndoHistoryItem {
+        history_item::history_item_with_preview(index, &self.entry, self.preview_data())
+    }
+
+    /// Whether this entry's preview cache has been populated.
+    pub fn has_cached_preview(&self) -> bool {
+        self.preview_cache.get().is_some()
+    }
+
+    /// Approximate heap bytes retained by this entry's cached preview (`0`
+    /// before the first lookup or for entries that do not cache one).
+    pub fn cached_preview_bytes(&self) -> usize {
+        self.preview_cache
+            .get()
+            .and_then(Option::as_ref)
+            .map_or(0, PreviewData::heap_bytes)
+    }
+
+    /// The persisted size, what the byte budget counts.
+    pub fn bytes(&self) -> usize {
+        self.raw.as_str().len()
+    }
+
+    pub fn timestamp(&self) -> DateTime<Utc> {
+        self.entry.timestamp
+    }
 }
 
-/// Data needed to undo a command
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum UndoData {
-    /// Simple inverse command (e.g., SetShotKind -> SetShotKind(prev kind), MergeStations -> UnmergeStations)
-    InverseCommand(Command),
-
-    /// Previous values for an update operation (JSON serialized)
-    PreviousValues {
-        section_id: SectionId,
-        shot_id: Option<ShotId>,
-        /// The target shot's persistent UUID - the identity the restore path
-        /// addresses it by. `shot_id` is an IN-SESSION id: the loader
-        /// renumbers every shot to `section_id * FEATURE_ID_STRIDE +
-        /// sequence_order` (`persistence/sqlite/read.rs`) while this entry
-        /// reloads as opaque JSON, so after a save/reopen the id names
-        /// whichever shot now occupies that slot (issue #413, findings 8, 12
-        /// and 13). A uuid survives the renumbering by construction.
-        ///
-        /// FORMAT EVOLUTION (additive, no schema bump): absent in entries
-        /// written before this field existed, where `shot_id` is the only
-        /// address there is and stays the legacy fallback. Every new entry
-        /// carries it whenever the target shot has a uuid.
-        #[serde(default)]
-        shot_uuid: Option<String>,
-        /// JSON serialized previous values (ShotUpdates or SectionUpdates)
-        values_json: String,
-        /// The `section_offsets` entries the edited section's geometry epilogue
-        /// can reach, as they stood BEFORE the command - `None` for a section that
-        /// had no key.
-        ///
-        /// The undo of this variant RE-EXECUTES `update_shot` with the previous
-        /// field values, and `realign_after_shot_edit` then re-derives the group's
-        /// offsets. An inverse RESTORES; it does not re-derive (#413, finding 27).
-        ///
-        /// PRESENCE is no longer the reason: a dust-zero entry is unrepresentable
-        /// now (the invariant on `Project::write_section_offset`), so the
-        /// re-derivation cannot drop a key the pre-edit state held. The VALUE
-        /// still is. The realign recomputes from section-local coordinates and is
-        /// self-correcting, but the sibling arm below genuinely accumulates, and
-        /// keeping one rule for both is what makes either readable: an inverse
-        /// hands back what it recorded.
-        ///
-        /// Only the RIGID CONNECTED SET of the edited section
-        /// (`Project::capture_rigid_connected_section_offsets` - merges plus
-        /// aligned loop closures), not the whole map: that is exactly what the
-        /// geometry epilogue can displace, and this entry is written on every
-        /// keystroke-scale shot edit.
-        ///
-        /// FORMAT EVOLUTION (additive, no schema bump): empty in entries written
-        /// before this field existed and in entries for a command whose undo
-        /// re-derives nothing (a metadata-only shot edit, a section-metadata
-        /// edit); an empty map restores nothing, which is the pre-fix behaviour.
-        #[serde(default)]
-        #[serde(skip_serializing_if = "HashMap::is_empty")]
-        #[serde(serialize_with = "ordered_section_offsets")]
-        previous_offsets: HashMap<SectionId, Option<(f64, f64)>>,
-    },
-
-    /// Full section snapshot for restoring deleted sections
-    SectionSnapshot {
-        section_id: SectionId,
-        /// Full section data including all shots
-        section_data: SectionData,
-    },
-
-    /// Snapshot of a newly created section (for CreateSection undo/redo ID preservation)
-    /// Distinct from SectionSnapshot (used by DeleteSection) to avoid ambiguity in redo logic.
-    CreatedSectionSnapshot {
-        section_id: SectionId,
-        /// Full section data including all shots
-        section_data: SectionData,
-        /// What `section_data` cannot carry: the shots' persistent uuids, the
-        /// reverse parity and the least-squares gauge pair. Without it the redo
-        /// rebuilds through `Section::new` and mints a fresh uuid per shot -
-        /// dangling every `StationKey::AfterShot` anchor onto the section, the
-        /// same way a fresh uuid would in `CreatedShotSnapshot` (#413, finding
-        /// 1).
-        ///
-        /// REFRESHED BY THE UNDO, not only recorded at push: the gauge pair is
-        /// a save-time heal (`capture_missing_gauge_anchors`) with no undo entry
-        /// of its own, so a section created, saved and then undone carries
-        /// anchors that did not exist when this entry was pushed. The undo
-        /// re-reads the live section immediately before deleting it, so the redo
-        /// puts back what the undo destroyed.
-        ///
-        /// FORMAT EVOLUTION (additive, no schema bump): absent in entries
-        /// written before this field existed, where the default (no uuids,
-        /// parity false, no anchors) reproduces the pre-fix mint.
-        #[serde(default)]
-        identity: SectionIdentity,
-    },
-
-    /// Shot snapshot for restoring deleted shots
-    ShotSnapshot {
-        section_id: SectionId,
-        shot_id: ShotId,
-        shot_data: ShotData,
-        /// Position in the section's shot list (for re-insertion)
-        position: usize,
-        /// The deleted shot's persistent UUID, so undo restores the same
-        /// identity (station cross-references anchor on it via
-        /// `StationKey::AfterShot`) rather than minting a fresh one. `None` for
-        /// legacy persisted entries.
-        #[serde(default)]
-        uuid: Option<String>,
-    },
-
-    /// Snapshot of a newly created shot (for CreateShot undo/redo ID preservation)
-    /// Distinct from ShotSnapshot (used by DeleteShot) to avoid ambiguity in redo logic.
-    CreatedShotSnapshot {
-        section_id: SectionId,
-        shot_id: ShotId,
-        shot_data: ShotData,
-        /// Position in the section's shot list (for re-insertion at correct position)
-        position: usize,
-        /// Station index from which to shift refs when restoring (redo).
-        /// For insert_before: same as position. For insert_after/append: position + 1.
-        /// Undo of CreateShot (delete) uses the inverse shift automatically via remove_shot.
-        #[serde(default)]
-        station_shift_from: u32,
-        /// The original command's anchor shot. Redo re-runs the SAME
-        /// `insert_shot_after`/`insert_shot_before` (with `shot_id` forced) so the
-        /// forward and redo paths share one code path and can't drift apart. Both
-        /// `None` means the shot was appended.
-        #[serde(default)]
-        after_shot_id: Option<ShotId>,
-        #[serde(default)]
-        before_shot_id: Option<ShotId>,
-        /// The anchor shots' persistent UUIDs - a SECOND, independent address
-        /// on this entry, and the one the redo re-inserts by. The anchor ids
-        /// above are in-session ids and go stale on a reload exactly as
-        /// `shot_id` does (issue #413, finding 16), which decides WHERE the
-        /// shot comes back.
-        ///
-        /// FORMAT EVOLUTION (additive, no schema bump): absent in entries
-        /// written before these fields existed; the anchor id is then the only
-        /// address there is and stays the legacy fallback.
-        #[serde(default)]
-        after_shot_uuid: Option<String>,
-        #[serde(default)]
-        before_shot_uuid: Option<String>,
-        /// The shot's persistent UUID at creation. Redo restores it via
-        /// `Shot::with_uuid` so the recreated shot keeps the same identity that
-        /// station cross-references (`AfterShot(uuid)`) anchor on.
-        /// `None` for legacy persisted entries written before this field existed
-        /// (redo then mints a fresh UUID, the pre-fix behavior).
-        #[serde(default)]
-        uuid: Option<String>,
-        /// The `section_offsets` entries the insert's cascade can reach, as they
-        /// stood BEFORE it - `None` for a section that had no key. The RIGID
-        /// CONNECTED SET, which is what `Project::cascade_connection_offsets`
-        /// walks (merges plus aligned loop closures).
-        ///
-        /// Finding 27's second arm, and the one where the re-derivation genuinely
-        /// ACCUMULATES rather than recomputing. Undoing a `CreateShot` REMOVES the
-        /// shot, and a mid-section remove pays the section's offset back by the
-        /// segment it took out (`Project::remove_shot*` -> `adjust_section_offset`),
-        /// so the undo computes `(v + d) - d` - which is not `v` in IEEE. One
-        /// cycle of that drift is below every oracle's tolerance; it is the shape
-        /// the horizon mode watches accumulate (finding 19). Handing the recorded
-        /// map back makes the undo bit-exact instead.
-        ///
-        /// Captured before the command runs and handed straight back after the
-        /// removal, so the undo restores rather than re-derives.
-        ///
-        /// FORMAT EVOLUTION (additive, no schema bump): empty in entries written
-        /// before this field existed; an empty map restores nothing, which is the
-        /// pre-fix behaviour.
-        #[serde(default)]
-        #[serde(skip_serializing_if = "HashMap::is_empty")]
-        #[serde(serialize_with = "ordered_section_offsets")]
-        previous_offsets: HashMap<SectionId, Option<(f64, f64)>>,
-        /// The legacy surveyor/date the section held when this shot was the
-        /// first one appended into it (`Section::legacy_surveyor`): the shot
-        /// took it as its credit and the section let it go. The undo, which
-        /// leaves the section shot-less again, gives it back.
-        ///
-        /// FORMAT EVOLUTION (additive, no schema bump): absent in entries
-        /// written before it existed and for every other insert.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        consumed_legacy: Option<(Option<String>, Option<chrono::NaiveDate>)>,
-    },
-
-    /// Merge info for unmerging stations
-    MergeInfo {
-        station_a: StationRef,
-        station_b: StationRef,
-        /// Closures removed during unmerge (for restoring on undo)
-        #[serde(default)]
-        removed_closures: Vec<LoopClosure>,
-        /// Section offsets before the merge (for restoring positions on undo)
-        #[serde(default)]
-        #[serde(serialize_with = "ordered_section_offsets")]
-        previous_offsets: HashMap<SectionId, Option<(f64, f64)>>,
-    },
-
-    /// Unmerge info for re-merging stations on undo (opposite of MergeInfo)
-    UnmergeInfo {
-        station_a: StationRef,
-        station_b: StationRef,
-        /// Closures removed during unmerge (for restoring on undo)
-        #[serde(default)]
-        removed_closures: Vec<LoopClosure>,
-    },
-
-    /// Loop closure info for undoing CreateLoopClosure
-    ClosureInfo {
-        /// The full loop closure data to remove on undo
-        closure: LoopClosure,
-        /// Where the closure sat in `Project::loop_closures` when
-        /// `RemoveLoopClosure` took it out, so undo can put it BACK THERE.
-        /// `Vec::remove` preserves the order of the rest, so appending on undo
-        /// permutes the list (#413, finding 4) - and that order is persisted
-        /// into the `.stalx`, indexed by the frontend, and the order
-        /// `resolve_offsets` builds its adjacency lists in.
-        ///
-        /// FORMAT EVOLUTION (additive, no schema bump): `None` for a legacy
-        /// persisted entry and for a `CreateLoopClosure` entry, whose undo
-        /// REMOVES the closure and whose redo appends the one it first
-        /// appended; both keep the push, exactly as `restore_shot`'s
-        /// out-of-range `position` falls back to one.
-        #[serde(default)]
-        position: Option<usize>,
-    },
-
-    /// Zero datum info for restoring previous GPS and section offsets
-    ZeroDatumInfo {
-        station_ref: StationRef,
-        /// Previous GPS coordinates, None if there was no previous datum
-        previous_gps: Option<GpsCoordinates>,
-        /// Previous accuracy of that datum (#741). `None` is the default
-        /// accuracy, and also what a legacy persisted entry carries (written
-        /// before accuracy existed, so the datum had the default).
-        #[serde(default)]
-        previous_accuracy_m: Option<f64>,
-        /// Previous entrance override of that datum (#741). `None` is the
-        /// default rule, and also what a legacy persisted entry carries
-        /// (written before the override existed).
-        #[serde(default)]
-        previous_entrance: Option<bool>,
-        /// Where the datum sat in `Project::zero_datums` when it was captured,
-        /// so undo of `RemoveZeroDatum` re-inserts it there instead of
-        /// appending (#413, finding 17 - finding 4's defect one collection
-        /// over). The order is persisted, indexed by the frontend, and is the
-        /// order `resolve_offsets` walks when it picks the datum that anchors a
-        /// connected group, so a permutation can decide where the survey ends
-        /// up.
-        ///
-        /// FORMAT EVOLUTION (additive, no schema bump): `None` for a legacy
-        /// persisted entry, and for a `SetZeroDatum` on a station that had no
-        /// datum; both keep the push.
-        #[serde(default)]
-        position: Option<usize>,
-        /// Previous section offsets for affected sections
-        /// - None value means the key didn't exist (should be removed on undo)
-        /// - Some value means the offset should be restored to that value
-        #[serde(default)]
-        #[serde(serialize_with = "ordered_section_offsets")]
-        previous_offsets: HashMap<SectionId, Option<(f64, f64)>>,
-    },
-
-    /// Per-section previous offsets for segment moves (captured at execution time)
-    /// Unlike InverseCommand, this stores the exact set of affected sections and their
-    /// previous offsets so that undo/redo is correct even if the connectivity graph changes.
-    SegmentMoveInfo {
-        /// Section IDs that were moved (captured at execution time)
-        affected_sections: Vec<SectionId>,
-        /// Previous offsets for each affected section (None = no offset existed)
-        #[serde(serialize_with = "ordered_section_offsets")]
-        previous_offsets: HashMap<SectionId, Option<(f64, f64)>>,
-        /// The offset that was applied (for redo)
-        offset: (f64, f64),
-    },
-
-    /// Previous shot data and station offset for station moves.
-    /// MoveStation modifies adjacent shots' geometry (length/azimuth/depth) directly,
-    /// so undo needs to restore the original shot data and station offset.
-    StationMoveInfo {
-        station_ref: StationRef,
-        /// Shot data for the preceding shot (shot at station_index - 1), if any
-        prev_shot_before: Option<(ShotId, ShotData)>,
-        /// Shot data for the following shot (shot at station_index), if any
-        prev_shot_after: Option<(ShotId, ShotData)>,
-        /// Previous station offset (None = no offset existed)
-        prev_offset: Option<(f64, f64, f64)>,
-        /// Previous section offset (None = no offset existed)
-        #[serde(default)]
-        prev_section_offset: Option<(f64, f64)>,
-    },
-
-    /// Full project snapshot for batch operations (JSON serialized)
-    ProjectSnapshot(String),
-
-    /// Before and after project snapshots for operations that can't be re-executed
-    /// (e.g., batch operations that create sections with dynamic IDs)
-    /// - before: Snapshot before the operation (used for undo)
-    /// - after: Snapshot after the operation (used for redo)
-    ProjectSnapshotPair { before: String, after: String },
-
-    /// Per-shot survey credit before and after an `EditShotCredit`, or an
-    /// `UpdateSectionMetadata` that set the legacy surveyor/date on every shot.
-    ///
-    /// Undo writes `before` back onto each shot, resolved by uuid; redo writes
-    /// `after` (an `EditShotCredit`) or re-executes the command (an
-    /// `UpdateSectionMetadata`, which addresses its section by its stable id).
-    /// A shot that no longer resolves is skipped with a warning rather than
-    /// failing the step: a credit edit is metadata, and a failed undo would wedge
-    /// every entry beneath it.
-    ShotCredits {
-        changes: Vec<ShotCreditChange>,
-        /// `UpdateSectionMetadata` only: the section and its OTHER previous
-        /// values (a `SectionUpdates` JSON with no surveyor/date), put back by
-        /// the undo exactly as `PreviousValues` does.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        section_values: Option<(SectionId, String)>,
-    },
-
-    /// What one "Add .stalx to current project" brought (#674): undo removes
-    /// exactly it, redo reinstalls it with the same ids. See [`AddedContent`].
-    /// Boxed: the payload is far larger than every other variant.
-    AddedProjectContent(Box<AddedContent>),
-
-    /// No undo data (for commands that can't be undone)
-    None,
-}
-
-impl UndoData {
-    /// The shot this entry's restore path addresses, when it addresses one:
-    /// `(section, the target's uuid if the entry records it, the in-session id
-    /// it was recorded with)`.
-    ///
-    /// The uuid is the address to use; the id is only the legacy fallback for
-    /// entries written before the uuid fields existed (issue #413, findings 8,
-    /// 12, 13 and 16). `ShotSnapshot` is deliberately not here: its restore
-    /// re-creates a shot that must be ABSENT, so "does the target resolve" is
-    /// not a question about it.
-    pub fn shot_target(&self) -> Option<(SectionId, Option<&str>, ShotId)> {
-        match self {
-            UndoData::CreatedShotSnapshot {
-                section_id,
-                shot_id,
-                uuid,
-                ..
-            } => Some((*section_id, uuid.as_deref(), *shot_id)),
-            UndoData::PreviousValues {
-                section_id,
-                shot_id: Some(shot_id),
-                shot_uuid,
-                ..
-            } => Some((*section_id, shot_uuid.as_deref(), *shot_id)),
-            // Legacy only - `SetShotKind` now records `PreviousValues`, which
-            // can carry a uuid. A persisted one has nothing but the id.
-            UndoData::InverseCommand(Command::SetShotKind {
-                section_id,
-                shot_id,
-                ..
-            }) => Some((*section_id, None, *shot_id)),
-            _ => None,
-        }
-    }
-
-    /// The shot this entry's REDO addresses and needs to still be there.
-    ///
-    /// A SUBSET of [`Self::shot_target`], because the two directions do not ask
-    /// the same question. What is left re-executes its command through
-    /// `AppState::command_with_resolved_shot` (an `UpdateShot` or a
-    /// `SetShotKind`), which resolves the target first and fails the redo if it
-    /// cannot - so for those, "is the shot still there" decides the redo exactly
-    /// as it decides the undo.
-    ///
-    /// `CreatedShotSnapshot` is excluded, and the rule is INVERTED for it: its
-    /// entry only sits on the redo stack because the create was undone, so the
-    /// shot is ABSENT by construction and the redo puts it back. Its redo path
-    /// refuses precisely when the uuid DOES resolve (that would duplicate a shot
-    /// identity, #413 finding 16). Filtering the redo stack by resolvability
-    /// would therefore drop every persisted create-a-shot redo there is.
-    pub fn redo_shot_target(&self) -> Option<(SectionId, Option<&str>, ShotId)> {
-        if matches!(self, UndoData::CreatedShotSnapshot { .. }) {
-            return None;
-        }
-        self.shot_target()
-    }
-
-    /// Does undoing this entry restore recorded state WHOLESALE?
-    ///
-    /// Such an entry is a wall for any reasoning about which shots exist: it
-    /// puts back a whole project, section or shot recorded in a different id
-    /// space, so nothing below it can be judged against the project as loaded
-    /// (issue #413, finding 12's write-up calls a `ProjectSnapshotPair` "a
-    /// wall" for exactly this reason).
-    pub fn restores_recorded_state(&self) -> bool {
-        matches!(
-            self,
-            UndoData::ProjectSnapshot(_)
-                | UndoData::ProjectSnapshotPair { .. }
-                | UndoData::SectionSnapshot { .. }
-                | UndoData::ShotSnapshot { .. }
-        )
-    }
-
-    /// Return a short, safe variant name for logging (no payload data)
-    pub fn variant_name(&self) -> &'static str {
-        match self {
-            UndoData::InverseCommand(_) => "InverseCommand",
-            UndoData::PreviousValues { .. } => "PreviousValues",
-            UndoData::SectionSnapshot { .. } => "SectionSnapshot",
-            UndoData::CreatedSectionSnapshot { .. } => "CreatedSectionSnapshot",
-            UndoData::ShotSnapshot { .. } => "ShotSnapshot",
-            UndoData::CreatedShotSnapshot { .. } => "CreatedShotSnapshot",
-            UndoData::MergeInfo { .. } => "MergeInfo",
-            UndoData::UnmergeInfo { .. } => "UnmergeInfo",
-            UndoData::ClosureInfo { .. } => "ClosureInfo",
-            UndoData::ZeroDatumInfo { .. } => "ZeroDatumInfo",
-            UndoData::SegmentMoveInfo { .. } => "SegmentMoveInfo",
-            UndoData::StationMoveInfo { .. } => "StationMoveInfo",
-            UndoData::ProjectSnapshot(_) => "ProjectSnapshot",
-            UndoData::ProjectSnapshotPair { .. } => "ProjectSnapshotPair",
-            UndoData::AddedProjectContent(_) => "AddedProjectContent",
-            UndoData::ShotCredits { .. } => "ShotCredits",
-            UndoData::None => "None",
-        }
-    }
+/// The undo and redo stacks. Each is a stack whose BACK is the next step
+/// (the file's order, `History`).
+#[derive(Debug)]
+pub struct UndoStack {
+    undo: VecDeque<UndoEntry>,
+    redo: VecDeque<UndoEntry>,
+    undo_bytes: usize,
+    redo_bytes: usize,
+    /// The configured entry-count window (`general.undo_history_limit`).
+    history_limit: usize,
+    /// Secondary byte ceiling applied under [`DepthLimit::Count`].
+    count_byte_budget: usize,
+    depth_limit: DepthLimit,
+    /// The inherited-history watermark (#303): a new entry is stamped after
+    /// it, so the push's cut of inherited entries never takes it.
+    inherited_through: Option<DateTime<Utc>>,
 }
 
 impl Default for UndoStack {
     fn default() -> Self {
-        Self {
-            undo_stack: VecDeque::new(),
-            redo_stack: VecDeque::new(),
-            undo_bytes: 0,
-            redo_bytes: 0,
-            history_limit: DEFAULT_UNDO_HISTORY_LIMIT,
-            depth_limit: DepthLimit::Count(DEFAULT_UNDO_HISTORY_LIMIT),
-            inherited_through: None,
-        }
+        Self::new_with_limit(100)
     }
 }
 
 impl UndoStack {
-    /// Create a new empty undo stack with default limit
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Create a new empty undo stack with custom limit
     pub fn new_with_limit(history_limit: usize) -> Self {
         Self {
-            undo_stack: VecDeque::new(),
-            redo_stack: VecDeque::new(),
+            undo: VecDeque::new(),
+            redo: VecDeque::new(),
             undo_bytes: 0,
             redo_bytes: 0,
             history_limit,
+            count_byte_budget: LOCAL_UNDO_BYTE_BUDGET_BYTES,
             depth_limit: DepthLimit::Count(history_limit),
             inherited_through: None,
         }
     }
 
-    /// Get the current history limit
     pub fn history_limit(&self) -> usize {
         self.history_limit
     }
 
-    /// Set the history limit
+    pub fn count_byte_budget(&self) -> usize {
+        self.count_byte_budget
+    }
+
+    pub fn set_count_byte_budget(&mut self, budget: usize) {
+        self.count_byte_budget = budget;
+        self.enforce_depth_limit();
+    }
+
     pub fn set_history_limit(&mut self, limit: usize) {
         self.history_limit = limit;
-        // [#303] Only re-arm the COUNT bound. A Full-mode linked project is on the byte
-        // budget, and a config reload (which is what calls this) must not knock it back
-        // onto the entry window - that would silently truncate the history the next push
-        // is supposed to carry to the server.
         if matches!(self.depth_limit, DepthLimit::Count(_)) {
             self.depth_limit = DepthLimit::Count(limit);
         }
         self.enforce_depth_limit();
     }
 
-    /// [#303] Switch this stack onto the byte budget (Full mode on a linked project).
-    /// Idempotent, and trims immediately if the stack already exceeds the budget.
     pub fn set_byte_budget(&mut self, budget: usize) {
         self.depth_limit = DepthLimit::Bytes(budget);
         self.enforce_depth_limit();
     }
 
-    /// [#303] Switch this stack back onto the configured entry-count window (a local
-    /// project, Disabled mode, or no project open).
     pub fn use_count_limit(&mut self) {
         self.depth_limit = DepthLimit::Count(self.history_limit);
         self.enforce_depth_limit();
     }
 
-    /// The active bound.
     pub fn depth_limit(&self) -> DepthLimit {
         self.depth_limit
     }
 
-    /// [#303] Are this stack's timestamps non-decreasing, front to back?
-    ///
-    /// The invariant `next_stamp` maintains on the way in, checked on the way out of a
-    /// load. Untimestamped (legacy) entries are ignored rather than failing the check: they
-    /// sort as a prefix by construction - a legacy file is uniformly unstamped, since the
-    /// build that wrote it had no timestamps at all - and `drop_entries_up_to` reads them
-    /// as "before the cutoff" anyway.
-    fn stamps_ascend(stack: &VecDeque<UndoEntry>) -> bool {
-        let mut previous: Option<DateTime<Utc>> = None;
-        for stamp in stack.iter().filter_map(|entry| entry.timestamp) {
-            if previous.is_some_and(|prev| stamp < prev) {
-                return false;
-            }
-            previous = Some(stamp);
-        }
-        true
-    }
-
-    /// [#303] Mirror the inherited-history watermark onto this stack.
-    ///
-    /// See [`Self::inherited_through`]. Always call it on a load, with `None` when the
-    /// project has no watermark, so a value cannot outlive the project it came from.
     pub fn set_inherited_through(&mut self, instant: Option<DateTime<Utc>>) {
         self.inherited_through = instant;
     }
 
-    /// [#303] The stamp for the next entry: wall-clock, but never at or below the entry
-    /// beneath it, nor at or below the inherited-history watermark.
-    ///
-    /// Everything that reasons about this stack by time assumes later-in-the-stack means
-    /// later-in-time - `drop_entries_up_to` says so outright and uses `partition_point`,
-    /// which silently returns a meaningless boundary if the order does not hold. Wall time
-    /// alone does not guarantee it: an entry can arrive from a peer whose clock ran ahead
-    /// (a chain step loads a past commit's history, stamped on the machine that authored
-    /// it), and a local clock can be corrected backwards under us.
-    ///
-    /// So the stack keeps its own order. The stamp is the real instant whenever that is
-    /// already ahead - the ordinary case, and the one that keeps displayed times honest -
-    /// and otherwise the smallest value that preserves the invariant.
-    ///
-    /// The watermark is the second floor, and staying above the entry beneath is NOT
-    /// enough to clear it. Undo far enough into a chain step's loaded rows and the entry
-    /// beneath is an OLD one: a peer whose clock ran a day fast stamps its rows across
-    /// (T+1d-5min .. T+1d), the watermark lands at T+1d, and an edit made after undoing to
-    /// the oldest of them took `T+1d-5min + 1ns` - correctly above its neighbour, and five
-    /// minutes below the watermark. `cut_inherited_undo_rows` then deletes the user's own
-    /// entry from the upload as inherited, so the commit ships the survey change with no
-    /// history for it and a later Unwind cannot step through the operation.
-    fn next_stamp(&self) -> DateTime<Utc> {
+    pub fn inherited_through(&self) -> Option<DateTime<Utc>> {
+        self.inherited_through
+    }
+
+    /// The next entry's time: now, but strictly after the newest undo entry
+    /// and the inherited watermark (timestamps strictly increase).
+    pub fn next_stamp(&self) -> DateTime<Utc> {
         let now = Utc::now();
-        // The highest instant a new entry must beat, whichever of the two floors it is.
-        let floor = match (
-            self.undo_stack.back().and_then(|entry| entry.timestamp),
-            self.inherited_through,
-        ) {
+        let floor = match (self.newest_stamp(), self.inherited_through) {
             (Some(prev), Some(mark)) => Some(prev.max(mark)),
             (prev, mark) => prev.or(mark),
         };
         match floor {
-            // `>=`, not `>`: two entries sharing an instant would break the strict
-            // ordering just as an inversion does - and the push's cut is itself `<=`, so
-            // an entry landing exactly ON the watermark is one it deletes.
             Some(prev) if prev >= now => prev + chrono::Duration::nanoseconds(1),
-            // No previous entry (or a legacy one carrying no timestamp), and no watermark:
-            // there is nothing to stay ahead of.
             _ => now,
         }
     }
 
-    /// The newest stamp on the undo stack, if any - the ceiling a caller must clear to be
-    /// sure it is talking about "everything currently on the stack" (see
-    /// `speleodb_clear_undo_after_push`). Cheap: the invariant above makes it the back.
     pub fn newest_stamp(&self) -> Option<DateTime<Utc>> {
-        self.undo_stack.back().and_then(|entry| entry.timestamp)
+        self.undo.back().map(UndoEntry::timestamp)
     }
 
-    /// Push a command with its undo data to the undo stack
-    pub fn push_with_data(&mut self, command: Command, undo_data: UndoData) {
-        let entry = UndoEntry {
-            // Measured once, HERE, and never again: this runs per edit, while
-            // `estimated_size` runs on every trim after every edit. See the field's doc.
-            command_bytes: serde_json::to_string(&command).ok().map(|json| json.len()),
-            command,
-            undo_data,
-            timestamp: Some(self.next_stamp()),
-        };
-
+    /// Record a new step: stamp it, encode it, push it, clear the redo
+    /// branch, enforce the bound. On an encode failure nothing changes.
+    pub fn record(&mut self, mut entry: HistoryEntry) -> Result<(), EntryError> {
+        entry.timestamp = self.next_stamp();
+        let entry = UndoEntry::new(entry)?;
         self.push_undo_tracked(entry);
-
-        // Clear redo stack when new command is executed
         self.clear_redo();
-
         self.enforce_depth_limit();
+        Ok(())
     }
 
-    /// Push a command without undo data (convenience wrapper, timestamps are added automatically)
-    ///
-    /// The resulting entry carries [`UndoData::None`], which `undo()` cannot apply
-    /// (see [`Self::is_applicable`]). Production code must not use this: the command
-    /// path guards on `UndoData::None` before pushing, and `load_from_persisted*`
-    /// drops such entries. Kept for the stack-mechanics tests in
-    /// `tests/integration_tests.rs`, which only exercise push/pop/limit ordering.
-    pub fn push(&mut self, command: Command) {
-        self.push_with_data(command, UndoData::None);
-    }
-
-    /// Pop from undo stack and return the entry
     pub fn pop_undo(&mut self) -> Option<UndoEntry> {
-        let entry = self.undo_stack.pop_back()?;
-        self.undo_bytes = self.undo_bytes.saturating_sub(Self::estimated_size(&entry));
+        let entry = self.undo.pop_back()?;
+        self.undo_bytes = self.undo_bytes.saturating_sub(entry.bytes());
         Some(entry)
     }
 
-    /// Push to redo stack
-    pub fn push_redo(&mut self, entry: UndoEntry) {
-        self.push_redo_tracked(entry);
-        // The redo stack is bounded too - undoing a long delete-heavy session moves
-        // every one of those whole-project snapshots across.
-        self.enforce_depth_limit();
-    }
-
-    /// Pop from redo stack
     pub fn pop_redo(&mut self) -> Option<UndoEntry> {
-        let entry = self.redo_stack.pop_back()?;
-        self.redo_bytes = self.redo_bytes.saturating_sub(Self::estimated_size(&entry));
+        let entry = self.redo.pop_back()?;
+        self.redo_bytes = self.redo_bytes.saturating_sub(entry.bytes());
         Some(entry)
     }
 
-    /// Push back to undo stack (for redo operations)
+    /// Put an entry back on (or onto) the undo stack.
     pub fn push_undo(&mut self, entry: UndoEntry) {
         self.push_undo_tracked(entry);
-        // Don't clear redo stack when pushing for redo
         self.enforce_depth_limit();
     }
 
-    /// Append to the undo stack.
-    ///
-    /// The single point an entry enters that stack: `push_with_data` (a new edit) and
-    /// `push_undo` (a redo replaying one back) both route through here. Note that it does
-    /// NOT bound the stack - each caller applies `enforce_depth_limit` itself, because
-    /// they differ in what else the append implies (a new edit also clears redo; a replay
-    /// must not).
+    pub fn push_redo(&mut self, entry: UndoEntry) {
+        self.redo_bytes = self.redo_bytes.saturating_add(entry.bytes());
+        self.redo.push_back(entry);
+        self.enforce_depth_limit();
+    }
+
     fn push_undo_tracked(&mut self, entry: UndoEntry) {
-        self.undo_bytes = self.undo_bytes.saturating_add(Self::estimated_size(&entry));
-        self.undo_stack.push_back(entry);
+        self.undo_bytes = self.undo_bytes.saturating_add(entry.bytes());
+        self.undo.push_back(entry);
     }
 
-    /// Append to the redo stack without applying the active bound.
-    fn push_redo_tracked(&mut self, entry: UndoEntry) {
-        self.redo_bytes = self.redo_bytes.saturating_add(Self::estimated_size(&entry));
-        self.redo_stack.push_back(entry);
-    }
-
-    /// Check if undo is available
     pub fn can_undo(&self) -> bool {
-        !self.undo_stack.is_empty()
+        !self.undo.is_empty()
     }
 
-    /// Check if redo is available
     pub fn can_redo(&self) -> bool {
-        !self.redo_stack.is_empty()
+        !self.redo.is_empty()
     }
 
-    /// Clear both stacks
     pub fn clear(&mut self) {
-        self.clear_undo();
-        self.clear_redo();
-    }
-
-    fn clear_undo(&mut self) {
-        self.undo_stack.clear();
+        self.undo.clear();
         self.undo_bytes = 0;
-    }
-
-    /// [#303] Drop every undo entry whose timestamp is at or before `cutoff`, and the
-    /// whole redo stack, returning how many undo entries went.
-    ///
-    /// This is clear-on-push (q8 / Q25): a confirmed push has just uploaded those
-    /// operations, so keeping them locally would duplicate them in the NEXT commit -
-    /// and the hybrid model's answer to "undo past the last commit" is the explicit
-    /// Unwind, not a second copy of the history.
-    ///
-    /// Keyed on the upload's undo cutoff rather than clearing everything, because an
-    /// edit that landed AFTER the snapshot was taken is not on the server:
-    /// `speleodb_upload` deliberately keeps its dirty bit so the next push carries it,
-    /// so its undo entry has to survive too. Clearing the lot would leave a dirty
-    /// project whose pending edit had no history at all.
-    ///
-    /// Entries with NO timestamp are legacy persisted ones, which necessarily predate
-    /// this session's push, so they are dropped.
-    pub fn drop_entries_up_to(&mut self, cutoff: DateTime<Utc>) -> usize {
-        let before = self.undo_stack.len();
-        // Timestamps are assigned in push order, so the entries to drop are a PREFIX -
-        // a front eviction, exactly like a trim. `partition_point` finds the boundary
-        // without scanning the tail.
-        let keep_from = self
-            .undo_stack
-            .partition_point(|e| e.timestamp.is_none_or(|ts| ts <= cutoff));
-        let dropped_bytes = self
-            .undo_stack
-            .drain(..keep_from)
-            .map(|entry| Self::estimated_size(&entry))
-            .sum::<usize>();
-        self.undo_bytes = self.undo_bytes.saturating_sub(dropped_bytes);
-        // Redo is never uploaded (clarification #1) and a redo branch that replays onto
-        // a state the server has now committed is exactly the stale-replay hazard, so it
-        // goes wholesale.
         self.clear_redo();
-        before - self.undo_stack.len()
     }
 
-    /// Clear the redo stack only, leaving undo history intact.
-    ///
-    /// `push_with_data` already clears redo as part of pushing; this is for the
-    /// command path's other branch, where a command SUCCEEDED but produced no
-    /// undoable entry. The redo branch is invalidated either way - the project has
-    /// moved on from the state those entries would replay onto - so the clear must
-    /// not be coupled to whether an entry was pushed.
     pub fn clear_redo(&mut self) {
-        self.redo_stack.clear();
+        self.redo.clear();
         self.redo_bytes = 0;
     }
 
-    /// Get the last command that can be undone
-    pub fn peek_undo(&self) -> Option<&Command> {
-        self.undo_stack.back().map(|e| &e.command)
+    /// Drop every undo entry stamped at or before `cutoff` (the SpeleoDB
+    /// clear-on-push and the inherited cut) and the redo branch. Returns how
+    /// many undo entries went.
+    pub fn drop_entries_up_to(&mut self, cutoff: DateTime<Utc>) -> usize {
+        let keep_from = self.undo.partition_point(|e| e.timestamp() <= cutoff);
+        let dropped: usize = self.undo.drain(..keep_from).map(|e| e.bytes()).sum();
+        self.undo_bytes = self.undo_bytes.saturating_sub(dropped);
+        self.clear_redo();
+        keep_from
     }
 
-    /// Get the last command that can be redone
-    pub fn peek_redo(&self) -> Option<&Command> {
-        self.redo_stack.back().map(|e| &e.command)
+    pub fn peek_undo(&self) -> Option<&UndoEntry> {
+        self.undo.back()
     }
 
-    /// Get the undo data for the last undoable command
-    pub fn peek_undo_data(&self) -> Option<&UndoData> {
-        self.undo_stack.back().map(|e| &e.undo_data)
+    pub fn peek_redo(&self) -> Option<&UndoEntry> {
+        self.redo.back()
     }
 
-    /// Get the number of entries in the undo stack
     pub fn len(&self) -> usize {
-        self.undo_stack.len()
+        self.undo.len()
     }
 
-    /// Check if the undo stack is empty
     pub fn is_empty(&self) -> bool {
-        self.undo_stack.is_empty()
+        self.undo.is_empty()
     }
 
-    /// Get the number of entries in the redo stack
     pub fn redo_len(&self) -> usize {
-        self.redo_stack.len()
+        self.redo.len()
     }
 
-    /// Get an iterator over the undo stack entries (index 0 = most recent)
-    /// Returns entries in LIFO order (most recent first)
+    /// Persisted bytes of both stacks.
+    pub fn bytes(&self) -> usize {
+        self.undo_bytes.saturating_add(self.redo_bytes)
+    }
+
+    /// Total heap bytes retained by cached previews across both stacks.
+    pub fn cached_preview_bytes(&self) -> usize {
+        self.undo
+            .iter()
+            .chain(self.redo.iter())
+            .map(UndoEntry::cached_preview_bytes)
+            .sum()
+    }
+
+    /// Undo entries, most recent first (index 0 is the next undo).
     pub fn undo_entries(&self) -> impl Iterator<Item = &UndoEntry> {
-        self.undo_stack.iter().rev()
+        self.undo.iter().rev()
     }
 
-    /// Get an iterator over the redo stack entries (index 0 = most recent)
-    /// Returns entries in LIFO order (most recent first)
+    /// Redo entries, next redo first.
     pub fn redo_entries(&self) -> impl Iterator<Item = &UndoEntry> {
-        self.redo_stack.iter().rev()
+        self.redo.iter().rev()
+    }
+
+    /// Evict the oldest entries past the active bound.
+    ///
+    /// Both `Bytes` and the secondary byte ceiling under `Count` always keep
+    /// the newest entry of each non-empty stack (when the count limit is
+    /// non-zero) even if it alone exceeds the budget: dropping it would
+    /// silently discard the operation the user just did (and, with it, every
+    /// older entry), and a single entry over the budget is a very large
+    /// import, not runaway growth.
+    pub fn enforce_depth_limit(&mut self) {
+        match self.depth_limit {
+            DepthLimit::Count(limit) => {
+                while self.undo.len() > limit {
+                    if let Some(e) = self.undo.pop_front() {
+                        self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes());
+                    }
+                }
+                while self.redo.len() > limit {
+                    if let Some(e) = self.redo.pop_front() {
+                        self.redo_bytes = self.redo_bytes.saturating_sub(e.bytes());
+                    }
+                }
+                if limit > 0 {
+                    self.evict_to_byte_budget(
+                        self.count_byte_budget,
+                        "bound a local or Disabled-mode project's undo history",
+                    );
+                }
+            }
+            DepthLimit::Bytes(budget) => {
+                self.evict_to_byte_budget(
+                    budget,
+                    "bound a Full-mode SpeleoDB project's undo history",
+                );
+            }
+        }
+    }
+
+    fn evict_to_byte_budget(&mut self, budget: usize, purpose: &'static str) {
+        let mut dropped = 0_usize;
+        while self.bytes() > budget {
+            let popped = if self.undo.len() > 1 {
+                self.undo.pop_front().inspect(|e| {
+                    self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes());
+                })
+            } else if self.redo.len() > 1 {
+                self.redo.pop_front().inspect(|e| {
+                    self.redo_bytes = self.redo_bytes.saturating_sub(e.bytes());
+                })
+            } else {
+                None
+            };
+            if popped.is_none() {
+                break;
+            }
+            dropped += 1;
+        }
+        if dropped > 0 {
+            tracing::info!(
+                dropped,
+                undo_remaining = self.undo.len(),
+                redo_remaining = self.redo.len(),
+                bytes = self.bytes(),
+                budget,
+                purpose,
+                "Trimmed the oldest undo entries to stay within the undo byte budget"
+            );
+        }
+    }
+
+    /// The file's `history` member: both stacks in file order (each list's
+    /// last element is the next step).
+    pub fn persisted(&self) -> History {
+        self.persisted_window(None)
+    }
+
+    /// [`Self::persisted`] keeping at most the newest `count` entries of
+    /// each stack (`None`: all of them) - the persisted window
+    /// (`general.undo_persist_limit`). When `count` is `Some(_)`, also enforces
+    /// a single combined [`COUNT_MODE_PERSIST_BYTE_CAP`] (8 MiB) budget across
+    /// `undo + redo`, always keeping at least the newest 1 entry of each
+    /// eligible non-empty stack (soft-cap exception, prioritizing `undo` over
+    /// deep `redo`, SIZE-03 / H11).
+    pub fn persisted_window(&self, count: Option<usize>) -> History {
+        let Some(limit) = count else {
+            return History {
+                undo: self.undo.iter().map(|e| e.raw.clone()).collect(),
+                redo: self.redo.iter().map(|e| e.raw.clone()).collect(),
+            };
+        };
+        if limit == 0 {
+            return History::default();
+        }
+        let undo_skip = self.undo.len().saturating_sub(limit);
+        let redo_skip = self.redo.len().saturating_sub(limit);
+
+        // Always reserve the newest 1 entry of each eligible non-empty stack.
+        let mut undo_start = if undo_skip < self.undo.len() {
+            self.undo.len() - 1
+        } else {
+            self.undo.len()
+        };
+        let mut redo_start = if redo_skip < self.redo.len() {
+            self.redo.len() - 1
+        } else {
+            self.redo.len()
+        };
+        let mut used = self
+            .undo
+            .get(undo_start)
+            .map_or(0, UndoEntry::bytes)
+            .saturating_add(self.redo.get(redo_start).map_or(0, UndoEntry::bytes));
+
+        // Fill older contiguous `undo` entries first, then `redo` with remaining budget.
+        for i in (undo_skip..undo_start).rev() {
+            let cost = self.undo[i].bytes();
+            if used.saturating_add(cost) > COUNT_MODE_PERSIST_BYTE_CAP {
+                break;
+            }
+            used = used.saturating_add(cost);
+            undo_start = i;
+        }
+        for i in (redo_skip..redo_start).rev() {
+            let cost = self.redo[i].bytes();
+            if used.saturating_add(cost) > COUNT_MODE_PERSIST_BYTE_CAP {
+                break;
+            }
+            used = used.saturating_add(cost);
+            redo_start = i;
+        }
+        History {
+            undo: self
+                .undo
+                .range(undo_start..)
+                .map(|e| e.raw.clone())
+                .collect(),
+            redo: self
+                .redo
+                .range(redo_start..)
+                .map(|e| e.raw.clone())
+                .collect(),
+        }
+    }
+
+    /// Replace both stacks with a file's history. Any entry that does not
+    /// decode drops the whole history (both stacks stay empty) and says why;
+    /// the bound is enforced afterwards.
+    pub fn load_persisted(
+        &mut self,
+        history: &History,
+        limits: &EntryLimits,
+    ) -> Result<(), HistoryDropped> {
+        self.clear();
+        let decode_all = |list: &[RawJson]| -> Result<VecDeque<UndoEntry>, HistoryDropped> {
+            list.iter()
+                .map(|raw| {
+                    UndoEntry::decode(raw, limits).map_err(|e| {
+                        tracing::warn!(error = ?e, "an undo history entry could not be read; dropping the history");
+                        HistoryDropped::of(&e)
+                    })
+                })
+                .collect()
+        };
+        let undo = decode_all(&history.undo)?;
+        let redo = decode_all(&history.redo)?;
+        self.undo_bytes = undo.iter().map(UndoEntry::bytes).sum();
+        self.redo_bytes = redo.iter().map(UndoEntry::bytes).sum();
+        self.undo = undo;
+        self.redo = redo;
+        self.enforce_depth_limit();
+        Ok(())
     }
 }
 
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::float_cmp
+    reason = "test module: a failed unwrap is the failure report"
 )]
-mod tests {
+mod persisted_window_tests {
     use super::*;
-    use crate::models::ShotData;
-
-    /// Helper to create a test command
-    fn test_create_section_command(name: &str) -> Command {
-        Command::CreateSection {
-            name: Some(name.to_string()),
-            surveyor: None,
-            date: None,
-            color: "#ff0000".to_string(),
-            direction: None,
-            shots: vec![],
-        }
-    }
-
-    /// Helper to create a test delete section command
-    fn test_delete_section_command(section_id: SectionId) -> Command {
-        Command::DeleteSection { section_id }
-    }
-
-    /// Helper to create test section data
-    fn test_section_data(name: &str) -> SectionData {
-        SectionData {
-            name: Some(name.to_string()),
-            surveyor: None,
-            date: None,
-            color: "#ff0000".to_string(),
-            direction: None,
-            quality: 1.0,
-            shots: vec![],
-        }
-    }
-
-    // === Undo Stack Basic Tests ===
-
-    #[test]
-    fn test_new_undo_stack_is_empty() {
-        let stack = UndoStack::new();
-        assert!(stack.is_empty());
-        assert!(!stack.can_undo());
-        assert!(!stack.can_redo());
-        assert_eq!(stack.len(), 0);
-        assert_eq!(stack.redo_len(), 0);
-    }
-
-    #[test]
-    fn test_new_with_limit() {
-        let stack = UndoStack::new_with_limit(50);
-        assert_eq!(stack.history_limit(), 50);
-        assert!(stack.is_empty());
-    }
-
-    #[test]
-    fn test_default_history_limit() {
-        let stack = UndoStack::new();
-        assert_eq!(stack.history_limit(), 100);
-    }
-
-    #[test]
-    fn test_push_enables_undo() {
-        let mut stack = UndoStack::new();
-        let cmd = test_create_section_command("Test");
-
-        stack.push_with_data(cmd, UndoData::None);
-
-        assert!(stack.can_undo());
-        assert_eq!(stack.len(), 1);
-    }
-
-    #[test]
-    fn test_push_multiple_commands() {
-        let mut stack = UndoStack::new();
-
-        stack.push_with_data(test_create_section_command("First"), UndoData::None);
-        stack.push_with_data(test_create_section_command("Second"), UndoData::None);
-        stack.push_with_data(test_create_section_command("Third"), UndoData::None);
-
-        assert_eq!(stack.len(), 3);
-        assert!(stack.can_undo());
-    }
-
-    #[test]
-    fn test_pop_undo_returns_last_command() {
-        let mut stack = UndoStack::new();
-
-        stack.push_with_data(test_create_section_command("First"), UndoData::None);
-        stack.push_with_data(test_create_section_command("Second"), UndoData::None);
-
-        let entry = stack.pop_undo().unwrap();
-        if let Command::CreateSection { name, .. } = entry.command {
-            assert_eq!(name, Some("Second".to_string()));
-        } else {
-            panic!("Expected CreateSection command");
-        }
-
-        assert_eq!(stack.len(), 1);
-    }
-
-    #[test]
-    fn test_pop_undo_empty_returns_none() {
-        let mut stack = UndoStack::new();
-        assert!(stack.pop_undo().is_none());
-    }
-
-    #[test]
-    fn test_peek_undo_does_not_modify_stack() {
-        let mut stack = UndoStack::new();
-        let cmd = test_create_section_command("Test");
-
-        stack.push_with_data(cmd, UndoData::None);
-
-        let peeked = stack.peek_undo();
-        assert!(peeked.is_some());
-        assert_eq!(stack.len(), 1); // Stack unchanged
-    }
-
-    #[test]
-    fn test_clear_removes_all_entries() {
-        let mut stack = UndoStack::new();
-
-        stack.push_with_data(test_create_section_command("First"), UndoData::None);
-        stack.push_with_data(test_create_section_command("Second"), UndoData::None);
-        stack.push_redo(UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Redo"),
-            undo_data: UndoData::None,
-            timestamp: None,
-        });
-
-        stack.clear();
-
-        assert!(!stack.can_undo());
-        assert!(!stack.can_redo());
-        assert_eq!(stack.len(), 0);
-        assert_eq!(stack.redo_len(), 0);
-    }
-
-    // === Redo Stack Tests ===
-
-    #[test]
-    fn test_push_redo_enables_redo() {
-        let mut stack = UndoStack::new();
-        let entry = UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Test"),
-            undo_data: UndoData::None,
-            timestamp: None,
-        };
-
-        stack.push_redo(entry);
-
-        assert!(stack.can_redo());
-        assert_eq!(stack.redo_len(), 1);
-    }
-
-    #[test]
-    fn test_pop_redo_returns_last_entry() {
-        let mut stack = UndoStack::new();
-
-        stack.push_redo(UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("First"),
-            undo_data: UndoData::None,
-            timestamp: None,
-        });
-        stack.push_redo(UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Second"),
-            undo_data: UndoData::None,
-            timestamp: None,
-        });
-
-        let entry = stack.pop_redo().unwrap();
-        if let Command::CreateSection { name, .. } = entry.command {
-            assert_eq!(name, Some("Second".to_string()));
-        } else {
-            panic!("Expected CreateSection command");
-        }
-
-        assert_eq!(stack.redo_len(), 1);
-    }
-
-    #[test]
-    fn test_pop_redo_empty_returns_none() {
-        let mut stack = UndoStack::new();
-        assert!(stack.pop_redo().is_none());
-    }
-
-    #[test]
-    fn test_peek_redo_does_not_modify_stack() {
-        let mut stack = UndoStack::new();
-        let entry = UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Test"),
-            undo_data: UndoData::None,
-            timestamp: None,
-        };
-
-        stack.push_redo(entry);
-
-        let peeked = stack.peek_redo();
-        assert!(peeked.is_some());
-        assert_eq!(stack.redo_len(), 1); // Stack unchanged
-    }
-
-    #[test]
-    fn test_push_clears_redo_stack() {
-        let mut stack = UndoStack::new();
-
-        // Add some redo entries
-        stack.push_redo(UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Redo1"),
-            undo_data: UndoData::None,
-            timestamp: None,
-        });
-        stack.push_redo(UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Redo2"),
-            undo_data: UndoData::None,
-            timestamp: None,
-        });
-
-        assert!(stack.can_redo());
-
-        // New command should clear redo stack
-        stack.push_with_data(test_create_section_command("New"), UndoData::None);
-
-        assert!(!stack.can_redo());
-        assert_eq!(stack.redo_len(), 0);
-    }
-
-    #[test]
-    fn test_push_undo_does_not_clear_redo_stack() {
-        let mut stack = UndoStack::new();
-
-        // Add redo entries
-        stack.push_redo(UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Redo"),
-            undo_data: UndoData::None,
-            timestamp: None,
-        });
-
-        // push_undo is used for redo operations and should NOT clear redo
-        stack.push_undo(UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Restored"),
-            undo_data: UndoData::None,
-            timestamp: None,
-        });
-
-        assert!(stack.can_redo()); // Redo stack preserved
-    }
-
-    // === History Limit Tests ===
-
-    #[test]
-    fn test_history_limit_enforced_on_push() {
-        let mut stack = UndoStack::new_with_limit(3);
-
-        for i in 0..5 {
-            stack.push_with_data(
-                test_create_section_command(&format!("Section {i}")),
-                UndoData::None,
-            );
-        }
-
-        assert_eq!(stack.len(), 3);
-
-        // The oldest entries should be removed
-        let entry = stack.pop_undo().unwrap();
-        if let Command::CreateSection { name, .. } = entry.command {
-            assert_eq!(name, Some("Section 4".to_string()));
-        } else {
-            panic!("Expected Section 4");
-        }
-    }
-
-    #[test]
-    fn test_set_history_limit_trims_stack() {
-        let mut stack = UndoStack::new();
-
-        for i in 0..10 {
-            stack.push_with_data(
-                test_create_section_command(&format!("Section {i}")),
-                UndoData::None,
-            );
-        }
-
-        assert_eq!(stack.len(), 10);
-
-        // Reduce limit - should trim oldest entries
-        stack.set_history_limit(5);
-
-        assert_eq!(stack.len(), 5);
-        assert_eq!(stack.history_limit(), 5);
-
-        // Verify we have the most recent entries
-        let entry = stack.pop_undo().unwrap();
-        if let Command::CreateSection { name, .. } = entry.command {
-            assert_eq!(name, Some("Section 9".to_string()));
-        } else {
-            panic!("Expected Section 9");
-        }
-    }
-
-    #[test]
-    fn test_set_history_limit_zero() {
-        let mut stack = UndoStack::new();
-        stack.push_with_data(test_create_section_command("Test"), UndoData::None);
-
-        stack.set_history_limit(0);
-
-        assert_eq!(stack.len(), 0);
-        assert!(!stack.can_undo());
-    }
-
-    #[test]
-    fn test_set_history_limit_trims_redo_stack() {
-        let mut stack = UndoStack::new();
-
-        // Build up a redo stack by pushing then undoing
-        for i in 0..10 {
-            stack.push_redo(UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command(&format!("Redo {i}")),
-                undo_data: UndoData::None,
-                timestamp: None,
-            });
-        }
-
-        assert_eq!(stack.redo_len(), 10);
-
-        // Reduce limit - should trim redo stack too
-        stack.set_history_limit(3);
-
-        assert_eq!(stack.redo_len(), 3);
-    }
-
-    // === UndoData Tests ===
-
-    #[test]
-    fn test_undo_data_inverse_command() {
-        let mut stack = UndoStack::new();
-
-        let inverse = Command::DeleteSection { section_id: 42 };
-        stack.push_with_data(
-            test_create_section_command("Test"),
-            UndoData::InverseCommand(inverse),
-        );
-
-        let data = stack.peek_undo_data().unwrap();
-        if let UndoData::InverseCommand(cmd) = data {
-            if let Command::DeleteSection { section_id } = cmd {
-                assert_eq!(*section_id, 42);
-            } else {
-                panic!("Expected DeleteSection");
-            }
-        } else {
-            panic!("Expected InverseCommand");
-        }
-    }
-
-    #[test]
-    fn test_undo_data_section_snapshot() {
-        let mut stack = UndoStack::new();
-
-        let section_data = test_section_data("Snapshot Test");
-        stack.push_with_data(
-            test_delete_section_command(5),
-            UndoData::SectionSnapshot {
-                section_id: 5,
-                section_data,
-            },
-        );
-
-        let data = stack.peek_undo_data().unwrap();
-        if let UndoData::SectionSnapshot {
-            section_id,
-            section_data: stored_data,
-        } = data
-        {
-            assert_eq!(*section_id, 5);
-            assert_eq!(stored_data.name, Some("Snapshot Test".to_string()));
-        } else {
-            panic!("Expected SectionSnapshot");
-        }
-    }
-
-    #[test]
-    fn test_undo_data_shot_snapshot() {
-        let mut stack = UndoStack::new();
-
-        let shot_data = ShotData {
-            azimuth_in: 45.0,
-            azimuth_out: 225.0,
-            length: 10.0,
-            depth_in: 5.0,
-            depth_out: 6.0,
-            ..Default::default()
-        };
-
-        stack.push_with_data(
-            Command::DeleteShot {
-                section_id: 1,
-                shot_id: 100,
-            },
-            UndoData::ShotSnapshot {
-                section_id: 1,
-                shot_id: 100,
-                shot_data,
-                position: 2,
-                uuid: None,
-            },
-        );
-
-        let data = stack.peek_undo_data().unwrap();
-        if let UndoData::ShotSnapshot {
-            section_id,
-            shot_id,
-            shot_data: stored_data,
-            position,
-            ..
-        } = data
-        {
-            assert_eq!(*section_id, 1);
-            assert_eq!(*shot_id, 100);
-            assert_eq!(stored_data.length, 10.0);
-            assert_eq!(*position, 2);
-        } else {
-            panic!("Expected ShotSnapshot");
-        }
-    }
-
-    #[test]
-    fn test_undo_data_merge_info() {
-        let mut stack = UndoStack::new();
-
-        stack.push_with_data(
-            Command::MergeStations {
-                station_a: StationRef::new(1, 0),
-                station_b: StationRef::new(2, 3),
-            },
-            UndoData::MergeInfo {
-                station_a: StationRef::new(1, 0),
-                station_b: StationRef::new(2, 3),
-                removed_closures: Vec::new(),
-                previous_offsets: HashMap::new(),
-            },
-        );
-
-        let data = stack.peek_undo_data().unwrap();
-        if let UndoData::MergeInfo {
-            station_a,
-            station_b,
-            removed_closures,
-            ..
-        } = data
-        {
-            assert_eq!(station_a.section_id, 1);
-            assert_eq!(station_a.station_index, 0);
-            assert_eq!(station_b.section_id, 2);
-            assert_eq!(station_b.station_index, 3);
-            assert!(removed_closures.is_empty());
-        } else {
-            panic!("Expected MergeInfo");
-        }
-    }
-
-    #[test]
-    fn test_undo_data_zero_datum_info() {
-        let mut stack = UndoStack::new();
-
-        let gps = GpsCoordinates::new(45.0, -73.5, 100.0).unwrap();
-        let mut offsets = HashMap::new();
-        offsets.insert(1, Some((10.0, 20.0)));
-        offsets.insert(2, None); // Key didn't exist before
-        stack.push_with_data(
-            Command::SetZeroDatum {
-                station_ref: StationRef::new(1, 0),
-                coordinates: gps,
-                accuracy_m: None,
-                entrance: None,
-            },
-            UndoData::ZeroDatumInfo {
-                station_ref: StationRef::new(1, 0),
-                previous_gps: Some(GpsCoordinates::new(40.0, -70.0, 50.0).unwrap()),
-                previous_accuracy_m: None,
-                position: Some(0),
-                previous_offsets: offsets,
-                previous_entrance: None,
-            },
-        );
-
-        let data = stack.peek_undo_data().unwrap();
-        if let UndoData::ZeroDatumInfo {
-            station_ref,
-            previous_gps,
-            previous_offsets,
-            ..
-        } = data
-        {
-            assert_eq!(station_ref.section_id, 1);
-            let prev = previous_gps.as_ref().unwrap();
-            assert_eq!(prev.latitude, 40.0);
-            assert_eq!(previous_offsets.get(&1), Some(&Some((10.0, 20.0))));
-            assert_eq!(previous_offsets.get(&2), Some(&None));
-        } else {
-            panic!("Expected ZeroDatumInfo");
-        }
-    }
-
-    // === Serialization / Persistence Tests ===
-
-    #[test]
-    fn test_serialize_entry_basic() {
-        let entry = UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Serialize Test"),
-            undo_data: UndoData::None,
-            timestamp: None,
-        };
-
-        let result = UndoStack::serialize_entry(&entry);
-        assert!(result.is_some());
-
-        let (cmd_json, undo_json) = result.unwrap();
-        assert!(cmd_json.contains("Serialize Test"));
-        assert!(undo_json.contains("None"));
-    }
-
-    #[test]
-    fn test_deserialize_entry_basic() {
-        let entry = UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Deserialize Test"),
-            undo_data: UndoData::InverseCommand(test_delete_section_command(42)),
-            timestamp: None,
-        };
-
-        let (cmd_json, undo_json) = UndoStack::serialize_entry(&entry).unwrap();
-        let restored = UndoStack::deserialize_entry(&cmd_json, &undo_json).unwrap();
-
-        if let Command::CreateSection { name, .. } = restored.command {
-            assert_eq!(name, Some("Deserialize Test".to_string()));
-        } else {
-            panic!("Expected CreateSection");
-        }
-
-        if let UndoData::InverseCommand(Command::DeleteSection { section_id }) = restored.undo_data
-        {
-            assert_eq!(section_id, 42);
-        } else {
-            panic!("Expected InverseCommand with DeleteSection");
-        }
-    }
-
-    #[test]
-    fn test_deserialize_entry_invalid_json() {
-        let result = UndoStack::deserialize_entry("not valid json", "{}");
-        assert!(result.is_none());
-
-        let result = UndoStack::deserialize_entry("{}", "not valid json");
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_serialize_entry_with_section_snapshot() {
-        let entry = UndoEntry {
-            command_bytes: None,
-            command: test_delete_section_command(5),
-            undo_data: UndoData::SectionSnapshot {
-                section_id: 5,
-                section_data: test_section_data("Snapshot"),
-            },
-            timestamp: None,
-        };
-
-        let result = UndoStack::serialize_entry(&entry);
-        assert!(result.is_some());
-
-        let (cmd_json, undo_json) = result.unwrap();
-        let restored = UndoStack::deserialize_entry(&cmd_json, &undo_json).unwrap();
-
-        if let UndoData::SectionSnapshot {
-            section_id,
-            section_data,
-        } = restored.undo_data
-        {
-            assert_eq!(section_id, 5);
-            assert_eq!(section_data.name, Some("Snapshot".to_string()));
-        } else {
-            panic!("Expected SectionSnapshot");
-        }
-    }
-
-    #[test]
-    fn test_load_from_persisted() {
-        let mut stack = UndoStack::new();
-
-        // Create serialized entries
-        let entries: Vec<(String, String)> = (0..3)
-            .map(|i| {
-                let entry = UndoEntry {
-                    command_bytes: None,
-                    command: test_create_section_command(&format!("Section {i}")),
-                    undo_data: UndoData::InverseCommand(test_delete_section_command(i as u32)),
-                    timestamp: None,
-                };
-                UndoStack::serialize_entry(&entry).unwrap()
-            })
-            .collect();
-
-        stack.load_from_persisted(entries);
-
-        assert_eq!(stack.len(), 3);
-        assert!(stack.can_undo());
-        assert!(!stack.can_redo()); // Redo should be cleared
-
-        // Verify entries loaded in correct order
-        let entry = stack.pop_undo().unwrap();
-        if let Command::CreateSection { name, .. } = entry.command {
-            assert_eq!(name, Some("Section 2".to_string()));
-        } else {
-            panic!("Expected Section 2");
-        }
-    }
-
-    #[test]
-    fn test_load_from_persisted_respects_limit() {
-        let mut stack = UndoStack::new_with_limit(2);
-
-        // Create more entries than the limit. The filler undo data must be a REAL
-        // variant: `load_from_persisted` drops `UndoData::None` entries, so `None`
-        // here would test the filter instead of the limit.
-        let entries: Vec<(String, String)> = (0..5)
-            .map(|i| {
-                let entry = UndoEntry {
-                    command_bytes: None,
-                    command: test_create_section_command(&format!("Section {i}")),
-                    undo_data: UndoData::InverseCommand(test_delete_section_command(1)),
-                    timestamp: None,
-                };
-                UndoStack::serialize_entry(&entry).unwrap()
-            })
-            .collect();
-
-        stack.load_from_persisted(entries);
-
-        assert_eq!(stack.len(), 2);
-
-        // Should have the most recent entries
-        let entry = stack.pop_undo().unwrap();
-        if let Command::CreateSection { name, .. } = entry.command {
-            assert_eq!(name, Some("Section 4".to_string()));
-        } else {
-            panic!("Expected Section 4");
-        }
-    }
-
-    #[test]
-    fn test_load_from_persisted_clears_existing() {
-        let mut stack = UndoStack::new();
-
-        // Add some entries
-        stack.push_with_data(test_create_section_command("Existing"), UndoData::None);
-        stack.push_redo(UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Existing Redo"),
-            undo_data: UndoData::None,
-            timestamp: None,
-        });
-
-        // Load persisted data should clear existing. Real undo data, so the load
-        // filter keeps the entry and this stays a test of the clear.
-        let entries: Vec<(String, String)> = vec![UndoStack::serialize_entry(&UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Loaded"),
-            undo_data: UndoData::InverseCommand(test_delete_section_command(1)),
-            timestamp: None,
-        })
-        .unwrap()];
-
-        stack.load_from_persisted(entries);
-
-        assert_eq!(stack.len(), 1);
-        assert_eq!(stack.redo_len(), 0);
-    }
-
-    #[test]
-    fn test_load_from_persisted_skips_invalid() {
-        let mut stack = UndoStack::new();
-
-        // Real undo data, so the only thing that can drop this entry is the
-        // malformed-JSON skip this test is about.
-        let valid_entry = UndoStack::serialize_entry(&UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Valid"),
-            undo_data: UndoData::InverseCommand(test_delete_section_command(1)),
-            timestamp: None,
-        })
+    use crate::models::survey::changeset::{Changeset, HistoryRefs, RecordedPreview};
+
+    fn make_entry(label_bytes: usize) -> UndoEntry {
+        let pad = "x".repeat(label_bytes);
+        let raw = RawJson::parse(&format!(
+            r#"{{"t":"2026-01-01T00:00:00.000000000Z","k":"edit","label":"{pad}"}}"#
+        ))
         .unwrap();
-
-        let entries = vec![
-            ("invalid json".to_string(), "{}".to_string()),
-            valid_entry,
-            ("{}".to_string(), "also invalid".to_string()),
-        ];
-
-        stack.load_from_persisted(entries);
-
-        // Only the valid entry should be loaded
-        assert_eq!(stack.len(), 1);
-    }
-
-    /// A stack persisted before the forward guard existed can carry an entry with
-    /// `UndoData::None`. `undo()` cannot apply it and pushes it straight back, so
-    /// everything below it is unreachable forever. Loading must drop it and keep the
-    /// real history underneath usable.
-    #[test]
-    fn load_drops_a_persisted_none_entry_and_keeps_the_history_under_it() {
-        let mut stack = UndoStack::new();
-
-        let entries: Vec<(String, String)> = vec![
-            UndoStack::serialize_entry(&UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command("Older"),
-                undo_data: UndoData::InverseCommand(test_delete_section_command(1)),
-                timestamp: None,
-            })
-            .unwrap(),
-            UndoStack::serialize_entry(&UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command("Poison"),
-                undo_data: UndoData::None,
-                timestamp: None,
-            })
-            .unwrap(),
-            UndoStack::serialize_entry(&UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command("Newer"),
-                undo_data: UndoData::InverseCommand(test_delete_section_command(3)),
-                timestamp: None,
-            })
-            .unwrap(),
-        ];
-
-        stack.load_from_persisted(entries);
-
-        assert_eq!(stack.len(), 2, "the unapplicable entry must be dropped");
-
-        let top = stack.pop_undo().unwrap();
-        match top.command {
-            Command::CreateSection { name, .. } => assert_eq!(name, Some("Newer".to_string())),
-            other => panic!("Expected Newer, got {other:?}"),
-        }
-        let below = stack.pop_undo().unwrap();
-        match below.command {
-            Command::CreateSection { name, .. } => assert_eq!(name, Some("Older".to_string())),
-            other => panic!("Expected Older, got {other:?}"),
-        }
-    }
-
-    /// The timestamped twin - the only loader real project opens use
-    /// (`project_load.rs`), and previously the only one with no unit coverage.
-    #[test]
-    fn load_with_timestamps_drops_a_persisted_none_undo_entry() {
-        let mut stack = UndoStack::new();
-
-        let undo_entries: Vec<(String, String, Option<String>)> = vec![
-            UndoStack::serialize_entry_with_timestamp(&UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command("Older"),
-                undo_data: UndoData::InverseCommand(test_delete_section_command(1)),
-                timestamp: None,
-            })
-            .unwrap(),
-            UndoStack::serialize_entry_with_timestamp(&UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command("Poison"),
-                undo_data: UndoData::None,
-                timestamp: None,
-            })
-            .unwrap(),
-            UndoStack::serialize_entry_with_timestamp(&UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command("Newer"),
-                undo_data: UndoData::InverseCommand(test_delete_section_command(3)),
-                timestamp: None,
-            })
-            .unwrap(),
-        ];
-
-        stack.load_from_persisted_with_timestamps(undo_entries, vec![]);
-
-        assert_eq!(stack.len(), 2);
-
-        let top = stack.pop_undo().unwrap();
-        match top.command {
-            Command::CreateSection { name, .. } => assert_eq!(name, Some("Newer".to_string())),
-            other => panic!("Expected Newer, got {other:?}"),
-        }
-        let below = stack.pop_undo().unwrap();
-        match below.command {
-            Command::CreateSection { name, .. } => assert_eq!(name, Some("Older".to_string())),
-            other => panic!("Expected Older, got {other:?}"),
-        }
-    }
-
-    // === [#413] Entries whose shot target no longer resolves ===
-
-    /// A one-section project whose single shot carries `uuid`.
-    fn project_holding_one_shot(uuid: &str) -> crate::models::Project {
-        let mut project = crate::models::Project::new("Addressing".to_string(), None);
-        let mut section = crate::models::Section::new(
-            0,
-            SectionData {
-                shots: vec![ShotData {
-                    length: 5.0,
-                    ..Default::default()
-                }],
-                ..test_section_data("Only")
-            },
-        );
-        section.shots[0].uuid = Some(uuid.to_string());
-        project.sections.push(section);
-        project
-    }
-
-    /// An entry whose `CreateShot` created the shot named by `uuid`, recorded
-    /// against in-session id `shot_id`.
-    fn created_shot_entry(uuid: Option<&str>, shot_id: ShotId) -> UndoEntry {
-        UndoEntry {
-            command_bytes: None,
-            command: Command::CreateShot {
-                section_id: 0,
-                shot: ShotData::default(),
-                after_shot_id: None,
-                before_shot_id: None,
-            },
-            undo_data: UndoData::CreatedShotSnapshot {
-                section_id: 0,
-                shot_id,
-                shot_data: ShotData::default(),
-                position: 0,
-                station_shift_from: 0,
-                after_shot_id: None,
-                before_shot_id: None,
-                after_shot_uuid: None,
-                before_shot_uuid: None,
-                uuid: uuid.map(str::to_string),
-                previous_offsets: HashMap::new(),
-                consumed_legacy: None,
-            },
-            timestamp: None,
-        }
-    }
-
-    #[test]
-    fn an_entry_whose_shot_uuid_is_gone_is_dropped_and_the_history_under_it_survives() {
-        let project = project_holding_one_shot("live-uuid");
-        let mut stack = UndoStack::new();
-        stack.push_with_data(
-            test_create_section_command("Older"),
-            UndoData::InverseCommand(test_delete_section_command(1)),
-        );
-        let doomed = created_shot_entry(Some("uuid-that-is-not-there"), 0);
-        stack.push_with_data(doomed.command, doomed.undo_data);
-
-        assert_eq!(stack.drop_entries_addressing_a_missing_shot(&project), 1);
-        assert_eq!(
-            stack.len(),
-            1,
-            "the entry beneath it must still be undoable"
-        );
-        assert!(matches!(
-            stack.peek_undo(),
-            Some(Command::CreateSection { name: Some(name), .. }) if name == "Older"
-        ));
-    }
-
-    #[test]
-    fn an_entry_whose_shot_uuid_still_resolves_is_kept() {
-        let project = project_holding_one_shot("live-uuid");
-        let mut stack = UndoStack::new();
-        // The recorded in-session id is deliberately WRONG (the loader would
-        // have renumbered it); the uuid is what has to decide.
-        let entry = created_shot_entry(Some("live-uuid"), 4_242);
-        stack.push_with_data(entry.command, entry.undo_data);
-
-        assert_eq!(stack.drop_entries_addressing_a_missing_shot(&project), 0);
-        assert_eq!(stack.len(), 1);
-    }
-
-    /// A LEGACY entry carries no uuid, so the in-session id is the only address
-    /// it has - and an id past the renumbered range is what wedges the history.
-    #[test]
-    fn a_legacy_entry_with_an_out_of_range_shot_id_is_dropped() {
-        let project = project_holding_one_shot("live-uuid");
-        let mut stack = UndoStack::new();
-        let entry = created_shot_entry(None, 4_242);
-        stack.push_with_data(entry.command, entry.undo_data);
-
-        assert_eq!(stack.drop_entries_addressing_a_missing_shot(&project), 1);
-        assert!(stack.is_empty());
-    }
-
-    /// The scan stops at a wall. A `ProjectSnapshotPair` restores a whole
-    /// project recorded in ITS id space, so an entry beneath one may address a
-    /// shot that only exists once the walk gets there - dropping it would throw
-    /// away a step that works.
-    #[test]
-    fn an_unresolvable_entry_below_a_snapshot_pair_is_not_dropped() {
-        let project = project_holding_one_shot("live-uuid");
-        let mut stack = UndoStack::new();
-        let buried = created_shot_entry(Some("uuid-that-is-not-there"), 0);
-        stack.push_with_data(buried.command, buried.undo_data);
-        stack.push_with_data(
-            Command::Batch { commands: vec![] },
-            UndoData::ProjectSnapshotPair {
-                before: "{}".to_string(),
-                after: "{}".to_string(),
-            },
-        );
-
-        assert_eq!(stack.drop_entries_addressing_a_missing_shot(&project), 0);
-        assert_eq!(stack.len(), 2);
-    }
-
-    /// An entry whose `SetShotKind` edited the shot named by `uuid`, recorded
-    /// against in-session id `shot_id`. This is the shape a REDO re-executes
-    /// through `AppState::command_with_resolved_shot`, so it is the shape whose
-    /// target has to still be there.
-    fn kind_edit_entry(uuid: Option<&str>, shot_id: ShotId) -> UndoEntry {
-        UndoEntry {
-            command_bytes: None,
-            command: Command::SetShotKind {
-                section_id: 0,
-                shot_id,
-                kind: crate::models::ShotKind::Jump,
-            },
-            undo_data: UndoData::PreviousValues {
-                section_id: 0,
-                shot_id: Some(shot_id),
-                shot_uuid: uuid.map(str::to_string),
-                values_json: "{}".to_string(),
-                previous_offsets: HashMap::new(),
-            },
-            timestamp: None,
-        }
-    }
-
-    /// The undo-side wedge, one stack over: a redo entry that cannot resolve its
-    /// shot fails, `redo_inner`'s epilogue pushes it back onto the redo stack,
-    /// and every redo beneath it is sealed off.
-    #[test]
-    fn a_redo_entry_whose_shot_uuid_is_gone_is_dropped_and_the_redo_under_it_survives() {
-        let project = project_holding_one_shot("live-uuid");
-        let mut stack = UndoStack::new();
-        stack.push_redo(kind_edit_entry(Some("live-uuid"), 7));
-        stack.push_redo(kind_edit_entry(Some("uuid-that-is-not-there"), 9));
-
-        assert_eq!(stack.drop_entries_addressing_a_missing_shot(&project), 1);
-        assert_eq!(
-            stack.redo_len(),
-            1,
-            "the redo beneath it must still be redoable"
-        );
-        assert!(matches!(
-            stack.peek_redo(),
-            Some(Command::SetShotKind { shot_id: 7, .. })
-        ));
-        assert_eq!(
-            stack.estimated_redo_bytes(),
-            UndoStack::estimated_size(&kind_edit_entry(Some("live-uuid"), 7)),
-            "the dropped entry's bytes must leave the running total with it"
-        );
-    }
-
-    #[test]
-    fn a_redo_entry_whose_shot_uuid_still_resolves_is_kept() {
-        let project = project_holding_one_shot("live-uuid");
-        let mut stack = UndoStack::new();
-        // The recorded in-session id is deliberately WRONG, exactly as on the
-        // undo side: the uuid is what has to decide.
-        stack.push_redo(kind_edit_entry(Some("live-uuid"), 4_242));
-
-        assert_eq!(stack.drop_entries_addressing_a_missing_shot(&project), 0);
-        assert_eq!(stack.redo_len(), 1);
-    }
-
-    /// A LEGACY redo entry has only its in-session id, and an id past the
-    /// renumbered range is what wedges the redo.
-    #[test]
-    fn a_legacy_redo_entry_with_an_out_of_range_shot_id_is_dropped() {
-        let project = project_holding_one_shot("live-uuid");
-        let mut stack = UndoStack::new();
-        stack.push_redo(kind_edit_entry(None, 4_242));
-
-        assert_eq!(stack.drop_entries_addressing_a_missing_shot(&project), 1);
-        assert_eq!(stack.redo_len(), 0);
-    }
-
-    /// The rule INVERTS for a `CreatedShotSnapshot` on the redo stack: that entry
-    /// is there because the create was undone, so its shot is absent by
-    /// construction and the redo puts it back. Filtering it by resolvability
-    /// would drop every persisted create-a-shot redo there is.
-    #[test]
-    fn a_redo_entry_that_re_creates_its_shot_is_never_dropped() {
-        let project = project_holding_one_shot("live-uuid");
-        let mut stack = UndoStack::new();
-        stack.push_redo(created_shot_entry(Some("not-there-until-the-redo"), 0));
-
-        assert_eq!(stack.drop_entries_addressing_a_missing_shot(&project), 0);
-        assert_eq!(stack.redo_len(), 1);
-    }
-
-    /// ...and it is a wall as well as an exception: a redo that re-creates a
-    /// shot changes which shots exist, so nothing beneath it can be judged
-    /// against the project as loaded.
-    #[test]
-    fn an_unresolvable_redo_entry_below_a_re_created_shot_is_not_dropped() {
-        let project = project_holding_one_shot("live-uuid");
-        let mut stack = UndoStack::new();
-        stack.push_redo(kind_edit_entry(Some("uuid-that-is-not-there"), 9));
-        stack.push_redo(created_shot_entry(Some("uuid-that-is-not-there"), 0));
-
-        assert_eq!(stack.drop_entries_addressing_a_missing_shot(&project), 0);
-        assert_eq!(stack.redo_len(), 2);
-    }
-
-    /// Both stacks in one pass, and the count is the total: a project reloaded
-    /// after its shot went away can carry a doomed entry on each side.
-    #[test]
-    fn a_reload_drops_the_dead_entry_from_both_stacks() {
-        let project = project_holding_one_shot("live-uuid");
-        let mut stack = UndoStack::new();
-        let doomed = created_shot_entry(Some("uuid-that-is-not-there"), 0);
-        stack.push_with_data(doomed.command, doomed.undo_data);
-        stack.push_redo(kind_edit_entry(Some("uuid-that-is-not-there"), 9));
-        stack.push_redo(kind_edit_entry(Some("live-uuid"), 7));
-
-        assert_eq!(stack.drop_entries_addressing_a_missing_shot(&project), 2);
-        assert!(stack.is_empty());
-        assert_eq!(stack.redo_len(), 1);
-    }
-
-    #[test]
-    fn load_rejects_a_malformed_undo_timestamp_instead_of_treating_it_as_legacy() {
-        let mut stack = UndoStack::new();
-        let entry = UndoStack::serialize_entry_with_timestamp(&UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Malformed"),
-            undo_data: UndoData::InverseCommand(test_delete_section_command(1)),
-            timestamp: None,
-        })
-        .unwrap();
-
-        stack.load_from_persisted_with_timestamps(
-            vec![(entry.0, entry.1, Some("not-a-timestamp".to_owned()))],
-            vec![],
-        );
-
-        assert!(stack.is_empty());
-    }
-
-    #[test]
-    fn load_rejects_a_missing_timestamp_after_a_stamped_entry() {
-        let row = |name: &str, timestamp: Option<&str>| {
-            let serialized = UndoStack::serialize_entry_with_timestamp(&UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command(name),
-                undo_data: UndoData::InverseCommand(test_delete_section_command(1)),
-                timestamp: None,
-            })
-            .unwrap();
-            (serialized.0, serialized.1, timestamp.map(str::to_owned))
+        let entry = HistoryEntry {
+            timestamp: Utc::now(),
+            kind: "edit".to_string(),
+            label: "edit".to_string(),
+            label_parts: Vec::new(),
+            refs: HistoryRefs::default(),
+            preview: RecordedPreview::default(),
+            changes: Changeset::default(),
         };
-        let mut stack = UndoStack::new();
-
-        stack.load_from_persisted_with_timestamps(
-            vec![
-                row("Stamped", Some("2026-08-01T00:00:00+00:00")),
-                row("Missing", None),
-            ],
-            vec![],
-        );
-
-        assert!(stack.is_empty());
-    }
-
-    /// Guards against over-filtering. `redo_inner`'s catch-all arm re-executes
-    /// `entry.command` and never reads `undo_data`, so a `UndoData::None` REDO entry
-    /// redoes correctly. Dropping it would destroy working functionality and shift
-    /// the indices `redo_to` is called with.
-    #[test]
-    fn load_keeps_a_none_redo_entry() {
-        let mut stack = UndoStack::new();
-
-        let redo_entries: Vec<(String, String, Option<String>)> =
-            vec![UndoStack::serialize_entry_with_timestamp(&UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command("Redoable"),
-                undo_data: UndoData::None,
-                timestamp: None,
-            })
-            .unwrap()];
-
-        stack.load_from_persisted_with_timestamps(vec![], redo_entries);
-
-        assert_eq!(stack.redo_len(), 1, "the redo stack must not be filtered");
-        assert!(stack.can_redo());
-    }
-
-    #[test]
-    fn test_rows_to_persist_all_entries() {
-        let mut stack = UndoStack::new();
-
-        for i in 0..5 {
-            stack.push_with_data(
-                test_create_section_command(&format!("Section {i}")),
-                UndoData::None,
-            );
+        UndoEntry {
+            entry,
+            raw,
+            origin: EntryOrigin::Session,
+            preview_cache: OnceLock::new(),
         }
-
-        let persisted = stack.rows_to_persist(PersistStack::Undo, Some(10));
-        assert_eq!(persisted.len(), 5);
     }
 
+    /// H11 / SIZE-03: `persisted_window(Some(limit))` enforces a single
+    /// combined 8 MiB budget across `undo + redo`, keeping at least the newest
+    /// 1 entry of each eligible non-empty stack (soft-cap exception).
     #[test]
-    fn test_rows_to_persist_limited() {
+    fn count_mode_persisted_window_enforces_combined_8_mib_budget() {
         let mut stack = UndoStack::new();
-
-        for i in 0..10 {
-            stack.push_with_data(
-                test_create_section_command(&format!("Section {i}")),
-                UndoData::None,
-            );
-        }
-
-        let persisted = stack.rows_to_persist(PersistStack::Undo, Some(3));
-        assert_eq!(persisted.len(), 3);
-
-        // Should be the most recent 3
-        assert!(
-            persisted[0].0.contains("Section 7"),
-            "the window is the TAIL of the stack, got {}",
-            persisted[0].0
-        );
-    }
-
-    // === Complex Operation Sequences ===
-
-    #[test]
-    fn test_undo_redo_cycle() {
-        let mut stack = UndoStack::new();
-
-        // Push command
-        let entry = UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Test"),
-            undo_data: UndoData::InverseCommand(test_delete_section_command(1)),
-            timestamp: None,
-        };
-        stack.push_with_data(entry.command.clone(), entry.undo_data);
-
-        assert!(stack.can_undo());
-        assert!(!stack.can_redo());
-
-        // Simulate undo: pop from undo, push to redo
-        let undone = stack.pop_undo().unwrap();
-        stack.push_redo(undone);
-
-        assert!(!stack.can_undo());
-        assert!(stack.can_redo());
-
-        // Simulate redo: pop from redo, push to undo
-        let redone = stack.pop_redo().unwrap();
-        stack.push_undo(redone);
-
-        assert!(stack.can_undo());
-        assert!(!stack.can_redo());
-    }
-
-    #[test]
-    fn test_multiple_undo_redo_cycles() {
-        let mut stack = UndoStack::new();
-
-        // Push 3 commands
-        for i in 0..3 {
-            stack.push_with_data(
-                test_create_section_command(&format!("Section {i}")),
-                UndoData::InverseCommand(test_delete_section_command(i as u32)),
-            );
-        }
-
-        assert_eq!(stack.len(), 3);
-
-        // Undo all 3
+        // Push three 3 MiB undo entries (9 MiB) and three 3 MiB redo entries (9 MiB).
         for _ in 0..3 {
-            let entry = stack.pop_undo().unwrap();
-            stack.push_redo(entry);
+            stack.push_undo(make_entry(3 * 1024 * 1024));
+        }
+        for _ in 0..3 {
+            stack.push_redo(make_entry(3 * 1024 * 1024));
         }
 
-        assert_eq!(stack.len(), 0);
-        assert_eq!(stack.redo_len(), 3);
+        // Combined cap = 8 MiB: newest 1 redo (3 MiB) + newest 1 undo (3 MiB) = 6 MiB,
+        // adding a second undo would reach 9 MiB > 8 MiB, so total kept is 1 undo + 1 redo (~6 MiB),
+        // NOT 12 MiB (2 + 2) as a per-stack 8 MiB cap would allow.
+        let h = stack.persisted_window(Some(20));
+        assert_eq!(h.undo.len(), 1);
+        assert_eq!(h.redo.len(), 1);
+        let total_bytes: usize = h.undo.iter().chain(&h.redo).map(|r| r.as_str().len()).sum();
+        assert!(total_bytes <= COUNT_MODE_PERSIST_BYTE_CAP);
 
-        // Redo 2
-        for _ in 0..2 {
-            let entry = stack.pop_redo().unwrap();
-            stack.push_undo(entry);
-        }
+        // Explicit limit 0 returns empty stacks.
+        let empty = stack.persisted_window(Some(0));
+        assert!(empty.undo.is_empty() && empty.redo.is_empty());
 
-        assert_eq!(stack.len(), 2);
-        assert_eq!(stack.redo_len(), 1);
+        // Unlimited (`None`) keeps both stacks whole.
+        let all = stack.persisted_window(None);
+        assert_eq!(all.undo.len(), 3);
+        assert_eq!(all.redo.len(), 3);
     }
 
+    /// Soft-cap exception: two oversized newest entries (> 8 MiB combined)
+    /// are still kept (1 newest per non-empty stack).
     #[test]
-    fn test_new_command_after_undo_clears_redo() {
+    fn count_mode_persisted_window_keeps_newest_entry_of_each_stack_even_when_oversized() {
         let mut stack = UndoStack::new();
-
-        // Create -> Undo -> New action (should clear redo)
-        stack.push_with_data(test_create_section_command("Original"), UndoData::None);
-
-        let entry = stack.pop_undo().unwrap();
-        stack.push_redo(entry);
-
-        assert!(stack.can_redo());
-
-        // New command should clear redo
-        stack.push_with_data(test_create_section_command("New"), UndoData::None);
-
-        assert!(!stack.can_redo());
-        assert!(stack.can_undo());
-    }
-
-    #[test]
-    fn test_roundtrip_serialization_all_undo_data_types() {
-        // Test that all UndoData variants can be serialized and deserialized
-
-        let test_cases: Vec<UndoEntry> = vec![
-            UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command("None"),
-                undo_data: UndoData::None,
-                timestamp: None,
-            },
-            UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command("Inverse"),
-                undo_data: UndoData::InverseCommand(test_delete_section_command(1)),
-                timestamp: None,
-            },
-            UndoEntry {
-                command_bytes: None,
-                command: test_delete_section_command(2),
-                undo_data: UndoData::SectionSnapshot {
-                    section_id: 2,
-                    section_data: test_section_data("Snapshot"),
-                },
-                timestamp: None,
-            },
-            UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command("Created Snapshot"),
-                undo_data: UndoData::CreatedSectionSnapshot {
-                    section_id: 3,
-                    section_data: test_section_data("Created"),
-                    identity: SectionIdentity::default(),
-                },
-                timestamp: None,
-            },
-            UndoEntry {
-                command_bytes: None,
-                command: Command::DeleteShot {
-                    section_id: 1,
-                    shot_id: 100,
-                },
-                undo_data: UndoData::ShotSnapshot {
-                    section_id: 1,
-                    shot_id: 100,
-                    shot_data: ShotData {
-                        length: 5.0,
-                        ..Default::default()
-                    },
-                    position: 0,
-                    uuid: None,
-                },
-                timestamp: None,
-            },
-            UndoEntry {
-                command_bytes: None,
-                command: Command::CreateShot {
-                    section_id: 1,
-                    shot: ShotData {
-                        length: 8.0,
-                        ..Default::default()
-                    },
-                    after_shot_id: None,
-                    before_shot_id: None,
-                },
-                undo_data: UndoData::CreatedShotSnapshot {
-                    section_id: 1,
-                    shot_id: 200,
-                    shot_data: ShotData {
-                        length: 8.0,
-                        ..Default::default()
-                    },
-                    position: 0,
-                    station_shift_from: 1,
-                    after_shot_id: None,
-                    before_shot_id: None,
-                    after_shot_uuid: None,
-                    before_shot_uuid: None,
-                    uuid: None,
-                    previous_offsets: HashMap::new(),
-                    consumed_legacy: None,
-                },
-                timestamp: None,
-            },
-            UndoEntry {
-                command_bytes: None,
-                command: Command::SetZeroDatum {
-                    station_ref: StationRef::new(1, 0),
-                    coordinates: GpsCoordinates::new(45.0, -73.0, 100.0).unwrap(),
-                    accuracy_m: None,
-                    entrance: None,
-                },
-                undo_data: UndoData::ZeroDatumInfo {
-                    station_ref: StationRef::new(1, 0),
-                    previous_gps: None,
-                    previous_accuracy_m: None,
-                    position: None,
-                    previous_offsets: HashMap::new(),
-                    previous_entrance: None,
-                },
-                timestamp: None,
-            },
-            UndoEntry {
-                command_bytes: None,
-                command: Command::MergeStations {
-                    station_a: StationRef::new(1, 0),
-                    station_b: StationRef::new(2, 1),
-                },
-                undo_data: UndoData::MergeInfo {
-                    station_a: StationRef::new(1, 0),
-                    station_b: StationRef::new(2, 1),
-                    removed_closures: Vec::new(),
-                    previous_offsets: HashMap::new(),
-                },
-                timestamp: None,
-            },
-            UndoEntry {
-                command_bytes: None,
-                command: Command::Batch { commands: vec![] },
-                undo_data: UndoData::ProjectSnapshot("{}".to_string()),
-                timestamp: None,
-            },
-            UndoEntry {
-                command_bytes: None,
-                command: Command::UpdateShot {
-                    section_id: 1,
-                    shot_id: 100,
-                    updates: crate::models::ShotUpdates {
-                        length: Some(10.0),
-                        ..Default::default()
-                    },
-                },
-                undo_data: UndoData::PreviousValues {
-                    section_id: 1,
-                    shot_id: Some(100),
-                    shot_uuid: None,
-                    values_json: r#"{"length":5.0}"#.to_string(),
-                    previous_offsets: HashMap::new(),
-                },
-                timestamp: None,
-            },
-        ];
-
-        for (i, original) in test_cases.iter().enumerate() {
-            let serialized = UndoStack::serialize_entry(original);
-            assert!(serialized.is_some(), "Failed to serialize test case {i}");
-
-            let (cmd_json, undo_json) = serialized.unwrap();
-            let deserialized = UndoStack::deserialize_entry(&cmd_json, &undo_json);
-            assert!(
-                deserialized.is_some(),
-                "Failed to deserialize test case {i}"
-            );
-        }
-    }
-
-    // === [#303] Byte budget (spec items 7, 8, 9) ===
-
-    /// An entry whose estimated size is `payload` bytes plus the flat overhead.
-    fn sized_entry(payload: usize, name: &str) -> (Command, UndoData) {
-        (
-            test_create_section_command(name),
-            UndoData::ProjectSnapshot("x".repeat(payload)),
-        )
-    }
-
-    /// [#303] The measured size of one `sized_entry`, so a budget can be expressed in
-    /// entries rather than in a hardcoded overhead.
-    ///
-    /// These tests used to assume `1024 + ENTRY_OVERHEAD`, i.e. that the command costs a
-    /// flat 512. It no longer does - the command is measured at push - so the constant
-    /// both over-counted a small command and would under-count a large one. Deriving it
-    /// keeps the tests about the BUDGET rather than about the estimator's internals.
-    fn measured_entry_size(payload: usize) -> usize {
-        let mut probe = UndoStack::new_with_limit(1000);
-        let (cmd, data) = sized_entry(payload, "S0");
-        probe.push_with_data(cmd, data);
-        probe.estimated_undo_bytes()
-    }
-
-    fn assert_cached_byte_totals(stack: &UndoStack) {
-        assert_eq!(
-            stack.estimated_undo_bytes(),
-            stack
-                .undo_stack
-                .iter()
-                .map(UndoStack::estimated_size)
-                .sum::<usize>()
-        );
-        assert_eq!(
-            stack.estimated_redo_bytes(),
-            stack
-                .redo_stack
-                .iter()
-                .map(UndoStack::estimated_size)
-                .sum::<usize>()
-        );
-    }
-
-    #[test]
-    fn running_byte_totals_follow_every_stack_mutation() {
-        let mut stack = UndoStack::new_with_limit(10);
-        for i in 0..3 {
-            let (cmd, data) = sized_entry(128 + i * 32, &format!("S{i}"));
-            stack.push_with_data(cmd, data);
-        }
-        assert_cached_byte_totals(&stack);
-
-        let undone = stack.pop_undo().expect("entry to undo");
-        stack.push_redo(undone);
-        assert_cached_byte_totals(&stack);
-
-        let redone = stack.pop_redo().expect("entry to redo");
-        stack.push_undo(redone);
-        assert_cached_byte_totals(&stack);
-
-        stack.set_history_limit(2);
-        assert_cached_byte_totals(&stack);
-
-        let newest = stack.newest_stamp().expect("timestamped entries");
-        stack.drop_entries_up_to(newest);
-        assert_cached_byte_totals(&stack);
-
-        let entry = UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("persisted"),
-            undo_data: UndoData::ProjectSnapshot("x".repeat(256)),
-            timestamp: None,
-        };
-        let persisted = UndoStack::serialize_entry(&entry).expect("serialize entry");
-        stack.load_from_persisted(vec![persisted]);
-        assert_cached_byte_totals(&stack);
-
-        stack.clear();
-        assert_cached_byte_totals(&stack);
-    }
-
-    /// Spec item 7: Full mode keeps MORE than `undo_history_limit` entries. The count
-    /// window is what the byte budget replaces, so a stack on the budget must not be
-    /// truncated at 100 (or at whatever the user configured).
-    #[test]
-    fn undo_budget_keeps_more_than_the_count_limit() {
-        let mut stack = UndoStack::new_with_limit(10);
-        stack.set_byte_budget(10 * 1024 * 1024);
-
-        for i in 0..50 {
-            let (cmd, data) = sized_entry(64, &format!("S{i}"));
-            stack.push_with_data(cmd, data);
-        }
-
-        assert_eq!(
-            stack.len(),
-            50,
-            "the byte budget replaces the count window, it does not coexist with it"
-        );
-    }
-
-    /// Spec item 8: past the budget, the OLDEST entries go first and the newest survive.
-    #[test]
-    fn undo_budget_drops_oldest_past_the_budget() {
-        // Budget for exactly 4 entries, measured rather than assumed.
-        let entry_size = measured_entry_size(1024);
-        let mut stack = UndoStack::new_with_limit(1000);
-        stack.set_byte_budget(entry_size * 4);
-
-        for i in 0..10 {
-            let (cmd, data) = sized_entry(1024, &format!("S{i}"));
-            stack.push_with_data(cmd, data);
-        }
-
-        assert_eq!(stack.len(), 4, "bounded by bytes, not by count");
-        assert!(
-            stack.estimated_undo_bytes() <= entry_size * 4,
-            "the surviving stack fits the budget"
-        );
-        // The NEWEST entry is the one the user just did, so it must be the last to go.
-        let top = stack.pop_undo().expect("newest");
-        match top.command {
-            Command::CreateSection { name, .. } => assert_eq!(name, Some("S9".to_owned())),
-            other => panic!("expected the newest entry, got {other:?}"),
-        }
-    }
-
-    /// A single entry larger than the whole budget is KEPT: dropping it would silently
-    /// discard the operation the user just performed, and one oversized entry is a very
-    /// large import rather than runaway growth.
-    #[test]
-    fn undo_budget_always_keeps_the_newest_entry() {
-        let mut stack = UndoStack::new_with_limit(1000);
-        stack.set_byte_budget(1024);
-
-        let (cmd, data) = sized_entry(64 * 1024, "huge");
-        stack.push_with_data(cmd, data);
-
-        assert_eq!(stack.len(), 1, "the newest entry survives its own size");
-        assert!(stack.can_undo(), "and stays undoable");
-    }
-
-    /// Spec item 9: Disabled mode (and every local project) keeps the count window, and
-    /// switching back to it from the budget re-applies the configured number.
-    #[test]
-    fn undo_budget_reverting_to_count_limit_retrims() {
-        let mut stack = UndoStack::new_with_limit(3);
-        stack.set_byte_budget(10 * 1024 * 1024);
-        for i in 0..10 {
-            let (cmd, data) = sized_entry(64, &format!("S{i}"));
-            stack.push_with_data(cmd, data);
-        }
-        assert_eq!(stack.len(), 10);
-
-        stack.use_count_limit();
-        assert_eq!(stack.len(), 3, "back on the configured entry window");
-        assert_eq!(stack.depth_limit(), DepthLimit::Count(3));
-    }
-
-    /// A config reload must not knock a Full-mode project off the byte budget: that
-    /// would truncate the history its next push is supposed to carry to the server.
-    #[test]
-    fn undo_budget_survives_a_history_limit_change() {
-        let mut stack = UndoStack::new_with_limit(100);
-        stack.set_byte_budget(10 * 1024 * 1024);
-        for i in 0..20 {
-            let (cmd, data) = sized_entry(64, &format!("S{i}"));
-            stack.push_with_data(cmd, data);
-        }
-
-        stack.set_history_limit(5);
-
-        assert_eq!(stack.len(), 20, "still on the byte budget");
-        assert!(matches!(stack.depth_limit(), DepthLimit::Bytes(_)));
-        // ...and the new count is remembered for when the project goes back to it.
-        stack.use_count_limit();
-        assert_eq!(stack.len(), 5);
-    }
-
-    /// The estimator has to be dominated by the snapshot payloads - they are the only
-    /// variants that reach megabytes, and the whole budget rests on that being true.
-    #[test]
-    fn undo_budget_size_estimate_tracks_the_snapshot_payload() {
-        let small = UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("small"),
-            undo_data: UndoData::InverseCommand(test_delete_section_command(1)),
-            timestamp: None,
-        };
-        let big = UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("big"),
-            undo_data: UndoData::ProjectSnapshotPair {
-                before: "b".repeat(1_000_000),
-                after: "a".repeat(1_000_000),
-            },
-            timestamp: None,
-        };
-        assert!(UndoStack::estimated_size(&small) < 1024);
-        assert!(
-            UndoStack::estimated_size(&big) >= 2_000_000,
-            "a snapshot PAIR counts both halves - it is two whole-project JSON blobs"
-        );
-    }
-
-    // === [#303] Persistence (spec item 10) ===
-
-    /// Every save writes EVERY row, including a save with nothing changed since the last
-    /// one.
-    ///
-    /// This is the regression guard for the bug that shipped in the first cut of #303:
-    /// the writer used to skip rows it believed were already in the destination, which is
-    /// false - `save_project` builds a fresh `.stalx.tmp` and renames it over the target,
-    /// so a save that writes nothing produces a file with NO history. Live, that turned
-    /// the commit made right after another save into one carrying no undo history at all.
-    #[test]
-    fn undo_rows_to_persist_writes_every_row_even_when_nothing_changed() {
-        let mut stack = UndoStack::new_with_limit(1000);
-        stack.set_byte_budget(64 * 1024 * 1024);
-        for i in 0..5 {
-            let (cmd, data) = sized_entry(64, &format!("S{i}"));
-            stack.push_with_data(cmd, data);
-        }
-
-        let first = stack.rows_to_persist(PersistStack::Undo, None);
-        assert_eq!(first.len(), 5);
-
-        // The SAME call again, with no mutation in between - an idle autosave, or the
-        // push's flush right after another save. It must still carry all five.
-        let again = stack.rows_to_persist(PersistStack::Undo, None);
-        assert_eq!(
-            again.len(),
-            5,
-            "a save with nothing changed still rewrites the whole stack - the file it \
-             writes into is brand new"
-        );
-        assert_eq!(first, again);
-    }
-
-    /// A byte-budget trim evicts from the FRONT, and the next save writes exactly what
-    /// survived - in stack order, with no trace of the evicted entry.
-    #[test]
-    fn undo_rows_to_persist_follows_a_trim() {
-        let entry_size = measured_entry_size(1024);
-        let mut stack = UndoStack::new_with_limit(1000);
-        stack.set_byte_budget(entry_size * 3);
-        for i in 0..3 {
-            let (cmd, data) = sized_entry(1024, &format!("S{i}"));
-            stack.push_with_data(cmd, data);
-        }
-        assert_eq!(stack.rows_to_persist(PersistStack::Undo, None).len(), 3);
-
-        // A fourth push evicts S0.
-        let (cmd, data) = sized_entry(1024, "S3");
-        stack.push_with_data(cmd, data);
-        let rows = stack.rows_to_persist(PersistStack::Undo, None);
-        assert_eq!(rows.len(), 3);
-        assert!(
-            !rows.iter().any(|(cmd_json, ..)| cmd_json.contains("S0")),
-            "the evicted entry must not be written back"
-        );
-        for (i, (cmd_json, ..)) in rows.iter().enumerate() {
-            assert!(
-                cmd_json.contains(&format!("S{}", i + 1)),
-                "the survivors keep stack order, got {cmd_json} at {i}"
-            );
-        }
-    }
-
-    /// An undo pops the tail onto the redo stack, so the next save writes it on the redo
-    /// side and no longer on the undo side.
-    #[test]
-    fn undo_rows_to_persist_retires_a_popped_tail() {
-        let mut stack = UndoStack::new_with_limit(1000);
-        stack.set_byte_budget(64 * 1024 * 1024);
-        for i in 0..3 {
-            let (cmd, data) = sized_entry(64, &format!("S{i}"));
-            stack.push_with_data(cmd, data);
-        }
-
-        let popped = stack.pop_undo().expect("pop");
-        stack.push_redo(popped);
-
-        let undo_rows = stack.rows_to_persist(PersistStack::Undo, None);
-        assert_eq!(undo_rows.len(), 2, "the survivors are still written");
-        assert!(
-            !undo_rows
-                .iter()
-                .any(|(cmd_json, ..)| cmd_json.contains("S2")),
-            "the popped entry is no longer on the undo side"
-        );
-        // The redo side gained the entry.
-        assert_eq!(stack.rows_to_persist(PersistStack::Redo, None).len(), 1);
-    }
-
-    /// A count-limited project (local, or Disabled mode) persists a WINDOW over the tail
-    /// of the stack, and that window's start moves with every push - so those saves
-    /// rewrite it, exactly as they always did.
-    #[test]
-    fn undo_rows_to_persist_count_limit_writes_the_window() {
-        let mut stack = UndoStack::new_with_limit(1000);
-        for i in 0..10 {
-            let (cmd, data) = sized_entry(64, &format!("S{i}"));
-            stack.push_with_data(cmd, data);
-        }
-
-        let rows = stack.rows_to_persist(PersistStack::Undo, Some(3));
-        assert_eq!(rows.len(), 3, "only the last 3 entries are persisted");
-        for (i, (cmd_json, ..)) in rows.iter().enumerate() {
-            assert!(
-                cmd_json.contains(&format!("S{}", i + 7)),
-                "the window is the TAIL, in order, got {cmd_json} at {i}"
-            );
-        }
-    }
-
-    /// The next save after a load writes the loaded entries out in full - the rows on
-    /// disk are not the entries in memory (a load FILTERS and TRIMS), so the file is
-    /// rebuilt from memory rather than assumed to already match it.
-    #[test]
-    fn undo_rows_to_persist_after_load_writes_everything() {
-        let mut stack = UndoStack::new();
-        let entries: Vec<(String, String, Option<String>)> = (0..3)
-            .map(|i| {
-                UndoStack::serialize_entry_with_timestamp(&UndoEntry {
-                    command_bytes: None,
-                    command: test_create_section_command(&format!("S{i}")),
-                    undo_data: UndoData::InverseCommand(test_delete_section_command(i)),
-                    timestamp: None,
-                })
-                .expect("serialize")
-            })
-            .collect();
-        stack.load_from_persisted_with_timestamps(entries.clone(), vec![]);
-
-        assert_eq!(
-            stack.rows_to_persist(PersistStack::Undo, None),
-            entries,
-            "a load is followed by a full rewrite, not by a save that assumes the file \
-             already holds what memory does"
-        );
-    }
-
-    // === [#303] clear-on-push (spec items 4, 5, 11) ===
-
-    /// [#303] The stack orders itself: a new entry never lands at or below the one under
-    /// it, whatever the wall clock says.
-    ///
-    /// `drop_entries_up_to` uses `partition_point`, which needs the stamps sorted to mean
-    /// anything, and the push-time cut compares entries against a watermark. Both read a
-    /// stack whose order can otherwise be broken from outside: a chain step loads entries
-    /// stamped by the machine that authored them, and a local clock can be corrected
-    /// backwards mid-session.
-    #[test]
-    fn stamps_stay_strictly_increasing_against_a_clock_that_does_not() {
-        let mut stack = UndoStack::new();
-        let push = |stack: &mut UndoStack, i: u32| {
-            stack.push_with_data(
-                test_create_section_command(&format!("S{i}")),
-                UndoData::InverseCommand(test_delete_section_command(i)),
-            );
-        };
-
-        // An entry loaded from a peer whose clock runs a day fast.
-        push(&mut stack, 0);
-        let future = Utc::now() + chrono::Duration::days(1);
-        stack.undo_stack.back_mut().expect("seeded").timestamp = Some(future);
-
-        // Everything the user does now is stamped ABOVE it, even though `now` is a day
-        // behind. Without this, the watermark cut would classify their own work as
-        // inherited and drop it from the upload.
-        for i in 1..4 {
-            push(&mut stack, i);
-        }
-
-        // `undo_entries` yields most-recent FIRST, so reverse into stack order (oldest
-        // first) - the order the invariant is about and the one `partition_point` walks.
-        let mut stamps: Vec<_> = stack
-            .undo_entries()
-            .map(|e| e.timestamp.expect("stamped"))
-            .collect();
-        stamps.reverse();
-        assert!(
-            stamps.windows(2).all(|w| w[0] < w[1]),
-            "stamps must be strictly increasing in stack order, got {stamps:?}"
-        );
-        assert!(
-            stamps[1] > future,
-            "the user's first edit must sit above the peer's future-dated entry"
-        );
-        assert_eq!(
-            stack.newest_stamp(),
-            stamps.last().copied(),
-            "newest_stamp is the back, which the invariant makes the maximum"
-        );
-    }
-
-    /// [#303] The byte budget counts the COMMAND too, not just the undo data.
-    ///
-    /// `estimated_size` charged the command a flat `ENTRY_OVERHEAD`, but `Command::Batch`
-    /// and the `shots:` variants are unbounded and `rows_to_persist` writes that
-    /// `command_json` - and in Full mode ships it. So an entire import counted as 512
-    /// bytes against a 32 MiB ceiling whose own doc names Batch as the reason it exists.
-    #[test]
-    fn the_budget_counts_a_large_command_not_a_flat_overhead() {
-        let mut stack = UndoStack::new();
-        // One command carrying a survey's worth of shots, with NO undo payload - so
-        // anything the estimate reports above the flat overhead came from the command.
-        let shots: Vec<_> = (0..2_000)
-            .map(|_| ShotData {
-                azimuth_in: 45.0,
-                azimuth_out: 225.0,
-                length: 10.0,
-                depth_in: 5.0,
-                depth_out: 6.0,
-                ..Default::default()
-            })
-            .collect();
-        stack.push_with_data(
-            Command::CreateSection {
-                name: Some("Imported".to_string()),
-                surveyor: None,
-                date: None,
-                color: "#ff0000".to_string(),
-                direction: None,
-                shots,
-            },
-            UndoData::None,
-        );
-
-        let size = stack.estimated_undo_bytes();
-        assert!(
-            size > 100_000,
-            "a 2,000-shot command must count its own payload, got {size} bytes"
-        );
-    }
-
-    /// Restored entries deliberately retain the 512-byte command estimate. The undo
-    /// payload remains separately counted, so this approximation does not erase the
-    /// dominant term for snapshot-heavy history.
-    #[test]
-    fn restored_entries_use_the_documented_flat_command_estimate() {
-        let small = UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("S0"),
-            undo_data: UndoData::None,
-            timestamp: None,
-        };
-        assert_eq!(UndoStack::estimated_size(&small), 512);
-
-        let payload = UndoEntry {
-            undo_data: UndoData::ProjectSnapshot("x".repeat(2_048)),
-            ..small
-        };
-        assert_eq!(UndoStack::estimated_size(&payload), 2_048 + 512);
-    }
-
-    /// EVERY variant that owns a `previous_offsets` map charges for it.
-    ///
-    /// `PreviousValues` and `CreatedShotSnapshot` gained theirs late (#413,
-    /// finding 27) and were charged as if they had none. The map is the one
-    /// field on those two that grows with the SURVEY rather than with the edit -
-    /// the rigid connected set of the edited section - and a shot edit records
-    /// one per keystroke, so leaving it uncounted let a Full-mode history grow
-    /// past its budget while the estimate said it had not.
-    #[test]
-    fn the_estimate_counts_a_previous_offsets_map_on_the_two_variants_that_gained_one() {
-        let offsets: HashMap<SectionId, Option<(f64, f64)>> =
-            (0..4).map(|id| (id, Some((1.0, 2.0)))).collect();
-
-        let previous_values =
-            |previous_offsets: HashMap<SectionId, Option<(f64, f64)>>| UndoEntry {
-                command_bytes: None,
-                command: test_create_section_command("S0"),
-                undo_data: UndoData::PreviousValues {
-                    section_id: 0,
-                    shot_id: Some(1),
-                    shot_uuid: None,
-                    values_json: "x".repeat(64),
-                    previous_offsets,
-                },
-                timestamp: None,
-            };
-        assert_eq!(
-            UndoStack::estimated_size(&previous_values(HashMap::new())),
-            64 + 512
-        );
-        assert_eq!(
-            UndoStack::estimated_size(&previous_values(offsets.clone())),
-            64 + 512 + 4 * 64,
-            "a shot edit's recorded offsets are 64 bytes apiece, as on MergeInfo"
-        );
-
-        let created_shot = |previous_offsets: HashMap<SectionId, Option<(f64, f64)>>| {
-            let mut entry = created_shot_entry(Some("uuid"), 1);
-            if let UndoData::CreatedShotSnapshot {
-                previous_offsets: slot,
-                ..
-            } = &mut entry.undo_data
-            {
-                *slot = previous_offsets;
-            }
-            entry
-        };
-        assert_eq!(
-            UndoStack::estimated_size(&created_shot(HashMap::new())),
-            420 + 512
-        );
-        assert_eq!(
-            UndoStack::estimated_size(&created_shot(offsets)),
-            420 + 512 + 4 * 64,
-            "an insert's recorded offsets count on top of the shot itself"
-        );
-    }
-
-    /// [#303] A load whose stamps are not in time order is refused, not sorted.
-    ///
-    /// `drop_entries_up_to` finds the post-push cut with `partition_point`, which needs a
-    /// monotone predicate; over an unsorted stack it returns an arbitrary boundary and the
-    /// drain then deletes a wrong prefix. Sorting would fix the search and break the
-    /// meaning - stack order IS undo order - so a stack that cannot be trusted is dropped.
-    #[test]
-    fn a_load_with_out_of_order_stamps_is_dropped_rather_than_trusted() {
-        let now = Utc::now();
-        let rows: Vec<(String, String, Option<String>)> = [now + chrono::Duration::minutes(5), now]
-            .iter()
-            .enumerate()
-            .map(|(i, ts)| {
-                let entry = UndoEntry {
-                    command_bytes: None,
-                    command: test_create_section_command(&format!("S{i}")),
-                    undo_data: UndoData::InverseCommand(test_delete_section_command(
-                        u32::try_from(i).expect("small"),
-                    )),
-                    timestamp: Some(*ts),
-                };
-                UndoStack::serialize_entry_with_timestamp(&entry).expect("serializes")
-            })
-            .collect();
-
-        let mut stack = UndoStack::new();
-        stack.load_from_persisted_with_timestamps(rows, Vec::new());
-
-        assert!(
-            stack.is_empty(),
-            "a non-monotonic undo stack must be refused, not silently reordered"
-        );
-    }
-
-    /// The ordinary case is untouched: an in-order load keeps every entry.
-    #[test]
-    fn an_in_order_load_keeps_its_entries() {
-        let now = Utc::now();
-        let rows: Vec<(String, String, Option<String>)> = [now, now + chrono::Duration::minutes(5)]
-            .iter()
-            .enumerate()
-            .map(|(i, ts)| {
-                let entry = UndoEntry {
-                    command_bytes: None,
-                    command: test_create_section_command(&format!("S{i}")),
-                    undo_data: UndoData::InverseCommand(test_delete_section_command(
-                        u32::try_from(i).expect("small"),
-                    )),
-                    timestamp: Some(*ts),
-                };
-                UndoStack::serialize_entry_with_timestamp(&entry).expect("serializes")
-            })
-            .collect();
-
-        let mut stack = UndoStack::new();
-        stack.load_from_persisted_with_timestamps(rows, Vec::new());
-
-        assert_eq!(stack.len(), 2, "an in-order load must be kept intact");
-    }
-
-    /// [#303] The watermark is the SECOND floor, and clearing the entry beneath is not
-    /// enough to clear it.
-    ///
-    /// The shape that bit: a peer's clock runs a day fast, so a chain step loads rows
-    /// stamped across (T+1d-5min .. T+1d) and the watermark lands at T+1d. Undo back to
-    /// the OLDEST loaded row and edit: staying above that neighbour gives T+1d-5min+1ns,
-    /// five minutes UNDER the watermark - and `cut_inherited_undo_rows` deletes every row
-    /// at or below it, so the user's own entry never reaches the commit.
-    #[test]
-    fn a_new_entry_clears_the_inherited_watermark_even_from_deep_in_a_walk() {
-        let mut stack = UndoStack::new();
-        let watermark = Utc::now() + chrono::Duration::days(1);
-        let oldest_loaded = watermark - chrono::Duration::minutes(5);
-
-        // The stack as an Unwind leaves it: loaded rows, then undone back to the oldest,
-        // so the entry BENEATH a new push is the five-minutes-under one.
-        stack.push_with_data(
-            test_create_section_command("loaded"),
-            UndoData::InverseCommand(test_delete_section_command(0)),
-        );
-        stack.undo_stack.back_mut().expect("seeded").timestamp = Some(oldest_loaded);
-        stack.set_inherited_through(Some(watermark));
-
-        stack.push_with_data(
-            test_create_section_command("mine"),
-            UndoData::InverseCommand(test_delete_section_command(1)),
-        );
-
-        let mine = stack.newest_stamp().expect("stamped");
-        assert!(
-            mine > watermark,
-            "a new entry must sit ABOVE the watermark ({watermark:?}), got {mine:?} - at or \
-             below it the push cuts it as inherited history"
-        );
-    }
-
-    /// Without a watermark nothing changes: the clamp must not invent a floor.
-    #[test]
-    fn no_watermark_leaves_the_stamp_at_the_real_instant() {
-        let mut stack = UndoStack::new();
-        stack.set_inherited_through(None);
-        let before = Utc::now();
-        stack.push_with_data(
-            test_create_section_command("S0"),
-            UndoData::InverseCommand(test_delete_section_command(0)),
-        );
-        let after = Utc::now();
-        let stamp = stack.newest_stamp().expect("stamped");
-        assert!(
-            stamp >= before && stamp <= after,
-            "unexpected clamp: {stamp:?}"
-        );
-    }
-
-    /// A watermark already in the past is not a floor at all - the wall clock clears it.
-    #[test]
-    fn a_past_watermark_does_not_push_the_stamp_forward() {
-        let mut stack = UndoStack::new();
-        stack.set_inherited_through(Some(Utc::now() - chrono::Duration::days(1)));
-        let before = Utc::now();
-        stack.push_with_data(
-            test_create_section_command("S0"),
-            UndoData::InverseCommand(test_delete_section_command(0)),
-        );
-        let after = Utc::now();
-        let stamp = stack.newest_stamp().expect("stamped");
-        assert!(
-            stamp >= before && stamp <= after,
-            "unexpected clamp: {stamp:?}"
-        );
-    }
-
-    /// The ordinary case must keep telling the truth: with a sane clock the stamp IS the
-    /// wall-clock instant, so displayed times stay honest and the clamp is invisible.
-    #[test]
-    fn an_ordinary_push_is_stamped_at_the_real_instant() {
-        let mut stack = UndoStack::new();
-        let before = Utc::now();
-        stack.push_with_data(
-            test_create_section_command("S0"),
-            UndoData::InverseCommand(test_delete_section_command(0)),
-        );
-        let after = Utc::now();
-        let stamp = stack.newest_stamp().expect("stamped");
-        assert!(
-            stamp >= before && stamp <= after,
-            "expected the real instant, got {stamp:?} outside {before:?}..{after:?}"
-        );
-    }
-
-    /// Spec items 4 + 5: the push-start boundary. Entries captured by the push go (they
-    /// are on the server now, and keeping them would duplicate them in the next commit);
-    /// an edit that landed AFTER the snapshot was taken STAYS, because its dirty bit
-    /// stays too and the next push has to carry both the edit and its history.
-    #[test]
-    fn drop_entries_up_to_keeps_edits_that_landed_after_push_start() {
-        let mut stack = UndoStack::new();
-        let t =
-            |secs: i64| DateTime::from_timestamp(1_700_000_000 + secs, 0).expect("valid timestamp");
-
-        for (i, secs) in [0, 10, 20, 30].into_iter().enumerate() {
-            stack.push_with_data(
-                test_create_section_command(&format!("S{i}")),
-                UndoData::InverseCommand(test_delete_section_command(i as u32)),
-            );
-            // Overwrite the auto-assigned timestamp so the boundary is deterministic.
-            if let Some(entry) = stack.undo_stack.back_mut() {
-                entry.timestamp = Some(t(secs));
-            }
-        }
-        // A push that started at t=25: the first three entries are in its snapshot.
-        let dropped = stack.drop_entries_up_to(t(25));
-
-        assert_eq!(dropped, 3);
-        assert_eq!(stack.len(), 1, "the post-push-start edit survives");
-        let survivor = stack.peek_undo().expect("survivor");
-        match survivor {
-            Command::CreateSection { name, .. } => assert_eq!(*name, Some("S3".to_owned())),
-            other => panic!("expected S3, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn drop_entries_up_to_drops_the_entry_exactly_at_the_cutoff() {
-        let mut stack = UndoStack::new();
-        let t =
-            |secs: i64| DateTime::from_timestamp(1_700_000_000 + secs, 0).expect("valid timestamp");
-
-        for (i, secs) in [10, 20, 30].into_iter().enumerate() {
-            stack.push_with_data(
-                test_create_section_command(&format!("S{i}")),
-                UndoData::InverseCommand(test_delete_section_command(i as u32)),
-            );
-            stack.undo_stack.back_mut().unwrap().timestamp = Some(t(secs));
-        }
-
-        let dropped = stack.drop_entries_up_to(t(20));
-
-        assert_eq!(dropped, 2, "the entry exactly on the upload cutoff is gone");
-        assert_eq!(stack.len(), 1);
-        assert!(matches!(
-            stack.peek_undo(),
-            Some(Command::CreateSection { name: Some(name), .. }) if name == "S2"
-        ));
-    }
-
-    /// Spec item 11: a confirmed push clears the redo stack outright. Redo is never
-    /// uploaded, and a redo branch that replays onto a state the server has now
-    /// committed is the stale-replay hazard the whole design avoids.
-    #[test]
-    fn drop_entries_up_to_clears_redo_wholesale() {
-        let mut stack = UndoStack::new();
-        stack.push_with_data(
-            test_create_section_command("a"),
-            UndoData::InverseCommand(test_delete_section_command(1)),
-        );
-        let entry = stack.pop_undo().expect("pop");
-        stack.push_redo(entry);
-        assert!(stack.can_redo());
-
-        stack.drop_entries_up_to(Utc::now());
-
-        assert!(!stack.can_redo(), "redo goes wholesale on a confirmed push");
-        assert!(!stack.can_undo());
-    }
-
-    /// [#303] Un-timestamped entries are always a PREFIX of the undo stack - never a
-    /// stamped entry with a `None` behind it.
-    ///
-    /// `drop_entries_up_to` finds its boundary with `partition_point`, which is only
-    /// meaningful over a predicate that partitions: `timestamp.is_none_or(|ts| ts <=
-    /// cutoff)` must be true for a prefix and false thereafter, and a `None` sitting above
-    /// a stamped entry breaks that - `partition_point` would then return a boundary that
-    /// keeps rows it should cut, or cuts rows it should keep, with no error either way.
-    ///
-    /// It holds because of how entries get here, and this pins each leg: a legacy file is
-    /// uniformly unstamped (the load is the only source of `None`), every new entry is
-    /// stamped by `next_stamp` and appended at the BACK, redo returns entries to the back
-    /// in the order they left it, and both trims evict from the FRONT.
-    #[test]
-    fn untimestamped_entries_stay_a_prefix_of_the_undo_stack() {
-        /// True while no un-stamped entry sits above a stamped one.
-        fn none_timestamps_are_a_prefix(stack: &UndoStack) -> bool {
-            let first_stamped = stack
-                .undo_stack
-                .iter()
-                .position(|e| e.timestamp.is_some())
-                .unwrap_or(stack.undo_stack.len());
-            stack
-                .undo_stack
-                .iter()
-                .skip(first_stamped)
-                .all(|e| e.timestamp.is_some())
-        }
-
-        // A legacy file: every restored entry is un-stamped, so the prefix is the lot.
-        let mut stack = UndoStack::new_with_limit(4);
-        let legacy: Vec<_> = (0..3)
-            .map(|i| {
-                let entry = UndoEntry {
-                    command_bytes: None,
-                    command: test_create_section_command(&format!("legacy{i}")),
-                    undo_data: UndoData::InverseCommand(test_delete_section_command(i)),
-                    timestamp: None,
-                };
-                UndoStack::serialize_entry_with_timestamp(&entry).expect("serialize")
-            })
-            .collect();
-        stack.load_from_persisted_with_timestamps(legacy, vec![]);
-        assert!(stack.undo_entries().all(|e| e.timestamp.is_none()));
-        assert!(none_timestamps_are_a_prefix(&stack));
-
-        // A new edit is stamped and lands at the back, so the un-stamped rows stay below.
-        stack.push_with_data(
-            test_create_section_command("mine"),
-            UndoData::InverseCommand(test_delete_section_command(9)),
-        );
-        assert!(none_timestamps_are_a_prefix(&stack));
-
-        // Undo then redo: the stamped entry leaves the back and comes back to it, so the
-        // order is preserved rather than rebuilt.
-        let popped = stack.pop_undo().expect("undo the new edit");
-        assert!(none_timestamps_are_a_prefix(&stack));
-        stack.push_redo(popped);
-        let replayed = stack.pop_redo().expect("redo it");
-        stack.push_undo(replayed);
-        assert!(
-            none_timestamps_are_a_prefix(&stack),
-            "redo returns an entry to the BACK, so it cannot land beneath a legacy row"
-        );
-
-        // And a trim evicts from the FRONT, which can only ever shorten the prefix.
-        for i in 0..3 {
-            stack.push_with_data(
-                test_create_section_command(&format!("more{i}")),
-                UndoData::InverseCommand(test_delete_section_command(20 + i)),
-            );
-        }
-        assert_eq!(
-            stack.len(),
-            4,
-            "the count window trimmed the oldest entries"
-        );
-        assert!(none_timestamps_are_a_prefix(&stack));
-        assert!(
-            stack.undo_entries().all(|e| e.timestamp.is_some()),
-            "the evicted entries are the legacy ones at the front"
-        );
-    }
-
-    /// A legacy persisted entry carries no timestamp. It necessarily predates this
-    /// session's push, so it is dropped rather than kept forever.
-    #[test]
-    fn drop_entries_up_to_drops_untimestamped_legacy_entries() {
-        let mut stack = UndoStack::new();
-        stack.push_with_data(
-            test_create_section_command("legacy"),
-            UndoData::InverseCommand(test_delete_section_command(1)),
-        );
-        if let Some(entry) = stack.undo_stack.back_mut() {
-            entry.timestamp = None;
-        }
-
-        assert_eq!(stack.drop_entries_up_to(Utc::now()), 1);
-        assert!(stack.is_empty());
-    }
-
-    #[test]
-    fn test_undo_data_closure_info_serialization() {
-        let closure = LoopClosure {
-            id: 1,
-            station_a: StationRef::new(1, 0).into(),
-            station_b: StationRef::new(2, 3).into(),
-            path_length: 45.5,
-            misclosure_distance: 1.2,
-            error_percentage: 2.6,
-            horizontal_misclosure: 1.0,
-            vertical_misclosure: 0.7,
-            strategy: crate::models::ClosureStrategy::ProportionalByLength,
-            is_aligned: false,
-        };
-
-        let entry = UndoEntry {
-            command_bytes: None,
-            command: Command::CreateLoopClosure {
-                station_a: StationRef::new(1, 0),
-                station_b: StationRef::new(2, 3),
-                closure_strategy: crate::models::ClosureStrategy::ProportionalByLength,
-            },
-            undo_data: UndoData::ClosureInfo {
-                closure,
-                position: None,
-            },
-            timestamp: None,
-        };
-
-        // Serialize
-        let (cmd_json, undo_json) =
-            UndoStack::serialize_entry(&entry).expect("ClosureInfo should serialize");
-
-        // Deserialize
-        let restored = UndoStack::deserialize_entry(&cmd_json, &undo_json)
-            .expect("ClosureInfo should deserialize");
-
-        // Verify roundtrip
-        match &restored.undo_data {
-            UndoData::ClosureInfo {
-                closure: restored_closure,
-                ..
-            } => {
-                // Pure serialization roundtrip (no project / no reanchor): the
-                // transitional Index anchors survive verbatim, so compare keys directly.
-                assert_eq!(restored_closure.station_a, StationRef::new(1, 0).into());
-                assert_eq!(restored_closure.station_b, StationRef::new(2, 3).into());
-                assert!((restored_closure.path_length - 45.5).abs() < 1e-6);
-                assert!((restored_closure.misclosure_distance - 1.2).abs() < 1e-6);
-                assert!((restored_closure.error_percentage - 2.6).abs() < 1e-6);
-                assert!((restored_closure.horizontal_misclosure - 1.0).abs() < 1e-6);
-                assert!((restored_closure.vertical_misclosure - 0.7).abs() < 1e-6);
-            }
-            other => panic!("Expected ClosureInfo, got {}", other.variant_name()),
-        }
-
-        match &restored.command {
-            Command::CreateLoopClosure {
-                station_a,
-                station_b,
-                ..
-            } => {
-                assert_eq!(*station_a, StationRef::new(1, 0));
-                assert_eq!(*station_b, StationRef::new(2, 3));
-            }
-            _ => panic!("Expected CreateLoopClosure command"),
-        }
-    }
-
-    // The two tests below moved here from the persistence sqlite tests when
-    // persistence became a workspace member: they assert against `UndoStack`'s
-    // entry costing and (de)serialization, which that crate cannot see.
-
-    /// [#469] The default ceiling is DERIVED from the byte budget, and the derivation
-    /// only holds while a restored entry costs at least `ENTRY_OVERHEAD_BYTES`.
-    ///
-    /// That is what makes the cap lossless: past `budget / ENTRY_OVERHEAD_BYTES`
-    /// entries the byte trim necessarily evicts, so the rows the cap does not read are
-    /// rows the restore would have thrown away.
-    #[test]
-    fn the_default_history_load_ceiling_is_derived_from_the_byte_budget() {
-        // The DERIVATION, not the product: `budget == rows * overhead` only holds while
-        // the budget happens to divide evenly, and a budget that does not is still a
-        // sound ceiling (the truncating division rounds DOWN, which can only be safer).
-        assert_eq!(
-            MAX_PERSISTED_HISTORY_ROWS,
-            UNDO_BYTE_BUDGET_BYTES / ENTRY_OVERHEAD_BYTES,
-            "the load ceiling is the byte budget divided by the per-entry floor"
-        );
-        // The floor itself: a restored entry carries no `command_bytes`, so it is
-        // charged the overhead whatever its command was.
-        let restored = UndoStack::deserialize_entry_with_timestamp(
-            r#"{"type":"close_project"}"#,
-            r#""None""#,
-            None,
-        )
-        .unwrap();
-        assert!(restored.command_bytes.is_none());
-        assert!(
-            UndoStack::estimated_size(&restored) >= ENTRY_OVERHEAD_BYTES,
-            "a restored entry must cost at least the overhead the ceiling is derived from"
-        );
-        // ...and the same holds for the emptiest entry that can be constructed at all.
-        let bare = UndoEntry {
-            command_bytes: None,
-            command: Command::CloseProject,
-            undo_data: UndoData::None,
-            timestamp: None,
-        };
-        assert_eq!(UndoStack::estimated_size(&bare), ENTRY_OVERHEAD_BYTES);
-    }
-
-    #[test]
-    fn test_new_format_undo_history_survives_reload() {
-        use std::collections::HashMap;
-
-        use crate::models::{Project, SectionData, ShotUpdates};
-        use crate::persistence::sqlite::Database;
-        use tempfile::TempDir;
-
-        let temp_dir = TempDir::new().unwrap();
-        let path = temp_dir.path().join("new_format_undo.stalx");
-
-        let mut project = Project::new("New Undo".to_string(), None);
-        project.add_section(SectionData {
-            shots: vec![ShotData {
-                azimuth_in: 45.0,
-                azimuth_out: 225.0,
-                length: 2.0,
-                depth_in: 10.0,
-                depth_out: 11.0,
-                ..Default::default()
-            }],
-            ..Default::default()
-        });
-
-        let mut db = Database::open(&path).unwrap();
-        db.save_project(&project).unwrap();
-        let saved = db.load_project().unwrap();
-        let section_id = saved.sections[0].id;
-        let shot_id = saved.sections[0].shots[0].id;
-
-        // New-format entry: only the edited field is present (untouched nullable
-        // fields are omitted thanks to skip_serializing_if).
-        let prev_values = ShotUpdates {
-            comment: Some(Some("original".to_string())),
-            ..Default::default()
-        };
-        let values_json = serde_json::to_string(&prev_values).unwrap();
-        assert!(
-            !values_json.contains("left") && !values_json.contains("pitch_in"),
-            "untouched nullable fields must serialize as absent, got: {values_json}"
-        );
-        let entry = UndoEntry {
-            command_bytes: None,
-            command: Command::UpdateShot {
-                section_id,
-                shot_id,
-                updates: ShotUpdates {
-                    comment: Some(Some("edited".to_string())),
-                    ..Default::default()
-                },
-            },
-            undo_data: UndoData::PreviousValues {
-                section_id,
-                shot_id: Some(shot_id),
-                shot_uuid: None,
-                values_json,
-                previous_offsets: HashMap::new(),
-            },
-            timestamp: None,
-        };
-        let persisted = UndoStack::serialize_entry_with_timestamp(&entry).unwrap();
-        db.save_undo_stack_with_timestamps(vec![persisted]).unwrap();
-        drop(db);
-
-        // Reload: the v7-stamped file keeps its history.
-        let db = Database::open_existing(&path).unwrap();
-        let loaded = db.load_undo_stack_with_timestamps().unwrap();
-        assert_eq!(loaded.len(), 1, "new-format undo entry must survive reload");
-
-        let (_, cmd_json, undo_json, ts) = &loaded[0];
-        let restored =
-            UndoStack::deserialize_entry_with_timestamp(cmd_json, undo_json, ts.as_deref())
-                .unwrap();
-        match &restored.undo_data {
-            UndoData::PreviousValues { values_json, .. } => {
-                let prev: ShotUpdates = serde_json::from_str(values_json).unwrap();
-                // Exactly the edited field round-trips...
-                assert_eq!(prev.comment, Some(Some("original".to_string())));
-                // ...and untouched nullable fields stay untouched (None), so
-                // replaying this entry cannot clear them.
-                assert_eq!(prev.left, None);
-                assert_eq!(prev.pitch_in, None);
-                assert_eq!(prev.marker_index, None);
-                assert_eq!(prev.temperature, None);
-            }
-            other => panic!("Expected PreviousValues, got {}", other.variant_name()),
-        }
+        stack.push_undo(make_entry(5 * 1024 * 1024));
+        stack.push_redo(make_entry(5 * 1024 * 1024));
+        let h = stack.persisted_window(Some(20));
+        assert_eq!(h.undo.len(), 1);
+        assert_eq!(h.redo.len(), 1);
     }
 }

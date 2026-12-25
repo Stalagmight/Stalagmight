@@ -154,14 +154,18 @@ pub(crate) async fn fetch_tile_impl(
     let tile_cache = state.tile_cache();
     let tilemap_cache = state.tilemap_cache();
     let tile_fetch_stats = state.tile_fetch_stats();
-    let cache_config = state.get_config().cache;
+    let current_config = state.get_config();
+    let cache_config = current_config.cache;
+    let tile_provider =
+        crate::resolve_tile_provider(&provider, &current_config.map.custom_providers)?;
 
-    let provider_for_telemetry = provider.clone();
+    // A custom provider is counted as `custom`: its id is the user's.
+    let provider_for_telemetry = tile_provider.telemetry_name().to_string();
 
     // Run blocking I/O in a separate thread
     let result = tauri::async_runtime::spawn_blocking(move || {
         tile_fetch_impl(
-            &provider,
+            &tile_provider,
             z,
             y,
             x,
@@ -191,15 +195,12 @@ pub(crate) async fn fetch_tile_impl(
     Ok(data)
 }
 
-/// Get list of all registered tile providers with availability info.
-///
-/// Returns a Vec of TileProviderInfo structs from the static registry.
-/// Each entry includes provider metadata and a computed `available` flag
-/// indicating whether any required API key environment variable is set.
-/// No app state access needed - the registry is static.
+/// Every tile provider the map can use: the built-in ones, then the user's
+/// `map.custom_providers`, each with an `available` flag (and the `problem`
+/// when it is not). Never carries a URL template or a key.
 #[tauri::command]
-pub fn get_tile_providers() -> Vec<crate::tile_providers::TileProviderInfo> {
-    crate::tile_providers::get_all_provider_info()
+pub fn get_tile_providers(state: State<AppState>) -> Vec<crate::tile_providers::TileProviderInfo> {
+    crate::tile_providers::get_all_provider_info(&state.get_config().map.custom_providers)
 }
 
 /// Get the attribution a tile provider's imagery must be displayed with.
@@ -211,10 +212,17 @@ pub fn get_tile_providers() -> Vec<crate::tile_providers::TileProviderInfo> {
 /// without any, so there is no error path for the UI to fumble.
 #[tauri::command]
 pub async fn get_tile_attribution(
+    state: State<'_, AppState>,
     provider: String,
 ) -> Result<crate::tile_attribution::TileAttribution, String> {
+    let custom = state.get_config().map.custom_providers;
+    let Some(resolved) = crate::tile_providers::resolve(&provider, &custom) else {
+        return Ok(crate::tile_attribution::unknown_provider_attribution(
+            &provider,
+        ));
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        crate::tile_attribution::get_attribution(&provider)
+        crate::tile_attribution::get_attribution(&resolved)
     })
     .await
     .map_err(|e| format!("Attribution task failed: {e}"))
@@ -263,25 +271,56 @@ pub(crate) fn get_tile_fetch_stats_impl(state: &AppState) -> TileFetchStatsRespo
 
 /// Check network connectivity status.
 ///
-/// Performs a lightweight connectivity check by attempting to reach a known endpoint.
-/// Returns true if the network is reachable (regardless of HTTP status code),
-/// false only for transport errors (DNS failure, connection refused, timeout).
+/// Performs a lightweight connectivity check by attempting to reach the
+/// selected imagery provider's host. Returns true if the network is reachable
+/// (regardless of HTTP status code), false only for transport errors (DNS
+/// failure, connection refused, timeout).
 ///
 /// Note: This is a blocking operation with a short timeout. It's designed for
 /// periodic status checks, not high-frequency polling.
 #[tauri::command]
-pub async fn get_network_status() -> bool {
+pub async fn get_network_status(state: State<'_, AppState>) -> Result<bool, String> {
+    let map = state.get_config().map;
+    let origin = match network_probe_origin(&map.satellite_provider, &map.custom_providers) {
+        Ok(origin) => origin,
+        Err(answer) => return Ok(answer),
+    };
     // Run blocking HTTP check off the main thread
-    tauri::async_runtime::spawn_blocking(get_network_status_impl)
-        .await
-        .unwrap_or(false)
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || get_network_status_impl(&origin))
+            .await
+            .unwrap_or(false),
+    )
 }
 
-pub(crate) fn get_network_status_impl() -> bool {
-    // Use a well-known, highly available endpoint for connectivity check.
-    // We use an ESRI endpoint since that's what our tile provider uses,
-    // which gives us provider-specific status rather than general internet.
-    const CHECK_URL: &str = "https://server.arcgisonline.com/ArcGIS/rest/services";
+/// The host the connectivity check asks: the selected provider's, so the
+/// indicator says whether THAT imagery can load. Only `scheme://host`, so no
+/// key ever travels with the probe. An id that does not resolve stands for the
+/// default provider, as loading the config makes it (`MapConfig::normalize`).
+///
+/// `Err` is the answer to give without asking anyone, as no other host stands
+/// in for the selected one:
+/// - `Err(true)` when the provider cannot fetch tiles at all (no Mapbox token
+///   in this build, a missing key): there is nothing to wait for, and no tile
+///   request will fail to put the app back offline.
+/// - `Err(false)` when its host cannot be read off the template: its tiles
+///   fail, so the app stays offline until one loads.
+pub(crate) fn network_probe_origin(
+    selected: &str,
+    custom: &[crate::config::CustomTileProviderConfig],
+) -> Result<String, bool> {
+    let provider = crate::tile_providers::resolve(selected, custom)
+        .or_else(|| {
+            crate::tile_providers::builtin(crate::tile_providers::DEFAULT_PROVIDER).cloned()
+        })
+        .ok_or(true)?;
+    if !provider.available() {
+        return Err(true);
+    }
+    provider.endpoint_origin().ok_or(false)
+}
+
+pub(crate) fn get_network_status_impl(check_url: &str) -> bool {
     const TIMEOUT: Duration = Duration::from_secs(5);
 
     let agent = ureq::Agent::config_builder()
@@ -290,7 +329,7 @@ pub(crate) fn get_network_status_impl() -> bool {
         .new_agent();
 
     // HEAD request is lightweight - we only care about reachability
-    match agent.head(CHECK_URL).call() {
+    match agent.head(check_url).call() {
         Ok(_) => {
             // Any successful response means network is reachable
             true
@@ -313,6 +352,132 @@ pub(crate) fn get_network_status_impl() -> bool {
             );
             false
         }
+    }
+}
+
+/// What a provider test (Settings > Map providers > Test) found.
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct TileProviderTestResult {
+    /// `true` when a PNG or JPEG tile came back.
+    pub ok: bool,
+    /// Stable code for the UI's message: `ok`, a `CustomProviderProblem` code,
+    /// `denied` (401/403), `not_found` (404), `rate_limited` (429),
+    /// `http_error`, `unreachable` or `not_image`.
+    pub code: String,
+    /// The HTTP status, when the server answered with one.
+    pub status: Option<u16>,
+    /// The tile that was asked for, so the UI can say where it looked.
+    pub z: u32,
+    pub x: u32,
+    pub y: u32,
+    /// The tile's bytes when `ok`, for the preview.
+    pub image: Option<Vec<u8>>,
+    /// Content type of `image`.
+    pub content_type: Option<String>,
+}
+
+/// The XYZ tile covering a WGS84 point at zoom `z` (Web Mercator).
+pub(crate) fn tile_for_point(latitude: f64, longitude: f64, z: u32) -> (u32, u32) {
+    let lat = if latitude.is_finite() {
+        latitude.clamp(-85.0511, 85.0511)
+    } else {
+        0.0
+    };
+    let lon = if longitude.is_finite() {
+        longitude.clamp(-180.0, 179.9999)
+    } else {
+        0.0
+    };
+    let n = f64::from(1u32 << z.min(30));
+    let x = ((lon + 180.0) / 360.0 * n).floor();
+    let lat_rad = lat.to_radians();
+    let y = ((1.0 - (lat_rad.tan() + 1.0 / lat_rad.cos()).ln() / std::f64::consts::PI) / 2.0 * n)
+        .floor();
+    let max = n - 1.0;
+    (x.clamp(0.0, max) as u32, y.clamp(0.0, max) as u32)
+}
+
+/// Zoom a provider test asks for: close enough to show real detail, inside the
+/// range the provider says it serves.
+const TEST_TILE_ZOOM: u32 = 15;
+
+/// Fetch one tile from a provider definition that has NOT been saved yet, so
+/// the Add/Edit form can say whether the URL and key work before the user
+/// switches the map to it. Nothing is cached and the tile counters are not
+/// touched: this is a check, not imagery use.
+#[tauri::command]
+pub async fn test_tile_provider(
+    provider: crate::config::CustomTileProviderConfig,
+    latitude: f64,
+    longitude: f64,
+) -> Result<TileProviderTestResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        test_tile_provider_with_fetcher(&provider, latitude, longitude, |p, z, y, x| {
+            crate::fetch_tile_from_network(p, z, y, x, None, None)
+        })
+    })
+    .await
+    .map_err(|e| format!("Provider test task failed: {e}"))
+}
+
+pub(crate) fn test_tile_provider_with_fetcher<F>(
+    entry: &crate::config::CustomTileProviderConfig,
+    latitude: f64,
+    longitude: f64,
+    fetch: F,
+) -> TileProviderTestResult
+where
+    F: FnOnce(
+        &crate::tile_providers::TileProvider,
+        u32,
+        u32,
+        u32,
+    ) -> Result<crate::TileFetchResponse, crate::TileFetchError>,
+{
+    // The same cleaning a save applies, so the test checks what would be saved.
+    let mut cleaned = vec![entry.clone()];
+    crate::config::normalize_custom_providers(&mut cleaned);
+    let provider = cleaned.first().map_or_else(
+        || crate::tile_providers::from_custom(entry),
+        crate::tile_providers::from_custom,
+    );
+    let z = TEST_TILE_ZOOM.clamp(provider.min_zoom, provider.max_zoom.max(provider.min_zoom));
+    let (x, y) = tile_for_point(latitude, longitude, z);
+    let result = |ok: bool, code: &str, status: Option<u16>| TileProviderTestResult {
+        ok,
+        code: code.to_string(),
+        status,
+        z,
+        x,
+        y,
+        image: None,
+        content_type: None,
+    };
+    if let Some(problem) = provider.problem {
+        return result(false, problem, None);
+    }
+    match fetch(&provider, z, y, x) {
+        Ok(crate::TileFetchResponse::Fetched(tile)) => {
+            // A 200 can still be an HTML or JSON error page, and the tile path
+            // only handles PNG and JPEG: decode it, as the overzoom path would.
+            if image::load_from_memory(&tile.data).is_err() {
+                return result(false, "not_image", Some(200));
+            }
+            TileProviderTestResult {
+                image: Some(tile.data),
+                content_type: Some(tile.content_type),
+                ..result(true, "ok", Some(200))
+            }
+        }
+        // Only reachable with a validator, which a test never sends.
+        Ok(crate::TileFetchResponse::NotModified { .. }) => result(false, "http_error", Some(304)),
+        Err(e) => match e.status_code() {
+            None => result(false, "unreachable", None),
+            Some(401 | 403) => result(false, "denied", e.status_code()),
+            Some(404) => result(false, "not_found", e.status_code()),
+            Some(429) => result(false, "rate_limited", e.status_code()),
+            Some(_) => result(false, "http_error", e.status_code()),
+        },
     }
 }
 
@@ -360,28 +525,138 @@ mod tests {
     // in the Playwright and agent-harness tiers.
 
     #[test]
-    fn test_get_tile_providers_command() {
-        let providers = get_tile_providers();
-        assert!(!providers.is_empty());
-        let esri = providers.iter().find(|p| p.name == "esri");
-        assert!(esri.is_some());
-        assert!(esri.unwrap().available);
+    fn the_network_probe_asks_the_selected_providers_host_only() {
+        let custom = vec![crate::config::CustomTileProviderConfig {
+            id: "custom-a".to_string(),
+            name: "Imagery".to_string(),
+            url_template: "https://tiles.example.com/{z}/{x}/{y}?k={api_key}".to_string(),
+            api_key: "<your_api_key_here>".to_string(),
+            attribution: String::new(),
+            tile_size: 256,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        }];
+        assert_eq!(
+            network_probe_origin("custom-a", &custom),
+            Ok("https://tiles.example.com".to_string())
+        );
+        // Mapbox is asked only by a build that can fetch from it: a build
+        // without a token sends nothing there.
+        let mapbox = if crate::tile_providers::mapbox_access_token().is_some() {
+            Ok("https://api.mapbox.com".to_string())
+        } else {
+            Err(true)
+        };
+        assert_eq!(network_probe_origin("mapbox", &custom), mapbox);
+        // An id that does not resolve stands for the default, as on load.
+        assert_eq!(network_probe_origin("esri", &[]), mapbox);
+        assert_eq!(network_probe_origin("custom-gone", &[]), mapbox);
+
+        let mut needs_key = custom.clone();
+        needs_key[0].api_key = String::new();
+        assert_eq!(network_probe_origin("custom-a", &needs_key), Err(true));
+        let mut templated_host = custom;
+        templated_host[0].url_template =
+            "https://{s}.tiles.example.com/{z}/{x}/{y}?k={api_key}".to_string();
+        assert_eq!(
+            network_probe_origin("custom-a", &templated_host),
+            Err(false)
+        );
     }
 
     #[test]
-    fn test_get_tile_providers_serializes_correctly() {
-        let providers = get_tile_providers();
-        let json = serde_json::to_value(&providers).unwrap();
-        let arr = json.as_array().unwrap();
-        assert!(!arr.is_empty());
-        // Verify expected fields exist in the response
-        let esri = arr.iter().find(|v| v["name"] == "esri").unwrap();
-        assert!(esri.get("available").is_some());
-        assert!(esri.get("display_label").is_some());
-        assert!(esri.get("url_template").is_some());
-        assert!(esri.get("attribution").is_some());
-        assert!(esri.get("tile_size").is_some());
-        assert!(esri.get("min_zoom").is_some());
-        assert!(esri.get("max_zoom").is_some());
+    fn tile_for_point_matches_the_slippy_map_formula() {
+        // Key West at z15 (the default GPS origin).
+        assert_eq!(tile_for_point(24.55, -81.78, 15), (8940, 14077));
+        assert_eq!(tile_for_point(0.0, 0.0, 1), (1, 1));
+        assert_eq!(tile_for_point(90.0, -180.0, 2), (0, 0));
+        assert_eq!(tile_for_point(-90.0, 180.0, 2), (3, 3));
+        assert_eq!(tile_for_point(f64::NAN, f64::INFINITY, 3), (4, 4));
+    }
+
+    fn test_entry(url: &str) -> crate::config::CustomTileProviderConfig {
+        crate::config::CustomTileProviderConfig {
+            id: "custom-t".to_string(),
+            name: "Test".to_string(),
+            url_template: url.to_string(),
+            api_key: String::new(),
+            attribution: String::new(),
+            tile_size: 256,
+            min_zoom: 0,
+            max_zoom: 12,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        }
+    }
+
+    fn png_bytes() -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([10, 20, 30]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn a_provider_test_reports_an_incomplete_entry_without_fetching() {
+        let entry = test_entry("https://t.example.com/{z}/{x}");
+        let fetched = std::cell::Cell::new(false);
+        let result = test_tile_provider_with_fetcher(&entry, 0.0, 0.0, |_, _, _, _| {
+            fetched.set(true);
+            Err(crate::TileFetchError::for_test(Some(500)))
+        });
+        assert!(!fetched.get(), "an incomplete entry must not be fetched");
+        assert!(!result.ok);
+        assert_eq!(result.code, "missing_placeholders");
+    }
+
+    #[test]
+    fn a_provider_test_returns_the_tile_and_clamps_the_zoom() {
+        let entry = test_entry("https://t.example.com/{z}/{x}/{y}.png");
+        let bytes = png_bytes();
+        let served = bytes.clone();
+        let result = test_tile_provider_with_fetcher(&entry, 24.55, -81.78, move |_, z, _, _| {
+            assert_eq!(z, 12, "15 is past this provider's max_zoom");
+            Ok(crate::TileFetchResponse::Fetched(
+                crate::FetchedTile::for_test(served, "image/png"),
+            ))
+        });
+        assert!(result.ok);
+        assert_eq!(result.code, "ok");
+        assert_eq!(result.z, 12);
+        assert_eq!(result.image.as_deref(), Some(bytes.as_slice()));
+    }
+
+    #[test]
+    fn a_provider_test_names_what_went_wrong() {
+        let entry = test_entry("https://t.example.com/{z}/{x}/{y}.png");
+        let html = test_tile_provider_with_fetcher(&entry, 0.0, 0.0, |_, _, _, _| {
+            Ok(crate::TileFetchResponse::Fetched(
+                crate::FetchedTile::for_test(b"<html>sign in</html>".to_vec(), "image/jpeg"),
+            ))
+        });
+        assert_eq!(html.code, "not_image");
+        for (status, code) in [
+            (Some(401), "denied"),
+            (Some(403), "denied"),
+            (Some(404), "not_found"),
+            (Some(429), "rate_limited"),
+            (Some(500), "http_error"),
+            (None, "unreachable"),
+        ] {
+            let result = test_tile_provider_with_fetcher(&entry, 0.0, 0.0, |_, _, _, _| {
+                Err(crate::TileFetchError::for_test(status))
+            });
+            assert!(!result.ok);
+            assert_eq!(result.code, code, "{status:?}");
+            assert_eq!(result.status, status);
+        }
     }
 }

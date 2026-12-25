@@ -1,23 +1,36 @@
 import { useState, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { findLineById } from '../../utils/findStation';
 import { getErrorMessage } from '../../utils/ipc';
 import { normalizeAzimuth } from '../../utils/azimuth';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
+import { useProse } from '../../hooks/useProse';
+import { Prose } from '../common/Prose';
 
 export default function EditShotDialog() {
-  const { closeDialog, dialogData } = useUIStore();
-  const { updateShot, project, isShotFrozen } = useProjectStore();
+  const { closeDialog, dialogData } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData })),
+  );
+  const { updateShot, project } = useProjectStore(
+    useShallow((s) => ({
+      updateShot: s.updateShot,
+      project: s.project,
+    })),
+  );
+  // The shot the caption names, as a prose pill (RS-PROSE), like Draw Shot's `From:`.
+  const prose = useProse();
 
-  const sectionId = dialogData.sectionId as number | undefined;
+  const lineId = dialogData.lineId as number | undefined;
   const shotId = dialogData.shotId as number | undefined;
 
-  const section = project?.sections.find((s) => s.id === sectionId);
-  const shot = section?.shots.find((s) => s.id === shotId);
-  const shotIndex = section?.shots.findIndex((s) => s.id === shotId) ?? -1;
-  const frozen = sectionId !== undefined && shotIndex >= 0 && isShotFrozen(sectionId, shotIndex);
+  const line = findLineById(project?.lines, lineId);
+  const shot = line?.shots.find((s) => s.id === shotId);
+  const shotIndex = line?.shots.findIndex((s) => s.id === shotId) ?? -1;
+  const frozen = useProjectStore((s) => lineId !== undefined && shotIndex >= 0 && s.isShotFrozen(lineId, shotIndex));
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,7 +90,7 @@ export default function EditShotDialog() {
   };
 
   const handleSave = async () => {
-    if (sectionId === undefined || shotId === undefined) return;
+    if (lineId === undefined || shotId === undefined) return;
 
     if (!validateForm()) return;
 
@@ -85,7 +98,7 @@ export default function EditShotDialog() {
     setError(null);
 
     try {
-      const result = await updateShot(sectionId, shotId, {
+      const result = await updateShot(lineId, shotId, {
         azimuth_in: normalizeAzimuth(parseFloat(azimuthIn)),
         azimuth_out: normalizeAzimuth(parseFloat(azimuthOut)),
         length: parseFloat(length),
@@ -157,8 +170,8 @@ export default function EditShotDialog() {
           </div>
         )}
 
-        <div className="text-sm text-text-secondary">
-          Section: {section?.name ?? `Section ${sectionId}`} | Shot ID: {shotId}
+        <div className="text-sm text-text-secondary" data-testid="edit-shot-identity">
+          {lineId !== undefined && shotIndex >= 0 ? <Prose text={prose.shotAt(lineId, shotIndex, true)} /> : null}
         </div>
 
         {frozen && (

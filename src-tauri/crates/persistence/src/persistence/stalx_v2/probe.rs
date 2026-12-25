@@ -1,0 +1,405 @@
+//! The cheap header read: the sniff, and the header members (`summary`,
+//! `project`, `speleodb`, `local`, ...), read without decoding the survey
+//! body. For Recents, the foreign-copy probe, logout's forget-recents, the
+//! cached-copies listing and every other link reader (plan 6.1).
+//!
+//! By contract (`docs/file-format.md` section 4, enforced by `decode.rs`),
+//! every known header member (`format` through `local`) must appear before
+//! the first survey body member (`sections` onwards). [`probe_bytes`] and
+//! [`probe_path`] therefore stop at the first body member unconditionally,
+//! keeping prefix probing O(header) while closing post-body header smuggling
+//! (H7). Duplicate or malformed top-level header members fail closed
+//! immediately without leaking partial fields or amplifying reads (SEC-01 /
+//! DOS-06).
+
+use std::fmt;
+use std::io::Read as _;
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+use serde::de::{self, DeserializeSeed, Deserializer as _, IgnoredAny, MapAccess, Visitor};
+use serde_json::value::RawValue;
+
+use super::decode::{sniff_detail, Sniffed};
+use super::decode_meta::read_local;
+use super::scan::{members, Key, MAX_SMALL_MEMBERS};
+use super::summary::Summary;
+use super::tokens;
+use super::types::{CountLimits, LocalState, SpeleoDbLink};
+use super::write::parse_time;
+
+/// Maximum length in bytes of a single feature slug in `requires` (H4).
+const MAX_FEATURE_NAME_BYTES: usize = 256;
+
+/// What a file is, from its first bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// A legacy SQLite `.stalx` (read its header through the legacy reader).
+    Legacy,
+    /// A version 2 (or newer) JSON `.stalx`.
+    V2,
+    /// Not a Stalagmight project (or too short to tell).
+    Unknown,
+}
+
+/// Sniff the first bytes (plan 6.1).
+pub fn sniff(bytes: &[u8]) -> Format {
+    match sniff_detail(bytes) {
+        Sniffed::Legacy => Format::Legacy,
+        Sniffed::V2(_) => Format::V2,
+        Sniffed::ByteOrderMark | Sniffed::Incomplete(_) | Sniffed::NotStalx => Format::Unknown,
+    }
+}
+
+/// The `project` member, as the header read gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectInfo {
+    pub name: String,
+    pub location: Option<String>,
+    pub created: Option<DateTime<Utc>>,
+    pub modified: Option<DateTime<Utc>>,
+}
+
+/// The cheap header of a file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Header {
+    pub format: Format,
+    /// The major version, when the bytes reach it.
+    pub version: Option<u64>,
+    pub requires: Vec<String>,
+    pub generator: Option<String>,
+    pub summary: Option<Summary>,
+    pub project: Option<ProjectInfo>,
+    pub speleodb: Option<SpeleoDbLink>,
+    pub local: Option<LocalState>,
+    /// Every header member the file has was seen: the read reached the first
+    /// survey body member (`sections` onwards) or the end of the file without
+    /// hitting a malformed or duplicate header member.
+    pub complete: bool,
+}
+
+impl Header {
+    fn empty(format: Format) -> Self {
+        Self {
+            format,
+            version: None,
+            requires: Vec::new(),
+            generator: None,
+            summary: None,
+            project: None,
+            speleodb: None,
+            local: None,
+            complete: false,
+        }
+    }
+}
+
+/// Tri-state result of probing a byte buffer: lets [`probe_path_with`] tell
+/// truncation (`NeedMore`) apart from a fatal header defect (`Fatal`, e.g.
+/// duplicate top-level key or malformed `speleodb`/`requires`) so it never
+/// loops up to 256 MiB or leaks partial fields (H7 / DOS-06 / SEC-01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbeStatus {
+    Complete,
+    NeedMore,
+    Fatal,
+}
+
+/// The header of the bytes given, which may be only a prefix of the file.
+/// Never fails: what cannot be read is left unset. Stops at the first body
+/// member (`docs/file-format.md` section 4).
+pub fn probe_bytes(bytes: &[u8]) -> Header {
+    probe_bytes_status(bytes).0
+}
+
+fn probe_bytes_status(bytes: &[u8]) -> (Header, ProbeStatus) {
+    let format = sniff(bytes);
+    let mut header = Header::empty(format);
+    if format != Format::V2 {
+        return (header, ProbeStatus::Complete);
+    }
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let mut complete = false;
+    let mut fatal = false;
+    let result = de.deserialize_map(HeaderVisitor {
+        header: &mut header,
+        complete: &mut complete,
+        fatal: &mut fatal,
+        seen_keys: std::collections::HashSet::new(),
+    });
+    if fatal {
+        return (Header::empty(format), ProbeStatus::Fatal);
+    }
+    if complete || result.is_ok() {
+        header.complete = true;
+        return (header, ProbeStatus::Complete);
+    }
+    // Distinguish genuine EOF truncation from an unrecoverable syntax error
+    // inside the prefix so `probe_path_with` never loops up to 256 MiB on a
+    // corrupted header.
+    let status = match result {
+        Err(e) if e.is_eof() => ProbeStatus::NeedMore,
+        Err(_) => {
+            return (Header::empty(format), ProbeStatus::Fatal);
+        }
+        Ok(()) => ProbeStatus::Complete,
+    };
+    (header, status)
+}
+
+/// The header of the file at `path`, reading as few bytes as it can (64 KiB
+/// first, doubling while the header is not complete, up to the decoder's
+/// size cap). Because every header member precedes the survey body
+/// (`docs/file-format.md` section 4), any valid file is read from its header
+/// prefix alone.
+pub fn probe_path(path: &Path) -> std::io::Result<Header> {
+    probe_path_with(path).map(|(header, _)| header)
+}
+
+/// [`probe_path`], with how many bytes of the file it read.
+#[cfg(test)]
+pub(super) fn probe_path_counting(path: &Path) -> std::io::Result<(Header, usize)> {
+    probe_path_with(path)
+}
+
+/// Display-only listing probe (Recents). Identical to [`probe_path`] now that
+/// header-before-body is enforced by both spec and decoder.
+pub fn probe_path_listing(path: &Path) -> std::io::Result<Header> {
+    probe_path(path)
+}
+
+/// The header, and how many bytes of the file the read took.
+fn probe_path_with(path: &Path) -> std::io::Result<(Header, usize)> {
+    const FIRST: usize = 64 * 1024;
+    // The decoder's own cap: a larger file opens nowhere.
+    const MOST: usize = super::MAX_V2_FILE_BYTES as usize;
+    let mut file = std::fs::File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let initial_cap = usize::try_from(file_len)
+        .unwrap_or(FIRST)
+        .min(FIRST)
+        .saturating_add(1);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    let mut want = FIRST;
+    loop {
+        let have = bytes.len();
+        let read = (&mut file)
+            .take((want - have) as u64)
+            .read_to_end(&mut bytes)?;
+        let (header, status) = probe_bytes_status(&bytes);
+        let at_end = read < want - have;
+        // A version 2 file over the decoder's cap opens nowhere: stop after
+        // the first chunk instead of doubling up to 256 MiB only for the
+        // capped reader to refuse it immediately.
+        let oversized_v2 = header.format == Format::V2 && file_len > super::MAX_V2_FILE_BYTES;
+        if status != ProbeStatus::NeedMore
+            || at_end
+            || want >= MOST
+            || header.format != Format::V2
+            || oversized_v2
+        {
+            return Ok((header, bytes.len()));
+        }
+        want = want.saturating_mul(2).min(MOST);
+    }
+}
+
+/// Members after which the header is over (`docs/file-format.md` section 4).
+const BODY: [&str; 10] = [
+    "sections",
+    "stations",
+    "lines",
+    "datums",
+    "placements",
+    "closures",
+    "ignored_warnings",
+    "imports",
+    "history",
+    "end",
+];
+
+struct HeaderVisitor<'h, 'b> {
+    header: &'h mut Header,
+    complete: &'h mut bool,
+    fatal: &'h mut bool,
+    /// Every top-level key met so far, to fail closed on duplicate keys (SEC-01).
+    seen_keys: std::collections::HashSet<std::borrow::Cow<'b, str>>,
+}
+
+impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a stalx file")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<Key<'de>>()? {
+            let key = key.0;
+            if self.seen_keys.len() >= MAX_SMALL_MEMBERS || !self.seen_keys.insert(key.clone()) {
+                *self.fatal = true;
+                return Err(de::Error::custom("duplicate or excessive top-level keys"));
+            }
+            if BODY.contains(&key.as_ref()) {
+                // Header-before-body contract (H7): any known header member
+                // appearing after this point is rejected by `decode.rs`, so
+                // the header is complete right here.
+                *self.complete = true;
+                return Err(de::Error::custom("header complete"));
+            }
+            match key.as_ref() {
+                "version" => {
+                    let raw: &RawValue = map.next_value()?;
+                    self.header.version = serde_json::from_str(raw.get()).ok();
+                }
+                "requires" => {
+                    let raw: &RawValue = map.next_value()?;
+                    match capped_feature_names(raw.get(), CountLimits::default().preserved) {
+                        Ok(list) => {
+                            self.header.requires = list;
+                        }
+                        Err(_) => {
+                            *self.fatal = true;
+                            return Err(de::Error::custom("invalid or oversized requires"));
+                        }
+                    }
+                }
+                "generator" => {
+                    let raw: &RawValue = map.next_value()?;
+                    self.header.generator = serde_json::from_str(raw.get()).ok();
+                }
+                "summary" => {
+                    let raw: &RawValue = map.next_value()?;
+                    self.header.summary = Summary::read(raw.get());
+                }
+                "project" => {
+                    let raw: &RawValue = map.next_value()?;
+                    self.header.project = project_info(raw.get());
+                }
+                "speleodb" => {
+                    let raw: &RawValue = map.next_value()?;
+                    match speleodb(raw.get()) {
+                        Some(link) => self.header.speleodb = Some(link),
+                        None => {
+                            // Fail closed on malformed/duplicate-key `speleodb` (H7).
+                            *self.fatal = true;
+                            return Err(de::Error::custom("invalid speleodb member"));
+                        }
+                    }
+                }
+                "local" => {
+                    let raw: &RawValue = map.next_value()?;
+                    self.header.local = Some(read_local(raw, &CountLimits::default()).0);
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for HeaderVisitor<'_, 'de> {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+/// Parse a `requires` feature-name JSON array, rejecting non-strings,
+/// oversized arrays (> `max`), and oversized feature names
+/// (> `MAX_FEATURE_NAME_BYTES`, H4).
+pub(super) fn capped_feature_names(text: &str, max: usize) -> Result<Vec<String>, String> {
+    let list = capped_strings(text, max)?;
+    if list.iter().any(|s| s.len() > MAX_FEATURE_NAME_BYTES) {
+        return Err(format!(
+            "feature name exceeds {MAX_FEATURE_NAME_BYTES} bytes"
+        ));
+    }
+    Ok(list)
+}
+
+/// Parse a JSON string array with an element cap, stopping before allocating
+/// unbounded `Vec<String>` on crafted `requires` lists (ROBUST-07 / SEC-04).
+pub(super) fn capped_strings(text: &str, max: usize) -> Result<Vec<String>, String> {
+    struct Capped(usize);
+    impl<'de> Visitor<'de> for Capped {
+        type Value = Vec<String>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a string array")
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(s) = seq.next_element::<String>()? {
+                if out.len() >= self.0 {
+                    return Err(de::Error::custom(format!("more than {} entries", self.0)));
+                }
+                out.push(s);
+            }
+            Ok(out)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(text);
+    let out = de.deserialize_seq(Capped(max)).map_err(|e| e.to_string())?;
+    de.end().map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+fn project_info(text: &str) -> Option<ProjectInfo> {
+    let mut info = ProjectInfo {
+        name: String::new(),
+        location: None,
+        created: None,
+        modified: None,
+    };
+    let mut named = false;
+    for (key, value) in members(text, MAX_SMALL_MEMBERS).ok()? {
+        let raw = value.get();
+        match key.as_ref() {
+            "name" => {
+                info.name = serde_json::from_str(raw).ok()?;
+                named = true;
+            }
+            "location" => info.location = serde_json::from_str(raw).ok(),
+            "created" => info.created = time(raw),
+            "modified" => info.modified = time(raw),
+            _ => {}
+        }
+    }
+    named.then_some(info)
+}
+
+fn time(raw: &str) -> Option<DateTime<Utc>> {
+    serde_json::from_str::<String>(raw)
+        .ok()
+        .and_then(|t| parse_time(&t))
+}
+
+fn speleodb(text: &str) -> Option<SpeleoDbLink> {
+    let mut endpoint = None;
+    let mut project_id = None;
+    let mut project_name = None;
+    let mut undo_mode = None;
+    for (key, value) in members(text, MAX_SMALL_MEMBERS).ok()? {
+        let raw = value.get();
+        match key.as_ref() {
+            "endpoint" => endpoint = serde_json::from_str(raw).ok(),
+            "project" => project_id = serde_json::from_str(raw).ok(),
+            "name" => project_name = serde_json::from_str(raw).ok(),
+            "undo_mode" => {
+                undo_mode = serde_json::from_str::<String>(raw)
+                    .ok()
+                    .map(|t| tokens::parse_undo_mode(&t));
+            }
+            _ => {}
+        }
+    }
+    Some(SpeleoDbLink {
+        endpoint: endpoint?,
+        project_id: project_id?,
+        project_name: project_name?,
+        undo_mode,
+    })
+}

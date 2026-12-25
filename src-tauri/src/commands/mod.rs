@@ -1,5 +1,6 @@
 pub mod app_update;
 pub mod cache;
+pub mod cave_section;
 pub mod config;
 pub mod debug;
 pub mod dive_plan;
@@ -10,13 +11,13 @@ pub mod gas;
 pub mod history;
 pub mod import;
 pub mod launch;
+pub mod line;
 pub mod logging;
 pub mod memory;
 pub mod mnemo;
 pub mod project;
 pub mod raw_data;
 pub mod recovery;
-pub mod section;
 pub mod shot;
 pub mod speleodb;
 pub mod speleodb_cache;
@@ -38,7 +39,7 @@ mod app_contract_tests;
     clippy::float_cmp
 )]
 mod command_tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[expect(
     clippy::expect_used,
     reason = "test module: a failed setup step is the point"

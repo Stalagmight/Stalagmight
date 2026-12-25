@@ -8,7 +8,7 @@
  * (lines/circles): the same anchor-relative-mercator float32 positions +
  * per-glyph-quad-as-4-verts + `UNSIGNED_INT` indices, and the same single-writer
  * discipline ({@link emitLabel} is the one function that stamps a label's glyph
- * quads, mirroring `emitLineSection` / `emitStation`).
+ * quads, mirroring `emitLineShots` / `emitStation`).
  *
  * TWO STAGES:
  *  1. {@link buildLabelDescriptors} walks the SoA once and emits a
@@ -16,7 +16,7 @@
  *     (anchor-relative mercator, exactly the projection `features.ts` uses), the
  *     text + color (via the shared `labelText.ts` helpers -> parity), the
  *     decimation ordinal, and the static flag bits (reference / all-reference /
- *     first-in-section). Interaction flags (DIM / HIDE) default 0 here and are a
+ *     first-in-line). Interaction flags (DIM / HIDE) default 0 here and are a
  *     later phase's concern.
  *  2. {@link buildLabelBuffers} shapes each descriptor's text (`labelLayout.ts`)
  *     and stamps its glyph quads into one set of typed arrays.
@@ -30,7 +30,14 @@ import { type SurveyData, shotKindFromFlags } from '../../../../types/survey-dat
 import { metersToMapCoords } from '../../../../utils/coordinates';
 import { lngLatToMercator } from '../mercatorCoords';
 import { packCssColor, type Rgba8 } from './colorPack';
-import { buildStationLookup, computeStationAllReference, projectStationsRel } from './tessellate';
+import { buildStationLookup, computeStationAllReference, projectStationsRel, type StationRel } from './tessellate';
+import {
+  canonicalStationCommentReps,
+  commentOwnerKeyForStation,
+  junctionSlots,
+  mergedStationLabels,
+  shownStationIdAt,
+} from './labelMergeGroups';
 import { LABEL_KIND, LABEL_FLAG, type LabelKind } from './labelShaders';
 import { shapeLabel, type ShapedLabel, type ShapeCache } from './labelLayout';
 import type { GlyphAtlas } from './glyphAtlas';
@@ -62,11 +69,11 @@ import {
   formatShotLabel,
   formatStationLabel,
   formatStationNameLabel,
-  formatSectionLabel,
+  formatLineLabel,
   formatCommentLabel,
   resolveShotLabelColor,
   resolveStationLabelColor,
-  resolveSectionLabelColor,
+  resolveLineLabelColor,
   type LabelColorContext,
   type StationLabelText,
 } from './labelText';
@@ -87,30 +94,40 @@ export interface LabelDescriptor {
   /** Decimation key: shot running index (shot labels) / station global ordinal
    *  (station labels); 0 for kinds without decimation. */
   ordinal: number;
-  /** STATIC {@link LABEL_FLAG} bits only (FIRST_IN_SECTION / REFERENCE /
+  /** STATIC {@link LABEL_FLAG} bits only (FIRST_IN_LINE / REFERENCE /
    *  ALL_REFERENCE). Interaction bits (DIM / DRAG_HIDE) are NOT stored here -
    *  they are computed per build / per flag-refresh from the controller's
    *  dim/hide state so a cheap flags-only re-upload can flip them without
    *  disturbing the reveal zoom (which the reveal-only path owns). */
   flags: number;
-  /** Owning section id - keys anchored-dim + drag-section-hide for every kind. */
-  sectionId?: number;
+  /** Owning line id - keys anchored-dim + drag-line-hide for every kind. */
+  lineId?: number;
   /** Global station index (station label + station comment) - keys station
    *  drag-hide + (with {@link stationIndex}) immovable-station dim. */
   stationGlobal?: number;
-  /** Station index within its section (station label + station comment) - the
-   *  immovable feature id is `sectionId * FEATURE_ID_STRIDE + stationIndex`. */
+  /** Station index within its line (station label + station comment) - the
+   *  immovable feature id is `lineId * FEATURE_ID_STRIDE + stationIndex`. */
   stationIndex?: number;
+  /** Owning station's shown Station ID (station label + station comment). All
+   *  slots of a junction share one ID, and a loop end's `stationShown.id`
+   *  points to its kept station's ID, so comment pickup from any member or
+   *  loop end matches the one emitted comment. */
+  stationId?: number;
+  /** Station label or station comment of a merge group's representative: every
+   *  visible member's global index (the representative's own included), so
+   *  dragging any member or picking up its comment hides the one label the
+   *  group draws. Absent for a station that is not merged. */
+  stationGroup?: readonly number[];
   /** Global shot index (shot label + shot comment) - keys shot drag-hide. */
   shotGlobal?: number;
-  /** Shot id within its section (shot label + shot comment) - the immovable
-   *  feature id is `sectionId * FEATURE_ID_STRIDE + shotId`. */
+  /** Shot id within its line (shot label + shot comment) - the immovable
+   *  feature id is `lineId * FEATURE_ID_STRIDE + shotId`. */
   shotId?: number;
   /** Errors labels: the severity score (0-3) that ranks them in the declutter. */
   score?: number;
-  /** Closure error label: the OTHER end's section + global station (the first
-   *  end is `sectionId` / `stationGlobal`), for drag-hide and dim. */
-  pairSectionId?: number;
+  /** Closure error label: the OTHER end's line + global station (the first
+   *  end is `lineId` / `stationGlobal`), for drag-hide and dim. */
+  pairLineId?: number;
   pairStationGlobal?: number;
 }
 
@@ -121,8 +138,8 @@ export interface LabelBuildContext {
   precision?: DecimalPrecision | undefined;
   /**
    * Comment-label text color resolver for the `move_comment` palette tint (#52).
-   * Given a comment's OWNER key (`${sectionId}:s${shotId}` for shot comments,
-   * `${sectionId}:st${stationIndex}` for station comments - the exact keys
+   * Given a comment's OWNER key (`${lineId}:s${shotId}` for shot comments,
+   * `${lineId}:st${stationIndex}` for station comments - the exact keys
    * `features.ts` / `colorResolvers.ts` use), returns the packed tint color.
    * ABSENT (the common case) = comments use the flat `labelColor`, matching the
    * stock `commentTextColor()` when the tool is not active. Injected (never
@@ -135,12 +152,30 @@ export interface LabelBuildContext {
   /** Theme for the Errors labels' severity colours (required with `errors`). */
   themeColors?: MapThemeColors | undefined;
   /**
-   * What station labels say. ABSENT = `'id'` (the station index). `'name'`
-   * labels each station with its name and skips unnamed stations - every other
+   * What station labels say. ABSENT = `'id'` (the Station ID, `stationIds`).
+   * `'name'` labels each station with its name and skips one whose name shows
+   * as nothing - every other
    * field of the descriptor (ordinal, flags, owner) is the same as for the ID,
    * so names declutter, decimate, dim and hide exactly like the IDs do.
    */
   stationLabelText?: StationLabelText | undefined;
+  /** Lines hidden by hidden Sections: skipped from all label
+   *  kinds (including closure error labels touching a hidden line and merge-
+   *  group representative election) so hidden sections never emit labels or
+   *  occupy declutter space. */
+  hiddenLines?: ReadonlySet<number> | undefined;
+  /** Precomputed geometry products from `SurveyCustomController` when built
+   *  against the same `(data, gpsOrigin, anchor)`, avoiding a full-survey
+   *  lookup / all-reference / projection pass on label rebuilds. */
+  precomputed?: {
+    anchorX: number;
+    anchorY: number;
+    stationRel: StationRel;
+    lookup: Map<number, Map<number, number>>;
+    allReference: Float32Array;
+    lineBounds?: Float32Array | undefined;
+    lineRanges?: Uint32Array | undefined;
+  } | null | undefined;
 }
 
 /**
@@ -226,8 +261,8 @@ function anchorFilter(viewport: ViewportRel | readonly ViewportRel[]): (x: numbe
 /**
  * Walk the SoA once and emit a {@link LabelDescriptor} for every label the stock
  * layers would build: shot labels (+ shot comments), station labels (+ station
- * comments), and section names. Reproduces `features.ts`' anchor placement,
- * ordinals, all-reference / first-in-section predicates, and (via `labelText.ts`)
+ * comments), and line names. Reproduces `features.ts`' anchor placement,
+ * ordinals, all-reference / first-in-line predicates, and (via `labelText.ts`)
  * text + color exactly. `anchorX` / `anchorY` is the survey mercator anchor
  * (`computeMercatorAnchor`); all descriptor anchors are relative to it.
  */
@@ -249,23 +284,47 @@ export function buildLabelDescriptors(
   // running index / a station's global ordinal must stay stable regardless of
   // what is on screen, so decimation parity holds) - only the `push` is gated.
   // A list of rects keeps anchors inside ANY of them (the reservations around
-  // each jump / reference section name, see labelReveal's `reserved`).
+  // each jump / reference line name, see labelReveal's `reserved`).
   const inView = viewport === undefined ? () => true : anchorFilter(viewport);
-  const lookup = buildStationLookup(data);
+  const singleViewport =
+    viewport !== undefined && !Array.isArray(viewport) ? (viewport as ViewportRel) : null;
+  const hidden = ctx.hiddenLines && ctx.hiddenLines.size > 0 ? ctx.hiddenLines : null;
+  const pre =
+    ctx.precomputed &&
+    ctx.precomputed.anchorX === anchorX &&
+    ctx.precomputed.anchorY === anchorY
+      ? ctx.precomputed
+      : null;
+  const lookup = pre ? pre.lookup : buildStationLookup(data);
   // allRef[g] is the per-station kind mask (#27): 0 = a Normal shot touches it,
   // 1 = only Jumps, 2 = only References, 3 = both / no legs. Carried into the
   // label flags per-kind rather than collapsed, so a station label cannot
   // outlive the station marker it sits on.
-  const allRef = computeStationAllReference(data, lookup);
-  const stationKindFlags = (g: number): number => {
-    const mask = allRef[g]!;
+  const allRef = pre ? pre.allReference : computeStationAllReference(data, lookup);
+  const kindFlagsOfMask = (mask: number): number => {
     if (mask === 0) return 0;
     return (
       ((mask & 1) !== 0 ? LABEL_FLAG.ALL_JUMP : 0) |
       ((mask & 2) !== 0 ? LABEL_FLAG.ALL_REFERENCE : 0)
     );
   };
-  const stationRel = projectStationsRel(data, gpsOrigin, anchorX, anchorY);
+  const stationKindFlags = (g: number): number => kindFlagsOfMask(allRef[g]!);
+  const stationRel = pre ? pre.stationRel : projectStationsRel(data, gpsOrigin, anchorX, anchorY);
+  const lineBounds = pre?.lineBounds ?? null;
+  const lineRanges = pre?.lineRanges ?? null;
+  // Conservative mercator margin (~4 km at equator) so line-AABB rejection can
+  // never drop a shot midpoint or station inside `singleViewport`.
+  const VP_MARGIN = 1e-4;
+  const lineOverlapsViewport = (si: number): boolean => {
+    if (singleViewport === null || lineBounds === null) return true;
+    const o = si * 4;
+    return (
+      lineBounds[o + 2]! >= singleViewport.minX - VP_MARGIN &&
+      lineBounds[o]! <= singleViewport.maxX + VP_MARGIN &&
+      lineBounds[o + 3]! >= singleViewport.minY - VP_MARGIN &&
+      lineBounds[o + 1]! <= singleViewport.maxY + VP_MARGIN
+    );
+  };
   const { colorCtx } = ctx;
 
   // ─── Shot labels (+ shot comments, shot error labels) ─────────
@@ -274,14 +333,38 @@ export function buildLabelDescriptors(
   const errors = ctx.errors && ctx.themeColors ? ctx.errors : null;
   const wantShotError = errors !== null && wants(LABEL_KIND.SHOT_ERROR);
   let globalShotOrdinal = 0;
-  if (wantShotLabel || wantShotComment || wantShotError) for (const section of data.sections) {
-    const inner = lookup.get(section.id);
+  if (wantShotLabel || wantShotComment || wantShotError) for (let si = 0; si < data.lines.length; si++) {
+    const line = data.lines[si]!;
+    if (hidden?.has(line.id)) {
+      globalShotOrdinal += lineRanges ? lineRanges[si * 2 + 1]! : line.shotCount;
+      continue;
+    }
+    if (lineRanges !== null && !lineOverlapsViewport(si)) {
+      globalShotOrdinal += lineRanges[si * 2 + 1]!;
+      continue;
+    }
+    const inner = lookup.get(line.id);
     if (!inner) continue;
-    for (let i = 0; i < section.shotCount; i++) {
-      const shotGlobalIdx = section.shotOffset + i;
+    for (let i = 0; i < line.shotCount; i++) {
+      const shotGlobalIdx = line.shotOffset + i;
       const fromG = inner.get(i);
       const toG = inner.get(i + 1);
       if (fromG === undefined || toG === undefined) continue;
+      if (singleViewport !== null) {
+        const fxRel = stationRel[fromG * 2]!;
+        const fyRel = stationRel[fromG * 2 + 1]!;
+        const txRel = stationRel[toG * 2]!;
+        const tyRel = stationRel[toG * 2 + 1]!;
+        if (
+          (fxRel < singleViewport.minX - VP_MARGIN && txRel < singleViewport.minX - VP_MARGIN) ||
+          (fxRel > singleViewport.maxX + VP_MARGIN && txRel > singleViewport.maxX + VP_MARGIN) ||
+          (fyRel < singleViewport.minY - VP_MARGIN && tyRel < singleViewport.minY - VP_MARGIN) ||
+          (fyRel > singleViewport.maxY + VP_MARGIN && tyRel > singleViewport.maxY + VP_MARGIN)
+        ) {
+          globalShotOrdinal++;
+          continue;
+        }
+      }
       const shotKind = shotKindFromFlags(data.shotFlags[shotGlobalIdx]!);
       // Carry WHICH virtual kind, not just "virtual": the two hide independently
       // (#27), so a single shared bit orphans one kind's labels over collapsed
@@ -311,7 +394,7 @@ export function buildLabelDescriptors(
         color: packCssColor(resolveShotLabelColor(avgDepth, colorCtx)),
         ordinal: globalShotOrdinal,
         flags: virtualFlag,
-        sectionId: section.id,
+        lineId: line.id,
         shotGlobal: shotGlobalIdx,
         shotId,
       });
@@ -324,7 +407,7 @@ export function buildLabelDescriptors(
         color: packCssColor(shotErrorLabelColor(errors!, shotGlobalIdx, ctx.themeColors!)),
         ordinal: 0,
         flags: virtualFlag,
-        sectionId: section.id,
+        lineId: line.id,
         shotGlobal: shotGlobalIdx,
         shotId,
         score: errors!.scores.labelScore[shotGlobalIdx] ?? 0,
@@ -337,7 +420,7 @@ export function buildLabelDescriptors(
           anchorX: ax,
           anchorY: ay,
           color: ctx.commentColor
-            ? ctx.commentColor(`${section.id}:s${shotId}`)
+            ? ctx.commentColor(`${line.id}:s${shotId}`)
             : packCssColor(colorCtx.labelColor),
           ordinal: 0,
           // Mirror the shot label: a virtual shot's comment carries its own
@@ -345,7 +428,7 @@ export function buildLabelDescriptors(
           // geometry. Without it the comment orphans (stays visible) when that
           // kind is hidden, since flags:0 never matches the hide mask.
           flags: virtualFlag,
-          sectionId: section.id,
+          lineId: line.id,
           shotGlobal: shotGlobalIdx,
           shotId,
         });
@@ -359,29 +442,106 @@ export function buildLabelDescriptors(
   const wantStationComment = wants(LABEL_KIND.STATION_COMMENT);
   const namesMode = ctx.stationLabelText === 'name';
   if (wantStationLabel || wantStationComment) {
-    // Per-section min station index == the "first in section" predicate.
-    const sectionMinIndex = new Map<number, number>();
-    for (let g = 0; g < data.stationCount; g++) {
-      const sid = data.stationSectionIds[g]!;
-      const idx = data.stationIndices[g]!;
-      const cur = sectionMinIndex.get(sid);
-      if (cur === undefined || idx < cur) sectionMinIndex.set(sid, idx);
+    // Per-line min/max station index computed lazily via `lookup` when scoping
+    // by `lineBounds`, so an on-screen label rebuild on a 100k-station survey
+    // never scans all 100k stations just to populate endpoints for off-screen
+    // lines.
+    const lineMinIndex = new Map<number, number>();
+    const lineMaxIndex = new Map<number, number>();
+    const ensureLineExtrema = (sid: number): void => {
+      if (lineMinIndex.has(sid)) return;
+      const inner = lookup.get(sid);
+      if (!inner) return;
+      let min = Infinity;
+      let max = -Infinity;
+      for (const idx of inner.keys()) {
+        if (idx < min) min = idx;
+        if (idx > max) max = idx;
+      }
+      if (min <= max) {
+        lineMinIndex.set(sid, min);
+        lineMaxIndex.set(sid, max);
+      }
+    };
+    const scopedByLine = singleViewport !== null && lineBounds !== null;
+    if (!scopedByLine) {
+      for (let g = 0; g < data.stationCount; g++) {
+        const sid = data.stationLineIds[g]!;
+        const idx = data.stationIndices[g]!;
+        const cur = lineMinIndex.get(sid);
+        if (cur === undefined || idx < cur) lineMinIndex.set(sid, idx);
+        const top = lineMaxIndex.get(sid);
+        if (top === undefined || idx > top) lineMaxIndex.set(sid, idx);
+      }
     }
-    for (let g = 0; g < data.stationCount; g++) {
-      const sid = data.stationSectionIds[g]!;
-      const stationIndex = data.stationIndices[g]!;
-      const z = data.stationCoords[g * 3 + 2]!;
-      let flags = 0;
-      if (stationIndex === sectionMinIndex.get(sid)) flags |= LABEL_FLAG.FIRST_IN_SECTION;
-      flags |= stationKindFlags(g);
+    const shownSlots = data.stationShown;
+    const loopEnd = (g: number): boolean => shownSlots?.get(g)?.loop_end === true;
+    const labelText = (g: number): string | null => {
+      if (loopEnd(g)) return null;
+      if (namesMode) return formatStationNameLabel(data.stationNames.get(g));
+      const stationId = shownSlots?.get(g)?.id ?? data.stationIds[g];
+      return stationId === undefined ? null : formatStationLabel(stationId);
+    };
+    // A junction is one station: ONE station label and ONE station comment per
+    // Station ID, drawn for its representative slot (`labelMergeGroups.ts`);
+    // the other slots draw none. Station comments elect their representative
+    // independently of `wantStationLabel` and `namesMode` so unnamed junctions
+    // in Station Names mode (or comment-only builds) still emit one comment.
+    // When scoped by line, lazily populate min/max for any line touched by a
+    // junction before electing representatives.
+    if (scopedByLine && (wantStationLabel || wantStationComment)) {
+      for (const g of junctionSlots(data, hidden ?? undefined)) {
+        ensureLineExtrema(data.stationLineIds[g]!);
+      }
+    }
+    const merged = wantStationLabel
+      ? mergedStationLabels(data, lineMinIndex, lineMaxIndex, (m) => labelText(m) !== null, hidden ?? undefined)
+      : null;
+    const mergedComments = wantStationComment
+      ? mergedStationLabels(
+          data,
+          lineMinIndex,
+          lineMaxIndex,
+          (m) => !loopEnd(m) && data.stationComments.has(m),
+          hidden ?? undefined,
+        )
+      : null;
+    const canonicalCommentReps =
+      wantStationComment && ctx.commentColor && data.stationComments.size > 0
+        ? canonicalStationCommentReps(data, lineMinIndex, lineMaxIndex)
+        : null;
+
+    const visitStation = (g: number): void => {
+      const sid = data.stationLineIds[g]!;
+      if (hidden?.has(sid)) return;
       const ax = stationRel[g * 2]!;
       const ay = stationRel[g * 2 + 1]!;
-      const stationInView = inView(ax, ay);
-      const stationText = !(wantStationLabel && stationInView)
-        ? null
-        : namesMode
-          ? formatStationNameLabel(data.stationNames.get(g))
-          : formatStationLabel(stationIndex);
+      if (!inView(ax, ay)) return;
+      ensureLineExtrema(sid);
+      const stationIndex = data.stationIndices[g]!;
+      const shownStationId = shownStationIdAt(data, g);
+      const z = data.stationCoords[g * 3 + 2]!;
+      const group = merged?.members.get(g);
+      let flags = 0;
+      if (group === undefined) {
+        if (stationIndex === lineMinIndex.get(sid)) flags |= LABEL_FLAG.FIRST_IN_LINE;
+        flags |= stationKindFlags(g);
+      } else {
+        let mask = 0;
+        let normal = false;
+        for (const m of group) {
+          const mSid = data.stationLineIds[m]!;
+          ensureLineExtrema(mSid);
+          if (data.stationIndices[m] === lineMinIndex.get(mSid)) {
+            flags |= LABEL_FLAG.FIRST_IN_LINE;
+          }
+          if (allRef[m] === 0) normal = true;
+          mask |= allRef[m]!;
+        }
+        flags |= kindFlagsOfMask(normal ? 0 : mask);
+      }
+      const represents = merged === null || merged.representative[g] === g;
+      const stationText = wantStationLabel && represents ? labelText(g) : null;
       if (stationText !== null) descriptors.push({
         kind: LABEL_KIND.STATION_LABEL,
         text: stationText,
@@ -390,31 +550,58 @@ export function buildLabelDescriptors(
         color: packCssColor(resolveStationLabelColor(z, colorCtx)),
         ordinal: g,
         flags,
-        sectionId: sid,
+        lineId: sid,
         stationGlobal: g,
         stationIndex,
+        ...(shownStationId !== undefined ? { stationId: shownStationId } : {}),
+        ...(group !== undefined ? { stationGroup: group } : {}),
       });
-      const stationComment = wantStationComment && stationInView ? data.stationComments.get(g) : undefined;
+      const representsComment = mergedComments === null || mergedComments.representative[g] === g;
+      const stationComment =
+        wantStationComment && representsComment && !loopEnd(g) ? data.stationComments.get(g) : undefined;
       if (stationComment !== undefined) {
+        const commentGroup = mergedComments?.members.get(g);
+        let commentFlags = 0;
+        if (commentGroup === undefined) {
+          commentFlags = stationKindFlags(g);
+        } else {
+          let mask = 0;
+          let normal = false;
+          for (const m of commentGroup) {
+            if (allRef[m] === 0) normal = true;
+            mask |= allRef[m]!;
+          }
+          commentFlags = kindFlagsOfMask(normal ? 0 : mask);
+        }
         descriptors.push({
           kind: LABEL_KIND.STATION_COMMENT,
           text: formatCommentLabel(stationComment),
           anchorX: ax,
           anchorY: ay,
           color: ctx.commentColor
-            ? ctx.commentColor(`${sid}:st${stationIndex}`)
+            ? ctx.commentColor(commentOwnerKeyForStation(data, g, canonicalCommentReps))
             : packCssColor(colorCtx.labelColor),
           ordinal: 0,
-          // Mirror the station label: an all-reference station's comment carries
-          // ALL_REFERENCE so the hide-reference uniform collapses it with its
-          // geometry (the station comment shows below the station label). Without
-          // it the comment orphans when reference shots are hidden.
-          flags: stationKindFlags(g),
-          sectionId: sid,
+          flags: commentFlags,
+          lineId: sid,
           stationGlobal: g,
           stationIndex,
+          ...(shownStationId !== undefined ? { stationId: shownStationId } : {}),
+          ...(commentGroup !== undefined ? { stationGroup: commentGroup } : {}),
         });
       }
+    };
+
+    if (scopedByLine) {
+      for (let si = 0; si < data.lines.length; si++) {
+        const line = data.lines[si]!;
+        if (hidden?.has(line.id) || !lineOverlapsViewport(si)) continue;
+        const inner = lookup.get(line.id);
+        if (!inner) continue;
+        for (const g of inner.values()) visitStation(g);
+      }
+    } else {
+      for (let g = 0; g < data.stationCount; g++) visitStation(g);
     }
   }
 
@@ -422,8 +609,9 @@ export function buildLabelDescriptors(
   // One per closure, at the midpoint of its two stations (a single point in
   // the Closures Computed View, where a closed loop's ends coincide).
   if (errors !== null && closureErrorLabelsOn(errors) && wants(LABEL_KIND.CLOSURE_ERROR)) for (const closure of errors.closures) {
-    const gA = lookup.get(closure.station_a.section_id)?.get(closure.station_a.station_index);
-    const gB = lookup.get(closure.station_b.section_id)?.get(closure.station_b.station_index);
+    if (hidden && (hidden.has(closure.station_a.line_id) || hidden.has(closure.station_b.line_id))) continue;
+    const gA = lookup.get(closure.station_a.line_id)?.get(closure.station_a.station_index);
+    const gB = lookup.get(closure.station_b.line_id)?.get(closure.station_b.station_index);
     if (gA === undefined || gB === undefined) continue;
     const ax = (stationRel[gA * 2]! + stationRel[gB * 2]!) / 2;
     const ay = (stationRel[gA * 2 + 1]! + stationRel[gB * 2 + 1]!) / 2;
@@ -441,53 +629,81 @@ export function buildLabelDescriptors(
       color: packCssColor(style.color),
       ordinal: 0,
       flags: 0,
-      sectionId: closure.station_a.section_id,
+      lineId: closure.station_a.line_id,
       stationGlobal: gA,
-      pairSectionId: closure.station_b.section_id,
+      pairLineId: closure.station_b.line_id,
       pairStationGlobal: gB,
       score: style.score,
     });
   }
 
-  // ─── Section names ─────────────────────────────────────────────
-  if (wants(LABEL_KIND.SECTION_NAME)) for (const section of data.sections) {
-    const inner = lookup.get(section.id);
+  // ─── Line names ─────────────────────────────────────────────
+  // A line name anchors on one of its line's OWN stations: not a junction
+  // slot (where the junction's station label is: a branch starting on a kept
+  // station would otherwise take that label's spot at every zoom, since both
+  // labels are offset in em from one point, RS-FX8 N1) and not a loop end
+  // (which sits on, or beside, its kept end's label).
+  const shared = wants(LABEL_KIND.LINE_NAME) ? junctionSlots(data, hidden ?? undefined) : null;
+  const sharedPoint = (g: number): boolean =>
+    shared?.has(g) === true || data.stationShown?.get(g)?.loop_end === true;
+  if (wants(LABEL_KIND.LINE_NAME)) for (let si = 0; si < data.lines.length; si++) {
+    const line = data.lines[si]!;
+    if (hidden?.has(line.id) || !lineOverlapsViewport(si)) continue;
+    const inner = lookup.get(line.id);
     if (!inner || inner.size === 0) continue;
-    // Prefer the first NON-reference station (so the name doesn't float when
-    // reference shots are hidden); fall back to the first station overall.
+    // Prefer a NON-reference station (so the name doesn't float when
+    // reference shots are hidden), then an own station (above), then the
+    // lowest station index; fall back to the first station overall.
     let anchorGlobal: number | undefined;
     let anchorStationIdx = Infinity;
-    let foundNonRef = false;
-    // Union of the kinds touching this section's stations, for the case where
-    // NONE of them has a Normal shot: the section name then hides on the same
+    let anchorNonRef = false;
+    let anchorOwn = false;
+    // Union of the kinds touching this line's stations, for the case where
+    // NONE of them has a Normal shot: the line name then hides on the same
     // per-kind rule its stations do, not on a both-off rule (#27).
-    let sectionKindFlags = 0;
+    let lineKindFlags = 0;
     for (const [stIdx, gIdx] of inner.entries()) {
-      sectionKindFlags |= stationKindFlags(gIdx);
-      const hasNonRef = allRef[gIdx] === 0;
-      if (foundNonRef && !hasNonRef) continue;
-      if (hasNonRef && !foundNonRef) {
-        foundNonRef = true;
-        anchorStationIdx = Infinity; // restart the min search among non-ref stations
-      }
-      if (stIdx < anchorStationIdx) {
-        anchorStationIdx = stIdx;
+      lineKindFlags |= stationKindFlags(gIdx);
+      const nonRef = allRef[gIdx] === 0;
+      const own = !sharedPoint(gIdx);
+      const better =
+        anchorGlobal === undefined ||
+        (nonRef !== anchorNonRef
+          ? nonRef
+          : own !== anchorOwn
+            ? own
+            : stIdx < anchorStationIdx);
+      if (better) {
         anchorGlobal = gIdx;
+        anchorStationIdx = stIdx;
+        anchorNonRef = nonRef;
+        anchorOwn = own;
       }
     }
     if (anchorGlobal === undefined) continue;
-    const secX = stationRel[anchorGlobal * 2]!;
-    const secY = stationRel[anchorGlobal * 2 + 1]!;
+    const foundNonRef = anchorNonRef;
+    let secX = stationRel[anchorGlobal * 2]!;
+    let secY = stationRel[anchorGlobal * 2 + 1]!;
+    if (!anchorOwn) {
+      // Every station of the line is shared (a one-shot tie between two
+      // lines): the middle of the shot next to the anchor, so the name is
+      // not on either end's label.
+      const next = inner.get(anchorStationIdx + 1) ?? inner.get(anchorStationIdx - 1);
+      if (next !== undefined) {
+        secX = (secX + stationRel[next * 2]!) / 2;
+        secY = (secY + stationRel[next * 2 + 1]!) / 2;
+      }
+    }
     if (!inView(secX, secY)) continue;
     descriptors.push({
-      kind: LABEL_KIND.SECTION_NAME,
-      text: formatSectionLabel(section.name),
+      kind: LABEL_KIND.LINE_NAME,
+      text: formatLineLabel(line.name),
       anchorX: secX,
       anchorY: secY,
-      color: packCssColor(resolveSectionLabelColor(section.color)),
+      color: packCssColor(resolveLineLabelColor(line.color)),
       ordinal: 0,
-      flags: foundNonRef ? 0 : sectionKindFlags,
-      sectionId: section.id,
+      flags: foundNonRef ? 0 : lineKindFlags,
+      lineId: line.id,
     });
   }
 
@@ -502,7 +718,7 @@ const CORNER_USE_B = [0, 0, 1, 1];
 /**
  * Stamp one shaped label's glyph quads into `b` starting at glyph `startGlyph`,
  * returning the next free glyph index. The single writer (mirrors
- * `emitLineSection` / `emitStation`): all 4 verts of a glyph share the label's
+ * `emitLineShots` / `emitStation`): all 4 verts of a glyph share the label's
  * anchor / color / kind / revealZoom / flags; `offsetEm` + `uv` come from the
  * shaped glyph corners. `revealZoom` (min live zoom at which the label draws)
  * defaults to 0 (visible from any zoom - the whole-survey / no-projector

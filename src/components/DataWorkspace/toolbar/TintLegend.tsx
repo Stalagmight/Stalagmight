@@ -1,6 +1,6 @@
 /**
  * A compact key for the active row tint, drawn from the same palette functions
- * the map uses (section colours, the Survey Issues ramp, the depth and distance
+ * the map uses (line colours, the Survey Issues ramp, the depth and distance
  * colour scales with the user's palette and Levels, the element colours).
  */
 import { useMemo } from 'react';
@@ -17,9 +17,9 @@ import { getMapThemeColors } from '../../../utils/themeColors';
 import { syntacticVarName } from '../../../theme/syntacticPalette';
 import { formatFixed } from '../../../i18n/format';
 import type { DataModelCtx, TintMode } from '../types';
-import { sectionEntries } from './SectionsPicker';
+import { lineEntries } from './LinesPicker';
 
-const SECTION_SAMPLE = 6;
+const LINE_SAMPLE = 6;
 const ISSUE_STOPS = 12;
 
 /** Depth range of the survey: station z and shot depth endpoints (as the map's legend). */
@@ -74,19 +74,19 @@ export function TintLegend({ mode, ctx }: { mode: TintMode; ctx: DataModelCtx })
   switch (mode) {
     case 'none':
       return null;
-    case 'section': {
-      const entries = sectionEntries(ctx);
+    case 'line': {
+      const entries = lineEntries(ctx);
       return (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="data-tint-legend">
-          {entries.slice(0, SECTION_SAMPLE).map((e) => (
+          {entries.slice(0, LINE_SAMPLE).map((e) => (
             <span key={e.id} className="inline-flex max-w-[8rem] items-center gap-1">
               <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: e.color }} aria-hidden="true" />
               <span className="truncate">{e.name}</span>
             </span>
           ))}
-          {entries.length > SECTION_SAMPLE && (
+          {entries.length > LINE_SAMPLE && (
             <span className="text-text-secondary">
-              {t('dataToolbar.tint.legend.more', { count: entries.length - SECTION_SAMPLE })}
+              {t('dataToolbar.tint.legend.more', { count: entries.length - LINE_SAMPLE })}
             </span>
           )}
         </div>

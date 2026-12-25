@@ -435,8 +435,8 @@ async function traceMenuClose(page: Page, failFirst: false | 'release' | 'other'
         w.__menuCloseRequests.push(args);
         if (fail && w.__menuCloseRequests.length === 1) {
           return fail === 'release'
-            ? { success: false, error: 'The SpeleoDB lock could not be handed back: synthetic 503', warnings: [], section_ids: [], lock_release: 'failed' }
-            : { success: false, error: 'Synthetic close failure. The project is still open.', warnings: [], section_ids: [] };
+            ? { success: false, error: 'The SpeleoDB lock could not be handed back: synthetic 503', warnings: [], line_ids: [], lock_release: 'failed' }
+            : { success: false, error: 'Synthetic close failure. The project is still open.', warnings: [], line_ids: [] };
         }
       }
       return invoke(command, args);
@@ -462,7 +462,10 @@ for (const dirty of [false, true]) {
     }
     await expect(page.getByTestId('global-view')).toBeVisible();
     expect(await page.evaluate(() => (window as unknown as { __menuCloseRequests: unknown[] }).__menuCloseRequests))
-      .toEqual([{ releaseLock: true, discardLocal: dirty }]);
+      .toEqual([dirty
+        // The discard goes with what the prompt was about (#840 S7).
+        ? { releaseLock: true, discardLocal: true, expected: { project_id: 'remote', endpoint: 'https://example.com' } }
+        : { releaseLock: true, discardLocal: false }]);
   });
 }
 

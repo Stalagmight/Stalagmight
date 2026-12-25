@@ -39,7 +39,7 @@ const SAVE_WARNING: ValidationWarning = {
 };
 const VALIDATION_WARNING: ValidationWarning = {
   code: 'LONG_SHOT',
-  message: 'Shot 3:5 length 142.0m above maximum threshold 120.0m',
+  message: 'Shot Main: 4 \u2192 5 length 142.0m above maximum threshold 120.0m',
   severity: 'warning',
 };
 
@@ -56,6 +56,7 @@ const compassFile: CompassFile = {
   shot_count: 0,
   excluded_shot_count: 0,
   invalid_shot_counts: ZERO_INVALID_COUNTS,
+  skipped_shot_counts: ZERO_INVALID_COUNTS,
   has_backsights: false,
   datum: null,
   utm_zone: null,
@@ -66,15 +67,15 @@ const compassFile: CompassFile = {
   warnings: [],
 };
 
-const ok = (warnings: ValidationWarning[], section_ids: number[] = []): CommandResult =>
-  ({ success: true, error: null, warnings, section_ids } as CommandResult);
+const ok = (warnings: ValidationWarning[], line_ids: number[] = []): CommandResult =>
+  ({ success: true, error: null, warnings, line_ids } as CommandResult);
 
 /** What the backend reports for a file whose every survey was dropped (#411). */
 const EMPTY_RECEIPT: ImportReceipt = {
   source_format: 'Compass',
   file_name: 'cave.dat',
-  sections_found: 3,
-  sections_imported: 0,
+  lines_found: 3,
+  lines_imported: 0,
   shot_count: 0,
   closures_requested: 0,
   closures_created: 0,
@@ -85,14 +86,14 @@ const EMPTY_RECEIPT: ImportReceipt = {
 };
 
 /**
- * The wire shape that CRASHED this dialog in #411: `section_ids` was
+ * The wire shape that CRASHED this dialog in #411: `line_ids` was
  * `#[serde(skip_serializing_if = "Vec::is_empty")]`, so an import that created
- * no section omitted the key while the generated type promised an array. #441
+ * no line omitted the key while the generated type promised an array. #441
  * removed the skip, so the backend always writes the key and this shape is no
  * longer reachable from the shipped binary - the literal is kept as the
  * regression record for #411 and pins the `?? []` that survives it.
  */
-const okWithoutSectionIds = (receipt: ImportReceipt): CommandResult =>
+const okWithoutLineIds = (receipt: ImportReceipt): CommandResult =>
   ({ success: true, error: null, warnings: [], import_receipt: receipt } as unknown as CommandResult);
 
 let executeCompassImport: ReturnType<typeof vi.fn>;
@@ -153,8 +154,8 @@ describe('CompassImportDialog warning surfacing (#110)', () => {
     expect(openDialog).not.toHaveBeenCalledWith('error', expect.objectContaining({ title: 'Import Warning' }));
   });
 
-  it('shows the receipt when the import created nothing and section_ids is absent (#411)', async () => {
-    executeCompassImport.mockResolvedValue(okWithoutSectionIds(EMPTY_RECEIPT));
+  it('shows the receipt when the import created nothing and line_ids is absent (#411)', async () => {
+    executeCompassImport.mockResolvedValue(okWithoutLineIds(EMPTY_RECEIPT));
     render(<CompassImportDialog compassFile={compassFile} filePath="/tmp/cave.dat" />);
 
     await clickImport();
@@ -186,8 +187,8 @@ describe('CompassImportDialog warning surfacing (#110)', () => {
  * Injection: flip `landingShotCountFor`'s
  * `includeExcluded ? 0 : excludedShotCount` term at CompassImportDialog.tsx
  * and the default-toggle assertion goes red; re-add a
- * `- invalidShotCountFor(...)` subtraction and the count assertions go red;
- * flip `invalidShotCountFor`'s `applyCorrections ? ... : ...` selection and
+ * `- noLengthShotCountFor(invalid_shot_counts...)` subtraction and the count
+ * assertions go red; flip `noLengthShotCountFor`'s `applyCorrections ? ... : ...` selection and
  * the corrections-toggle footnote assertion goes red.
  */
 describe('CompassImportDialog honest shot count (#437, #550)', () => {
@@ -214,6 +215,7 @@ describe('CompassImportDialog honest shot count (#437, #550)', () => {
           excluded_corrected: 1,
           excluded_uncorrected: 1,
         },
+        skipped_shot_counts: ZERO_INVALID_COUNTS,
         declination: 0,
       },
       {
@@ -228,6 +230,7 @@ describe('CompassImportDialog honest shot count (#437, #550)', () => {
           excluded_corrected: 0,
           excluded_uncorrected: 0,
         },
+        skipped_shot_counts: ZERO_INVALID_COUNTS,
         declination: 0,
       },
     ],
@@ -288,5 +291,84 @@ describe('CompassImportDialog honest shot count (#437, #550)', () => {
     const footnote = screen.getByTestId('compass-shot-count-footnote');
     expect(footnote).toHaveTextContent('3 shots with no length, imported as 1 mm ties');
     expect(footnote).not.toHaveTextContent('excluded');
+  });
+});
+
+/**
+ * A station tied to itself with no length is skipped by the converter, not
+ * tied (#818 keeps that skip), so the landing count drops it under the live
+ * toggles, the per-survey row too, and the footnote names it.
+ *
+ * Fixture: 5 shots, 1 excluded, no ties; skipped { non_excluded_corrected 1,
+ * non_excluded_uncorrected 2, excluded_corrected 1, excluded_uncorrected 0 }.
+ *
+ * Injection: drop the `- noLengthShotCountFor(skippedCounts...)` term from
+ * `landingShotCountFor` and every count goes red; read the skipped counters
+ * without the toggles (or the tie counters instead) and the corrections or
+ * include-excluded case goes red; drop the `skippedSuffix` part and the
+ * footnote assertions go red.
+ */
+describe('CompassImportDialog skipped stations tied to themselves (#818)', () => {
+  const skipped = {
+    non_excluded_corrected: 1,
+    non_excluded_uncorrected: 2,
+    excluded_corrected: 1,
+    excluded_uncorrected: 0,
+  };
+  const selfTieFile: CompassFile = {
+    ...compassFile,
+    survey_count: 1,
+    shot_count: 5,
+    excluded_shot_count: 1,
+    skipped_shot_counts: skipped,
+    surveys: [
+      {
+        name: 'A',
+        date: '2026-01-01',
+        team: null,
+        shot_count: 5,
+        excluded_shot_count: 1,
+        invalid_shot_counts: ZERO_INVALID_COUNTS,
+        skipped_shot_counts: skipped,
+        declination: 0,
+      },
+    ],
+  };
+
+  it('leaves out the skipped shot by default (corrections on)', async () => {
+    render(<CompassImportDialog compassFile={selfTieFile} filePath="/tmp/cave.dat" />);
+
+    // 5 raw - 1 excluded - 1 skipped = 3.
+    expect(await screen.findByTestId('compass-shot-count')).toHaveTextContent('3');
+    expect(screen.getByTestId('compass-shot-count-footnote')).toHaveTextContent(
+      '1 excluded, 1 skipped: a station tied to itself'
+    );
+    expect(screen.getByTestId('compass-survey-shots-0')).toHaveTextContent('3');
+  });
+
+  it('switches to the uncorrected skipped counter once apply-corrections is unchecked', async () => {
+    render(<CompassImportDialog compassFile={selfTieFile} filePath="/tmp/cave.dat" />);
+
+    await userEvent.click(screen.getByTestId('compass-apply-corrections'));
+
+    // 5 raw - 1 excluded - 2 skipped = 2.
+    expect(screen.getByTestId('compass-shot-count')).toHaveTextContent('2');
+    expect(screen.getByTestId('compass-shot-count-footnote')).toHaveTextContent(
+      '1 excluded, 2 skipped: stations tied to themselves'
+    );
+    expect(screen.getByTestId('compass-survey-shots-0')).toHaveTextContent('2');
+  });
+
+  it('adds the excluded skipped counter once include-excluded is checked', async () => {
+    render(<CompassImportDialog compassFile={selfTieFile} filePath="/tmp/cave.dat" />);
+
+    await userEvent.click(screen.getByTestId('compass-include-excluded'));
+
+    // 5 raw - 0 excluded (included) - (1 + 1) skipped = 3.
+    expect(screen.getByTestId('compass-shot-count')).toHaveTextContent('3');
+    const footnote = screen.getByTestId('compass-shot-count-footnote');
+    expect(footnote).toHaveTextContent('2 skipped: stations tied to themselves');
+    expect(footnote).not.toHaveTextContent('excluded');
+    expect(screen.getByTestId('compass-survey-shots-0')).toHaveTextContent('3');
   });
 });

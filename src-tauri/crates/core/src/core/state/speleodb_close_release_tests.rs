@@ -17,12 +17,13 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use super::stalx_fixtures::write_v2;
 use super::tests_support::sdk_fixture;
 use super::AppState;
 use crate::core::LockReleaseOutcome;
-use crate::models::{Project, SpeleoLink};
-use crate::persistence::Database;
+use crate::models::SpeleoLink;
 use crate::speleodb::auth::TokenStore;
+use crate::speleodb::TransportCause;
 
 const ID: &str = "77777777-7777-7777-7777-777777777777";
 const ME: &str = "u@x";
@@ -136,21 +137,20 @@ fn scripted(
 /// lock is the same release, without the authorship licence).
 fn editing(dir: &Path, server: &str, authored: bool) -> (Arc<AppState>, PathBuf) {
     let path = dir.join("remote.stalx");
-    let mut db = Database::open(&path).expect("open db");
-    db.save_project(&Project::new("Remote".to_owned(), None))
-        .expect("save project");
-    db.save_speleo_link(Some(&SpeleoLink {
-        endpoint: server.to_owned(),
-        project_id: ID.to_owned(),
-        project_name: "Remote".to_owned(),
-        base_commit_sha: Some("abc123".to_owned()),
-        has_unpushed_edits: false,
-        last_edit_at: None,
-        last_verify_at: None,
-        undo_mode: None,
-    }))
-    .expect("save link");
-    drop(db);
+    write_v2(
+        &path,
+        "Remote",
+        Some(&SpeleoLink {
+            endpoint: server.to_owned(),
+            project_id: ID.to_owned(),
+            project_name: "Remote".to_owned(),
+            base_commit_sha: Some("abc123".to_owned()),
+            has_unpushed_edits: false,
+            last_edit_at: None,
+            last_verify_at: None,
+            undo_mode: None,
+        }),
+    );
     let state = AppState::new().expect("state");
     {
         let mut session = state.speleodb_session_lock().expect("session");
@@ -291,6 +291,11 @@ fn a_failed_or_uncertain_release_keeps_the_project_open_until_retry() {
 
             let first = state.speleodb_close_releasing_lock();
             assert_still_open_for_the_user(&state, &first, &label);
+            let expected = matches!(case, Case::LostReply).then_some(TransportCause::Dropped);
+            assert_eq!(
+                first.lock_release_transport, expected,
+                "{label}: a cause only for a transport failure"
+            );
 
             let retry = state.speleodb_close_releasing_lock();
             assert!(
@@ -509,4 +514,61 @@ fn an_unreadable_session_refuses_the_close_but_still_lets_the_user_keep_the_lock
         state.close_project().success,
         "Close and keep the lock closes"
     );
+}
+
+/// A server address nothing listens on: every connection is refused, so nothing
+/// is ever sent.
+fn refused_server() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("addr").port();
+    drop(listener);
+    format!("http://127.0.0.1:{port}")
+}
+
+#[test]
+fn a_release_that_got_no_reply_carries_its_cause_not_the_raw_diagnostic() {
+    // Demo item 4 (screenshot 06): "Couldn't hand back the lock" showed "What went
+    // wrong: The SpeleoDB lock could not be handed back: Network error talking to
+    // SpeleoDB: error sending request", the raw diagnostic, where every read-only
+    // notice for the same failures is worded by its cause. The result now carries
+    // the cause (`lock_release_transport`), which the dialog words, and its
+    // `error` names the cause in plain words; the raw text stays in the log.
+    // Injection: `release_failure` back to `format!("...: {error}")` with no
+    // cause fails both assertions below.
+    for (expected, server) in [
+        (TransportCause::Dropped, scripted(|_, _| Reply::Drop).0),
+        (TransportCause::Refused, refused_server()),
+    ] {
+        for settle in [false, true] {
+            let label = format!("{expected:?}, settle={settle}");
+            let temp = tempfile::TempDir::new().expect("temp");
+            let (state, _path) = editing(temp.path(), &server, true);
+            let start = std::time::Instant::now();
+            let failed = if settle {
+                state.speleodb_settle_open_lock(true)
+            } else {
+                state.speleodb_close_releasing_lock()
+            };
+            let elapsed = start.elapsed();
+            assert_still_open_for_the_user(&state, &failed, &label);
+            // Windows can retry the closed loopback port until the holder
+            // check times out. Only accept that cause after the real deadline.
+            if cfg!(windows)
+                && expected == TransportCause::Refused
+                && failed.lock_release_transport == Some(TransportCause::Timeout)
+            {
+                assert!(
+                    elapsed >= super::speleodb_lock_release::HOLDER_CHECK_TIMEOUT,
+                    "{label}"
+                );
+            } else {
+                assert_eq!(failed.lock_release_transport, Some(expected), "{label}");
+            }
+            let error = failed.error.as_deref().unwrap_or_default();
+            assert!(
+                !error.contains("Network error talking to SpeleoDB"),
+                "{label}: no raw diagnostic: {error:?}"
+            );
+        }
+    }
 }

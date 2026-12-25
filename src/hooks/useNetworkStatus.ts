@@ -10,7 +10,8 @@ import { useNetworkStore } from '../store/networkStore';
  * - Tauri `tile-transport-error` event → offline
  * - Tauri `tile-transport-success` event → online
  *
- * Only polls the ESRI server when offline (to detect recovery).
+ * Only probes the selected imagery provider's host when offline (to detect
+ * recovery).
  * On offline→online transition, triggers tile reload for stale tiles.
  *
  * Mount once at app root. Consumers read from `useNetworkStore`.

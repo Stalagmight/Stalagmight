@@ -1,30 +1,363 @@
+use super::open_file::{FileOrigin, FileState, SavedV2};
 use super::AppState;
+use crate::core::loading::{
+    is_path_not_found, is_permission_denied, CreateProjectFullResult, DisplaySettings, LoadError,
+    LoadingPhase, ProgressEmitter,
+};
 use crate::core::CommandResult;
-use crate::models::Project;
-use crate::persistence::Database;
+use crate::models::survey::Project;
+use crate::persistence::stalx_v2::{
+    write_atomic, CachedV2, Fingerprint, Guard, History, Mode, ValidatedProject, WriteError,
+};
 use anyhow::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Maximum consecutive `WriteError::Exists` collisions retried while claiming
+/// a free path for a new project.
+const MAX_COLLISION_RETRIES: usize = 64;
+
+/// Maximum `_N` sibling slots scanned when searching for an available project
+/// path so a directory stuffed with colliding names cannot spin unboundedly.
+const MAX_COLLISION_SCAN: usize = 10_000;
+
+/// Classify an I/O failure encountered while creating a new project's folder
+/// or initial file into the matching [`LoadError`].
+fn classify_create_io_error(context: &str, target: &Path, err: &anyhow::Error) -> LoadError {
+    let target_str = target.display().to_string();
+    if is_permission_denied(err) {
+        tracing::warn!(
+            path = ?target,
+            stage = context,
+            classification = "permission_denied",
+            chain = %crate::core::loading::error_chain(err),
+            purpose = "create new project safely",
+            "Project creation denied by filesystem permissions"
+        );
+        return LoadError::permission(format!("{context}: {err}"), &target_str);
+    }
+    if is_path_not_found(err) {
+        tracing::warn!(
+            path = ?target,
+            stage = context,
+            classification = "path_not_found",
+            chain = %crate::core::loading::error_chain(err),
+            purpose = "create new project safely",
+            "Project creation target folder is not reachable"
+        );
+        return LoadError::with_details(
+            "IO",
+            format!(
+                "Cannot create project at {target_str}: the folder does not exist or the drive \
+                 is not connected"
+            ),
+            target_str,
+        );
+    }
+    tracing::warn!(
+        path = ?target,
+        stage = context,
+        classification = "other",
+        chain = %crate::core::loading::error_chain(err),
+        purpose = "create new project safely",
+        "Project creation failed with I/O error"
+    );
+    LoadError::with_details("IO", format!("{context}: {err}"), target_str)
+}
+
+/// Ensure `dir` exists and is a directory, preserving permission classification
+/// on failure.
+fn ensure_directory(dir: &Path, context: &str) -> Result<(), LoadError> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    match dir.try_exists() {
+        Ok(true) if !dir.is_dir() => Err(LoadError::with_details(
+            "IO",
+            format!("Path is not a directory: {}", dir.display()),
+            dir.display().to_string(),
+        )),
+        Ok(true) => Ok(()),
+        Ok(false) => std::fs::create_dir_all(dir)
+            .map_err(|e| classify_create_io_error(context, dir, &anyhow::Error::from(e))),
+        Err(e) => Err(classify_create_io_error(
+            context,
+            dir,
+            &anyhow::Error::from(e),
+        )),
+    }
+}
+
+/// Validate an explicit `save_path` supplied by the caller and ensure it ends
+/// with `.stalx`. Rejects empty paths, root paths, and `.`/`..` components that
+/// have no normal file name.
+fn normalize_explicit_save_path(path: PathBuf) -> Result<PathBuf, LoadError> {
+    let valid_leaf = matches!(path.components().next_back(), Some(std::path::Component::Normal(s)) if !s.is_empty());
+    if !valid_leaf {
+        return Err(LoadError::new(
+            "IO",
+            format!("Invalid project file path: {}", path.display()),
+        ));
+    }
+    if path.extension().is_none_or(|ext| ext != "stalx") {
+        Ok(path.with_extension("stalx"))
+    } else {
+        Ok(path)
+    }
+}
+
+/// True when `path` is a 0-byte regular file (not a symlink): Android's SAF
+/// creates an empty placeholder at the chosen URI before returning it.
+fn is_empty_placeholder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
+}
+
+/// Build `<parent>/<stem>_<index>.<ext>` (or without extension) for collision
+/// avoidance from the original requested `base_path`.
+fn numbered_candidate_path(base_path: &Path, index: usize) -> PathBuf {
+    let parent = base_path.parent().map(Path::to_path_buf);
+    let stem = base_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "project".to_string());
+    let extension = base_path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_string())
+        .filter(|ext| !ext.is_empty());
+    let candidate_name = if let Some(ext) = &extension {
+        format!("{stem}_{index}.{ext}")
+    } else {
+        format!("{stem}_{index}")
+    };
+    if let Some(parent_dir) = &parent {
+        parent_dir.join(&candidate_name)
+    } else {
+        PathBuf::from(&candidate_name)
+    }
+}
+
+/// Return the next free `<stem>_<index>.<ext>` starting at `start_index`,
+/// along with the following index to try if a concurrent writer races it.
+/// Only `ErrorKind::NotFound` counts as free; metadata errors such as
+/// `PermissionDenied` or `NotADirectory` fail immediately, and the scan is
+/// bounded by `max_scan` and checks `is_cancelled`.
+fn next_numbered_candidate_checked(
+    base_path: &Path,
+    start_index: usize,
+    max_scan: usize,
+    is_cancelled: &impl Fn() -> bool,
+) -> Result<(PathBuf, usize), LoadError> {
+    let mut index = start_index.max(1);
+    while index <= max_scan {
+        if is_cancelled() {
+            return Err(LoadError::cancelled());
+        }
+        let candidate = numbered_candidate_path(base_path, index);
+        match std::fs::symlink_metadata(&candidate) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let next_index = index.saturating_add(1);
+                return Ok((candidate, next_index));
+            }
+            Err(e) => {
+                return Err(classify_create_io_error(
+                    "Cannot inspect project path",
+                    &candidate,
+                    &anyhow::Error::from(e),
+                ));
+            }
+            Ok(_) => {
+                let Some(next) = index.checked_add(1) else {
+                    break;
+                };
+                index = next;
+            }
+        }
+    }
+    Err(LoadError::with_details(
+        "IO",
+        format!(
+            "Could not find an available filename for {} after scanning {max_scan} candidates",
+            base_path.display()
+        ),
+        base_path.display().to_string(),
+    ))
+}
+
+/// Inspect `base_path` and select an available destination path for a new
+/// project, refusing existing directories and classifying metadata errors.
+/// Returns `(selected_path, next_suffix_index, is_empty_placeholder)`.
+fn select_initial_candidate(
+    base_path: &Path,
+    max_scan: usize,
+    is_cancelled: &impl Fn() -> bool,
+) -> Result<(PathBuf, usize, bool), LoadError> {
+    match std::fs::symlink_metadata(base_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok((base_path.to_path_buf(), 1, false))
+        }
+        Err(e) => Err(classify_create_io_error(
+            "Cannot inspect project path",
+            base_path,
+            &anyhow::Error::from(e),
+        )),
+        Ok(meta) if meta.is_dir() => Err(LoadError::with_details(
+            "IO",
+            format!("Path is a directory: {}", base_path.display()),
+            base_path.display().to_string(),
+        )),
+        Ok(meta) if meta.is_file() && meta.len() == 0 => Ok((base_path.to_path_buf(), 1, true)),
+        Ok(_) => {
+            let (free, next_idx) =
+                next_numbered_candidate_checked(base_path, 1, max_scan, is_cancelled)?;
+            tracing::warn!(
+                requested_path = ?base_path,
+                selected_path = ?free,
+                purpose = "avoid overwriting existing project on create",
+                "Project path already exists; using auto-renamed path"
+            );
+            Ok((free, next_idx, false))
+        }
+    }
+}
+
+/// A candidate file written to disk before committing the new project into
+/// `AppState`.
+struct WrittenCandidate {
+    path: PathBuf,
+    fingerprint: Fingerprint,
+    replaced_placeholder: bool,
+}
+
+/// Remove a brand-new file that was written to disk before a cancelled or
+/// aborted commit, ONLY if the path is still a regular file (not a symlink or
+/// FIFO) holding the exact bytes we wrote.
+fn cleanup_uncommitted_file(created: &WrittenCandidate) {
+    if created.replaced_placeholder {
+        return;
+    }
+    let regular_same_len = std::fs::symlink_metadata(&created.path)
+        .is_ok_and(|m| m.is_file() && m.len() == created.fingerprint.len);
+    if !regular_same_len {
+        return;
+    }
+    let unchanged = Fingerprint::matches_path(&created.path, &created.fingerprint).unwrap_or(false);
+    if unchanged {
+        if let Err(e) = std::fs::remove_file(&created.path) {
+            tracing::debug!(
+                path = ?created.path,
+                error = %e,
+                "Could not remove uncommitted new-project file after cancellation"
+            );
+        }
+    }
+}
+
+/// Write `bytes` for a brand-new project at `base_path` (or the next free
+/// `_N` sibling on collision), using `Guard::Absent` (or an empty-file
+/// `Guard::Expect` for a 0-byte placeholder) so an existing project is never
+/// overwritten. Retries boundedly if another writer races the chosen name.
+fn write_new_project_candidate(
+    base_path: &Path,
+    bytes: &[u8],
+    max_scan: usize,
+    is_cancelled: &impl Fn() -> bool,
+    mut writer: impl FnMut(&Path, &[u8], Guard<'_>) -> Result<Fingerprint, WriteError>,
+) -> Result<WrittenCandidate, LoadError> {
+    let empty_fp = Fingerprint::of(&[], None);
+    let (mut target, mut next_index, mut empty_placeholder) =
+        select_initial_candidate(base_path, max_scan, is_cancelled)?;
+
+    for _attempt in 0..=MAX_COLLISION_RETRIES {
+        if is_cancelled() {
+            return Err(LoadError::cancelled());
+        }
+        let guard = if empty_placeholder {
+            Guard::Expect(&empty_fp)
+        } else {
+            Guard::Absent
+        };
+        match writer(&target, bytes, guard) {
+            Ok(fingerprint) => {
+                return Ok(WrittenCandidate {
+                    path: target,
+                    fingerprint,
+                    replaced_placeholder: empty_placeholder,
+                });
+            }
+            Err(WriteError::Exists { .. }) => {
+                let (free, next_idx) =
+                    next_numbered_candidate_checked(base_path, next_index, max_scan, is_cancelled)?;
+                tracing::warn!(
+                    requested_path = ?target,
+                    selected_path = ?free,
+                    purpose = "avoid overwriting existing project on concurrent create",
+                    "Project path was taken before initial write; retrying with auto-renamed path"
+                );
+                target = free;
+                next_index = next_idx;
+                empty_placeholder = false;
+            }
+            Err(WriteError::ExternallyModified {
+                found_len: None, ..
+            }) if empty_placeholder => {
+                // The 0-byte placeholder disappeared before we replaced it:
+                // retry the same path as a fresh file.
+                empty_placeholder = false;
+            }
+            Err(WriteError::ExternallyModified { .. }) if empty_placeholder => {
+                // Another program wrote content into the 0-byte placeholder
+                // before we could replace it: move to the next free sibling.
+                let (free, next_idx) =
+                    next_numbered_candidate_checked(base_path, next_index, max_scan, is_cancelled)?;
+                tracing::warn!(
+                    requested_path = ?target,
+                    selected_path = ?free,
+                    purpose = "avoid overwriting populated placeholder on create",
+                    "Empty placeholder was populated before initial write; using auto-renamed path"
+                );
+                target = free;
+                next_index = next_idx;
+                empty_placeholder = false;
+            }
+            Err(WriteError::Io { error, .. }) => {
+                return Err(classify_create_io_error(
+                    "Failed to write new project",
+                    &target,
+                    &anyhow::Error::from(error),
+                ));
+            }
+            Err(e @ WriteError::ExternallyModified { .. }) => {
+                return Err(LoadError::with_details(
+                    "IO",
+                    format!("Failed to write new project: {e}"),
+                    target.display().to_string(),
+                ));
+            }
+        }
+    }
+
+    Err(LoadError::with_details(
+        "IO",
+        format!(
+            "Failed to write new project: could not claim an available path for {}",
+            base_path.display()
+        ),
+        base_path.display().to_string(),
+    ))
+}
+
 impl AppState {
-    /// Resolve the project file path from a name and optional directory.
-    /// Sanitizes the name and ensures .stalx extension.
-    ///
-    /// # Arguments
-    /// * `name` - Project name (will be sanitized for filesystem use)
-    /// * `directory` - Optional directory to save in. If None, uses user's
-    ///   documents `stalagmight` subdirectory.
-    ///
-    /// # Returns
-    /// The full path to the project file (e.g., `/path/to/dir/ProjectName.stalx`)
-    fn resolve_project_path(
+    /// Resolve the project file path from a name and optional directory,
+    /// returning a classified [`LoadError`] on failure.
+    fn resolve_project_path_for_create(
         &self,
         name: &str,
         directory: Option<&PathBuf>,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<PathBuf, LoadError> {
         // Validate name is not empty
         if name.trim().is_empty() {
-            return Err("Project name cannot be empty".to_string());
+            return Err(LoadError::new("IO", "Project name cannot be empty"));
         }
 
         // Sanitize the project name for filesystem use
@@ -36,43 +369,53 @@ impl AppState {
         // Remove leading/trailing whitespace and ensure not empty after sanitization
         let sanitized_name = sanitized_name.trim();
         if sanitized_name.is_empty() {
-            return Err(
-                "Project name must contain at least one alphanumeric character".to_string(),
-            );
+            return Err(LoadError::new(
+                "IO",
+                "Project name must contain at least one alphanumeric character",
+            ));
         }
 
         // Determine the directory to use
         let dir = if let Some(d) = directory {
             // Validate the provided directory is a directory (or doesn't exist yet)
-            if d.exists() && !d.is_dir() {
-                return Err(format!("Path is not a directory: {}", d.display()));
+            match d.try_exists() {
+                Ok(true) if !d.is_dir() => {
+                    return Err(LoadError::new(
+                        "IO",
+                        format!("Path is not a directory: {}", d.display()),
+                    ));
+                }
+                Ok(_) => d.clone(),
+                Err(e) => {
+                    return Err(classify_create_io_error(
+                        "Cannot access project directory",
+                        d,
+                        &anyhow::Error::from(e),
+                    ));
+                }
             }
-            d.clone()
         } else {
             // Default to user's documents/stalagmight directory, with fallbacks.
             // 1. app_dirs (Tauri path resolver - works on Android)
             // 2. directories crate (desktop pre-setup fallback)
             // 3. $HOME/Documents
             let documents_dir = crate::app_dirs::document_dir()
-                .map(std::path::Path::to_path_buf)
+                .map(Path::to_path_buf)
                 .or_else(|| {
                     directories::UserDirs::new()
-                        .and_then(|ud| ud.document_dir().map(std::path::Path::to_path_buf))
+                        .and_then(|ud| ud.document_dir().map(Path::to_path_buf))
                 })
                 .or_else(|| {
                     std::env::var("HOME")
                         .ok()
                         .map(|h| PathBuf::from(h).join("Documents"))
                 })
-                .ok_or_else(|| "Could not determine documents directory".to_string())?;
+                .ok_or_else(|| LoadError::new("IO", "Could not determine documents directory"))?;
 
             let app_dir = documents_dir.join("stalagmight");
 
             // Ensure the app default directory exists.
-            if !app_dir.exists() {
-                std::fs::create_dir_all(&app_dir)
-                    .map_err(|e| format!("Failed to create default project directory: {e}"))?;
-            }
+            ensure_directory(&app_dir, "Failed to create default project directory")?;
 
             app_dir
         };
@@ -90,240 +433,177 @@ impl AppState {
     /// - `Cave.stalx` -> `Cave_1.stalx` (if `Cave.stalx` exists)
     /// - `Cave_1.stalx` -> `Cave_2.stalx` (if both previous files exist)
     pub(super) fn next_available_project_path(path: &PathBuf) -> PathBuf {
-        if !path.exists() {
+        if std::fs::symlink_metadata(path).is_err() {
             return path.clone();
         }
-        // Treat 0-byte files as non-existent: Android's SAF (ACTION_CREATE_DOCUMENT)
-        // creates an empty placeholder at the chosen path before returning.
-        if path.metadata().is_ok_and(|m| m.len() == 0) {
+        // Treat 0-byte regular files as non-existent: Android's SAF
+        // (ACTION_CREATE_DOCUMENT) creates an empty placeholder at the chosen
+        // path before returning.
+        if is_empty_placeholder(path) {
             return path.clone();
         }
 
-        let parent = path.parent().map(std::path::Path::to_path_buf);
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "project".to_string());
-        let extension = path
-            .extension()
-            .map(|ext| ext.to_string_lossy().to_string())
-            .filter(|ext| !ext.is_empty());
-
-        let mut index: usize = 1;
-        loop {
-            let candidate_name = if let Some(ext) = &extension {
-                format!("{stem}_{index}.{ext}")
-            } else {
-                format!("{stem}_{index}")
-            };
-            let candidate_path = if let Some(parent_dir) = &parent {
-                parent_dir.join(&candidate_name)
-            } else {
-                PathBuf::from(&candidate_name)
-            };
-
-            if !candidate_path.exists() {
-                return candidate_path;
-            }
-
-            index += 1;
-        }
+        next_numbered_candidate_checked(path, 1, MAX_COLLISION_SCAN, &|| false)
+            .map_or_else(|_| path.clone(), |(candidate, _)| candidate)
     }
 
+    /// The display settings a new project starts with (written into the
+    /// file's `local` member).
+    fn default_display_settings() -> Vec<(&'static str, String)> {
+        let d = DisplaySettings::default();
+        vec![
+            ("showStations", d.show_stations.to_string()),
+            ("showSectionNames", d.show_line_names.to_string()),
+            ("showStationLabels", d.show_station_labels.to_string()),
+            ("showShotData", d.show_shot_data.to_string()),
+            ("showReferenceShots", d.show_reference_shots.to_string()),
+            ("showJumps", d.show_jumps.to_string()),
+            ("showZeroDatum", d.show_zero_datum.to_string()),
+            ("showGrid", d.show_grid.to_string()),
+            ("showSatellite", d.show_satellite.to_string()),
+            ("showDepthGradient", d.show_depth_gradient.to_string()),
+            ("gridSpacing", d.grid_spacing.to_string()),
+        ]
+    }
+
+    /// Build the initial [`FileState`] for a new project (default display
+    /// settings, `FileOrigin::New`).
+    fn new_project_file_state() -> FileState {
+        let mut file_state = FileState::default();
+        for (key, value) in Self::default_display_settings() {
+            file_state
+                .extras
+                .local
+                .display
+                .insert(key.to_string(), value);
+        }
+        file_state
+    }
+
+    /// Commit a new project and its prepared [`FileState`] into the active
+    /// session under one `project` guard acquisition.
+    fn commit_new_project(
+        &self,
+        project: Project,
+        mut file_state: FileState,
+        initial_save_deferred: bool,
+    ) {
+        let mut proj = self
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        file_state.path = project.file_path.clone();
+        file_state.session_id = super::open_file::next_file_session_id();
+        file_state.persisted_display = file_state.extras.local.display.clone();
+        {
+            let io_guard = self
+                .file_io_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(error) = self.display_persist.flush_under_io_lock(&io_guard) {
+                tracing::warn!(
+                    error = %error,
+                    purpose = "flush pending display settings before creating new project",
+                    "Could not flush pending display settings before switching to new project"
+                );
+            }
+            *proj = Some(project);
+            let mut file = self
+                .file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *file = file_state;
+        }
+        self.bump_speleodb_session();
+        self.bump_revision();
+        {
+            let mut undo_stack = self
+                .undo_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            undo_stack.clear();
+            undo_stack.set_inherited_through(None);
+            undo_stack.use_count_limit();
+        }
+        *self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.speleodb_set_open_gate(None);
+        self.set_history_discarded(false);
+        self.initial_save_deferred
+            .store(initial_save_deferred, std::sync::atomic::Ordering::Relaxed);
+        drop(proj);
+    }
+
+    /// `Command::CreateProject`: a new project in memory, no file.
     pub(super) fn create_project(&self, name: String, location: Option<String>) -> CommandResult {
         let mut project = Project::new(name, location);
-        // Seed per-project validation thresholds from the global config - the
-        // "defaults for new projects" (#57). Authoritative in the .stalx after.
-        project.validation = self.get_config().validation;
-
+        project.settings.validation = self.get_config().validation;
         tracing::info!(
             project_name = %project.name,
             purpose = "start new project",
             "Project created in memory"
         );
-
-        if let Ok(mut proj) = self.project.lock() {
-            *proj = Some(project);
-            // A session boundary (a project committed into the slot), bumped under
-            // the guard per the `speleodb_session` rule.
-            self.bump_speleodb_session();
-            // An add's pending ignores (#674) belong to the project that just left.
-            self.clear_pending_ignores();
-            // So does the record of renamed shot ids.
-            self.load_renamed_shots
-                .store(false, std::sync::atomic::Ordering::Relaxed);
-        }
-
-        if let Ok(mut undo_stack) = self.undo_stack.lock() {
-            undo_stack.clear();
-            // [#303] A brand-new project is local: the configured entry window.
-            undo_stack.use_count_limit();
-        }
-
-        // Clear display settings cache for new project
-        self.clear_display_settings_cache();
-        self.invalidate_adjusted_cache();
-        // [Track B] (#191) A freshly-created local project is always editable;
-        // the gate goes back to unmanaged (see `speleodb_edit_gate`).
-        self.speleodb_set_open_gate(None);
-        self.set_history_discarded(false);
-
+        self.commit_new_project(project, Self::new_project_file_state(), false);
         CommandResult::success()
     }
 
-    /// Update per-project settings (#57): the project name and validation
-    /// thresholds. Persisted into the .stalx on the next save; warnings recompute
-    /// from the new thresholds on the next get_project_warnings.
-    ///
-    /// Undoable via a snapshot pair (mirrors repair_open_project_integrity) so an
-    /// unrelated undo can't silently revert a settings change: without its own
-    /// undo entry, undoing an edit made BEFORE the settings change would restore a
-    /// snapshot carrying the old name/validation.
+    /// Rename the project and set its validation thresholds (one undo step).
     pub fn update_project_settings(
         &self,
         name: String,
         validation: crate::config::ValidationConfig,
     ) -> CommandResult {
-        // Serialize against execute()/undo()/redo() so the before/after pair is
-        // consistent (same rationale as repair_open_project_integrity).
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
+        let permit = match self.begin_edit("Update project settings") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
         };
-        // Read-only edit gate (#191, D-B5): a settings change mutates the project,
-        // so it is gated on a read-only remote project (returns the EDIT_DISABLED
-        // coded failure).
-        if let Err(f) = self.guard_mutation("Update project settings") {
-            return f;
-        }
-        if self.speleodb_open_link().is_ok()
-            && self
-                .project
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .is_some_and(|project| project.name != name)
-        {
-            return CommandResult::failure("Linked project names are managed by SpeleoDB".into());
-        }
-        let before_snapshot = self.capture_project_snapshot().ok();
-        {
-            let mut guard = match self.project.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            let Some(project) = guard.as_mut() else {
-                return CommandResult::failure("No project open".to_string());
-            };
-            // No-op when nothing actually changed: touch() would still bump
-            // modified_at, marking the project dirty and pushing a misleading
-            // "Update project settings" undo entry for a save that changed nothing
-            // (Codex). Compare before mutating.
-            if project.name == name && project.validation == validation {
-                return CommandResult::success();
-            }
-            project.name = name;
-            project.validation = validation;
-            project.touch();
-        }
-        // Record an undo entry (before -> after) so the change is on the stack.
-        if let Some(before_json) = before_snapshot {
-            if let Ok(after_json) = self.capture_project_snapshot() {
-                if before_json != after_json {
-                    self.push_snapshot_undo(
-                        crate::core::Command::UpdateProjectSettings,
-                        before_json,
-                        after_json,
-                    );
-                    // Dirty-bit flip (#191, D-B16): settings mutated a remote
-                    // project. Set-only; no-op for local-only.
-                    self.mark_remote_forward_edit();
+        let linked = self.speleo_link().is_some();
+        let result = self.run_recorded(
+            &permit,
+            |p| super::commands::Record::of(p, &crate::core::Command::UpdateProjectSettings),
+            |project, _| {
+                if linked && project.name != name {
+                    return Err("Linked project names are managed by SpeleoDB".to_string());
                 }
-            }
-        }
-        CommandResult::success()
+                project.name = name;
+                project.settings.validation = validation;
+                Ok(())
+            },
+        );
+        result.map_or_else(|f| f, |r| r.into_result(|()| CommandResult::success()))
     }
 
-    /// Set (or clear) the project's entrance elevation in meters (#465).
-    /// Persisted into the .stalx on the next save. `None` clears a previously
-    /// recorded value back to "not recorded" - the only recovery path for the
-    /// TML import's no-clobber rule (#431) locking in a wrong first value.
-    ///
-    /// Undoable via a snapshot pair, mirroring `update_project_settings`: its
-    /// own undo entry keeps an unrelated undo from silently reverting this edit.
+    /// Set the entrance elevation (one undo step).
     pub fn set_surface_elevation(&self, elevation: Option<f64>) -> CommandResult {
-        // Reject non-finite input at the boundary (NaN/Infinity have no useful
-        // meaning as an elevation and would corrupt export/display downstream).
-        if let Some(value) = elevation {
-            if !value.is_finite() {
-                return CommandResult::failure("Elevation must be a finite number".to_string());
-            }
+        if elevation.is_some_and(|v| !v.is_finite()) {
+            return CommandResult::failure("Elevation must be a finite number".to_string());
         }
-        // Serialize against execute()/undo()/redo(), same rationale as
-        // update_project_settings.
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
+        let permit = match self.begin_edit("Set entrance elevation") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
         };
-        if let Err(f) = self.guard_mutation("Set entrance elevation") {
-            return f;
-        }
-        let before_snapshot = self.capture_project_snapshot().ok();
-        {
-            let mut guard = match self.project.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            let Some(project) = guard.as_mut() else {
-                return CommandResult::failure("No project open".to_string());
-            };
-            // No-op guard: this compares raw METERS, so it only catches a caller
-            // that resent the exact stored value. The UI's own draft-string
-            // comparison (ProjectSettingsDialog) is what actually keeps an
-            // untouched, unit-converted/display-rounded field from reaching here
-            // as a "changed" call in the first place - any future caller that
-            // skips that comparison inherits the same spurious-dirty risk this
-            // guard alone cannot close.
-            if project.surface_elevation == elevation {
-                return CommandResult::success();
-            }
-            project.surface_elevation = elevation;
-            project.touch();
-        }
-        if let Some(before_json) = before_snapshot {
-            if let Ok(after_json) = self.capture_project_snapshot() {
-                if before_json != after_json {
-                    self.push_snapshot_undo(
-                        crate::core::Command::SetSurfaceElevation,
-                        before_json,
-                        after_json,
-                    );
-                    self.mark_remote_forward_edit();
-                }
-            }
-        }
-        CommandResult::success()
+        let result = self.run_recorded(
+            &permit,
+            |p| super::commands::Record::of(p, &crate::core::Command::SetSurfaceElevation),
+            |project, _| {
+                project.settings.surface_elevation = elevation;
+                Ok(())
+            },
+        );
+        result.map_or_else(|f| f, |r| r.into_result(|()| CommandResult::success()))
     }
 
-    /// Create a new project with full progress reporting.
-    /// This is the main implementation used by create_project_full command.
+    /// Create a project with progress reporting (the `create_project_full`
+    /// IPC): a new project at a free path, written as version 2 at once
+    /// unless `defer_initial_save` (in which case the first save or import
+    /// writes it).
     ///
-    /// Phases:
-    /// 1. CreatingDatabase (40%) - Resolve/create SQLite file path
-    /// 2. InitializingProject (40%) - Create project record
-    /// 3. SavingSettings (20%) - Save default display settings
-    ///
-    /// All phases are indeterminate since creation is typically fast.
-    ///
-    /// # Arguments
-    /// * `name` - Project name (used for filename and project metadata)
-    /// * `project_location` - Optional cave location metadata (free text)
-    /// * `save_directory` - Optional directory to save the project in.
-    ///   If omitted (and `save_path` is omitted), uses user's documents
-    ///   `stalagmight` subdirectory.
-    /// * `save_path` - Optional full file path for the new project. If provided,
-    ///   this takes precedence over `save_directory`.
-    /// * `defer_initial_save` - When true, reserve `project.file_path` but do not
-    ///   create/write the project file yet. First save/autosave will create it.
+    /// Never mutates the active project, undo stack, file state or session
+    /// generation until the candidate's initial write (when required) has
+    /// succeeded; the session swap itself is serialized under `command_lock`
+    /// and committed in one `project` guard span.
     pub fn do_create_project_full(
         &self,
         name: String,
@@ -331,272 +611,182 @@ impl AppState {
         save_directory: Option<PathBuf>,
         save_path: Option<PathBuf>,
         defer_initial_save: bool,
-    ) -> Result<crate::core::loading::CreateProjectFullResult, crate::core::loading::LoadError>
-    {
-        use crate::core::loading::{
-            CreateProjectFullResult, DisplaySettings, LoadError, LoadingPhase, ProgressEmitter,
-        };
+    ) -> Result<CreateProjectFullResult, LoadError> {
+        self.do_create_project_full_with_writer(
+            name,
+            project_location,
+            save_directory,
+            save_path,
+            defer_initial_save,
+            MAX_COLLISION_SCAN,
+            write_atomic,
+        )
+    }
 
+    /// [`Self::do_create_project_full`] with a pluggable atomic writer and
+    /// collision-scan cap so tests can inject path collisions, bounds, and
+    /// cancellation windows cleanly.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal test seam mirrors do_create_project_full plus scan cap and writer"
+    )]
+    pub(super) fn do_create_project_full_with_writer(
+        &self,
+        name: String,
+        project_location: Option<String>,
+        save_directory: Option<PathBuf>,
+        save_path: Option<PathBuf>,
+        defer_initial_save: bool,
+        max_collision_scan: usize,
+        writer: impl FnMut(&Path, &[u8], Guard<'_>) -> Result<Fingerprint, WriteError>,
+    ) -> Result<CreateProjectFullResult, LoadError> {
         let sink = self
             .get_event_sink()
             .ok_or_else(|| LoadError::internal("EventSink not initialized"))?;
-
-        // Start new load - cancels any existing load
         let cancel_token = self.start_new_load();
         let mut progress = ProgressEmitter::new_for_create(sink, Arc::clone(&cancel_token));
+        let fail = |e: LoadError| {
+            self.clear_active_load(&cancel_token);
+            Err(e)
+        };
 
-        // Helper macro for early return with identity-safe token clearing
-        macro_rules! check_cancelled {
-            () => {
-                if progress.is_cancelled() {
-                    self.clear_active_load(&cancel_token);
-                    return Err(LoadError::cancelled());
-                }
-            };
+        progress.start_phase(LoadingPhase::CreatingFile);
+        if name.trim().is_empty() {
+            return fail(LoadError::new("IO", "Project name cannot be empty"));
         }
-
-        macro_rules! early_return_err {
-            ($err:expr) => {{
-                self.clear_active_load(&cancel_token);
-                return Err($err);
-            }};
-        }
-
-        // === PHASE 0: Creating database (40%) ===
-        progress.start_phase(LoadingPhase::CreatingDatabase);
-
-        // Resolve database path from explicit save path or from project name + optional save directory.
-        let mut db_path = if let Some(path) = save_path {
-            if path.extension().is_none_or(|ext| ext != "stalx") {
-                path.with_extension("stalx")
-            } else {
-                path
-            }
-        } else {
-            match self.resolve_project_path(&name, save_directory.as_ref()) {
+        let base_path = if let Some(path) = save_path {
+            match normalize_explicit_save_path(path) {
                 Ok(path) => path,
-                Err(e) => {
-                    early_return_err!(LoadError::new("IO", e));
-                }
+                Err(e) => return fail(e),
             }
-        };
-
-        // Avoid collisions by selecting the next available path instead of overwriting.
-        let available_db_path = Self::next_available_project_path(&db_path);
-        if available_db_path != db_path {
-            tracing::warn!(
-                requested_path = ?db_path,
-                selected_path = ?available_db_path,
-                purpose = "avoid overwriting existing project on create",
-                "Project path already exists; using auto-renamed path"
-            );
-            db_path = available_db_path;
-        }
-
-        // Create parent directories if they don't exist
-        if let Some(parent) = db_path.parent() {
-            if !parent.exists() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
-                    early_return_err!(LoadError::new(
-                        "IO",
-                        format!("Failed to create directory: {e}")
-                    ));
-                }
-            }
-        }
-
-        // Create the database only when immediate persistence is requested.
-        let mut db = if defer_initial_save {
-            None
         } else {
-            match Database::open(&db_path) {
-                Ok(db) => Some(db),
-                Err(e) => {
-                    early_return_err!(LoadError::new(
-                        "DATABASE",
-                        format!("Failed to create database: {e}")
-                    ));
-                }
+            match self.resolve_project_path_for_create(&name, save_directory.as_ref()) {
+                Ok(path) => path,
+                Err(e) => return fail(e),
             }
         };
-        check_cancelled!();
-        progress.complete_phase(LoadingPhase::CreatingDatabase);
+        if progress.is_cancelled() {
+            return fail(LoadError::cancelled());
+        }
+        progress.complete_phase(LoadingPhase::CreatingFile);
 
-        // === PHASE 1: Initializing project (40%) ===
         progress.start_phase(LoadingPhase::InitializingProject);
         let mut project = Project::new(name.clone(), project_location);
-        // Seed per-project validation from the global config (the "defaults for
-        // new projects", #57). This is the path the New Project UI actually uses.
-        project.validation = self.get_config().validation;
-        project.file_path = Some(db_path.clone());
-
-        if let Some(ref mut database) = db {
-            if let Err(e) = database.save_project(&project) {
-                early_return_err!(LoadError::new(
-                    "DATABASE",
-                    format!("Failed to save project: {e}")
+        project.settings.validation = self.get_config().validation;
+        let mut file_state = Self::new_project_file_state();
+        let validated = match ValidatedProject::validate(&project) {
+            Ok(validated) => validated,
+            Err(violations) => {
+                let first = &violations[0];
+                return fail(LoadError::new(
+                    "IO",
+                    format!("Can't create project: {first}"),
                 ));
             }
-        }
-        check_cancelled!();
+        };
         progress.complete_phase(LoadingPhase::InitializingProject);
 
-        // === PHASE 2: Saving settings (20%) ===
         progress.start_phase(LoadingPhase::SavingSettings);
-        let display_settings = DisplaySettings::default();
+        if progress.is_cancelled() {
+            return fail(LoadError::cancelled());
+        }
 
-        // Save default display settings to database
-        // Convert display_settings to HashMap for storage
-        let settings_map = vec![
-            ("showStations", display_settings.show_stations.to_string()),
-            (
-                "showSectionNames",
-                display_settings.show_section_names.to_string(),
-            ),
-            (
-                "showStationLabels",
-                display_settings.show_station_labels.to_string(),
-            ),
-            ("showShotData", display_settings.show_shot_data.to_string()),
-            (
-                "showReferenceShots",
-                display_settings.show_reference_shots.to_string(),
-            ),
-            ("showJumps", display_settings.show_jumps.to_string()),
-            (
-                "showZeroDatum",
-                display_settings.show_zero_datum.to_string(),
-            ),
-            ("showGrid", display_settings.show_grid.to_string()),
-            ("showSatellite", display_settings.show_satellite.to_string()),
-            (
-                "showDepthGradient",
-                display_settings.show_depth_gradient.to_string(),
-            ),
-            ("gridSpacing", display_settings.grid_spacing.to_string()),
-        ];
-
-        if let Some(ref mut database) = db {
-            for (key, value) in &settings_map {
-                if let Err(e) = database.save_display_setting(key, value) {
-                    // Fail the command if display settings can't be saved - this indicates a real DB error
-                    early_return_err!(LoadError::new(
-                        "DATABASE",
-                        format!("Failed to save display setting {key}: {e}")
-                    ));
-                }
+        // Ensure the parent directory exists only after name validation,
+        // invariant validation, and cancellation checks have passed.
+        if let Some(parent) = base_path.parent() {
+            if let Err(e) = ensure_directory(parent, "Failed to create directory") {
+                return fail(e);
             }
         }
-        check_cancelled!();
-        progress.complete_phase(LoadingPhase::SavingSettings);
 
-        // === FINALIZE: Store in AppState (NON-CANCELLABLE STATE COMMIT) ===
-        // Allow cancellation only before any state mutation occurs.
-        check_cancelled!();
-        // All finalization commits use unwrap_or_else(PoisonError::into_inner) to ensure
-        // data is written even if a previous panic poisoned a mutex.
-
-        // ALL commits under ONE `project` acquisition, exactly as
-        // `do_load_project_full`'s finalization and for the same reason (round
-        // 4): this project carries a `file_path`, so `delete_project`'s
-        // check-and-teardown can match it - and a delete landing between the
-        // slot commit and the handle commits tore down a half-built session
-        // that this function then finished building into an empty world.
-        // (`create_project`, the in-memory sibling, commits a project with no
-        // `file_path`, which the delete's identity check can never match.)
-        let mut proj_guard = self
-            .project
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        // Commit 1: Project state mutation
-        *proj_guard = Some(project.clone());
-        // A session boundary (a project committed into the slot), bumped under
-        // the guard per the `speleodb_session` rule.
-        self.bump_speleodb_session();
-        // An add's pending ignores (#674) belong to the project that just left.
-        self.clear_pending_ignores();
-
-        // Commit 2: Database handle mutation
-        *self
-            .database
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = db;
-
-        // Commit 3: Clear undo stack (new project)
-        self.undo_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-
-        // [Track B] (#191) A freshly-created local project is always editable;
-        // the gate goes back to unmanaged (see `speleodb_edit_gate`).
-        self.speleodb_set_open_gate(None);
-        self.set_history_discarded(false);
-
-        // Track whether the initial save is still pending: a deferred new project
-        // has no file on disk yet, so its first import must durably persist it.
-        self.initial_save_deferred
-            .store(defer_initial_save, std::sync::atomic::Ordering::Relaxed);
-        // A new project has renamed nothing.
-        self.load_renamed_shots
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-
-        // Commit 4: Display settings cache
-        if defer_initial_save {
-            let mut cache = self
-                .display_settings_cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            cache.clear();
-            for (key, value) in &settings_map {
-                cache.insert((*key).to_string(), value.clone());
+        // Prepare the final path and write the candidate file (when immediate
+        // save is requested) BEFORE touching any active session state.
+        let is_cancelled = || cancel_token.load(std::sync::atomic::Ordering::SeqCst);
+        let (final_path, created_file) = if defer_initial_save {
+            match select_initial_candidate(&base_path, max_collision_scan, &is_cancelled) {
+                Ok((available, _, _)) => (available, None),
+                Err(e) => return fail(e),
             }
         } else {
-            self.clear_display_settings_cache();
-            self.invalidate_adjusted_cache();
-        }
+            let mut extras = file_state.extras.clone();
+            extras.generator = super::project_io::generator();
+            extras.history = History::default();
+            let (bytes, _, layout) =
+                match crate::persistence::stalx_v2::encode_validated_with_layout(
+                    validated,
+                    &extras,
+                    Mode::Normal,
+                ) {
+                    Ok(encoded) => encoded,
+                    Err(e) => {
+                        return fail(LoadError::new(
+                            "IO",
+                            format!("Failed to encode new project: {e}"),
+                        ));
+                    }
+                };
+            let written = match write_new_project_candidate(
+                &base_path,
+                &bytes,
+                max_collision_scan,
+                &is_cancelled,
+                writer,
+            ) {
+                Ok(written) => written,
+                Err(e) => return fail(e),
+            };
+            let saved_v2 = SavedV2::Indexed(CachedV2::from_encoded(Arc::from(bytes), layout));
+            file_state.saved_bytes = Some((written.fingerprint.clone(), saved_v2));
+            file_state.fingerprint = Some(written.fingerprint.clone());
+            file_state.origin = FileOrigin::V2;
+            file_state.upgrade_pending = false;
+            file_state.dirty = false;
+            file_state.local_pending = false;
+            file_state.local_pending_asks = false;
+            file_state.saved_history = extras.history;
+            file_state.history_unread = false;
+            (written.path.clone(), Some(written))
+        };
 
-        // Commit 5: Add to recent projects only after a real file exists.
-        if !defer_initial_save {
-            let mut recent = self
-                .recent_projects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            recent.retain(|p| p != &db_path);
-            recent.insert(0, db_path.clone());
-            if let Ok(mut config) = self.config.lock() {
-                recent.truncate(config.general.recent_projects_max);
-                config.general.recent_projects.clone_from(&recent);
-                if let Err(e) = config.save() {
-                    tracing::warn!(
-                        error = %e,
-                        purpose = "persist recent projects list",
-                        "Failed to save config with recent projects"
-                    );
-                }
+        // Build the wire payload AFTER collision resolution and write so the
+        // frontend always receives the authoritative final path.
+        project.file_path = Some(final_path.clone());
+        let wire = project.project_wire();
+
+        // Serialize the session switch against concurrent commands/undo/redo,
+        // re-check cancellation, then commit atomically under one project lock.
+        let Ok(cmd_guard) = self.command_lock.lock() else {
+            if let Some(created) = created_file.as_ref() {
+                cleanup_uncommitted_file(created);
             }
+            return fail(LoadError::internal("Failed to acquire command lock"));
+        };
+        if progress.is_cancelled() {
+            drop(cmd_guard);
+            if let Some(created) = created_file.as_ref() {
+                cleanup_uncommitted_file(created);
+            }
+            return fail(LoadError::cancelled());
         }
+        self.commit_new_project(project, file_state, defer_initial_save);
+        drop(cmd_guard);
 
-        drop(proj_guard);
-
-        // Get loading_id before clearing token
+        if !defer_initial_save {
+            self.note_recent_project(&final_path);
+        }
+        progress.complete_phase(LoadingPhase::SavingSettings);
         let loading_id = progress.loading_id();
-
-        // Clear active load AFTER all mutations complete
         self.clear_active_load(&cancel_token);
-
         tracing::info!(
-            path = ?db_path,
+            path = ?final_path,
             name = %name,
-            purpose = if defer_initial_save { "create new project in memory with reserved save path" } else { "create new project on disk" },
+            deferred = defer_initial_save,
             "Project created via create_project_full"
         );
-
         Ok(CreateProjectFullResult {
             loading_id,
-            project,
-            display_settings,
+            project: wire,
+            display_settings: DisplaySettings::default(),
         })
     }
 }
@@ -606,6 +796,17 @@ impl AppState {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    impl AppState {
+        fn resolve_project_path(
+            &self,
+            name: &str,
+            directory: Option<&PathBuf>,
+        ) -> Result<PathBuf, String> {
+            self.resolve_project_path_for_create(name, directory)
+                .map_err(|e| e.message)
+        }
+    }
 
     #[test]
     fn resolve_project_path_sanitizes_and_validates() {
@@ -729,6 +930,7 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .unwrap()
+                .settings
                 .surface_elevation,
             None
         );
@@ -743,6 +945,7 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .unwrap()
+                .settings
                 .surface_elevation,
             Some(42.5)
         );
@@ -757,6 +960,7 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .unwrap()
+                .settings
                 .surface_elevation,
             None
         );
@@ -772,6 +976,7 @@ mod tests {
                     .unwrap()
                     .as_ref()
                     .unwrap()
+                    .settings
                     .surface_elevation,
                 None,
                 "a rejected value must not be stored"
@@ -797,6 +1002,7 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .unwrap()
+                .settings
                 .surface_elevation,
             Some(20.0)
         );
@@ -810,6 +1016,7 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .unwrap()
+                .settings
                 .surface_elevation,
             Some(10.0),
             "undo must restore the prior elevation"
@@ -824,6 +1031,7 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .unwrap()
+                .settings
                 .surface_elevation,
             Some(20.0),
             "redo must reapply the edit"

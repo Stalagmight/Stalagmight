@@ -16,14 +16,14 @@ It is not built, run, or tested in CI.
 | File | Symbol | What it does |
 |------|--------|--------------|
 | `src/hooks/useLongPress.ts` | `useLongPress`, `armCompatEventSuppressor` | Long-press detection for React surfaces; no-op unless `pointerType === 'touch'`. Swallows the compatibility tap the lift synthesizes |
-| `src/components/SingleSystemView/SectionsPanel.tsx` | `handleLongPress` / `longPressHandlers` | Long-press a section row -> section context menu. The only `useLongPress` consumer in the tree |
+| `src/components/SingleSystemView/SectionsPanelRows.tsx` | `LineRow` (`:352`) and `GroupHeaderRow` (`:510`) `handleLongPress` / `longPressHandlers` | Long-press a line row -> line context menu; long-press a named Section header row -> Section context menu (`enabled: section !== null`, excluding Ungrouped). The only `useLongPress` consumers in the tree |
 | `src/hooks/useTouchContextMenu.ts` | `useTouchContextMenu` | Container-level touch path into a right-click-only context menu: on fire it dispatches a synthetic `contextmenu` on whatever the finger landed on |
-| `src/components/common/SpreadsheetGrid/SpreadsheetGrid.tsx` | the `useTouchContextMenu(scrollRef)` call (`:1911`) | Long-press a grid cell, gutter or header -> the grid's own context menu |
+| `src/components/common/SpreadsheetGrid/SpreadsheetGrid.tsx` | the `useTouchContextMenu(scrollRef)` call (`:1938`) | Long-press a grid cell, gutter or header -> the grid's own context menu |
 | `src/utils/longPressTouch.ts` | `attachLongPressTouch` | The raw-element long-press machine (500 ms hold, 10 px cancel, swallowed lift), shared by both map layers and the grid |
 | `src/components/Map/SurveyLayer.tsx` | `initializeEventHandlers` (the `attachLongPressTouch` call), gated by `modalInteractionActive` | Long-press the survey canvas -> survey context menu |
 | `src/components/GlobalView/GlobalSurveyLayer.ts` | `initializeEventHandlers` (the `attachLongPressTouch` call) | Long-press the global canvas -> system context menu |
-| `src/components/GlobalView/GlobalViewMap.tsx` | per-marker `touch*` listeners, inline in the marker builder; the handler block at `:376-381` | Long-press a project marker -> marker context menu (its own copy - see Long press). The handler block disables `dragRotate`, `touchPitch` and, since #338, the rotation half of the pinch (`:381`) |
-| `src/components/Dialogs/SectionPreview.tsx` | the handler block at `:281-286` | The third MapLibre surface: same `dragRotate` / `touchPitch` / `disableRotation` set as the other two |
+| `src/components/GlobalView/GlobalViewMap.tsx` | per-marker `touch*` listeners, inline in the marker builder; the handler block at `:408-412` | Long-press a project marker -> marker context menu (its own copy - see Long press). The handler block disables `dragRotate`, `touchPitch` and, since #338, the rotation half of the pinch (`:412`) |
+| `src/components/Dialogs/LinePreview.tsx` | the handler block at `:297-301` | The third MapLibre surface: same `dragRotate` / `touchPitch` / `disableRotation` set as the other two |
 | `src/utils/mapGestures.ts` | `mapGestureMode` | The one predicate deciding which gestures the map keeps for itself |
 | `src/components/Map/MapCanvas.tsx` | the `mapGestureMode` call site, feeding the `dragPan` effect and the container's `touchAction` | Consumes that predicate |
 | `src/components/SingleSystemView/useResizeHandle.ts` | `useResizeHandle` | Pointer-capture drag for every resize handle |
@@ -42,16 +42,16 @@ There is no single rule. Three patterns coexist:
   touch, with `e.pointerType` consulted only where the behavior must differ.
 - **Mouse-only, deliberately.** The custom Ctrl+drag / middle-drag map pan uses
   raw `mousedown`/`mousemove`/`mouseup` capture listeners on the map container
-  (`MapCanvas.tsx:2880-3105`) and its pointer-capture guard explicitly requires
-  `e.pointerType === 'mouse'` (`MapCanvas.tsx:3044`). There is no modifier key on
+  (`MapCanvas.tsx:2834-3042`) and its pointer-capture guards explicitly require
+  `e.pointerType === 'mouse'` (`MapCanvas.tsx:2968`, `:2976`). There is no modifier key on
   touch, so this is intentional - and since #409 no loss either, because plain
-  one-finger drag pans.
+  one-finger drag pans under most tools (all except Zoom and placement mode).
 - **Mouse-only, by omission.** Most of the app was never converted. The
   in-house data grid (`src/components/common/SpreadsheetGrid/`) is otherwise
   `onMouseDown` / `onContextMenu` throughout: its context menu is reachable by a
   long press (see below), but every drag - fill handle, column resize, range
   select, row and column move - is driven by `window` `mousemove`/`mouseup`
-  (`SpreadsheetGrid.tsx:1867`) and stays mouse-only. Popover dismissal
+  (`SpreadsheetGrid.tsx:1891`) and stays mouse-only. Popover dismissal
   (`src/hooks/useDismissableLayer.ts:136`) listens on `mousedown`. These work on
   touch only to the extent that the browser synthesizes compatibility mouse
   events from a tap; drags do not.
@@ -124,7 +124,8 @@ hold longer than the window would outlive a fire-time arming and leak its tap.
 And the suppression point the Pointer Events spec blesses - `preventDefault()`
 on `pointerdown` - is deliberately not used, because it would kill the
 compatibility `mousedown` of every ordinary tap, and `SectionsPanel`'s
-tap-to-select rides on exactly that (`SectionsPanel.tsx:766`). The
+tap-to-select rides on exactly that (`handleLineClick`, the line row's
+`onMouseDown` in `SectionsPanelRows.tsx`). The
 `preventDefault()` on `pointerup` stays as belt-and-braces for engines that
 honour it. `src/hooks/__tests__/useLongPress.test.tsx` pins all of this in jsdom.
 
@@ -160,7 +161,7 @@ flag without preventing anything.
 
 The grid is the third consumer shape. `useTouchContextMenu(ref)`
 (`src/hooks/useTouchContextMenu.ts`) attaches one `attachLongPressTouch` to the
-scroll container (`SpreadsheetGrid.tsx:1911`) and, on fire, dispatches a
+scroll container (`SpreadsheetGrid.tsx:1938`) and, on fire, dispatches a
 synthetic bubbling `MouseEvent('contextmenu')` on the snapshotted target. The
 React `onContextMenu` handlers already on the cells, the gutter and the header
 do the rest - target resolution, moving the selection, focus - so the touch menu
@@ -195,7 +196,7 @@ reads an optional `enabled` flag that defaults to true and the grid never sets.
 (`src/utils/mapGestures.ts`) takes the active tool and whether placement mode is
 on, and returns `{ dragPan, touchAction }`. The default answer is
 `dragPan: true` / `touchAction: 'manipulation'`, so MapLibre's own one-finger pan
-and pinch-zoom run under **every** tool (#409). Two modes take the gesture back,
+and pinch-zoom run under most tools (#409). Two modes take the gesture back,
 because in each the drag itself is the interaction: the zoom tool, whose drag
 draws the zoom box, and placement mode, which confirms on `pointerdown`. Those
 two get `touchAction: 'none'` and `dragPan.disable()`.
@@ -215,50 +216,50 @@ a `pointerType === 'touch' && activeTool === 'pan'` early return in
 any list.**
 
 **MapLibre handlers.** `dragRotate`, `touchPitch` and `boxZoom` are disabled at
-map construction (`MapCanvas.tsx:1789-1796`), and so is the rotation half of the
-pinch: `touchZoomRotate.disableRotation()` (`MapCanvas.tsx:1794`) leaves a
+map construction (`MapCanvas.tsx:1717-1723`), and so is the rotation half of the
+pinch: `touchZoomRotate.disableRotation()` (`MapCanvas.tsx:1721`) leaves a
 two-finger twist zooming only. The other two MapLibre surfaces get the same
-treatment minus the box zoom - the global view (`GlobalViewMap.tsx:376-381`, the
-`disableRotation()` at `:381`) and the section preview dialog
-(`SectionPreview.tsx:281-286`, at `:286`). Both were missing that line until
+treatment minus the box zoom - the global view (`GlobalViewMap.tsx:408-412`, the
+`disableRotation()` at `:412`) and the line preview dialog
+(`LinePreview.tsx:297-301`, at `:301`). Both were missing that line until
 #338, so a twist on either used to leave the plan sitting at an angle. The survey is a top-down plan,
 so a bearing means nothing here, and a non-zero one would drop the `axisAligned`
-fast path in the hit-test/geometry index (`SurveyLayer.cameraSnapshot`, ~:1315)
+fast path in the hit-test/geometry index (`SurveyLayer.cameraSnapshot`, `:1372`)
 with no way to reset it from the touch UI.
 
 **Custom WebGL renderer.** Touch needs nothing renderer-specific. The survey is
 drawn by the custom WebGL layer, and the stock bulk layers were deleted rather
 than hidden, so hit-testing does not use `queryRenderedFeatures`; it goes through the SoA
-geometry index (`SurveyLayer.hitCandidateSections`, `resolveStationAt` /
-`resolveShotAt`, documented at `SurveyLayer.tsx:1263`). Long-press hit-testing
+geometry index (`SurveyLayer.hitCandidateLines`, `resolveStationAt` /
+`resolveShotAt`, at `SurveyLayer.tsx:1336`). Long-press hit-testing
 calls the same `handleContextMenu` as right-click, so it inherits that path for
 free. `GlobalSurveyLayer` likewise resolves via its own `pickSystemAt` index.
 
 **Placement mode** is the one map interaction explicitly written for touch:
 `handlePlacementClick` recomputes the cursor position from the event because
-`pointerdown` precedes any `pointermove` on touch (`MapCanvas.tsx:3949`), and
+`pointerdown` precedes any `pointermove` on touch (`MapCanvas.tsx:3835`), and
 `PlacementOverlay` shows a Cancel button when `navigator.maxTouchPoints > 0`
 because right-click-to-cancel is unavailable.
 
 ## Toolbar
 
 `ToolButton` and `ToolGroupButton` record `e.pointerType` into
-`lastPointerTypeRef` on `onPointerDown` (`Toolbar.tsx:700`, `:930`) and branch on
+`lastPointerTypeRef` on `onPointerDown` (`Toolbar.tsx:701`, `:931`) and branch on
 it:
 
 - A tap on a tool group toggles its flyout open instead of cycling through the
-  group's tools (`Toolbar.tsx:783`), so touch users can see and pick a subtool.
-- `handleMouseEnter` returns early after a touch (`Toolbar.tsx:652`, `:812`), so
+  group's tools (`Toolbar.tsx:784`), so touch users can see and pick a subtool.
+- `handleMouseEnter` returns early after a touch (`Toolbar.tsx:653`, `:813`), so
   the hover-open flyout and the informational flyout do not appear.
 
 ## Form input
 
 Numeric fields carry `inputMode="decimal"` so tablets raise a numeric soft
 keyboard. Applied across `EditShotDialog`, `InsertStationDialog`,
-`DrawShotDialog`, `SectionMetadataForm` and the other shot/geometry entry
+`DrawShotDialog`, `LineMetadataForm` and the other shot/geometry entry
 dialogs (the `SpreadsheetGrid`-based shot editor sets no `inputMode`); grep
 `inputMode="decimal"` for the full set. `HelpTooltip` toggles on `onClick`
-(`HelpTooltip.tsx:211`) rather than hover-only, so its text is reachable by tap.
+(`HelpTooltip.tsx:215`) rather than hover-only, so its text is reachable by tap.
 
 ## Gaps and known-broken cases
 
@@ -276,12 +277,13 @@ dialogs (the `SpreadsheetGrid`-based shot editor sets no `inputMode`); grep
   suppressor, including a hold far longer than its window) and
   `src/components/common/SpreadsheetGrid/__tests__/spreadsheetGridLongPress.test.tsx`.
   Still missing: a mobile device profile in the Playwright projects
-  (`playwright.config.ts:112` runs Desktop Chrome only); the WDIO suite that
+  (`playwright.config.ts:115` runs Desktop Chrome only); the WDIO suite that
   might have carried one is retired (#549). Outside those two specs, every claim on this
   page about *behavior on a device* is untested; the claims about code are what
   was read from source.
-- **Two surfaces outside the maps have a long press.** `SectionsPanel`'s section
-  rows (`useLongPress`) and the shot grid's context menu (`useTouchContextMenu`).
+- **Two surfaces outside the maps have a long press.** `SectionsPanelRows`'s
+  line rows and named Section header rows (`useLongPress`, excluding the
+  Ungrouped header) and the shot grid's context menu (`useTouchContextMenu`).
   This page used to also document `ShotTableEditor`'s row long-press and the
   `e.currentTarget`-vs-`e.target` bug that stopped it firing (filed as #338);
   that component was rewritten onto `SpreadsheetGrid` and has neither - the
@@ -293,7 +295,7 @@ dialogs (the `SpreadsheetGrid`-based shot editor sets no `inputMode`); grep
   touch drag does not produce.
 - **A long press on the fill handle or a move edge is a no-op.** Those are the
   two `pointer-events: auto` islands inside the otherwise transparent selection
-  overlay (`SpreadsheetGrid.css:131`, `:199`), and neither carries an
+  overlay (`SpreadsheetGrid.css:141`, `:201`), and neither carries an
   `onContextMenu`, so a hold on one dispatches a `contextmenu` nobody claims: no
   menu opens, and the tap is left alone (correctly - there is nothing for it to
   dismiss). The overlay's body is `pointer-events: none`, so a hold there falls

@@ -17,13 +17,17 @@ User action → telemetry.ts (batch counts) → IPC → Rust TelemetryCollector
 **Frontend** (`src/utils/telemetry.ts`): Batches event counts in memory, flushes
 to Rust every 60 seconds.
 
-**Backend** (`src-tauri/crates/telemetry/src/telemetry/mod.rs`): Aggregates counts per session, flushes
-to the configured telemetry endpoint every 60 seconds. Buffers to
-`<app-local-data-dir>/telemetry-buffer/*.json` when offline (the per-app data
-dir - see the path tables in [configuration.md](configuration.md)). The buffer
-is capped at 100 payload files; beyond that the oldest are dropped, so a very
-long offline stretch loses its oldest usage counts rather than growing the
-directory without bound.
+**Backend** (`src-tauri/crates/telemetry/src/telemetry/mod.rs`): Aggregates counts
+per session on a 60-second background tick (`start_periodic_flush`). It flushes
+every 60 seconds when action events are pending (or while retrying after an
+earlier buffered failure), whereas batches containing only low-frequency events
+(`dwell.*` timers and `command.get_network_status` polling) wait up to 10
+minutes (10 ticks) before flushing. Buffers to
+`<app-local-data-dir>/telemetry-buffer/<millis>-<n>.json` (uncompressed JSON,
+mode `0600` on Unix) when offline (the per-app data dir - see the path tables
+in [configuration.md](configuration.md)). The buffer is capped at 100 payload
+files; beyond that the oldest are dropped, so a very long offline stretch loses
+its oldest usage counts rather than growing the directory without bound.
 
 **Feature-gated**: All Rust telemetry is behind `#[cfg(feature = "telemetry")]`.
 When disabled, all methods are zero-cost no-ops eliminated by the compiler.
@@ -39,8 +43,10 @@ prompted on first launch via `TelemetryOptInDialog`.
 Sent with `Content-Type: application/json` and `Content-Encoding: gzip`. Event
 names are sent **verbatim** as a `{name: count}` map - there is no numeric ID
 registry on the wire, so a new event can never be silently dropped by an older
-worker. This is also the on-disk buffer format, so the wire and buffer formats
-are identical (no re-encoding on retry).
+worker. On disk, offline buffers store the same v3 schema as **uncompressed**
+JSON (`<millis>-<n>.json`); on retry (`send_buffered`), each buffered file is
+parsed back into `TelemetryPayload` and re-serialized and gzipped by
+`send_payload` for transmission.
 
 ```json
 {
@@ -53,7 +59,7 @@ are identical (no re-encoding on retry).
   "events": {
     "command.create_shot": 42,
     "action.tool.merge:keyboard": 10,
-    "tile.fetch.esri": 250,
+    "tile.fetch.mapbox": 250,
     "display-state.showGrid:true": 1
   }
 }
@@ -104,9 +110,9 @@ UI-only events tracked via `trackAction`. Always include a source.
 | Category | Events | Sources |
 |----------|--------|---------|
 | Tool switches | `tool.select`, `tool.merge`, `tool.measure`, ... | `keyboard`, `toolbar` |
-| Navigation | `nav.zoom`, `nav.pan`, `nav.fit-to-bounds`, `nav.zoom-to-section`, ... | `mouse`, `touch`, `keyboard`, `dblclick` |
+| Navigation | `nav.zoom`, `nav.pan`, `nav.fit-to-bounds`, `nav.zoom-to-line`, ... | `mouse`, `touch`, `keyboard`, `dblclick` |
 | Display toggles | `toggle.showStations`, `toggle.showGrid`, ... | `display-menu` |
-| Selection | `select.station`, `select.shot`, `select.section` | `map`, `data-table`, `sections-panel`, `detail-panel` |
+| Selection | `select.station`, `select.shot`, `select.line` | `map`, `data-table`, `sections-panel`, `detail-panel` |
 | Multi-select | `select-add.station`, `select-add.shot` | `map`, `data-table` |
 | Dialogs | `dialog.import`, `dialog.settings`, ... | `unknown`, `context-menu` |
 | Panel toggles | `panel-open.sections`, `panel-close.detail`, `panel-open.data-table` | `keyboard`, `unknown` (= collapse button) |
@@ -176,7 +182,7 @@ dwell.global-view              - seconds on the Welcome/project-list screen
 | `openDialog(name)` | `dialog.{name}` |
 | `closeDialog()` | Resumes `placement` or `tool.{activeTool}` |
 | `startPlacementMode()` | `placement` |
-| `cancelPlacementMode()` / `confirmPlacement()` | `tool.{activeTool}` |
+| `cancelPlacementMode()`, or `confirmPlacement()` once the line is added | `tool.{activeTool}`, or the dialog that opened |
 
 **Flush on close**: `flushTelemetry()` calls `flushDwell()` to capture the
 final state's accumulated time before sending.
@@ -232,7 +238,8 @@ LATENCY_BUCKETS` and fails until the new kind's eleven names are in `EVENT_NAMES
 ### Map-tile consumption - `tile.<source>.<provider>` (#31)
 
 One event per **served** tile, tagged by provider and by where its bytes came
-from. Emitted from the custom tile protocol handler in `lib.rs`. Errors (nothing
+from. `<provider>` is `mapbox` for the built-in provider and `custom` for every
+user-defined one: a custom provider's id, name and host never reach telemetry. Emitted from the custom tile protocol handler in `lib.rs`. Errors (nothing
 served) are not counted, so the three buckets are disjoint and sum to the tiles a
 session used for that provider.
 
@@ -247,8 +254,8 @@ tile.cache.<provider>       - bytes came from cache without a successful
 ```
 
 **Why revalidations are their own bucket.** The cache stores a tile for as long
-as the provider's `Cache-Control` grants (Esri: a day) and then revalidates with
-`If-None-Match` rather than re-downloading. Past that first day nearly every
+as the provider's `Cache-Control` grants (Mapbox: 12 hours) and then revalidates with
+`If-None-Match` rather than re-downloading. Past that first grant nearly every
 request is a `304`, so folding revalidations into `tile.fetch` would report
 near-total provider consumption for a session that downloaded almost nothing -
 and consumption is the one thing this metric exists to size. The split also makes
@@ -341,12 +348,12 @@ call, but be aware of this when adding new handlers.
 
 The 50 ms `setSource` reset is too short for project open/create/import, whose
 terminal IPC (`load_project_full`, `create_project_full`, `execute_*_import`,
-`import_sections`) fires only after a file picker and/or dialog - long after the
+`import_lines`) fires only after a file picker and/or dialog - long after the
 originating click. A separate **pending project-action source** bridges that gap:
 `setProjectActionSource(name)` is called synchronously at the entry point (recent
 list/map, toolbar, hamburger, keyboard, empty-state) and `peekProjectActionSource()`
 is applied at each terminal command. It is `peek` (not consumed) so multi-command
-flows (e.g. DMP import = `create_project_full` + `import_sections`) all attribute
+flows (e.g. DMP import = `create_project_full` + `import_lines`) all attribute
 to the same entry point, and it is cleared on `setView('single')` (flow complete)
 and on file-picker cancel. Project opens - which bypass the tracked `invokeIpc` via
 the raw binary `load_project_full_binary` invoke - are explicitly counted as
@@ -374,6 +381,19 @@ entries can be added/renamed/removed freely, and there is no worker-side copy to
 keep in sync. The vocabulary exists only to power the coverage tests below, which
 guarantee every command / tool / dialog actually emits telemetry and catch typos
 before they reach the database.
+
+Because names travel verbatim, renaming an event splits its series: a query
+that spans builds has to match both names. The Section -> Line rename did this
+to every event derived from a renamed command or dialog - `command.create_section`
+became `command.create_line` (and `undo-after.create_section` /
+`undo-after.create_line` likewise), `command.import_sections` became
+`command.import_lines`, `action.dialog.split-section-here` became
+`action.dialog.split-line-here`, and so on - plus `action.select.section` ->
+`action.select.line`, `action.nav.zoom-to-section` -> `action.nav.zoom-to-line`
+and `action.toggle.showSectionNames` -> `action.toggle.showLineNames` (with
+`display-state.showSectionNames:*`, which follows the store key, now
+`display-state.showLineNames:*`). The Sections panel kept its name, so `action.panel-open.sections` and the
+`sections-panel` source did not change.
 
 ### Adding a new event name
 

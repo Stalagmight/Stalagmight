@@ -1,9 +1,12 @@
 use std::path::PathBuf;
 
 use super::speleodb_cache::LocalEditsPolicy;
+use super::speleodb_lock_loss::{holder_of, LockWatch};
+use super::speleodb_pull::ReloadTransition;
 // [#275] The push half (fence, snapshot, upload, Done/Push/Update) lives in
 // `speleodb_push`; the lock + edit gate here still consults its outcome type and
 // its empty-tip-tolerant head read.
+use super::speleodb_credentials::RejectedToken;
 use super::speleodb_push::head_with_empty_retry;
 use super::AppState;
 use crate::speleodb::auth::{normalize_endpoint, TokenStore};
@@ -15,8 +18,8 @@ use crate::speleodb::contract::{dto_for_error, map_status, Endpoint};
 use crate::speleodb::sync::{self, ReconcileVerdict};
 use crate::speleodb::SpeleoDbAction;
 use crate::speleodb::{
-    RemoteState, SpeleoDbError, SpeleoErrorDto, SpeleoLinkStatus, SpeleoSessionStatus,
-    StartEditingResult,
+    EditingStopped, RemoteState, SpeleoDbError, SpeleoErrorDto, SpeleoLinkStatus,
+    SpeleoSessionStatus, StartEditingResult, TakeRemoteResult,
 };
 
 /// Per-session SpeleoDB connection state held in [`AppState`]. The token lives
@@ -55,7 +58,7 @@ pub(crate) struct SpeleoDbSession {
     /// acquisition - two acquisitions leave a gap a fresh acquisition can land in and
     /// be erased from (each site's doc says which gap it is closing): the edit gate
     /// (`speleodb_edit_gate`: bind, carry, shut, the provisional claim of an
-    /// ambiguous acquire), [`AppState::speleodb_forget_lock_acquired_for`] (clear
+    /// ambiguous acquire), the confirmed lock loss (`speleodb_lock_loss`), [`AppState::speleodb_forget_lock_acquired_for`] (clear
     /// the one that names a given project), the restore of a claim whose release
     /// failed, and the stranded-claim janitor
     /// (`AppState::speleodb_janitor_stranded_claim`, which additionally holds the
@@ -149,9 +152,14 @@ fn reverify_due(last_verify_at: Option<&str>, now: chrono::DateTime<chrono::Utc>
 /// #202: does `holder` (the project's `active_mutex.user`, if any) match our
 /// authenticated email? Case-insensitive, mirroring the ancestry-recovery email
 /// comparison in `sync.rs` (SpeleoDB may normalise case). A missing holder (lock
-/// cleared) or a missing self-email never matches - i.e. the lock is not ours.
+/// cleared) or a missing self-email never matches - i.e. the lock is not ours. A
+/// blank address is a missing one, and surrounding blanks are ignored, as the
+/// frontend's `emailsMatch` does (#840 S3): the two sides must never disagree on
+/// whose lock it is.
 pub(super) fn lock_held_by_me(holder: Option<&str>, me: Option<&str>) -> bool {
-    matches!((holder, me), (Some(h), Some(m)) if h.eq_ignore_ascii_case(m))
+    let named = |email: &str| !email.trim().is_empty();
+    matches!((holder, me), (Some(h), Some(m))
+        if named(h) && h.trim().to_lowercase() == m.trim().to_lowercase())
 }
 
 /// Is this failure the local-edits refusal - i.e. does it say there is un-pushed
@@ -171,17 +179,21 @@ pub(super) fn is_local_edits_refusal(err: &SpeleoDbError) -> bool {
 /// failure, a 5xx or an unreadable reply can all arrive after the server committed
 /// the mutex to us - a proxy giving up on a slow reply, a reset after the write, a
 /// body the SDK's strict schema refuses. A 4xx is the server's own verdict about
-/// the request and is never ambiguous.
+/// the request and is never ambiguous, and neither is a connection that was never
+/// made ([`SpeleoDbError::nothing_sent`]: refused, a name that did not resolve, a
+/// timeout or a TLS failure while still connecting): the
+/// request never left this computer, so there is no lock to look for and none to
+/// point at (demo item 3: it used to leave a claim, and the next Close asked
+/// "Couldn't hand back the lock" about a request SpeleoDB never saw).
 fn acquire_outcome_unknown(err: &SpeleoDbError) -> bool {
-    matches!(
-        err,
-        SpeleoDbError::Transport { .. }
-            | SpeleoDbError::Parse(_)
-            | SpeleoDbError::Status {
-                status: 500..=599,
-                ..
-            }
-    )
+    match err {
+        SpeleoDbError::Transport { .. } => !err.nothing_sent(),
+        SpeleoDbError::Parse(_)
+        | SpeleoDbError::Status {
+            status: 500..=599, ..
+        } => true,
+        _ => false,
+    }
 }
 
 /// [Track A] #186/D-B2: map a non-endpoint (local / session) `SpeleoDbError` to
@@ -476,16 +488,16 @@ impl AppState {
                     // control - which only renders for a remote project - unbothered.
                     undo_mode: self.undo_mode_status(),
                     project_id: None,
+                    lock_lost: None,
                 });
             }
             Err(e) => return Err(local_dto(e)),
         };
-        // No claim bookkeeping here any more. A shut gate used to mean "drop the
-        // open project's claim" (a catch-all for the release paths that ran no
-        // release verb), because a claim on its own licensed the authorship
-        // shortcut. Now the gate IS a bound claim (`speleodb_edit_gate`) and the
-        // shortcut reads it, so an unbound claim licenses nothing, and it stays as
-        // the pointer a later holder-checked release needs.
+        // A shut gate is no reason to end a claim: the gate IS a bound claim
+        // (`speleodb_edit_gate`) and the authorship shortcut reads it, so an unbound
+        // claim licenses nothing and stays as the pointer a later holder-checked
+        // release needs. What ends it here is SpeleoDB itself answering, below, that
+        // the lock is gone (`speleodb_lock_loss`).
         let has_unpushed_edits = link.has_unpushed_edits;
 
         // Best-effort network enrichment: the user's permission tier + lock holder
@@ -511,21 +523,22 @@ impl AppState {
                                 self.speleodb_disable_editing_if_current(status_generation);
                                 return Err(local_dto(SpeleoDbError::SessionMoved));
                             }
+                            let watch =
+                                self.speleodb_watch_lock(&endpoint, &token, &link.project_id);
                             let result = client::get_project_probe(
                                 &endpoint,
                                 &token,
                                 insecure_http,
                                 &link.project_id,
                             );
-                            let lost = match &result {
+                            let stop_editing = match &result {
                                 Ok(remote) => {
-                                    !lock_held_by_me(
-                                        remote
-                                            .active_mutex
-                                            .as_ref()
-                                            .map(|mutex| mutex.user.as_str()),
-                                        self.speleodb_my_email().as_deref(),
-                                    ) || !remote.permission.is_some_and(|permission| {
+                                    // A lock SpeleoDB says is gone ends the claim, which
+                                    // shuts the gate with it (`speleodb_lock_loss`). A
+                                    // lost permission only shuts the gate: the lock may
+                                    // still be ours to hand back.
+                                    self.speleodb_settle_lock_watch(&watch, holder_of(remote));
+                                    !remote.permission.is_some_and(|permission| {
                                         permission >= crate::speleodb::Permission::ReadAndWrite
                                     })
                                 }
@@ -534,7 +547,7 @@ impl AppState {
                                 }) => true,
                                 Err(_) => false,
                             };
-                            if lost {
+                            if stop_editing {
                                 self.speleodb_disable_editing_if_current(status_generation);
                             }
                             result
@@ -600,6 +613,7 @@ impl AppState {
         }
         let edit_enabled = self.edit_enabled();
         // Status may close an existing session, but only Start Editing may open one.
+        let lock_lost = (!edit_enabled && self.speleodb_session_lost_its_lock()).then_some(true);
 
         if self.speleodb_session_generation() != status_generation {
             return Err(local_dto(SpeleoDbError::SessionMoved));
@@ -623,6 +637,7 @@ impl AppState {
             // consulted only while initializing a legacy NULL on open.
             undo_mode: self.undo_policy_for(Some(&link)).mode,
             project_id: Some(link.project_id.clone()),
+            lock_lost,
         })
     }
 
@@ -647,7 +662,7 @@ impl AppState {
         let my_email = self.speleodb_my_email().unwrap_or_default();
         let we_hold_the_lock = self.speleodb_lock_acquired_here(&link.project_id)
             && self.edit_enabled()
-            && lock_holder.is_some_and(|holder| holder.eq_ignore_ascii_case(&my_email));
+            && lock_held_by_me(lock_holder, Some(&my_email));
         match head_with_empty_retry(link.base_commit_sha.as_deref(), || {
             self.speleodb_server_head(endpoint, token, insecure_http, &link.project_id)
         }) {
@@ -657,6 +672,8 @@ impl AppState {
                 link.has_unpushed_edits,
                 &commits,
                 &my_email,
+                // R3: what this session uploaded, the same licence the push checks.
+                &self.speleodb_own_uploads(&link.project_id),
                 we_hold_the_lock,
             ),
             Err(_) => RemoteState::Unknown,
@@ -700,23 +717,38 @@ impl AppState {
         })
     }
 
-    /// Whether a claim exists for `project_id` ON `endpoint`'s deployment,
-    /// whoever holds it.
+    /// Whether the account a release is FOR holds a claim on its project: the
+    /// reclaim check's question (`speleodb_release_unless_reclaimed_locked`).
     ///
-    /// The reclaim check's question, and deliberately NOT
-    /// [`Self::speleodb_lock_acquired_here`]'s. A captured release names the
-    /// server it is for and may outlive the session - and even the sign-in -
-    /// that captured it, so "is this OUR account's?" is the wrong test: what
-    /// matters is whether some session in this process has claimed the very
-    /// mutex the release would free. Keyed on the deployment because a project
-    /// UUID is unique only on one server; a clone holding the same id must not
-    /// answer for it.
-    pub(super) fn speleodb_claim_on_deployment(&self, endpoint: &str, project_id: &str) -> bool {
+    /// The release's own account - the endpoint and email captured with its
+    /// token - and neither of the two other accounts it could ask about:
+    ///
+    /// - Not the account signed in NOW ([`Self::speleodb_lock_acquired_here`]'s
+    ///   question): a captured release may outlive the session, and even the
+    ///   sign-in, that captured it.
+    /// - Not ANY account. A later session accounts for this lock only if it is
+    ///   the same account's: the server treats that account's re-acquire as a
+    ///   no-op, so the later session holds the very mutex the release would
+    ///   free. Another account's claim is no such session. If that account held
+    ///   the mutex, this one does not, and the holder check sends nothing anyway;
+    ///   if it does not, the claim is stale - and claims of other accounts are
+    ///   kept across a sign-in by design. Counting one stood the collaborator's
+    ///   own release down for the owner's stale claim on the same project, and
+    ///   the collaborator's lock stayed held (F4 of the protocol fuzzer).
+    ///
+    /// On the release's deployment, like every claim test
+    /// ([`super::speleodb_session::LockClaim::taken_by`]): a project UUID is
+    /// unique only on one server, so a same-id claim on a clone does not answer
+    /// for it.
+    pub(super) fn speleodb_claimed_by_releasing_account(
+        &self,
+        params: &super::speleodb_lock_release::LockReleaseParams,
+    ) -> bool {
         self.speleodb_session_lock().is_ok_and(|session| {
-            session
-                .locks_acquired_here
-                .iter()
-                .any(|claim| claim.project_id == project_id && claim.on_deployment(endpoint))
+            session.locks_acquired_here.iter().any(|claim| {
+                claim.project_id == params.project_id
+                    && claim.taken_by(Some(&params.endpoint), Some(&params.email))
+            })
         })
     }
 
@@ -784,18 +816,27 @@ impl AppState {
     ///
     /// The login path is deliberately NOT routed here: login's 401 is a
     /// pasted-dead-token, not the drop of an *established* session.
+    ///
+    /// `used` is the `(server, token)` the call was SENT with, and only that token
+    /// is ever dropped (#840 S6). A read is not serialized with sign-in, so
+    /// account A's reply can land after account B signed in: dropping whatever
+    /// token is active then signed B out for A's dead one. Such a reply answers
+    /// [`SpeleoDbError::SessionMoved`], so no caller reads it as "sign in again"
+    /// about B either.
     pub(super) fn speleodb_handle_auth<T>(
         &self,
         endpoint: Endpoint,
+        used: (&str, &str),
         result: Result<T, SpeleoDbError>,
     ) -> Result<T, SpeleoDbError> {
         // Unambiguous dead token (a 401, or a 403 on the whoami `User` endpoint)
         // drops immediately. An ambiguous resource/write 403 (a real read-only /
         // fence grant vs a dead token) is disambiguated with a whoami probe.
-        if auth_error_drops_token(endpoint, &result)
-            || self.speleodb_ambiguous_403_is_dead_token(endpoint, &result)
+        if (auth_error_drops_token(endpoint, &result)
+            || self.speleodb_ambiguous_403_is_dead_token(endpoint, used, &result))
+            && self.speleodb_forget_rejected(used) == RejectedToken::Replaced
         {
-            self.speleodb_forget();
+            return Err(SpeleoDbError::SessionMoved);
         }
         result
     }
@@ -812,6 +853,7 @@ impl AppState {
     fn speleodb_ambiguous_403_is_dead_token<T>(
         &self,
         endpoint: Endpoint,
+        used: (&str, &str),
         result: &Result<T, SpeleoDbError>,
     ) -> bool {
         let Err(SpeleoDbError::Status { status, .. }) = result else {
@@ -825,18 +867,20 @@ impl AppState {
         {
             return false;
         }
-        self.speleodb_token_is_dead()
+        self.speleodb_token_is_dead(used)
     }
 
-    /// One whoami round-trip to test whether the current session token is still
-    /// valid (see [`whoami_indicates_dead_token`]). Taken only on an ambiguous 403.
-    /// Returns `false` when there is no established token (nothing to drop).
-    fn speleodb_token_is_dead(&self) -> bool {
-        let Ok((endpoint, token)) = self.speleodb_active_token() else {
+    /// One whoami round-trip to test whether the token a call was sent with is
+    /// still valid (see [`whoami_indicates_dead_token`]). Taken only on an
+    /// ambiguous 403. Returns `false` when nobody is signed in any more (nothing
+    /// to drop). Asks about `used`, never the token active now: another account's
+    /// says nothing about this reply.
+    fn speleodb_token_is_dead(&self, (endpoint, token): (&str, &str)) -> bool {
+        if self.speleodb_active_token().is_err() {
             return false;
-        };
+        }
         let insecure_http = self.speleodb_insecure_http();
-        whoami_indicates_dead_token(&client::fetch_user_email(&endpoint, &token, insecure_http))
+        whoami_indicates_dead_token(&client::fetch_user_email(endpoint, token, insecure_http))
     }
 
     // `speleodb_logout` lives in `speleodb_logout`: it is three independently
@@ -862,7 +906,62 @@ impl AppState {
         super::speleodb_local_state::validated_cache_path_in(&root, project_id)
     }
 
+    /// Start Editing: take the write lock and reconcile the copy with SpeleoDB.
+    ///
+    /// A refusal after which this account may hold the lock without editing
+    /// under it - a lock request whose outcome nothing could confirm, so this
+    /// process keeps a pointer to it - says so (`lock_may_be_held`), and the
+    /// read-only notice tells the user the next close will see to it (demo item
+    /// 3). Read from the claim the flow left, so every path that leaves one (the
+    /// acquire whose holder check failed, the unwind whose release could not
+    /// tell) is covered, and no path that leaves none is.
     pub fn speleodb_start_editing(&self) -> Result<StartEditingResult, SpeleoErrorDto> {
+        self.speleodb_start_editing_resuming(true, None)
+    }
+
+    /// [`Self::speleodb_start_editing`] for the project an in-place reload just
+    /// installed: refuses (`SessionMoved`) unless the session is still
+    /// `generation`, so it can never lock a project opened right after the reload.
+    pub(super) fn speleodb_start_editing_reloaded(
+        &self,
+        generation: u64,
+    ) -> Result<StartEditingResult, SpeleoErrorDto> {
+        self.speleodb_start_editing_resuming(true, Some(generation))
+    }
+
+    /// The automatic Start Editing after an open (sdbdemo2 issue 3): the same
+    /// verb, except that it does not take over a lock the ACCOUNT already holds
+    /// while this run holds no claim on it. SpeleoDB's lock is the account's, so
+    /// that lock may be the one Stalagmight open on another computer with this
+    /// account is editing under, and the held-lock prompt has just said so. It
+    /// answers `LockedBy` with this account's own email instead, before any
+    /// request but the holder read: the project opens read-only and the notice
+    /// says why; Resume editing (the plain verb) then edits it here too, on
+    /// purpose. A lock this run claims (taken here, or kept by a close) is
+    /// resumed as before.
+    pub fn speleodb_start_editing_after_open(&self) -> Result<StartEditingResult, SpeleoErrorDto> {
+        self.speleodb_start_editing_resuming(false, None)
+    }
+
+    fn speleodb_start_editing_resuming(
+        &self,
+        resume_held: bool,
+        only_generation: Option<u64>,
+    ) -> Result<StartEditingResult, SpeleoErrorDto> {
+        self.speleodb_start_editing_flow(resume_held, only_generation)
+            .map_err(|mut refusal| {
+                if !self.edit_enabled() && self.speleodb_close_would_hand_back() {
+                    refusal.lock_may_be_held = Some(true);
+                }
+                refusal
+            })
+    }
+
+    fn speleodb_start_editing_flow(
+        &self,
+        resume_held: bool,
+        only_generation: Option<u64>,
+    ) -> Result<StartEditingResult, SpeleoErrorDto> {
         // The lock-ops span opens FIRST, before a single fact is read: everything
         // below is decided from facts (the session generation, the link, the
         // token, the mutex holder) that another lock operation could invalidate,
@@ -884,6 +983,9 @@ impl AppState {
         // teardown landing inside the network window refuses instead of committing
         // onto a torn-down world (F7). See `speleodb_session`.
         let (entry_gen, link) = self.speleodb_session_snapshot()?;
+        if only_generation.is_some_and(|only| only != entry_gen) {
+            return Err(local_dto(SpeleoDbError::SessionMoved));
+        }
         let (endpoint, token) = self.speleodb_active_token().map_err(local_dto)?;
         if normalize_endpoint(&endpoint) != normalize_endpoint(&link.endpoint) {
             return Err(local_dto(SpeleoDbError::SessionMoved));
@@ -977,8 +1079,16 @@ impl AppState {
             // Unheld -> this call took it: record the acquisition, hand it back if we
             // walk away.
             Ok(None) => (true, false),
-            // Already ours -> inherited: no authorship, and never hand it back.
+            // Already ours -> inherited: no authorship, and never hand it back. The
+            // automatic Start Editing after an open stops short of such a lock when
+            // this run never claimed it (sdbdemo2 issue 3; see
+            // `speleodb_start_editing_after_open`): nothing was acquired yet.
             Ok(Some(holder)) if lock_held_by_me(Some(holder.as_str()), me.as_deref()) => {
+                if !resume_held && !self.speleodb_holds_claim(&link.project_id) {
+                    return Ok(StartEditingResult::LockedBy {
+                        email: Some(holder),
+                    });
+                }
                 (false, true)
             }
             // Someone else's, and the acquire below still succeeded -> they released in
@@ -1062,6 +1172,8 @@ impl AppState {
             email: me.clone().unwrap_or_default(),
             insecure_http,
             project_id: link.project_id.clone(),
+            // Aimed at the lock this call has just asked for, not at an earlier one.
+            claim: None,
         };
         let release_unless_kept = |failure: Option<&SpeleoDbError>| {
             self.speleodb_unwind_unless_kept(
@@ -1076,8 +1188,12 @@ impl AppState {
         // it has no first-class map_status row, so it is handled here (per #194).
         let acquired = self.speleodb_handle_auth(
             Endpoint::Acquire,
+            (&endpoint, &token),
             client::acquire_lock(&endpoint, &token, insecure_http, &link.project_id),
         );
+        // A claim left from before now stands for the lock this request asked for
+        // (`speleodb_lock_loss`): a slower read sent before it must not end it.
+        self.speleodb_renew_claim_tag(&link.project_id);
         // We only need the acquire to confirm we hold the lock; its `latest_commit`
         // is unreliable (see speleodb_server_head) so it is intentionally dropped.
         match acquired {
@@ -1222,7 +1338,12 @@ impl AppState {
                     insecure_http,
                     &link,
                     tip.as_deref(),
-                    (LocalEditsPolicy::Protect, entry_gen, None),
+                    ReloadTransition {
+                        policy: LocalEditsPolicy::Protect,
+                        generation: entry_gen,
+                        consent: None,
+                        carry_editing: true,
+                    },
                 ) {
                     Ok(p) => p,
                     Err(e) => {
@@ -1230,6 +1351,35 @@ impl AppState {
                         return Err(local_dto(e));
                     }
                 };
+                // FC-1 / H5: if fast-forward pulled a newer-version read-only
+                // tip, verify under the `project` lock (same generation as the
+                // fast-forward commit) and unwind the lock respecting
+                // `keep_lock_on_unwind` so we release a lock acquired here
+                // without ever releasing an inherited lock held by another
+                // session of this account.
+                let ff_gen = entry_gen.wrapping_add(1);
+                let ff_read_only = {
+                    let _project = self
+                        .project
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    self.speleodb_session_generation() == ff_gen
+                        && self.with_file(|file| file.extras.read_only.is_some())
+                };
+                if ff_read_only {
+                    let err = SpeleoDbError::Io(format!(
+                        "{}: The latest revision was made with a newer Stalagmight; \
+                         it is open read-only and cannot be edited",
+                        super::open_file::READ_ONLY_FILE_CODE
+                    ));
+                    self.speleodb_unwind_unless_kept(
+                        keep_lock_on_unwind,
+                        Some(&err),
+                        &unwind_params,
+                        ff_gen,
+                    );
+                    return Err(local_dto(err));
+                }
                 // The prepared replacement commits exactly one session boundary.
                 // Refuse a later close/reopen even when it names the same project.
                 if let Err(e) = self.speleodb_commit_editing(
@@ -1280,14 +1430,7 @@ impl AppState {
     /// Read the open project's persisted SpeleoDB hand-off link, or
     /// [`SpeleoDbError::NoRemoteProject`] when no remote project is open.
     pub(super) fn speleodb_open_link(&self) -> Result<crate::models::SpeleoLink, SpeleoDbError> {
-        let db_guard = self
-            .database
-            .lock()
-            .map_err(|_| SpeleoDbError::Io("database lock poisoned".to_owned()))?;
-        let db = db_guard.as_ref().ok_or(SpeleoDbError::NoRemoteProject)?;
-        db.load_speleo_link()
-            .map_err(|e| SpeleoDbError::Io(e.to_string()))?
-            .ok_or(SpeleoDbError::NoRemoteProject)
+        self.speleo_link().ok_or(SpeleoDbError::NoRemoteProject)
     }
 
     /// Convert the open managed project into a plain, unmanaged `.stalx` (T2/#204):
@@ -1304,26 +1447,11 @@ impl AppState {
     /// Unlike logout the token is kept - the user stays signed in, they just walk
     /// away from this one project.
     pub fn speleodb_unlink(&self) -> Result<(), SpeleoErrorDto> {
-        // Release the server lock if this is a held remote edit session, so we don't
-        // leave it stranded. Best-effort: an offline / no-access release just no-ops.
-        // The ABANDONING variant: un-pushed edits do not veto this release the way
-        // they veto the silent close/quit/switch one, because unlink deletes the link
-        // row - a lock kept back here could never be released from this project
-        // again, and the user has said outright that the managed copy is abandoned.
         self.speleodb_release_held_lock_abandoning();
-        {
-            let db_guard = self
-                .database
-                .lock()
-                .map_err(|_| local_dto(SpeleoDbError::Io("database lock poisoned".to_owned())))?;
-            let db = db_guard
-                .as_ref()
-                .ok_or_else(|| local_dto(SpeleoDbError::NoRemoteProject))?;
-            db.save_speleo_link(None)
-                .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
-        }
-        // No link, no lock to edit under: the project is unmanaged now, and an
-        // unmanaged project is always editable (`speleodb_edit_gate`).
+        self.with_file(|file| file.set_speleo_link(None));
+        // Durable at once, a legacy file included (upgraded first).
+        self.persist_local_state_upgrading()
+            .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
         self.speleodb_set_open_gate(None);
         Ok(())
     }
@@ -1337,16 +1465,44 @@ impl AppState {
     /// `.stalx` path so the frontend can reload the view (as the fast-forward arms
     /// of Start-editing / Update do).
     ///
-    /// Ends the edit session and leaves the project READ-ONLY: the held write lock
-    /// is released (holder-checked and best-effort, like [`Self::speleodb_unlink`]),
-    /// which takes the claim - and with it the edit gate (`speleodb_edit_gate`) -
-    /// before the reload, and the reload can only carry an edit session that still
-    /// has its claim. The user resumes via Start editing, which re-acquires the lock
-    /// and now reconciles cleanly (BASE has advanced to the tip). (data#3: the reload
-    /// used to copy the old gate across and reopen the project editable with no lock
-    /// held.)
-    pub fn speleodb_take_remote(&self) -> Result<String, SpeleoErrorDto> {
-        let (generation, link) = self.speleodb_session_snapshot()?;
+    /// The lock is left exactly as it is: no release, and the claim stays as it
+    /// was (bound, unbound or kept). Taking the server's version needs nothing
+    /// from the lock, and SpeleoDB's lock is the ACCOUNT's: the same account
+    /// signed in on another computer or in another window edits under the very
+    /// lock a release here would free (demo item 2, R3). This used to release it,
+    /// which left that other session editing with no lock on the server for
+    /// anyone else to take. So an edit session carries over the reload (its claim
+    /// is still bound; data#3's rule that only a bound claim carries is
+    /// unchanged) and goes on editing the server version, and a read-only
+    /// session stays read-only.
+    ///
+    /// The edit gate therefore stays open while this reads the history and
+    /// downloads, so an edit can land in the meantime. The user confirmed the
+    /// discard before it, so it is not discarded with the rest: `expected` is what
+    /// the confirmation was about, read when it was put on screen
+    /// (`speleodb_discard`), and an edit since refuses the reload (`SessionMoved`)
+    /// with the edit kept.
+    ///
+    /// The edit session goes on only while SpeleoDB still records this account's
+    /// lock: the claim is this session's own record, and another session of the
+    /// same account can hand the account's lock back on the server (its Close)
+    /// without this one hearing of it. Right before the reload the holder is read
+    /// once (`speleodb_confirm_lock_for_reload`); a lock released elsewhere or
+    /// held by someone else shuts the gate, the reload comes back read-only, and
+    /// the result says why (`editing_stopped`; farm finding
+    /// P2-take-remote-editable).
+    ///
+    /// One lock-ops span over all of it, as Reload Project has: a Start Editing that
+    /// acquires between that holder read and the reload would otherwise be answered
+    /// with a verdict about the lock before its own.
+    pub fn speleodb_take_remote(
+        &self,
+        expected: Option<&crate::speleodb::SpeleoReleaseContext>,
+    ) -> Result<TakeRemoteResult, SpeleoErrorDto> {
+        let _lock_ops = self.speleodb_lock_ops_guard();
+        let (consent, link) = self
+            .speleodb_bind_online_consent(expected)
+            .map_err(local_dto)?;
         let (endpoint, token) = self.speleodb_active_token().map_err(local_dto)?;
         let insecure_http = self.speleodb_insecure_http();
 
@@ -1357,51 +1513,101 @@ impl AppState {
         })
         .map_err(|e| dto_for_error(Endpoint::GetProject, &e))?;
 
-        // Fail closed on an ambiguous fork: `tip_of` returns None with a NON-empty
-        // history when there are multiple heads. We must not stamp BASE = None (the
+        self.speleodb_consent_still_holds(consent)
+            .map_err(local_dto)?;
+        // Fail closed when no single latest revision can be named (a fork, or an
+        // empty history over a recorded BASE). We must not stamp BASE = None (the
         // empty-repo sentinel) over a real server tree, which would leave a BASE that
         // does not describe the downloaded working tree. Abort with the lock still
         // held and the local edits intact so the user can instead keep their work via
-        // "Save as an unmanaged file". (An empty history yields tip == None too, but
-        // then there is nothing to take - the fast-forward handles the empty case.)
-        if tip.is_none() && !commits.is_empty() {
-            return Err(local_dto(SpeleoDbError::Parse(
-                "the SpeleoDB history has diverged into multiple heads; there is no single \
-                 server version to take"
-                    .to_owned(),
-            )));
+        // "Save as an unmanaged file".
+        let base = link.base_commit_sha.as_deref();
+        if super::speleodb_discard::no_unique_tip(base, tip.as_deref(), &commits) {
+            return Err(local_dto(SpeleoDbError::NoSingleLatestRevision));
         }
 
-        // Abandoning local edits ends the edit session. The session's claim is what
-        // holds the gate open, so shut it first, outright: a release that is skipped
-        // (no account claim to release, a token from another deployment) or that
-        // fails (the claim comes back, unbound) must not leave it bound for the
-        // reload below to carry.
-        self.speleodb_shut_edit_gate();
-        // Then release the held lock (if any) so it isn't left stranded, mirroring
-        // speleodb_unlink. Best-effort and holder-checked - an offline release keeps
-        // the claim as a pointer for a later retry. The ABANDONING variant,
-        // necessarily: take-remote is only ever reached WITH un-pushed edits, and
-        // discarding them is the whole point of the verb (behind the frontend's
-        // second destroy-confirmation), so the veto that protects the silent
-        // close/quit/switch release must not apply here.
-        self.speleodb_release_held_lock_abandoning();
+        // An edit session is carried only over a lock SpeleoDB still records as
+        // this account's (see the doc above).
+        let editing_stopped = self
+            .speleodb_confirm_lock_for_reload((&endpoint, &token, insecure_http), &link.project_id);
 
         // Re-pull + reset to the tip: BASE = tip, dirty cleared, last_edit_at reset,
         // and the in-place reload starts the undo/redo stacks empty (the server
         // snapshot carries no history). This IS a fast-forward, minus the dirty guard
-        // - the whole point of take-remote is to discard the local edits. With no
-        // bound claim there is no edit session for the reload to carry, so the
-        // project comes back read-only.
-        self.speleodb_fast_forward(
-            &endpoint,
-            &token,
-            insecure_http,
-            &link,
-            tip.as_deref(),
-            (LocalEditsPolicy::Discard, generation, None),
-        )
-        .map_err(local_dto)
+        // - the whole point of take-remote is to discard the local edits - and it
+        // carries the edit session exactly as an Update's fast-forward does: only a
+        // claim still bound to it.
+        let local_path = self
+            .speleodb_fast_forward(
+                &endpoint,
+                &token,
+                insecure_http,
+                &link,
+                tip.as_deref(),
+                ReloadTransition {
+                    policy: LocalEditsPolicy::Discard,
+                    generation: consent.generation,
+                    consent: Some(consent),
+                    carry_editing: true,
+                },
+            )
+            .map_err(local_dto)?;
+        Ok(TakeRemoteResult {
+            local_path,
+            editing_stopped,
+        })
+    }
+
+    /// Before an in-place reload that would carry the open edit session (Take
+    /// the SpeleoDB version, Reload Project): does SpeleoDB still record this
+    /// account as the lock's holder? Read once, right before the reload commits.
+    ///
+    /// - No edit session (`!edit_enabled`): nothing to carry, nothing read.
+    /// - The holder is this account: the session goes on (`None`).
+    /// - No holder, or another account: the lock was handed back elsewhere (the
+    ///   account's other session's Close) or taken since. The read ends the claim
+    ///   (`speleodb_lock_loss`) and the gate with it, so the reload opens
+    ///   read-only, and the answer says why.
+    /// - The holder cannot be read (no reply, a 5xx), or there is no email to
+    ///   compare it with: the session goes on, as before this check. A blip must
+    ///   not end a live session, and nothing is lost by carrying it: every upload
+    ///   reads the holder again before it sends (`speleodb_require_owned_lock_locked`)
+    ///   and shuts the gate then, and the next status refresh does too.
+    ///
+    /// The caller holds the lock-ops span, through the reload.
+    pub(super) fn speleodb_confirm_lock_for_reload(
+        &self,
+        (endpoint, token, insecure_http): (&str, &str, bool),
+        project_id: &str,
+    ) -> Option<EditingStopped> {
+        if !self.edit_enabled() {
+            return None;
+        }
+        let me = self.speleodb_my_email();
+        let stopped =
+            match self.speleodb_lock_holder_checked(endpoint, token, insecure_http, project_id) {
+                Ok(Some(holder)) if lock_held_by_me(Some(holder.as_str()), me.as_deref()) => None,
+                Ok(Some(holder)) if me.is_some() => Some(EditingStopped::HeldBy { email: holder }),
+                Ok(None) => Some(EditingStopped::Released),
+                Ok(Some(_)) | Err(_) => {
+                    tracing::warn!(
+                        project_id,
+                        purpose = "confirm the lock before a reload carries the edit session",
+                        "speleodb: the lock holder could not be read or compared; the edit \
+                     session goes on (every upload checks the holder again)"
+                    );
+                    None
+                }
+            };
+        if stopped.is_some() {
+            tracing::info!(
+                project_id,
+                ?stopped,
+                purpose = "never carry an edit session over a lock SpeleoDB no longer records",
+                "speleodb: the lock is no longer this account's; the reload opens read-only"
+            );
+        }
+        stopped
     }
 
     pub fn speleodb_release_lock(&self, project_id: String) -> Result<(), SpeleoErrorDto> {
@@ -1428,13 +1634,15 @@ impl AppState {
         let released = self
             .speleodb_handle_auth(
                 Endpoint::Release,
+                (&endpoint, &token),
                 super::speleodb_lock_release::release_if_held_by_us(
                     &super::speleodb_lock_release::LockReleaseParams {
-                        endpoint,
-                        token,
+                        endpoint: endpoint.clone(),
+                        token: token.clone(),
                         email,
                         insecure_http: self.speleodb_insecure_http(),
                         project_id: project_id.clone(),
+                        claim: None,
                     },
                 ),
             )
@@ -1489,6 +1697,9 @@ impl AppState {
     /// [`Self::speleodb_start_editing`]'s acquisition provenance, where reading a
     /// failed GET as "unheld" would MINT a record on a network blip. Both views
     /// share this one implementation so they cannot drift.
+    ///
+    /// An answer that names somebody else, or nobody, also ends the claim this
+    /// account had when the read was sent (`speleodb_lock_loss`).
     pub(super) fn speleodb_lock_holder_checked(
         &self,
         endpoint: &str,
@@ -1496,8 +1707,10 @@ impl AppState {
         insecure_http: bool,
         project_id: &str,
     ) -> Result<Option<String>, SpeleoDbError> {
-        client::get_project(endpoint, token, insecure_http, project_id)
-            .map(|p| p.active_mutex.map(|m| m.user))
+        let watch = self.speleodb_watch_lock(endpoint, token, project_id);
+        let project = client::get_project(endpoint, token, insecure_http, project_id)?;
+        self.speleodb_settle_lock_watch(&watch, holder_of(&project));
+        Ok(project.active_mutex.map(|m| m.user))
     }
 
     /// Re-GET the project to report who holds the contended lock. Best-effort: a
@@ -1526,13 +1739,18 @@ impl AppState {
     /// Holder-checked like every automatic release (lock#4): the POST is sent only
     /// when SpeleoDB names this account as the holder
     /// ([`super::speleodb_lock_release::release_if_held_by_us`]).
+    ///
+    /// `false` when the outcome is unknown (the holder could not be read, or the
+    /// POST failed): the lock may still be ours. A claim this ended is back as a
+    /// pointer then; a caller that knows it took the lock without one leaves its
+    /// own (Start Editing's unwind, `speleodb_unwind_release`).
     pub(super) fn speleodb_release_best_effort(
         &self,
         params: &super::speleodb_lock_release::LockReleaseParams,
-    ) {
+    ) -> bool {
         // The shared sink for start-editing's abort arms, the publish push and -
-        // through `speleodb_release_held_lock_*` - logout / unlink / take-remote /
-        // the instance switch, so this project's claim ends here: a lock the server
+        // through `speleodb_release_held_lock_*` - logout / unlink / the instance
+        // switch, so this project's claim ends here: a lock the server
         // confirms released, or confirms is not ours, is no longer this process's
         // to account for.
         //
@@ -1543,6 +1761,11 @@ impl AppState {
         // claim can be a live pointer to a mutex still held on another project
         // (the janitor's retry after a transient failure). This releases one
         // project's lock, so it may end one project's claim.
+        // Asked first: with this release's own lock confirmed gone its claim is too,
+        // so a claim found here would be a later acquisition's.
+        if params.lock_is_over() {
+            return true;
+        }
         let claim = self.speleodb_forget_claim_released_by(params);
         if let Err(e) = super::speleodb_lock_release::release_if_held_by_us(params) {
             tracing::warn!(
@@ -1556,7 +1779,9 @@ impl AppState {
             // to it, so it goes back - as a pointer, never as an edit session - for
             // the next close or the no-project janitor to retry.
             self.speleodb_restore_lock_claim(claim);
+            return false;
         }
+        true
     }
 
     /// [#303] Drop the in-memory undo/redo stacks when an edit session starts over a
@@ -1571,20 +1796,48 @@ impl AppState {
     ///
     /// `reason` goes to the log so the disappearance of a visible history is explicable.
     fn speleodb_clear_inherited_undo(&self, reason: &str) {
-        // A fresh edit session starts at BASE, so any chain position from an earlier one
-        // is stale: the next Unwind restarts from BASE rather than resuming a walk that
-        // described a different working copy.
-        self.speleodb_set_unwound_from(None);
-        // ...and with the inherited history about to go with it, nothing in the stack is
-        // inherited any more. A watermark left behind would cut this session's own work
-        // out of its first push.
-        self.speleodb_set_inherited_through(None);
-        if let Ok(mut stack) = self.undo_stack.lock() {
-            if stack.is_empty() && !stack.can_redo() {
-                return;
-            }
+        let dropped = {
+            let mut stack = self
+                .undo_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // ...and with the inherited history going, nothing in the stack is
+            // inherited any more. A watermark left behind would cut this session's own
+            // work out of its first push.
+            stack.set_inherited_through(None);
+            let had_history = !stack.is_empty() || stack.can_redo();
             let dropped = stack.len();
             stack.clear();
+            had_history.then_some(dropped)
+        };
+        let chain_moved = self.with_file(|file| {
+            let sync = &mut file.extras.local.speleodb;
+            let moved = sync.unwound_from.is_some() || sync.inherited_through.is_some();
+            // A fresh edit session starts at BASE, so any chain position from an earlier
+            // one is stale: the next Unwind restarts from BASE rather than resuming a walk
+            // that described a different working copy.
+            sync.unwound_from = None;
+            sync.inherited_through = None;
+            if dropped.is_some() {
+                // The copy is clean (the caller checked), so the file's history is the
+                // stack's: it goes too.
+                file.saved_history = crate::persistence::stalx_v2::History::default();
+            }
+            moved
+        });
+        if dropped.is_none() && !chain_moved {
+            return;
+        }
+        // One local-only save makes the clear durable, history and chain together
+        // (R2 B3): a reopen never brings the stranger's history back.
+        if let Err(e) = self.persist_local_state() {
+            tracing::warn!(
+                error = %e,
+                purpose = "never inherit another editor's undo history (#194 b3 / #303)",
+                "could not persist the cleared history; it is cleared in memory"
+            );
+        }
+        if let Some(dropped) = dropped {
             tracing::info!(
                 dropped,
                 reason,
@@ -1602,37 +1855,40 @@ impl AppState {
     }
 
     /// Load the open project's `speleo_link`, apply `f`, and persist it. Errors if
-    /// no remote project is open.
+    /// no remote project is open. Tests only (see [`Self::mutate_speleo_link`]).
+    #[cfg(test)]
     pub(super) fn speleodb_mutate_link(
         &self,
         f: impl FnOnce(&mut crate::models::SpeleoLink),
     ) -> Result<(), SpeleoDbError> {
-        let db_guard = self
-            .database
-            .lock()
-            .map_err(|_| SpeleoDbError::Io("database lock poisoned".to_owned()))?;
-        let db = db_guard.as_ref().ok_or(SpeleoDbError::NoRemoteProject)?;
-        let mut link = db
-            .load_speleo_link()
-            .map_err(|e| SpeleoDbError::Io(e.to_string()))?
-            .ok_or(SpeleoDbError::NoRemoteProject)?;
-        f(&mut link);
-        db.save_speleo_link(Some(&link))
-            .map_err(|e| SpeleoDbError::Io(e.to_string()))?;
+        let mut missing = false;
+        self.mutate_speleo_link(|link| match link.as_mut() {
+            Some(link) => {
+                f(link);
+                true
+            }
+            None => {
+                missing = true;
+                false
+            }
+        })
+        .map_err(SpeleoDbError::Io)?;
+        if missing {
+            return Err(SpeleoDbError::NoRemoteProject);
+        }
         Ok(())
     }
 
     /// #202 lazy lock re-verify: when EDITING a remote project with a real held
     /// lock, at most once per [`REVERIFY_INTERVAL_SECS`], re-GET the project and
-    /// confirm we STILL HOLD the write lock. Called from the `execute()` command
-    /// chokepoint AFTER `guard_mutation` (so it runs only for an enabled edit session
-    /// on that path - undo/redo and the other direct mutation entrypoints
-    /// deliberately do NOT re-verify; they are covered by the same backstops). It
-    /// bounds wasted work; it is NOT a correctness guard (the release-time fence + a
-    /// 403 on push are).
+    /// confirm we STILL HOLD the write lock. Called only by the admission every
+    /// edit shares (`edit_admission`), AFTER `guard_mutation`, so it runs only for
+    /// an enabled edit session and the same way whichever editing action is used
+    /// (#840 S9). It bounds wasted work; it is NOT a correctness guard (the
+    /// release-time fence + a 403 on push are).
     ///
-    /// The GET runs on a background thread and NEVER on the caller's: `execute()`
-    /// is reached from synchronous commands, which Tauri runs on the main thread,
+    /// The GET runs on a background thread and NEVER on the caller's: edits
+    /// are reached from synchronous commands, which Tauri runs on the main thread,
     /// under `command_lock`. An inline probe froze the whole window for up to the
     /// probe budget once per interval, and held every other edit, undo and save
     /// behind it. This call stamps the attempt and returns at once; the edit that
@@ -1662,12 +1918,14 @@ impl AppState {
         if !reverify_due(link.last_verify_at.as_deref(), now) {
             return;
         }
-        let Ok((endpoint, token, me)) = self.speleodb_active_account() else {
+        // Before the account: a sign-in landing between the two reads leaves this
+        // probe on a generation that is over, never on the new account's.
+        let generation = self.speleodb_session_generation();
+        let Ok((endpoint, token)) = self.speleodb_active_token() else {
             return; // logged out: the close/logout path already drops the gate
         };
-        let generation = self.speleodb_session_generation();
-        // `execute()` holds `command_lock`, so nothing else starts a probe between
-        // this check and the store below.
+        // Every admission holds `command_lock`, so nothing else starts a probe
+        // between this check and the store below.
         if self
             .speleodb_reverify
             .lock()
@@ -1677,15 +1935,19 @@ impl AppState {
         {
             return;
         }
-        let _ = self.speleodb_mutate_link(|l| l.last_verify_at = Some(now.to_rfc3339()));
+        {
+            let project = self
+                .project
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.speleodb_stamp_verified_held(project.as_ref(), now);
+        }
         let insecure_http = self.speleodb_insecure_http();
         let project_id = link.project_id;
+        let watch = self.speleodb_watch_lock(&endpoint, &token, &project_id);
         let probe = std::thread::spawn(move || {
             match client::get_project_probe(&endpoint, &token, insecure_http, &project_id) {
-                Ok(project) => !lock_held_by_me(
-                    project.active_mutex.as_ref().map(|m| m.user.as_str()),
-                    Some(&me),
-                ),
+                Ok(project) => Some(project.active_mutex.map(|mutex| mutex.user)),
                 Err(e) => {
                     // Transient / offline: #202 is not a correctness guard, so the
                     // edit stands (the release-time fence is the backstop).
@@ -1694,28 +1956,31 @@ impl AppState {
                         purpose = "lazy lock re-verify (#202)",
                         "speleodb re-verify GET failed; allowing edits (release fence is the backstop)"
                     );
-                    false
+                    None
                 }
             }
         });
         *self
             .speleodb_reverify
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(PendingReverify { generation, probe });
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(PendingReverify {
+            generation,
+            watch,
+            probe,
+        });
     }
 
     /// Collect a finished background re-verify (see
-    /// [`Self::speleodb_verify_lock_if_expired`]). Called from `execute()` BEFORE
-    /// `guard_mutation`, under `command_lock`; never waits for an unfinished probe.
+    /// [`Self::speleodb_verify_lock_if_expired`]). Called by the shared edit
+    /// admission BEFORE `guard_mutation`, under `command_lock`; never waits for an unfinished probe.
     ///
     /// A probe that found the write lock no longer ours (released, admin-cleared, or
     /// taken by another session) drops the edit gate - so further edits are cleanly
     /// read-only until resolved - and fails THIS edit with
     /// `EDIT_REVERIFY_DIVERGED`, which the frontend routes to the divergence prompt.
-    /// Only for the session that started the probe, and only while its gate is still
-    /// open: a verdict about an earlier session, or a gate something else has already
-    /// shut, says nothing about the edit in hand.
+    /// Only while the gate still hangs on the acquisition the probe asked about: a
+    /// verdict about an earlier one, or a gate something else has already shut, says
+    /// nothing about the edit in hand.
     pub(super) fn speleodb_collect_reverify(&self) -> Result<(), crate::core::CommandResult> {
         let finished = {
             let mut pending = self
@@ -1730,24 +1995,28 @@ impl AppState {
             }
             pending.take()
         };
-        let Some(PendingReverify { generation, probe }) = finished else {
+        let Some(PendingReverify { watch, probe, .. }) = finished else {
             return Ok(());
         };
-        // Finished, so `join` returns at once. A probe that panicked proved nothing.
-        if !probe.join().unwrap_or(false) {
+        // Finished, so `join` returns at once. A probe that panicked, or that got no
+        // answer, proved nothing.
+        let Ok(Some(holder)) = probe.join() else {
             return Ok(());
-        }
+        };
         let _project = self
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.speleodb_session_generation() != generation || !self.edit_enabled() {
+        let was_editing = self.edit_enabled();
+        // The lock is not ours any more: the claim it was acquired under is over, and
+        // the gate that claim held open with it (`speleodb_lock_loss`), an edit
+        // session a reload has carried on since included. A session that has acquired
+        // the lock again since the probe left has a claim of its own, and keeps its
+        // gate whatever the probe saw.
+        self.speleodb_settle_lock_watch(&watch, holder.as_deref());
+        if !was_editing || self.edit_enabled() {
             return Ok(());
         }
-        // The lock is not ours any more: the session is over. Shutting the gate
-        // keeps the claim as a pointer - the next close asks the server who holds
-        // it (lock#4) and just drops it when that is somebody else.
-        self.speleodb_shut_edit_gate();
         Err(crate::core::CommandResult::failure(format!(
             "{}: the SpeleoDB write lock is no longer held - reconcile before editing.",
             crate::core::command::EDIT_REVERIFY_DIVERGED_CODE
@@ -1760,10 +2029,12 @@ impl AppState {
 pub(super) struct PendingReverify {
     /// The session generation the probe was started in.
     pub(super) generation: u64,
-    /// The probe thread. It returns `true` when it saw the write lock held by
-    /// someone else (or by nobody), `false` when it is still ours or the probe failed
-    /// offline. Polled with `is_finished`, so collecting it never blocks.
-    pub(super) probe: std::thread::JoinHandle<bool>,
+    /// The claim the probe is about, taken before it was sent.
+    pub(super) watch: LockWatch,
+    /// The probe thread. It returns who holds the lock (`Some(None)`: nobody), or
+    /// `None` when SpeleoDB did not answer. Polled with `is_finished`, so collecting
+    /// it never blocks.
+    pub(super) probe: std::thread::JoinHandle<Option<Option<String>>>,
 }
 
 #[cfg(test)]
@@ -1784,15 +2055,14 @@ mod tests {
     use std::path::Path;
     // [#275] The push half now lives in `speleodb_push`; these tests still exercise it
     // from here (they share this module's fixtures), so they reach it by its new path.
-    use crate::core::state::speleodb_cache::{
-        preserved_display_settings, restore_display_settings, InheritedUndo, LocalEditsPolicy,
-    };
-    use crate::core::state::speleodb_push::{
-        clear_snapshot_dirty, head_with_empty_retry, type_still_says_ariane,
+    use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+    use crate::core::state::speleodb_push::{head_with_empty_retry, type_still_says_ariane};
+    use crate::core::state::stalx_fixtures::{
+        display_at, extras_for, name_at, set_display, write_v2,
     };
     use crate::core::state::tests_support::speleodb_prod_matches;
-    use crate::models::{Project, SpeleoLink};
-    use crate::persistence::Database;
+    use crate::models::survey::Project;
+    use crate::models::SpeleoLink;
     use crate::speleodb::auth::TokenStore;
     use crate::speleodb::{DoneResult, PushResult, RemoteState, SpeleoDbError, TransportCause};
     use tempfile::TempDir;
@@ -1999,116 +2269,101 @@ mod tests {
     }
 
     #[test]
-    fn clear_snapshot_dirty_clears_the_flag_in_the_copy() {
-        // #197 guardrail: the push snapshot must never carry has_unpushed_edits to
-        // the server - clear_snapshot_dirty wipes the dirty bit (and last_edit_at)
-        // in the COPY while preserving the hand-off identity.
-        let temp = TempDir::new().expect("temp dir");
-        let path = temp.path().join("snap.stalx");
-        {
-            let mut db = Database::open(&path).expect("open snapshot");
-            db.save_project(&Project::new("Snap".to_owned(), None))
-                .expect("save project");
-            db.save_speleo_link(Some(&SpeleoLink {
-                endpoint: "http://x".to_owned(),
-                project_id: "11111111-1111-1111-1111-111111111111".to_owned(),
-                project_name: "Snap".to_owned(),
-                base_commit_sha: Some("abc".to_owned()),
-                has_unpushed_edits: true,
-                last_edit_at: Some("2026-06-27T10:00:00+00:00".to_owned()),
-                last_verify_at: None,
-                undo_mode: None,
-            }))
-            .expect("stamp dirty link");
-        }
-
-        clear_snapshot_dirty(&path, false, None).expect("sanitize the snapshot");
-
-        let db = Database::open_existing(&path).expect("reopen snapshot");
-        let link = db
-            .load_speleo_link()
-            .expect("load link")
-            .expect("link present");
-        assert!(
-            !link.has_unpushed_edits,
-            "dirty bit cleared in the snapshot copy"
-        );
-        assert_eq!(link.last_edit_at, None, "last_edit_at cleared too");
-        // Identity is preserved - only the dirty bit / timestamp change.
-        assert_eq!(link.base_commit_sha.as_deref(), Some("abc"));
-        assert_eq!(link.project_id, "11111111-1111-1111-1111-111111111111");
+    fn lock_held_by_me_never_matches_a_blank_address() {
+        // #840 S3: two missing addresses are not the same account. The releases
+        // pass an empty email when none is known, and must then match no holder.
+        assert!(!lock_held_by_me(Some(""), Some("")));
+        assert!(!lock_held_by_me(Some("  "), Some("")));
+        assert!(!lock_held_by_me(Some("me@example.com"), Some(" ")));
+        // Blanks around an address are not part of it (the frontend trims too).
+        assert!(lock_held_by_me(
+            Some(" me@example.com "),
+            Some("ME@example.com")
+        ));
     }
 
     #[test]
-    fn local_display_settings_survive_a_download_replace() {
-        // #197: view toggles are stripped from the server copy, so a fast-forward /
-        // re-open (which replaces the whole local .stalx with the server's) must
-        // carry the user's local display_settings across the overwrite - otherwise
-        // their view resets to defaults on every sync.
+    fn the_push_snapshot_carries_no_dirty_bit_or_machine_state() {
+        // #197: the live copy is dirty (that's why we're pushing), but the copy sent to
+        // the server must not carry the dirty bit, the edit time, the view or any other
+        // per-machine state: the push mode leaves `local` out entirely, and keeps the
+        // shared link identity (and the project's undo policy) as they are.
+        let mut link = crate::core::state::stalx_fixtures::fixture_link("http://x/", true);
+        link.base_commit_sha = Some("abc".to_owned());
+        let mut extras = extras_for(Some(&link));
+        extras
+            .local
+            .display
+            .insert("grid".to_owned(), "off".to_owned());
+        let project = Project::new("Snap", None);
+        let snapshot = crate::core::state::speleodb_push::push_snapshot(
+            &project,
+            &extras,
+            true,
+            crate::speleodb::client::SERVER_UPLOAD_LIMIT_BYTES,
+        )
+        .expect("serialize the snapshot");
+        assert!(!snapshot.undo_history_omitted);
+        let pushed = crate::persistence::stalx_v2::decode(
+            &snapshot.bytes,
+            &crate::persistence::stalx_v2::DecodeOptions::default(),
+        )
+        .expect("the snapshot is a valid file");
+        assert!(
+            pushed.extras.local.is_empty(),
+            "no dirty bit, edit time, BASE or view rides to the server"
+        );
+        let identity = pushed.extras.speleodb.expect("the link identity rides");
+        assert_eq!(identity.project_id, "11111111-1111-1111-1111-111111111111");
+        assert_eq!(identity.undo_mode, Some(crate::models::UndoMode::Full));
+        assert_eq!(pushed.project.name, "Snap");
+    }
+
+    #[test]
+    fn the_open_projects_view_in_memory_survives_a_download_replace() {
+        // #197: view toggles never ride to the server, so a replace of the OPEN copy
+        // must carry the user's view across the overwrite - and the open project's
+        // toggles in memory are the authority (a legacy or never-saved copy holds them
+        // in memory only).
         let temp = TempDir::new().expect("temp dir");
         let dest = temp.path().join("cache.stalx");
-
-        // The user's local file with their view prefs (a project row is present, as
-        // in any real pulled .stalx, so open_existing's validation passes).
-        {
-            let mut db = Database::open(&dest).expect("open local cache");
-            db.save_project(&Project::new("Cache".to_owned(), None))
-                .expect("save project");
-            db.save_display_setting("grid", "off").expect("save grid");
-            db.save_display_setting("color_mode", "depth")
-                .expect("save color_mode");
-        }
-
-        // Snapshot the prefs, then simulate the server file landing (a fresh file
-        // with NO display_settings, as stripped on push).
-        let preserved = preserved_display_settings(&dest);
-        assert_eq!(preserved.len(), 2, "both local prefs captured");
-        std::fs::remove_file(&dest).expect("remove old file");
-        {
-            let mut db = Database::open(&dest).expect("open replaced file");
-            db.save_project(&Project::new("Cache".to_owned(), None))
-                .expect("save project");
-            assert!(
-                db.load_display_settings().expect("load").is_empty(),
-                "server copy carries no view prefs"
-            );
-            restore_display_settings(&db, &preserved);
-        }
-
-        // The user's view survived the replace.
-        let after = Database::open_existing(&dest)
-            .expect("reopen")
-            .load_display_settings()
-            .expect("load restored");
-        assert_eq!(after.get("grid").map(String::as_str), Some("off"));
-        assert_eq!(after.get("color_mode").map(String::as_str), Some("depth"));
-
-        // A first open (no prior local file) has nothing to preserve → defaults.
-        let fresh = temp.path().join("fresh.stalx");
-        assert!(
-            preserved_display_settings(&fresh).is_empty(),
-            "first open preserves nothing"
+        seed_linked_stalx(&dest, GUARD_ID, false);
+        let state = AppState::new().expect("state");
+        assert!(state.open_project(dest.clone()).success, "open the cache");
+        state.with_file(|file| {
+            file.extras
+                .local
+                .display
+                .insert("grid".to_owned(), "off".to_owned());
+        });
+        let native = server_stalx();
+        install_over(&state, native.path(), &dest, LocalEditsPolicy::Protect)
+            .expect("replace the open copy");
+        assert_eq!(
+            display_at(&dest).get("grid").map(String::as_str),
+            Some("off"),
+            "the in-memory view is kept"
         );
+        let fresh = temp.path().join("fresh.stalx");
+        install_over(&state, native.path(), &fresh, LocalEditsPolicy::Protect)
+            .expect("a first install");
+        assert!(display_at(&fresh).is_empty(), "a first open has defaults");
     }
 
     // --- closing the open project around a cache download-replace ---
 
-    /// Write a minimal openable `.stalx` at `path` and return it.
+    /// Write a minimal openable, unlinked `.stalx` at `path`.
     fn seed_stalx(path: &Path, name: &str) {
-        let mut db = Database::open(path).expect("open seed db");
-        db.save_project(&Project::new(name.to_owned(), None))
-            .expect("save seed project");
+        write_v2(path, name, None);
     }
 
-    /// Whether a project (and its database handle) is currently open in `state`.
+    /// Whether a project is currently open in `state`.
     fn project_is_open(state: &AppState) -> bool {
-        let project = state.project.lock().expect("project lock").is_some();
-        let database = state.database.lock().expect("database lock").is_some();
-        assert_eq!(
-            project, database,
-            "project and database handles should open/close together"
-        );
-        project
+        state
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 
     /// Install `source` over `dest` through the session-bound replace, under the
@@ -2118,32 +2373,31 @@ mod tests {
         source: &Path,
         dest: &Path,
         policy: LocalEditsPolicy,
-    ) -> Result<std::collections::HashMap<String, String>, SpeleoDbError> {
-        state.replace_cache_for_session(
+    ) -> Result<(), SpeleoDbError> {
+        let prepared = state.prepare_download(
             source,
+            crate::core::state::stalx_fixtures::fixture_link("http://speleo.test/", false),
+            InheritedUndo::Drop,
+            &crate::persistence::stalx_v2::DecodeOptions::default(),
+        )?;
+        state.replace_cache_for_session(
+            prepared,
             dest,
             GUARD_ID,
             policy,
-            InheritedUndo::Drop,
             state.speleodb_session_generation(),
         )
     }
 
     fn project_name_at(path: &Path) -> String {
-        Database::open_existing(path)
-            .expect("open replaced file")
-            .load_project()
-            .expect("load replaced project")
-            .name
+        name_at(path)
     }
 
     #[test]
     fn replacing_the_open_project_closes_it() {
-        // The download-replace must not leave a live mmap-enabled SQLite connection
-        // on a file it renamed over (SIGBUS / torn reads on Unix, a denied rename on
-        // Windows), so the install drops the handle before the rename (pinned by
-        // `the_open_projects_handle_is_dropped_before_the_rename_under_a_poisoned_lock`)
-        // and closes the project once the new bytes are in place.
+        // The open project IS the file the download replaced, so it is closed once
+        // the new bytes are in place (the frontend reopens the cache path), under the
+        // same `project` acquisition as the write.
         let temp = TempDir::new().expect("temp dir");
         let dest = temp.path().join("cache.stalx");
         seed_linked_stalx(&dest, GUARD_ID, false);
@@ -2189,7 +2443,7 @@ mod tests {
     #[test]
     fn a_first_install_leaves_the_open_project_alone() {
         // A first pull writes into an empty cache: `dest` cannot be canonicalized
-        // and cannot be the file a live connection holds.
+        // and cannot be the open file.
         let temp = TempDir::new().expect("temp dir");
         let open_path = temp.path().join("open.stalx");
         seed_stalx(&open_path, "Open");
@@ -2207,14 +2461,10 @@ mod tests {
 
     #[test]
     fn replacing_the_open_project_under_a_poisoned_lock_still_closes_it() {
-        // The end state of a successful replace under a poisoned mutex: project and
-        // handle both gone. Poisoning only means an earlier call panicked while
-        // holding the lock; the guarded value is an `Option`, and emptying it is
-        // exactly the recovery. Whether the handle went BEFORE the rename cannot be
-        // seen from here (Linux renames over an open file); that is pinned by
-        // `the_open_projects_handle_is_dropped_before_the_rename_under_a_poisoned_lock`.
-        // The policy is beside the point, so the confirmed discard keeps the guard
-        // out of the way.
+        // Poisoning only means an earlier call panicked while holding the lock; the
+        // guarded value is still there, and the install recovers it. The file state's
+        // mutex is the one the install reads the outgoing view through. The policy is
+        // beside the point, so the confirmed discard keeps the guard out of the way.
         let temp = TempDir::new().expect("temp dir");
         let dest = temp.path().join("cache.stalx");
         seed_stalx(&dest, "Cache");
@@ -2224,36 +2474,21 @@ mod tests {
         assert!(state.open_project(dest.clone()).success, "open the cache");
         assert!(project_is_open(&state));
 
-        // Poison the database lock the way a real panic would: panic while its
+        // Poison the file-state lock the way a real panic would: panic while its
         // guard is held, and swallow the unwind so the test itself survives.
         let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = state.database.lock().expect("database lock");
-            panic!("simulated panic while holding the database lock");
+            let _guard = state.file.lock().expect("file lock");
+            panic!("simulated panic while holding the file lock");
         }));
         assert!(poisoned.is_err(), "the closure must have panicked");
         assert!(
-            state.database.is_poisoned(),
-            "the database lock must now be poisoned"
+            state.file.is_poisoned(),
+            "the file lock must now be poisoned"
         );
 
         install_over(&state, native.path(), &dest, LocalEditsPolicy::Discard)
             .expect("the open copy is replaced, poisoned lock or not");
-        assert!(
-            state
-                .database
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none(),
-            "the live database handle must be gone, poisoned or not"
-        );
-        assert!(
-            state
-                .project
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none(),
-            "the project must be dropped too"
-        );
+        assert!(!project_is_open(&state), "the project must be dropped too");
         assert_eq!(project_name_at(&dest), "Server Copy");
     }
 
@@ -2287,32 +2522,28 @@ mod tests {
     #[test]
     fn the_session_replace_closes_preserves_and_swaps_atomically() {
         // The chokepoint the pull goes through: preserve the local view toggles,
-        // drop the live handle to the destination, then swap in the downloaded copy
-        // via temp+rename.
+        // close the open copy, and swap in the downloaded copy via temp+rename.
         let temp = TempDir::new().expect("temp dir");
         let dest = temp.path().join("cache.stalx");
         seed_linked_stalx(&dest, GUARD_ID, false);
-        Database::open(&dest)
-            .expect("open local cache")
-            .save_display_setting("grid", "off")
-            .expect("save grid");
+        set_display(&dest, "grid", "off");
 
         let native = server_stalx();
 
         let state = AppState::new().expect("state");
         assert!(state.open_project(dest.clone()).success, "open the cache");
 
-        let preserved = install_over(&state, native.path(), &dest, LocalEditsPolicy::Protect)
+        install_over(&state, native.path(), &dest, LocalEditsPolicy::Protect)
             .expect("replace the cache file");
 
         assert_eq!(
-            preserved.get("grid").map(String::as_str),
+            display_at(&dest).get("grid").map(String::as_str),
             Some("off"),
-            "local view toggles are captured before the replace"
+            "local view toggles ride into the replaced copy"
         );
         assert!(
             !project_is_open(&state),
-            "the live handle is dropped when the file is replaced"
+            "the open copy is closed when its file is replaced"
         );
         assert_eq!(
             project_name_at(&dest),
@@ -2340,31 +2571,28 @@ mod tests {
     /// Write a cache `.stalx` at `path` carrying a SpeleoDB link for `project_id`
     /// with the given dirty bit.
     fn seed_linked_stalx(path: &Path, project_id: &str, dirty: bool) {
-        let mut db = Database::open(path).expect("open seed db");
-        db.save_project(&Project::new("Cached".to_owned(), None))
-            .expect("save seed project");
-        db.save_speleo_link(Some(&SpeleoLink {
-            endpoint: "http://speleo.test/".to_owned(),
-            project_id: project_id.to_owned(),
-            project_name: "Cached".to_owned(),
-            base_commit_sha: Some("abc123".to_owned()),
-            has_unpushed_edits: dirty,
-            last_edit_at: dirty.then(|| "2026-07-26T09:00:00Z".to_owned()),
-            last_verify_at: None,
-            // Current linked fixtures carry an explicit project policy. Legacy NULL
-            // behavior is covered separately by the undo-policy migration tests.
-            undo_mode: Some(crate::models::UndoMode::Full),
-        }))
-        .expect("save link");
+        write_v2(
+            path,
+            "Cached",
+            Some(&SpeleoLink {
+                endpoint: "http://speleo.test/".to_owned(),
+                project_id: project_id.to_owned(),
+                project_name: "Cached".to_owned(),
+                base_commit_sha: Some("abc123".to_owned()),
+                has_unpushed_edits: dirty,
+                last_edit_at: dirty.then(|| "2026-07-26T09:00:00Z".to_owned()),
+                last_verify_at: None,
+                // Current linked fixtures carry an explicit project policy. Legacy
+                // NULL behavior is covered separately by the undo-policy tests.
+                undo_mode: Some(crate::models::UndoMode::Full),
+            }),
+        );
     }
 
     /// A native server project whose `.stalx` payload is recognisable on disk.
     fn server_stalx() -> tempfile::NamedTempFile {
-        let temp = TempDir::new().expect("server project temp dir");
-        let project = temp.path().join("server.stalx");
-        seed_stalx(&project, "Server Copy");
         let native = tempfile::NamedTempFile::new().expect("native file");
-        std::fs::copy(&project, native.path()).expect("copy native file");
+        seed_stalx(native.path(), "Server Copy");
         native
     }
     /// [#303] The discard verb destroys un-pushed work with no way back, and until now it
@@ -2384,7 +2612,7 @@ mod tests {
         assert!(state.open_project(dest).success, "open the linked copy");
 
         let refused = state
-            .speleodb_discard_changes(true, false)
+            .speleodb_discard_changes(true, false, None)
             .expect_err("an unacknowledged discard must be refused");
         assert!(
             refused.message.contains("confirmed"),
@@ -2397,7 +2625,7 @@ mod tests {
         // fixture) instead. Without this half, deleting the check would leave the test
         // passing on whatever error came next.
         let acknowledged = state
-            .speleodb_discard_changes(true, true)
+            .speleodb_discard_changes(true, true, None)
             .expect_err("offline fixture: there is no session token to reach the server with");
         assert_ne!(
             acknowledged.message, refused.message,
@@ -2438,9 +2666,10 @@ mod tests {
             dest.to_string_lossy(),
             "and the copy 'keep local' would open"
         );
+        // The file stores the instant; it reads back in RFC 3339 with an offset.
         assert_eq!(
             last_edit_at.as_deref(),
-            Some("2026-07-26T09:00:00Z"),
+            Some("2026-07-26T09:00:00+00:00"),
             "and when the work was last touched"
         );
     }
@@ -2473,8 +2702,8 @@ mod tests {
     #[test]
     fn guard_allows_a_clean_or_absent_local_copy() {
         // No behaviour change when there is nothing to lose: a clean cached copy,
-        // an unmanaged `.stalx` with no link row, and a first pull into an empty
-        // cache all replace exactly as before.
+        // an unmanaged `.stalx` with no link, and a first pull into an empty cache
+        // all replace exactly as before.
         let temp = TempDir::new().expect("temp dir");
         let state = AppState::new().expect("state");
 
@@ -2499,15 +2728,13 @@ mod tests {
         // `has_unpushed_edits: false`, so "I cannot read this file" was recorded as
         // "this file is clean" and the server copy was pulled straight over it.
         //
-        // The realistic causes are exactly the ones where work is recoverable: a hot
-        // journal after a kill or power loss, which a READ-ONLY connection cannot roll
-        // back (`SQLITE_READONLY_ROLLBACK`) though a read-write open would, and a
-        // transient `SQLITE_BUSY` while another writer is mid-commit. Refusing is
-        // recoverable (the prompt offers keep-local, or an explicit take-remote);
-        // overwriting is not.
+        // The realistic causes are exactly the ones where work is recoverable: a
+        // legacy copy with a hot journal after a kill or power loss, or a damaged
+        // file. Refusing is recoverable (the prompt offers keep-local, or an explicit
+        // take-remote); overwriting is not.
         let temp = TempDir::new().expect("temp dir");
         let unreadable = temp.path().join("unreadable.stalx");
-        std::fs::write(&unreadable, b"not a sqlite database at all").expect("write junk");
+        std::fs::write(&unreadable, b"not a project at all").expect("write junk");
         let state = AppState::new().expect("state");
 
         let err = state
@@ -2520,13 +2747,13 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_staging_leaves_the_open_project_open() {
+    fn a_failed_download_read_leaves_the_open_project_open() {
         // A failed install must not leave the project closed backend-side while the
         // frontend still displays it - every later command, auto-save included, would
-        // then fail with "no project open". The install stages to a temp before it
-        // touches the open project, so a staging failure leaves `dest` untouched and
-        // never closes the project. A failure AFTER the handle is dropped is pinned by
-        // `a_failed_sidecar_move_reopens_the_open_projects_database`.
+        // then fail with "no project open". The download is read and checked before
+        // anything is locked, so a failure there leaves `dest` untouched and never
+        // closes the project. A failure at the write is pinned by
+        // `a_failed_sidecar_move_keeps_the_open_project`.
         let temp = TempDir::new().expect("temp dir");
         let dest = temp.path().join("project.stalx");
         seed_linked_stalx(&dest, GUARD_ID, false);
@@ -2542,10 +2769,10 @@ mod tests {
             &dest,
             LocalEditsPolicy::Discard,
         )
-        .expect_err("staging a missing download must fail");
+        .expect_err("reading a missing download must fail");
         assert!(
             !matches!(err, SpeleoDbError::WouldDiscardLocalEdits { .. }),
-            "the failure here is the staging, not the guard: {err:?}"
+            "the failure here is the download, not the guard: {err:?}"
         );
 
         assert_eq!(
@@ -2560,10 +2787,9 @@ mod tests {
         );
     }
 
-    /// Make the install's sidecar step fail: an inert `-shm` beside `dest`, and a
-    /// non-empty directory where it would be parked, so moving it aside cannot succeed.
-    /// That step runs after the open project's database handle has been dropped and
-    /// before the rename, which is exactly the window the tests below need to observe.
+    /// Make the install's sidecar step fail: an inert `-shm` beside `dest` (a legacy
+    /// copy's leftover), and a non-empty directory where it would be parked, so moving
+    /// it aside cannot succeed. That step runs before the write.
     fn block_the_sidecar_move(dest: &Path) {
         let shm = std::path::PathBuf::from(format!("{}-shm", dest.display()));
         std::fs::write(&shm, b"").expect("inert shm sidecar");
@@ -2573,11 +2799,9 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_sidecar_move_reopens_the_open_projects_database() {
-        // The install drops the open project's database handle before it moves the
-        // sidecars and renames (a live handle must not survive into the rename). A
-        // failure in between must reopen the ORIGINAL file, or the project stays open
-        // in memory with no database behind it.
+    fn a_failed_sidecar_move_keeps_the_open_project() {
+        // A sidecar that cannot be moved aside fails the install before the write:
+        // the original copy, its sidecar and the open project are all as they were.
         let temp = TempDir::new().expect("temp dir");
         let dest = temp.path().join("project.stalx");
         seed_linked_stalx(&dest, GUARD_ID, false);
@@ -2599,71 +2823,10 @@ mod tests {
             before,
             "the original bytes are still in place"
         );
-        assert!(
-            project_is_open(&state),
-            "the project AND its reopened database are both there again"
-        );
+        assert!(project_is_open(&state), "the project is still open");
         assert!(
             std::path::PathBuf::from(format!("{}-shm", dest.display())).exists(),
             "and the sidecar is back beside the original"
-        );
-    }
-
-    /// Unix only: it makes the original unreadable to observe the handle, and only unix
-    /// permissions make a file unopenable to its owner.
-    #[cfg(unix)]
-    #[test]
-    #[expect(
-        clippy::print_stderr,
-        reason = "say so when a privileged run has to skip the check"
-    )]
-    fn the_open_projects_handle_is_dropped_before_the_rename_under_a_poisoned_lock() {
-        // A drop written as `if let Ok(..)` does nothing on a poisoned mutex, and the
-        // install then renames a new file over a live SQLite handle and its 256 MB mmap
-        // (SIGBUS / torn reads on Unix, a denied rename on Windows). Linux renames over
-        // an open file anyway, so the end state of a successful install cannot show
-        // whether the handle went first. This stops the install between the drop and
-        // the rename instead, with the original made unreopenable: the slot can only
-        // be empty afterwards if the drop really happened.
-        use std::os::unix::fs::PermissionsExt;
-        let temp = TempDir::new().expect("temp dir");
-        let dest = temp.path().join("project.stalx");
-        seed_stalx(&dest, "Cache");
-        let native = server_stalx();
-
-        let state = AppState::new().expect("state");
-        assert!(state.open_project(dest.clone()).success, "open the cache");
-        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = state.database.lock().expect("database lock");
-            panic!("simulated panic while holding the database lock");
-        }));
-        assert!(poisoned.is_err() && state.database.is_poisoned());
-
-        block_the_sidecar_move(&dest);
-        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o000))
-            .expect("make the original unreadable");
-        if std::fs::File::open(&dest).is_ok() {
-            // Privileged runs (root in a container) ignore the mode, so the reopen
-            // would succeed and nothing could be observed.
-            eprintln!("skipped: this user can open a mode-000 file");
-            return;
-        }
-
-        let err = install_over(&state, native.path(), &dest, LocalEditsPolicy::Discard)
-            .expect_err("the sidecar move fails, and so does the reopen");
-        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o644))
-            .expect("restore the mode for cleanup");
-        assert!(
-            err.to_string().contains("could not be reopened"),
-            "the reopen of the original was attempted and refused, got {err:?}"
-        );
-        assert!(
-            state
-                .database
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none(),
-            "the live handle was dropped before the rename, poisoned lock or not"
         );
     }
 
@@ -2675,14 +2838,9 @@ mod tests {
         // UPDATED: this used to assert the opposite half, that a dirty OPEN copy
         // vetoes a replace of a DIFFERENT, clean copy of the same project. It cannot
         // legitimately: replacing `cached` destroys nothing that lives in `open_path`,
-        // and the shape is reachable in normal use (Save-As carries the `speleo_link`
-        // row forward, so a user can keep their own copy of P open while re-opening P
-        // from the browser). The refusal it produced named the CACHE path and the
-        // OTHER file's edit time - describing work living in a file it did not name -
-        // and its "take the server copy and discard my local changes" route would have
-        // destroyed the clean cache copy while leaving the dirty edits untouched. It
-        // also blocked every pull, fast-forward and revision-restore on P for as long
-        // as that unrelated copy stayed dirty.
+        // and the shape is reachable in normal use (Save-As carries the link forward,
+        // so a user can keep their own copy of P open while re-opening P from the
+        // browser).
         let temp = TempDir::new().expect("temp dir");
         // A clean copy in the cache...
         let cached = temp.path().join("cached.stalx");
@@ -2738,9 +2896,8 @@ mod tests {
 
         install_over(&state, native.path(), &dest, LocalEditsPolicy::Discard)
             .expect("the confirmed discard still overwrites on purpose");
-        let replaced = Database::open_existing(&dest).expect("open replaced file");
         assert_eq!(
-            replaced.load_project().expect("load replaced project").name,
+            project_name_at(&dest),
             "Server Copy",
             "the confirmed-discard path keeps working"
         );
@@ -2882,6 +3039,8 @@ mod tests {
         //     4. speleodb_publish recovery - adopt the server tip when the
         //        best-effort initial push did not confirm, so a just-published
         //        project does not open the divergence prompt on its first edit
+        //        (spelled `link.base_commit_sha.clone_from(&tip)`: it stamps the
+        //        in-memory link under the held project guard, then saves it)
         //   struct-init `base_commit_sha:` (a fresh SpeleoLink):
         //     1. speleodb_open_project - stamp BASE on pull
         //     2. speleodb_fast_forward - re-stamp BASE = tip after a clean FF
@@ -2898,7 +3057,8 @@ mod tests {
         // that move to a sibling module must keep being counted here, or the split
         // that moved them would silently retire the guard (#275).
         assert_eq!(
-            speleodb_prod_matches("base_commit_sha =", &[]),
+            speleodb_prod_matches("base_commit_sha =", &[])
+                + speleodb_prod_matches("base_commit_sha.clone_from(", &[]),
             4,
             "unexpected BASE mutate-advance count (sanctioned: push-200, ancestry-landed x2, publish tip recovery)"
         );
@@ -2911,34 +3071,41 @@ mod tests {
 
     #[test]
     fn push_flushes_to_disk_before_snapshotting() {
-        // #195 quiescent-point invariant: the push must flush in-memory edits to the
-        // live .stalx (save_project) BEFORE taking the VACUUM snapshot, or the
-        // uploaded snapshot would miss the last edit (data loss). The snapshot - NOT
-        // the live bytes - is then what upload_stalx streams. The ordering can't be
+        // #195 quiescent-point invariant: the push saves the in-memory edits to the
+        // local .stalx BEFORE it serializes the push snapshot, so the commit and the
+        // local copy describe the same survey. The snapshot is then what upload_stalx
+        // streams. The ordering can't be
         // observed without a client seam, so pin it structurally (like the
         // BASE-advance tripwire); the live round-trips prove the behaviour itself.
         let src = push_prod_source();
-        let upload = src
-            .split_once("fn speleodb_upload")
-            .map(|(_, rest)| rest)
-            .and_then(|rest| rest.split("\n    fn ").next())
+        // The save and the snapshot are the staging step the upload runs first.
+        let (stage, upload) = src
+            .split_once("fn speleodb_stage_upload")
+            .and_then(|(_, rest)| rest.split_once("fn speleodb_upload"))
+            .expect("the staging step precedes speleodb_upload");
+        let upload = upload
+            .split("\n    fn ")
+            .next()
             .expect("speleodb_upload body precedes the next method");
-        let save = upload
+        let save = stage
             .find(".save_project_at_generation(")
             .expect("push flushes via save_project");
-        let vacuum = upload
-            .find("vacuum_snapshot(")
-            .expect("push snapshots via vacuum_snapshot");
+        let snapshot = stage
+            .find("push_snapshot(")
+            .expect("push serializes via push_snapshot");
+        let staged = upload
+            .find("self.speleodb_stage_upload(")
+            .expect("the upload runs the staging step");
         let upload_call = upload
             .find("upload_stalx(")
             .expect("push streams via upload_stalx");
         assert!(
-            save < vacuum,
-            "save_project (flush) must precede vacuum_snapshot - the snapshot must be quiescent (#195)"
+            save < snapshot,
+            "the save must precede the push snapshot - the push carries what is on disk (#195)"
         );
         assert!(
-            vacuum < upload_call,
-            "the VACUUM snapshot must be taken before upload_stalx streams it (#195)"
+            staged < upload_call,
+            "the snapshot must be taken (and fitted to the limit) before upload_stalx streams it (#195, sdk#3)"
         );
     }
 
@@ -2963,21 +3130,20 @@ mod tests {
         // gate, so a token-less session can't keep mutating a project it can't push.
         let temp = TempDir::new().expect("temp");
         let path = temp.path().join("remote.stalx");
-        let mut db = Database::open(&path).expect("open db");
-        db.save_project(&Project::new("Remote".to_owned(), None))
-            .expect("save project");
-        db.save_speleo_link(Some(&SpeleoLink {
-            endpoint: "http://x/".to_owned(),
-            project_id: "11111111-1111-1111-1111-111111111111".to_owned(),
-            project_name: "Remote".to_owned(),
-            base_commit_sha: Some("abc123".to_owned()),
-            has_unpushed_edits: false,
-            last_edit_at: None,
-            last_verify_at: None,
-            undo_mode: None,
-        }))
-        .expect("save link");
-        drop(db);
+        write_v2(
+            &path,
+            "Remote",
+            Some(&SpeleoLink {
+                endpoint: "http://x/".to_owned(),
+                project_id: "11111111-1111-1111-1111-111111111111".to_owned(),
+                project_name: "Remote".to_owned(),
+                base_commit_sha: Some("abc123".to_owned()),
+                has_unpushed_edits: false,
+                last_edit_at: None,
+                last_verify_at: None,
+                undo_mode: None,
+            }),
+        );
 
         let state = AppState::new().expect("state");
         assert!(state.open_project(path).success, "open remote fixture");
@@ -3003,21 +3169,20 @@ mod tests {
     fn remote_fixture_with_dirty_bit(dirty: bool) -> (TempDir, AppState) {
         let temp = TempDir::new().expect("temp");
         let path = temp.path().join("remote.stalx");
-        let mut db = Database::open(&path).expect("open db");
-        db.save_project(&Project::new("Remote".to_owned(), None))
-            .expect("save project");
-        db.save_speleo_link(Some(&SpeleoLink {
-            endpoint: "http://x/".to_owned(),
-            project_id: "11111111-1111-1111-1111-111111111111".to_owned(),
-            project_name: "Remote".to_owned(),
-            base_commit_sha: Some("abc123".to_owned()),
-            has_unpushed_edits: dirty,
-            last_edit_at: dirty.then(|| "2026-07-27T10:00:00Z".to_owned()),
-            last_verify_at: None,
-            undo_mode: None,
-        }))
-        .expect("save link");
-        drop(db);
+        write_v2(
+            &path,
+            "Remote",
+            Some(&SpeleoLink {
+                endpoint: "http://x/".to_owned(),
+                project_id: "11111111-1111-1111-1111-111111111111".to_owned(),
+                project_name: "Remote".to_owned(),
+                base_commit_sha: Some("abc123".to_owned()),
+                has_unpushed_edits: dirty,
+                last_edit_at: dirty.then(|| "2026-07-27T10:00:00Z".to_owned()),
+                last_verify_at: None,
+                undo_mode: None,
+            }),
+        );
 
         let state = AppState::new().expect("state");
         assert!(state.open_project(path).success, "open remote fixture");
@@ -3063,6 +3228,47 @@ mod tests {
             state.speleodb_open_link().expect("link").has_unpushed_edits,
             "the dirty bit survives the refusal - it is the work"
         );
+    }
+
+    #[test]
+    fn an_acquire_that_never_left_this_computer_is_no_unknown_outcome() {
+        // Demo item 3: an acquire whose connection was never made sent nothing, so
+        // it cannot have landed and there is no lock to look for or point at,
+        // whatever the cause (S8: a timeout while connecting used to count as
+        // unknown); every other transport failure, a 5xx and an unreadable reply
+        // may follow a landed acquire. A 4xx is the server's verdict.
+        for cause in [
+            TransportCause::Refused,
+            TransportCause::Dropped,
+            TransportCause::Timeout,
+            TransportCause::Dns,
+            TransportCause::Tls,
+            TransportCause::Unknown,
+        ] {
+            for nothing_sent in [true, false] {
+                let error = SpeleoDbError::Transport {
+                    cause,
+                    nothing_sent,
+                    detail: "synthetic".to_owned(),
+                };
+                assert_eq!(
+                    super::acquire_outcome_unknown(&error),
+                    !nothing_sent,
+                    "{cause:?}"
+                );
+            }
+        }
+        assert!(super::acquire_outcome_unknown(&SpeleoDbError::Status {
+            status: 502,
+            message: "synthetic".to_owned(),
+        }));
+        assert!(super::acquire_outcome_unknown(&SpeleoDbError::Parse(
+            "synthetic".to_owned()
+        )));
+        assert!(!super::acquire_outcome_unknown(&SpeleoDbError::Status {
+            status: 403,
+            message: "synthetic".to_owned(),
+        }));
     }
 
     #[test]
@@ -3120,15 +3326,8 @@ mod tests {
     fn editing_fixture(endpoint: &str) -> (TempDir, AppState) {
         let (temp, state) = remote_readonly_fixture();
         *state.speleodb.lock().expect("session lock") = authed_session_at(endpoint);
-        let mut link = state.speleodb_open_link().expect("link");
-        link.endpoint = endpoint.to_owned();
         state
-            .database
-            .lock()
-            .expect("database")
-            .as_ref()
-            .expect("open")
-            .save_speleo_link(Some(&link))
+            .speleodb_mutate_link(|link| endpoint.clone_into(&mut link.endpoint))
             .expect("save link");
         state.set_edit_enabled(true);
         state.speleodb_note_lock_acquired(Some(REMOTE_ID));
@@ -3265,8 +3464,8 @@ mod tests {
         );
         assert!(
             state.speleodb_abandon_lock_release_params().is_some(),
-            "the abandon variant (unlink / take-remote) is NOT vetoed - both verbs \
-             are only ever reached with un-pushed edits"
+            "the abandon variant (unlink) is NOT vetoed - the verb walks away from \
+             the un-pushed edits on purpose"
         );
     }
 
@@ -3349,22 +3548,32 @@ mod tests {
             .expect("project")
             .file_path
             .expect("path");
-        let bytes = serde_json::to_vec(&*state.project.lock().expect("project")).expect("snapshot");
-        let result = state.open_project_prepared(
-            path,
-            Some((state.speleodb_session_generation(), bytes)),
-            || {
-                state
-                    .project
-                    .lock()
-                    .expect("project")
-                    .as_mut()
-                    .expect("open")
-                    .name = "Concurrent edit".into();
-                Ok(())
-            },
+        // The consent is taken over the project as it is now...
+        let consent = {
+            let _project = state.project.lock().expect("project");
+            state.open_project_token_locked()
+        };
+        let native = server_stalx();
+        let prepared = state
+            .prepare_download(
+                native.path(),
+                state.speleodb_open_link().expect("link"),
+                InheritedUndo::Drop,
+                &crate::persistence::stalx_v2::DecodeOptions::default(),
+            )
+            .expect("prepare");
+        // ...and an edit lands while the download runs.
+        let _ = state.with_project_mut(|project| {
+            project.name = "Concurrent edit".into();
+            crate::core::CommandResult::success()
+        });
+        let before = std::fs::read(&path).expect("cache");
+        let result = state.open_project_download(prepared, path.clone(), consent, true);
+        assert!(
+            matches!(result, Err(SpeleoDbError::SessionMoved)),
+            "{result:?}"
         );
-        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).expect("cache"), before);
         assert_eq!(
             state.get_project_state().expect("project kept").name,
             "Concurrent edit"
@@ -3400,6 +3609,7 @@ mod tests {
             r#"{"id":"11111111-1111-1111-1111-111111111111","name":"Restricted","permission":"READ_ONLY","active_mutex":{"user":"other@x"}}"#,
         );
         let (temp, state) = editing_fixture(&base);
+        let generation = state.speleodb_session_generation();
         let access = state
             .speleodb_project_access_at(
                 temp.path()
@@ -3416,8 +3626,13 @@ mod tests {
         );
         assert_eq!(access.project.lock_holder.as_deref(), Some("other@x"));
         assert!(
-            state.edit_enabled(),
+            state.get_project_state().is_some()
+                && state.speleodb_session_generation() == generation,
             "preflight must not close the current project"
+        );
+        assert!(
+            !state.edit_enabled() && !state.speleodb_holds_claim(REMOTE_ID),
+            "but the lock it was edited under is somebody else's now (#840 S2)"
         );
         assert!(seen
             .lock()
@@ -3455,10 +3670,26 @@ mod tests {
         state.set_edit_enabled(true);
         assert_eq!(
             state.speleodb_remote_state(&base, "tok-1", false, &link, Some("u@x")),
-            RemoteState::UpToDate,
-            "a session that really does hold the lock still gets the shortcut - our \
-             own landed push must not be painted as a conflict"
+            RemoteState::Conflict,
+            "R3: holding the lock is not enough either - it is the account's, so the \
+             other session holds it too, and this one uploaded nothing that can be def456"
         );
+
+        record_own_upload(&state, "abc123", "def456");
+        assert_eq!(
+            state.speleodb_remote_state(&base, "tok-1", false, &link, Some("u@x")),
+            RemoteState::UpToDate,
+            "a session that holds the lock AND uploaded def456 still gets the shortcut - \
+             our own landed push must not be painted as a conflict"
+        );
+    }
+
+    /// Record that this process's upload on `base` was answered with `landed` (R3:
+    /// the push's own record, the licence the authorship shortcut needs).
+    fn record_own_upload(state: &AppState, base: &str, landed: &str) {
+        let generation = state.speleodb_session_generation();
+        state.speleodb_note_upload_sent(generation, REMOTE_ID, Some(base.to_owned()), "m");
+        state.speleodb_note_upload_answered(generation, REMOTE_ID, Some(landed));
     }
 
     /// [#258 review] The provenance-scoped unwind releases what THIS process took, and
@@ -3528,10 +3759,12 @@ mod tests {
             last_verify_at: None,
             undo_mode: None,
         };
+        record_own_upload(&state, "abc123", "def456");
         assert_eq!(
             state.speleodb_remote_state(&base, "tok-1", false, &link, Some("u@x")),
             RemoteState::UpToDate,
-            "precondition: gate + record + holder together DO license the shortcut"
+            "precondition: gate + record + holder + our own upload together DO license \
+             the shortcut"
         );
 
         state.set_edit_enabled(false);
@@ -3671,15 +3904,27 @@ mod tests {
             "a second refresh must preserve the conflict and the shut edit gate"
         );
 
-        // The other side of the line: a process that really did take this lock keeps
-        // the shortcut, so its own landed push is not painted as a conflict.
+        // Taking the lock does not make the other session's commit ours either
+        // (R3): the lock is the account's, so that session holds it too.
         state.set_edit_enabled(true);
         state.speleodb_note_lock_acquired(Some(REMOTE_ID));
         let third = state.speleodb_link_status().expect("refresh 3");
         assert_eq!(
             third.remote_state,
+            RemoteState::Conflict,
+            "holding the per-account lock licenses nothing: this process uploaded \
+             nothing that can be def456"
+        );
+
+        // The other side of the line: a commit an upload of THIS process was
+        // answered with is ours, so its own landed push is not painted as a
+        // conflict (a refresh that read BASE before that landing).
+        record_own_upload(&state, "abc123", "def456");
+        let fourth = state.speleodb_link_status().expect("refresh 4");
+        assert_eq!(
+            fourth.remote_state,
             RemoteState::UpToDate,
-            "an acquire made by THIS process still licenses the authorship recovery"
+            "a revision this process uploaded still licenses the authorship recovery"
         );
     }
 
@@ -4045,10 +4290,10 @@ mod tests {
         // took" and mint a record on it. Unknown provenance must answer like a failed
         // probe: no claim.
         let start_editing = prod_source()
-            .split_once("fn speleodb_start_editing")
+            .split_once("fn speleodb_start_editing_flow")
             .map(|(_, rest)| rest)
             .and_then(|rest| rest.split("\n    fn ").next())
-            .expect("speleodb_start_editing body precedes the next method");
+            .expect("speleodb_start_editing_flow body precedes the next method");
         let probe = start_editing
             .split_once("match self.speleodb_lock_holder_checked(")
             .map(|(_, rest)| rest)
@@ -4141,7 +4386,9 @@ mod tests {
         // needed because a claim on its own licensed the authorship shortcut. The
         // gate is now the claim bound to the session, so a shut gate already
         // withdraws the licence, and the claim is the pointer a later holder-checked
-        // release needs. Nothing in the refresh may end it.
+        // release needs. The refresh may end it on ONE ground only: SpeleoDB
+        // answering that the lock is gone, through `speleodb_settle_lock_watch`,
+        // which matches the claim the request was about (#840 S2).
         let status = prod_source()
             .split_once("fn speleodb_link_status")
             .map(|(_, rest)| rest)
@@ -4157,6 +4404,14 @@ mod tests {
                 "the status refresh must not touch the claims (`{clear}`)"
             );
         }
+        let watch = status.find("speleodb_watch_lock(").expect("the watch");
+        let probe = status
+            .find("client::get_project_probe(")
+            .expect("the probe");
+        assert!(
+            watch < probe,
+            "the claim is taken down before the request that may end it is sent"
+        );
     }
 
     #[test]
@@ -4549,6 +4804,7 @@ mod tests {
             email: "u@x".to_owned(),
             insecure_http: true,
             project_id: GUARD_ID.to_owned(),
+            claim: None,
         };
 
         // `false`: the probe found the mutex free, so this call took the lock.
@@ -4611,10 +4867,10 @@ mod tests {
         // binary. The sibling above reaches the arm behaviourally and pins the release
         // half; this pins which failures skip it.
         let start_editing = prod_source()
-            .split_once("fn speleodb_start_editing")
+            .split_once("fn speleodb_start_editing_flow")
             .map(|(_, rest)| rest)
             .and_then(|rest| rest.split("\n    fn ").next())
-            .expect("speleodb_start_editing body precedes the next method");
+            .expect("speleodb_start_editing_flow body precedes the next method");
         let fast_forward = start_editing
             .split_once("ReconcileVerdict::FastForward => {")
             .map(|(_, rest)| rest)
@@ -4689,8 +4945,8 @@ mod tests {
 
     #[test]
     fn logout_does_not_release_a_lock_over_unpushed_edits() {
-        // Logging out is not the same act as surrendering the lock. Unlike unlink /
-        // take-remote - the verbs that legitimately bypass the veto - a logout
+        // Logging out is not the same act as surrendering the lock. Unlike unlink -
+        // the verb that legitimately bypasses the veto - a logout
         // neither deletes the link row nor discards the edits, so releasing here
         // leaves the project free for a colleague to lock and push while the work
         // is still only on this machine. The lock left held is recoverable: the
@@ -4995,6 +5251,16 @@ mod tests {
                     .any(|w| w.code == "delete_project_lock_release_failed"),
                 "the stub never answers, so the release failed - which must surface as \
                  a non-fatal warning, not a failed delete, got {:?}",
+                result.warnings
+            );
+            // Demo item 4: the warning names the cause in plain words, never the
+            // raw diagnostic. Injection: `{e}` back in the message fails this.
+            assert!(
+                result
+                    .warnings
+                    .iter()
+                    .all(|w| !w.message.contains("Network error talking to SpeleoDB")),
+                "{:?}",
                 result.warnings
             );
         });
@@ -5346,6 +5612,7 @@ mod tests {
         assert!(!whoami_indicates_dead_token(&Err(
             SpeleoDbError::Transport {
                 cause: TransportCause::Timeout,
+                nothing_sent: false,
                 detail: "timed out".to_owned(),
             }
         )));
@@ -5404,6 +5671,7 @@ mod tests {
         let mut session = authed_session();
         let result: Result<(), SpeleoDbError> = Err(SpeleoDbError::Transport {
             cause: TransportCause::Timeout,
+            nothing_sent: false,
             detail: "timed out".to_owned(),
         });
         assert!(!auth_error_drops_token(Endpoint::ListProjects, &result));
@@ -5515,12 +5783,7 @@ mod tests {
     /// see `speleodb_foreign`).
     #[test]
     fn the_push_snapshot_path_refuses_a_crafted_link_id() {
-        let temp = TempDir::new().expect("temp");
         for bad in CRAFTED_IDS {
-            let path = temp.path().join(format!("crafted-{}.stalx", bad.len()));
-            let mut db = Database::open(&path).expect("open db");
-            db.save_project(&Project::new("Crafted".to_owned(), None))
-                .expect("save project");
             let link = SpeleoLink {
                 endpoint: "https://sdb.invalid".to_owned(),
                 project_id: bad.to_owned(),
@@ -5531,10 +5794,9 @@ mod tests {
                 last_verify_at: None,
                 undo_mode: None,
             };
-            db.save_speleo_link(Some(&link)).expect("save link");
             let state = AppState::new().expect("state");
             state.set_project_for_tests(Project::new("Crafted".to_owned(), None));
-            state.set_database_for_tests(db);
+            state.set_speleo_link_for_tests(Some(&link));
             let generation = state.speleodb_session_generation();
 
             // The verbs read the link through the validated snapshot first...
@@ -5583,7 +5845,7 @@ mod tests {
     #[test]
     fn resolve_endpoint_precedence_and_trimming() {
         // Override wins over env and config (trailing slash is left intact -
-        // normalization is account_key's job, not the resolver's).
+        // normalization is normalize_endpoint's job, not the resolver's).
         assert_eq!(
             resolve_endpoint(
                 Some("https://override/"),

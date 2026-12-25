@@ -1,5 +1,5 @@
 /**
- * Fully synthetic Data-workspace fixture: three sections with a branch merge,
+ * Fully synthetic Data-workspace fixture: three lines with a branch merge,
  * a loop closure, a zero datum, a frozen shot, a Jump shot, station names,
  * comments and warnings. No real survey data.
  *
@@ -9,10 +9,10 @@
  *   3 "Downstream sump 1A"  (3 shots) - shot 1 frozen; shot 2 warns, shot 3 errs.
  */
 import type { ProjectWarning } from '../../../types/commands';
-import type { LoopClosure, Project, Section, Shot, Station } from '../../../types/project';
+import type { LoopClosure, Project, Line, Shot, Station } from '../../../types/project';
 import { surveyDataFromLegacy, type SurveyData } from '../../../types/survey-data';
 import { buildColumnDefs } from '../model/columns';
-import { buildSectionLabels } from '../model/sectionLabels';
+import { buildLineLabels } from '../model/lineLabels';
 import type { DataModelCtx } from '../types';
 
 export const COLORS = { 1: '#22aa66', 2: '#8866dd', 3: '#dd8844' } as const;
@@ -39,7 +39,7 @@ function shot(id: number, length: number, az: number, extra: Partial<Shot> = {})
   };
 }
 
-function section(id: number, name: string | null, shots: Shot[]): Section {
+function line(id: number, name: string | null, shots: Shot[]): Line {
   return {
     id,
     name,
@@ -48,12 +48,13 @@ function section(id: number, name: string | null, shots: Shot[]): Section {
     quality: 0,
     next_shot_id: id * 100 + shots.length + 1,
     shots,
-  } as unknown as Section;
+  } as unknown as Line;
 }
 
-function station(sectionId: number, index: number, x: number, y: number, z: number, extra: Partial<Station> = {}): Station {
+function station(lineId: number, index: number, x: number, y: number, z: number, extra: Partial<Station> = {}): Station {
   return {
-    station_ref: { section_id: sectionId, station_index: index },
+    id: index, name: String(index),
+    station_ref: { line_id: lineId, station_index: index },
     coordinates: { x, y, z },
     is_zero_datum: false,
     gps_coordinates: null,
@@ -62,17 +63,17 @@ function station(sectionId: number, index: number, x: number, y: number, z: numb
   };
 }
 
-export const ref = (section_id: number, station_index: number) => ({ section_id, station_index });
+export const ref = (line_id: number, station_index: number) => ({ line_id, station_index });
 
-export const SECTIONS: Section[] = [
-  section(1, 'Main', [
+export const LINES: Line[] = [
+  line(1, 'Main', [
     shot(101, 8.25, 45, { comment: 'Entrance squeeze' }),
     shot(102, 6.5, 70),
     shot(103, 11, 110, { pitch_in: 2, pitch_out: 4 }),
     shot(104, 7.25, 180),
   ]),
-  section(2, 'Branch B', [shot(201, 4.5, 10), shot(202, 6, 355, { kind: 'Jump' })]),
-  section(3, 'Downstream sump 1A', [shot(301, 5, 90), shot(302, 3, 95), shot(303, 9, 100)]),
+  line(2, 'Branch B', [shot(201, 4.5, 10), shot(202, 6, 355, { kind: 'Jump' })]),
+  line(3, 'Downstream sump 1A', [shot(301, 5, 90), shot(302, 3, 95), shot(303, 9, 100)]),
 ];
 
 export const CLOSURE: LoopClosure = {
@@ -88,7 +89,7 @@ export const CLOSURE: LoopClosure = {
   is_aligned: false,
 } as unknown as LoopClosure;
 
-const closureRef = (to: { section_id: number; station_index: number }) => ({
+const closureRef = (to: { line_id: number; station_index: number }) => ({
   closure_id: 7 as unknown as bigint,
   station_ref: to,
   via_station: null,
@@ -111,26 +112,26 @@ export const STATIONS: Station[] = [
 ];
 
 export const WARNINGS: ProjectWarning[] = [
-  { sectionId: 3, shotId: 302, shotIndex: 1, code: 'SHORT_SHOT', message: 'Very short shot', severity: 'warning', isResolved: false },
-  { sectionId: 3, shotId: 303, shotIndex: 2, code: 'ZERO_DEPTH', message: 'Depth jump too large', severity: 'error', isResolved: false },
-  { sectionId: 3, shotId: 303, shotIndex: 2, code: 'LONG_SHOT', message: 'Long shot', severity: 'warning', isResolved: true },
+  { lineId: 3, shotId: 302, shotIndex: 1, code: 'SHORT_SHOT', message: 'Very short shot', severity: 'warning', isResolved: false },
+  { lineId: 3, shotId: 303, shotIndex: 2, code: 'ZERO_DEPTH', message: 'Depth jump too large', severity: 'error', isResolved: false },
+  { lineId: 3, shotId: 303, shotIndex: 2, code: 'LONG_SHOT', message: 'Long shot', severity: 'warning', isResolved: true },
 ];
 
-export function makeProject(sections: Section[] = SECTIONS): Project {
+export function makeProject(lines: Line[] = LINES): Project {
   return {
     name: 'Synthetic',
     location: null,
     created_at: '2026-01-01T00:00:00Z',
     modified_at: '2026-01-01T00:00:00Z',
-    sections,
+    lines,
     station_merges: [{ station_a: ref(1, 2), station_b: ref(2, 0), merged_at: '2026-01-01T00:00:00Z' }],
     zero_datums: [{ station_ref: ref(1, 0), gps: { latitude: 20.5, longitude: -87.25, depth_reference: 0 } }],
     loop_closures: [CLOSURE],
     file_path: null,
-    next_section_id: 4,
-    section_offsets: {},
+    next_line_id: 4,
+    line_offsets: {},
     imported_file_hashes: [],
-    imported_section_hashes: [],
+    imported_line_hashes: [],
     next_closure_id: 8 as unknown as bigint,
     validation: { azimuth_diff_threshold: 5, pitch_diff_threshold: 5, inclination_depth_diff_threshold: 1 },
     surface_elevation: null,
@@ -138,13 +139,13 @@ export function makeProject(sections: Section[] = SECTIONS): Project {
 }
 
 export function makeData(): SurveyData {
-  return surveyDataFromLegacy(SECTIONS, STATIONS);
+  return surveyDataFromLegacy(LINES, STATIONS);
 }
 
 export function warningsByShot(warnings: readonly ProjectWarning[]): Map<string, ProjectWarning[]> {
   const m = new Map<string, ProjectWarning[]>();
   for (const w of warnings) {
-    const k = `${w.sectionId}:${w.shotId}`;
+    const k = `${w.lineId}:${w.shotId}`;
     const list = m.get(k);
     if (list) list.push(w);
     else m.set(k, [w]);
@@ -158,9 +159,9 @@ export function makeCtx(overrides: Partial<DataModelCtx> = {}): DataModelCtx {
   return {
     data,
     project,
-    sectionsById: new Map(data.sections.map((s) => [s.id, s])),
-    sectionLabels: buildSectionLabels(data.sections, (id) => `Section ${id}`),
-    sectionNames: new Map(data.sections.map((s) => [s.id, s.name ?? `Section ${s.id}`])),
+    linesById: new Map(data.lines.map((s) => [s.id, s])),
+    lineLabels: buildLineLabels(data.lines, (id) => `Line ${id}`),
+    lineNames: new Map(data.lines.map((s) => [s.id, s.name ?? `Line ${s.id}`])),
     warningsByShot: warningsByShot(WARNINGS),
     frozenShots: new Set(['3:0']),
     precision: 1,

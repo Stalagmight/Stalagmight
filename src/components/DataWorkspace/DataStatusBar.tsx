@@ -1,6 +1,6 @@
 /**
  * The Data workspace's status bar: what the table holds ("N rows · S stations
- * · H shots · K sections"), how much of it the filters show, and a summary of
+ * · H shots · K lines"), how much of it the filters show, and a summary of
  * the selected cells (count, and Σ / avg / min / max for one numeric column).
  */
 import { useMemo } from 'react';
@@ -37,14 +37,14 @@ export function DataStatusBar({
   const { t } = useTranslation();
   const all = useMemo(() => countRows(rows), [rows]);
   const total = all.stations + all.shots;
-  // "Showing X of Y" is about the filters only; collapsed sections are a view
+  // "Showing X of Y" is about the filters only; collapsed lines are a view
   // choice and get their own note (all-collapsed used to read "Showing 0 of 64").
   const shown = view.filteredCount;
-  const collapsedIds = useDataWorkspaceStore((st) => st.collapsedSections);
+  const collapsedIds = useDataWorkspaceStore((st) => st.collapsedLines);
   const collapsedShown = useMemo(() => {
     if (collapsedIds.length === 0 || !view.surveyOrder) return 0;
     const set = new Set(collapsedIds);
-    return view.rows.reduce((k, r) => k + (r.kind === 'section' && set.has(r.sectionId) ? 1 : 0), 0);
+    return view.rows.reduce((k, r) => k + (r.kind === 'line' && set.has(r.lineId) ? 1 : 0), 0);
   }, [collapsedIds, view.rows, view.surveyOrder]);
   const n = (key: string, count: number) => t(key, { count, countFormatted: formatNumber(count) });
 
@@ -76,7 +76,7 @@ export function DataStatusBar({
           n('dataWorkspace.status.rows', total),
           n('dataWorkspace.status.stations', all.stations),
           n('dataWorkspace.status.shots', all.shots),
-          n('dataWorkspace.status.sections', all.sections),
+          n('dataWorkspace.status.lines', all.lines),
         ].join(' · ')}
       </span>
       {shown !== total && (

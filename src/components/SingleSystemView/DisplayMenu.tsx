@@ -54,7 +54,7 @@ interface ToggleItem {
     | 'showReferenceShots'
     | 'showJumps'
     | 'showZeroDatum'
-    | 'showSectionNames'
+    | 'showLineNames'
     | 'showStationLabels'
     | 'showStationNames'
     | 'showStationComments'
@@ -94,7 +94,7 @@ const OVERLAYS: ToggleItem[] = [
 // PARENT entity's color - station comments read as station-colored, etc. -
 // rather than the generic 'comment' role color.
 const COMMENTS_LABELS: ToggleItem[] = [
-  { key: 'showSectionNames', labelKey: 'displayMenu.items.sectionNames', descriptionKey: 'displayMenu.descriptions.sectionNames', entity: 'section', symbol: 'label' },
+  { key: 'showLineNames', labelKey: 'displayMenu.items.sectionNames', descriptionKey: 'displayMenu.descriptions.sectionNames', entity: 'line', symbol: 'label' },
   { key: 'showStationLabels', labelKey: 'displayMenu.items.stationLabels', descriptionKey: 'displayMenu.descriptions.stationLabels', entity: 'station', symbol: 'label' },
   // Exclusive with Station IDs (toggleDisplay turns the other one off).
   { key: 'showStationNames', labelKey: 'displayMenu.items.stationNames', descriptionKey: 'displayMenu.descriptions.stationNames', entity: 'station', symbol: 'label', needsStationNames: true },
@@ -242,7 +242,7 @@ export default function DisplayMenu({
         showReferenceShots: s.showReferenceShots,
         showJumps: s.showJumps,
         showZeroDatum: s.showZeroDatum,
-        showSectionNames: s.showSectionNames,
+        showLineNames: s.showLineNames,
         showStationLabels: s.showStationLabels,
         showStationNames: s.showStationNames,
         showStationComments: s.showStationComments,
@@ -260,6 +260,9 @@ export default function DisplayMenu({
   // GPS fix (#741); otherwise the option is disabled (identical geometry).
   const hasClosures = useProjectStore((s) => (s.project ? hasAdjustmentInputs(s.project) : false));
   const hasNames = useProjectStore((s) => hasStationNames(s.surveyData));
+  // A drop is stored as measured coordinates, so the map keeps showing those
+  // until the placement ends (`startPlacementMode` switches to them).
+  const placing = useUIStore((s) => s.placementMode !== null);
 
   const selectColorMode = (mode: ColorMode) => {
     if (mode === colorMode) return;
@@ -417,7 +420,7 @@ export default function DisplayMenu({
                 be a confusing no-op (it shows in Survey and in Data's map pane). */}
             {appMode !== 'plan' && (
               <Category label={t('displayMenu.groups.color')} icon={showIcons ? <SlidersIcon size={14} /> : undefined}>
-                <Pill label={t('displayMenu.items.section')} active={colorMode === 'section'} onClick={() => selectColorMode('section')} testId="display-color-section" />
+                <Pill label={t('displayMenu.items.section')} active={colorMode === 'line'} onClick={() => selectColorMode('line')} testId="display-color-section" />
                 <Pill label={t('displayMenu.items.depthGradient')} title={t('displayMenu.descriptions.depthGradient')} active={colorMode === 'depth'} onClick={() => selectColorMode('depth')} testId="display-toggle-showDepthGradient" />
                 <Pill label={t('displayMenu.items.distanceGradient')} title={t('displayMenu.descriptions.distanceGradient')} active={colorMode === 'distance'} onClick={() => selectColorMode('distance')} testId="display-toggle-showDistanceGradient" />
                 <Pill label={t('displayMenu.items.issueSeverity')} title={autoColor ? `${t('displayMenu.descriptions.issueSeverity')}. ${t('displayMenu.warningsVisit.pillHint')}` : t('displayMenu.descriptions.issueSeverity')} auto={autoColor} active={colorMode === 'issues'} onClick={() => selectColorMode('issues')} testId="display-toggle-showIssueSeverity" />
@@ -480,8 +483,8 @@ export default function DisplayMenu({
                 <Pill
                   label={t('displayMenu.geometry.closureAdjusted')}
                   active={geometryMode === 'closureAdjusted'}
-                  disabled={!hasClosures}
-                  title={!hasClosures ? t('displayMenu.geometry.noClosures') : ''}
+                  disabled={placing || !hasClosures}
+                  title={placing ? t('displayMenu.geometry.placing') : !hasClosures ? t('displayMenu.geometry.noClosures') : ''}
                   onClick={() => setGeometryMode('closureAdjusted', 'display-menu')}
                   testId="geometry-mode-closureAdjusted"
                   icon={showIcons ? <LockIcon size={14} /> : undefined}

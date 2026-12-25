@@ -22,7 +22,7 @@ export function distinctValues(model: DataModel, key: DataColumnKey, cap = 50): 
   if (!col) return [];
   const seen = new Set<string>();
   for (const row of model.rows) {
-    if (row.kind === 'section') continue;
+    if (row.kind === 'line') continue;
     if (col.appliesTo !== 'both' && col.appliesTo !== row.kind) continue;
     const text = col.text(row, model.ctx).trim();
     if (text !== '') seen.add(text);

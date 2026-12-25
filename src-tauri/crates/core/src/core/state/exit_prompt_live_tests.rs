@@ -109,14 +109,10 @@ fn seed_project(live: &Live, token: &str, label: &str) -> String {
     client::acquire_lock(&live.url, token, false, &id).expect("seed lock");
     let dir = tempfile::tempdir().expect("temp");
     let path = dir.path().join("project.stalx");
-    {
-        let mut db = crate::persistence::Database::open(&path).expect("seed db");
-        db.save_project(&crate::models::Project::new(
-            format!("Synthetic {label}"),
-            None,
-        ))
-        .expect("seed project");
-    }
+    super::legacy_fixture_kit::write_legacy_file(
+        &path,
+        &super::legacy_fixture_kit::Legacy::new(format!("Synthetic {label}"), None),
+    );
     client::upload_stalx(
         &live.url,
         token,
@@ -173,7 +169,9 @@ fn edit_and_save(state: &AppState, elevation: f64) {
 }
 
 fn elevation(state: &AppState) -> Option<f64> {
-    state.get_project_state().and_then(|p| p.surface_elevation)
+    state
+        .get_project_state()
+        .and_then(|p| p.settings.surface_elevation)
 }
 
 /// The three closes, exactly as `close_project_impl` performs them.
@@ -263,7 +261,8 @@ fn run_steps(live: &Live, state: &AppState, token: &str, p1: &str, p2: &str) {
     assert!(matches!(start_editing(state), StartEditingResult::Editing));
     let server_tip = tip(live, token, p2);
     edit_and_save(state, 33.0);
-    let discarded = state.speleodb_close_discarding_local();
+    let discarded =
+        state.speleodb_close_discarding_local(state.speleodb_consent_context().as_ref());
     assert!(discarded.success, "discard: {:?}", discarded.error);
     assert!(discarded.warnings.is_empty(), "{:?}", discarded.warnings);
     assert!(

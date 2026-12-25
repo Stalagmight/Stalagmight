@@ -1,5 +1,5 @@
 import { test, expect, Page } from './fixtures/coverage';
-import { setupTauriMocks } from './mocks/tauri-ipc';
+import { loadMsgpackUmd, setupTauriMocks } from './mocks/tauri-ipc';
 import { setupMockedPage, createProject as createProjectViaApp, openAppMenu } from './helpers/app';
 import { setIpcOverrides, clearIpcOverrideKeys } from './helpers/ipcOverrides';
 
@@ -29,6 +29,7 @@ async function createProject(page: Page, name: string): Promise<void> {
  * Allows triggering specific errors via window.__TAURI_ERROR_MODE__.
  */
 async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
+  await page.addInitScript({ content: loadMsgpackUmd() });
   await page.addInitScript(() => {
     // Error simulation mode - can be set to trigger specific errors
     (window as unknown as { __TAURI_ERROR_MODE__: string | null }).__TAURI_ERROR_MODE__ = null;
@@ -40,14 +41,13 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
       created_at: string;
       modified_at: string;
       file_path: string | null;
-      sections: unknown[];
+      lines: unknown[];
       station_merges: unknown[];
       zero_datums: unknown[];
       loop_closures: unknown[];
-      section_offsets: Record<string, unknown>;
     } | null = null;
     let projectPath: string | null = null;
-    let sectionCounter = 0;
+    let lineCounter = 0;
 
     const mockHandler = (cmd: string, args?: Record<string, unknown>): unknown => {
       // Skip logging for push_frontend_log to avoid infinite loop with console capture
@@ -101,7 +101,7 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
         case 'create_project_full': {
           const name = (args?.name as string) ?? 'Untitled Project';
           const now = new Date().toISOString();
-          sectionCounter = 0;
+          lineCounter = 0;
           currentProject = {
             id: 1,
             name,
@@ -109,18 +109,17 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
             created_at: now,
             modified_at: now,
             file_path: null,
-            sections: [],
+            lines: [],
             station_merges: [],
             zero_datums: [],
             loop_closures: [],
-            section_offsets: {},
           };
           return {
             loadingId: Date.now(),
             project: currentProject,
             displaySettings: {
               showStations: true,
-              showSectionNames: true,
+              showLineNames: true,
               showStationLabels: false,
               showStationNames: false,
               showShotData: false,
@@ -146,30 +145,30 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
             created_at: now,
             modified_at: now,
             file_path: projectPath,
-            sections: [],
+            lines: [],
             station_merges: [],
             zero_datums: [],
             loop_closures: [],
-            section_offsets: {},
           };
           return {
             loadingId: Date.now(),
             project: currentProject,
             stations: [],
             stats: {
-              section_count: 0,
+              line_count: 0,
               shot_count: 0,
               total_length: 0,
               min_depth: 0,
               max_depth: 0,
               station_count: 0,
+              junction_count: 0,
               loop_count: 0,
               penetration_distance: 0,
             },
             warnings: [],
             displaySettings: {
               showStations: true,
-              showSectionNames: true,
+              showLineNames: true,
               showStationLabels: false,
               showStationNames: false,
               showShotData: false,
@@ -202,20 +201,20 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
         case 'get_project':
         case 'get_project_state': {
           const mockStations: Array<{
-            station_ref: { section_id: number; station_index: number };
+            station_ref: { line_id: number; station_index: number };
             coordinates: { x: number; y: number; z: number };
             is_zero_datum: boolean;
             gps_coordinates: null;
             merged_with: never[];
           }> = [];
 
-          if (currentProject?.sections) {
-            for (const section of currentProject.sections as Array<{ id: number; shots: unknown[] }>) {
-              const shotCount = section.shots?.length ?? 0;
+          if (currentProject?.lines) {
+            for (const line of currentProject.lines as Array<{ id: number; shots: unknown[] }>) {
+              const shotCount = line.shots?.length ?? 0;
               for (let i = 0; i <= shotCount; i++) {
                 mockStations.push({
                   station_ref: {
-                    section_id: section.id,
+                    line_id: line.id,
                     station_index: i,
                   },
                   coordinates: { x: i * 10, y: 0, z: 0 },
@@ -231,39 +230,191 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
             project: currentProject,
             stations: mockStations,
             stats: {
-              section_count: currentProject?.sections.length ?? 0,
+              line_count: currentProject?.lines.length ?? 0,
               shot_count: mockStations.length > 0 ? mockStations.length - 1 : 0,
               total_length: 0,
               min_depth: 0,
               max_depth: 0,
               station_count: mockStations.length,
+              junction_count: 0,
               loop_count: 0,
               penetration_distance: 0,
             },
           };
         }
 
-        case 'create_section': {
-          sectionCounter++;
-          const section = {
-            id: sectionCounter,
-            name: (args?.name as string) ?? `Section ${sectionCounter}`,
+        case 'get_project_state_binary': {
+          const state = mockHandler('get_project_state', args) as {
+            project: typeof currentProject;
+            stations: Array<{
+              station_ref: { line_id: number; station_index: number };
+              coordinates: { x: number; y: number; z: number };
+              is_zero_datum: boolean;
+            }>;
+            stats: Record<string, unknown>;
+          } | null;
+          if (!state || !state.project) return [];
+          const lines = state.project.lines as Array<{
+            id: number;
+            name?: string | null;
+            color?: string;
+            direction?: string;
+            quality?: number;
+            shots?: Array<{
+              id: number;
+              azimuth_in?: number;
+              azimuth_out?: number;
+              length?: number;
+              depth_in?: number;
+              depth_out?: number;
+              comment?: string | null;
+              kind?: string;
+              marker_index?: number | null;
+            }>;
+          }>;
+          const totalShots = lines.reduce((n, l) => n + (l.shots?.length ?? 0), 0);
+          const shotsFloats = new Uint8Array(totalShots * 48);
+          const shotsUints = new Uint8Array(totalShots * 12);
+          const shotsFlags = new Uint8Array(totalShots);
+          const sfv = new DataView(shotsFloats.buffer);
+          const suv = new DataView(shotsUints.buffer);
+          const linesMeta: Array<Record<string, unknown>> = [];
+          let cursor = 0;
+          for (const line of lines) {
+            const offset = cursor;
+            const shots = line.shots ?? [];
+            for (const sh of shots) {
+              const fOff = cursor * 48;
+              sfv.setFloat32(fOff + 0, sh.azimuth_in ?? 0, true);
+              sfv.setFloat32(fOff + 4, sh.azimuth_out ?? 0, true);
+              sfv.setFloat32(fOff + 8, sh.length ?? 0, true);
+              sfv.setFloat32(fOff + 12, sh.depth_in ?? 0, true);
+              sfv.setFloat32(fOff + 16, sh.depth_out ?? 0, true);
+              for (let k = 20; k < 48; k += 4) sfv.setFloat32(fOff + k, NaN, true);
+              const uOff = cursor * 12;
+              suv.setUint32(uOff + 0, line.id >>> 0, true);
+              suv.setUint32(uOff + 4, sh.id >>> 0, true);
+              suv.setUint32(uOff + 8, sh.marker_index ?? 0xffffffff, true);
+              shotsFlags[cursor] = sh.kind === 'Jump' ? 1 : sh.kind === 'Reference' ? 2 : 0;
+              cursor++;
+            }
+            linesMeta.push({
+              id: line.id,
+              name: line.name ?? null,
+              color: line.color ?? '#888888',
+              direction: line.direction ?? 'Forward',
+              quality: line.quality ?? 1.0,
+              shot_offset: offset,
+              shot_count: shots.length,
+              next_shot_id: shots.length + 1,
+              azimuth_reference: null,
+              credits: [],
+              cave_section_id: null,
+            });
+          }
+          const sn = state.stations.length;
+          const stationsFloats = new Uint8Array(sn * 24);
+          const stationsUints = new Uint8Array(sn * 8);
+          const stationsFlags = new Uint8Array(sn);
+          const stationsIds = new Uint8Array(sn * 4);
+          const stfv = new DataView(stationsFloats.buffer);
+          const stuv = new DataView(stationsUints.buffer);
+          const stiv = new DataView(stationsIds.buffer);
+          state.stations.forEach((st, i) => {
+            stfv.setFloat64(i * 24 + 0, st.coordinates.x, true);
+            stfv.setFloat64(i * 24 + 8, st.coordinates.y, true);
+            stfv.setFloat64(i * 24 + 16, st.coordinates.z, true);
+            stuv.setUint32(i * 8 + 0, st.station_ref.line_id >>> 0, true);
+            stuv.setUint32(i * 8 + 4, st.station_ref.station_index >>> 0, true);
+            stationsFlags[i] = st.is_zero_datum ? 1 : 0;
+            stiv.setUint32(i * 4, i + 1, true);
+          });
+          const warnings = (mockHandler('get_project_warnings', undefined) as unknown[]) ?? [];
+          const MessagePack = (window as unknown as {
+            MessagePack?: { encode: (v: unknown) => Uint8Array };
+          }).MessagePack;
+          if (!MessagePack) throw new Error('window.MessagePack missing in error-handling mock');
+          return Array.from(MessagePack.encode({
+            version: 9,
+            loading_id: 0,
+            is_remote: false,
+            project_header: {
+              name: state.project.name,
+              location: state.project.location,
+              created_at: state.project.created_at,
+              modified_at: state.project.modified_at,
+              file_path: state.project.file_path,
+              next_line_id: lines.length + 1,
+              next_closure_id: 1,
+              lines: linesMeta,
+              station_merges: state.project.station_merges ?? [],
+              zero_datums: state.project.zero_datums ?? [],
+              loop_closures: state.project.loop_closures ?? [],
+              station_offsets: [],
+              station_comments_map: [],
+              imported_file_hashes: [],
+              imported_line_hashes: [],
+              validation: {
+                warn_shot_length_min: 0.3,
+                warn_shot_length_max: 50.0,
+                warn_depth_change_per_shot_max: 10.0,
+                warn_azimuth_deviation_max: 30.0,
+                azimuth_diff_threshold: 20.0,
+                pitch_diff_threshold: 10.0,
+                inclination_depth_diff_threshold: 15.0,
+              },
+              surface_elevation: null,
+              default_azimuth_reference: null,
+              credit_people: [],
+              cave_sections: [],
+              next_cave_section_id: 0,
+            },
+            shot_count: totalShots,
+            shots_floats: shotsFloats,
+            shots_uints: shotsUints,
+            shots_flags: shotsFlags,
+            shot_comments: [],
+            shots_credit: new Uint8Array(0),
+            station_count: sn,
+            stations_floats: stationsFloats,
+            stations_uints: stationsUints,
+            stations_flags: stationsFlags,
+            station_gps: [],
+            station_merged_with: [],
+            station_closures_with: [],
+            station_comments: [],
+            station_names: state.stations.map((st, i) => [i, String(st.station_ref.station_index)]),
+            stations_ids: stationsIds,
+            station_archived: [],
+            station_shown: [],
+            stats: state.stats,
+            warnings,
+            display_settings: {},
+            frozen_shots: [],
+          }));
+        }
+
+        case 'create_line': {
+          lineCounter++;
+          const line = {
+            id: lineCounter,
+            name: (args?.name as string) ?? `Line ${lineCounter}`,
             surveyor: 'Test Surveyor',
             date: new Date().toISOString().split('T')[0],
             color: '#3b82f6',
             shots: args?.shots ?? [],
           };
-          currentProject?.sections.push(section);
-          return { success: true, section };
+          currentProject?.lines.push(line);
+          return { success: true, line };
         }
 
         case 'import_dmp':
         case 'parse_dmp': {
           return {
             version: 5,
-            sections: [
+            lines: [
               {
-                name: 'Test Section',
+                name: 'Test Line',
                 direction: 'in',
                 date: new Date().toISOString().split('T')[0],
                 shots: [
@@ -327,7 +478,7 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
               font_size: 12,
               font_color: '#f5f5f5',
             },
-            section_colors: {
+            line_colors: {
               palette: ['#4ecdc4', '#ff6b6b', '#95e1d3', '#f38181', '#aa96da', '#fcbad3', '#a8d8ea', '#ffcb77'],
             },
             map: {
@@ -373,8 +524,6 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
             export: {
               default_image_format: 'png',
               default_dpi: 300,
-              default_include_satellite: true,
-              default_include_grid: false,
               default_include_labels: true,
             },
             logging: {
@@ -402,7 +551,7 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
               toggle_satellite: ['B'],
               toggle_station_labels: ['L'],
               toggle_shot_labels: ['Shift+L'],
-              toggle_section_labels: ['Ctrl+L'],
+              toggle_line_labels: ['Ctrl+L'],
               fit_to_bounds: ['F'],
               zoom_in: ['Equal', 'Plus'],
               zoom_out: ['Minus'],
@@ -475,8 +624,8 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
 
         case 'update_shot':
         case 'delete_shot':
-        case 'update_section':
-        case 'delete_section':
+        case 'update_line':
+        case 'delete_line':
         case 'create_shot':
         case 'set_shot_kind':
           return { success: true };
@@ -759,11 +908,22 @@ test.describe('Error Handling', () => {
       await createProjectViaApp(page, 'Undo Error Test');
 
       await setIpcOverrides(page, {
+        can_undo: true,
+        can_redo: true,
         undo: { __throw: 'Undo failed: command stack corrupted' },
       });
+      await page.evaluate(async () => {
+        const store = (
+          window as unknown as {
+            __E2E_TEST__?: { projectStore: { getState: () => { refreshUndoState: () => Promise<void> } } };
+          }
+        ).__E2E_TEST__?.projectStore;
+        await store?.getState().refreshUndoState();
+      });
 
-      // Try undo - should handle error gracefully
+      // Try undo - should surface the failure and remain functional
       await page.keyboard.press('Control+z');
+      await expect(page.getByTestId('toast').filter({ hasText: /command stack corrupted/i })).toBeVisible({ timeout: 2000 });
 
       // App should remain functional
       await expect(page.getByTestId('map-canvas')).toBeVisible();
@@ -772,14 +932,15 @@ test.describe('Error Handling', () => {
         redo: { __throw: 'Redo failed: no commands to redo' },
       });
 
-      // Try redo - should handle error gracefully
+      // Try redo - should surface the failure and remain functional
       await page.keyboard.press('Control+y');
+      await expect(page.getByTestId('toast').filter({ hasText: /no commands to redo/i })).toBeVisible({ timeout: 2000 });
 
       // App should still be functional
       await expect(page.getByTestId('map-canvas')).toBeVisible();
 
       // Disable overrides and verify normal operations work.
-      await clearIpcOverrideKeys(page, ['undo', 'redo']);
+      await clearIpcOverrideKeys(page, ['undo', 'redo', 'can_undo', 'can_redo']);
 
       // Undo/redo should work normally now
       await page.keyboard.press('Control+z');

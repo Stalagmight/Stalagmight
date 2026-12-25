@@ -1,11 +1,11 @@
 use super::{
     AngleUnit, AppearanceConfig, CacheConfig, ClosureAdjustmentConfig, Config, DebugConfig,
     DecimalPrecision, DisplayConfig, ExportConfig, GasConfig, GeneralConfig, GlobalViewConfig,
-    GpsOrigin, ImportConfig, LengthUnit, LoggingConfig, MapAnimationConfig, MapConfig,
-    MapControlsConfig, MapPaletteConfig, MapSnapConfig, PanelsConfig, PeopleConfig,
-    PlacementSuggestionConfig, SectionColorsConfig, ShortcutFeedback, ShortcutsConfig, ShotConfig,
-    SpeleoDbConfig, StationConfig, SyntacticHighlightingConfig, UnitsConfig, UpdateTrack,
-    ValidationConfig, WebkitMemoryConfig,
+    GpsOrigin, ImportConfig, LengthUnit, LineColorsConfig, LoggingConfig, MapAnimationConfig,
+    MapConfig, MapControlsConfig, MapPaletteConfig, MapSnapConfig, PanelsConfig, PeopleConfig,
+    PlacementSuggestionConfig, ShortcutFeedback, ShortcutsConfig, ShotConfig, SpeleoDbConfig,
+    StationConfig, SyntacticHighlightingConfig, UnitsConfig, UpdateTrack, ValidationConfig,
+    WebkitMemoryConfig,
 };
 
 #[expect(clippy::derivable_impls)]
@@ -15,7 +15,7 @@ impl Default for Config {
             general: GeneralConfig::default(),
             units: UnitsConfig::default(),
             display: DisplayConfig::default(),
-            section_colors: SectionColorsConfig::default(),
+            line_colors: LineColorsConfig::default(),
             map: MapConfig::default(),
             validation: ValidationConfig::default(),
             closure_adjustment: ClosureAdjustmentConfig::default(),
@@ -101,7 +101,7 @@ impl Default for DisplayConfig {
     }
 }
 
-impl Default for SectionColorsConfig {
+impl Default for LineColorsConfig {
     fn default() -> Self {
         Self {
             palette: vec![
@@ -121,7 +121,7 @@ impl Default for SectionColorsConfig {
 impl Default for MapConfig {
     fn default() -> Self {
         Self {
-            satellite_provider: "esri".to_string(),
+            satellite_provider: crate::tile_providers::DEFAULT_PROVIDER.to_string(),
             satellite_enabled: true,
             satellite_gps_origin: GpsOrigin {
                 latitude: 24.55,
@@ -137,6 +137,7 @@ impl Default for MapConfig {
             snap: MapSnapConfig::default(),
             animation: MapAnimationConfig::default(),
             highlight_warnings_on_tab_switch: true,
+            custom_providers: Vec::new(),
         }
     }
 }
@@ -160,8 +161,6 @@ impl Default for ExportConfig {
         Self {
             default_image_format: "png".to_string(),
             default_dpi: 300,
-            default_include_satellite: true,
-            default_include_grid: false,
             default_include_labels: true,
         }
     }
@@ -201,7 +200,7 @@ impl Default for ShortcutsConfig {
             toggle_satellite: vec!["B".to_string()],
             toggle_station_labels: vec!["L".to_string()],
             toggle_shot_labels: vec!["Shift+L".to_string()],
-            toggle_section_labels: vec!["Ctrl+L".to_string()],
+            toggle_line_labels: vec!["Ctrl+L".to_string()],
             fit_to_bounds: vec!["F".to_string()],
             zoom_in: vec!["Equal".to_string(), "Plus".to_string()],
             zoom_out: vec!["Minus".to_string()],
@@ -240,8 +239,8 @@ impl Default for PanelsConfig {
             data_table_station_hidden_columns: super::panels::default_station_hidden_columns(),
             data_table_station_columns_seen: super::panels::default_station_columns_seen(),
             data_table_station_column_widths: std::collections::BTreeMap::new(),
-            new_section_column_order: Vec::new(),
-            new_section_hidden_columns: vec![
+            new_line_column_order: Vec::new(),
+            new_line_hidden_columns: vec![
                 "azimuth_in".to_string(),
                 "azimuth_out".to_string(),
                 "_pitch_avg".to_string(),
@@ -252,18 +251,18 @@ impl Default for PanelsConfig {
                 "up".to_string(),
                 "down".to_string(),
             ],
-            new_section_column_widths: std::collections::BTreeMap::new(),
-            edit_section_column_order: Vec::new(),
-            edit_section_hidden_columns: vec![
+            new_line_column_widths: std::collections::BTreeMap::new(),
+            edit_line_column_order: Vec::new(),
+            edit_line_hidden_columns: vec![
                 "azimuth_in".to_string(),
                 "azimuth_out".to_string(),
                 "_pitch_avg".to_string(),
                 "pitch_in".to_string(),
                 "pitch_out".to_string(),
             ],
-            edit_section_column_widths: std::collections::BTreeMap::new(),
+            edit_line_column_widths: std::collections::BTreeMap::new(),
             import_shots_column_order: Vec::new(),
-            import_shots_hidden_columns: super::panels::default_edit_section_hidden_columns(),
+            import_shots_hidden_columns: super::panels::default_edit_line_hidden_columns(),
             import_shots_column_widths: std::collections::BTreeMap::new(),
             data_workspace_column_order: Vec::new(),
             data_workspace_hidden_columns: super::panels::default_data_workspace_hidden_columns(),
@@ -271,7 +270,7 @@ impl Default for PanelsConfig {
             data_workspace_tint_mode: super::panels::default_data_workspace_tint_mode(),
             data_workspace_map_pane_open: false,
             data_workspace_map_pane_width: super::panels::default_data_workspace_map_pane_width(),
-            data_workspace_section_headers: true,
+            data_workspace_line_headers: true,
             sections_panel_open: true,
             sections_panel_mode: "pin".to_string(),
             detail_panel_open: true,

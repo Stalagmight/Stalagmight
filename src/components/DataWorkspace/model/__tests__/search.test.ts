@@ -135,7 +135,7 @@ describe('column order and scope', () => {
       'comment',
       'length',
       'type',
-      'section',
+      'line',
       'name',
       'azimuth',
       'depth',
@@ -150,7 +150,7 @@ describe('column order and scope', () => {
       searchColumnsInScope(cols, s, hidden as never).map((c) => c.key);
     expect(keysOf({ columnScope: 'visible', columns: [] }, ['comment', 'depth'])).toEqual([
       'type',
-      'section',
+      'line',
       'name',
       'length',
       'azimuth',

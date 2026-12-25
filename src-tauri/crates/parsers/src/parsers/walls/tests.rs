@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::Datelike;
 
-use crate::models::section::{ImportClosure, ImportPlacement, ImportSectionConfig};
+use crate::models::line::{ImportClosure, ImportLineConfig, ImportPlacement};
 use crate::parsers::encoding::read_latin1;
 
 use super::*;
@@ -241,6 +241,21 @@ fn rect_vector_preserves_partial_lrud() {
     assert_eq!(v.down, None, "omitted down must stay None");
 }
 
+/// Each station carries its Walls name as its external id (plan 10.5).
+#[test]
+fn every_station_carries_its_walls_name() {
+    let srv = "#UNITS meters ORDER=DA Tape=SS\n\
+               A B 21.1 339 13 13\n\
+               B C 8.1 62 13 11.9\n";
+    let (configs, _, _w) = convert_one(parse_srv(srv));
+    let names: Vec<(u32, &str)> = configs[0]
+        .station_external
+        .iter()
+        .map(|(i, name)| (*i, name.as_str()))
+        .collect();
+    assert_eq!(names, [(0, "A"), (1, "B"), (2, "C")]);
+}
+
 #[test]
 fn depth_gauge_conversion_keeps_gauge_depths() {
     let srv = "#UNITS meters ORDER=DA Tape=SS\n\
@@ -397,7 +412,7 @@ fn star_in_station_name_is_literal_not_lrud() {
     // kept verbatim. Previously `W-*/2/46  W-*/2/50` was torn into
     // from="W-", a bogus `*…*` span, and to="/2/50", collapsing every such
     // station onto a phantom "W-" hub (turning a chain into a star of
-    // single-shot sections all sharing one point).
+    // single-shot lines all sharing one point).
     let srv = "#UNITS meters order=DAV\n\
                W-*/2/46 W-*/2/50 9.2 242 25\n\
                W-*/2/50 W-*/2/51 7.3 262 8\n\
@@ -413,13 +428,13 @@ fn star_in_station_name_is_literal_not_lrud() {
         .vectors
         .iter()
         .all(|v| v.left.is_none() && v.right.is_none() && v.up.is_none() && v.down.is_none()));
-    // The three shots form ONE head-to-tail chain (one section), not three
+    // The three shots form ONE head-to-tail chain (one line), not three
     // fragments hanging off a phantom hub.
     let (configs, _closures, _w) = convert_one(parsed);
     assert_eq!(
         configs.len(),
         1,
-        "star-named stations must chain into a single section, got {configs:?}"
+        "star-named stations must chain into a single line, got {configs:?}"
     );
 }
 
@@ -557,7 +572,7 @@ fn comment_stripped_from_vector() {
 // ----- conversion: chains, closures -----------------------------------
 
 #[test]
-fn branch_splits_into_sections_with_closure() {
+fn branch_splits_into_lines_with_closure() {
     // A-B-C linear, then a branch D-B (shares B) plus a loop back C-A.
     let srv = "#UNITS meters order=DAV\n\
                A B 10 90 0\n\
@@ -565,11 +580,11 @@ fn branch_splits_into_sections_with_closure() {
                D B 10 45 0\n\
                C A 14 200 0\n";
     let (configs, closures, _w) = convert_one(parse_srv(srv));
-    // Three chains: section 0 = [A,B,C], section 1 = [D,B], section 2 = [C,A].
+    // Three chains: line 0 = [A,B,C], line 1 = [D,B], line 2 = [C,A].
     assert_eq!(configs.len(), 3);
-    // B (section 1) and C (section 2) are the spanning-tree merge edges, so they
+    // B (line 1) and C (line 2) are the spanning-tree merge edges, so they
     // do NOT close. The only non-tree shared station is A: it is canonical in
-    // section 0 (index 0) and revisited as the tail of section 2 (index 1), so
+    // line 0 (index 0) and revisited as the tail of line 2 (index 1), so
     // exactly ONE closure ties (2,1) back to (0,0).
     assert_eq!(
         closures.len(),
@@ -579,9 +594,9 @@ fn branch_splits_into_sections_with_closure() {
     let c = &closures[0];
     assert_eq!(
         (
-            c.from_section_index,
+            c.from_line_index,
             c.from_station_index,
-            c.to_section_index,
+            c.to_line_index,
             c.to_station_index
         ),
         (2, 1, 0, 0),
@@ -737,7 +752,7 @@ fn convert_survey_with(
     survey: ParsedSurvey,
     georef: Option<WallsRef>,
     opts: &WallsImportOptions,
-) -> (Vec<ImportSectionConfig>, Vec<ImportClosure>, Vec<String>) {
+) -> (Vec<ImportLineConfig>, Vec<ImportClosure>, Vec<String>) {
     let parsed = ParsedWalls {
         project_name: "T".to_string(),
         book_count: 0,
@@ -752,7 +767,7 @@ fn convert_survey_with(
 
 #[test]
 fn selected_surveys_filters_conversion() {
-    // Two surveys with disjoint station namespaces -> separate sections.
+    // Two surveys with disjoint station namespaces -> separate lines.
     let s0 = parse_srv("#UNITS meters order=DAV\nA0 A1 10 90 0\nA1 A2 10 90 0\n");
     let s1 = parse_srv("#UNITS meters order=DAV\nB0 B1 10 90 0\nB1 B2 10 90 0\n");
     let parsed = ParsedWalls {
@@ -781,7 +796,7 @@ fn selected_surveys_filters_conversion() {
     let only1 = conv(Some([1].into_iter().collect()));
     let none = conv(Some(HashSet::new()));
 
-    assert!(!all.is_empty(), "all surveys produce sections");
+    assert!(!all.is_empty(), "all surveys produce lines");
     assert!(!only0.is_empty() && !only1.is_empty());
     // Selecting each survey alone partitions the full output exactly.
     assert_eq!(
@@ -891,22 +906,70 @@ fn units_tolerates_stray_spaces_around_equals() {
 
 #[test]
 fn zero_length_tie_clamped_not_rejected() {
-    // `A B 0 0 0` is a coincident-station tie; the model forbids 0 length, so
-    // the importer must emit a positive (negligible) length instead of a
-    // zero-length shot that execute_import_sections would reject outright.
+    // `A B 0 0 0` is a coincident-station tie; the Walls converter passes the
+    // 0.0 length through unchanged so `import_funnel` converts it to
+    // `COINCIDENT_TIE_EPSILON_M` and reports it ONLY if the line actually lands.
     let srv = "#UNITS meters order=DAV\nA B 0 0 0\nB C 10 90 0\n";
     let (configs, _closures, warnings) = convert_one(parse_srv(srv));
+    assert_eq!(configs.len(), 1);
+    assert_eq!(configs[0].shots.len(), 2);
+    assert_eq!(configs[0].shots[0].length, 0.0);
+    assert_eq!(configs[0].shots[1].length, 10.0);
     assert!(
-        configs
-            .iter()
-            .all(|c| c.shots.iter().all(|s| s.length > 0.0)),
-        "no zero-length shot may be emitted: {configs:?}"
-    );
-    assert!(
-        warnings
+        !warnings
             .iter()
             .any(|w| w.contains("coincident-station tie")),
-        "expected an aggregated coincident-tie warning, got {warnings:?}"
+        "tie reporting is deferred to import_funnel on accepted lines, got {warnings:?}"
+    );
+}
+
+#[test]
+fn walls_length_below_measurement_bound_passes_through_unclamped() {
+    // A negative length beyond `-MAX_MEASUREMENT_M` must NOT be silently
+    // clamped to `dz` (even when `dz > 0` on a dive leg) or dropped as an
+    // equate; it must reach `import_funnel` so the line is refused cleanly.
+    for srv in [
+        "#UNITS meters order=DAV\nA B -1000010 90 0\n",
+        "#UNITS meters ORDER=DA Tape=SS\nA B -1000010 90 5 10\n",
+    ] {
+        let (configs, _closures, warnings) = convert_one(parse_srv(srv));
+        assert_eq!(configs.len(), 1, "srv: {srv}");
+        assert_eq!(configs[0].shots.len(), 1, "srv: {srv}");
+        assert!(
+            (configs[0].shots[0].length - (-1_000_010.0)).abs() < 1e-6,
+            "out-of-bounds negative length was modified for {srv:?}: got {}",
+            configs[0].shots[0].length
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("clamped")),
+            "an out-of-bounds negative length must not be clamped to dz: {warnings:?}"
+        );
+        assert!(
+            !configs[0]
+                .landed_warnings
+                .iter()
+                .any(|w| w.contains("clamped")),
+            "an out-of-bounds negative length must not emit a landed clamp warning: {:?}",
+            configs[0].landed_warnings
+        );
+    }
+}
+
+#[test]
+fn walls_landed_warnings_are_bounded_for_large_surveys() {
+    let mut srv = String::from("#UNITS meters order=DAV\n");
+    for i in 0..5_000 {
+        srv.push_str(&format!("S{i} S{} 10 -- 0\n", i + 1));
+    }
+    let (configs, _closures, _warnings) = convert_one(parse_srv(&srv));
+    assert_eq!(configs.len(), 1);
+    assert_eq!(
+        configs[0].landed_warnings.len(),
+        crate::models::ImportReceipt::MAX_WARNINGS + 1
+    );
+    assert_eq!(
+        configs[0].landed_warnings.last().map(String::as_str),
+        Some("... and 4950 more warnings")
     );
 }
 
@@ -937,7 +1000,7 @@ fn parse_srv_geo(content: &str, georef: Option<WallsRef>, derive_decl: bool) -> 
 }
 
 #[test]
-fn splays_do_not_merge_unrelated_sections() {
+fn splays_do_not_merge_unrelated_lines() {
     // Two geometrically unrelated sub-surveys, each with an anonymous wall
     // splay. Their "-" endpoints must NOT collapse to one shared station.
     let srv = "#UNITS meters order=DAV\n\
@@ -1010,7 +1073,7 @@ fn auto_declination_gated_on_derive_flag() {
     )
     .0;
     // #438: the READING is untouched - what the derive flag changes is the
-    // correction recorded on the section, not the number in the shot.
+    // correction recorded on the line, not the number in the shot.
     assert!(
         approx(on[0].shots[0].azimuth_in, 90.0),
         "the measured azimuth must survive the import verbatim, got {}",
@@ -1021,7 +1084,7 @@ fn auto_declination_gated_on_derive_flag() {
         .expect("the importer records a reference");
     assert!(
         reference.applied_correction().abs() > 1.0,
-        "derive flag -> IGRF declination lands on the section, got {}",
+        "derive flag -> IGRF declination lands on the line, got {}",
         reference.applied_correction()
     );
     assert!(
@@ -1067,14 +1130,22 @@ fn convergence_from_a_survey_georef_is_reported_not_applied() {
     );
     assert!(approx(reference.to_true(100.0), 100.0));
     assert!(
-        warnings.iter().any(|w| w.contains("convergence")),
-        "the dropped convergence must be in the receipt: {warnings:?}"
+        configs[0]
+            .landed_warnings
+            .iter()
+            .any(|w| w.contains("convergence")),
+        "the dropped convergence must be attached to landed_warnings: {:?} (top-level: {warnings:?})",
+        configs[0].landed_warnings
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("convergence")),
+        "per-shot convergence warning must not leak to top-level warnings: {warnings:?}"
     );
 }
 
 /// #438: a chain whose vectors declare DIFFERENT declinations cannot be
-/// expressed by one section-level constant, so each shot's own correction is
-/// folded into its readings and the section is declared true north.
+/// expressed by one line-level constant, so each shot's own correction is
+/// folded into its readings and the line is declared true north.
 ///
 /// The label is only honest because the per-vector correction reaches TRUE
 /// north (the grid convergence is never folded in): with a `Grid=` in play the
@@ -1107,15 +1178,23 @@ fn a_mid_survey_declination_change_bakes_true_north_bearings_under_a_grid() {
         "already true north: nothing to add"
     );
     assert!(
-        warnings
+        configs[0]
+            .landed_warnings
             .iter()
             .any(|w| w.contains("more than one declination")),
-        "rewriting the readings must be announced: {warnings:?}"
+        "rewriting the readings must be announced on landed_warnings: {:?} (top-level: {warnings:?})",
+        configs[0].landed_warnings
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| w.contains("more than one declination")),
+        "per-line declination rewrite warning must not leak to top-level warnings: {warnings:?}"
     );
 }
 
 /// A chain whose vectors agree on the NUMBER but disagree on where it came from
-/// must not attribute the whole section to whichever vector happened to be
+/// must not attribute the whole line to whichever vector happened to be
 /// first: the provenance is what the UI explains and what a policy change may
 /// recompute, so an inconsistent one is `Unknown`.
 #[test]
@@ -1138,12 +1217,12 @@ fn a_chain_whose_vectors_disagree_about_provenance_claims_none() {
         .expect("the importer records a reference");
     assert!(
         reference.is_identity(),
-        "the corrections agree at 0, so the section is still uniform"
+        "the corrections agree at 0, so the line is still uniform"
     );
     assert_eq!(
         reference.source,
         crate::models::CorrectionSource::Unknown,
-        "disagreeing provenance cannot be claimed as one section's"
+        "disagreeing provenance cannot be claimed as one line's"
     );
 }
 
@@ -1328,10 +1407,13 @@ fn resolve_path_clamps_traversal_and_honors_absolute() {
     );
     // An absolute / drive-qualified `.PATH` is honored verbatim (genuine
     // Walls behavior), not discarded.
-    assert_eq!(
-        resolve_path(root, root, "/data/caves"),
-        PathBuf::from("/data/caves")
-    );
+    // A rooted path without a drive is relative to the current drive on Windows.
+    let absolute = if cfg!(windows) {
+        "C:/data/caves"
+    } else {
+        "/data/caves"
+    };
+    assert_eq!(resolve_path(root, root, absolute), PathBuf::from(absolute));
     assert_eq!(
         resolve_path(root, root, "D:\\Caves"),
         PathBuf::from("D:/Caves")
@@ -1435,7 +1517,7 @@ fn multiple_fixes_in_one_component_yield_single_datum() {
 }
 
 #[test]
-fn cross_section_loop_still_emits_closure() {
+fn cross_line_loop_still_emits_closure() {
     // A-B-C, D-C, D-A: a loop spanning three legs must be closed.
     let srv = "#UNITS meters order=DAV\n\
                A B 10 0 0\n\
@@ -1443,11 +1525,11 @@ fn cross_section_loop_still_emits_closure() {
                D C 10 180 0\n\
                D A 10 270 0\n";
     let (configs, closures, _w) = convert_one(parse_srv(srv));
-    // Three chains: section 0 = [A,B,C], section 1 = [D,C], section 2 = [D,A].
+    // Three chains: line 0 = [A,B,C], line 1 = [D,C], line 2 = [D,A].
     assert_eq!(configs.len(), 3);
-    // C (section 1) and A (section 2) are the spanning-tree merge edges and do
-    // NOT close; the one non-tree shared station is D, canonical in section 1
-    // (index 0) and revisited as the head of section 2 (index 0), so exactly ONE
+    // C (line 1) and A (line 2) are the spanning-tree merge edges and do
+    // NOT close; the one non-tree shared station is D, canonical in line 1
+    // (index 0) and revisited as the head of line 2 (index 0), so exactly ONE
     // closure ties (2,0) back to (1,0).
     assert_eq!(
         closures.len(),
@@ -1457,9 +1539,9 @@ fn cross_section_loop_still_emits_closure() {
     let c = &closures[0];
     assert_eq!(
         (
-            c.from_section_index,
+            c.from_line_index,
             c.from_station_index,
-            c.to_section_index,
+            c.to_line_index,
             c.to_station_index
         ),
         (2, 0, 1, 0),
@@ -1616,7 +1698,7 @@ fn real_qr_srv_dir() {
         let (configs, closures, warnings) =
             convert_walls_to_import_configs(&parsed, &WallsImportOptions::default()).unwrap();
         println!(
-            "{}: {} shots -> {} sections, {} closures, {} warnings",
+            "{}: {} shots -> {} lines, {} closures, {} warnings",
             p.file_name().unwrap().to_string_lossy(),
             shots,
             configs.len(),
@@ -1662,7 +1744,7 @@ fn corpus_sweep() {
     let (mut wpj_ok, mut srv_ok) = (0usize, 0usize);
     let (
         mut total_shots,
-        mut total_sections,
+        mut total_lines,
         mut total_closures,
         mut total_datums,
         mut total_warnings,
@@ -1689,14 +1771,14 @@ fn corpus_sweep() {
             Ok::<_, anyhow::Error>((shots, configs.len(), closures.len(), warnings.len(), datums))
         });
         match outcome {
-            Ok(Ok((shots, sections, closures, warnings, datums))) => {
+            Ok(Ok((shots, lines, closures, warnings, datums))) => {
                 if is_wpj {
                     wpj_ok += 1;
                 } else {
                     srv_ok += 1;
                 }
                 total_shots += shots;
-                total_sections += sections;
+                total_lines += lines;
                 total_closures += closures;
                 total_datums += datums;
                 total_warnings += warnings;
@@ -1716,7 +1798,7 @@ fn corpus_sweep() {
         panicked.len()
     );
     println!(
-        "  totals: {total_shots} shots, {total_sections} sections, {total_closures} closures, \
+        "  totals: {total_shots} shots, {total_lines} lines, {total_closures} closures, \
          {total_datums} zero-datums, {total_warnings} warnings"
     );
     by_shots.sort_by(|a, b| b.0.cmp(&a.0));
@@ -2152,7 +2234,7 @@ fn rect_vector_honors_units_grid() {
 }
 
 #[test]
-fn lrud_to_shifts_cross_section_forward() {
+fn lrud_to_shifts_cross_line_forward() {
     // `#Units LRUD=To`: the LRUD on leg A->B is measured at B, so it must ride
     // on the next shot (B->C), not on A->B.
     let srv = "#UNITS meters order=DAV LRUD=To\n\
@@ -2403,16 +2485,14 @@ fn quoted_units_value_emits_no_spurious_warning() {
 #[test]
 fn contiguous_self_loop_emits_closure() {
     // A->B->C->A in one survey is a single chain whose revisited station must
-    // get an intra-section loop closure (regression: it was dropped).
+    // get an intra-line loop closure (regression: it was dropped).
     let srv = "#UNITS meters order=DAV\nA B 10 90 0\nB C 10 0 0\nC A 14 200 0\n";
     let (_configs, closures, _w) = convert_one(parse_srv(srv));
     assert!(
-        closures
-            .iter()
-            .any(|c| c.from_section_index == c.to_section_index
-                && c.from_station_index == 3
-                && c.to_station_index == 0),
-        "an intra-chain loop must emit a same-section closure, got {closures:?}"
+        closures.iter().any(|c| c.from_line_index == c.to_line_index
+            && c.from_station_index == 3
+            && c.to_station_index == 0),
+        "an intra-chain loop must emit a same-line closure, got {closures:?}"
     );
 }
 
@@ -2424,7 +2504,7 @@ fn second_fix_anchor_depth_disagreement_warns() {
                #FIX AA W87:18:44 N20:25:42 100\n\
                #FIX ZZ W87:18:44 N20:25:42 50\n\
                AA ZZ 10 90 0\n";
-    let (_c, _cl, warnings) = convert_one(parse_srv(srv));
+    let (configs, _cl, warnings) = convert_one(parse_srv(srv));
     assert!(
         warnings.iter().any(|w| w.contains("fixed-station depth")),
         "a disagreeing second fixed-station depth must warn: {warnings:?}"
@@ -2433,22 +2513,37 @@ fn second_fix_anchor_depth_disagreement_warns() {
     // a consistency check, not a second datum) - a 10 m flat shot must not be
     // stretched by a fabricated 50 m vertical, so no length clamp fires.
     assert!(
-        !warnings.iter().any(|w| w.contains("clamped")),
-        "honoring the 2nd anchor must not corrupt shot length: {warnings:?}"
+        !warnings
+            .iter()
+            .chain(configs.iter().flat_map(|c| c.landed_warnings.iter()))
+            .any(|w| w.contains("clamped")),
+        "honoring the 2nd anchor must not corrupt shot length: {warnings:?} / {:?}",
+        configs
+            .iter()
+            .map(|c| &c.landed_warnings)
+            .collect::<Vec<_>>()
     );
 }
 
 #[test]
 fn dive_leg_missing_one_depth_warns() {
     // A depth-gauge leg with only one depth column integrates as flat; that
-    // estimate must be surfaced, not asserted silently.
+    // estimate must be surfaced on the line if it lands, not asserted silently.
     let srv = "#UNITS meters ORDER=DA Tape=SS\nA B 21.1 339 13 --\n";
-    let (_c, _cl, warnings) = convert_one(parse_srv(srv));
+    let (configs, _cl, warnings) = convert_one(parse_srv(srv));
     assert!(
-        warnings
+        configs[0]
+            .landed_warnings
             .iter()
             .any(|w| w.contains("missing a depth reading")),
-        "a single-depth dive leg must warn: {warnings:?}"
+        "a single-depth dive leg must warn on landed_warnings: {:?} (top-level: {warnings:?})",
+        configs[0].landed_warnings
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| w.contains("missing a depth reading")),
+        "per-shot missing-depth warning must not leak to top-level warnings: {warnings:?}"
     );
 }
 
@@ -2486,8 +2581,8 @@ fn two_digit_leap_day_stays_2000() {
 fn parse_ref_rejects_infinite_field() {
     // An over-large numeric parses to +inf; it must be rejected, not turned
     // into NaN azimuths downstream.
-    let line = "0 0 16 1e400 0 0 20 25 42 87 18 44";
-    assert!(parse_ref(line).is_err());
+    let ref_text = "0 0 16 1e400 0 0 20 25 42 87 18 44";
+    assert!(parse_ref(ref_text).is_err());
 }
 
 // ----- byte-order marks -----------------------------------------------
@@ -2615,4 +2710,293 @@ fn the_team_comment_is_every_shots_surveyors_on_the_survey_date() {
         .credit
         .as_ref()
         .is_some_and(|c| std::sync::Arc::ptr_eq(c, first))));
+}
+
+/// Auto-grouping (#327): every line of a survey in a segment joins a Section
+/// named after the segment's last level - or after the whole path when two
+/// segments end in the same level. A survey with no segment stays ungrouped.
+#[test]
+fn surveys_in_a_segment_are_grouped_into_a_section() {
+    let survey = |name: &str, segment: &str, srv: &str| {
+        let mut warnings = Vec::new();
+        parse_srv_contents(
+            srv,
+            name,
+            name,
+            segment,
+            &WallsUnits::default(),
+            &HashMap::new(),
+            None,
+            true,
+            false,
+            &mut warnings,
+        )
+    };
+    let parsed = ParsedWalls {
+        project_name: "Test".to_string(),
+        book_count: 0,
+        surveys: vec![
+            survey("N1", "Cave/North", "A1 A2 10 90 0\nA2 A3 10 90 0\n"),
+            survey("N2", "Cave/North", "A3 B1 10 0 0\n"),
+            survey("U1", "East/Upper", "B1 C1 10 0 0\n"),
+            survey("U2", "West/Upper", "C1 D1 10 0 0\n"),
+            survey("Loose", "", "D1 E1 10 0 0\n"),
+        ],
+        georef: None,
+        missing_files: Vec::new(),
+        skipped_attachments: 0,
+        warnings: Vec::new(),
+    };
+    let (configs, _, _) =
+        convert_walls_to_import_configs(&parsed, &WallsImportOptions::default()).unwrap();
+    let section_of = |label: &str| {
+        configs
+            .iter()
+            .find(|c| c.name.as_deref().is_some_and(|n| n.contains(label)))
+            .expect("a line per survey")
+            .cave_section
+            .clone()
+    };
+    assert_eq!(section_of("N1").as_deref(), Some("North"));
+    assert_eq!(section_of("N2").as_deref(), Some("North"));
+    assert_eq!(section_of("U1").as_deref(), Some("East/Upper"));
+    assert_eq!(section_of("U2").as_deref(), Some("West/Upper"));
+    assert_eq!(section_of("Loose"), None);
+}
+
+#[test]
+fn walls_feet_and_trig_output_floats_round_to_tenth_mm_and_millidegree() {
+    let srv = "#UNITS feet ORDER=DAV\n\
+               A1 A2 17.3 123.4567 -14.25 <3.1,6.4,4.2,5.3>\n";
+    let (configs, _, _) = convert_one(parse_srv(srv));
+    let s = &configs[0].shots[0];
+    // 17.3 * 0.3048 = 5.27304 -> 5.273
+    assert_eq!(s.length.to_bits(), 5.273_f64.to_bits());
+    assert_eq!(s.left.map(f64::to_bits), Some(0.9449_f64.to_bits()));
+    assert_eq!(s.right.map(f64::to_bits), Some(1.9507_f64.to_bits()));
+    assert_eq!(s.up.map(f64::to_bits), Some(1.2802_f64.to_bits()));
+    assert_eq!(s.down.map(f64::to_bits), Some(1.6154_f64.to_bits()));
+    assert_eq!(s.azimuth_in.to_bits(), 123.457_f64.to_bits());
+    let depth_str = format!("{}", s.depth_out);
+    let frac_len = depth_str.split('.').nth(1).map_or(0, str::len);
+    assert!(
+        frac_len <= 4,
+        "expected <= 4 decimal places for depth_out, got {depth_str}"
+    );
+}
+
+/// A plumb leg in a feet survey imports plumb, and a near-vertical one keeps
+/// its horizontal leg (the Compass twin is in `compass.rs`).
+#[test]
+fn walls_rounding_keeps_plumb_and_near_vertical_legs_in_place() {
+    let srv = "#UNITS feet ORDER=DAV\n\
+               A1 A2 10 0 -35\n\
+               A2 A3 98.7 0 -90\n\
+               A3 A4 98.7 0 -89.9\n";
+    let (configs, _, _) = convert_one(parse_srv(srv));
+    let shots = &configs[0].shots;
+    let plumb = shots[1].horizontal_length();
+    assert!(plumb < 1e-4, "plumb leg drawn {plumb} m off vertical");
+    let want = 98.7 * 0.3048 * 89.9_f64.to_radians().cos();
+    let steep = shots[2].horizontal_length();
+    assert!(
+        (steep - want).abs() < 1e-4,
+        "steep leg {steep} m, want {want}"
+    );
+}
+
+#[test]
+fn walls_steep_legs_survive_depth_rounding_in_both_directions() {
+    // Each stored depth difference rounds up to 30.0838 m, just above the
+    // 30.08376 m tape reading. The raw shot still travels 5.25 cm horizontally.
+    for (approach, pitch) in [(10.08, -89.9), (10.0, 89.9)] {
+        let srv = format!("#UNITS feet ORDER=DAV\nA1 A2 {approach} 0 -35\nA2 A3 98.7 0 {pitch}\n");
+        let (configs, _, _) = convert_one(parse_srv(&srv));
+        let shot = &configs[0].shots[1];
+        let want = 98.7 * 0.3048 * 89.9_f64.to_radians().cos();
+        let got = shot.horizontal_length();
+        assert!(
+            (got - want).abs() < 1e-4,
+            "{pitch} degrees: {got} m, want {want}"
+        );
+    }
+}
+
+/// H2: rounding output floats must NOT clamp out-of-range inclinations to
+/// [-90, 90], so `Validator` still reports non-ignorable `INVALID_PITCH`.
+#[test]
+fn walls_out_of_range_pitch_is_preserved_not_clamped() {
+    let srv = "#UNITS meters ORDER=DAV\n\
+               A1 A2 10 90 95\n";
+    let (configs, _, _) = convert_one(parse_srv(srv));
+    let pitch = configs[0].shots[0].pitch_in.unwrap();
+    assert!(
+        pitch.abs() > 90.0,
+        "out-of-range pitch must not be clamped to [-90, 90], got {pitch}"
+    );
+}
+
+/// When Walls placement roots at an anchored later line (or joins a 3-way
+/// junction), station slots unified by placement must emit 0 closures.
+#[test]
+fn i2_anchored_junction_emits_zero_closures_in_both_orders_and_three_way() {
+    let parse_named = |name: &str, srv: &str| {
+        let mut warnings = Vec::new();
+        parse_srv_contents(
+            srv,
+            name,
+            name,
+            "",
+            &WallsUnits::default(),
+            &HashMap::new(),
+            None,
+            true,
+            false,
+            &mut warnings,
+        )
+    };
+    let left = || parse_named("Left", "#UNITS meters order=DAV\nA B 20 90 0\n");
+    let right_fixed = || {
+        parse_named(
+            "Right",
+            "#UNITS meters order=DAV\n#FIX C W87:18:44 N20:25:42 0\nB C 20 90 0\n",
+        )
+    };
+    let right_plain = || parse_named("Right", "#UNITS meters order=DAV\nB C 20 90 0\n");
+    let branch_plain = || parse_named("Branch", "#UNITS meters order=DAV\nB D 15 0 0\n");
+    let branch_fixed = || {
+        parse_named(
+            "Branch",
+            "#UNITS meters order=DAV\n#FIX D W87:18:44 N20:25:42 0\nB D 15 0 0\n",
+        )
+    };
+
+    for (tag, surveys, expected_lines) in [
+        ("left_then_right", vec![left(), right_fixed()], 2usize),
+        ("right_then_left", vec![right_fixed(), left()], 2usize),
+        (
+            "three_way_fix_c",
+            vec![left(), right_fixed(), branch_plain()],
+            3usize,
+        ),
+        (
+            "three_way_fix_d",
+            vec![left(), right_plain(), branch_fixed()],
+            3usize,
+        ),
+    ] {
+        let parsed = ParsedWalls {
+            project_name: tag.to_string(),
+            book_count: 0,
+            surveys,
+            georef: None,
+            missing_files: Vec::new(),
+            skipped_attachments: 0,
+            warnings: Vec::new(),
+        };
+        let (configs, closures, warnings) =
+            convert_walls_to_import_configs(&parsed, &WallsImportOptions::default()).unwrap();
+        assert_eq!(configs.len(), expected_lines, "{tag}: line count");
+        assert!(
+            closures.is_empty(),
+            "{tag}: already-joined junction must emit 0 closures, got {closures:?}"
+        );
+        assert!(
+            warnings.is_empty(),
+            "{tag}: unexpected warnings {warnings:?}"
+        );
+    }
+}
+
+/// A genuine cross-line loop or intra-line loop joined to an anchored line in
+/// Walls still emits 1 closure, keeping intra-line endpoints on the loop line.
+#[test]
+fn i1_and_i2_real_loops_with_anchored_second_line_emit_single_closure() {
+    let parse_named = |name: &str, srv: &str| {
+        let mut warnings = Vec::new();
+        parse_srv_contents(
+            srv,
+            name,
+            name,
+            "",
+            &WallsUnits::default(),
+            &HashMap::new(),
+            None,
+            true,
+            false,
+            &mut warnings,
+        )
+    };
+
+    // Cross-line loop: Left (A -> B), Right (B -> C -> A) with #FIX C on Right.
+    let cross = ParsedWalls {
+        project_name: "Cross".to_string(),
+        book_count: 0,
+        surveys: vec![
+            parse_named("Left", "#UNITS meters order=DAV\nA B 20 90 0\n"),
+            parse_named(
+                "Right",
+                "#UNITS meters order=DAV\n#FIX C W87:18:44 N20:25:42 0\nB C 20 180 0\nC A 28 315 0\n",
+            ),
+        ],
+        georef: None,
+        missing_files: Vec::new(),
+        skipped_attachments: 0,
+        warnings: Vec::new(),
+    };
+    let (configs, closures, warnings) =
+        convert_walls_to_import_configs(&cross, &WallsImportOptions::default()).unwrap();
+    assert_eq!(configs.len(), 2);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // `shared_station(Left, Right)` merges Left's first shared station `A`
+    // (`(0, 0)` -> `(1, 2)`), leaving `B` (`(0, 1)` and `(1, 0)`) as the one
+    // unmerged loop closure.
+    assert_eq!(closures.len(), 1, "expected 1 closure, got {closures:?}");
+    assert_eq!(
+        (
+            closures[0].from_line_index,
+            closures[0].from_station_index,
+            closures[0].to_line_index,
+            closures[0].to_station_index,
+        ),
+        (1, 0, 0, 1)
+    );
+
+    // Intra-line loop attached to an anchored line: Loop (B -> X -> Y -> B), Right (B -> C) fixed at C.
+    let combo = ParsedWalls {
+        project_name: "Combo".to_string(),
+        book_count: 0,
+        surveys: vec![
+            parse_named(
+                "Loop",
+                "#UNITS meters order=DAV\nB X 20 30 0\nX Y 20 150 0\nY B 19 270 0\n",
+            ),
+            parse_named(
+                "Right",
+                "#UNITS meters order=DAV\n#FIX C W87:18:44 N20:25:42 0\nB C 15 0 0\n",
+            ),
+        ],
+        georef: None,
+        missing_files: Vec::new(),
+        skipped_attachments: 0,
+        warnings: Vec::new(),
+    };
+    let (combo_configs, combo_closures, combo_warnings) =
+        convert_walls_to_import_configs(&combo, &WallsImportOptions::default()).unwrap();
+    assert_eq!(combo_configs.len(), 2);
+    assert!(combo_warnings.is_empty(), "{combo_warnings:?}");
+    assert_eq!(
+        combo_closures.len(),
+        1,
+        "expected 1 closure, got {combo_closures:?}"
+    );
+    assert_eq!(
+        (
+            combo_closures[0].from_line_index,
+            combo_closures[0].from_station_index,
+            combo_closures[0].to_line_index,
+            combo_closures[0].to_station_index,
+        ),
+        (0, 3, 0, 0)
+    );
 }

@@ -14,9 +14,7 @@ env:
 
 jobs:
   # Gate the release on the checks the tagged commit should already have passed.
-  # Linux-only, which is what this workflow did before it grew a build matrix.
-  # Running the suite on macOS and Windows too is tracked separately (#325);
-  # note Windows needs STALAGMIGHT_TEST_MANIFEST=1 (see scripts/test.ps1).
+  # Full macOS and Windows tests run alongside Linux before signing is available.
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -32,9 +30,8 @@ jobs:
       # scripts/release-channel.sh is the one definition of what a tag bakes
       # and publishes; the release job and repoint-updater-manifest.yml read
       # the same script. Classified once here, on Linux, and handed to the
-      # build legs as job outputs: nothing in this workflow runs a repo shell
-      # script on the Windows leg, and this keeps it that way. Only a tag ref
-      # is classified - a dispatch from a branch builds with no candidate
+      # build legs as job outputs. Only a tag ref is classified. A dispatch
+      # from a branch builds with no candidate
       # identity, like a final.
       - name: Classify the release tag
         id: channel
@@ -71,7 +68,7 @@ jobs:
       # Same rationale as the license gate above: the leak-scan workflow that
       # normally runs this gate covers branch/PR events only, and the pubkey
       # is the update trust root baked into every released client - a direct
-      # tag push from a commit that skipped leak-scan must not reach the paid
+      # tag push from a commit that skipped leak-scan must not reach the
       # build matrix with a placeholder or malformed key.
       - name: Updater pubkey gate
         run: |
@@ -81,7 +78,7 @@ jobs:
       # (it runs against release artifacts that only exist later in this same
       # workflow), so unlike the pubkey gate above there is only a fixture
       # test to run here - but it has to run here regardless: a tag push must
-      # not reach the paid build matrix carrying a broken generator, only to
+      # not reach the build matrix carrying a broken generator, only to
       # fail once the `release` job finally invokes it after every platform
       # has already built.
       - name: Updater manifest generator - fixture test
@@ -95,11 +92,12 @@ jobs:
       # The flags above only take effect if libsqlite3-sys reads them; this pins
       # the compiled-in options. Ignored in a plain local `cargo test` (#608).
       - name: Bundled SQLite compile options
-        run: cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-persistence --lib -- --ignored --exact persistence::sqlite::tests::bundled_sqlite_omits_virtual_table_modules_and_extension_loading
+        shell: bash
+        run: ./scripts/test-sqlite-build.sh
       # Release-profile compile check (#541): the debug-profile test run above
       # cannot see a call whose only target is cfg(debug_assertions)-gated
       # (debug_assert! arguments still type-check in release), and this job is
-      # the last thing standing between a tag/dispatch and the paid
+      # the last thing standing between a tag/dispatch and the
       # three-platform matrix. Type resolution only - codegen, LTO and link
       # failures still surface in `build`.
       - name: Release-profile compile check
@@ -119,8 +117,32 @@ jobs:
           XDG_CONFIG_HOME: ${{ runner.temp }}/config
           TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
 
+  verify-platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      SPELEODB_API_TEST_ENABLED: "false"
+      TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - name: Full offline Rust suite
+        shell: bash
+        run: ./scripts/test-rust-ci.sh cargo
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/config
+      - run: cargo test --locked --manifest-path src-tauri/vendor/compass_data/Cargo.toml
+      - run: cargo test --locked --manifest-path src-tauri/vendor/igrf/Cargo.toml
+
   build:
-    needs: verify
+    needs: [verify, verify-platforms]
     strategy:
       # Build every platform even when one fails, so a single broken target
       # reports alongside the others instead of masking them. The release job
@@ -149,9 +171,7 @@ jobs:
     environment: release
     env:
       BUNDLE_DIR: src-tauri/target/release/bundle
-    # macOS and Windows runners bill at a multiple of the Linux rate, and the
-    # DMG bundler has a known way to hang (see the build step). Without a ceiling
-    # the default is 6 hours on the most expensive runner in the matrix.
+    # Bound a stuck DMG build instead of waiting for the six-hour default.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -267,6 +287,16 @@ jobs:
           else
             CFG=$(jq -cn --argjson bundle "$BUNDLE_CFG" '{bundle: $bundle}')
           fi
+          # The Mapbox access token is compiled in (option_env!), so the same
+          # presence rule applies: export it only when the secret is non-empty.
+          # Without it the build succeeds and Mapbox Satellite is listed as
+          # unavailable; users can still add their own imagery provider.
+          if [ -n "${MAPBOX_ACCESS_TOKEN_SECRET:-}" ]; then
+            export MAPBOX_ACCESS_TOKEN="$MAPBOX_ACCESS_TOKEN_SECRET"
+          else
+            unset MAPBOX_ACCESS_TOKEN
+            echo "::warning::MAPBOX_ACCESS_TOKEN secret not set - building without Mapbox Satellite imagery (see docs/map-providers.md)."
+          fi
           if [ -n "$TELEMETRY_ENDPOINT" ]; then
             pnpm tauri build --config "$CFG" -- --features telemetry
           else
@@ -280,6 +310,9 @@ jobs:
           CHANNEL_PRERELEASE: ${{ needs.verify.outputs.prerelease }}
           CHANNEL_NAME: ${{ needs.verify.outputs.channel }}
           TELEMETRY_ENDPOINT: ${{ secrets.TELEMETRY_ENDPOINT }}
+          # A Mapbox PUBLIC token (pk.); a secret sk. token fails the build.
+          # Staged like the APPLE_* names: exported only when non-empty.
+          MAPBOX_ACCESS_TOKEN_SECRET: ${{ secrets.MAPBOX_ACCESS_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Apple credentials are optional (empty on a fork, or until they are
@@ -329,7 +362,7 @@ jobs:
       # compiler before anything ships (#608).
       - name: Bundled SQLite compile options (this platform)
         shell: bash
-        run: cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-persistence --lib -- --ignored --exact persistence::sqlite::tests::bundled_sqlite_omits_virtual_table_modules_and_extension_loading
+        run: ./scripts/test-sqlite-build.sh
       # v0.5.0-rc1 shipped a .app that macOS refused to open as "damaged". The
       # cause was an absent signature rather than a corrupt download: with no
       # signing identity Tauri skips codesign entirely, leaving only the Rust
@@ -395,10 +428,7 @@ jobs:
           fi
         env:
           UPDATER_ON: ${{ steps.updater.outputs.on }}
-      # Nothing is notarized (macOS is only ad-hoc signed, Windows not at all),
-      # and the release notes tell recipients how to click past the OS warning,
-      # so give them something to check the download against. Computed on the
-      # runner that built the bytes.
+      # Compute checksums on the runner that built the artifacts.
       - name: Checksum this platform's artifacts
         shell: bash
         working-directory: release-artifacts

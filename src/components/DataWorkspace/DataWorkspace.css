@@ -22,7 +22,7 @@
   color: var(--cc-text-secondary);
 }
 
-/* A find match on the row name that lies in the section's full name (the
+/* A find match on the row name that lies in the line's full name (the
    gutter shows a shortened label): the whole name takes the mark colours of
    `sg-mark` / `sg-mark-current`. */
 .dw-name-match {
@@ -85,8 +85,8 @@
   color: var(--cc-text-secondary);
 }
 
-/* Section header row (its content starts in the gutter, after the rail). */
-.dw-section-header {
+/* Line header row (its content starts in the gutter, after the rail). */
+.dw-line-header {
   font-size: 12px;
   color: var(--cc-text-primary);
 }

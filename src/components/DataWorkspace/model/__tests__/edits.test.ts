@@ -5,10 +5,10 @@ import { makeCtx } from '../../__tests__/dataFixtures';
 import type { DataCellEdit, DataColumnKey, DataEntityRow } from '../../types';
 
 const ctx = makeCtx();
-const rows = buildDataRows(ctx.data, { showSectionHeaders: true });
+const rows = buildDataRows(ctx.data, { showLineHeaders: true });
 const row = (key: string): DataEntityRow => {
   const r = rows.find((x) => x.key === key);
-  if (!r || r.kind === 'section') throw new Error(key);
+  if (!r || r.kind === 'line') throw new Error(key);
   return r;
 };
 const edit = (key: string, colKey: DataColumnKey, value: unknown): DataCellEdit => ({ row: row(key), colKey, value });
@@ -21,8 +21,8 @@ describe('buildEditCommands', () => {
     );
     expect(plan.skipped).toEqual([]);
     expect(plan.commands).toEqual([
-      { type: 'update_shot', section_id: 1, shot_id: 101, updates: { length: 9, left: null } },
-      { type: 'update_shot', section_id: 1, shot_id: 102, updates: { comment: 'Low' } },
+      { type: 'update_shot', line_id: 1, shot_id: 101, updates: { length: 9, left: null } },
+      { type: 'update_shot', line_id: 1, shot_id: 102, updates: { comment: 'Low' } },
     ]);
   });
 
@@ -51,8 +51,8 @@ describe('buildEditCommands', () => {
       expect(plan.commands).toHaveLength(2);
       const byShot = new Map(plan.commands.map((c) => [c.type === 'update_shot' ? c.shot_id : -1, c]));
       // Only the leg edits survive; the untouched leg keeps its value.
-      expect(byShot.get(101)).toEqual({ type: 'update_shot', section_id: 1, shot_id: 101, updates: { azimuth_out: 200 } });
-      expect(byShot.get(103)).toEqual({ type: 'update_shot', section_id: 1, shot_id: 103, updates: { pitch_in: -10 } });
+      expect(byShot.get(101)).toEqual({ type: 'update_shot', line_id: 1, shot_id: 101, updates: { azimuth_out: 200 } });
+      expect(byShot.get(103)).toEqual({ type: 'update_shot', line_id: 1, shot_id: 103, updates: { pitch_in: -10 } });
       expect(plan.skipped).toEqual(
         expect.arrayContaining([
           { edit: avgAz, reason: 'conflict' },
@@ -72,8 +72,8 @@ describe('buildEditCommands', () => {
   it('emits station comment and name commands', () => {
     const plan = buildEditCommands([edit('st:1:3', 'comment', 'Dome'), edit('st:1:3', 'name', 'B7')], ctx);
     expect(plan.commands).toEqual([
-      { type: 'set_station_comment', station_ref: { section_id: 1, station_index: 3 }, comment: 'Dome' },
-      { type: 'set_station_name', station_ref: { section_id: 1, station_index: 3 }, name: 'B7' },
+      { type: 'set_station_comment', station_ref: { line_id: 1, station_index: 3 }, comment: 'Dome' },
+      { type: 'set_station_name', station_ref: { line_id: 1, station_index: 3 }, name: 'B7' },
     ]);
   });
 
@@ -83,7 +83,7 @@ describe('buildEditCommands', () => {
       ctx,
     );
     expect(plan.commands).toEqual([
-      { type: 'set_station_comment', station_ref: { section_id: 1, station_index: 2 }, comment: null },
+      { type: 'set_station_comment', station_ref: { line_id: 1, station_index: 2 }, comment: null },
     ]);
     expect(plan.skipped).toEqual([]);
   });
@@ -96,12 +96,10 @@ describe('buildEditCommands', () => {
     }
     // A real change is sent as the backend will store it.
     expect(buildEditCommands([edit('st:1:1', 'name', 'A\u202e2\n')], ctx).commands).toEqual([
-      { type: 'set_station_name', station_ref: { section_id: 1, station_index: 1 }, name: 'A2' },
+      { type: 'set_station_name', station_ref: { line_id: 1, station_index: 1 }, name: 'A2' },
     ]);
-    // Nothing left: the name is removed.
-    expect(buildEditCommands([edit('st:1:1', 'name', '\u202e ')], ctx).commands).toEqual([
-      { type: 'set_station_name', station_ref: { section_id: 1, station_index: 1 }, name: null },
-    ]);
+    // Release station identities require a non-empty name.
+    expect(buildEditCommands([edit('st:1:1', 'name', '\u202e ')], ctx).commands).toEqual([]);
   });
 
   it('routes credit cells through edit_shot_credit in the same batch', () => {
@@ -115,7 +113,7 @@ describe('buildEditCommands', () => {
         targets: { type: 'shots', shots: [[1, 102]] },
         edit: { set_surveyors: [{ name: 'Ann' }], set_date: '2026-01-02' },
       },
-      { type: 'update_shot', section_id: 1, shot_id: 102, updates: { length: 7 } },
+      { type: 'update_shot', line_id: 1, shot_id: 102, updates: { length: 7 } },
     ]);
   });
 
@@ -132,7 +130,7 @@ describe('buildEditCommands', () => {
       { edit: na, reason: 'na' },
       { edit: invalid, reason: 'invalid' },
     ]);
-    expect(plan.commands).toEqual([{ type: 'update_shot', section_id: 3, shot_id: 301, updates: { left: 1 } }]);
+    expect(plan.commands).toEqual([{ type: 'update_shot', line_id: 3, shot_id: 301, updates: { left: 1 } }]);
   });
 
   it('skips everything while editing is blocked', () => {
@@ -144,7 +142,7 @@ describe('buildEditCommands', () => {
 
   it('drops an unchanged kind but keeps a changed one', () => {
     const plan = buildEditCommands([edit('sh:2:202', 'kind', 'Jump'), edit('sh:2:201', 'kind', 'Reference')], ctx);
-    expect(plan.commands).toEqual([{ type: 'update_shot', section_id: 2, shot_id: 201, updates: { kind: 'Reference' } }]);
+    expect(plan.commands).toEqual([{ type: 'update_shot', line_id: 2, shot_id: 201, updates: { kind: 'Reference' } }]);
   });
 
   it('reads people given as text (a moved display value) instead of clearing them', () => {

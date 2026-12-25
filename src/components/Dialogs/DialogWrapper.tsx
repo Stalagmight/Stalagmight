@@ -225,7 +225,7 @@ export function DialogWrapper({
       // container focus be upgraded. Without this guard the rAF yanked focus
       // mid-interaction: under jsdom's ~16ms rAF it fired in the middle of a
       // userEvent.type() and the keystrokes went to the stolen-focus target
-      // (#289, the SectionAdjustDialog flake).
+      // (#289, the LineAdjustDialog flake).
       const outer = dialogRef.current;
       const active = document.activeElement;
       if (outer && active instanceof HTMLElement && active !== outer && outer.contains(active)) {
@@ -251,7 +251,9 @@ export function DialogWrapper({
       }
 
       // Priority 3: enabled element with [data-primary-action]
-      const primaryCandidates = el.querySelectorAll<HTMLElement>('[data-primary-action]:not(:disabled)');
+      const primaryCandidates = el.querySelectorAll<HTMLElement>(
+        '[data-primary-action]:not(:disabled):not([aria-disabled="true"])',
+      );
       for (const candidate of primaryCandidates) {
         if (isVisibleAndAccessible(candidate, el)) {
           focusElement(candidate);
@@ -260,7 +262,7 @@ export function DialogWrapper({
       }
 
       // Priority 4: first enabled button that is NOT the close X button
-      const buttons = el.querySelectorAll<HTMLElement>('button:not(:disabled)');
+      const buttons = el.querySelectorAll<HTMLElement>('button:not(:disabled):not([aria-disabled="true"])');
       for (const btn of buttons) {
         if (btn.getAttribute('aria-label') !== 'Close dialog' && isVisibleAndAccessible(btn, el)) {
           focusElement(btn);

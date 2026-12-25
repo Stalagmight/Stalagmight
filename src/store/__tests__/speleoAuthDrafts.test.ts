@@ -1,7 +1,7 @@
 /**
  * frontend#10 - an account change asks, in-app, about the unsent SpeleoDB input it
  * would drop (here: an upload description parked while Settings is open for
- * sign-in), in the ONE question it asks after the sign-out guard - together with
+ * sign-in), in the ONE question the sign-out guard's `commit` asks - together with
  * unsaved edits, when there are any (protectAccountTransition). A sign-out, a
  * same-account recovery and a draft not yet tied to an account keep the input, so
  * they ask nothing.
@@ -9,8 +9,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const order = vi.hoisted(() => [] as string[]);
-const guardSignOutMock = vi.hoisted(() => vi.fn(async (_kind: string) => { order.push('sign-out guard'); return true; }));
-vi.mock('../../utils/speleoSignOut', () => ({ guardSpeleoSignOut: guardSignOutMock }));
+const guardSignOutMock = vi.hoisted(() => vi.fn(async (_kind: string, commit: (a: { openAnswered: boolean }) => Promise<boolean>) => {
+  order.push('sign-out guard');
+  return commit({ openAnswered: false });
+}));
+vi.mock('../../utils/speleoSignOut', () => ({
+  guardSpeleoSignOut: guardSignOutMock, reconcileStoppedSignOut: vi.fn(),
+}));
 const invokeIpcMock = vi.hoisted(() => vi.fn());
 vi.mock('../../utils/ipc', () => ({
   invokeIpc: invokeIpcMock,
@@ -72,7 +77,9 @@ describe('applyPendingAuth and unsent SpeleoDB input', () => {
     const pending = useSpeleoStore.getState().applyPendingAuth(ENDPOINT, false);
     await answerDrafts(false);
     expect(await pending).toEqual({ ok: false, cancelled: true });
-    expect(order).toEqual(['sign-out guard', 'drafts question']);
+    // The account change asks the backend whether the project holds unsaved
+    // changes (it does not here), then the one question.
+    expect(order).toEqual(['speleodb_check_login', 'sign-out guard', 'has_unsaved_changes', 'drafts question']);
     expect(getUploadContinuation(PATH)?.message).toBe('Synthetic description');
   });
 
@@ -83,7 +90,7 @@ describe('applyPendingAuth and unsent SpeleoDB input', () => {
     const pending = useSpeleoStore.getState().applyPendingAuth(ENDPOINT, false);
     await answerDrafts(true);
     expect(await pending).toEqual({ ok: true });
-    expect(order.slice(0, 3)).toEqual(['sign-out guard', 'drafts question', 'speleodb_login']);
+    expect(order.slice(0, 5)).toEqual(['speleodb_check_login', 'sign-out guard', 'has_unsaved_changes', 'drafts question', 'speleodb_login']);
     expect(getUploadContinuation(PATH)).toBeNull();
   });
 
@@ -98,7 +105,7 @@ describe('applyPendingAuth and unsent SpeleoDB input', () => {
     const pending = useSpeleoStore.getState().applyPendingAuth('https://other.example', false);
     await answerDrafts(false);
     expect(await pending).toEqual({ ok: false, cancelled: true });
-    expect(order).toEqual(['drafts question']);
+    expect(order).toEqual(['speleodb_check_login', 'drafts question']);
   });
 
   it.each([
@@ -126,12 +133,35 @@ describe('applyPendingAuth and unsent SpeleoDB input', () => {
 });
 
 describe('one question for unsaved edits and unsent SpeleoDB input', () => {
+  /**
+   * Pre-PR review finding 2: an account change closes the open project, and
+   * changes only the backend tracks (a 0.6.0 file's SpeleoDB bookkeeping, with
+   * `isDirty` false) went with it unasked. Injection: reading `isDirty` alone
+   * in protectAccountTransition asks nothing here and signs out.
+   */
+  it('asks about changes only the backend tracks before a sign-out drops them', async () => {
+    signedInAs('writer@example.com');
+    invokeIpcMock.mockImplementation(async (cmd: string) => {
+      order.push(cmd);
+      return cmd === 'has_unsaved_changes' ? true : null;
+    });
+    useSpeleoStore.getState().setPendingAuth({ kind: 'logout' });
+    const pending = useSpeleoStore.getState().applyPendingAuth(ENDPOINT, false);
+    await vi.waitFor(() => expect(useExitConfirm.getState().request).not.toBeNull());
+    // The project has a file, so the question offers to save it first.
+    expect(useExitConfirm.getState().request?.saveLabel).toBeTruthy();
+    useExitConfirm.getState().request?.answer(false);
+    expect(await pending).toEqual({ ok: false, cancelled: true });
+    expect(order).toContain('has_unsaved_changes');
+    expect(order).not.toContain('speleodb_logout');
+  });
+
   it('lists the drafts in the unsaved-changes question, and Save keeps the edits but drops the drafts', async () => {
     signedInAs('writer@example.com');
     parkDescription();
     const saveProject = vi.fn(async () => {
       useProjectStore.setState({ isDirty: false });
-      return { success: true, warnings: [], error: null, section_ids: [] };
+      return { success: true, warnings: [], error: null, line_ids: [] };
     });
     useProjectStore.setState({ isDirty: true, saveProject: saveProject as never });
     stageLogin('other@example.com');
@@ -160,7 +190,7 @@ describe('applyPendingAuth beforeApply (Settings saves its staged settings there
     const pending = useSpeleoStore.getState().applyPendingAuth(ENDPOINT, false, { beforeApply: save });
     await answerDrafts(true);
     expect(await pending).toEqual({ ok: true });
-    expect(order.slice(0, 4)).toEqual(['sign-out guard', 'drafts question', 'save', 'speleodb_login']);
+    expect(order.slice(0, 6)).toEqual(['speleodb_check_login', 'sign-out guard', 'has_unsaved_changes', 'drafts question', 'save', 'speleodb_login']);
   });
 
   it('a cancelled question never runs it', async () => {

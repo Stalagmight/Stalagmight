@@ -28,7 +28,7 @@ export interface ShotSeed {
   date?: string;
 }
 
-export interface SectionSeed {
+export interface LineSeed {
   id: number;
   name: string;
   shots: ShotSeed[];
@@ -38,25 +38,25 @@ export interface SectionSeed {
   stationNames?: Record<number, string>;
 }
 
-export function makeData(sections: SectionSeed[]): SurveyData {
+export function makeData(lines: LineSeed[]): SurveyData {
   const data = emptySurveyData();
-  const shotTotal = sections.reduce((n, s) => n + s.shots.length, 0);
-  const stationTotal = sections.reduce((n, s) => n + s.shots.length + 1, 0);
+  const shotTotal = lines.reduce((n, s) => n + s.shots.length, 0);
+  const stationTotal = lines.reduce((n, s) => n + s.shots.length + 1, 0);
   data.shotCount = shotTotal;
   data.shotIds = new Uint32Array(shotTotal);
-  data.shotSectionIds = new Uint32Array(shotTotal);
+  data.shotLineIds = new Uint32Array(shotTotal);
   data.shotLength = new Float32Array(shotTotal);
   data.shotAzimuthIn = new Float32Array(shotTotal);
   data.shotAzimuthOut = new Float32Array(shotTotal);
   data.shotFlags = new Uint8Array(shotTotal);
   data.stationCount = stationTotal;
-  data.stationSectionIds = new Uint32Array(stationTotal);
+  data.stationLineIds = new Uint32Array(stationTotal);
   data.stationIndices = new Uint32Array(stationTotal);
   data.stationCoords = new Float64Array(stationTotal * 3);
   let g = 0;
   let sg = 0;
-  for (const sec of sections) {
-    data.sections.push({
+  for (const sec of lines) {
+    data.lines.push({
       id: sec.id,
       name: sec.name,
       color: `#${(sec.id * 1234567).toString(16).padStart(6, '0').slice(0, 6)}`,
@@ -64,10 +64,10 @@ export function makeData(sections: SectionSeed[]): SurveyData {
       quality: 0,
       shotOffset: g,
       shotCount: sec.shots.length,
-    } as SurveyData['sections'][number]);
+    } as SurveyData['lines'][number]);
     sec.shots.forEach((shot, i) => {
       data.shotIds[g] = sec.id * 100_000 + i + 1;
-      data.shotSectionIds[g] = sec.id;
+      data.shotLineIds[g] = sec.id;
       data.shotLength[g] = shot.length;
       data.shotAzimuthIn[g] = shot.azimuth ?? 0;
       data.shotAzimuthOut[g] = shot.azimuth ?? 0;
@@ -76,7 +76,7 @@ export function makeData(sections: SectionSeed[]): SurveyData {
       g++;
     });
     for (let i = 0; i <= sec.shots.length; i++) {
-      data.stationSectionIds[sg] = sec.id;
+      data.stationLineIds[sg] = sec.id;
       data.stationIndices[sg] = i;
       data.stationCoords[sg * 3 + 2] = sec.z?.[i] ?? i;
       const c = sec.stationComments?.[i];
@@ -93,15 +93,15 @@ export function makeData(sections: SectionSeed[]): SurveyData {
 export function makeRows(data: SurveyData, opts: { headers?: boolean } = {}): DataRow[] {
   const rows: DataRow[] = [];
   let sg = 0;
-  data.sections.forEach((sec, sectionOrder) => {
-    const sectionId = sec.id;
-    if (opts.headers) rows.push({ kind: 'section', key: `sec:${sectionId}`, sectionId, sectionOrder, order: rows.length });
+  data.lines.forEach((sec, lineOrder) => {
+    const lineId = sec.id;
+    if (opts.headers) rows.push({ kind: 'line', key: `sec:${lineId}`, lineId, lineOrder, order: rows.length });
     for (let i = 0; i <= sec.shotCount; i++) {
       rows.push({
         kind: 'station',
-        key: `st:${sectionId}:${i}`,
-        sectionId,
-        sectionOrder,
+        key: `st:${lineId}:${i}`,
+        lineId,
+        lineOrder,
         order: rows.length,
         stationIndex: i,
         g: sg++,
@@ -111,9 +111,9 @@ export function makeRows(data: SurveyData, opts: { headers?: boolean } = {}): Da
         const shotId = data.shotIds[g]!;
         rows.push({
           kind: 'shot',
-          key: `sh:${sectionId}:${shotId}`,
-          sectionId,
-          sectionOrder,
+          key: `sh:${lineId}:${shotId}`,
+          lineId,
+          lineOrder,
           order: rows.length,
           shotIndex: i,
           position: i + 1,
@@ -137,15 +137,15 @@ export interface CtxOpts {
 export function makeCtx(data: SurveyData, opts: CtxOpts = {}): DataModelCtx {
   const warningsByShot = new Map<string, ProjectWarning[]>();
   for (const w of opts.warnings ?? []) {
-    const key = `${w.sectionId}:${w.shotId}`;
+    const key = `${w.lineId}:${w.shotId}`;
     warningsByShot.set(key, [...(warningsByShot.get(key) ?? []), w]);
   }
   return {
     data,
     project: {} as Project,
-    sectionsById: new Map(data.sections.map((s) => [s.id, s])),
-    sectionLabels: new Map(data.sections.map((s) => [s.id, s.name ?? `S${s.id}`])),
-    sectionNames: new Map(data.sections.map((s) => [s.id, s.name ?? `Section ${s.id}`])),
+    linesById: new Map(data.lines.map((s) => [s.id, s])),
+    lineLabels: new Map(data.lines.map((s) => [s.id, s.name ?? `S${s.id}`])),
+    lineNames: new Map(data.lines.map((s) => [s.id, s.name ?? `Line ${s.id}`])),
     warningsByShot,
     frozenShots: new Set(opts.frozen ?? []),
     precision: opts.precision ?? 1,
@@ -154,8 +154,8 @@ export function makeCtx(data: SurveyData, opts: CtxOpts = {}): DataModelCtx {
   };
 }
 
-export function warning(sectionId: number, shotId: number, isResolved = false): ProjectWarning {
-  return { sectionId, shotId, shotIndex: 0, code: 'X', message: 'x', severity: 'warning', isResolved } as ProjectWarning;
+export function warning(lineId: number, shotId: number, isResolved = false): ProjectWarning {
+  return { lineId, shotId, shotIndex: 0, code: 'X', message: 'x', severity: 'warning', isResolved } as ProjectWarning;
 }
 
 const fmt = (v: number | null, ctx: DataModelCtx): string =>
@@ -201,13 +201,13 @@ const numParse: DataColumnDef['parse'] = (raw, _row, ctx) => {
 export function makeColumns(): DataColumnDef[] {
   return [
     col('type', (row) => (row.kind === 'station' ? 'Station' : 'Shot')),
-    col('section', (row, ctx) => ctx.sectionNames.get(row.sectionId) ?? ''),
+    col('line', (row, ctx) => ctx.lineNames.get(row.lineId) ?? ''),
     col('name', (row, ctx) => (row.kind === 'station' ? (ctx.data.stationNames.get(row.g) ?? null) : null), {
       parse: (raw) => raw.trim() || null,
     }),
     col('length', (row, ctx) => (row.kind === 'shot' ? ctx.data.shotLength[row.g]! : null), {
       parse: numParse,
-      lock: (row, ctx) => (ctx.frozenShots.has(`${row.sectionId}:${(row as { shotIndex: number }).shotIndex}`) ? 'frozen' : null),
+      lock: (row, ctx) => (ctx.frozenShots.has(`${row.lineId}:${(row as { shotIndex: number }).shotIndex}`) ? 'frozen' : null),
     }),
     col('azimuth', (row, ctx) => (row.kind === 'shot' ? ctx.data.shotAzimuthIn[row.g]! : null), { parse: numParse }),
     col('depth', (row, ctx) => (row.kind === 'station' ? ctx.data.stationCoords[row.g * 3 + 2]! : null)),
@@ -230,7 +230,7 @@ export function viewState(patch: Partial<DataViewInput> = {}): DataViewInput {
   return {
     filters: EMPTY_FILTERS,
     sort: null,
-    collapsedSections: [],
+    collapsedLines: [],
     search: EMPTY_SEARCH,
     hiddenColumns: [],
     columnOrder: [],

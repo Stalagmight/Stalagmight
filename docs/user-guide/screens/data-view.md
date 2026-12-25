@@ -1,6 +1,6 @@
 ---
 title: Data view
-description: "The Data workspace: every section's stations and shots in one editable table, with links, colours, find and replace, filters and a map pane."
+description: "The Data workspace: every line's stations and shots in one editable table, with links, colours, find and replace, filters and a map pane."
 order: 16
 ---
 
@@ -13,18 +13,18 @@ and **Redo** work as usual.
 
 ## The table
 
-- Each section is listed in survey order: station 0, shot 1, station 1, shot 2,
-  and so on to the last station, then the next section.
-- Each section starts with a header row: its colour, name and number, its
-  stations, shots and length, and where a branch section continues from. Click
-  the arrow to collapse the section. Once the header has scrolled out of view,
-  the section's colour and name stay in the top-left corner of the table.
+- Each line is listed in survey order: station 0, shot 1, station 1, shot 2,
+  and so on to the last station, then the next line.
+- Each line starts with a header row: its colour, name and number, its
+  stations, shots and length, and where a branch line continues from. Click
+  the arrow to collapse the line. Once the header has scrolled out of view,
+  the line's colour and name stay in the top-left corner of the table.
 - A row is named by its ID, as everywhere in the app: `0:5` is station 5 of
-  section 0, `0:6` its shot 6. A station's name follows its ID; a shot shows
+  line 0, `0:6` its shot 6. A station's name follows its ID; a shot shows
   the stations it runs between.
-- Beside the names, the **link rail** draws a line through the section's
-  stations and shots, a ring where a station is merged with another section,
-  an arrow where a loop closes, and where a branch section starts from another
+- Beside the names, the **link rail** draws a line through the line's
+  stations and shots, a ring where a station is merged with another line,
+  an arrow where a loop closes, and where a branch line starts from another
   one.
 - A station's merges, closures and zero datum appear as chips across the shot
   columns of its row (a station has no shot values). The linked station's name
@@ -36,7 +36,7 @@ and **Redo** work as usual.
 - Hover a row name for its details. For a station this lists its merges and
   closures.
 - The map button on a row shows that station or shot on the map.
-- Rows are tinted like the map: by section colour, by survey issue (errors and
+- Rows are tinted like the map: by line colour, by survey issue (errors and
   warnings), by depth, by distance or by row type.
 - Edit a cell as in the data table of the Survey view. **Delete** clears the
   selected cells.
@@ -44,13 +44,13 @@ and **Redo** work as usual.
 ## Finding and changing data
 
 - **Find** and **Replace** search the table. Replace one match at a time or all
-  at once; matches are highlighted. Find also looks at the row IDs, the section
+  at once; matches are highlighted. Find also looks at the row IDs, the line
   names, the link chips and the issue texts, which Replace leaves alone.
 - Search only the rows and columns you see, or all of them: hidden matches are
   then shown for as long as you need them.
-- Filter by row type, by section, by quick filters (issues, comments, links and
+- Filter by row type, by line, by quick filters (issues, comments, links and
   more) or by your own conditions. Active filters show as chips you can remove.
-- Show or hide columns, and section header rows. The station depth is hidden at
+- Show or hide columns, and line header rows. The station depth is hidden at
   first.
 - Drag a column header to move a column. The shot columns stay together: other
   columns, such as Comment or the station columns, go before or after them.
@@ -67,7 +67,7 @@ and **Redo** work as usual.
 - **Open in Survey** switches to the Survey view at that station or shot. A
   **Back to Data** chip there takes you back to the same row.
 - In the Survey view, **Open in Data** on the data table opens this view
-  filtered to that section, at the same row.
+  filtered to that line, at the same row.
 
 ## Details
 

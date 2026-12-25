@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import '../../../../i18n';
 
 vi.mock('../../model/edits', () => ({
-  buildEditCommands: vi.fn((edits: { row: { key: string; kind: string; sectionId: number }; value: unknown }[]) => ({
+  buildEditCommands: vi.fn((edits: { row: { key: string; kind: string; lineId: number }; value: unknown }[]) => ({
     commands: edits.map((e) => ({ type: 'set_station_comment', station_ref: { key: e.row.key }, comment: e.value })),
     skipped: [],
   })),
@@ -22,10 +22,10 @@ import type { DataColumnKey } from '../../types';
 import { useUIStore } from '../../../../store/uiStore';
 import { useProjectStore } from '../../../../store/projectStore';
 import { buildEditCommands } from '../../model/edits';
-import { Harness, makeModel, resetStore, SECTIONS } from './harness';
+import { Harness, makeModel, resetStore, LINES } from './harness';
 
 const store = () => useDataWorkspaceStore.getState();
-const executeBatch = vi.fn(async () => ({ success: true, warnings: [], error: null, section_ids: [] }));
+const executeBatch = vi.fn(async () => ({ success: true, warnings: [], error: null, line_ids: [] }));
 
 beforeEach(() => {
   resetStore();
@@ -146,7 +146,7 @@ describe('find box', () => {
 
   it('search options: row and column scope, only matching rows', async () => {
     renderToolbar();
-    act(() => store().setFilters({ sectionIds: [2] }));
+    act(() => store().setFilters({ lineIds: [2] }));
     await typeQuery('sump');
     await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('1 of 1'));
     fireEvent.click(screen.getByTestId('data-find-options'));
@@ -315,14 +315,14 @@ describe('filters, chips and menus', () => {
   it('one chip per active filter, each removable, and Clear all', () => {
     renderToolbar();
     act(() => {
-      store().setFilters({ rowTypes: 'stations', sectionIds: [1, 2] });
+      store().setFilters({ rowTypes: 'stations', lineIds: [1, 2] });
       store().setQuickFilter('comments', true);
       store().addCondition({ id: 'c1', colKey: 'length', op: 'gt', value: '30' });
       store().addCondition({ id: 'c2', colKey: 'comment', op: 'contains', value: 'sump' });
       store().setSort({ colKey: 'length', dir: 'desc' });
     });
     const chips = screen.getByTestId('data-chips');
-    expect(within(chips).getByTestId('data-chip-sections')).toHaveTextContent('Sections: Main, Side');
+    expect(within(chips).getByTestId('data-chip-lines')).toHaveTextContent('Lines: Main, Side');
     expect(within(chips).getByTestId('data-chip-quick-comments')).toHaveTextContent('With comments');
     expect(within(chips).getByTestId('data-chip-condition-c1')).toHaveTextContent('Length (m) > 30');
     expect(within(chips).getByTestId('data-chip-condition-c2')).toHaveTextContent('Comment contains “sump”');
@@ -330,8 +330,8 @@ describe('filters, chips and menus', () => {
     expect(within(chips).queryByTestId('data-chip-sort')).toBeNull();
     fireEvent.click(screen.getByTestId('data-chip-condition-c1-remove'));
     expect(store().filters.conditions.map((c) => c.id)).toEqual(['c2']);
-    fireEvent.click(screen.getByTestId('data-chip-sections-remove'));
-    expect(store().filters.sectionIds).toBeNull();
+    fireEvent.click(screen.getByTestId('data-chip-lines-remove'));
+    expect(store().filters.lineIds).toBeNull();
     fireEvent.click(screen.getByTestId('data-chips-clear-all'));
     expect(store().filters.rowTypes).toBe('all');
     expect(store().filters.conditions).toEqual([]);
@@ -359,7 +359,7 @@ describe('filters, chips and menus', () => {
   it('a navigation reveal shows a chip whose Hide clears it; a filter change clears it too', () => {
     renderToolbar();
     act(() => {
-      store().setFilters({ sectionIds: [2] });
+      store().setFilters({ lineIds: [2] });
       store().revealAndFocus({ rowKey: 'st:1:1' });
     });
     expect(screen.getByTestId('data-chip-revealed')).toHaveTextContent('1 row shown by navigation');
@@ -370,33 +370,33 @@ describe('filters, chips and menus', () => {
     expect(store().revealRowKeys).toEqual([]);
   });
 
-  it('sections picker: toggle, Only, All', () => {
+  it('lines picker: toggle, Only, All', () => {
     renderToolbar();
-    fireEvent.click(screen.getByTestId('data-sections-button'));
-    fireEvent.click(screen.getByTestId('data-sections-item-1'));
-    expect(store().filters.sectionIds).toEqual([2]);
-    expect(screen.getByTestId('data-sections-button')).toHaveTextContent('Sections 1/2');
-    fireEvent.click(screen.getByTestId('data-sections-item-1'));
-    expect(store().filters.sectionIds).toBeNull();
-    fireEvent.click(screen.getByTestId('data-sections-only-2'));
-    expect(store().filters.sectionIds).toEqual([2]);
-    fireEvent.change(screen.getByTestId('data-sections-search'), { target: { value: 'mai' } });
-    expect(screen.queryByTestId('data-sections-item-2')).toBeNull();
-    fireEvent.click(screen.getByTestId('data-sections-all'));
-    expect(store().filters.sectionIds).toBeNull();
+    fireEvent.click(screen.getByTestId('data-lines-button'));
+    fireEvent.click(screen.getByTestId('data-lines-item-1'));
+    expect(store().filters.lineIds).toEqual([2]);
+    expect(screen.getByTestId('data-lines-button')).toHaveTextContent('Lines 1/2');
+    fireEvent.click(screen.getByTestId('data-lines-item-1'));
+    expect(store().filters.lineIds).toBeNull();
+    fireEvent.click(screen.getByTestId('data-lines-only-2'));
+    expect(store().filters.lineIds).toEqual([2]);
+    fireEvent.change(screen.getByTestId('data-lines-search'), { target: { value: 'mai' } });
+    expect(screen.queryByTestId('data-lines-item-2')).toBeNull();
+    fireEvent.click(screen.getByTestId('data-lines-all'));
+    expect(store().filters.lineIds).toBeNull();
   });
 
-  it('sections picker: long names keep both ends, the full name in the tooltip, and the id', () => {
+  it('lines picker: long names keep both ends, the full name in the tooltip, and the id', () => {
     const long = (end: string) => ({ id: 0, name: `Downstream Sump Passage Number One ${end}`, shots: [{ length: 5 }] });
-    render(<Harness model={makeModel({}, [...SECTIONS, { ...long('Alpha'), id: 3 }, { ...long('Bravo'), id: 4 }])} />);
-    fireEvent.click(screen.getByTestId('data-sections-button'));
-    const a = screen.getByTestId('data-sections-name-3');
-    const b = screen.getByTestId('data-sections-name-4');
+    render(<Harness model={makeModel({}, [...LINES, { ...long('Alpha'), id: 3 }, { ...long('Bravo'), id: 4 }])} />);
+    fireEvent.click(screen.getByTestId('data-lines-button'));
+    const a = screen.getByTestId('data-lines-name-3');
+    const b = screen.getByTestId('data-lines-name-4');
     expect(a.textContent).not.toBe(b.textContent);
     expect(a.textContent).toMatch(/^Downstream.*….*Alpha$/);
     expect(a).toHaveAttribute('title', 'Downstream Sump Passage Number One Alpha');
-    expect(screen.getByTestId('data-sections-name-1')).toHaveTextContent(/^Main$/);
-    expect(screen.getByTestId('data-sections-item-3').closest('label')).toHaveTextContent('#3');
+    expect(screen.getByTestId('data-lines-name-1')).toHaveTextContent(/^Main$/);
+    expect(screen.getByTestId('data-lines-item-3').closest('label')).toHaveTextContent('#3');
   });
 
   it('filter menu: quick filters and the condition builder (with validation)', () => {
@@ -454,22 +454,22 @@ describe('filters, chips and menus', () => {
     expect(store().tintMode).toBe('type');
     expect(screen.getByTestId('data-tint-legend')).toHaveTextContent('Station');
     expect(screen.getByTestId('data-tint-button')).toHaveTextContent('Tint: Row type');
-    act(() => store().setTintMode('section'));
-    expect(screen.getByTestId('data-tint-button')).toHaveTextContent('Tint: Section');
+    act(() => store().setTintMode('line'));
+    expect(screen.getByTestId('data-tint-button')).toHaveTextContent('Tint: Line');
     fireEvent.click(screen.getByTestId('data-tint-none'));
     expect(screen.queryByTestId('data-tint-legend')).toBeNull();
   });
 
-  it('view menu: section headers and collapse / expand all', () => {
+  it('view menu: line headers and collapse / expand all', () => {
     renderToolbar();
     fireEvent.click(screen.getByTestId('data-view-button'));
     fireEvent.click(screen.getByTestId('data-view-collapse-all'));
-    expect(store().collapsedSections).toEqual([1, 2]);
+    expect(store().collapsedLines).toEqual([1, 2]);
     expect(screen.getByTestId('harness-rows')).toHaveTextContent(/^sec:1 sec:2$/);
     fireEvent.click(screen.getByTestId('data-view-expand-all'));
-    expect(store().collapsedSections).toEqual([]);
-    fireEvent.click(screen.getByTestId('data-view-section-headers'));
-    expect(store().showSectionHeaders).toBe(false);
+    expect(store().collapsedLines).toEqual([]);
+    fireEvent.click(screen.getByTestId('data-view-line-headers'));
+    expect(store().showLineHeaders).toBe(false);
     expect(screen.getByTestId('data-view-collapse-all')).toBeDisabled();
   });
 

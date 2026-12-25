@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef, useCallback, useId } from 'react';
+import { useState, useEffect, useRef, useId } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { listen } from '@tauri-apps/api/event';
 import { saveDialog } from '../../utils/fileDialogs';
 import { useProjectStore } from '../../store/projectStore';
@@ -15,8 +16,11 @@ import type { LoadingProgressPayload } from '../../types/loading';
 import { useExportStore, type ExportType, type DataFormat } from '../../store/exportStore';
 import { ensureExtension, exportSaveFilters } from '../../utils/fileDialogs';
 import { ChevronRightIcon } from '../common/icons';
-import { setStationLabelOption } from '../../utils/exportOptions';
+import { resolutionOptions, setStationLabelOption } from '../../utils/exportOptions';
 import { hasStationNames } from '../../types/survey-data';
+import { lineDisplayName } from '../../utils/stationIdentity';
+import { extractFilename } from '../../utils/path';
+import { selectFileReadOnly } from '../../hooks/useEditingBlocked';
 import { ExportColorScaleControls } from './ExportColorScaleControls';
 
 /** Phase label mapping for export phases (matches backend LoadingPhase) */
@@ -53,11 +57,24 @@ export default function ExportControls({
   imageOptions,
   onImageOptionsChange,
 }: ExportControlsProps) {
-  const { project, exportCsv, exportJson, exportTml, exportImage, getAnchoredSectionIds } =
-    useProjectStore();
+  const { project, exportCsv, exportJson, exportTml, exportImage, getAnchoredLineIds } =
+    useProjectStore(
+      useShallow((s) => ({
+        project: s.project,
+        exportCsv: s.exportCsv,
+        exportJson: s.exportJson,
+        exportTml: s.exportTml,
+        exportImage: s.exportImage,
+        getAnchoredLineIds: s.getAnchoredLineIds,
+      })),
+    );
   const showToast = useUIStore((s) => s.showToast);
+  const defaultDpi = useExportStore((s) => s.imageDefaults.dpi);
   const { t } = useTranslation();
   const hasNames = useProjectStore((s) => hasStationNames(s.surveyData));
+  // A file a newer Stalagmight made is open read-only: Set Zero Datum is off
+  // there, so the TML notice must not send the user to it (demo finding I-10).
+  const fileReadOnly = useProjectStore(selectFileReadOnly);
   const stationNamesUnavailable = !hasNames && !imageOptions.show_station_names;
 
   const [isExporting, setIsExporting] = useState(false);
@@ -70,10 +87,10 @@ export default function ExportControls({
   const [tmlUnanchoredSections, setTmlUnanchoredSections] = useState<
     Array<{ id: number; name: string | null }>
   >([]);
-  // Whether NO section in the project is connected to a zero datum (every
-  // section will export as its own separate entrance) vs. only some are
-  // (#411). Compared by section count, not `zero_datums.length`: a datum
-  // whose station no longer resolves also leaves every section unanchored.
+  // Whether NO line in the project is connected to a zero datum (every
+  // line will export as its own separate entrance) vs. only some are
+  // (#411). Compared by line count, not `zero_datums.length`: a datum
+  // whose station no longer resolves also leaves every line unanchored.
   const [tmlAllSectionsUnanchored, setTmlAllSectionsUnanchored] = useState(false);
   const [tmlTotalSectionCount, setTmlTotalSectionCount] = useState(0);
   // Track the loadingId we're expecting (to filter out events from other operations)
@@ -88,15 +105,17 @@ export default function ExportControls({
     };
   }, []);
 
-  const formatSectionLabel = useCallback(
-    (section: { id: number; name: string | null }): string => {
-      const trimmedName = section.name?.trim();
-      return trimmedName && trimmedName.length > 0
-        ? `${trimmedName} (#${section.id})`
-        : t('dialogs.tmlUnanchoredWarning.sectionFallbackName', { id: section.id });
-    },
-    [t],
-  );
+  // The export finished: say where it went (demo finding I-13). A success
+  // toast per docs/notifications.md - the file is written somewhere the user
+  // is not looking, and the dialog just closes. Only the file name: the folder
+  // was the user's own pick a moment ago.
+  const announceExported = (path: string) => {
+    showToast(
+      t('dialogs.export.succeeded', { file: extractFilename(path) }),
+      TOAST_KEYS.EXPORT_SUCCEEDED,
+      'success',
+    );
+  };
 
   // The workspace-wide "an export is being written" flag (exportStore): it keeps
   // the Export workspace from being closed under a running export. Set beside
@@ -112,15 +131,15 @@ export default function ExportControls({
         const isTml = dataFormat === 'tml';
         if (isTml && !options?.skipTmlAnchorCheck) {
           try {
-            if (project && project.sections.length > 0) {
-              const anchoredSectionIds = new Set(await getAnchoredSectionIds());
-              const unanchoredSections = project.sections
-                .filter((section) => !anchoredSectionIds.has(section.id))
-                .map((section) => ({ id: section.id, name: section.name }));
-              if (unanchoredSections.length > 0) {
-                setTmlUnanchoredSections(unanchoredSections);
-                setTmlAllSectionsUnanchored(unanchoredSections.length === project.sections.length);
-                setTmlTotalSectionCount(project.sections.length);
+            if (project && project.lines.length > 0) {
+              const anchoredLineIds = new Set(await getAnchoredLineIds());
+              const unanchoredLines = project.lines
+                .filter((line) => !anchoredLineIds.has(line.id))
+                .map((line) => ({ id: line.id, name: line.name }));
+              if (unanchoredLines.length > 0) {
+                setTmlUnanchoredSections(unanchoredLines);
+                setTmlAllSectionsUnanchored(unanchoredLines.length === project.lines.length);
+                setTmlTotalSectionCount(project.lines.length);
                 setShowTmlUnanchoredWarning(true);
                 return;
               }
@@ -141,7 +160,7 @@ export default function ExportControls({
             // does change what the user can do, and it says so.
             console.error(
               'Failed to check zero-datum coverage before TML export; ' +
-                'skipping the unanchored-sections notice and exporting anyway:',
+                'skipping the unanchored-lines notice and exporting anyway:',
               error,
             );
           }
@@ -186,6 +205,7 @@ export default function ExportControls({
             } else {
               await exportTml(finalPath);
             }
+            announceExported(finalPath);
           } finally {
             setExportRunning(false);
             if (isMountedRef.current) {
@@ -233,6 +253,7 @@ export default function ExportControls({
 
           try {
             await exportImage(finalPath, imageOptions);
+            announceExported(finalPath);
           } finally {
             // Clean up listener and reset state only if still mounted
             unlisten();
@@ -342,12 +363,7 @@ export default function ExportControls({
                   <Select
                     value={String(imageOptions.dpi)}
                     onChange={(v) => onImageOptionsChange({ ...imageOptions, dpi: parseInt(v) })}
-                    options={[
-                      { value: '72', label: 'Low (72 DPI)' },
-                      { value: '150', label: 'Medium (150 DPI)' },
-                      { value: '300', label: 'High (300 DPI)' },
-                      { value: '600', label: 'Print (600 DPI)' },
-                    ]}
+                    options={resolutionOptions(t, imageOptions.dpi, defaultDpi)}
                     data-testid="resolution-select"
                   />
                 </div>
@@ -397,7 +413,7 @@ export default function ExportControls({
 
               {/* Comments & Labels Options: what the renderer draws. Collapsible,
                   default collapsed (mirrors the app's local-collapse pattern, e.g.
-                  DetailPanel's closures section). */}
+                  DetailPanel's closures line). */}
               <div>
                 <button
                   type="button"
@@ -422,16 +438,16 @@ export default function ExportControls({
                     <label className="flex items-center gap-2 text-sm">
                       <input
                         type="checkbox"
-                        checked={imageOptions.show_section_names}
+                        checked={imageOptions.show_line_names}
                         onChange={(e) =>
                           onImageOptionsChange({
                             ...imageOptions,
-                            show_section_names: e.target.checked,
+                            show_line_names: e.target.checked,
                           })
                         }
-                        data-testid="export-show-section-names"
+                        data-testid="export-show-line-names"
                       />
-                      <span>Section names</span>
+                      <span>Line names</span>
                     </label>
                     <label className="flex items-center gap-2 text-sm">
                       <input
@@ -538,7 +554,7 @@ export default function ExportControls({
                         disabled={svgSelected}
                         options={[
                           { value: 'none', label: 'None (monochrome)' },
-                          { value: 'section', label: 'By section' },
+                          { value: 'line', label: 'By line' },
                           { value: 'depth', label: 'By depth' },
                           { value: 'distance', label: 'By distance' },
                         ]}
@@ -606,13 +622,13 @@ export default function ExportControls({
       </div>
 
       {/* Nothing here is ever discarded: `build_export_shots` (src-tauri/src/export/tml.rs)
-          emits every section. The copy deliberately claims only that no GPS reading places the
-          listed sections (each exports at the spot the map shows, measured from the frame datum,
+          emits every line. The copy deliberately claims only that no GPS reading places the
+          listed lines (each exports at the spot the map shows, measured from the frame datum,
           #741), never entrance topology: entrance-hood is decided by STATION MERGES (`build_parent_map`
           walks project.station_merges only), while this dialog's classifier is zero-datum
-          reachability (`get_anchored_section_ids` = merges + aligned closures from each
+          reachability (`get_anchored_line_ids` = merges + aligned closures from each
           datum) - the two predicates disagree in both directions (merged-but-undatumed
-          exports as ONE system; a closure-only-anchored section still exports as its own
+          exports as ONE system; a closure-only-anchored line still exports as its own
           entrance), so any entrance claim keyed on this list would lie for some project.
           This is informational, not a risk warning - see ExportControls.test.tsx. */}
       <AlertDialog
@@ -649,23 +665,34 @@ export default function ExportControls({
           {/* `bodyAllUnanchored`/`bodyPartial` (en.json) quote "Set Zero Datum" - the literal
               English label at ContextMenu.tsx:426, which `iconForLabel` switches on by exact
               string. Translating that menu item later will desync these quotes; update both
-              together. */}
-          <p>
+              together. The `ReadOnly` bodies leave that advice out: in a read-only file the
+              menu item is disabled. */}
+          <p data-testid="tml-unanchored-warning-body">
             {tmlAllSectionsUnanchored
-              ? t('dialogs.tmlUnanchoredWarning.bodyAllUnanchored')
-              : t('dialogs.tmlUnanchoredWarning.bodyPartial', {
-                  count: tmlUnanchoredSections.length,
-                  total: tmlTotalSectionCount,
-                })}
+              ? t(
+                  fileReadOnly
+                    ? 'dialogs.tmlUnanchoredWarning.bodyAllUnanchoredReadOnly'
+                    : 'dialogs.tmlUnanchoredWarning.bodyAllUnanchored',
+                )
+              : t(
+                  fileReadOnly
+                    ? 'dialogs.tmlUnanchoredWarning.bodyPartialReadOnly'
+                    : 'dialogs.tmlUnanchoredWarning.bodyPartial',
+                  {
+                    count: tmlUnanchoredSections.length,
+                    total: tmlTotalSectionCount,
+                  },
+                )}
           </p>
           <div className="rounded border border-border bg-panel p-3">
             <p className="text-xs font-medium text-text-secondary mb-2">
               {t('dialogs.tmlUnanchoredWarning.listHeading')}
             </p>
             <ul className="list-disc pl-5 space-y-1 text-sm max-h-40 overflow-y-auto">
-              {tmlUnanchoredSections.map((section) => (
-                <li key={section.id} data-testid={`tml-unanchored-section-item-${section.id}`}>
-                  {formatSectionLabel(section)}
+              {tmlUnanchoredSections.map((line) => (
+                <li key={line.id} data-testid={`tml-unanchored-section-item-${line.id}`}>
+                  {/* Line names are project-unique, so the name alone tells them apart. */}
+                  {lineDisplayName(line.name)}
                 </li>
               ))}
             </ul>

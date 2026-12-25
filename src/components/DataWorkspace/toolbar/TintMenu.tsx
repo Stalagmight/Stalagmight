@@ -1,5 +1,5 @@
 /**
- * Row tint: None / Section colour / Survey issues / Depth / Distance / Row type
+ * Row tint: None / Line colour / Survey issues / Depth / Distance / Row type
  * (the map's Display colour modes), each with a one-line description, and a key
  * for the active one.
  */

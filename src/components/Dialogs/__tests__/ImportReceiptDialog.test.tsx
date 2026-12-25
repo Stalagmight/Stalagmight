@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { ImportReceipt } from '../../../types/ipc/ImportReceipt';
 
 const closeDialog = vi.fn();
@@ -46,8 +47,8 @@ import ImportReceiptDialog from '../ImportReceiptDialog';
 const baseReceipt = (overrides: Partial<ImportReceipt> = {}): ImportReceipt => ({
   source_format: 'Ariane',
   file_name: 'cave.tml',
-  sections_found: 3,
-  sections_imported: 3,
+  lines_found: 3,
+  lines_imported: 3,
   shot_count: 42,
   closures_requested: 0,
   closures_created: 0,
@@ -69,7 +70,7 @@ describe('ImportReceiptDialog', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('shows the section/shot counts', () => {
+  it('shows the line/shot counts', () => {
     dialogData.receipt = baseReceipt();
     render(<ImportReceiptDialog />);
     const summary = screen.getByTestId('import-receipt-summary').textContent ?? '';
@@ -101,7 +102,7 @@ describe('ImportReceiptDialog', () => {
     );
   });
 
-  it('shows the zero-datum-created line only when present, naming the section (F12c)', () => {
+  it('shows the zero-datum-created line only when present, naming the line (F12c)', () => {
     dialogData.receipt = baseReceipt();
     const { rerender } = render(<ImportReceiptDialog />);
     expect(screen.queryByTestId('import-receipt-zero-datum-created')).not.toBeInTheDocument();
@@ -111,43 +112,200 @@ describe('ImportReceiptDialog', () => {
     expect(screen.getByTestId('import-receipt-zero-datum-created').textContent).toContain('GPS Anchor');
   });
 
-  it('renders the full info sentence in the summary, not just a short scale (#446)', () => {
-    dialogData.receipt = baseReceipt({ info: ['3 sections are not connected to a zero datum'] });
-    render(<ImportReceiptDialog />);
-    expect(screen.getByTestId('import-receipt-summary').textContent).toContain(
-      '3 sections are not connected to a zero datum',
-    );
+  it('keeps informational notes out of the summary and renders zero-note receipts without a notes section', () => {
+    dialogData.receipt = baseReceipt({ info: [] });
+    const { rerender } = render(<ImportReceiptDialog />);
+    expect(screen.queryByTestId('import-receipt-notes-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('import-receipt-notes-toggle')).not.toBeInTheDocument();
+
+    // Backward-compatible legacy receipt without the `info` field at all.
+    const withoutInfo = { ...baseReceipt() } as ImportReceipt;
+    delete (withoutInfo as Partial<ImportReceipt>).info;
+    dialogData.receipt = withoutInfo;
+    rerender(<ImportReceiptDialog />);
+    expect(screen.queryByTestId('import-receipt-notes-section')).not.toBeInTheDocument();
   });
 
-  it('does NOT derive a "not imported" warning from sections_found/sections_imported', () => {
-    dialogData.receipt = baseReceipt({ sections_found: 5, sections_imported: 3, warnings: [] });
+  it('renders a single info note collapsed below the summary and expands it as its own list item', () => {
+    dialogData.receipt = baseReceipt({ info: ['3 lines are not connected to a zero datum'] });
+    render(<ImportReceiptDialog />);
+
+    // Summary must carry counts only - never inline info prose.
+    expect(screen.getByTestId('import-receipt-summary').textContent).not.toContain(
+      '3 lines are not connected to a zero datum',
+    );
+
+    const toggle = screen.getByTestId('import-receipt-notes-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).not.toHaveAttribute('aria-controls');
+    expect(toggle.textContent).toContain('"count":1');
+    expect(screen.queryByTestId('import-receipt-notes')).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const panel = screen.getByTestId('import-receipt-notes-panel');
+    expect(toggle.getAttribute('aria-controls')).toBe(panel.id);
+    const list = screen.getByTestId('import-receipt-notes');
+    const items = list.querySelectorAll('li');
+    expect(items).toHaveLength(1);
+    expect(items[0]?.textContent).toBe('3 lines are not connected to a zero datum');
+  });
+
+  it('places collapsible notes below line problems and warnings, independent of warning details in both directions', () => {
+    const notes = Array.from({ length: 27 }, (_, i) => `Loop note ${i + 1}`);
+    dialogData.receipt = baseReceipt({
+      line_problems: ['Line "Zero" was not imported: Shot Zero: 1 -> 2 has zero length'],
+      warnings: ['w1', 'w2', 'w3', 'w4'],
+      info: notes,
+    });
+    render(<ImportReceiptDialog />);
+
+    const summary = screen.getByTestId('import-receipt-summary');
+    const problems = screen.getByTestId('import-receipt-line-problems');
+    const warnings = screen.getByTestId('import-receipt-warnings');
+    const notesSection = screen.getByTestId('import-receipt-notes-section');
+    const toggle = screen.getByTestId('import-receipt-notes-toggle');
+
+    // Counts stay free of notes; order is summary -> line problems -> warnings -> notes.
+    expect(summary.textContent).not.toContain('Loop note');
+    expect(summary.compareDocumentPosition(problems) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(problems.compareDocumentPosition(warnings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(warnings.compareDocumentPosition(notesSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Direction 1: expanding notes leaves extra warnings collapsed.
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle.textContent).toContain('"count":27');
+    fireEvent.click(toggle);
+    const list = screen.getByTestId('import-receipt-notes');
+    expect(list.querySelectorAll('li')).toHaveLength(27);
+    expect(list.querySelectorAll('li')[0]?.textContent).toBe('Loop note 1');
+    expect(list.querySelectorAll('li')[26]?.textContent).toBe('Loop note 27');
+    expect(screen.queryByTestId('import-receipt-warnings-more')).not.toBeInTheDocument();
+
+    // Collapse notes, then Direction 2: expanding warnings keeps notes collapsed.
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId('import-receipt-notes')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('import-receipt-details'));
+    const warningsMore = screen.getByTestId('import-receipt-warnings-more');
+    expect(warningsMore).toBeInTheDocument();
+    expect(warningsMore.compareDocumentPosition(notesSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByTestId('import-receipt-notes')).not.toBeInTheDocument();
+  });
+
+  it('renders 50 notes individually inside a scrollable container and toggles via keyboard', async () => {
+    const user = userEvent.setup();
+    const fiftyNotes = Array.from({ length: 50 }, (_, i) => `Note ${i + 1}: station archived`);
+    dialogData.receipt = baseReceipt({
+      warnings: ['Skipped 1 invalid line'],
+      info: fiftyNotes,
+    });
+    render(<ImportReceiptDialog />);
+
+    const toggle = screen.getByTestId('import-receipt-notes-toggle');
+    expect(toggle.textContent).toContain('"count":50');
+    toggle.focus();
+    expect(toggle).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const panel = screen.getByTestId('import-receipt-notes-panel');
+    expect(panel.className).toContain('overflow-y-auto');
+    expect(panel.className).toContain('max-h-56');
+    const list = screen.getByTestId('import-receipt-notes');
+    expect(list.querySelectorAll('li')).toHaveLength(50);
+
+    await user.keyboard(' ');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).not.toHaveAttribute('aria-controls');
+    expect(screen.queryByTestId('import-receipt-notes')).not.toBeInTheDocument();
+  });
+
+  it('counts backend overflow sentinels accurately and renders overflow outside the bullet list', () => {
+    const fiftyNotes = Array.from({ length: 50 }, (_, i) => `Loop note ${i + 1}`);
+    dialogData.receipt = baseReceipt({
+      warnings: ['Skipped 1 line'],
+      info: [...fiftyNotes, '... and 11 more notes'],
+    });
+    render(<ImportReceiptDialog />);
+
+    const toggle = screen.getByTestId('import-receipt-notes-toggle');
+    expect(toggle.textContent).toContain('"count":61');
+
+    fireEvent.click(toggle);
+    const list = screen.getByTestId('import-receipt-notes');
+    expect(list.querySelectorAll('li')).toHaveLength(50);
+    const overflow = screen.getByTestId('import-receipt-notes-overflow');
+    expect(overflow.textContent).toContain('"count":11');
+  });
+
+  it('renders hostile HTML and interpolation-like note text literally without parsing HTML', () => {
+    dialogData.receipt = baseReceipt({
+      warnings: ['w1'],
+      info: ['<img src=x onerror=alert(1)>', 'Literal {{count}} token'],
+    });
+    render(<ImportReceiptDialog />);
+
+    fireEvent.click(screen.getByTestId('import-receipt-notes-toggle'));
+    const list = screen.getByTestId('import-receipt-notes');
+    expect(list.querySelector('img')).toBeNull();
+    const items = list.querySelectorAll('li');
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toBe('<img src=x onerror=alert(1)>');
+    expect(items[1]?.textContent).toBe('Literal {{count}} token');
+  });
+
+  it('resets expanded warning and note state when a new receipt replaces the open one', () => {
+    dialogData.receipt = baseReceipt({
+      warnings: ['w1', 'w2', 'w3', 'w4'],
+      info: ['Note A'],
+    });
+    const { rerender } = render(<ImportReceiptDialog />);
+
+    fireEvent.click(screen.getByTestId('import-receipt-details'));
+    fireEvent.click(screen.getByTestId('import-receipt-notes-toggle'));
+    expect(screen.getByTestId('import-receipt-warnings-more')).toBeInTheDocument();
+    expect(screen.getByTestId('import-receipt-notes')).toBeInTheDocument();
+
+    dialogData.receipt = baseReceipt({
+      warnings: ['x1', 'x2', 'x3', 'x4'],
+      info: ['Note B'],
+    });
+    rerender(<ImportReceiptDialog />);
+
+    expect(screen.queryByTestId('import-receipt-warnings-more')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('import-receipt-notes')).not.toBeInTheDocument();
+    expect(screen.getByTestId('import-receipt-notes-toggle')).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('does NOT derive a "not imported" warning from lines_found/lines_imported', () => {
+    dialogData.receipt = baseReceipt({ lines_found: 5, lines_imported: 3, warnings: [] });
     render(<ImportReceiptDialog />);
     expect(screen.queryByTestId('import-receipt-warnings')).not.toBeInTheDocument();
   });
 
-  // #814: the sections an import lost or could not connect are the lines the
-  // user most needs, so every one shows, above the warnings, even when the
+  // #814: the lines an import lost or could not connect are what the user
+  // most needs to read, so every one shows, above the warnings, even when the
   // warnings themselves fold behind Details.
-  it('shows every section problem above the warnings, never folded', () => {
+  it('shows every line problem above the warnings, never folded', () => {
     dialogData.receipt = baseReceipt({
       warnings: ['w1', 'w2', 'w3', 'w4', 'w5'],
-      section_problems: ['Section "A" was not imported: Shot 2 has zero length', 'p2', 'p3', 'p4'],
+      line_problems: ['Line "A" was not imported: Shot A: 1 \u2192 2 has zero length', 'p2', 'p3', 'p4'],
     });
     render(<ImportReceiptDialog />);
 
-    const problems = screen.getByTestId('import-receipt-section-problems');
+    const problems = screen.getByTestId('import-receipt-line-problems');
     expect(problems.querySelectorAll('li')).toHaveLength(4);
-    expect(problems.textContent).toContain('Section "A" was not imported: Shot 2 has zero length');
+    expect(problems.textContent).toContain('Line "A" was not imported: Shot A: 1 \u2192 2 has zero length');
     const warnings = screen.getByTestId('import-receipt-warnings');
     expect(
       problems.compareDocumentPosition(warnings) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 
-  it('renders no section-problems block for a receipt without the field', () => {
+  it('renders no line-problems block for a receipt without the field', () => {
     dialogData.receipt = baseReceipt({ warnings: ['w1'] });
     render(<ImportReceiptDialog />);
-    expect(screen.queryByTestId('import-receipt-section-problems')).toBeNull();
+    expect(screen.queryByTestId('import-receipt-line-problems')).toBeNull();
   });
 
   it('hides "View details" when there are no extra warnings to expand', () => {

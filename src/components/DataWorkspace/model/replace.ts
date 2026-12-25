@@ -194,7 +194,7 @@ export function planReplace(
     }
     const row = model.rowByKey.get(first.rowKey);
     const col = model.columnByKey.get(first.colKey);
-    if (!row || row.kind === 'section' || !col) continue;
+    if (!row || row.kind === 'line' || !col) continue;
     const lock = col.lockReason(row, ctx);
     if (lock !== null) {
       plan.lockedMatches += list.length;

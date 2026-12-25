@@ -7,7 +7,7 @@ vi.mock('../ipc', async (importOriginal) => ({
 
 import {
   autosaveFailureMessage,
-  shouldShowAutosaveBanner,
+  surfaceCommandFailure,
   surfaceSaveFailure,
   surfaceImportFailure,
   completeImportToSingleView,
@@ -18,16 +18,19 @@ import {
   type ImportDialogUi,
   type ImportReceiptWithUnanchoredCount,
 } from '../saveFeedback';
-import { importReceiptSummaryParts } from '../importReceipt';
+import { importReceiptSummaryParts, partitionImportReceiptNotes } from '../importReceipt';
 import { invokeIpc } from '../ipc';
 import i18n from '../../i18n';
 import {
+  EXTERNALLY_MODIFIED,
+  FILE_EXISTS,
+  FILE_MISSING,
   FS_PATH_NOT_FOUND,
   FS_PATH_TOO_LONG,
   FS_PERMISSION_DENIED,
   IGNORES_UNREADABLE,
+  READ_ONLY_FILE,
 } from '../saveErrors';
-import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import type { ValidationWarning } from '../../types/ipc/ValidationWarning';
 import type { ImportReceipt } from '../../types/ipc/ImportReceipt';
@@ -45,8 +48,8 @@ const mockUi = (): ImportDialogUi & { [K in keyof ImportDialogUi]: ReturnType<ty
 const receiptFixture = (warnings: string[] = []): ImportReceipt => ({
   source_format: 'Ariane TML',
   file_name: 'cave.tml',
-  sections_found: 2,
-  sections_imported: 2,
+  lines_found: 2,
+  lines_imported: 2,
   shot_count: 40,
   closures_requested: 0,
   closures_created: 0,
@@ -57,22 +60,38 @@ const receiptFixture = (warnings: string[] = []): ImportReceipt => ({
 });
 
 describe('surfaceSaveFailure', () => {
-  beforeEach(() => {
-    useProjectStore.setState({ integritySaveBlocked: false, integrityDialogOpen: false });
-  });
-
-  it('routes a save-blocked failure to Review & Repair, not an error window', () => {
-    useProjectStore.setState({ integritySaveBlocked: true });
+  it('opens the save prompt for a file another program changed', () => {
     const openDialog = vi.fn();
+    const error = `${EXTERNALLY_MODIFIED}: cave.stalx was changed by another program`;
 
-    surfaceSaveFailure("Can't save: 1 unresolved cross-reference", openDialog);
+    surfaceSaveFailure(error, openDialog);
 
-    // No error dialog - instead the integrity (Review & Repair) dialog opens.
-    expect(openDialog).not.toHaveBeenCalled();
-    expect(useProjectStore.getState().integrityDialogOpen).toBe(true);
+    expect(openDialog).toHaveBeenCalledWith('save-conflict', { error });
   });
 
-  it('shows the error dialog for a real (non-integrity) failure', () => {
+  // Demo issue N-1: a save of a read-only file is turned away like any edit of
+  // it, so it gets the worded warning toast typing and Ctrl+Z get, once, and
+  // never the "Save Failed ... report it as a bug" dialog. Injection: dropping
+  // the 'read-only-file' branch of surfaceSaveFailure opens the error dialog.
+  it('says a read-only file was made with a newer Stalagmight, as a toast and never the error dialog', () => {
+    useUIStore.getState().clearToast();
+    const openDialog = vi.fn();
+    const error = `${READ_ONLY_FILE}: this project was made with a newer Stalagmight`;
+
+    surfaceSaveFailure(error, openDialog);
+    surfaceSaveFailure(error, openDialog, { title: 'Detach Failed' });
+
+    expect(openDialog).not.toHaveBeenCalled();
+    const toasts = useUIStore.getState().toasts.filter((toast) => toast.key === 'edit-disabled');
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.kind).toBe('warning');
+    expect(toasts[0]?.message).toBe(i18n.t('editGate.readOnlyFileNotice'));
+    expect(toasts[0]?.message).toContain('made with a newer version of Stalagmight');
+    expect(toasts[0]?.message).not.toContain(READ_ONLY_FILE);
+    useUIStore.getState().clearToast();
+  });
+
+  it('shows the error dialog for a real failure', () => {
     const openDialog = vi.fn();
 
     surfaceSaveFailure('Disk full', openDialog);
@@ -81,16 +100,11 @@ describe('surfaceSaveFailure', () => {
       message: 'Disk full',
       title: 'Save Failed',
     });
-    expect(useProjectStore.getState().integrityDialogOpen).toBe(false);
   });
 
-  // [#517] The refusal when the ignore list cannot be read names its own cause
-  // and has no repair in Review & Repair. `saveProject` runs
-  // `checkProjectIntegrity()` on EVERY failure, so on a project that also has
-  // cross-reference problems the integrity route would swallow this refusal and
-  // it would render on no surface at all.
-  it('shows the unreadable-ignore-list refusal even when the project is save-blocked', () => {
-    useProjectStore.setState({ integritySaveBlocked: true });
+  // [#517] The refusal when the ignore list cannot be read names its own cause:
+  // the error dialog shows the backend's sentence, without its marker.
+  it('shows the unreadable-ignore-list refusal', () => {
     const openDialog = vi.fn();
 
     surfaceSaveFailure(
@@ -98,22 +112,20 @@ describe('surfaceSaveFailure', () => {
       openDialog
     );
 
-    expect(useProjectStore.getState().integrityDialogOpen).toBe(false);
     const [dialog, data] = openDialog.mock.calls[0] as [string, { message: string }];
     expect(dialog).toBe('error');
-    // The marker is for routing; it must never reach the user.
+    // The marker must never reach the user.
     expect(data.message).not.toContain(IGNORES_UNREADABLE);
     expect(data.message).toContain('list of ignored warnings could not be read');
     expect(data.message).toContain('the file on disk is unchanged');
   });
 
-  it('does nothing when there is no error and the project is not save-blocked', () => {
+  it('does nothing when there is no error', () => {
     const openDialog = vi.fn();
 
     surfaceSaveFailure(undefined, openDialog);
 
     expect(openDialog).not.toHaveBeenCalled();
-    expect(useProjectStore.getState().integrityDialogOpen).toBe(false);
   });
 
   it('leaves a permission denial to the folder-access guidance dialog', () => {
@@ -153,53 +165,6 @@ describe('surfaceSaveFailure', () => {
   });
 });
 
-// [#517] The banner has its own render gate in App.tsx, independent of
-// surfaceSaveFailure's routing: it hides whenever saving is integrity-blocked.
-// A refusal Review & Repair cannot fix would be stored and never rendered - the
-// user would see only "repair your cross-references" while every save is
-// refused for an unrelated reason.
-describe('shouldShowAutosaveBanner (#517)', () => {
-  const base = {
-    autosaveFailure: 'Autosave failed',
-    autosaveFailureKind: 'other' as const,
-    integritySaveBlocked: false,
-    integrityIssueCount: 0,
-  };
-
-  it('yields to the integrity banner for an ordinary failure', () => {
-    expect(
-      shouldShowAutosaveBanner({ ...base, integritySaveBlocked: true, integrityIssueCount: 2 })
-    ).toBe(false);
-  });
-
-  it('shows an unreadable-ignore-list refusal even behind the integrity banner', () => {
-    expect(
-      shouldShowAutosaveBanner({
-        ...base,
-        autosaveFailure: "Can't save: this project's list of ignored warnings could not be read (x).",
-        autosaveFailureKind: 'ignores-unreadable',
-        integritySaveBlocked: true,
-        integrityIssueCount: 2,
-      })
-    ).toBe(true);
-  });
-
-  it('shows nothing when there is no autosave failure, whatever the kind', () => {
-    expect(
-      shouldShowAutosaveBanner({
-        ...base,
-        autosaveFailure: null,
-        autosaveFailureKind: 'ignores-unreadable',
-      })
-    ).toBe(false);
-  });
-
-  it('shows an ordinary failure when the project is not integrity-blocked', () => {
-    expect(shouldShowAutosaveBanner(base)).toBe(true);
-    expect(shouldShowAutosaveBanner({ ...base, integrityIssueCount: 3 })).toBe(true);
-  });
-});
-
 describe('autosaveFailureMessage (#429)', () => {
   it('gives each destination failure its own banner line, never the raw marker', () => {
     const gone = autosaveFailureMessage(`${FS_PATH_NOT_FOUND}: Cannot save to Z:\\cave.stalx`);
@@ -224,6 +189,23 @@ describe('autosaveFailureMessage (#429)', () => {
     expect(line).toContain('list of ignored warnings could not be read');
   });
 
+  it('words the v2 refusals for the banner, never the raw marker', () => {
+    expect(autosaveFailureMessage(`${EXTERNALLY_MODIFIED}: x`)).toBe(
+      i18n.t('banners.autosave.externallyModified'),
+    );
+    expect(autosaveFailureMessage(`${READ_ONLY_FILE}: x`)).toBe(i18n.t('banners.autosave.readOnlyFile'));
+    // A file that is gone is not "changed": the banner says moved or deleted.
+    const missing = autosaveFailureMessage(`${EXTERNALLY_MODIFIED}: ${FILE_MISSING}: x`);
+    expect(missing).toBe(i18n.t('banners.autosave.externallyMissing'));
+    expect(missing).toContain('moved or deleted');
+    expect(missing).not.toContain(FILE_MISSING);
+    // A file that appeared where a first save goes says so.
+    const exists = autosaveFailureMessage(`${EXTERNALLY_MODIFIED}: ${FILE_EXISTS}: x`);
+    expect(exists).toBe(i18n.t('banners.autosave.externallyExists'));
+    expect(exists).toContain('A different file appeared');
+    expect(exists).not.toContain(FILE_EXISTS);
+  });
+
   it('relays an unmarked failure as the backend wrote it', () => {
     expect(autosaveFailureMessage('Disk full: no space left on device')).toBe(
       'Disk full: no space left on device'
@@ -240,7 +222,7 @@ describe('deferredSaveWarnings (#110)', () => {
     // ALSO carries routine validation warnings must not be treated as a save
     // failure.
     const result = deferredSaveWarnings([
-      w('LONG_SHOT', 'Shot 3:5 length above threshold'),
+      w('LONG_SHOT', 'Shot Main: 4 \u2192 5 length above threshold'),
       w('SYSTEM', 'Imported, but could not save … please save manually.'),
       w('AZIMUTH_DEVIATION'),
     ]);
@@ -284,14 +266,14 @@ describe('finalizeDeferredSaveWarnings (#110)', () => {
       [val('LONG_SHOT'), sys(saveMsg)],
       'tml-import',
       ui,
-      receiptFixture(['2 zero-shot sections were skipped']),
+      receiptFixture(['2 zero-shot lines were skipped']),
     );
 
     expect(handled).toBe(true);
     expect(ui.closeDialog).toHaveBeenCalled();
     expect(ui.openDialog).toHaveBeenCalledWith('import-receipt', {
       receipt: expect.objectContaining({
-        warnings: [saveMsg, '2 zero-shot sections were skipped'],
+        warnings: [saveMsg, '2 zero-shot lines were skipped'],
       }),
     });
   });
@@ -324,19 +306,19 @@ describe('presentImportReceipt (#411/#420)', () => {
   it('keeps the modal for a receipt with even one warning, never toasts', () => {
     const ui = mockUi();
 
-    presentImportReceipt(receiptFixture(['2 zero-shot sections were skipped']), ui);
+    presentImportReceipt(receiptFixture(['2 zero-shot lines were skipped']), ui);
 
     expect(ui.showToast).not.toHaveBeenCalled();
     expect(ui.openDialog).toHaveBeenCalledWith('import-receipt', {
-      receipt: expect.objectContaining({ warnings: ['2 zero-shot sections were skipped'] }),
+      receipt: expect.objectContaining({ warnings: ['2 zero-shot lines were skipped'] }),
     });
   });
 
-  it('keeps the modal for a receipt whose only news is a lost section (#814)', () => {
+  it('keeps the modal for a receipt whose only news is a lost line (#814)', () => {
     const ui = mockUi();
     const lost: ImportReceipt = {
       ...receiptFixture(),
-      section_problems: ['Section "A" was not imported: Shot 2 has zero length'],
+      line_problems: ['Line "A" was not imported: Shot A: 1 \u2192 2 has zero length'],
     };
 
     presentImportReceipt(lost, ui);
@@ -347,7 +329,7 @@ describe('presentImportReceipt (#411/#420)', () => {
 
   it('keeps the modal for a zero-count receipt even with no warnings (#442)', () => {
     const ui = mockUi();
-    const empty: ImportReceipt = { ...receiptFixture(), sections_imported: 0, shot_count: 0 };
+    const empty: ImportReceipt = { ...receiptFixture(), lines_imported: 0, shot_count: 0 };
 
     presentImportReceipt(empty, ui);
 
@@ -355,15 +337,15 @@ describe('presentImportReceipt (#411/#420)', () => {
     expect(ui.openDialog).toHaveBeenCalledWith('import-receipt', { receipt: empty });
   });
 
-  it('keeps the modal when sections_imported is zero even if shot_count disagrees (#442)', () => {
-    // shot_count is summed from the sections the import ATTEMPTED
-    // (command_import.rs), sections_imported from what actually landed - they
+  it('keeps the modal when lines_imported is zero even if shot_count disagrees (#442)', () => {
+    // shot_count is summed from the lines the import ATTEMPTED
+    // (command_import.rs), lines_imported from what actually landed - they
     // only agree today because the import loop is all-or-nothing. Pin the
-    // guard on sections_imported alone so a future partial-drop path can't
+    // guard on lines_imported alone so a future partial-drop path can't
     // slip a "nothing landed" receipt through as a toast just because
     // shot_count is stale/nonzero.
     const ui = mockUi();
-    const disagreeing: ImportReceipt = { ...receiptFixture(), sections_imported: 0, shot_count: 40 };
+    const disagreeing: ImportReceipt = { ...receiptFixture(), lines_imported: 0, shot_count: 40 };
 
     presentImportReceipt(disagreeing, ui);
 
@@ -414,7 +396,7 @@ describe('presentImportReceipt (#411/#420)', () => {
     // form is driven by `unanchoredCount` (item 5).
     const withInfo: ImportReceiptWithUnanchoredCount = {
       ...receiptFixture(),
-      info: ['1 section is not connected to a zero datum'],
+      info: ['1 line is not connected to a zero datum'],
       unanchoredCount: 1,
     };
 
@@ -428,26 +410,55 @@ describe('presentImportReceipt (#411/#420)', () => {
     const ui = mockUi();
     const withInfo: ImportReceiptWithUnanchoredCount = {
       ...receiptFixture(),
-      info: ['3 sections are not connected to a zero datum'],
+      info: ['3 lines are not connected to a zero datum'],
       unanchoredCount: 3,
     };
 
     presentImportReceipt(withInfo, ui);
 
     const [message] = ui.showToast.mock.calls[0] as [string, string, string];
-    expect(message).toContain('3 sections unanchored');
-    expect(message).not.toContain('3 sections are not connected to a zero datum');
+    expect(message).toContain('3 lines unanchored');
+    expect(message).not.toContain('3 lines are not connected to a zero datum');
   });
 
-  it('the modal path (ImportReceiptDialog via importReceiptSummaryParts) still gets the full sentence', () => {
+  it('importReceiptSummaryParts returns counts only and never mixes info notes into the summary', () => {
     const withInfo: ImportReceipt = {
       ...receiptFixture(['triggers the modal']),
-      info: ['3 sections are not connected to a zero datum'],
+      closures_requested: 2,
+      closures_created: 2,
+      info: [
+        '3 lines are not connected to a zero datum',
+        'Station A1 kept name A1',
+      ],
     };
 
     const parts = importReceiptSummaryParts(withInfo, i18n.t);
 
-    expect(parts).toContain('3 sections are not connected to a zero datum');
+    expect(parts).toEqual(['2 lines', '40 shots', '2 loops reconstructed']);
+    expect(parts).not.toContain('3 lines are not connected to a zero datum');
+    expect(parts).not.toContain('Station A1 kept name A1');
+  });
+
+  it('partitionImportReceiptNotes separates backend overflow sentinels from display items', () => {
+    expect(partitionImportReceiptNotes(undefined)).toEqual({
+      items: [],
+      overflowCount: 0,
+      totalCount: 0,
+    });
+    expect(
+      partitionImportReceiptNotes(['note 1', 'note 2', '... and 11 more notes']),
+    ).toEqual({
+      items: ['note 1', 'note 2'],
+      overflowCount: 11,
+      totalCount: 13,
+    });
+    expect(
+      partitionImportReceiptNotes(['note 1', '... and 1 more note', '... and 3 more notes']),
+    ).toEqual({
+      items: ['note 1'],
+      overflowCount: 4,
+      totalCount: 5,
+    });
   });
 });
 
@@ -463,13 +474,13 @@ describe('finishImportWithoutOrphanSuggestions (#446)', () => {
     await finishImportWithoutOrphanSuggestions('tml-import', ui, [1, 2], receiptFixture());
 
     expect(invokeIpcMock).toHaveBeenCalledWith(
-      'count_unanchored_sections',
-      { newlyImportedSectionIds: [1, 2] },
+      'count_unanchored_lines',
+      { newlyImportedLineIds: [1, 2] },
       expect.anything(),
     );
     expect(ui.showToast).toHaveBeenCalledTimes(1);
     const [message] = ui.showToast.mock.calls[0] as [string, string, string];
-    expect(message).toContain('2 sections unanchored');
+    expect(message).toContain('2 lines unanchored');
   });
 
   it('leaves the receipt untouched when the count is 0', async () => {
@@ -534,7 +545,7 @@ describe('finishImportWithoutOrphanSuggestions (#446)', () => {
     expect(ui.closeDialog).toHaveBeenCalled();
   });
 
-  it('routes through the dialog path when the resulting receipt also carries a warning', async () => {
+  it('routes through the dialog path and prepends the unanchored notice ahead of existing info notes', async () => {
     invokeIpcMock.mockResolvedValue(1);
     const ui = mockUi();
 
@@ -542,7 +553,10 @@ describe('finishImportWithoutOrphanSuggestions (#446)', () => {
       'tml-import',
       ui,
       [1],
-      receiptFixture(['1 shot skipped']),
+      {
+        ...receiptFixture(['1 shot skipped']),
+        info: ['Loop note 1', '... and 4 more notes'],
+      },
     );
 
     expect(ui.showToast).not.toHaveBeenCalled();
@@ -550,7 +564,11 @@ describe('finishImportWithoutOrphanSuggestions (#446)', () => {
       'import-receipt',
       expect.objectContaining({
         receipt: expect.objectContaining({
-          info: ['1 section is not connected to a zero datum'],
+          info: [
+            '1 line is not connected to a zero datum',
+            'Loop note 1',
+            '... and 4 more notes',
+          ],
         }),
       }),
     );
@@ -601,6 +619,24 @@ describe('surfaceImportFailure', () => {
       message: 'Bad azimuth on shot 3',
     });
   });
+
+  // #840 S9: the store has said it (the divergence prompt or the read-only toast),
+  // and the prompt lives in the dialog slot an error window would take.
+  it.each(['EDIT_REVERIFY_DIVERGED: lock lost', 'EDIT_DISABLED: read-only', `${READ_ONLY_FILE}: newer`])(
+    'a refused edit (%s) closes the import and opens no error dialog',
+    (error) => {
+      const ui = mockUi();
+      useUIStore.setState({ activeDialog: 'tml-import' });
+      surfaceImportFailure('tml-import', ui, { phase: 'command', error });
+      expect(ui.closeDialog).toHaveBeenCalledTimes(1);
+      expect(ui.openDialog).not.toHaveBeenCalled();
+
+      useUIStore.setState({ activeDialog: 'speleodb-divergence' });
+      surfaceImportFailure('tml-import', ui, { phase: 'command', error });
+      expect(ui.closeDialog).toHaveBeenCalledTimes(1);
+      useUIStore.setState({ activeDialog: null });
+    },
+  );
 
   it('transport failure: skips the shared exit sequence (no complete, no view switch)', () => {
     const ui = mockUi();
@@ -664,5 +700,110 @@ describe('import-context lifetime', () => {
     surfaceImportFailure('tml-import', mockUi(), failure);
 
     expect(useUIStore.getState().importContext).toBeNull();
+  });
+});
+
+describe('surfaceCommandFailure rename and external-modification conflicts', () => {
+  beforeEach(() => {
+    useUIStore.setState({ activeDialog: null, dialogData: {}, toasts: [] } as never);
+  });
+
+  it.each([
+    ['modified', `${EXTERNALLY_MODIFIED}: /caves/Demo.stalx was changed by another program`],
+    ['missing', `${EXTERNALLY_MODIFIED}: ${FILE_MISSING}: /caves/Demo.stalx was moved or deleted`],
+    ['exists', `${EXTERNALLY_MODIFIED}: ${FILE_EXISTS}: /caves/Demo.stalx already exists`],
+  ])('opens save-conflict dialog when renaming the open project hits %s', (_label, error) => {
+    surfaceCommandFailure(error, {
+      command: 'set_project_name_for_path',
+      args: { path: '/caves/Demo.stalx', name: 'Renamed' },
+      openPath: '/caves/Demo.stalx',
+    });
+
+    const ui = useUIStore.getState();
+    expect(ui.activeDialog).toBe('save-conflict');
+    expect(ui.dialogData).toEqual({ error, refreshRecents: true });
+    expect(ui.toasts).toHaveLength(0);
+  });
+
+  it.each([
+    ['modified', `${EXTERNALLY_MODIFIED}: /caves/Closed.stalx was changed by another program`, i18n.t('globalView.metadata.renameConflict.changed')],
+    ['missing', `${EXTERNALLY_MODIFIED}: ${FILE_MISSING}: /caves/Closed.stalx was moved or deleted`, i18n.t('globalView.metadata.renameConflict.missing')],
+    ['exists', `${EXTERNALLY_MODIFIED}: ${FILE_EXISTS}: /caves/Closed.stalx already exists`, i18n.t('globalView.metadata.renameConflict.exists')],
+  ])('shows a friendly code-stripped toast (never save-conflict) when renaming a closed project hits %s', (_label, error, expectedMessage) => {
+    surfaceCommandFailure(error, {
+      command: 'set_project_name_for_path',
+      args: { path: '/caves/Closed.stalx', name: 'Renamed' },
+      openPath: '/caves/DifferentOpen.stalx',
+    });
+
+    const ui = useUIStore.getState();
+    expect(ui.activeDialog).toBeNull();
+    expect(ui.toasts).toHaveLength(1);
+    expect(ui.toasts[0]?.message).toBe(expectedMessage);
+    expect(ui.toasts[0]?.message).not.toContain(EXTERNALLY_MODIFIED);
+    expect(ui.toasts[0]?.message).not.toContain(FILE_MISSING);
+    expect(ui.toasts[0]?.message).not.toContain(FILE_EXISTS);
+  });
+
+  it('also shows the closed-project toast when no project is open', () => {
+    const error = `${EXTERNALLY_MODIFIED}: /caves/Closed.stalx was changed by another program`;
+    surfaceCommandFailure(error, {
+      command: 'set_project_name_for_path',
+      args: { path: '/caves/Closed.stalx', name: 'Renamed' },
+      openPath: null,
+    });
+
+    const ui = useUIStore.getState();
+    expect(ui.activeDialog).toBeNull();
+    expect(ui.toasts).toHaveLength(1);
+    expect(ui.toasts[0]?.message).toBe(i18n.t('globalView.metadata.renameConflict.changed'));
+  });
+
+  it('does not open save-conflict when a project switch happened mid-rename', () => {
+    const error = `${EXTERNALLY_MODIFIED}: /caves/Demo.stalx was changed by another program`;
+    surfaceCommandFailure(error, {
+      command: 'set_project_name_for_path',
+      args: { path: '/caves/Demo.stalx', name: 'Renamed' },
+      openPath: '/caves/Demo.stalx',
+      projectSwitched: true,
+    });
+
+    const ui = useUIStore.getState();
+    expect(ui.activeDialog).toBeNull();
+    expect(ui.toasts).toHaveLength(1);
+    expect(ui.toasts[0]?.message).toBe(i18n.t('globalView.metadata.renameConflict.changed'));
+  });
+
+  it('drops stale or orphaned non-rename external-modification errors without showing rename wording', () => {
+    const error = `${EXTERNALLY_MODIFIED}: /caves/Demo.stalx was changed by another program`;
+    surfaceCommandFailure(error, {
+      command: 'set_display_setting',
+      args: { key: 'grid', value: 'true' },
+      openPath: null,
+    });
+    surfaceCommandFailure(error, {
+      command: 'set_display_setting',
+      args: { key: 'grid', value: 'true' },
+      openPath: '/caves/Demo.stalx',
+      projectSwitched: true,
+    });
+
+    const ui = useUIStore.getState();
+    expect(ui.activeDialog).toBeNull();
+    expect(ui.toasts).toHaveLength(0);
+  });
+
+  it('matches Windows verbatim UNC openPath against plain UNC rename path', () => {
+    const error = `${EXTERNALLY_MODIFIED}: \\\\server\\share\\cave.stalx was changed by another program`;
+    surfaceCommandFailure(error, {
+      command: 'set_project_name_for_path',
+      args: { path: '\\\\server\\share\\cave.stalx', name: 'Renamed' },
+      openPath: '\\\\?\\UNC\\server\\share\\cave.stalx',
+    });
+
+    const ui = useUIStore.getState();
+    expect(ui.activeDialog).toBe('save-conflict');
+    expect(ui.dialogData).toEqual({ error, refreshRecents: true });
+    expect(ui.toasts).toHaveLength(0);
   });
 });

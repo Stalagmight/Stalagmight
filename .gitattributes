@@ -1,0 +1,6 @@
+# Rust source checks, generated IPC comparisons and the format example read
+# these files verbatim, including on Windows with core.autocrlf enabled.
+*.rs text eol=lf
+src/types/ipc/*.ts text eol=lf
+docs/file-format.md text eol=lf
+*.sh text eol=lf
