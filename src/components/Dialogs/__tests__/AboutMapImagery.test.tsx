@@ -106,13 +106,13 @@ describe('AboutMapImagery', () => {
   it('names the provider in use and links its credit', async () => {
     render(<AboutMapImagery />);
     expect(await screen.findByTestId('about-imagery-provider')).toHaveTextContent('Mapbox Satellite');
-    const links = await screen.findAllByTestId('about-imagery-source-link');
+    const links = await screen.findAllByTestId(/^about-imagery-source-link-/);
     expect(links.map((a) => a.getAttribute('href'))).toEqual(MAPBOX_LINKS.map((l) => l.url));
   });
 
   it('opens a credit link in the browser rather than navigating the app', async () => {
     render(<AboutMapImagery />);
-    const [first] = await screen.findAllByTestId('about-imagery-source-link');
+    const [first] = await screen.findAllByTestId(/^about-imagery-source-link-/);
     fireEvent.click(first as HTMLElement);
     expect(openUrl).toHaveBeenCalledWith('https://www.mapbox.com/about/maps');
   });

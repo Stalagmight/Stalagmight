@@ -259,7 +259,7 @@ pub fn get_attribution(provider: &TileProvider) -> TileAttribution {
         Ok(text) => {
             if let Ok(mut guard) = cache().lock() {
                 guard.insert(
-                    cache_key.clone(),
+                    cache_key,
                     CacheEntry::Live {
                         text: text.clone(),
                         fetched_at: Instant::now(),

@@ -469,7 +469,7 @@ describe('MapAttribution', () => {
     it('is the default, and shows the Mapbox logo beside the linked credit', async () => {
       render(<MapAttribution visible />);
       expect(await screen.findByTestId('map-attribution-logo')).toHaveAttribute('aria-label', 'Mapbox');
-      const links = screen.getAllByTestId('map-attribution-link');
+      const links = screen.getAllByTestId(/^map-attribution-link-/);
       expect(links.map((a) => a.textContent)).toEqual(MAPBOX_LINKS.map((l) => l.label));
       expect(invokeIpc).toHaveBeenCalledWith('get_tile_attribution', { provider: 'mapbox' }, expect.anything());
     });
@@ -478,14 +478,14 @@ describe('MapAttribution', () => {
       invokeIpc.mockRejectedValue(new Error('offline'));
       render(<MapAttribution visible />);
       expect(screen.getByTestId('map-attribution-logo')).toBeInTheDocument();
-      expect(screen.getAllByTestId('map-attribution-link')).toHaveLength(4);
+      expect(screen.getAllByTestId(/^map-attribution-link-/)).toHaveLength(4);
       await waitFor(() => expect(invokeIpc).toHaveBeenCalled());
     });
 
     it('opens a credit link in the browser instead of navigating the app', async () => {
       const user = userEvent.setup();
       render(<MapAttribution visible />);
-      const [first] = await screen.findAllByTestId('map-attribution-link');
+      const [first] = await screen.findAllByTestId(/^map-attribution-link-/);
       await user.click(first as HTMLElement);
       expect(openUrl).toHaveBeenCalledWith('https://www.mapbox.com/about/maps');
       await user.click(screen.getByTestId('map-attribution-logo'));

@@ -8,6 +8,7 @@ import { useUIStore } from '../../store/uiStore';
 import { DEFAULT_PROVIDER, type ProviderProblem } from '../../utils/mapProviders';
 import type { AttributionLink } from '../../types/tile';
 import mapboxLogoUrl from '../../assets/mapbox-logo.svg';
+import { testIdPart } from '../../utils/testId';
 
 /**
  * Below this host width the credit cannot fit on the bottom edge, so the
@@ -101,7 +102,7 @@ function CreditText({ text, links, linkClassName }: { text: string; links: reado
           href={link.url}
           onClick={(e) => openLink(e, link.url)}
           className={`pointer-events-auto hover:underline ${linkClassName ?? ''}`}
-          data-testid="map-attribution-link"
+          data-testid={`map-attribution-link-${testIdPart(link.url)}`}
         >
           {link.label}
         </a>

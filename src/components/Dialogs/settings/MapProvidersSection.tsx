@@ -103,7 +103,7 @@ export function MapProvidersSection({
           return (
             <li key={p.id} className="flex items-center gap-2 px-3 py-2" data-testid={`map-provider-row-${p.id}`}>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm text-text-primary" data-testid="map-provider-row-name">{p.name}</p>
+                <p className="truncate text-sm text-text-primary" data-testid={`map-provider-row-name-${p.id}`}>{p.name}</p>
                 <p className="truncate text-xs text-text-secondary font-mono">{providerHost(p.url_template)}</p>
               </div>
               {problem && (

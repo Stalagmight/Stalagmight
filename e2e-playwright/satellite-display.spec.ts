@@ -276,7 +276,7 @@ test.describe('Satellite Display', () => {
       await expect(page.getByTestId('about-dialog')).toBeVisible({ timeout: 5000 });
 
       await expect(page.getByTestId('about-imagery-provider')).toHaveText('Mapbox Satellite');
-      const links = page.getByTestId('about-imagery-source-link');
+      const links = page.getByTestId(/^about-imagery-source-link-/);
       await expect(links.first()).toHaveText('© Mapbox');
       await expect(links.first()).toHaveAttribute('href', 'https://www.mapbox.com/about/maps');
     });

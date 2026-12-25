@@ -9,6 +9,7 @@
 //! lookup always takes that list: [`resolve`].
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -327,7 +328,9 @@ pub fn from_custom(entry: &CustomTileProviderConfig) -> TileProvider {
         content_type_hint: "image/jpeg".to_string(),
         tilemap_url_template: entry.tilemap_url_template.clone(),
         custom: true,
-        problem: entry.problem().map(|p| p.code()),
+        problem: entry
+            .problem()
+            .map(crate::config::CustomProviderProblem::code),
     }
 }
 
@@ -380,7 +383,8 @@ fn percent_encode(text: &str) -> String {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
             out.push(char::from(byte));
         } else {
-            out.push_str(&format!("%{byte:02X}"));
+            // Writing to a String cannot fail.
+            let _ = write!(out, "%{byte:02X}");
         }
     }
     out
@@ -465,15 +469,12 @@ mod tests {
     #[test]
     fn mapbox_availability_follows_the_build_token() {
         let p = builtin("mapbox").unwrap();
-        match mapbox_access_token() {
-            Some(_) => {
-                assert!(p.available());
-                assert!(p.api_key.is_some());
-            }
-            None => {
-                assert!(!p.available());
-                assert_eq!(p.problem, Some("no_token"));
-            }
+        if mapbox_access_token().is_some() {
+            assert!(p.available());
+            assert!(p.api_key.is_some());
+        } else {
+            assert!(!p.available());
+            assert_eq!(p.problem, Some("no_token"));
         }
     }
 

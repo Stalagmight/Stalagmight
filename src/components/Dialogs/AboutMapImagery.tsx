@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { useTileAttribution } from '../../hooks/useTileAttribution';
 import { useSatelliteImagery } from '../../hooks/useSatelliteImagery';
+import { testIdPart } from '../../utils/testId';
 
 /** Open a link in the system browser; the webview would navigate the app itself. */
 function openExternal(event: MouseEvent<HTMLAnchorElement>, url: string) {
@@ -67,7 +68,7 @@ export function AboutMapImagery({ provider }: { provider?: string }) {
               href={link.url}
               className="hover:underline"
               onClick={(e) => openExternal(e, link.url)}
-              data-testid="about-imagery-source-link"
+              data-testid={`about-imagery-source-link-${testIdPart(link.url)}`}
             >
               {link.label}
             </a>

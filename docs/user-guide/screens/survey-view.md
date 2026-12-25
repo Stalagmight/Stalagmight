@@ -119,5 +119,5 @@ SpeleoDB project**.
   **Undo**, and **Redo** say why the same way. Some projects from a newer
   version cannot be opened at all until you update Stalagmight.
 - A project without data opens the map on the default location from Settings.
-- Satellite imagery by Esri.
+- Satellite imagery by Mapbox, or by a provider you add in **Settings > Map > Imagery providers**. When no provider can be used, the map says **Satellite imagery unavailable**; click it to open those settings.
 - Shortcuts can be changed in Settings. On macOS, use `Cmd` for `Ctrl`.

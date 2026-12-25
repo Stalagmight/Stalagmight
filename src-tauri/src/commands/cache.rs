@@ -424,10 +424,10 @@ where
     // The same cleaning a save applies, so the test checks what would be saved.
     let mut cleaned = vec![entry.clone()];
     crate::config::normalize_custom_providers(&mut cleaned);
-    let provider = cleaned
-        .first()
-        .map(crate::tile_providers::from_custom)
-        .unwrap_or_else(|| crate::tile_providers::from_custom(entry));
+    let provider = cleaned.first().map_or_else(
+        || crate::tile_providers::from_custom(entry),
+        crate::tile_providers::from_custom,
+    );
     let z = TEST_TILE_ZOOM.clamp(provider.min_zoom, provider.max_zoom.max(provider.min_zoom));
     let (x, y) = tile_for_point(latitude, longitude, z);
     let result = |ok: bool, code: &str, status: Option<u16>| TileProviderTestResult {
@@ -578,9 +578,12 @@ mod tests {
     #[test]
     fn a_provider_test_reports_an_incomplete_entry_without_fetching() {
         let entry = test_entry("https://t.example.com/{z}/{x}");
+        let fetched = std::cell::Cell::new(false);
         let result = test_tile_provider_with_fetcher(&entry, 0.0, 0.0, |_, _, _, _| {
-            panic!("an incomplete entry must not be fetched")
+            fetched.set(true);
+            Err(crate::TileFetchError::for_test(Some(500)))
         });
+        assert!(!fetched.get(), "an incomplete entry must not be fetched");
         assert!(!result.ok);
         assert_eq!(result.code, "missing_placeholders");
     }

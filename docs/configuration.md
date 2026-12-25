@@ -161,7 +161,7 @@ max_reference_shots = 5             # Maximum reference shots to try from each l
 # max_depth_error, max_length_error_*) are in `src-tauri/crates/models/src/config/mod.rs`.
 
 [map]
-satellite_provider = "esri"         # Tile provider (selects from backend registry via get_tile_providers IPC)
+satellite_provider = "mapbox"       # Imagery provider: "mapbox" (built in) or a custom provider's id
 satellite_enabled = true            # Show satellite imagery
 # GPS origin for coordinate alignment (required for satellite tiles)
 satellite_gps_origin = { latitude = 24.55, longitude = -81.78 }
@@ -169,6 +169,18 @@ zoom_default = 15                   # Currently unread - the map always opens at
 zoom_min = 0                        # Zoom range clamp
 zoom_max = 22
 zoom_step = 1.0                     # Zoom delta per +/- keypress
+
+# User-defined imagery providers (Settings > Map > Imagery providers), one table
+# each. Full schema, rules and the Mapbox token: docs/map-providers.md.
+# [[map.custom_providers]]
+# id = "custom-0a1b2c3d"
+# name = "Agency orthophotos"
+# url_template = "https://tiles.example.com/{z}/{x}/{y}.jpg?key={api_key}"
+# api_key = "<your_api_key_here>"
+# attribution = "© Agency"
+# tile_size = 256
+# min_zoom = 0
+# max_zoom = 19
 
 [map.controls]
 show_navigation_tools = false       # Put the Pan/Zoom tools back on the toolbar, with their P/Z shortcuts
@@ -194,7 +206,7 @@ tile_cache_enabled = true           # The one on/off switch for tile caching
 tile_cache_max_mb = 500             # Maximum cache size in MB
 tile_ttl_days = 30                  # Default retention: days a tile stays on disk
 # Per-provider retention override; omit to use tile_ttl_days.
-# [cache.providers.esri]
+# [cache.providers.mapbox]
 # ttl_days = 7
 #
 # Imagery is never stored for offline use, or for any purpose of our own. These
@@ -211,14 +223,14 @@ tile_ttl_days = 30                  # Default retention: days a tile stays on di
 #
 # TTL is RETENTION - how long a tile is kept at all. It is NOT how long a tile
 # may be served as current: that is separately capped by the provider's own
-# `Cache-Control: max-age` (Esri sends `max-age=86400`), recorded per tile when
+# `Cache-Control: max-age` (Mapbox sends `max-age=43200`), recorded per tile when
 # it is cached. Raising ttl_days therefore only lengthens how long a stored copy
 # remains available to answer a request the network could not; it can never make
 # the app show stale imagery as though it were fresh.
 #
 # Past max-age the tile is REVALIDATED, not re-downloaded: the request carries
-# the stored ETag as If-None-Match, and Esri answers an unchanged tile with
-# `304 Not Modified` and no body (~20 KB saved per tile over real imagery).
+# the stored ETag as If-None-Match, and the provider answers an unchanged tile
+# with `304 Not Modified` and no body (tens of KB saved per tile of imagery).
 # A 304 re-stamps the tile as current, so a slow-changing basemap costs one
 # body-less round trip per tile per day rather than a full re-fetch. The stored
 # copy is only served without asking when the network call fails outright -
@@ -240,7 +252,7 @@ tile_ttl_days = 30                  # Default retention: days a tile stays on di
 #
 # `max-age` is counted from when the ORIGIN made the response, not from when we
 # received it, so any `Age` the response carries is subtracted before the
-# deadline is recorded. Esri is behind CloudFront and does send it; without this
+# deadline is recorded. A CDN-fronted provider does send it; without this
 # a tile with an hour of its grant left would be treated as fresh for a further
 # day.
 #

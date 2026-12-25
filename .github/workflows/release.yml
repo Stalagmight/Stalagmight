@@ -267,6 +267,16 @@ jobs:
           else
             CFG=$(jq -cn --argjson bundle "$BUNDLE_CFG" '{bundle: $bundle}')
           fi
+          # The Mapbox access token is compiled in (option_env!), so the same
+          # presence rule applies: export it only when the secret is non-empty.
+          # Without it the build succeeds and Mapbox Satellite is listed as
+          # unavailable; users can still add their own imagery provider.
+          if [ -n "${MAPBOX_ACCESS_TOKEN_SECRET:-}" ]; then
+            export MAPBOX_ACCESS_TOKEN="$MAPBOX_ACCESS_TOKEN_SECRET"
+          else
+            unset MAPBOX_ACCESS_TOKEN
+            echo "::warning::MAPBOX_ACCESS_TOKEN secret not set - building without Mapbox Satellite imagery (see docs/map-providers.md)."
+          fi
           if [ -n "$TELEMETRY_ENDPOINT" ]; then
             pnpm tauri build --config "$CFG" -- --features telemetry
           else
@@ -280,6 +290,9 @@ jobs:
           CHANNEL_PRERELEASE: ${{ needs.verify.outputs.prerelease }}
           CHANNEL_NAME: ${{ needs.verify.outputs.channel }}
           TELEMETRY_ENDPOINT: ${{ secrets.TELEMETRY_ENDPOINT }}
+          # A Mapbox PUBLIC token (pk.); a secret sk. token fails the build.
+          # Staged like the APPLE_* names: exported only when non-empty.
+          MAPBOX_ACCESS_TOKEN_SECRET: ${{ secrets.MAPBOX_ACCESS_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Apple credentials are optional (empty on a fork, or until they are
