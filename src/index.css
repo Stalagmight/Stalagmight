@@ -1740,7 +1740,7 @@ button.sh-apill {
    shrinks to an ellipsis long before the name does, so the station's name
    and its Station ID stay in the pill. */
 .sh-lpill-ctx {
-  flex: 0 1000 auto;
+  flex: 0 100000 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1753,6 +1753,23 @@ button.sh-apill {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* A single-colour shot pill's two endpoints share the space left after the
+   leading dot and optional context: a short endpoint stays intact and two
+   long endpoints split the text budget evenly instead of clipping the to-end. */
+.sh-lpill-shot {
+  display: inline-flex;
+  align-items: baseline;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.sh-lpill-shot-end {
+  flex: 1 1 0px;
+  max-width: max-content;
+}
+.sh-lpill-shot-arrow {
+  flex: none;
+  padding: 0 0.28em;
 }
 /* A two-tone shot pill (RS-OWNERSHIP): the pill itself paints nothing and
    each segment is painted in its own line's colours (custom properties set
@@ -1772,6 +1789,19 @@ button.sh-apill {
   border-color: transparent;
   border-width: 0;
   background: transparent;
+}
+/* Holds the from, arrow and to segments of a two-tone shot pill so an optional
+   prefix head shrinks first at the pill level, and once space is tight the two
+   station halves split the remaining text budget evenly. */
+.sh-lpill-body {
+  display: inline-flex;
+  align-items: baseline;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.sh-lpill-body--after-head {
+  position: relative;
+  margin-left: -1px;
 }
 .sh-lpill-seg {
   display: inline-flex;
@@ -1794,13 +1824,12 @@ button.sh-apill {
   content: '\200b';
   margin-right: -0.3em;
 }
-.sh-lpill-seg:first-child {
-  flex: 0 1000 auto;
+.sh-lpill-seg--start {
   padding-left: 0.5em;
   border-left-width: 1px;
   border-radius: 9999px 0 0 9999px;
 }
-.sh-lpill-seg:last-child {
+.sh-lpill-seg--end {
   padding-right: 0.6em;
   border-right-width: 1px;
   border-radius: 0 9999px 9999px 0;
@@ -1809,6 +1838,21 @@ button.sh-apill {
   position: relative;
   margin-left: -1px;
 }
+/* A dot-only head never shrinks; only a head carrying an actual line prefix
+   shrinks ahead of the station names, stopping before it crushes the dot. */
+.sh-lpill-seg--head {
+  flex: none;
+}
+.sh-lpill-seg--ctx {
+  flex: 0 100000 auto;
+  min-width: calc(1.4em + 1px);
+}
+.sh-lpill-seg--same-next {
+  padding-right: 0.15em;
+}
+.sh-lpill-seg--ctx.sh-lpill-seg--same-next {
+  min-width: calc(1.25em + 1px);
+}
 /* The arrow is a segment of its own (RS-ARROW): its fill and border run
    from the from half's colour to the to half's, so the cross-fade is
    centred on the arrow, whose padding is the same on both sides. The
@@ -1816,14 +1860,32 @@ button.sh-apill {
    arrow keeps the one-colour pill's spacing and the blend spans the arrow
    and the space around it. The from half sits above the arrow's 1px
    overlap (both are its colour there), so the overlap never covers the
-   last glyph of the from end's name. */
+   last glyph of the from end's name. Each station half's flex-basis and
+   min-width match its non-text chrome (dot, padding, border) while max-width
+   clamps to max-content: a short name stays whole and two long names split
+   the text budget 50/50. */
 .sh-lpill-seg.sh-lpill-seg--to-arrow {
   position: relative;
   z-index: 1;
   padding-right: 0.05em;
+  flex: 1 1 0.35em;
+  min-width: 0.35em;
+  max-width: max-content;
+}
+.sh-lpill-seg.sh-lpill-seg--to-arrow.sh-lpill-seg--same-prev {
+  padding-left: 0.15em;
+  flex-basis: 0.2em;
+  min-width: 0.2em;
+}
+.sh-lpill-seg.sh-lpill-seg--to-arrow.sh-lpill-seg--has-dot {
+  flex-basis: calc(1.45em + 1px);
+  min-width: calc(1.45em + 1px);
 }
 .sh-lpill-seg.sh-lpill-seg--from-arrow {
   padding-left: 0.05em;
+  flex: 1 1 calc(0.65em + 1px);
+  min-width: calc(0.65em + 1px);
+  max-width: max-content;
 }
 .sh-lpill-seg.sh-lpill-seg--arrow {
   flex: none;

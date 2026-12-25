@@ -18,7 +18,7 @@ import { ProjectStatsActions } from './ProjectStatsActions';
 import { AlertCircleIcon, AlertTriangleIcon, CheckCircleIcon, ChevronDownIcon, ChevronRightIcon, LinkOffIcon } from '../common/icons';
 import { DetailLink } from '../common/DetailLink';
 import { EntityBlob } from '../common/EntityBlob';
-import { shotEndMarks } from '../common/shotEndMarks';
+import { shotPillEnds } from '../common/shotEndMarks';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
 import type { Station, Shot, Line, Project, ProjectStats as ProjectStatsType, ClosureRef, LoopClosure, StationRef } from '../../types/project';
 import type { ProjectWarning } from '../../types/commands';
@@ -592,7 +592,7 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
                           setSelection({ type: 'shot', lineId: warning.lineId, shotId: warning.shotId });
                           setDetailPanelTab('details');
                         }}
-                        className="inline align-middle p-0 cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+                        className="inline-flex max-w-full align-middle p-0 cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
                         aria-label={t('detailPanel.warnings.openShotDetails', {
                           shot: labels.shotAt(warning.lineId, warning.shotIndex, true),
                         })}
@@ -601,7 +601,7 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
                         <EntityBlob
                           entity="shot"
                           lineId={warning.lineId}
-                          shotEnds={shotEndMarks(labels, warning.lineId, warning.shotIndex)}
+                          shotEnds={shotPillEnds(labels, warning.lineId, warning.shotIndex)}
                           plain={labels.shotAt(warning.lineId, warning.shotIndex)}
                         >
                           {labels.shotPillAt(warning.lineId, warning.shotIndex)}
@@ -842,8 +842,8 @@ function StationDetail({ station }: { station: Station }) {
             <span className="text-sm text-text-secondary">{t('detailPanel.station.connected')}:</span>
             <div className="mt-1 space-y-1 text-sm">
               {!isFirstStation && (
-                <div className="flex justify-between">
-                  <span className="text-text-secondary">{t('detailPanel.station.previousShot')}:</span>
+                <div className="flex justify-between gap-2">
+                  <span className="shrink-0 text-text-secondary">{t('detailPanel.station.previousShot')}:</span>
                   <DetailLink
                     type="shot"
                     target={{ lineId, position: prevShotPosition }}
@@ -861,8 +861,8 @@ function StationDetail({ station }: { station: Station }) {
                 </div>
               )}
               {!isLastStation && (
-                <div className="flex justify-between">
-                  <span className="text-text-secondary">{t('detailPanel.station.nextShot')}:</span>
+                <div className="flex justify-between gap-2">
+                  <span className="shrink-0 text-text-secondary">{t('detailPanel.station.nextShot')}:</span>
                   <DetailLink
                     type="shot"
                     target={{ lineId, position: nextShotPosition }}

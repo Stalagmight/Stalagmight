@@ -30,7 +30,7 @@ import { CREDIT_COLUMN_KEYS, isCreditColumn } from './dataTableCreditColumns';
 import { useDataTableCredit } from './useDataTableCredit';
 import { buildStationColumns } from './dataTableStationColumns';
 import { commitStationGridEdits, planStationGridEdits } from './stationGridEdits';
-import { shotEndMarks } from '../common/shotEndMarks';
+import { shotPillEnds } from '../common/shotEndMarks';
 import { HEADER_HIDE_GROUPS, STATION_MENU_COLS } from './dataTableColumnGroups';
 import RawTableView from './RawTableView';
 import { DetailLink } from '../common/DetailLink';
@@ -1256,7 +1256,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
           <EntityBlob
             entity="shot"
             lineId={selectedLineId}
-            shotEnds={shotEndMarks(labels, selectedLineId, shotIndex)}
+            shotEnds={shotPillEnds(labels, selectedLineId, shotIndex)}
             plain={labels.shotAt(selectedLineId, shotIndex)}
             className="min-w-0 max-w-full"
           >
