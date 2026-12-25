@@ -548,6 +548,35 @@ fn length_edit(line: LineId, shot_id: ShotId, length: f64) -> Command {
 }
 
 #[test]
+fn data_workspace_station_comment_and_shot_edit_undo_together() {
+    let (state, line) = local_state();
+    let first = shot_ids(&state, line)[0];
+    let before = uuid_lengths(&state, line);
+    let comment = || {
+        let p = project(&state);
+        p.stations[&station_of(&p, line, 1)].comment.clone()
+    };
+    run(
+        &state,
+        Command::Batch {
+            commands: vec![
+                length_edit(line, first, 3.0),
+                Command::SetStationComment {
+                    station_ref: StationRef::new(line, 1),
+                    comment: Some("sump".to_string()),
+                },
+            ],
+            label: None,
+        },
+    );
+    assert_eq!(comment().as_deref(), Some("sump"));
+    assert_ne!(uuid_lengths(&state, line), before);
+    assert!(state.undo().success);
+    assert_eq!(uuid_lengths(&state, line), before);
+    assert_eq!(comment(), None);
+}
+
+#[test]
 fn unwound_pushes_require_an_explicit_backend_acknowledgement() {
     let (state, _, _, _temp) = remote_fixture_editable();
     state.mark_remote_dirty();
