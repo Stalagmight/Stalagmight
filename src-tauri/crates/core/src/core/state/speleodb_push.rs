@@ -796,7 +796,9 @@ impl AppState {
             let _project = self.speleodb_push_project_guard(generation)?;
         }
         let (verified_endpoint, verified_token) = self.speleodb_require_owned_lock_locked(link)?;
-        if verified_endpoint != endpoint || verified_token != token {
+        if !crate::speleodb::auth::same_server(&verified_endpoint, endpoint)
+            || verified_token != token
+        {
             return Err(local_dto(SpeleoDbError::SessionMoved));
         }
 

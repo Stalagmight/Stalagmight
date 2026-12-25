@@ -233,6 +233,20 @@ next open of that project shows "SpeleoDB is unreachable. Opened the last downlo
 copy; it may be out of date." and the copy opens read-only. Never do this against a
 shared or real SpeleoDB server.
 
+### One server, several spellings
+
+Which addresses name one server is a rule of its own ([SpeleoDB.md](SpeleoDB.md),
+Server identity). `speleodb/auth.rs` and `src/utils/__tests__/speleoEndpoint.test.ts`
+run the same table of spellings; change both together.
+`speleodb_offline_open_tests.rs` opens a copy linked under each spelling offline, and
+refuses the copy of another scheme, host, port or path.
+`speleodb_server_identity_tests.rs` covers the release consent, the BASE digest and
+the source check that no comparison uses the text.
+
+By hand, on the proxy above: sign in to `http://localhost:<port>/`, open a project,
+disconnect, sign in to `http://localhost:<port>` (no slash), then lose the replies.
+Opening the project opens the downloaded copy.
+
 ### Un-uploaded work is decided by content
 
 An edit marks the copy un-uploaded at once; the edit itself reaches the file

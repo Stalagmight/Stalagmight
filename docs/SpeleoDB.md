@@ -33,7 +33,8 @@ The home screen uses the same card or table row for downloaded and undownloaded
 SpeleoDB projects. Selecting one never exposes local Project Details, local open,
 or local deletion actions. Opening while signed in always attempts a fresh download.
 Only a download that got no reply at all allows opening an existing cache, whose
-stored project ID and endpoint must match: the connection could not be made
+stored project ID and server must match (the server, however its address is spelled:
+see "Server identity" below): the connection could not be made
 (refused, or the network or host unreachable), the name did not resolve, the time
 ran out, or the connection was closed or reset before the whole reply arrived (no
 reply, a reply head cut short, or a body shorter than its length). The UI announces
@@ -415,6 +416,34 @@ login validates the token by reading its profile. Live tests validate the profil
 for both authentication paths. Saved tokens are managed by the backend and do not
 cross the frontend as profile data. Session generations
 and per-account lock claims continue to guard late responses and account changes.
+
+### Server identity
+
+Two addresses name one SpeleoDB server when `speleodb::auth::same_server` says so;
+no server check should compare or key by an address as text. `no_code_compares_endpoints_as_text`
+catches a direct comparison in the Rust sources; a map key built from an address needs
+`normalize_endpoint`, which no check enforces. The session holds the address typed at the last sign-in,
+while a project's link and a cached copy's owner record hold the one typed at an
+earlier sign-in, so a difference in spelling is ordinary.
+
+- One server: whitespace and invisible characters around the address, trailing
+  slashes, the letter case of the scheme and host, the scheme's default port, a
+  missing `https://`.
+- Another server: a different scheme, host, port or path. The client requests
+  `<address>/api/...`, so `https://host/a` and `https://host/b` are two deployments,
+  and a cloned or restored one can hold the same project id. A path keeps its case.
+
+`src/utils/speleoEndpoint.ts` (`endpointsMatch`, `normalizeEndpoint`) mirrors the
+rule for the UI, and both sides test the same table. The account and the project id
+are always compared as well: a matching server alone never makes a copy or a lock
+this session's. A copy from another server is not listed or opened for this server's
+project of the same id, and Home does not mark that project with the copy's edits
+(`SpeleoLocalProjectState.edits_on_other_server`). The edits still count wherever a
+lock could be released, because two addresses can reach one server (`localhost` and
+`127.0.0.1`), which the rule cannot see. The guard in front of a replace protects the
+copy whatever its server, since both servers' copies of one id share a cache path.
+
+### Transport
 
 HTTPS is required (`speleodb/tls.rs`, `validate_endpoint`). Plain HTTP is allowed
 only to the automatic exceptions, compared as written and without DNS: the exact

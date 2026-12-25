@@ -19,7 +19,8 @@ const CACHE_TTL: Duration = Duration::from_mins(10);
 /// Most listings kept in memory at once (one per project actually asked about).
 const CACHE_CAPACITY: usize = 32;
 
-/// `(endpoint, account email, project id)`: an account switch or another
+/// `(server, account email, project id)`, the server as
+/// [`normalize_endpoint`](crate::speleodb::auth::normalize_endpoint) names it: an account switch or another
 /// server never sees a listing it did not fetch.
 type CacheKey = (String, String, String);
 
@@ -76,7 +77,11 @@ impl AppState {
     ) -> Result<Vec<SpeleoCollaborator>, SpeleoErrorDto> {
         validate_project_id(&project_id).map_err(local_dto)?;
         let (endpoint, token, me) = self.speleodb_active_account().map_err(local_dto)?;
-        let key = (endpoint.clone(), me.to_lowercase(), project_id.clone());
+        let key = (
+            crate::speleodb::auth::normalize_endpoint(&endpoint),
+            me.to_lowercase(),
+            project_id.clone(),
+        );
         if let Some(list) = self.cached_collaborators(&key) {
             return Ok(list);
         }
@@ -222,6 +227,25 @@ mod tests {
                 .speleodb_project_collaborators(PROJECT.to_owned())
                 .unwrap();
             assert_eq!(again, got);
+            assert_eq!(seen.lock().expect("log").len(), calls, "served from memory");
+        });
+    }
+
+    #[test]
+    fn one_server_spelled_two_ways_shares_a_listing() {
+        crate::test_helpers::with_isolated_config(|| {
+            let (url, seen) = server((200, r#"{"permissions":[],"project":{}}"#), names);
+            let by_name = url.replace("127.0.0.1", "localhost");
+            let state = AppState::new().expect("state");
+            sign_in(&state, &by_name);
+            let got = state.speleodb_project_collaborators(PROJECT.to_owned());
+            let calls = seen.lock().expect("log").len();
+            sign_in(
+                &state,
+                &format!("{}/", by_name.replace("localhost", "LOCALHOST")),
+            );
+            let again = state.speleodb_project_collaborators(PROJECT.to_owned());
+            assert_eq!(again.unwrap(), got.unwrap());
             assert_eq!(seen.lock().expect("log").len(), calls, "served from memory");
         });
     }

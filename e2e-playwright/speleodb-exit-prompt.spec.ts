@@ -287,7 +287,7 @@ const summary = (id: string, lockHolder: string | null) => ({
 // reports a lock this run took or kept), so Disconnect hands them back.
 const localState = (unpushed: boolean, claimedHere = true) => ({
   has_local_copy: true, has_unpushed_edits: unpushed, last_edit_at: null, is_open: false, state_unknown: false,
-  lock_claimed_here: claimedHere,
+  lock_claimed_here: claimedHere, edits_on_other_server: false,
 });
 
 test.describe('Sign-out never strands a lock or un-uploaded work', () => {

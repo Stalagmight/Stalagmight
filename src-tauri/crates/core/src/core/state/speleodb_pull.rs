@@ -10,6 +10,7 @@ use super::speleodb_cached::copy_recorded_for_other_account;
 use super::speleodb_revisions::validate_hexsha;
 use super::AppState;
 use crate::persistence::stalx_v2::DecodeOptions;
+use crate::speleodb::auth::same_server;
 use crate::speleodb::contract::{dto_for_error, Endpoint};
 use crate::speleodb::models::SpeleoProjectSummary;
 use crate::speleodb::{
@@ -72,6 +73,8 @@ impl DownloadOptions {
 /// open says what it knows (`newer_on_server`) instead of calling SpeleoDB
 /// unreachable: whether the copy holds that revision or is behind it
 /// (F1-transport-5).
+///
+/// The copy must be this project's, from the server the session is on.
 fn offline_open_result(
     dest: &std::path::Path,
     endpoint: &str,
@@ -91,7 +94,7 @@ fn offline_open_result(
     else {
         return None;
     };
-    if link.project_id != project_id || link.endpoint != endpoint {
+    if link.project_id != project_id || !same_server(&link.endpoint, endpoint) {
         return None;
     }
     let newer_on_server = tip.map(|tip| {
