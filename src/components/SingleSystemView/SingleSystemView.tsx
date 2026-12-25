@@ -666,23 +666,30 @@ export default function SingleSystemView() {
   // clicked to open a dropdown while the filter is live. Keep `grayscale` paired
   // with `pointer-events-none` (or move the dim to an overlay) - don't dim the
   // panel subtree with a filter while leaving it interactive.
-  const dimCls = placementModeActive ? 'pointer-events-none select-none opacity-45 grayscale' : '';
+  //
+  // `inert` is the half that stops the keyboard: a grid cell or a button that
+  // kept the focus would otherwise still take keys during a placement.
+  const shut = useMemo(
+    () => ({
+      className: `h-full ${placementModeActive ? 'pointer-events-none select-none opacity-45 grayscale' : ''}`,
+      ...(placementModeActive ? { inert: '' } : {}),
+    }),
+    [placementModeActive],
+  );
   const lines = project?.lines;
   const sectionsContent = useMemo(
     () =>
       lines ? (
-        <div className={`h-full ${dimCls}`}>
-          <ErrorBoundary panelName="Sections">
-            <SectionsPanel lines={lines} />
-          </ErrorBoundary>
-        </div>
+        <ErrorBoundary panelName="Sections">
+          <SectionsPanel lines={lines} />
+        </ErrorBoundary>
       ) : null,
-    [lines, dimCls],
+    [lines],
   );
   const detailContent = useMemo(
     () => (
       <div
-        className={`h-full ${dimCls}`}
+        {...shut}
         // A programmatic hover-mode reveal (jump-to-warning) arms a timed auto-close
         // that otherwise only cancels on pointer-enter. Treat keyboard focus / typing
         // inside the panel as engagement too (onRegionEnter clears the grace), so a
@@ -701,7 +708,7 @@ export default function SingleSystemView() {
         </ErrorBoundary>
       </div>
     ),
-    [dimCls, revealDetail, appMode],
+    [shut, revealDetail, appMode],
   );
   const dataInner = useMemo(
     () =>
@@ -714,13 +721,13 @@ export default function SingleSystemView() {
           </div>
         ) : null
       ) : lines ? (
-        <div className={`h-full ${dimCls}`}>
+        <div {...shut}>
           <ErrorBoundary panelName="Data Table">
             <DataTable lines={lines} />
           </ErrorBoundary>
         </div>
       ) : null,
-    [appMode, gasOriginChosen, lines, dimCls],
+    [appMode, gasOriginChosen, lines, shut],
   );
 
   // Memoized on `t` (changes only on locale switch): each Dock's `label` and
@@ -780,7 +787,9 @@ export default function SingleSystemView() {
       />
       {/* SpeleoDB status banner (#200 seam) - renders only when the store has a
           banner (push-unconfirmed / concurrent-session); otherwise nothing. */}
-      <SpeleoBanner />
+      <div {...shut} className={shut.className.replace('h-full ', '')}>
+        <SpeleoBanner />
+      </div>
 
       {/* Main content - the `relative` here is the positioning context for the
           side Docks' overlays + tabs. Each Dock renders a flow spacer (the only
@@ -814,7 +823,10 @@ export default function SingleSystemView() {
           suspendSiblingTransition={dataResizing}
           onResizingChange={onSectionsResizing}
         >
-          <LeftWorkspace key={openPath} sections={sectionsContent} />
+          {/* Both tabs: the SpeleoDB one can upload, reload or close the project. */}
+          <div {...shut}>
+            <LeftWorkspace key={openPath} sections={sectionsContent} />
+          </div>
         </Dock>
         </div>
 
@@ -950,6 +962,7 @@ export default function SingleSystemView() {
           status={autoSave.status}
           countdown={autoSave.countdown}
           isDirty={isDirty}
+          retryDisabled={placementModeActive}
           onSave={() => void useProjectStore.getState().saveProject()}
         />
       </footer>

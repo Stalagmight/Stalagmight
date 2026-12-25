@@ -107,8 +107,8 @@ test.describe('Survey people', () => {
     // Place the line where the cursor is (MapCanvas does this on a click).
     await page.evaluate(async () => {
       const ui = (window as unknown as E2EWindow).__E2E_TEST__.uiStore.getState();
-      const placement = ui.confirmPlacement() as { onComplete?: (r: unknown) => Promise<void> } | null;
-      await placement?.onComplete?.({ position: { x: 0, y: 0, z: 0 }, snappedToStation: null });
+      ui.updatePlacementCursor({ x: 0, y: 0, z: 0 });
+      await ui.confirmPlacement();
     });
     await expect.poll(async () => (await firstLine(page).catch(() => null))?.shots[0]?.credit ?? null).toEqual({
       surveyors: [{ name: 'Ann Diver' }, { name: 'Bo Lead' }],

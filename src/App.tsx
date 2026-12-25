@@ -4,7 +4,7 @@ import { useEffect, useCallback, useState, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
 import { useProjectStore } from './store/projectStore';
-import { useUIStore } from './store/uiStore';
+import { isDmpImportUnderWay, useUIStore } from './store/uiStore';
 import { useSpeleoStore } from './store/speleoStore';
 import { useGasPlanStore, selectIsPlanDirty } from './store/gasPlanStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -77,7 +77,8 @@ function App() {
     activeDialog,
     dialogData,
     dmpImportWizardPhase,
-    placementMode,
+    placing,
+    dmpImportUnderWay,
     closeDialog,
     openDialog,
     initPanels,
@@ -89,7 +90,9 @@ function App() {
     activeDialog: s.activeDialog,
     dialogData: s.dialogData,
     dmpImportWizardPhase: s.dmpImportWizardPhase,
-    placementMode: s.placementMode,
+    // Booleans: `placementMode` itself is replaced on every pointer move.
+    placing: s.placementMode !== null,
+    dmpImportUnderWay: isDmpImportUnderWay(s),
     closeDialog: s.closeDialog,
     openDialog: s.openDialog,
     initPanels: s.initPanels,
@@ -177,9 +180,9 @@ function App() {
     if (activeDialog === 'dmp-selection' && dialogData.dmpFile) {
       return true;
     }
-    // Block during the DMP placing wizard - it holds un-finalized, in-memory
-    // imported/placed lines that an OS window-close would otherwise drop (#110).
-    if (activeDialog === 'dmp-import-new' && dialogData.dmpFile) {
+    // Block for the whole DMP wizard, its map placements included - it holds
+    // un-finalized lines that an OS window-close would otherwise drop.
+    if (dmpImportUnderWay) {
       return true;
     }
     // Block during GPX selection/placement dialog
@@ -191,7 +194,7 @@ function App() {
       return true;
     }
     return false;
-  }, [activeDialog, dialogData]);
+  }, [activeDialog, dialogData, dmpImportUnderWay]);
 
   // Guard the app close during an import, OR with unsaved dive-plan edits (#244).
   // The gas store persists across mode switches now, so a dirty (loaded + diverged)
@@ -467,7 +470,7 @@ function App() {
       hasProject: project !== null,
       activeDialog,
       dmpImportWizardPhase,
-      placementModeActive: placementMode !== null,
+      placementModeActive: placing,
       loadingProject: loading.isLoading,
       splashVisible: splashMounted,
       configLoaded: config !== null,
@@ -478,7 +481,7 @@ function App() {
       project !== null,
       activeDialog,
       dmpImportWizardPhase,
-      placementMode !== null,
+      placing,
       loading.isLoading,
       splashMounted,
       config !== null,
@@ -636,7 +639,9 @@ function App() {
                 }
               })();
             }}
-            className="px-3 py-1 rounded bg-accent text-white text-xs"
+            // Mid-placement the project may hold part of an import.
+            disabled={placing}
+            className="px-3 py-1 rounded bg-accent text-white text-xs disabled:opacity-50 disabled:cursor-not-allowed"
             data-testid="autosave-save-button"
           >
             {t('banners.autosave.saveNow')}

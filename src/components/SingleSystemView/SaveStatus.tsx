@@ -16,11 +16,14 @@ export function SaveStatus({
   status,
   countdown,
   isDirty,
+  retryDisabled = false,
   onSave,
 }: {
   status: AutoSaveStatus;
   countdown: number;
   isDirty: boolean;
+  /** A line is being placed: the project may hold part of an import. */
+  retryDisabled?: boolean;
   onSave: () => void;
 }) {
   const { t } = useTranslation();
@@ -75,8 +78,9 @@ export function SaveStatus({
         type="button"
         data-testid="save-status"
         onClick={() => onSave()}
+        disabled={retryDisabled}
         title={t('common.actions.save')}
-        className={`${className} cursor-pointer hover:underline`}
+        className={`${className} ${retryDisabled ? 'cursor-not-allowed' : 'cursor-pointer hover:underline'}`}
       >
         {text}
       </button>

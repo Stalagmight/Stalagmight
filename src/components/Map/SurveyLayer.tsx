@@ -1116,8 +1116,8 @@ export default class SurveyLayer {
    * Both signals are read live rather than pushed in: the ghost is this layer's
    * own (`beginStationDragPreview` / `beginDragPreview` -> `endDragPreview`), and
    * placement mode is uiStore state. Note pointer events precede touch events, so
-   * a placement CONFIRMED by this very touch has already cleared the store by the
-   * time the press is armed; that is what {@link notePlacementConfirmed} bridges,
+   * a placement CONFIRMED by this very touch may have ended by the time the press
+   * is armed; that is what {@link notePlacementConfirmed} bridges,
    * while the store read covers a hold that starts while placement is still armed
    * (a confirm that bailed, or the next line of a multi-line placement).
    */
@@ -1130,9 +1130,9 @@ export default class SurveyLayer {
   }
 
   /**
-   * Called by MapCanvas when a placement confirms (on `pointerdown`). The store
-   * is already cleared by the time this touch's `touchstart` arms the long-press,
-   * so without this stamp a hold that just placed a station would ALSO open the
+   * Called by MapCanvas when a placement confirms (on `pointerdown`). One with
+   * nothing to wait for is over before this touch's `touchstart` arms the
+   * long-press, so without this stamp a hold that just placed a station would ALSO open the
    * context menu over it. The grace window only needs to outlive the
    * pointerdown->touchstart gap (microseconds plus main-thread jitter); it is kept
    * well under the 500ms hold so it can never eat a deliberate later long-press.
@@ -1262,6 +1262,8 @@ export default class SurveyLayer {
    * Same pattern as click handler: stations take priority, uses nearest resolution.
    */
   private handleContextMenu = (e: MapMouseEvent): void => {
+    // A right-click during a placement is MapCanvas's: it cancels it.
+    if (useUIStore.getState().placementMode !== null) return;
     // Same candidate-line gating + SoA resolution as the click handler.
     const { stationLines, shotLines } = this.hitCandidateLines(e.point);
 

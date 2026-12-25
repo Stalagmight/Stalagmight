@@ -260,6 +260,10 @@ export default function DisplayMenu({
   // GPS fix (#741); otherwise the option is disabled (identical geometry).
   const hasClosures = useProjectStore((s) => (s.project ? hasAdjustmentInputs(s.project) : false));
   const hasNames = useProjectStore((s) => hasStationNames(s.surveyData));
+  // The drop point is read off the map, so the map keeps one geometry until the
+  // placement ends (`startPlacementMode` sets which). The other toggles stay.
+  const placing = useUIStore((s) => s.placementMode !== null);
+  const geometryOffReason = placing ? t('displayMenu.geometry.placing') : undefined;
 
   const selectColorMode = (mode: ColorMode) => {
     if (mode === colorMode) return;
@@ -472,6 +476,8 @@ export default function DisplayMenu({
                 <Pill
                   label={t('displayMenu.geometry.measured')}
                   active={geometryMode === 'measured'}
+                  disabled={placing}
+                  title={geometryOffReason ?? ''}
                   onClick={() => setGeometryMode('measured', 'display-menu')}
                   testId="geometry-mode-measured"
                   icon={showIcons ? <LockOpenIcon size={14} /> : undefined}
@@ -479,8 +485,8 @@ export default function DisplayMenu({
                 <Pill
                   label={t('displayMenu.geometry.closureAdjusted')}
                   active={geometryMode === 'closureAdjusted'}
-                  disabled={!hasClosures}
-                  title={!hasClosures ? t('displayMenu.geometry.noClosures') : ''}
+                  disabled={placing || !hasClosures}
+                  title={geometryOffReason ?? (!hasClosures ? t('displayMenu.geometry.noClosures') : '')}
                   onClick={() => setGeometryMode('closureAdjusted', 'display-menu')}
                   testId="geometry-mode-closureAdjusted"
                   icon={showIcons ? <LockIcon size={14} /> : undefined}

@@ -538,12 +538,15 @@ describe('routeOpenedFile - import context (#411)', () => {
   // Both placement exits must clear the signal, or the guard would wedge the
   // router for the rest of the session.
   it.each([
-    ['confirmed', () => useUIStore.getState().confirmPlacement()],
+    ['confirmed', () => {
+      useUIStore.getState().updatePlacementCursor({ x: 0, y: 0, z: 0 });
+      return useUIStore.getState().confirmPlacement();
+    }],
     ['cancelled', () => useUIStore.getState().cancelPlacementMode()],
   ])('routes again once placement is %s', async (_label, endPlacement) => {
     useUIStore.getState().startPlacementMode({} as never, 0);
     useUIStore.getState().closeDialog();
-    endPlacement();
+    await endPlacement();
     expect(useUIStore.getState().placementMode).toBeNull();
 
     await routeOpenedFile('/cave/track.tml');
