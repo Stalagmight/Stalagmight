@@ -367,7 +367,7 @@ fn line_trip(line: &TmlSection) -> Option<Trip<'_>> {
 /// shot (`determine_placement` looks its `from_id` up in the filtered
 /// id -> station index), so cutting after a shot the filter may drop would place
 /// the child at the origin whenever the toggle drops it.
-fn is_station_shot(shot: &TmlShot) -> bool {
+pub(super) fn is_station_shot(shot: &TmlShot) -> bool {
     shot.shot_type != TmlShotType::Closure && !shot.excluded
 }
 

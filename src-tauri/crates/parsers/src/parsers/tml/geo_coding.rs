@@ -5,6 +5,8 @@
 //! coordinates the import dialog offers when the first imported line carries
 //! none of its own.
 
+use std::collections::{HashMap, HashSet};
+
 use super::{RawShot, TmlShotType};
 use crate::models::GpsCoordinates;
 
@@ -13,20 +15,31 @@ use crate::models::GpsCoordinates;
 ///
 /// The reading on the START with the lowest id: Ariane records an entrance's
 /// fix on its START. When no START has one, the lowest-id shot that does.
-/// A position that cannot exist (latitude past the pole, NaN) is used only
-/// when the file has no other, so that the import can still report it.
+/// Rows the import has no use for do not count: a START no shot hangs from,
+/// and a row whose id a later one repeats (`build_lines` keeps the last).
+/// A position that cannot exist (latitude past the pole) is used only when the
+/// file has no other, so that the import can still report it.
 ///
 /// Decided on the shots as the FILE has them, never on the lines built from
 /// them. How a file splits into lines rests on its passage lengths, and the
 /// first reading in line order could change with nothing but the unit those
 /// lengths were written in.
 pub(super) fn pick(raw_shots: &[RawShot]) -> Option<(f64, f64)> {
-    raw_shots
-        .iter()
+    // One row per id, so the ids below are unique and the map's order is moot.
+    let by_id: HashMap<i64, &RawShot> = raw_shots.iter().map(|s| (s.id, s)).collect();
+    let is_start = |s: &RawShot| s.shot_type == TmlShotType::Start;
+    let parents: HashSet<i64> = by_id
+        .values()
+        .filter(|s| !is_start(s))
+        .map(|s| s.from_id)
+        .collect();
+    by_id
+        .values()
         .filter(|s| s.latitude.abs() > f64::EPSILON || s.longitude.abs() > f64::EPSILON)
+        .filter(|s| !is_start(s) || parents.contains(&s.id))
         .min_by_key(|s| {
             let unusable = GpsCoordinates::new(s.latitude, s.longitude, 0.0).is_err();
-            (unusable, s.shot_type != TmlShotType::Start, s.id)
+            (unusable, !is_start(s), s.id)
         })
         .map(|s| (s.latitude, s.longitude))
 }
@@ -37,6 +50,7 @@ pub(super) fn pick(raw_shots: &[RawShot]) -> Option<(f64, f64)> {
     reason = "test module: a failed unwrap is the failure report"
 )]
 mod tests {
+    use crate::models::{AzimuthReference, CorrectionSource};
     use crate::parsers::tml::test_helpers::{parse_synthetic_tmlu, wrap_xml_with};
     use crate::parsers::tml::{convert_tml_to_import_configs, TmlFile};
 
@@ -49,7 +63,10 @@ mod tests {
         azimuth: f64,
         length: f64,
         gps: (f64, f64),
+        date: &'static str,
     }
+
+    const DATE: &str = "2024-06-15";
 
     fn start(id: i64, gps: (f64, f64)) -> Row {
         Row {
@@ -59,6 +76,7 @@ mod tests {
             azimuth: 0.0,
             length: 0.0,
             gps,
+            date: DATE,
         }
     }
 
@@ -70,6 +88,7 @@ mod tests {
             azimuth,
             length,
             gps,
+            date: DATE,
         }
     }
 
@@ -97,7 +116,7 @@ mod tests {
     <Azimut>{}</Azimut><Length>{}</Length><Depth>0.0</Depth><DepthIn>0.0</DepthIn>
     <Inclination>0.0</Inclination>
     <Left>0.0</Left><Right>0.0</Right><Up>0.0</Up><Down>0.0</Down>
-    <Date>2024-06-15</Date><Color>0x8f6112ff</Color><Excluded>false</Excluded>
+    <Date>{}</Date><Color>0x8f6112ff</Color><Excluded>false</Excluded>
     <Latitude>{:?}</Latitude><Longitude>{:?}</Longitude>
 </SurveyData>",
                     r.id,
@@ -105,6 +124,7 @@ mod tests {
                     r.kind,
                     r.azimuth,
                     text(r.length / metres_per_unit),
+                    r.date,
                     r.gps.0,
                     r.gps.1,
                 )
@@ -125,6 +145,12 @@ mod tests {
             .iter()
             .map(|l| l.shots.iter().map(|s| s.id).collect())
             .collect()
+    }
+
+    /// The north reference (declination and its epoch) of each line.
+    fn references(tml: &TmlFile) -> Vec<Option<AzimuthReference>> {
+        let (configs, _, _) = convert_tml_to_import_configs(tml, false, false).unwrap();
+        configs.into_iter().map(|c| c.azimuth_reference).collect()
     }
 
     /// A junction where one passage is 10.0 m and turns, and the other is four
@@ -156,29 +182,64 @@ mod tests {
         let gps = |f: &TmlFile| f.geo_coding.map(|g| (g.latitude, g.longitude));
         assert_eq!(gps(&metres), Some((21.0, -88.0)), "shot 2, the lowest id");
         assert_eq!(gps(&feet), gps(&metres), "the georeference");
-
-        // And so the declination recorded on every line.
-        let references = |f: &TmlFile| {
-            let (configs, _, _) = convert_tml_to_import_configs(f, false, false).unwrap();
-            configs
-                .into_iter()
-                .map(|c| c.azimuth_reference)
-                .collect::<Vec<_>>()
-        };
         assert_eq!(references(&feet), references(&metres));
     }
 
     /// Two decimals of a foot put this junction truly under the limit, so the
-    /// file splits differently - and still has the same georeference.
+    /// file splits differently - and still has the same position and the same
+    /// declination, whichever shot was surveyed first.
     #[test]
-    fn the_georeference_does_not_follow_how_the_file_splits() {
-        let rows = junction_at_the_limit();
-        let (metres, feet) = (file("m", &rows), ariane_feet(&rows));
-        assert_ne!(split(&feet), split(&metres), "setup");
-        for tml in [metres, feet] {
-            let gps = tml.geo_coding.map(|g| (g.latitude, g.longitude));
-            assert_eq!(gps, Some((21.0, -88.0)));
+    fn neither_position_nor_declination_follows_how_the_file_splits() {
+        for (undated, old) in [(&[][..], 3), (&[], 2), (&[1, 2], 5)] {
+            let mut rows = junction_at_the_limit();
+            for row in &mut rows {
+                if undated.contains(&row.id) {
+                    row.date = "";
+                }
+                if row.id == old {
+                    row.date = "1995-03-01";
+                }
+            }
+            let (metres, feet) = (file("m", &rows), ariane_feet(&rows));
+            assert_ne!(split(&feet), split(&metres), "setup");
+            for tml in [&metres, &feet] {
+                let gps = tml.geo_coding.map(|g| (g.latitude, g.longitude));
+                assert_eq!(gps, Some((21.0, -88.0)));
+                for reference in references(tml) {
+                    assert_eq!(
+                        reference.unwrap().source,
+                        CorrectionSource::IgrfAuto { epoch_year: 1995 },
+                        "shot {old}"
+                    );
+                }
+            }
+            assert_eq!(references(&feet), references(&metres), "shot {old}");
         }
+    }
+
+    /// Of two rows with one id the import keeps the last, so its reading counts.
+    #[test]
+    fn a_repeated_id_reads_the_row_the_import_keeps() {
+        let tml = file(
+            "m",
+            &[
+                start(0, (20.0, -87.0)),
+                start(0, (21.0, -88.0)),
+                real(1, 0, 0.0, 5.0, NONE),
+            ],
+        );
+        let gps = tml.geo_coding.map(|g| (g.latitude, g.longitude));
+        assert_eq!(gps, Some((21.0, -88.0)));
+        let first = &tml.lines[0].shots[0];
+        assert_eq!(gps, Some((first.latitude, first.longitude)));
+    }
+
+    #[test]
+    fn a_start_with_no_shots_does_not_count() {
+        let alone = start(0, (30.0, -80.0));
+        let shots = [start(5, NONE), real(6, 5, 0.0, 5.0, (20.0, -87.0))];
+        assert_eq!(picked(&[alone, shots[0], shots[1]]), Some((20.0, -87.0)));
+        assert_eq!(picked(&[alone]), None);
     }
 
     /// The chain that keeps the line's own name is the longest one; two of the

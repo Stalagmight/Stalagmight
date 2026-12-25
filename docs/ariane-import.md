@@ -20,7 +20,7 @@ Both formats use the same XML schema. TML files use long element names (`Azimut`
 - Measurement unit (metric / imperial)
 - Magnetic azimuth flag (parsed, unused)
 - Entrance elevation (parsed, used - see [Limitations](#limitations))
-- GPS reference (latitude, longitude, altitude) - the reading of the START with the lowest ID, or of the lowest-ID shot that has one when no START does (`tml/geo_coding.rs`). Picked from the file's shots, not from the lines built from them, so it is the same however the file splits (#636). An impossible position counts only when the file has no other
+- GPS reference (latitude, longitude, altitude) - the reading of the START with the lowest ID, or of the lowest-ID shot that has one when no START does (`tml/geo_coding.rs`). Picked from the file's shots, not from the lines built from them, so it is the same however the file splits (#636). A START no shot hangs from does not count, and an impossible position counts only when the file has no other
 
 ### Per-line
 
@@ -147,7 +147,7 @@ Placement of every line but the root is still decided by the file's topology: ea
 
 The ROOT is a user choice, taken in the dialog and sent as `root_placement: Option<TmlRootPlacement>` (`None` keeps the pre-#425 behaviour for callers with no user in front of them, e.g. the SpeleoDB adoption path):
 
-- **Use the position in the file** - offered when the root line's own first shot carries non-zero latitude/longitude (what the importer would have picked anyway, now visible), or when the file has a `geo_coding` on some OTHER line, which the importer otherwise ignores entirely.
+- **Use the position in the file** - offered when the root line's own first shot carries non-zero latitude/longitude (what the importer would have picked anyway, now visible), or when the file has a GPS reference at some other station, which otherwise only sets the declination. It is then applied to the start of the root line, and the option says so.
 - **Place at the origin** - what a file with no georeference used to get in silence.
 - **Enter coordinates** - typed latitude/longitude, validated through `GpsCoordinates::new` in the converter, so a NaN or an out-of-range value fails the import rather than landing in a project.
 
@@ -467,7 +467,7 @@ Parsed but dropped:
 
 Structural:
 
-- **A junction close to the 80% limit can split differently in a feet copy.** At a junction the passages with at least 80% of the longest one's length are candidates, and the straightest continues the line (`choose_continuation`, #412). Lengths are compared exactly, to the micrometre (#636), but Ariane writes two decimals, so the feet copy of a metric cave holds lengths up to 1.5 mm off per shot and can land on the other side of the limit. Only the lines and their "(branch N)" names differ, never the shots or the georeference.
+- **A junction close to the 80% limit can split differently in a feet copy.** At a junction the passages with at least 80% of the longest one's length are candidates, and the straightest continues the line (`choose_continuation`, #412). Lengths are compared exactly, to the micrometre (#636), but Ariane writes two decimals, so the feet copy of a metric cave holds lengths up to 1.5 mm off per shot and can land on the other side of the limit. The same goes for which of two almost equally long entrances of one Ariane section comes first, and so is the line the placement applies to. The shots, the file's GPS reference and the declination do not depend on the split.
 - Ariane's shape/cross-section geometry (`Shape`/`SH` elements) is not imported.
 - The `Inclination` field is parsed and normalised to Stalagmight's positive-down pitch on import (`parsers::tml::inclination_to_pitch`), but station coordinates stay depth-based, so pitch never feeds the geometry - see [docs/inclination.md](inclination.md), which is canonical for the sign convention.
-- Only one GPS position is used as the project origin: the first imported line's own, or else the file's GPS reference when the user picks it (see [Placement](#placement-425)). Any other reading is not imported.
+- A GPS reading places a line only from its first shot (or the START before it): the first imported line, and any line not connected to one already imported. The dialog can also apply the file's GPS reference to the first line (see [Placement](#placement-425)). Every other reading is dropped.
