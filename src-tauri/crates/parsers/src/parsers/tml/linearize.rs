@@ -367,7 +367,7 @@ fn line_trip(line: &TmlSection) -> Option<Trip<'_>> {
 /// shot (`determine_placement` looks its `from_id` up in the filtered
 /// id -> station index), so cutting after a shot the filter may drop would place
 /// the child at the origin whenever the toggle drops it.
-fn is_station_shot(shot: &TmlShot) -> bool {
+pub(super) fn is_station_shot(shot: &TmlShot) -> bool {
     shot.shot_type != TmlShotType::Closure && !shot.excluded
 }
 
@@ -994,7 +994,14 @@ fn collect_linear_chain(
 
 /// Fraction of the longest candidate's downstream length a rival must reach
 /// to still count as "comparable", handing the decision to azimuth continuity.
-const COMPARABLE_LENGTH_RATIO: f64 = 0.8;
+///
+/// 80%, as the whole numbers `(4, 5)`: with `downstream_lengths` in whole
+/// micrometres the comparison is exact, so a passage AT the limit is always
+/// in, where `0.8` (which no `f64` holds) left it to rounding.
+const COMPARABLE_LENGTH_RATIO: (f64, f64) = (4.0, 5.0);
+
+/// Micrometres in a metre: the grid `downstream_lengths` adds up on.
+const MICROMETRES_PER_METRE: f64 = 1e6;
 
 /// Decide which successor continues the current chain at a branch point (#412).
 ///
@@ -1002,7 +1009,8 @@ const COMPARABLE_LENGTH_RATIO: f64 = 0.8;
 /// its own "(branch N)" line. The rule is elimination, THEN azimuth - length
 /// never decides on its own:
 /// 1. Eliminate: a candidate below `COMPARABLE_LENGTH_RATIO` (80%) of the
-///    longest downstream length is out. Being longest is not itself a win, so
+///    longest downstream length is out (one AT the limit stays; the lengths
+///    are exact, see `downstream_lengths`). Being longest is not itself a win, so
 ///    a candidate 1% longer than its rival does not take the junction on that
 ///    alone.
 /// 2. Choose among the survivors by azimuth continuity: smallest angular
@@ -1056,7 +1064,8 @@ fn choose_continuation(
         .iter()
         .map(|&id| length_of(id))
         .fold(0.0_f64, f64::max);
-    let threshold = longest * COMPARABLE_LENGTH_RATIO;
+    let (part, whole) = COMPARABLE_LENGTH_RATIO;
+    let threshold = longest * part;
 
     let current_azimuth = shot_by_id.get(&current_id).map(|s| s.azimuth);
     let turn_of = |id: i64| -> f64 {
@@ -1071,7 +1080,7 @@ fn choose_continuation(
 
     let mut best: Option<(i64, f64)> = None;
     for &candidate in candidates {
-        if length_of(candidate) < threshold {
+        if length_of(candidate) * whole < threshold {
             continue;
         }
         // A turn that is not a real angle sorts LAST rather than winning by
@@ -1104,6 +1113,15 @@ fn choose_continuation(
 /// BFS. Children are summed in the pre-sorted successor order, so the f64
 /// accumulation order is fixed and the result is identical across runs and
 /// platforms (IEEE 754 arithmetic is deterministic given a fixed order).
+///
+/// In whole MICROMETRES, not metres (#636). Whole numbers add up exactly in an
+/// `f64` (to 9 million km), so two passages of the same length are equal here
+/// however many shots each has. In metres they differed by the rounding of the
+/// sum, which came out differently for the same lengths written in feet. A
+/// micrometre is far below any tape and holds the six decimals our own export
+/// writes. It does not undo rounding in the FILE: Ariane writes two decimals,
+/// so its feet copy of a metric cave is up to 1.5 mm off per shot, and a
+/// junction that close to the 80% limit can still split differently there.
 ///
 /// EXCLUDED shots count toward the length: segmentation must reflect the
 /// topology the file declares, and the excluded-shots import toggle (applied
@@ -1162,7 +1180,7 @@ fn downstream_lengths(
                     if s.shot_type == TmlShotType::Closure {
                         0.0
                     } else {
-                        s.length
+                        (s.length * MICROMETRES_PER_METRE).round()
                     }
                 });
                 let total = own
