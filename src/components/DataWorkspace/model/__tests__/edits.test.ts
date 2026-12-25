@@ -77,7 +77,7 @@ describe('buildEditCommands', () => {
     ]);
   });
 
-  it('clears a station comment / name with null and skips unchanged values', () => {
+  it('clears a station comment with null and skips unchanged values', () => {
     const plan = buildEditCommands(
       [edit('st:1:2', 'comment', null), edit('st:1:1', 'name', 'A1'), edit('sh:1:101', 'comment', 'Entrance squeeze')],
       ctx,
@@ -88,18 +88,14 @@ describe('buildEditCommands', () => {
     expect(plan.skipped).toEqual([]);
   });
 
-  it('compares a station name as the backend stores it: what only differs in stripped text is no edit', () => {
-    // st:1:1 is named "A1". A bidi override, a trailing tab or surrounding
-    // spaces are all dropped by sanitize_station_name, so none changes it.
-    for (const typed of ['\u202eA1', 'A1\t', '  A1 ', 'A\u200e1']) {
+  it('uses the Survey rename rules and leaves invalid names for backend validation', () => {
+    for (const typed of ['', '  ', 'A1\t', '  A1 ']) {
       expect(buildEditCommands([edit('st:1:1', 'name', typed)], ctx).commands).toEqual([]);
     }
-    // A real change is sent as the backend will store it.
-    expect(buildEditCommands([edit('st:1:1', 'name', 'A\u202e2\n')], ctx).commands).toEqual([
-      { type: 'set_station_name', station_ref: { line_id: 1, station_index: 1 }, name: 'A2' },
+    // Never silently turn an invalid name into a different, valid station name.
+    expect(buildEditCommands([edit('st:1:1', 'name', ' A\u202e2 ')], ctx).commands).toEqual([
+      { type: 'set_station_name', station_ref: { line_id: 1, station_index: 1 }, name: 'A\u202e2' },
     ]);
-    // Release station identities require a non-empty name.
-    expect(buildEditCommands([edit('st:1:1', 'name', '\u202e ')], ctx).commands).toEqual([]);
   });
 
   it('routes credit cells through edit_shot_credit in the same batch', () => {

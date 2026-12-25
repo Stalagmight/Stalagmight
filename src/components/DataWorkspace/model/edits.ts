@@ -16,7 +16,7 @@
  */
 import type { BatchCommand } from '../../../types/commands';
 import type { ShotUpdates } from '../../../types/project';
-import { sanitizeStationName } from '../../../utils/formatters';
+import { stationRenameToSend } from '../../SingleSystemView/dataTableStationColumns';
 import { AZIMUTH_AVG_KEY, PITCH_AVG_KEY, buildShotUpdates, creditEditForCells } from '../../SingleSystemView/dataTableEdits';
 import { DATA_COLUMN_BY_KEY } from '../columnsMeta';
 import type { DataCellEdit, DataColumnDef, DataColumnKey, DataEditPlan, DataModelCtx, ShotRow, StationRow } from '../types';
@@ -146,8 +146,8 @@ function stationCommands(row: StationRow, cells: Map<DataColumnKey, DataCellEdit
   }
   const name = cells.get('name');
   if (name) {
-    const next = typeof name.value === 'string' ? sanitizeStationName(name.value) : null;
-    if (next && next !== ctx.data.stationNames.get(row.g)) {
+    const next = stationRenameToSend(name.value, { name: ctx.data.stationNames.get(row.g) ?? '' });
+    if (next !== null) {
       out.push({ type: 'set_station_name', station_ref, name: next });
     }
   }
