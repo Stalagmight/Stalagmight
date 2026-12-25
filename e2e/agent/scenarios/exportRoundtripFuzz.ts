@@ -58,8 +58,9 @@
  *       surviving duplicate uuid after importing the same file twice.
  *   X7  hostile comments survive a CSV export neutralised, and a TML export
  *       intact.
- *   X8  the modal's options and the panel's do not leak into each other, and
- *       the panel's reset on a project switch.
+ *   X8  the modal's options and the panel's do not leak into each other, the
+ *       panel's reset on a project switch, and a reset starts from
+ *       Settings > Export.
  *   X9  Export mode forces closure-adjusted, read-only geometry and gives the
  *       previous state back.
  *
@@ -157,22 +158,10 @@
  * immediately - the metric would otherwise read `written` on every run and mean
  * nothing.
  *
- * `ExportSettings` CONFIG DEFAULTS ARE INERT, and always were. `ExportConfig`
- * (`src-tauri/src/config/types.rs:1302-1309`) carries `default_image_format`,
- * `default_dpi`, `default_include_satellite`, `default_include_grid` and
- * `default_include_labels`, all settable in the Settings dialog and persisted.
- * NO export path reads any of them: `DEFAULT_IMAGE_OPTIONS`
- * (`src/store/exportStore.ts`) hardcodes its own literals and says it mirrors
- * the backend's `ExportImageOptions::default`, which is a different struct, and
- * `ExportDialog.tsx` never touches `config`. Two of the five have no analogue
- * in `ExportImageOptions` at all (`_include_satellite`, `_include_grid`), and
- * one DISAGREES with the shipped default: the config says
- * `default_include_labels: true` while `show_station_labels` and
- * `show_line_names` both default `false`. Metered as
- * `x8:configDefaultsHonored` (0 or 1) rather than asserted, because "should a
- * settings default seed the export form" is a product question, not a
- * correctness one. Recorded here so the answer is a decision rather than an
- * oversight.
+ * SETTINGS > EXPORT IS WHAT AN EXPORT STARTS WITH. `config.export` carries the
+ * default format, DPI and penetration labels; `exportStore.applySettings` turns
+ * them into `imageDefaults`, which `reset` and the modal both start from. X8c
+ * changes them and asks for them back.
  *
  * ## Findings
  *
@@ -454,6 +443,7 @@ import {
   checkNoDuplicateUuids,
   checkOptionIndependence,
   checkProjectFileSurvived,
+  checkSettingsReachExport,
   checkShotMultiset,
   commentMultisetDelta,
   csvTextViolations,
@@ -468,6 +458,7 @@ import {
   type ExportAttempt,
   type ExportFormat,
   type ExportRoute,
+  type ExportSettingsProbe,
   type ModeSnapshot,
   type OptionSnapshot,
   type PathShape,
@@ -536,7 +527,8 @@ const ROUNDTRIP_PROJECT_NAME = 'export-fuzz-roundtrip';
 const MAX_ROUNDTRIP_EXPORTS = 4;
 /**
  * `DEFAULT_IMAGE_OPTIONS` + the two scalar defaults, as `exportStore.ts`
- * declares them.
+ * declares them. The format and DPI are the shipped Settings > Export values;
+ * `expectedDefaultOptions` puts the profile's own in their place.
  *
  * Copied rather than imported, the same way `importDialogFuzz.ts` copies its
  * toast keys: the agent tier cannot follow an import into `src/`. The drift
@@ -1612,44 +1604,62 @@ export const exportRoundtripFuzz: Scenario = {
     };
 
     /**
-     * Does `config.export` reach the export form at all?
-     *
-     * Returns 1 when a CHANGED config default shows up in a freshly reset
-     * `exportStore`, 0 when it does not, and -1 when the config was unreadable
-     * (which is a skip, not an answer).
+     * What a reset `exportStore` holds under a CHANGED `config.export`, or null
+     * when the config was unreadable (a skip, not an answer). Frontend-only:
+     * `setConfig` does not persist, and the original config is put back.
      */
-    const probeConfigDefaults = async (): Promise<number> => {
-      return ctx.eval<number>(`
+    const readOptionsUnderSettings = async (
+      settings: ExportSettingsProbe,
+    ): Promise<ExportSettingsProbe | null> => {
+      return ctx.eval<ExportSettingsProbe | null>(
+        `
+        const settings = args[0];
         const project = window.__E2E_TEST__ && window.__E2E_TEST__.projectStore;
         const exportStore = window.__E2E_TEST__ && window.__E2E_TEST__.exportStore;
-        if (!project || !exportStore) return -1;
-        const state = project.getState();
-        const config = state.config;
-        if (!config || !config.export) return -1;
+        const config = project && project.getState().config;
+        if (!exportStore || !config || !config.export) return null;
         const original = config.export;
         try {
-          state.setConfig({
+          project.getState().setConfig({
             ...config,
-            export: { ...original, default_image_format: 'pdf', default_dpi: 111 },
+            export: {
+              ...original,
+              default_image_format: settings.format,
+              default_dpi: settings.dpi,
+              default_include_labels: settings.penetrationLabels,
+            },
           });
           exportStore.getState().reset();
-          const after = exportStore.getState().imageOptions || {};
-          return after.dpi === 111 && after.format === 'pdf' ? 1 : 0;
+          const after = exportStore.getState().imageOptions;
+          return { format: after.format, dpi: after.dpi, penetrationLabels: after.show_penetration_labels };
         } finally {
-          const now = project.getState().config;
-          if (now) project.getState().setConfig({ ...now, export: original });
+          project.getState().setConfig({ ...project.getState().config, export: original });
           exportStore.getState().reset();
         }
+      `,
+        [settings],
+      );
+    };
+
+    /** What a project switch must leave: the declared defaults under the profile's Settings > Export. */
+    const expectedDefaultOptions = async (): Promise<OptionSnapshot> => {
+      const settings = await ctx.eval<{ format: string; dpi: number } | null>(`
+        const project = window.__E2E_TEST__ && window.__E2E_TEST__.projectStore;
+        const config = project && project.getState().config;
+        if (!config || !config.export) return null;
+        return { format: config.export.default_image_format, dpi: config.export.default_dpi };
       `);
+      if (settings === null) return EXPECTED_DEFAULT_OPTIONS;
+      return { ...EXPECTED_DEFAULT_OPTIONS, imageFormat: settings.format, dpi: settings.dpi };
     };
 
     /** X8: the two option sets, and the store's reset on a project switch. */
     const runOptionIndependence = async (): Promise<void> => {
-      // The DECLARED defaults, not a read of the live store. Reading would make
+      // The declared defaults, not a read of the live export store. Reading would make
       // X8b vacuous the moment it mattered: if a previous move had dirtied the
       // store and nothing reset it, the "defaults" would BE the dirty values
       // and the comparison would pass on exactly the bug it is for.
-      const defaults = EXPECTED_DEFAULT_OPTIONS;
+      const defaults = await expectedDefaultOptions();
       // Dirty the panel's set first, through the store the panel is bound to.
       const dirtyImage = {
         format: 'pdf' as const,
@@ -1691,16 +1701,16 @@ export const exportRoundtripFuzz: Scenario = {
       guarded(() => checkExportStoreReset({ dirty, afterSwitch, defaults }, reproduce));
       ctx.metric('x8:resetOnSwitch');
 
-      // Measured, never asserted: see the header.
-      //
-      // The probe CHANGES `config.export` and then resets the store, rather than
-      // comparing the shipped config default against the shipped store default.
-      // Those two agree by coincidence today (both say png / 300), so a
-      // comparison would report "honored" for a pipeline that reads neither -
-      // which is exactly the wrong answer and the reason this is a probe rather
-      // than a read. Frontend-only (`setConfig` does not persist), and the
-      // original config is put back.
-      ctx.setMetric('x8:configDefaultsHonored', await probeConfigDefaults());
+      // X8c: Settings > Export decides what a fresh export starts with. No value
+      // here is a shipped default, so a pipeline that reads neither cannot pass.
+      const settings: ExportSettingsProbe = { format: 'pdf', dpi: 111, penetrationLabels: false };
+      const startsWith = await readOptionsUnderSettings(settings);
+      if (startsWith === null) {
+        ctx.metric('skip:config-unreadable');
+      } else {
+        guarded(() => checkSettingsReachExport({ settings, startsWith }, reproduce));
+        ctx.metric('x8:settingsHonored');
+      }
     };
 
     /** X9: export mode forces the adjusted, read-only map and gives it back. */

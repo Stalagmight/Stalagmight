@@ -1027,13 +1027,31 @@ fn default_zoom_speed() -> f64 {
     0.55
 }
 
+/// What a map image export starts with, in Export mode and in the Export dialog.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExportConfig {
+    /// "png", "svg" or "pdf".
     pub default_image_format: String,
+    /// PNG resolution (72-1200). SVG and PDF ignore it.
     pub default_dpi: u32,
-    pub default_include_satellite: bool,
-    pub default_include_grid: bool,
+    /// Whether the penetration-distance labels start ticked.
     pub default_include_labels: bool,
+}
+
+const EXPORT_IMAGE_FORMATS: [&str; 3] = ["png", "svg", "pdf"];
+const EXPORT_DPI_MIN: u32 = 72;
+const EXPORT_DPI_MAX: u32 = 1200;
+
+impl ExportConfig {
+    pub fn normalize(&mut self) {
+        let format = self.default_image_format.trim().to_ascii_lowercase();
+        self.default_image_format = if EXPORT_IMAGE_FORMATS.contains(&format.as_str()) {
+            format
+        } else {
+            Self::default().default_image_format
+        };
+        self.default_dpi = self.default_dpi.clamp(EXPORT_DPI_MIN, EXPORT_DPI_MAX);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1610,6 +1628,7 @@ impl Config {
     /// pre-existing one, not a new one.
     pub fn normalize_except_shortcuts(&mut self) {
         self.map.normalize();
+        self.export.normalize();
         self.panels.normalize();
         self.global_view.normalize();
         self.appearance.normalize();

@@ -21,6 +21,7 @@ import {
   checkNoDuplicateUuids,
   checkOptionIndependence,
   checkProjectFileSurvived,
+  checkSettingsReachExport,
   checkShotMultiset,
   commentMultisetDelta,
   csvTextViolations,
@@ -910,6 +911,16 @@ describe('X8 option independence', () => {
       ),
     ).not.toThrow();
   });
+
+  it.each([{ format: 'png' }, { dpi: 300 }, { penetrationLabels: true }])(
+    'fails when a fresh export ignores one of the settings: %o',
+    (ignored) => {
+      const settings = { format: 'pdf', dpi: 111, penetrationLabels: false };
+      const check = (startsWith: typeof settings) => () => checkSettingsReachExport({ settings, startsWith }, REPRO);
+      expect(check({ ...settings, ...ignored })).toThrow(/does not start from Settings > Export/);
+      expect(check({ ...settings })).not.toThrow();
+    },
+  );
 });
 
 describe('X9 export-mode invariants', () => {

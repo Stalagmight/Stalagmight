@@ -4178,3 +4178,67 @@ fn test_a_save_writes_the_pre_rename_names_and_reads_them_back() {
         config.syntactic_highlighting.overrides
     );
 }
+
+// ========================================================================
+// [export]: retired keys and normalization
+// ========================================================================
+
+/// `[export]` as 0.5.x declares it. Every field is required, and a file that
+/// does not parse there resets every setting.
+#[derive(serde::Deserialize)]
+struct ReleasedExportConfig {
+    default_image_format: String,
+    default_dpi: u32,
+    default_include_satellite: bool,
+    default_include_grid: bool,
+    default_include_labels: bool,
+}
+
+#[test]
+fn test_a_released_build_still_parses_the_export_table_this_build_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut config = Config::default();
+    config.export.default_image_format = "pdf".to_string();
+    config.export.default_dpi = 600;
+    config.export.default_include_labels = false;
+    config.save_to_path(&path).unwrap();
+
+    let written: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let released: ReleasedExportConfig = written["export"].clone().try_into().unwrap();
+    assert_eq!(released.default_image_format, "pdf");
+    assert_eq!(released.default_dpi, 600);
+    assert!(!released.default_include_labels);
+    // The shipped values, so the released Settings page shows what it always did.
+    assert!(released.default_include_satellite);
+    assert!(!released.default_include_grid);
+
+    // ...and the keys do not get in the way of reading the file back here.
+    let loaded = Config::load_from_path(&path).unwrap();
+    assert_eq!(loaded.export.default_image_format, "pdf");
+    assert_eq!(loaded.export.default_dpi, 600);
+    assert!(!loaded.export.default_include_labels);
+}
+
+#[test]
+fn test_loading_repairs_export_defaults_no_export_could_use() {
+    let load = |format: &str, dpi: u32| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        config.export.default_image_format = format.to_string();
+        config.export.default_dpi = dpi;
+        config.save_to_path(&path).unwrap();
+        let export = Config::load_from_path(&path).unwrap().export;
+        (export.default_image_format, export.default_dpi)
+    };
+    let png = |dpi| ("png".to_string(), dpi);
+
+    assert_eq!(load("svg", 150), ("svg".to_string(), 150));
+    assert_eq!(load(" PDF ", 300), ("pdf".to_string(), 300));
+    assert_eq!(load("bmp", 300), png(300), "unknown format");
+    assert_eq!(load("", 300), png(300), "empty format");
+    assert_eq!(load("png", 0), png(72), "the exporter refuses 0 DPI");
+    assert_eq!(load("png", 100_000), png(1200));
+    assert_eq!(load("png", 200), png(200), "in range but not on the menu");
+}

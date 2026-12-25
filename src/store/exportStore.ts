@@ -1,13 +1,16 @@
 import { create } from 'zustand';
-import type { ExportImageOptions } from '../types/commands';
+import type { ExportImageOptions, ImageFormat } from '../types/commands';
+import type { ExportConfig } from '../types/config';
 
 export type ExportType = 'data' | 'image';
 export type DataFormat = 'csv' | 'json' | 'tml';
 
 /**
- * Default image-export options. Mirrors the backend `ExportImageOptions::default`
+ * The shipped image-export options. Mirrors the backend `ExportImageOptions::default`
  * (PNG / 300 DPI / threshold 2 / labels on) with colors off - coloring is
  * opt-in and raster-only (SVG stays monochrome). Station ID and name labels are opt-in too.
+ * Settings > Export replaces some of them: start an export from
+ * `imageDefaults` in the store, not from this.
  */
 export const DEFAULT_IMAGE_OPTIONS: ExportImageOptions = {
   format: 'png',
@@ -28,12 +31,28 @@ export const DEFAULT_IMAGE_OPTIONS: ExportImageOptions = {
   show_shot_data: false,
 };
 
+/** The image options Settings > Export decides. */
+const SETTINGS_OPTIONS = ['format', 'dpi', 'show_penetration_labels'] as const;
+type SettingsOption = (typeof SETTINGS_OPTIONS)[number];
+
+const IMAGE_FORMATS: readonly ImageFormat[] = ['png', 'svg', 'pdf'];
+
+/** What an image export starts with under these settings. */
+function imageDefaultsFrom(settings: ExportConfig): ExportImageOptions {
+  return {
+    ...DEFAULT_IMAGE_OPTIONS,
+    format: IMAGE_FORMATS.find((f) => f === settings.default_image_format) ?? DEFAULT_IMAGE_OPTIONS.format,
+    dpi: settings.default_dpi,
+    show_penetration_labels: settings.default_include_labels,
+  };
+}
+
 /**
  * Shared Export-mode UI state. Lets the inline `ExportControls` in the Export
  * workspace-mode panel and the large WYSIWYG preview in the map area read/write
  * the same options. The modal Export dialog keeps its OWN local state instead
- * (so it always opens on the data/CSV default its e2e suite asserts) - this
- * store is panel + center only.
+ * (so it always opens on the data/CSV default its e2e suite asserts) and takes
+ * only `imageDefaults` from here.
  *
  * Defaults to the image type because Export mode is map-centric: entering it
  * should immediately show the map preview.
@@ -60,10 +79,19 @@ interface ExportState {
   exportType: ExportType;
   dataFormat: DataFormat;
   imageOptions: ExportImageOptions;
+  /** What an image export starts with: the shipped options under Settings > Export. */
+  imageDefaults: ExportImageOptions;
+  /** The options Settings > Export decides that were changed for the open project. */
+  chosenOptions: ReadonlySet<SettingsOption>;
   setExportType: (t: ExportType) => void;
   setDataFormat: (f: DataFormat) => void;
   setImageOptions: (o: ExportImageOptions) => void;
-  /** Back to the defaults above. Called on every project transition - see below. */
+  /**
+   * Take the saved Settings > Export values. The options in use follow them,
+   * except the ones in `chosenOptions`.
+   */
+  applySettings: (settings: ExportConfig) => void;
+  /** Back to `imageDefaults`. Called on every project transition - see above. */
   reset: () => void;
 }
 
@@ -76,16 +104,45 @@ interface ExportState {
  * difference between a rule and a coincidence of the setters' current shape.
  * Mirrors `gasPlanStore.ts`'s `initialState()`, which `reset` there also spreads.
  */
-const initialState = (): Pick<ExportState, 'exportType' | 'dataFormat' | 'imageOptions'> => ({
+const initialState = (
+  imageDefaults: ExportImageOptions,
+): Pick<ExportState, 'exportType' | 'dataFormat' | 'imageOptions' | 'chosenOptions'> => ({
   exportType: 'image',
   dataFormat: 'csv',
-  imageOptions: { ...DEFAULT_IMAGE_OPTIONS },
+  imageOptions: { ...imageDefaults },
+  chosenOptions: new Set(),
 });
 
 export const useExportStore = create<ExportState>((set) => ({
-  ...initialState(),
+  ...initialState(DEFAULT_IMAGE_OPTIONS),
+  imageDefaults: DEFAULT_IMAGE_OPTIONS,
   setExportType: (exportType) => set({ exportType }),
   setDataFormat: (dataFormat) => set({ dataFormat }),
-  setImageOptions: (imageOptions) => set({ imageOptions }),
-  reset: () => set(initialState()),
+  setImageOptions: (imageOptions) =>
+    set((s) => ({
+      imageOptions,
+      chosenOptions: new Set([
+        ...s.chosenOptions,
+        ...SETTINGS_OPTIONS.filter((key) => imageOptions[key] !== s.imageOptions[key]),
+      ]),
+    })),
+  applySettings: (settings) =>
+    set((s) => {
+      const imageDefaults = imageDefaultsFrom(settings);
+      // Every saved setting re-reads the whole config. Keep the same objects when
+      // none of these moved, or the preview would render again for nothing.
+      if (SETTINGS_OPTIONS.every((key) => imageDefaults[key] === s.imageDefaults[key])) return s;
+      const follow = <K extends SettingsOption>(key: K): ExportImageOptions[K] =>
+        s.chosenOptions.has(key) ? s.imageOptions[key] : imageDefaults[key];
+      return {
+        imageDefaults,
+        imageOptions: {
+          ...s.imageOptions,
+          format: follow('format'),
+          dpi: follow('dpi'),
+          show_penetration_labels: follow('show_penetration_labels'),
+        },
+      };
+    }),
+  reset: () => set((s) => initialState(s.imageDefaults)),
 }));

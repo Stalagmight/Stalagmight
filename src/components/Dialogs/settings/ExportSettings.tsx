@@ -4,15 +4,16 @@ import { Toggle } from '../../common/Toggle';
 import { Select } from '../../common/Select';
 import { SettingsSection } from './SettingsSection';
 import { SettingRow } from './SettingRow';
+import { useExportStore } from '../../../store/exportStore';
+import { resolutionOptions } from '../../../utils/exportOptions';
 import { getPanelId, getTabId } from '../SettingsSidebar';
 import type { SettingsCategoryProps } from './types';
 import { isFieldChanged, createNumericHandler, createToggleHandler, createSelectHandler, parseIntRadix10 } from './types';
 import { defaultConfig } from '../../../types/config';
 
 /**
- * Export settings category content.
- * Maps to config.export: default_image_format, default_dpi,
- * default_include_satellite/grid/labels.
+ * Export settings category content: what a map image export starts with.
+ * `exportStore.applySettings` hands these to both export screens.
  */
 export function ExportSettings({
   config,
@@ -47,21 +48,16 @@ export function ExportSettings({
     { value: 'pdf', label: t('settings.export.format.options.pdf') },
   ], [t]);
 
-  const dpiOptions = useMemo(() => [
-    { value: '72', label: t('settings.export.dpi.options.screen') },
-    { value: '150', label: t('settings.export.dpi.options.lowPrint') },
-    { value: '300', label: t('settings.export.dpi.options.standardPrint') },
-    { value: '600', label: t('settings.export.dpi.options.highQuality') },
-  ], [t]);
+  const savedDpi = useExportStore((s) => s.imageDefaults.dpi);
+  const dpiOptions = useMemo(
+    () => resolutionOptions(t, config.export.default_dpi, savedDpi),
+    [t, config.export.default_dpi, savedDpi],
+  );
 
   const handleFormatChange = createSelectHandler(onChange,
     (v) => ({ export: { ...config.export, default_image_format: v } }));
   const handleDpiChange = createNumericHandler(onChange,
     (n) => ({ export: { ...config.export, default_dpi: n } }), parseIntRadix10);
-  const handleIncludeSatelliteChange = createToggleHandler(onChange,
-    (v) => ({ export: { ...config.export, default_include_satellite: v } }));
-  const handleIncludeGridChange = createToggleHandler(onChange,
-    (v) => ({ export: { ...config.export, default_include_grid: v } }));
   const handleIncludeLabelsChange = createToggleHandler(onChange,
     (v) => ({ export: { ...config.export, default_include_labels: v } }));
 
@@ -112,42 +108,10 @@ export function ExportSettings({
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection title={t('settings.export.sections.layers')} data-testid="section-default-layers">
+      <SettingsSection title={t('settings.export.sections.labels')} data-testid="section-default-labels">
         <SettingRow
-          label={t('settings.export.layers.satellite.label')}
-          helpText={t('settings.export.layers.satellite.help')}
-          isChanged={isFieldChanged(changedFields, 'export.default_include_satellite')}
-          onReset={() => onChange({ export: { ...config.export, default_include_satellite: defaultConfig.export.default_include_satellite } })}
-          isDefault={config.export.default_include_satellite === defaultConfig.export.default_include_satellite}
-          data-testid="setting-include-satellite"
-        >
-          <Toggle
-            checked={config.export.default_include_satellite}
-            onChange={handleIncludeSatelliteChange}
-            aria-label={t('settings.export.layers.satellite.aria')}
-            data-testid="toggle-include-satellite"
-          />
-        </SettingRow>
-
-        <SettingRow
-          label={t('settings.export.layers.grid.label')}
-          helpText={t('settings.export.layers.grid.help')}
-          isChanged={isFieldChanged(changedFields, 'export.default_include_grid')}
-          onReset={() => onChange({ export: { ...config.export, default_include_grid: defaultConfig.export.default_include_grid } })}
-          isDefault={config.export.default_include_grid === defaultConfig.export.default_include_grid}
-          data-testid="setting-include-grid"
-        >
-          <Toggle
-            checked={config.export.default_include_grid}
-            onChange={handleIncludeGridChange}
-            aria-label={t('settings.export.layers.grid.aria')}
-            data-testid="toggle-include-grid"
-          />
-        </SettingRow>
-
-        <SettingRow
-          label={t('settings.export.layers.labels.label')}
-          helpText={t('settings.export.layers.labels.help')}
+          label={t('settings.export.labels.penetration.label')}
+          helpText={t('settings.export.labels.penetration.help')}
           isChanged={isFieldChanged(changedFields, 'export.default_include_labels')}
           onReset={() => onChange({ export: { ...config.export, default_include_labels: defaultConfig.export.default_include_labels } })}
           isDefault={config.export.default_include_labels === defaultConfig.export.default_include_labels}
@@ -156,7 +120,7 @@ export function ExportSettings({
           <Toggle
             checked={config.export.default_include_labels}
             onChange={handleIncludeLabelsChange}
-            aria-label={t('settings.export.layers.labels.aria')}
+            aria-label={t('settings.export.labels.penetration.aria')}
             data-testid="toggle-include-labels"
           />
         </SettingRow>

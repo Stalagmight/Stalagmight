@@ -160,8 +160,6 @@ impl Default for ExportConfig {
         Self {
             default_image_format: "png".to_string(),
             default_dpi: 300,
-            default_include_satellite: true,
-            default_include_grid: false,
             default_include_labels: true,
         }
     }
