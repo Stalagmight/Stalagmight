@@ -212,6 +212,11 @@ regions). Read the comment blocks in those two files plus
   badge is a modal, not a state change to notice. A release this session made
   itself (Discard and hand back the lock, Done, Switch to Read Only, a close) is
   not a loss and never raises it.
+- **A refused discard keeps its question on screen.** When the project changed after a
+  discard was confirmed, nothing was discarded; the dialog that asked says so inline
+  and asks again, never a toast over a closed dialog. A discard that happened but
+  whose lock could not be handed back is reported as those two facts ("Couldn't hand
+  back the lock"), never as a failed discard or a released lock.
 - **An upload that replaced someone's revision is a banner, and stops an exit.**
   When a SpeleoDB upload lands on top of a revision another session uploaded
   between the push's check and the upload (R3), the upload succeeded but that

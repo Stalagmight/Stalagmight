@@ -24,7 +24,7 @@ use crate::core::AppState;
 // `err.action`. The orchestration `AppState::speleodb_*` methods build the DTO at
 // the call site where the endpoint is known.
 use crate::speleodb::{
-    DoneResult, PushResult, SpeleoDbAction, SpeleoErrorDto, SpeleoLinkStatus,
+    DiscardResult, DoneResult, PushResult, SpeleoDbAction, SpeleoErrorDto, SpeleoLinkStatus,
     SpeleoLocalProjectState, SpeleoLoginResult, SpeleoOpenResult, SpeleoProjectSummary,
     SpeleoPublishParams, SpeleoPublishResult, SpeleoRevision, SpeleoSessionStatus,
     StartEditingResult, TakeRemoteResult, UpdateResult,
@@ -50,6 +50,7 @@ async fn run_blocking<T: Send + 'static>(
             format_refused: None,
             replaced_revisions: None,
             lock_may_be_held: None,
+            project_changed: None,
         })?
 }
 
@@ -85,6 +86,7 @@ fn unstorable_commit_message(text: Option<&str>) -> Option<SpeleoErrorDto> {
             format_refused: None,
             replaced_revisions: None,
             lock_may_be_held: None,
+            project_changed: None,
         }),
         Ok(()) | Err(CommitMessageError::Empty) => None,
     }
@@ -152,15 +154,24 @@ pub async fn speleodb_open_project(
 /// A separate command rather than a flag on [`speleodb_open_project`], for the
 /// same reason `speleodb_take_remote` is its own verb: the irreversible pull must
 /// be spelled out at the call site.
+///
+/// `shown_edit_at` is the `last_edit_at` the refusal carried, which the prompt
+/// showed: a copy edited since refuses again with its new time (#840 S7).
 #[tauri::command]
 pub async fn speleodb_open_project_discarding_local(
     app: AppHandle,
     project_id: String,
     project_name: String,
     latest_commit_sha: Option<String>,
+    shown_edit_at: Option<String>,
 ) -> Result<SpeleoOpenResult, SpeleoErrorDto> {
     run_transfer(app, move |s| {
-        s.speleodb_open_project_discarding_local(project_id, project_name, latest_commit_sha)
+        s.speleodb_open_project_discarding_local(
+            project_id,
+            project_name,
+            latest_commit_sha,
+            shown_edit_at,
+        )
     })
     .await
 }
@@ -255,9 +266,13 @@ pub async fn speleodb_push(
 /// the reloaded `.stalx` path so the frontend reloads the view. The frontend
 /// gates this behind a second destroy-confirmation - it is the only irreversible
 /// choice in the divergence prompt, so there is no single-click path to it.
+/// `expected` is the state that confirmation was about, read when it was shown.
 #[tauri::command]
-pub async fn speleodb_take_remote(app: AppHandle) -> Result<TakeRemoteResult, SpeleoErrorDto> {
-    run_transfer(app, AppState::speleodb_take_remote).await
+pub async fn speleodb_take_remote(
+    app: AppHandle,
+    expected: Option<stalagmight_core::speleodb::SpeleoReleaseContext>,
+) -> Result<TakeRemoteResult, SpeleoErrorDto> {
+    run_transfer(app, move |s| s.speleodb_take_remote(expected.as_ref())).await
 }
 
 /// Hand back a write lock only if THIS process took it, and only the one it took.
@@ -352,7 +367,8 @@ pub async fn speleodb_get_revisions(
 /// ONLY after a second, explicit confirmation naming what is being discarded. It
 /// exists because a restore itself stamps the working copy as un-pushed, so without
 /// it Restore was single-use: restoring a second revision refused over edits the
-/// first restore had just created.
+/// first restore had just created. `expected` is the state that confirmation was
+/// about: without it, or when the project changed since, the waiver is refused.
 ///
 /// `keep_undo_history` (#303) is the "Unwind to previous SpeleoDB version" flavour: the
 /// downloaded copy's undo history is KEPT rather than dropped, because that history is
@@ -380,8 +396,19 @@ pub async fn speleodb_restore_revision(
     keep_undo_history: Option<bool>,
     discard_unpushed: Option<bool>,
     chain_forward: Option<bool>,
+    expected: Option<stalagmight_core::speleodb::SpeleoReleaseContext>,
 ) -> Result<SpeleoOpenResult, SpeleoErrorDto> {
-    let discard_local = discard_local.unwrap_or(false);
+    // The waiver is worth nothing without the state it was given over.
+    let discard_local = if restore && discard_local == Some(true) {
+        Some(expected.ok_or_else(|| {
+            stalagmight_core::speleodb::contract::dto_for_error(
+                stalagmight_core::speleodb::contract::Endpoint::DownloadStalx,
+                &stalagmight_core::speleodb::SpeleoDbError::SessionMoved,
+            )
+        })?)
+    } else {
+        None
+    };
     let keep_undo_history = keep_undo_history.unwrap_or(false);
     let discard_unpushed = discard_unpushed.unwrap_or(false);
     let chain_forward = chain_forward.unwrap_or(false);
@@ -391,7 +418,7 @@ pub async fn speleodb_restore_revision(
             project_name,
             hexsha,
             restore,
-            discard_local,
+            discard_local.as_ref(),
             keep_undo_history,
             discard_unpushed,
             chain_forward,
@@ -419,18 +446,23 @@ pub async fn speleodb_restore_revision(
 /// auto-drop leaves the session read-only while still holding un-pushed work, and this is
 /// the way out of that state.
 ///
+/// `expected` is what the user was looking at when asked, read when the question
+/// was put on screen: an edit, a project switch or an account change since refuses
+/// with nothing discarded (#840 S7).
+///
 /// `keep_lock` decides the only thing left once the copy is gone - carry on editing from
-/// the latest, or hand the project back. Keeping returns the Start-editing outcome, so a
-/// lock someone else took meanwhile surfaces as it would anywhere else; releasing returns
-/// `null`, which is not the same as an editing result and must not be read as one.
+/// the latest, or hand the project back. What came of it is reported apart from the
+/// discard itself ([`DiscardResult`]), so a lock that could not be handed back is
+/// never mistaken for changes that are still there.
 #[tauri::command]
 pub async fn speleodb_discard_changes(
     app: AppHandle,
     keep_lock: bool,
     acknowledged: bool,
-) -> Result<Option<StartEditingResult>, SpeleoErrorDto> {
+    expected: Option<stalagmight_core::speleodb::SpeleoReleaseContext>,
+) -> Result<DiscardResult, SpeleoErrorDto> {
     run_transfer(app, move |s| {
-        s.speleodb_discard_changes(keep_lock, acknowledged)
+        s.speleodb_discard_changes(keep_lock, acknowledged, expected.as_ref())
     })
     .await
 }

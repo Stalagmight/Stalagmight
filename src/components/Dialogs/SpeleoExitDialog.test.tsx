@@ -317,7 +317,7 @@ describe('SpeleoExitDialog', () => {
     await userEvent.click(screen.getByTestId('speleodb-exit-discard'));
     await userEvent.click(screen.getByTestId('speleodb-exit-discard-confirm'));
     expect(await answer).toBe(true);
-    expect(closeProject).toHaveBeenCalledWith({ discardLocal: true });
+    expect(closeProject).toHaveBeenCalledWith({ discardLocal: { expected: null } });
   });
 
   it('a discard the backend could only half do still exits, and says what was kept', async () => {

@@ -333,7 +333,11 @@ fn swap(
             "P".into(),
             REV.into(),
             restore,
-            restore, // A Restore here is the confirmed discard; a View never waives.
+            // A Restore here is the confirmed discard; a View never waives.
+            restore
+                .then(|| state.speleodb_consent_context())
+                .flatten()
+                .as_ref(),
             false,
             false,
             false,
@@ -500,7 +504,9 @@ fn take_remote_keeps_the_lock_and_the_edit_session() {
     let cache = open_p(&state, id, &stub.base);
     assert!(gate_open(&state), "precondition: an edit session on P");
 
-    let took = state.speleodb_take_remote().expect("take remote");
+    let took = state
+        .speleodb_take_remote(state.speleodb_consent_context().as_ref())
+        .expect("take remote");
 
     assert_eq!(Path::new(&took.local_path), cache.as_path());
     assert_eq!(
@@ -555,7 +561,7 @@ fn an_edit_during_take_remotes_history_read_refuses_it() {
         let state = &state;
         let pending = scope.spawn(move || {
             state
-                .speleodb_take_remote()
+                .speleodb_take_remote(state.speleodb_consent_context().as_ref())
                 .map_err(|e| (e.action, e.message))
         });
         seen.recv().expect("history read in flight");

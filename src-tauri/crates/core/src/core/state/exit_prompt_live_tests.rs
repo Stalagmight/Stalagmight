@@ -261,7 +261,8 @@ fn run_steps(live: &Live, state: &AppState, token: &str, p1: &str, p2: &str) {
     assert!(matches!(start_editing(state), StartEditingResult::Editing));
     let server_tip = tip(live, token, p2);
     edit_and_save(state, 33.0);
-    let discarded = state.speleodb_close_discarding_local();
+    let discarded =
+        state.speleodb_close_discarding_local(state.speleodb_consent_context().as_ref());
     assert!(discarded.success, "discard: {:?}", discarded.error);
     assert!(discarded.warnings.is_empty(), "{:?}", discarded.warnings);
     assert!(

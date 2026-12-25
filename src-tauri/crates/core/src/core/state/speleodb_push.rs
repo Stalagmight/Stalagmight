@@ -38,10 +38,9 @@
 //! own reason (review finding O3). Either way the project stays dirty and the
 //! lock stays held, as after any failed push.
 //!
-//! Also here: the two escape hatches a push offers when the copy is NOT something
-//! the user wants to publish - `speleodb_discard_changes` and the unwound-copy
-//! return-to-tip (#303) - because both exist only as the alternative to the push
-//! the dialog was about to make, and both end in the same lock decision.
+//! The escape hatch a push offers when the copy is NOT something the user wants to
+//! publish, `speleodb_discard_changes` (#303), is in `speleodb_discard.rs` with the
+//! consent every discarding verb is bound to.
 //!
 //! Stays in `speleodb.rs`: the lock + edit gate and the `speleo_link` persistence
 //! spine (the residual the plan describes).
@@ -49,15 +48,15 @@
 use std::path::Path;
 
 use super::speleodb::{local_dto, managed_type_patch, type_needs_managed_label};
-use super::speleodb_cache::LocalEditsPolicy;
+use super::speleodb_cache::{LocalEditsPolicy, OpenProjectToken};
+use super::speleodb_discard::no_unique_tip;
+use super::speleodb_pull::ReloadTransition;
 use super::AppState;
 use crate::speleodb::client;
 use crate::speleodb::contract::{self, dto_for_error, map_status, Endpoint};
 use crate::speleodb::sync::{self, PushPlan, ReconcileVerdict};
 use crate::speleodb::SpeleoDbAction;
-use crate::speleodb::{
-    DoneResult, PushResult, SpeleoDbError, SpeleoErrorDto, StartEditingResult, UpdateResult,
-};
+use crate::speleodb::{DoneResult, PushResult, SpeleoDbError, SpeleoErrorDto, UpdateResult};
 
 /// Internal verdict of the push half of `speleodb_done`.
 #[derive(Debug)]
@@ -483,116 +482,6 @@ impl AppState {
         Ok(())
     }
 
-    /// [#303] Replace the local copy with the server tip, throwing away whatever it held.
-    ///
-    /// The shared body of the two ways out of a copy the user does not want: Refresh while
-    /// mid-walk, and the explicit Discard action. `Discard` rather than `Protect` because
-    /// destroying the local copy is the request, not a side effect - both callers have
-    /// already put that in front of the user.
-    ///
-    /// Its own method rather than an inline call, so `speleodb_update` still contains
-    /// exactly one `speleodb_fast_forward` - the FastForward arm - and the tripwire that
-    /// pins the lock-record capture ahead of it keeps measuring what it was written to
-    /// measure.
-    fn speleodb_return_to_tip_discarding(
-        &self,
-        endpoint: &str,
-        token: &str,
-        insecure_http: bool,
-        link: &crate::models::SpeleoLink,
-        tip: Option<&str>,
-    ) -> Result<String, SpeleoErrorDto> {
-        self.speleodb_fast_forward(
-            endpoint,
-            token,
-            insecure_http,
-            link,
-            tip,
-            (
-                LocalEditsPolicy::Discard,
-                self.speleodb_session_generation(),
-                None,
-            ),
-        )
-        .map_err(local_dto)
-    }
-
-    /// [#303] Throw the local copy away and come back at the server tip.
-    ///
-    /// Both surfaces that offer it have already said what it destroys: the push
-    /// confirmation raised when a copy is dirty only because it was walked back, and the
-    /// explicit "Discard changes" menu action, which offers it over ordinary edits too.
-    /// So this does not re-litigate the decision - it does not check
-    /// `unwound_not_edited`, because the menu action deliberately reaches it with real
-    /// edits pending.
-    ///
-    /// Ends holding the lock, which is the point: the user is discarding in order to carry
-    /// on working from the latest, not to be dropped into read-only. A lock we cannot get
-    /// (someone else took it meanwhile) surfaces as the ordinary contended-lock error, by
-    /// which time the discard has already happened and the copy is at the tip - which is
-    /// still the state they asked for.
-    ///
-    /// `acknowledged` is the one thing it does insist on, and it is not a second guess at
-    /// the decision: it is the difference between a caller that ASKED to destroy unpushed
-    /// work and a caller that arrived here. Every sibling verb re-derives its own
-    /// preconditions - Done checks the gate and the dirty bit, the Unwind guard checks the
-    /// stack and the acknowledgement - while this one, the only verb that destroys work
-    /// with no way back, validated nothing but a link and a token. Mirrors
-    /// `speleodb_guard_unwind`'s `discard_unpushed`: the caller reports that the waiver was
-    /// shown, and the backend refuses without it.
-    ///
-    /// Deliberately NOT gated on the edit gate or a held lock, which was considered and
-    /// rejected: a 401 auto-drop (`speleodb_forget`) leaves the session read-only while the
-    /// copy still holds unpushed work, and discard is the escape hatch for exactly that
-    /// state. A lock gate would close the only door out of it.
-    pub fn speleodb_discard_changes(
-        &self,
-        keep_lock: bool,
-        acknowledged: bool,
-    ) -> Result<Option<StartEditingResult>, SpeleoErrorDto> {
-        if !acknowledged {
-            return Err(local_dto(SpeleoDbError::Io(
-                "discarding the local copy destroys un-pushed work and must be confirmed"
-                    .to_owned(),
-            )));
-        }
-        let link = self.speleodb_validated_link()?;
-        let (endpoint, token) = self.speleodb_active_token().map_err(local_dto)?;
-        let insecure_http = self.speleodb_insecure_http();
-
-        let (tip, _) = head_with_empty_retry(link.base_commit_sha.as_deref(), || {
-            self.speleodb_server_head(&endpoint, &token, insecure_http, &link.project_id)
-        })
-        .map_err(|e| dto_for_error(Endpoint::GetProject, &e))?;
-
-        tracing::info!(
-            project_id = %link.project_id,
-            keep_lock,
-            purpose = "discard the local copy (#303)",
-            "discarding local changes and returning to the server tip"
-        );
-        self.speleodb_return_to_tip_discarding(
-            &endpoint,
-            &token,
-            insecure_http,
-            &link,
-            tip.as_deref(),
-        )?;
-
-        if !keep_lock {
-            // Hand it back. `None` rather than a fabricated editing result, so no caller
-            // can mistake a released project for one it may still write to.
-            self.speleodb_release_held_lock_best_effort();
-            self.speleodb_shut_edit_gate();
-            return Ok(None);
-        }
-        // Re-acquire through the ordinary verb rather than by hand, so the fence, the
-        // authorship record and the concurrent-session notice all behave exactly as they
-        // do for Start editing. The copy is clean at the tip by now, so its fence is a
-        // no-op UpToDate.
-        self.speleodb_start_editing().map(Some)
-    }
-
     /// Reload never acquires a lock. Discard consent belongs to one backend session.
     #[expect(
         clippy::result_large_err,
@@ -604,9 +493,10 @@ impl AppState {
         expected: Option<crate::speleodb::SpeleoReleaseContext>,
     ) -> Result<UpdateResult, SpeleoErrorDto> {
         let _lock_ops = self.speleodb_lock_ops_guard();
-        self.speleodb_check_expected_context(expected.as_ref())
+        let (consent, link) = self
+            .speleodb_bind_online_consent(expected.as_ref())
             .map_err(local_dto)?;
-        self.speleodb_reload_locked(discard_changes, expected.as_ref())
+        self.speleodb_reload_locked(discard_changes, consent, link)
     }
 
     #[expect(
@@ -616,27 +506,9 @@ impl AppState {
     fn speleodb_reload_locked(
         &self,
         discard_changes: bool,
-        expected: Option<&crate::speleodb::SpeleoReleaseContext>,
+        consent: OpenProjectToken,
+        link: crate::models::SpeleoLink,
     ) -> Result<UpdateResult, SpeleoErrorDto> {
-        // The consent is for the project open NOW, exactly as it is: the session
-        // generation and the project revision (`OpenProjectToken`), re-checked after
-        // the network round trip and again inside the reload's commit.
-        let consent = {
-            let project = self
-                .project
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let token = self.open_project_token_locked();
-            if expected.is_some_and(|expected| {
-                expected.session_generation != token.generation.to_string()
-                    || project.as_ref().is_none_or(|project| {
-                        project.modified_at.to_rfc3339() != expected.project_modified_at
-                    })
-            }) {
-                return Err(local_dto(SpeleoDbError::SessionMoved));
-            }
-            token
-        };
         if !discard_changes {
             let project = self
                 .project
@@ -645,7 +517,6 @@ impl AppState {
             self.speleodb_require_clean_project(project.as_ref())
                 .map_err(local_dto)?;
         }
-        let link = self.speleodb_validated_link()?;
         if link.has_unpushed_edits && !discard_changes {
             return Err(local_dto(SpeleoDbError::Io(
                 "Reload Project requires confirmation to discard unsaved and unuploaded changes. Saving first preserves your work.".into(),
@@ -657,16 +528,10 @@ impl AppState {
             self.speleodb_server_head(&endpoint, &token, insecure_http, &link.project_id)
         })
         .map_err(|e| dto_for_error(Endpoint::GetProject, &e))?;
-        {
-            let _project = self
-                .project
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !self.open_project_token_holds_locked(consent) {
-                return Err(local_dto(SpeleoDbError::SessionMoved));
-            }
-        }
-        if tip.is_none() && !commits.is_empty() {
+        self.speleodb_consent_still_holds(consent)
+            .map_err(local_dto)?;
+        let base = link.base_commit_sha.as_deref();
+        if no_unique_tip(base, tip.as_deref(), &commits) {
             return Ok(UpdateResult::DivergenceNeeded);
         }
         let verdict = sync::reconcile_verdict(
@@ -698,15 +563,16 @@ impl AppState {
                 insecure_http,
                 &link,
                 tip.as_deref(),
-                (
-                    if discard_changes {
+                ReloadTransition {
+                    policy: if discard_changes {
                         LocalEditsPolicy::Discard
                     } else {
                         LocalEditsPolicy::Protect
                     },
-                    consent.generation,
-                    Some(consent.revision),
-                ),
+                    generation: consent.generation,
+                    consent: Some(consent),
+                    carry_editing: true,
+                },
             )
             .map_err(local_dto)?;
         Ok(UpdateResult::FastForwarded {

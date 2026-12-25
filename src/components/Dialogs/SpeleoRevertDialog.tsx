@@ -7,6 +7,7 @@ import { useProjectStore } from '../../store/projectStore';
 import {
 } from '../../store/speleoStore';
 import { useRevertRevision } from '../../hooks/useRevertRevision';
+import { useDiscardConsent } from '../../utils/speleoDiscardConsent';
 import { SpeleoPushFailureNotice } from './SpeleoPushFailureNotice';
 
 /**
@@ -62,6 +63,7 @@ export default function SpeleoRevertDialog() {
   // either refused up front (before any lock was taken) or by the backend mid-flight.
   const [needsDiscard, setNeedsDiscard] = useState(false);
   const [discardArmed, setDiscardArmed] = useState(false);
+  const consent = useDiscardConsent(needsDiscard);
   // True when the failure left us holding a lock we did not have before, so the
   // dialog can say so instead of leaving the user to discover it from the toolbar.
   const [lockHeld, setLockHeld] = useState(false);
@@ -107,7 +109,7 @@ export default function SpeleoRevertDialog() {
       hexsha,
       shortSha,
       message: message.trim() || null,
-      discardLocal: mode === 'discard',
+      ...(mode === 'discard' ? { discardLocal: { expected: await consent.given() } } : {}),
       resumeAtPush: mode === 'resume-upload',
       onStep: setStep,
     });
@@ -172,6 +174,10 @@ export default function SpeleoRevertDialog() {
         setBusy(false);
         return;
       case 'restore_failed':
+        // Nothing was replaced. Whatever is pressed next is armed again, about the
+        // project as it is now.
+        consent.askAgain();
+        setDiscardArmed(false);
         setError(
           `${outcome.message}. ${
             outcome.lockHeld

@@ -24,7 +24,8 @@ it('reload cancellation preserves pending work without network, save or release'
   mocks.confirm.mockResolvedValue(false);
   const { result } = renderHook(useSpeleoActions);
   await act(() => result.current.update());
-  expect(mocks.ipc).not.toHaveBeenCalled();
+  // Only the local read of what is on screen, before the question.
+  expect(mocks.ipc.mock.calls.map(([cmd]) => cmd)).toEqual(['speleodb_project_access_at']);
   expect(useProjectStore.getState().isDirty).toBe(true);
   expect(mocks.confirm).toHaveBeenCalledOnce();
 });
@@ -47,17 +48,17 @@ it('normal reload never acknowledges discard', async () => {
   expect(mocks.confirm).not.toHaveBeenCalled();
   expect(mocks.ipc).toHaveBeenLastCalledWith('speleodb_update', { discardChanges: false, expected });
 });
-it.each(['edit', 'project', 'account'])('reload rejects a newer %s during confirmation', async (kind) => {
+// A newer edit is the backend's to refuse, against what was read before the question.
+it.each(['project', 'account'])('reload rejects a newer %s during confirmation', async (kind) => {
   useProjectStore.setState({ isDirty: true });
   mocks.confirm.mockImplementation(async () => {
-    if (kind === 'edit') useProjectStore.setState({ projectTreeGeneration: 1 });
     if (kind === 'project') useProjectStore.setState({ project: { file_path: '/other.stalx' } as never });
     if (kind === 'account') useSpeleoStore.setState({ sessionGeneration: 1 });
     return true;
   });
   const { result } = renderHook(useSpeleoActions);
   await act(() => result.current.update());
-  expect(mocks.ipc).not.toHaveBeenCalled();
+  expect(mocks.ipc).not.toHaveBeenCalledWith('speleodb_update', expect.anything());
 });
 it('reload failure preserves pending work and never reconciles a failed replacement', async () => {
   useProjectStore.setState({ isDirty: true });

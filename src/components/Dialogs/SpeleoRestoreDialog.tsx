@@ -8,6 +8,11 @@ import {
 import { useProjectStore } from '../../store/projectStore';
 import { useRestoreRevision } from '../../hooks/useRestoreRevision';
 import { humanizeSpeleoError, unpushedLocalEdits, } from '../../utils/speleoError';
+import {
+  projectChangedMessage,
+  projectChangedSinceAsked,
+  useDiscardConsent,
+} from '../../utils/speleoDiscardConsent';
 
 /**
  * [#218] Restore-revision confirm. Opened from the Project Settings revision
@@ -51,6 +56,7 @@ export default function SpeleoRestoreDialog() {
   // arm-then-confirm shape SpeleoUnpushedLocalDialog and SpeleoQuitDialog use for
   // their destructive verbs.
   const [discardArmed, setDiscardArmed] = useState(false);
+  const consent = useDiscardConsent(needsDiscard);
 
   // React reconciles the swapped-in discard control into the same slot as the
   // primary Restore button, so it inherits that button's FOCUS - which would let two
@@ -78,7 +84,7 @@ export default function SpeleoRestoreDialog() {
         hexsha,
         shortSha,
         restore: true,
-        discardLocal,
+        ...(discardLocal ? { discardLocal: { expected: await consent.given() } } : {}),
       });
       if (!applied) {
         closeDialog();
@@ -92,6 +98,11 @@ export default function SpeleoRestoreDialog() {
       if (unpushedLocalEdits(e)) {
         setNeedsDiscard(true);
         setError(null);
+      } else if (discardLocal && projectChangedSinceAsked(e)) {
+        // Nothing was replaced: arm it again, about the project as it is now.
+        consent.askAgain();
+        setDiscardArmed(false);
+        setError(projectChangedMessage());
       } else {
         setError(humanizeSpeleoError(e, t('speleodb.restore.failed')));
       }

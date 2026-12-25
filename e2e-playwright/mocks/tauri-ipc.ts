@@ -8142,11 +8142,11 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'speleodb_project_access_at':
           case 'speleodb_release_current_lock':
             return null;
-          // [#303] Discard the local copy and re-lock. Mocked as a plain successful
-          // acquire: the specs that reach it care that the app returns to an editing
-          // state, not about the download it does on the way.
+          // [#303] Discard the local copy: SpeleoDB's version is open, and the lock
+          // was kept or handed back as asked.
           case 'speleodb_discard_changes':
-            return { kind: 'editing' };
+            return { kind: 'discarded', local_path: '/mock/project.stalx',
+              lock: { kind: args?.keepLock === false ? 'released' : 'editing' } };
           // Sign-out's discard of a cached copy that is not open. Specs assert the
           // invocation (via __MOCK_EXIT_CALLS__). Like the backend, it refuses
           // without the explicit consent flag (the mock's copies all hold

@@ -261,6 +261,10 @@ pub enum SpeleoAccessVerification {
 #[ts(export, export_to = "../../bindings/")]
 pub struct SpeleoReleaseContext {
     pub project_modified_at: String,
+    /// The backend's counters of the open project's changes, opaque to the
+    /// webview: moves with every edit, including the ones `project_modified_at`
+    /// does not date (an ignored warning).
+    pub project_edits: String,
     pub session_generation: String,
     pub project_id: String,
     pub endpoint: String,
@@ -539,6 +543,46 @@ pub struct TakeRemoteResult {
     pub editing_stopped: Option<EditingStopped>,
 }
 
+/// Outcome of `speleodb_discard_changes` (#303). An `Err` from that command
+/// means nothing was discarded; so does [`Self::DivergenceNeeded`].
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../bindings/")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DiscardResult {
+    /// SpeleoDB's history names no single latest revision, so there is nothing to
+    /// go back to without guessing. Nothing was discarded; the divergence prompt
+    /// is the way on.
+    DivergenceNeeded,
+    /// The local copy was replaced by SpeleoDB's latest version at `local_path`.
+    /// What became of the write lock is `lock`, a separate fact: no value of it
+    /// means the changes are still there.
+    Discarded {
+        local_path: String,
+        lock: DiscardLock,
+    },
+}
+
+/// What became of the write lock after a discard replaced the local copy.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../bindings/")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DiscardLock {
+    /// The edit session went on under the lock it already held.
+    Editing,
+    /// There was no edit session to keep, so one was asked for: its answer.
+    StartEditing { result: StartEditingResult },
+    /// Asking for one failed; the project is open read-only.
+    StartEditingFailed { error: Box<SpeleoErrorDto> },
+    /// The lock was handed back.
+    Released,
+    /// There was no lock of this session's to hand back (SpeleoDB records none
+    /// for the account, or it was not taken here); nothing was sent.
+    NotHeld,
+    /// Handing it back failed, or its outcome is unknown: SpeleoDB may still
+    /// record the lock as this account's, and others cannot edit until it goes.
+    HandBackFailed { error: Box<SpeleoErrorDto> },
+}
+
 /// Current backend session status, so the dialog can restore its view when
 /// reopened instead of forcing a re-login: the cached token lives in
 /// `AppState` for the whole app run, but the dialog's React state resets on each
@@ -689,7 +733,7 @@ pub enum PushResult {
 /// `client::parse_error_message` / the error's `Display`); `status` is the HTTP
 /// code for a `Status` error and `None` for transport / local errors. Carries no
 /// token (the no-token-leak guard pins this).
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../bindings/")]
 pub struct SpeleoErrorDto {
     pub message: String,
@@ -740,6 +784,13 @@ pub struct SpeleoErrorDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub lock_may_be_held: Option<bool>,
+    /// `Some(true)` ONLY for `SpeleoDbError::SessionMoved`: the open project, its
+    /// edits or the account changed after the request was made (or after the user
+    /// was asked), so nothing was done. A discard's surfaces word it as such and
+    /// ask again (#840 S7). Absent on every other error.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub project_changed: Option<bool>,
 }
 
 /// The local work a refused re-pull would have destroyed, carried on
@@ -753,7 +804,7 @@ pub struct SpeleoErrorDto {
 ///   `speleodb_open_project_discarding_local` with the same arguments the refused
 ///   `speleodb_open_project` was given. That is the abandoning verb: it performs
 ///   the very replace this error refused.
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../bindings/")]
 pub struct UnpushedLocalEdits {
     /// The SpeleoDB project whose local copy holds the un-pushed edits.
@@ -775,10 +826,10 @@ pub struct UnpushedLocalEdits {
 #[expect(clippy::expect_used, reason = "unit test fixtures")]
 mod tests {
     use super::{
-        DoneResult, Permission, Project, PushResult, RemoteState, RevisionCommit, RevisionHistory,
-        SpeleoDbAction, SpeleoErrorDto, SpeleoLinkStatus, SpeleoLoginResult, SpeleoOpenResult,
-        SpeleoProjectSummary, SpeleoPublishResult, SpeleoReadOnlyOpen, SpeleoRevision,
-        SpeleoSessionStatus, StartEditingResult, UpdateResult,
+        DiscardLock, DiscardResult, DoneResult, Permission, Project, PushResult, RemoteState,
+        RevisionCommit, RevisionHistory, SpeleoDbAction, SpeleoErrorDto, SpeleoLinkStatus,
+        SpeleoLoginResult, SpeleoOpenResult, SpeleoProjectSummary, SpeleoPublishResult,
+        SpeleoReadOnlyOpen, SpeleoRevision, SpeleoSessionStatus, StartEditingResult, UpdateResult,
     };
 
     #[test]
@@ -831,6 +882,7 @@ mod tests {
             format_refused: None,
             replaced_revisions: None,
             lock_may_be_held: None,
+            project_changed: None,
         })
         .expect("serialize error dto");
         // The single-writer hand-off DTOs (#194/#197) must also never carry a token
@@ -853,6 +905,13 @@ mod tests {
             editing_stopped: None,
         })
         .expect("serialize update result");
+        let discard = serde_json::to_string(&DiscardResult::Discarded {
+            local_path: "/cache/project.stalx".to_owned(),
+            lock: DiscardLock::StartEditing {
+                result: StartEditingResult::Editing,
+            },
+        })
+        .expect("serialize discard result");
         // #204: the link-status DTO is authed-derived (permission + lock holder)
         // but must likewise never carry the token.
         let link_status = serde_json::to_string(&SpeleoLinkStatus {
@@ -884,6 +943,7 @@ mod tests {
             &locked,
             &done,
             &update,
+            &discard,
             &link_status,
             &push,
         ] {

@@ -276,7 +276,7 @@ describe('SpeleoSignOutDialog', () => {
     expect(screen.getByTestId('speleodb-signout-open-discard-confirm')).toHaveClass('bg-error');
     await userEvent.click(screen.getByTestId('speleodb-signout-open-discard-confirm'));
     expect(await answer).toBe(true);
-    expect(closeProject).toHaveBeenCalledWith({ discardLocal: true });
+    expect(closeProject).toHaveBeenCalledWith({ discardLocal: { expected: null } });
     expect(released).toEqual(['a', 'x']);
     expect(invokeIpcMock).not.toHaveBeenCalledWith('speleodb_discard_cached_copy', expect.anything(), expect.anything());
   });
@@ -298,7 +298,7 @@ describe('SpeleoSignOutDialog', () => {
     // The same surface and words as the exit prompt: the backend's warning, as a toast.
     expect(showToast).toHaveBeenCalledOnce();
     expect(showToast).toHaveBeenCalledWith(message, 'speleodb-lock', 'warning');
-    expect(closeProject).toHaveBeenCalledWith({ discardLocal: true });
+    expect(closeProject).toHaveBeenCalledWith({ discardLocal: { expected: null } });
     // The sign-out carries on: the other locks are handed back as before.
     expect(released).toEqual(['a']);
   });

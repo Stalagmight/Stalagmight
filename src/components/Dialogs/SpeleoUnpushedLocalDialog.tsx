@@ -36,6 +36,7 @@ export default function SpeleoUnpushedLocalDialog() {
   // hand-off the browser dialog makes).
   const { takeRemoteDiscardingLocal, openLocalCopy } = useOpenRemoteProject({
     onBeforeLoad: closeDialog,
+    ...(typeof dialogData.cancelReturnsTo === 'string' ? { cancelReturnsTo: dialogData.cancelReturnsTo } : {}),
   });
 
   const [busy, setBusy] = useState(false);
@@ -107,7 +108,7 @@ export default function SpeleoUnpushedLocalDialog() {
   const handleTakeRemote = async () => {
     setBusy(true);
     setError(null);
-    settleOutcome(await takeRemoteDiscardingLocal(summary));
+    settleOutcome(await takeRemoteDiscardingLocal(summary, unpushedLocal));
   };
 
   return (
@@ -139,6 +140,12 @@ export default function SpeleoUnpushedLocalDialog() {
             ? t('speleodb.unpushedLocal.choicesOtherAccount', { owner })
             : t('speleodb.unpushedLocal.choices')}
         </p>
+
+        {dialogData.changed === true && !discardArmed && (
+          <p role="alert" className="text-sm text-error" data-testid="speleodb-unpushed-local-changed">
+            {t('speleodb.discardConsent.changed')}
+          </p>
+        )}
 
         {discardArmed && (
           <div

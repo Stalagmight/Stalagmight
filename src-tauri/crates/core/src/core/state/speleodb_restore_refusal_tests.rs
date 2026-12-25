@@ -180,7 +180,7 @@ fn restore(
         "Remote".to_owned(),
         hexsha.to_owned(),
         restore,
-        false,
+        None,
         keep_undo_history,
         false,
         false,

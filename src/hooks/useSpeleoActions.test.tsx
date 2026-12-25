@@ -27,6 +27,9 @@ import { useProjectStore } from '../store/projectStore';
 import { useSpeleoStore } from '../store/speleoStore';
 import { useUIStore } from '../store/uiStore';
 import i18n from '../i18n';
+import { answerSpeleoReloadConfirm, useSpeleoReloadConfirm } from '../utils/speleoReloadConfirm';
+import { resetReleaseFailurePromptForTests, useReleaseFailurePrompt } from '../utils/speleoReleaseFailure';
+import type { DiscardLock, DiscardResult, SpeleoReleaseContext } from '../types/ipc.generated';
 
 let saveProjectMock: ReturnType<typeof vi.fn>;
 
@@ -440,6 +443,12 @@ describe('useSpeleoActions - fast-forward resets the on-screen tree (#218)', () 
   });
 });
 
+const EXPECTED: SpeleoReleaseContext = {
+  project_modified_at: 'synthetic', project_edits: '12.0', session_generation: '1', project_id: 'p1',
+  endpoint: 'https://synthetic.example', user_email: 'diver@example.com',
+};
+const discarded = (lock: DiscardLock): DiscardResult => ({ kind: 'discarded', local_path: '/tip.stalx', lock });
+
 describe('useSpeleoActions - discard routes every StartEditingResult (#303)', () => {
   const setup = () => {
     const loadProject = vi.fn(async () => ({ success: true }));
@@ -471,19 +480,19 @@ describe('useSpeleoActions - discard routes every StartEditingResult (#303)', ()
    *
    * `speleodb_discard_changes` fast-forwards to the server tip - "throwing away whatever
    * it held" - and only THEN decides whether to hand the lock back
-   * (`speleodb_push.rs::speleodb_discard_changes`). So a `null` result means "released
-   * AND swapped", and an earlier version of this call site read it as "nothing happened"
+   * (`speleodb_discard.rs::speleodb_discard_changes`). An earlier version of this call
+   * site read a released discard as "nothing happened"
    * and skipped the re-read on the one discard flow that actually changes the bytes:
    * no banner when the tip's history is unreadable, and a stale banner from the discarded
    * copy when it is fine.
    */
   it('re-reads the discarded-history flag on a released discard', async () => {
     const { checkHistoryDiscarded } = setup();
-    invokeIpcMock.mockResolvedValue(null);
+    invokeIpcMock.mockResolvedValue(discarded({ kind: 'released' }));
     const { result } = renderHook(() => useSpeleoActions());
 
     await act(async () => {
-      await result.current.discardChanges(false);
+      await result.current.discardChanges(false, EXPECTED);
     });
 
     expect(checkHistoryDiscarded).toHaveBeenCalled();
@@ -491,12 +500,12 @@ describe('useSpeleoActions - discard routes every StartEditingResult (#303)', ()
 
   it('distinguishes a released discard from a kept edit session', async () => {
     const { applyStartEditing } = setup();
-    invokeIpcMock.mockResolvedValue(null);
+    invokeIpcMock.mockResolvedValue(discarded({ kind: 'released' }));
     const { result } = renderHook(() => useSpeleoActions());
     let outcome: Awaited<ReturnType<typeof result.current.discardChanges>> | undefined;
 
     await act(async () => {
-      outcome = await result.current.discardChanges(false);
+      outcome = await result.current.discardChanges(false, EXPECTED);
     });
 
     expect(outcome).toBe('released');
@@ -504,34 +513,34 @@ describe('useSpeleoActions - discard routes every StartEditingResult (#303)', ()
     expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_discard_changes', {
       keepLock: false,
       acknowledged: true,
+      expected: EXPECTED,
     });
   });
 
-  it('applies the ordinary editing result after keeping the lock', async () => {
-    const { applyStartEditing, refreshProjectState } = setup();
-    const editing = { kind: 'editing' } as const;
-    invokeIpcMock.mockResolvedValue(editing);
+  it('goes on editing after keeping the lock', async () => {
+    const { refreshProjectState } = setup();
+    useSpeleoStore.setState({ link: { editState: 'editing' } as never });
+    invokeIpcMock.mockResolvedValue(discarded({ kind: 'editing' }));
     const { result } = renderHook(() => useSpeleoActions());
     let outcome: Awaited<ReturnType<typeof result.current.discardChanges>> | undefined;
 
     await act(async () => {
-      outcome = await result.current.discardChanges(true);
+      outcome = await result.current.discardChanges(true, EXPECTED);
     });
 
     expect(outcome).toBe('editing');
-    expect(applyStartEditing).toHaveBeenCalledWith(editing);
     expect(refreshProjectState).toHaveBeenCalled();
   });
 
   it('applies lock contention instead of pretending the lock was kept', async () => {
     const { applyStartEditing } = setup();
     const locked = { kind: 'locked_by', email: 'other@example.com' } as const;
-    invokeIpcMock.mockResolvedValue(locked);
+    invokeIpcMock.mockResolvedValue(discarded({ kind: 'start_editing', result: locked }));
     const { result } = renderHook(() => useSpeleoActions());
     let outcome: Awaited<ReturnType<typeof result.current.discardChanges>> | undefined;
 
     await act(async () => {
-      outcome = await result.current.discardChanges(true);
+      outcome = await result.current.discardChanges(true, EXPECTED);
     });
 
     expect(outcome).toBe('discarded_without_lock');
@@ -542,12 +551,12 @@ describe('useSpeleoActions - discard routes every StartEditingResult (#303)', ()
   it('applies divergence and reloads a fast-forwarded result', async () => {
     const { applyStartEditing, loadProject } = setup();
     const fastForwarded = { kind: 'fast_forwarded', local_path: '/tip.stalx' } as const;
-    invokeIpcMock.mockResolvedValue(fastForwarded);
+    invokeIpcMock.mockResolvedValue(discarded({ kind: 'start_editing', result: fastForwarded }));
     const { result } = renderHook(() => useSpeleoActions());
     let outcome: Awaited<ReturnType<typeof result.current.discardChanges>> | undefined;
 
     await act(async () => {
-      outcome = await result.current.discardChanges(true);
+      outcome = await result.current.discardChanges(true, EXPECTED);
     });
 
     expect(outcome).toBe('editing');
@@ -556,9 +565,9 @@ describe('useSpeleoActions - discard routes every StartEditingResult (#303)', ()
     expect(loadProject).not.toHaveBeenCalled();
 
     const divergence = { kind: 'divergence_needed' } as const;
-    invokeIpcMock.mockResolvedValueOnce(divergence);
+    invokeIpcMock.mockResolvedValueOnce(discarded({ kind: 'start_editing', result: divergence }));
     await act(async () => {
-      outcome = await result.current.discardChanges(true);
+      outcome = await result.current.discardChanges(true, EXPECTED);
     });
     expect(outcome).toBe('discarded_without_lock');
     expect(applyStartEditing).toHaveBeenCalledWith(divergence);
@@ -566,21 +575,21 @@ describe('useSpeleoActions - discard routes every StartEditingResult (#303)', ()
 
   it('does not route a discard reply after the open project changes', async () => {
     const { applyStartEditing, refreshProjectState } = setup();
-    let finishRequest!: (value: { kind: 'editing' }) => void;
+    let finishRequest!: (value: DiscardResult) => void;
     invokeIpcMock.mockReturnValue(
-      new Promise<{ kind: 'editing' }>((resolve) => {
+      new Promise<DiscardResult>((resolve) => {
         finishRequest = resolve;
       }),
     );
     const { result } = renderHook(() => useSpeleoActions());
     let pending!: ReturnType<typeof result.current.discardChanges>;
     act(() => {
-      pending = result.current.discardChanges(true);
+      pending = result.current.discardChanges(true, EXPECTED);
     });
     await vi.waitFor(() => expect(invokeIpcMock).toHaveBeenCalled());
 
     useSpeleoStore.setState({ remoteProjectId: 'p2' });
-    finishRequest({ kind: 'editing' });
+    finishRequest(discarded({ kind: 'editing' }));
 
     let outcome: Awaited<typeof pending> | undefined;
     await act(async () => {
@@ -1082,13 +1091,13 @@ describe('useSpeleoActions - an in-place reload keeps the edit session (sdbdemo2
     invokeIpcMock.mockImplementation(async (cmd) => (cmd === 'speleodb_take_remote' ? { local_path: '/remote.stalx' } : null));
     const { result } = renderHook(() => useSpeleoActions());
 
-    let took: boolean | undefined;
+    let took: string | undefined;
     await act(async () => {
-      took = await result.current.takeRemote();
+      took = await result.current.takeRemote(EXPECTED);
     });
 
-    expect(took).toBe(true);
-    expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_take_remote');
+    expect(took).toBe('taken');
+    expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_take_remote', { expected: EXPECTED });
     expect(invokeIpcMock).not.toHaveBeenCalledWith('speleodb_start_editing');
     expect(loadProject).not.toHaveBeenCalled();
     expect(refreshLinkStatus).toHaveBeenCalled();
@@ -1102,7 +1111,7 @@ describe('useSpeleoActions - an in-place reload keeps the edit session (sdbdemo2
     const { result } = renderHook(() => useSpeleoActions());
 
     await act(async () => {
-      await result.current.takeRemote();
+      await result.current.takeRemote(EXPECTED);
     });
 
     expect(invokeIpcMock).not.toHaveBeenCalledWith('speleodb_start_editing');
@@ -1120,7 +1129,7 @@ describe('useSpeleoActions - an in-place reload keeps the edit session (sdbdemo2
     const { result } = renderHook(() => useSpeleoActions());
 
     await act(async () => {
-      await result.current.takeRemote();
+      await result.current.takeRemote(EXPECTED);
     });
 
     const notice = useSpeleoReadOnlyNotice.getState().notice;
@@ -1147,7 +1156,7 @@ describe('useSpeleoActions - an in-place reload keeps the edit session (sdbdemo2
     const { result } = renderHook(() => useSpeleoActions());
 
     await act(async () => {
-      await result.current.takeRemote();
+      await result.current.takeRemote(EXPECTED);
     });
 
     const notice = useSpeleoReadOnlyNotice.getState().notice;
@@ -1371,5 +1380,143 @@ describe('useSpeleoActions - same-account sessions (R3)', () => {
     expect(useSpeleoStore.getState().replacedRevisions).toEqual([REPLACED]);
     expect(showToast).toHaveBeenCalledWith(i18n.t(`speleodb.editBar.toasts.${key}`), expect.anything(), 'warning');
     expect(showToast).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), 'success');
+  });
+});
+
+/**
+ * #840 S7: the discard and the lock are two facts, and a refusal over a project that
+ * changed since the question is neither a success nor an ordinary failure.
+ */
+describe('useSpeleoActions - what a discard was agreed to over (#840 S7)', () => {
+  const CHANGED = { message: 'the project changed', action: 'Retry', status: null, project_changed: true };
+  let refreshProjectState: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    invokeIpcMock.mockReset();
+    refreshProjectState = vi.fn(async () => {});
+    resetReleaseFailurePromptForTests();
+    useSpeleoReadOnlyNotice.setState({ notice: null });
+    useSpeleoReloadConfirm.setState({ pending: null });
+    useProjectStore.setState({
+      project: { file_path: '/p1.stalx' } as never, isDirty: true, refreshProjectState: refreshProjectState as never,
+      checkHistoryDiscarded: vi.fn(async () => {}), checkFileStatus: vi.fn(async () => {}) as never,
+    });
+    useSpeleoStore.setState({
+      remoteProjectId: 'p1', busy: false, divergence: null, refreshLinkStatus: vi.fn(async () => {}),
+      applyUpdate: useSpeleoStore.getInitialState().applyUpdate,
+      link: { editState: 'editing', hasUnpushedEdits: true, remoteState: 'local_ahead' } as never,
+    });
+  });
+  const discard = async (keepLock: boolean) => {
+    const { result } = renderHook(() => useSpeleoActions());
+    let outcome: string | undefined;
+    await act(async () => { outcome = await result.current.discardChanges(keepLock, EXPECTED); });
+    return outcome;
+  };
+
+  it('a history with no single latest version discards nothing and goes to the divergence dialog', async () => {
+    const showToast = vi.fn();
+    useUIStore.setState({ showToast });
+    invokeIpcMock.mockResolvedValue({ kind: 'divergence_needed' });
+    expect(await discard(true)).toBe('diverged');
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('Nothing was discarded'), expect.any(String), 'warning');
+    expect(refreshProjectState).not.toHaveBeenCalled();
+    expect(useProjectStore.getState().isDirty).toBe(true);
+    expect(useSpeleoStore.getState().divergence).toBe('update');
+    expect(useSpeleoStore.getState().link?.editState).toBe('editing');
+  });
+
+  it('a lock that could not be handed back shows the new version, and asks about the lock', async () => {
+    invokeIpcMock.mockResolvedValueOnce(discarded({
+      kind: 'hand_back_failed',
+      error: { message: 'Synthetic: HTTP 503', action: 'Retry', status: 503 } as never,
+    }));
+    expect(await discard(false)).toBe('hand_back_failed');
+    expect(refreshProjectState).toHaveBeenCalled();
+    expect(useProjectStore.getState().isDirty).toBe(false);
+    expect(useSpeleoStore.getState().link?.editState).toBe('read-only');
+    const request = useReleaseFailurePrompt.getState().request;
+    expect(request).toMatchObject({ reason: 'discard', detail: 'mock error' });
+
+    invokeIpcMock.mockRejectedValueOnce({ message: 'Synthetic: still 503', action: 'Retry', status: 503 });
+    expect(await request?.retry()).toEqual({ ok: false, detail: 'mock error' });
+    invokeIpcMock.mockResolvedValueOnce(null);
+    expect(await request?.retry()).toEqual({ ok: true });
+    expect(invokeIpcMock).toHaveBeenLastCalledWith('speleodb_release_lock', { projectId: 'p1' });
+  });
+
+  it('a Retry after the user moved to another project releases nothing', async () => {
+    invokeIpcMock.mockResolvedValueOnce(discarded({
+      kind: 'hand_back_failed', error: { message: 'x', action: 'Retry', status: 503 } as never,
+    }));
+    await discard(false);
+    useSpeleoStore.setState({ remoteProjectId: 'p2' });
+    invokeIpcMock.mockClear();
+    expect(await useReleaseFailurePrompt.getState().request?.retry()).toEqual({ ok: true });
+    expect(invokeIpcMock).not.toHaveBeenCalled();
+  });
+
+  it('editing that could not start says the changes are gone, not that they are kept', async () => {
+    invokeIpcMock.mockResolvedValue(discarded({
+      kind: 'start_editing_failed', error: { message: 'Synthetic refusal', action: 'Fatal', status: 403 } as never,
+    }));
+    expect(await discard(true)).toBe('discarded_without_lock');
+    expect(refreshProjectState).toHaveBeenCalled();
+    const notice = useSpeleoReadOnlyNotice.getState().notice;
+    expect(notice?.message).toContain('Your changes were discarded');
+    expect(notice?.message).toContain('mock error');
+  });
+
+  it('Take remote over a project that changed takes nothing and says so to its dialog', async () => {
+    const showToast = vi.fn();
+    useUIStore.setState({ showToast });
+    invokeIpcMock.mockRejectedValue(CHANGED);
+    const { result } = renderHook(() => useSpeleoActions());
+    let took: string | undefined;
+    await act(async () => { took = await result.current.takeRemote(EXPECTED); });
+    expect(took).toBe('changed');
+    expect(refreshProjectState).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it('Reload reads what is on screen before it asks, and asks again over a changed project', async () => {
+    const contexts = [{ ...EXPECTED, project_edits: '12.0' }, { ...EXPECTED, project_edits: '13.0' }];
+    const updates: unknown[] = [];
+    invokeIpcMock.mockImplementation(async (cmd, args) => {
+      if (cmd === 'speleodb_project_access_at') return { release_context: contexts.shift() };
+      updates.push(args);
+      if (updates.length === 1) throw CHANGED;
+      return { kind: 'fast_forwarded', local_path: '/p1.stalx' };
+    });
+    const { result } = renderHook(() => useSpeleoActions());
+    let done!: Promise<void>;
+    act(() => { done = result.current.update(); });
+    await vi.waitFor(() => expect(useSpeleoReloadConfirm.getState().pending?.changed).toBe(false));
+    expect(contexts).toHaveLength(1);
+    act(() => answerSpeleoReloadConfirm(true));
+    await vi.waitFor(() => expect(useSpeleoReloadConfirm.getState().pending?.changed).toBe(true));
+    act(() => answerSpeleoReloadConfirm(true));
+    await act(() => done);
+    expect(updates).toEqual([
+      { discardChanges: true, expected: { ...EXPECTED, project_edits: '12.0' } },
+      { discardChanges: true, expected: { ...EXPECTED, project_edits: '13.0' } },
+    ]);
+    expect(refreshProjectState).toHaveBeenCalledOnce();
+  });
+
+  it('Reload with no state to agree over reports it once instead of asking for ever', async () => {
+    const showToast = vi.fn();
+    useUIStore.setState({ showToast });
+    invokeIpcMock.mockImplementation(async (cmd) => {
+      if (cmd === 'speleodb_project_access_at') return null;
+      throw CHANGED;
+    });
+    const { result } = renderHook(() => useSpeleoActions());
+    let done!: Promise<void>;
+    act(() => { done = result.current.update(); });
+    await vi.waitFor(() => expect(useSpeleoReloadConfirm.getState().pending).not.toBeNull());
+    act(() => answerSpeleoReloadConfirm(true));
+    await act(() => done);
+    expect(useSpeleoReloadConfirm.getState().pending).toBeNull();
+    expect(showToast).toHaveBeenCalledOnce();
   });
 });

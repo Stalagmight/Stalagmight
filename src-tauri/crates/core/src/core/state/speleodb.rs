@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::speleodb_cache::LocalEditsPolicy;
+use super::speleodb_pull::ReloadTransition;
 // [#275] The push half (fence, snapshot, upload, Done/Push/Update) lives in
 // `speleodb_push`; the lock + edit gate here still consults its outcome type and
 // its empty-tip-tolerant head read.
@@ -892,7 +893,17 @@ impl AppState {
     /// acquire whose holder check failed, the unwind whose release could not
     /// tell) is covered, and no path that leaves none is.
     pub fn speleodb_start_editing(&self) -> Result<StartEditingResult, SpeleoErrorDto> {
-        self.speleodb_start_editing_resuming(true)
+        self.speleodb_start_editing_resuming(true, None)
+    }
+
+    /// [`Self::speleodb_start_editing`] for the project an in-place reload just
+    /// installed: refuses (`SessionMoved`) unless the session is still
+    /// `generation`, so it can never lock a project opened right after the reload.
+    pub(super) fn speleodb_start_editing_reloaded(
+        &self,
+        generation: u64,
+    ) -> Result<StartEditingResult, SpeleoErrorDto> {
+        self.speleodb_start_editing_resuming(true, Some(generation))
     }
 
     /// The automatic Start Editing after an open (sdbdemo2 issue 3): the same
@@ -906,14 +917,15 @@ impl AppState {
     /// purpose. A lock this run claims (taken here, or kept by a close) is
     /// resumed as before.
     pub fn speleodb_start_editing_after_open(&self) -> Result<StartEditingResult, SpeleoErrorDto> {
-        self.speleodb_start_editing_resuming(false)
+        self.speleodb_start_editing_resuming(false, None)
     }
 
     fn speleodb_start_editing_resuming(
         &self,
         resume_held: bool,
+        only_generation: Option<u64>,
     ) -> Result<StartEditingResult, SpeleoErrorDto> {
-        self.speleodb_start_editing_flow(resume_held)
+        self.speleodb_start_editing_flow(resume_held, only_generation)
             .map_err(|mut refusal| {
                 if !self.edit_enabled() && self.speleodb_close_would_hand_back() {
                     refusal.lock_may_be_held = Some(true);
@@ -925,6 +937,7 @@ impl AppState {
     fn speleodb_start_editing_flow(
         &self,
         resume_held: bool,
+        only_generation: Option<u64>,
     ) -> Result<StartEditingResult, SpeleoErrorDto> {
         // The lock-ops span opens FIRST, before a single fact is read: everything
         // below is decided from facts (the session generation, the link, the
@@ -947,6 +960,9 @@ impl AppState {
         // teardown landing inside the network window refuses instead of committing
         // onto a torn-down world (F7). See `speleodb_session`.
         let (entry_gen, link) = self.speleodb_session_snapshot()?;
+        if only_generation.is_some_and(|only| only != entry_gen) {
+            return Err(local_dto(SpeleoDbError::SessionMoved));
+        }
         let (endpoint, token) = self.speleodb_active_token().map_err(local_dto)?;
         if normalize_endpoint(&endpoint) != normalize_endpoint(&link.endpoint) {
             return Err(local_dto(SpeleoDbError::SessionMoved));
@@ -1293,7 +1309,12 @@ impl AppState {
                     insecure_http,
                     &link,
                     tip.as_deref(),
-                    (LocalEditsPolicy::Protect, entry_gen, None),
+                    ReloadTransition {
+                        policy: LocalEditsPolicy::Protect,
+                        generation: entry_gen,
+                        consent: None,
+                        carry_editing: true,
+                    },
                 ) {
                     Ok(p) => p,
                     Err(e) => {
@@ -1428,9 +1449,10 @@ impl AppState {
     ///
     /// The edit gate therefore stays open while this reads the history and
     /// downloads, so an edit can land in the meantime. The user confirmed the
-    /// discard before it, so it is not discarded with the rest: the revision read
-    /// on entry is the consent the fast-forward checks, and an edit since refuses
-    /// the reload (`SessionMoved`) with the edit kept.
+    /// discard before it, so it is not discarded with the rest: `expected` is what
+    /// the confirmation was about, read when it was put on screen
+    /// (`speleodb_discard`), and an edit since refuses the reload (`SessionMoved`)
+    /// with the edit kept.
     ///
     /// The edit session goes on only while SpeleoDB still records this account's
     /// lock: the claim is this session's own record, and another session of the
@@ -1440,15 +1462,14 @@ impl AppState {
     /// held by someone else shuts the gate, the reload comes back read-only, and
     /// the result says why (`editing_stopped`; farm finding
     /// P2-take-remote-editable).
-    pub fn speleodb_take_remote(&self) -> Result<TakeRemoteResult, SpeleoErrorDto> {
-        let (generation, link) = self.speleodb_session_snapshot()?;
-        let consented_revision = {
-            let _project = self
-                .project
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.current_revision()
-        };
+    pub fn speleodb_take_remote(
+        &self,
+        expected: Option<&crate::speleodb::SpeleoReleaseContext>,
+    ) -> Result<TakeRemoteResult, SpeleoErrorDto> {
+        let _lock_ops = self.speleodb_lock_ops_guard();
+        let (consent, link) = self
+            .speleodb_bind_online_consent(expected)
+            .map_err(local_dto)?;
         let (endpoint, token) = self.speleodb_active_token().map_err(local_dto)?;
         let insecure_http = self.speleodb_insecure_http();
 
@@ -1459,19 +1480,17 @@ impl AppState {
         })
         .map_err(|e| dto_for_error(Endpoint::GetProject, &e))?;
 
-        // Fail closed on an ambiguous fork: `tip_of` returns None with a NON-empty
-        // history when there are multiple heads. We must not stamp BASE = None (the
+        self.speleodb_consent_still_holds(consent)
+            .map_err(local_dto)?;
+        // Fail closed when no single latest revision can be named (a fork, or an
+        // empty history over a recorded BASE). We must not stamp BASE = None (the
         // empty-repo sentinel) over a real server tree, which would leave a BASE that
         // does not describe the downloaded working tree. Abort with the lock still
         // held and the local edits intact so the user can instead keep their work via
-        // "Save as an unmanaged file". (An empty history yields tip == None too, but
-        // then there is nothing to take - the fast-forward handles the empty case.)
-        if tip.is_none() && !commits.is_empty() {
-            return Err(local_dto(SpeleoDbError::Parse(
-                "the SpeleoDB history has diverged into multiple heads; there is no single \
-                 server version to take"
-                    .to_owned(),
-            )));
+        // "Save as an unmanaged file".
+        let base = link.base_commit_sha.as_deref();
+        if super::speleodb_discard::no_unique_tip(base, tip.as_deref(), &commits) {
+            return Err(local_dto(SpeleoDbError::NoSingleLatestRevision));
         }
 
         // An edit session is carried only over a lock SpeleoDB still records as
@@ -1479,7 +1498,7 @@ impl AppState {
         let editing_stopped = self.speleodb_confirm_lock_for_reload(
             (&endpoint, &token, insecure_http),
             &link.project_id,
-            generation,
+            consent.generation,
         );
 
         // Re-pull + reset to the tip: BASE = tip, dirty cleared, last_edit_at reset,
@@ -1495,11 +1514,12 @@ impl AppState {
                 insecure_http,
                 &link,
                 tip.as_deref(),
-                (
-                    LocalEditsPolicy::Discard,
-                    generation,
-                    Some(consented_revision),
-                ),
+                ReloadTransition {
+                    policy: LocalEditsPolicy::Discard,
+                    generation: consent.generation,
+                    consent: Some(consent),
+                    carry_editing: true,
+                },
             )
             .map_err(local_dto)?;
         Ok(TakeRemoteResult {
@@ -2529,7 +2549,7 @@ mod tests {
         assert!(state.open_project(dest).success, "open the linked copy");
 
         let refused = state
-            .speleodb_discard_changes(true, false)
+            .speleodb_discard_changes(true, false, None)
             .expect_err("an unacknowledged discard must be refused");
         assert!(
             refused.message.contains("confirmed"),
@@ -2542,7 +2562,7 @@ mod tests {
         // fixture) instead. Without this half, deleting the check would leave the test
         // passing on whatever error came next.
         let acknowledged = state
-            .speleodb_discard_changes(true, true)
+            .speleodb_discard_changes(true, true, None)
             .expect_err("offline fixture: there is no session token to reach the server with");
         assert_ne!(
             acknowledged.message, refused.message,

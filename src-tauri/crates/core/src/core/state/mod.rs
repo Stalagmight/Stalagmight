@@ -46,6 +46,7 @@ mod speleodb_cache_install;
 mod speleodb_cached;
 mod speleodb_collaborators;
 mod speleodb_credentials;
+mod speleodb_discard;
 mod speleodb_edit_gate;
 mod speleodb_foreign;
 mod speleodb_local_state;
@@ -512,6 +513,13 @@ mod speleodb_cached_tests;
     reason = "test module: panics on a failed assumption are the point"
 )]
 mod speleodb_close_release_tests;
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod speleodb_discard_tests;
 #[cfg(test)]
 #[expect(
     clippy::expect_used,

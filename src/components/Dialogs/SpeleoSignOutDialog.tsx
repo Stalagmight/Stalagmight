@@ -6,6 +6,7 @@ import { useUIStore } from '../../store/uiStore';
 import { useScreenOccupant } from '../../hooks/useScreenOccupant';
 import { describeSpeleoError } from '../../utils/speleoError';
 import { closeDiscardingLocal } from '../../utils/speleoExit';
+import { useDiscardConsent } from '../../utils/speleoDiscardConsent';
 import { commitMessageTooLong } from '../../utils/commitMessage';
 import { saveOpenProjectLocally } from '../../utils/saveOpenProjectLocally';
 import { TOAST_KEYS } from '../../utils/toastKeys';
@@ -78,6 +79,7 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
   const [phase, setPhase] = useState<Phase>(initial ? 'review' : 'checkFailed');
   const [step, setStep] = useState<Step>('choose');
   const [doing, setDoing] = useState<Answer | null>(null);
+  const consent = useDiscardConsent(phase === 'review' && step === 'discard');
   const [releasing, setReleasing] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState<string | null>(initialError);
@@ -194,13 +196,15 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
       outcome = { ok: false };
     } else {
       try {
-        const closed = await closeDiscardingLocal();
+        const closed = await closeDiscardingLocal(await consent.given());
         outcome = closed.ok ? { ok: true, warning: closed.warning } : { ok: false, error: closed.error };
       } catch (e) {
         outcome = { ok: false, error: describeSpeleoError(e) };
       }
     }
     if (!outcome.ok) {
+      // Still open: whatever is pressed next is about the project as it is now.
+      consent.askAgain();
       setDoing(null);
       setError(outcome.error || t('speleoExitPrompt.signOut.discardFailed', { name: open.summary.name }));
       return;

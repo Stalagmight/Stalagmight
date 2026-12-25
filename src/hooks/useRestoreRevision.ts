@@ -9,6 +9,7 @@ import { invokeIpc } from '../utils/ipc';
 import { applySpeleoTreeReplacement } from '../utils/speleoTreeReplacement';
 import type { SpeleoOpenResult } from '../types/ipc.generated';
 import { TOAST_KEYS } from '../utils/toastKeys';
+import type { DiscardAnswer } from '../utils/speleoDiscardConsent';
 
 export interface RestoreRevisionArgs {
   projectId: string;
@@ -24,12 +25,13 @@ export interface RestoreRevisionArgs {
    */
   restore: boolean;
   /**
-   * Waive the backend's un-pushed-edits guard. Only ever `true` for a **Restore**
+   * Waive the backend's un-pushed-edits guard. Only ever set for a **Restore**
    * the user has confirmed a SECOND time, having been told which local changes it
-   * discards (see `SpeleoRestoreDialog`'s armed step). A View never sets it - a
+   * discards (see `SpeleoRestoreDialog`'s armed step), with the state that
+   * confirmation was about. A View never sets it - a
    * read-only peek must stay non-destructive.
    */
-  discardLocal?: boolean;
+  discardLocal?: DiscardAnswer;
   /**
    * Suppress the final toast. Set by the revert flow (`useRevertRevision`), where
    * this restore is a MIDDLE step: "Restored to revision X. Push to make it the
@@ -69,7 +71,7 @@ export function useRestoreRevision() {
       hexsha,
       shortSha,
       restore,
-      discardLocal = false,
+      discardLocal,
       quiet = false,
     }: RestoreRevisionArgs) => {
       const issuedFor = speleoProjectSessionIssuedFor(projectId);
@@ -80,7 +82,8 @@ export function useRestoreRevision() {
           hexsha,
           restore,
           // Never waived for a View, whatever the caller passed.
-          discardLocal: restore && discardLocal,
+          discardLocal: restore && discardLocal !== undefined,
+          ...(restore ? discardLocal : {}),
           // The history-keeping Unwind flags (`keepUndoHistory`, `discardUnpushed`,
           // `chainForward`) are left out: no surface offers that step since the Unwind
           // UI was removed (#668, #671), and the backend defaults each to false.

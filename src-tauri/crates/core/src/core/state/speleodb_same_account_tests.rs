@@ -389,6 +389,13 @@ fn edit(state: &AppState) {
     assert!(result.success, "{:?}", result.error);
 }
 
+/// Take the SpeleoDB version, agreed to over the project as it is now.
+fn take_remote(
+    state: &AppState,
+) -> Result<crate::speleodb::TakeRemoteResult, crate::speleodb::SpeleoErrorDto> {
+    state.speleodb_take_remote(state.speleodb_consent_context().as_ref())
+}
+
 fn push(message: &'static str) -> impl FnOnce(&AppState) -> PushResult + Send + 'static {
     move |state| {
         edit(state);
@@ -815,7 +822,7 @@ fn b_takes_the_speleodb_version_over_a(
             "{refused:?}"
         );
     }
-    let took = b.run(|state| state.speleodb_take_remote().map_err(|e| e.message));
+    let took = b.run(|state| take_remote(state).map_err(|e| e.message));
     assert_eq!(
         took.as_ref().map(|took| Path::new(&took.local_path)),
         Ok(b.path.as_path()),
@@ -1014,7 +1021,7 @@ fn taking_the_speleodb_version_after_the_lock_was_handed_back_elsewhere_stops_ed
     assert!(matches!(pushed, PushResult::Pushed { .. }), "{pushed:?}");
     remote.lock().expect("remote").holder = None;
 
-    let took = b.run(|state| state.speleodb_take_remote().map_err(|e| e.message));
+    let took = b.run(|state| take_remote(state).map_err(|e| e.message));
 
     assert_eq!(
         took.map(|took| took.editing_stopped),
@@ -1058,7 +1065,7 @@ fn taking_the_speleodb_version_over_a_lock_someone_else_holds_now_says_who() {
     assert!(matches!(pushed, PushResult::Pushed { .. }), "{pushed:?}");
     remote.lock().expect("remote").holder = Some("someone@example.com".to_owned());
 
-    let took = b.run(|state| state.speleodb_take_remote().map_err(|e| e.message));
+    let took = b.run(|state| take_remote(state).map_err(|e| e.message));
 
     assert_eq!(
         took.map(|took| took.editing_stopped),
@@ -1082,7 +1089,7 @@ fn taking_the_speleodb_version_when_the_holder_read_gets_no_reply_goes_on_editin
     assert!(matches!(pushed, PushResult::Pushed { .. }), "{pushed:?}");
     remote.lock().expect("remote").drop_project_reads = true;
 
-    let took = b.run(|state| state.speleodb_take_remote().map_err(|e| e.message));
+    let took = b.run(|state| take_remote(state).map_err(|e| e.message));
 
     assert_eq!(took.map(|took| took.editing_stopped), Ok(None));
     assert!(b.run(|state| state.edit_enabled()), "the session goes on");
@@ -1183,7 +1190,7 @@ fn a_revert_keeps_its_edit_session_and_uploads_the_restored_revision() {
                 "Remote".to_owned(),
                 restored,
                 true,
-                false,
+                None,
                 false,
                 false,
                 false,

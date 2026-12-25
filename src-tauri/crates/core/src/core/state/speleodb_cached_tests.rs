@@ -421,6 +421,7 @@ fn signed_out_opens_the_cached_copy_read_only_without_any_network_call() {
                 "Remote".to_owned(),
                 None,
                 LocalEditsPolicy::Protect,
+                None,
             )
             .expect("read-only open");
         assert_eq!(opened.read_only, Some(SpeleoReadOnlyOpen::SignedOut));
@@ -446,6 +447,7 @@ fn signed_out_without_a_cached_copy_still_asks_to_sign_in() {
                 "Remote".to_owned(),
                 None,
                 LocalEditsPolicy::Protect,
+                None,
             )
             .expect_err("nothing to open");
         assert_eq!(err.action, SpeleoDbAction::ReLogin);
@@ -458,6 +460,7 @@ fn signed_out_without_a_cached_copy_still_asks_to_sign_in() {
                 "Remote".to_owned(),
                 None,
                 LocalEditsPolicy::Protect,
+                None,
             )
             .is_err());
     });
@@ -476,6 +479,7 @@ fn signed_out_discard_never_falls_back_to_the_copy() {
                 "Remote".to_owned(),
                 None,
                 LocalEditsPolicy::Discard,
+                None,
             )
             .is_err());
     });
@@ -537,6 +541,7 @@ fn an_expired_token_opens_the_cached_copy_read_only_and_signs_out() {
                 "Remote".to_owned(),
                 None,
                 LocalEditsPolicy::Protect,
+                None,
             )
             .expect("read-only open");
         assert_eq!(opened.read_only, Some(SpeleoReadOnlyOpen::SessionExpired));
@@ -568,6 +573,7 @@ fn a_dead_token_reported_as_403_is_an_expired_session_too() {
                 "Remote".to_owned(),
                 None,
                 LocalEditsPolicy::Protect,
+                None,
             )
             .expect("read-only open");
         assert_eq!(opened.read_only, Some(SpeleoReadOnlyOpen::SessionExpired));
@@ -598,6 +604,7 @@ fn a_server_denial_with_a_valid_session_never_falls_back_to_the_copy() {
             "Remote".to_owned(),
             None,
             LocalEditsPolicy::Protect,
+            None,
         );
         assert!(
             refused.is_err(),
@@ -622,6 +629,7 @@ fn a_missing_project_never_falls_back_to_the_copy() {
                 "Remote".to_owned(),
                 None,
                 LocalEditsPolicy::Protect,
+                None,
             )
             .is_err());
         assert!(state.speleodb_active_token().is_ok());
@@ -711,6 +719,7 @@ fn open_online(
             "Remote".to_owned(),
             None,
             LocalEditsPolicy::Protect,
+            None,
         )
         .map_err(|e| Refusal {
             action: e.action,

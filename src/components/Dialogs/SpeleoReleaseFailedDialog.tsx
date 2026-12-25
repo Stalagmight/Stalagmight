@@ -31,6 +31,8 @@ function ReleaseFailedPrompt({ request }: { request: ReleaseFailureRequest }) {
   const [working, setWorking] = useState(false);
   const [detail, setDetail] = useState(request.detail);
 
+  const afterDiscard = request.reason === 'discard';
+
   const shown = () => useReleaseFailurePrompt.getState().request?.id === request.id;
 
   const retry = async () => {
@@ -61,8 +63,10 @@ function ReleaseFailedPrompt({ request }: { request: ReleaseFailureRequest }) {
     >
       <div className="space-y-4" data-reason={request.reason}>
         <p className="text-sm text-text-secondary" data-testid="speleodb-release-failed-body">
-          {t(request.lockCertain ? 'speleoReleaseFailed.body' : 'speleoReleaseFailed.bodyMaybeHeld',
-            { name: projectName, action: t(`speleoExitPrompt.action.${request.reason}`) })}
+          {afterDiscard
+            ? t('speleoReleaseFailed.afterDiscard.body', { name: projectName })
+            : t(request.lockCertain ? 'speleoReleaseFailed.body' : 'speleoReleaseFailed.bodyMaybeHeld',
+              { name: projectName, action: t(`speleoExitPrompt.action.${request.reason}`) })}
         </p>
         {detail && (
           <p role="alert" className="text-xs text-text-secondary break-words" data-testid="speleodb-release-failed-reason">
@@ -70,16 +74,19 @@ function ReleaseFailedPrompt({ request }: { request: ReleaseFailureRequest }) {
           </p>
         )}
         <p className="text-sm text-text-secondary" data-testid="speleodb-release-failed-choices">
-          {t(request.lockCertain ? 'speleoReleaseFailed.choices' : 'speleoReleaseFailed.choicesMaybeHeld')}
+          {t(afterDiscard ? 'speleoReleaseFailed.afterDiscard.choices'
+            : request.lockCertain ? 'speleoReleaseFailed.choices' : 'speleoReleaseFailed.choicesMaybeHeld')}
         </p>
         <div className="flex flex-wrap justify-end gap-2 pt-4 border-t border-border" data-testid="speleodb-release-failed-footer">
           <Button onClick={cancel} disabled={working} data-testid="speleodb-release-failed-cancel">
-            {t('common.actions.cancel')}
+            {afterDiscard ? t('speleoReleaseFailed.afterDiscard.notNow') : t('common.actions.cancel')}
           </Button>
-          <Button onClick={() => request.settle('keep')} disabled={working}
-            data-testid="speleodb-release-failed-keep">
-            {t('speleoReleaseFailed.keep')}
-          </Button>
+          {!afterDiscard && (
+            <Button onClick={() => request.settle('keep')} disabled={working}
+              data-testid="speleodb-release-failed-keep">
+              {t('speleoReleaseFailed.keep')}
+            </Button>
+          )}
           <Button variant="primary" onClick={() => void retry()} disabled={working}
             data-testid="speleodb-release-failed-retry">
             {working ? t('speleoReleaseFailed.retrying') : t('speleoReleaseFailed.retry')}

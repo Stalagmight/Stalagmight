@@ -44,6 +44,13 @@ pub(super) struct SwapBinding {
     pub(super) link: SpeleoLink,
 }
 
+impl SwapBinding {
+    /// Whether the swap is bound to the very project state `consent` names.
+    pub(super) fn is_for(&self, consent: OpenProjectToken) -> bool {
+        self.token == consent
+    }
+}
+
 impl AppState {
     /// Bind a revision swap to the project open now (see [`SwapBinding`]).
     /// `NoRemoteProject` when that is not a linked project.

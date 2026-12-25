@@ -98,7 +98,7 @@ describe('SpeleoUnwoundPushDialog (#303)', () => {
 
     await userEvent.click(screen.getByTestId('speleodb-unwound-push-discard'));
 
-    await waitFor(() => expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_discard_changes', { keepLock: true, acknowledged: true }));
+    await waitFor(() => expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_discard_changes', { keepLock: true, acknowledged: true, expected: null }));
     // Never a push: that is the whole point of this branch.
     expect(invokeIpcMock).not.toHaveBeenCalledWith('speleodb_done', expect.anything());
   });
@@ -189,10 +189,10 @@ describe('SpeleoUnwoundPushDialog (#303)', () => {
     // whereas a released lock is a colleague's to take.
     expect(keep).toHaveAttribute('data-primary-action');
 
-    invokeIpcMock.mockResolvedValueOnce(null);
+    invokeIpcMock.mockResolvedValueOnce({ kind: 'discarded', local_path: '/x.stalx', lock: { kind: 'released' } });
     await userEvent.click(screen.getByTestId('speleodb-discard-changes-release'));
     await waitFor(() =>
-      expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_discard_changes', { keepLock: false, acknowledged: true }),
+      expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_discard_changes', { keepLock: false, acknowledged: true, expected: null }),
     );
     await waitFor(() =>
       expect(useProjectStore.getState().refreshProjectState).toHaveBeenCalled(),
@@ -262,6 +262,7 @@ describe('SpeleoUnwoundPushDialog (#303)', () => {
     });
 
     it('exits nothing on the discard branch either', async () => {
+      invokeIpcMock.mockResolvedValue({ kind: 'discarded', local_path: '/x.stalx', lock: { kind: 'editing' } });
       open();
       render(<SpeleoUnwoundPushDialog />);
 

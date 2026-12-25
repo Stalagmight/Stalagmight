@@ -103,6 +103,8 @@ function overlapping(cmd: string, reply: unknown): Promise<void> {
   return useSpeleoStore.getState().refreshLinkStatus();
 }
 
+const RELEASED_DISCARD = { kind: 'discarded', local_path: PATH, lock: { kind: 'released' } };
+
 const notice = () => useSpeleoReadOnlyNotice.getState().notice;
 
 describe('a release this session starts is never "Editing stopped"', () => {
@@ -128,14 +130,14 @@ describe('a release this session starts is never "Editing stopped"', () => {
   });
 
   // The review's trace: SpeleoDiscardChangesDialog -> discardChanges(false); the
-  // backend hands the lock back and returns null, and the tree replacement's
+  // backend hands the lock back and says so, and the tree replacement's
   // status re-read sees no holder.
   it('Discard and hand back the lock', async () => {
-    routes.speleodb_discard_changes = () => null;
+    routes.speleodb_discard_changes = () => RELEASED_DISCARD;
     const { result } = renderHook(() => useSpeleoActions());
     let outcome: string | undefined;
     await act(async () => {
-      outcome = await result.current.discardChanges(false);
+      outcome = await result.current.discardChanges(false, null);
     });
     expect(outcome).toBe('released');
     expect(statusCalls).toBeGreaterThan(0);
@@ -144,10 +146,10 @@ describe('a release this session starts is never "Editing stopped"', () => {
   });
 
   it('Discard, with a status refresh overlapping it', async () => {
-    const refresh = overlapping('speleodb_discard_changes', null);
+    const refresh = overlapping('speleodb_discard_changes', RELEASED_DISCARD);
     const { result } = renderHook(() => useSpeleoActions());
     await act(async () => {
-      await result.current.discardChanges(false);
+      await result.current.discardChanges(false, null);
       await refresh;
     });
     expect(notice()).toBeNull();

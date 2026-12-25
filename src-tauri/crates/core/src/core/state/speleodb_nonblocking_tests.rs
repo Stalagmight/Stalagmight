@@ -209,6 +209,10 @@ fn release_context(state: &AppState, endpoint: &str) -> SpeleoReleaseContext {
         .modified_at
         .to_rfc3339();
     SpeleoReleaseContext {
+        project_edits: state
+            .speleodb_consent_context()
+            .expect("consent")
+            .project_edits,
         project_modified_at: modified_at,
         session_generation: state.speleodb_session_generation().to_string(),
         project_id: ID.to_owned(),

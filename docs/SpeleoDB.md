@@ -954,6 +954,38 @@ Reload Project verifies live revision history without acquiring a lock. Pending
 work requires Discard changes / Cancel, explaining that saving first preserves it.
 Discard removes unsaved and unuploaded modifications. Historical checkouts and
 explicit discard return to the server version even if BASE already equals the tip.
+A discard covers the project as it was when the user was asked, and nothing since
+(#840 S7). Every question about discarding (Reload Project, Take the SpeleoDB version,
+Discard changes, a Restore over local work, the exit and sign-out prompts' Discard)
+reads a `SpeleoReleaseContext` when it goes on screen (`useDiscardConsent`): the
+account, the project, the session generation, and the backend's count of the project's
+edits, ignored warnings included. The answer carries it. The backend turns it into an
+`OpenProjectToken` (`speleodb_discard.rs`), and checks that before the download and
+again under the project lock at the replacement. An edit, an undo, a reopen, a project
+switch or an account change in between refuses with `project_changed`: nothing is
+replaced or handed back, the question stays up saying so, and the next answer is about
+the project as it is then. The survey stays editable while SpeleoDB is answering, so
+this is an ordinary thing to happen on a slow connection. The refused open's "Discard my
+changes" is about a copy that need not be open: it names the edits by their time, and
+later ones raise the prompt again.
+
+Going back to SpeleoDB's latest version never guesses which one that is (Discard
+changes, Reload Project, Take the SpeleoDB version, the refused open's "Discard my
+changes"). A history that forks, or comes back empty for a copy with a BASE, discards
+nothing and downloads nothing. Discard changes and Reload Project go to the conflict
+dialog, and the others say why. A Restore replaces the work with the revision the user
+picked, and a closing Discard only removes the copy, so neither needs a latest version.
+
+The consent is read from the open project in memory, so a damaged or missing file does
+not close the way out, and a closing Discard works while signed out.
+
+Discard changes answers the lock separately (`DiscardResult`): once the copy is
+replaced the call succeeds, and `DiscardLock` says what became of the lock. Discard and
+release reopens the project read-only and hands the lock back within the same lock
+operation. When that fails, "Couldn't hand back the lock" says the changes are discarded
+and the lock is still held, with Retry and Not now; the claim is kept, so closing the
+project tries again.
+
 Equal clean revisions need no download. Reload preserves the existing editing mode;
 a failed download or validation preserves the current tree and pending work.
 

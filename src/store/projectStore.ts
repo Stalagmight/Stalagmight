@@ -57,6 +57,7 @@ import { newerSchemaMessage } from '../utils/newerSchema';
 import type { Config } from '../types/config';
 import type { AzimuthReference } from '../types/ipc/AzimuthReference';
 import type { StationRename } from '../types/ipc/StationRename';
+import type { DiscardAnswer } from '../utils/speleoDiscardConsent';
 import type { CommandResult, CommentHolder, ConnectivityResult, DmpFile, TmlFile, TmlRootPlacement, CompassFile, WallsFile, GpxFile, GpxLinePlacement, ExportImageOptions, ProjectWarning, BatchCommand, UndoHistoryItem, ImportLineConfig, PlacementSuggestion } from '../types/commands';
 
 /** A merge's or a closure's answers in its dialog (RS 4.1, 5.2). */
@@ -391,12 +392,12 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
    * A release that fails or is uncertain closes nothing and raises "Couldn't hand
    * back the lock" (Retry / Close and keep the lock / Cancel, which resolves
    * 'Cancelled'). `releaseLock: false` is the exit prompt's "Keep the lock";
-   * `discardLocal: true` its confirmed "Discard changes" (local copy removed, then
+   * `discardLocal` its confirmed "Discard changes" (local copy removed, then
    * the lock released). A close the backend reports as failed leaves the project
    * open: editing is shown paused until the link status is refreshed, and the
    * caller shows the error.
    */
-  closeProject:(opts?: { releaseLock?: boolean; discardLocal?: boolean; request?: number; isCurrent?: () => boolean }) => Promise<CommandResult>;
+  closeProject:(opts?: { releaseLock?: boolean; discardLocal?: DiscardAnswer; request?: number; isCurrent?: () => boolean }) => Promise<CommandResult>;
   refreshProjectState: () => Promise<void>;
   /**
    * Mark the project dirty (unsaved changes) without running a command. The DMP
@@ -1409,10 +1410,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         dispatched = true;
         // Default: release a held SpeleoDB lock (never over un-uploaded edits -
         // the backend keeps it). The exit prompt's "Keep the lock" passes
-        // `releaseLock: false`; its confirmed "Discard changes" `discardLocal: true`.
-        const close = (releaseLock: boolean, discardLocal = false) => ownSpeleoRelease(closeContext.remoteProjectId, () => invokeIpc<CommandResult>('close_project',
-          { releaseLock, discardLocal }, { purpose: 'close project and release resources' }));
-        let result = await close(opts?.releaseLock ?? true, opts?.discardLocal === true);
+        // `releaseLock: false`; its confirmed "Discard changes" `discardLocal`,
+        // with what it was agreed to over: a project changed since is not discarded.
+        const close = (releaseLock: boolean, discard?: DiscardAnswer) => ownSpeleoRelease(closeContext.remoteProjectId, () => invokeIpc<CommandResult>('close_project',
+          { releaseLock, discardLocal: discard !== undefined, ...discard }, { purpose: 'close project and release resources' }));
+        let result = await close(opts?.releaseLock ?? true, opts?.discardLocal);
         // A release that failed or is uncertain closed nothing: ask (Retry / Close and keep the lock / Cancel).
         if (releaseFailed(result)) {
           reconcileFailedClose();

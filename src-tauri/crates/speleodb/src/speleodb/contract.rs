@@ -447,6 +447,7 @@ pub fn dto_for_error(endpoint: Endpoint, err: &SpeleoDbError) -> SpeleoErrorDto 
         | SpeleoDbError::Io(_)
         | SpeleoDbError::InvalidProjectId
         | SpeleoDbError::InvalidRevision
+        | SpeleoDbError::NoSingleLatestRevision
         | SpeleoDbError::InsecureEndpoint { .. }
         | SpeleoDbError::UploadTooLarge { .. }
         | SpeleoDbError::OtherAccountsCopy { .. }
@@ -463,6 +464,7 @@ pub fn dto_for_error(endpoint: Endpoint, err: &SpeleoDbError) -> SpeleoErrorDto 
         format_refused,
         replaced_revisions: None,
         lock_may_be_held: None,
+        project_changed: matches!(err, SpeleoDbError::SessionMoved).then_some(true),
     }
 }
 

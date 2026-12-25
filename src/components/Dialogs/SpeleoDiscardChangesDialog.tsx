@@ -4,6 +4,7 @@ import { useUIStore } from '../../store/uiStore';
 import { isUnwoundNotEdited, useSpeleoStore } from '../../store/speleoStore';
 import { useSpeleoActions } from '../../hooks/useSpeleoActions';
 import { describeSpeleoError } from '../../utils/speleoError';
+import { projectChangedSinceAsked, useDiscardConsent } from '../../utils/speleoDiscardConsent';
 import { holdsWriteLock } from '../../utils/quit';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { Button } from '../common/Button';
@@ -34,26 +35,41 @@ export default function SpeleoDiscardChangesDialog() {
   const unwound = isUnwoundNotEdited(link);
   const holdsLock = holdsWriteLock(link);
   const [busy, setBusy] = useState(false);
+  const [changed, setChanged] = useState(false);
+  const consent = useDiscardConsent(true);
 
   const run = async (keepLock: boolean) => {
     setBusy(true);
+    setChanged(false);
     try {
       // [#303] `acknowledged` is this dialog reporting that it put the loss in front of
       // the user; the backend refuses without it. Not a second guess at the decision - it
-      // is what stops any OTHER route reaching a verb that destroys un-pushed work.
-      const outcome = await discardChanges(keepLock);
-      if (outcome === 'editing' || outcome === 'released') {
-        showToast(
-          outcome === 'editing'
-            ? t('speleodb.discardChanges.doneKeptToast')
-            : t('speleodb.discardChanges.doneReleasedToast'),
-          TOAST_KEYS.SPELEODB_DISCARDED,
-          'success',
-        );
+      // is what stops any OTHER route reaching a verb that destroys un-pushed work. The
+      // consent says which state it was put in front of them over (#840 S7).
+      const outcome = await discardChanges(keepLock, await consent.given());
+      if (outcome === 'diverged') {
+        // Opened here too: App opens it only when a divergence is newly recorded.
+        openDialog('speleodb-divergence');
+        return;
+      }
+      const done = {
+        editing: 'speleodb.discardChanges.doneKeptToast',
+        released: 'speleodb.discardChanges.doneReleasedToast',
+        not_held: 'speleodb.discardChanges.doneNotHeldToast',
+      } as const;
+      if (outcome in done) {
+        showToast(t(done[outcome as keyof typeof done]), TOAST_KEYS.SPELEODB_DISCARDED, 'success');
       }
       trackDialogComplete('speleodb-discard-changes');
       closeDialog();
     } catch (e) {
+      if (projectChangedSinceAsked(e)) {
+        // Nothing was discarded: ask again, about the project as it is now.
+        consent.askAgain();
+        setChanged(true);
+        setBusy(false);
+        return;
+      }
       openDialog('error', {
         title: t('speleodb.discardChanges.failedTitle'),
         message: describeSpeleoError(e, t('speleodb.discardChanges.failedMessage')),
@@ -78,6 +94,12 @@ export default function SpeleoDiscardChangesDialog() {
         {/* Only ask the lock question when there are two answers to pick between. */}
         {holdsLock && (
           <p className="text-xs text-text-secondary">{t('speleodb.discardChanges.lockQuestion')}</p>
+        )}
+
+        {changed && (
+          <p role="alert" className="text-sm text-error" data-testid="speleodb-discard-changes-changed">
+            {t('speleodb.discardConsent.changed')}
+          </p>
         )}
 
         <div className="flex justify-end gap-2 pt-2 border-t border-border">

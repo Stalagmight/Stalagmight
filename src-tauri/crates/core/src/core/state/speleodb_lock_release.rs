@@ -103,6 +103,11 @@ enum ReleaseIntent {
 /// POST the rest of it. A healthy round trip takes a fraction of either.
 pub(super) const HOLDER_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The refusal of a close-with-discard whose project or account is no longer what
+/// the user was asked about. The prompt stays up, so the user can answer again.
+const DISCARD_MOVED: &str = "The project changed after you were asked, so nothing was discarded. \
+     Check your changes, then choose again.";
+
 /// What a holder-checked release did. Both are successes: either way this
 /// account holds no lock on the project any more, so its claim is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -813,9 +818,16 @@ impl AppState {
     /// Refuses before touching anything unless the open project is a SpeleoDB
     /// project at its canonical cache path: "discard" means "the next open gets the
     /// server copy", which is only true of the copy the app manages.
-    pub fn speleodb_close_discarding_local(&self) -> CommandResult {
+    ///
+    /// `expected` is what the prompt was about when it asked: an edit, another
+    /// project or another account since refuses with nothing removed and the
+    /// project still open (`speleodb_discard`).
+    pub fn speleodb_close_discarding_local(
+        &self,
+        expected: Option<&crate::speleodb::SpeleoReleaseContext>,
+    ) -> CommandResult {
         match super::speleodb_local_state::cache_root() {
-            Some(root) => self.speleodb_close_discarding_local_in(&root),
+            Some(root) => self.speleodb_close_discarding_local_in(&root, expected),
             None => CommandResult::failure(
                 "Could not find Stalagmight's SpeleoDB storage. Nothing was changed.".to_owned(),
             ),
@@ -824,7 +836,11 @@ impl AppState {
 
     /// [`AppState::speleodb_close_discarding_local`] against an explicit cache root,
     /// so tests can stand a managed copy up in a temp directory.
-    pub(super) fn speleodb_close_discarding_local_in(&self, root: &Path) -> CommandResult {
+    pub(super) fn speleodb_close_discarding_local_in(
+        &self,
+        root: &Path,
+        expected: Option<&crate::speleodb::SpeleoReleaseContext>,
+    ) -> CommandResult {
         let Some(path) = self.open_project_path() else {
             return CommandResult::failure("No project is open.".to_owned());
         };
@@ -842,6 +858,18 @@ impl AppState {
                     .to_owned(),
             );
         }
+        let consent = match self.speleodb_bind_consent(expected) {
+            Ok((consent, _)) => consent,
+            Err(SpeleoDbError::SessionMoved) => {
+                return CommandResult::failure(DISCARD_MOVED.to_owned())
+            }
+            Err(e) => {
+                return CommandResult::failure(format!(
+                    "Nothing was discarded: {}",
+                    e.user_reason()
+                ))
+            }
+        };
         tracing::info!(
             project_id = %link.project_id,
             purpose = "discard un-uploaded local changes on exit (user confirmed)",
@@ -850,7 +878,11 @@ impl AppState {
         // Into the trash under the project's name, like every removal of a managed
         // copy (the open file's own link names it; no second read of the file).
         let trash_name = super::speleodb_cached::trash_file_name(&link.project_name);
-        let result = self.delete_project_as(path, trash_name.as_deref());
+        let Some(result) =
+            self.delete_open_project_if_unchanged(path, trash_name.as_deref(), consent)
+        else {
+            return CommandResult::failure(DISCARD_MOVED.to_owned());
+        };
         if result.success || result.session_closed != Some(true) {
             return result;
         }
@@ -1306,7 +1338,8 @@ mod tests {
         let (_temp, root, path, state) = managed_editing_session(&server);
         set_unpushed_edits(&state);
         super::super::recent_projects::take_trashed_for_tests();
-        let result = state.speleodb_close_discarding_local_in(&root);
+        let result = state
+            .speleodb_close_discarding_local_in(&root, state.speleodb_consent_context().as_ref());
         assert!(result.success, "discard closes: {:?}", result.error);
         assert_eq!(result.session_closed, Some(true));
         assert!(!path.exists(), "the local copy is gone");
@@ -1337,7 +1370,10 @@ mod tests {
         let (temp, _root, path, state) = managed_editing_session(&server);
         set_unpushed_edits(&state);
         let elsewhere: &Path = &temp.path().join("not-the-cache");
-        let result = state.speleodb_close_discarding_local_in(elsewhere);
+        let result = state.speleodb_close_discarding_local_in(
+            elsewhere,
+            state.speleodb_consent_context().as_ref(),
+        );
         assert!(!result.success);
         assert!(path.exists());
         assert!(state.get_project_state().is_some(), "still open");
@@ -1450,7 +1486,8 @@ mod tests {
         set_unpushed_edits(&state);
         let dir = path.parent().expect("dir").to_path_buf();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
-        let result = state.speleodb_close_discarding_local_in(&root);
+        let result = state
+            .speleodb_close_discarding_local_in(&root, state.speleodb_consent_context().as_ref());
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         assert!(result.success, "the close itself happened");
         assert_eq!(result.session_closed, Some(true));

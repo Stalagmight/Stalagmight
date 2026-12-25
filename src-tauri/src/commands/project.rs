@@ -185,7 +185,9 @@ impl CloseLock {
 /// back the lock" dialog. `false` keeps the lock on purpose (the exit prompt's
 /// "Keep the lock", that dialog's Close and keep the lock). `discard_local: true`
 /// is the exit prompt's confirmed "Discard changes": the local copy is removed,
-/// then the lock is released.
+/// then the lock is released. `expected` is what that prompt was about when it
+/// asked; a discard without it, or over a project that changed since, is refused
+/// with the project still open (#840 S7).
 ///
 /// Async + `spawn_blocking`: the release is a network round trip, and a sync
 /// command runs on the main thread - a slow or unreachable server froze the whole
@@ -195,19 +197,24 @@ pub async fn close_project(
     app: tauri::AppHandle,
     release_lock: Option<bool>,
     discard_local: Option<bool>,
+    expected: Option<stalagmight_core::speleodb::SpeleoReleaseContext>,
 ) -> CommandResult {
     let lock = CloseLock::from_args(release_lock, discard_local);
     // The exit prompt's answers end here (keep / discard / release): the app's
     // exit waits for one in flight instead of cutting it (lock#6).
     let _transfer = super::exit_wait::user_transfer(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        close_project_impl(app.state::<AppState>().inner(), lock)
+        close_project_impl(app.state::<AppState>().inner(), lock, expected.as_ref())
     })
     .await
     .unwrap_or_else(|e| CommandResult::failure(format!("Closing the project failed: {e}")))
 }
 
-pub(crate) fn close_project_impl(state: &AppState, lock: CloseLock) -> CommandResult {
+pub(crate) fn close_project_impl(
+    state: &AppState,
+    lock: CloseLock,
+    expected: Option<&stalagmight_core::speleodb::SpeleoReleaseContext>,
+) -> CommandResult {
     match lock {
         // Release a held SpeleoDB lock BEFORE the close tears down the database
         // (the link row lives there), and close only once it is settled.
@@ -220,7 +227,7 @@ pub(crate) fn close_project_impl(state: &AppState, lock: CloseLock) -> CommandRe
         CloseLock::Keep => state.speleodb_keep_open_lock_deliberately(),
         // Closes (and releases) itself, in the only order that cannot strand the
         // work: the copy goes first, the lock after.
-        CloseLock::Discard => return state.speleodb_close_discarding_local(),
+        CloseLock::Discard => return state.speleodb_close_discarding_local(expected),
     }
     state.execute(Command::CloseProject)
 }

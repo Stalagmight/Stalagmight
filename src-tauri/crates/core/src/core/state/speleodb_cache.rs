@@ -150,6 +150,16 @@ fn read_legacy_cache_file(path: &Path) -> CacheFile {
 pub(super) struct OpenProjectToken {
     pub(super) generation: u64,
     pub(super) revision: u64,
+    /// `FileState::dirty_seq`: a change that is saved and uploaded with the
+    /// project without touching the survey (an ignored warning) moves only this.
+    pub(super) dirty_seq: u64,
+}
+
+impl OpenProjectToken {
+    /// The edit half, as the frontend carries it (opaque there).
+    pub(super) fn edits(self) -> String {
+        format!("{}.{}", self.revision, self.dirty_seq)
+    }
 }
 
 impl AppState {
@@ -159,6 +169,7 @@ impl AppState {
         OpenProjectToken {
             generation: self.speleodb_session_generation(),
             revision: self.current_revision(),
+            dirty_seq: self.with_file(|file| file.dirty_seq),
         }
     }
 
