@@ -1,19 +1,39 @@
 # Map imagery providers
 
 Satellite imagery under the survey, in Global View and in the Line Preview comes
-from one selected **imagery provider**. Stalagmight ships one built-in provider,
-**Mapbox Satellite**, and lets users add their own tile services in
-**Settings > Map > Imagery providers** and switch between them.
+from one selected **imagery provider**. Stalagmight ships two built-in
+providers, **Mapbox Satellite** (the default) and **TomTom Satellite**, and lets
+users add their own in **Settings > Map > Imagery provider**: Mapbox, TomTom or
+Esri with their own key (a *preset*), or any XYZ tile service by its URL (a
+*custom endpoint*).
 
 | Piece | Where |
 |-------|-------|
-| Built-in registry, URL expansion, key redaction | `src-tauri/crates/core/src/tile_providers.rs` |
+| The known services: endpoints, credits, cache limits, terms | `src-tauri/crates/core/src/config/imagery_services.rs` |
+| Built-in registry, URL expansion, key redaction, retention | `src-tauri/crates/core/src/tile_providers.rs` |
 | Custom provider config, validation, normalization | `src-tauri/crates/core/src/config/map_providers.rs` (`map.custom_providers`) |
 | Tile fetch, cache, overzoom (one path for every provider) | `src-tauri/src/lib.rs` (`stalagmight-tiles://` handler, `fetch_tile_from_network`) |
 | Provider test (Settings "Test" button) | `src-tauri/src/commands/cache.rs` (`test_tile_provider`) |
 | Frontend resolution of the selected provider | `src/hooks/useSatelliteImagery.ts`, `src/components/Map/satelliteLayer.ts` |
-| Settings UI | `src/components/Dialogs/settings/MapProvidersSection.tsx`, `MapProviderEditor.tsx` |
+| Settings UI | `src/components/Dialogs/settings/ImageryProviders.tsx` (dropdown), `ProviderPanel.tsx`, `ProviderCache.tsx`, `AddProviderDialog.tsx` |
+| Header-bound cache mode | `src-tauri/crates/persistence/src/cache/tiles.rs` (`set_header_bound_providers`) |
 | On-map credit and logo | `src/components/Map/MapAttribution.tsx`; About: `src/components/Dialogs/AboutMapImagery.tsx` |
+
+## The built-in keys
+
+| Provider | Build variable | GitHub secret | Kind of key |
+|----------|----------------|---------------|-------------|
+| Mapbox Satellite | `MAPBOX_ACCESS_TOKEN` | `MAPBOX_ACCESS_TOKEN` | a public `pk.` token (an `sk.` token fails the build) |
+| TomTom Satellite | `TOMTOM_API_KEY` | `TOMTOM_API_KEY` | an API key with the Map Display API enabled |
+
+Both are compiled in with `option_env!` and work the same way: `release.yml`
+exports each only when its secret is non-empty, a build without one still runs
+with that provider listed as unavailable, and nothing is ever sent for it.
+Locally, set the variable in the build's environment, e.g.
+`TOMTOM_API_KEY="$(cat <file outside the repo>)" ./scripts/dev.sh`. Never
+commit either. Domain or URL restrictions are for websites and do not protect a
+key inside a desktop app, so watch each account's usage and rotate the key like
+any public credential.
 
 ## The Mapbox access token
 
@@ -54,6 +74,25 @@ carry `Cache-Control: max-age=43200` and an ETag, so the existing tile cache
 (see [configuration](configuration.md#cache)) keeps a tile for 12 hours and then
 revalidates it with a body-less `304`.
 
+### What TomTom is asked for
+
+The Orbis Maps Map Display API (v2) satellite raster tiles,
+`maps/orbis/display/satellite/tile/{z}/{x}/{y}?apiVersion=2`: 256 px JPEG
+tiles, zoom 0 to 19, imagery by Vantor. The key goes in the `TomTom-Api-Key`
+header (`ImageryService::key_header`), which TomTom recommends over the `key`
+query parameter, so it is never in a URL or a log line. Responses carry
+`Cache-Control: private, max-age=7776000` (90 days) and an ETag.
+
+TomTom's terms (<https://docs.tomtom.com/legal/terms-and-conditions/>,
+cl. 17.3) require the credit to come from its Copyright API, and its logo needs
+TomTom's prior written approval, so none is shown. `tile_attribution.rs` reads
+`maps/orbis/copyrights/caption?apiVersion=2` with the same key header (only on
+the tile endpoint's own origin), takes `copyrightsCaption` (today
+`©TomTom, ©OpenStreetMap`) and appends `, Satellite imagery © Vantor`, the
+imagery supplier's credit from TomTom's product attributions, which the
+caption leaves out. Offline, the compiled-in
+`© TomTom, © OpenStreetMap, Satellite imagery © Vantor` is shown.
+
 ### Attribution
 
 Mapbox requires its logo and its text credit, as links, on any map showing its
@@ -67,12 +106,64 @@ The logo is `src/assets/mapbox-logo.svg`, the default Mapbox wordmark extracted
 unmodified from the `mapbox-gl` v1.13.3 stylesheet (`.mapboxgl-ctrl-logo`).
 Mapbox does not allow the logo to be restyled, so it is not themed.
 
+## Caching, per provider
+
+Every provider caches under its own terms, and the stricter of those terms and
+the response's `Cache-Control` always wins: a tile is stored only when its
+response grants it, and is served as current only while its `max-age` lasts.
+On top of that each service has a limit (`ImageryService::cache_limit`):
+
+| Service | Limit | Why |
+|---------|-------|-----|
+| Mapbox | `Days(30)`: kept up to 30 days, revalidated after `max-age` (12 h), and served stale while offline | Product Terms cl. 2.8.1: up to 30 days on the end user's device |
+| TomTom | `Headers`: kept only while the response's `max-age` lasts, then deleted | Terms cl. 11.4: cached only where the headers allow, never past their maximum age |
+| Esri | `Headers`, as TomTom | the terms set no number of days and rule out offline or bulk storage, so the preset keeps to the headers, conservatively |
+| Custom endpoint | up to 365 days | the user knows their own terms |
+
+`Headers` is the cache's *header-bound* mode
+(`TileCache::set_header_bound_providers`): such a tile is never revalidated
+from or served stale, a response without a positive `max-age` (including
+`no-cache`) is not stored at all, and the retention sweep deletes the tile as
+soon as it expires.
+
+- **Built-in providers** always cache to their limit, which keeps requests
+  against the app's own Mapbox and TomTom quotas as low as possible. There is
+  nothing to set; `[cache.providers.<id>] ttl_days` can only lower it.
+- **A user's provider** shows a cache toggle and a "keep tiles for" number,
+  from 1 to its limit. A preset defaults to its service's limit, a custom
+  endpoint to `cache.tile_ttl_days`. Turning caching off deletes the provider's
+  tiles on Save (`retired_tile_namespaces`) and stops it reading or writing the
+  cache; it is also dropped at startup like a removed provider.
+- `cache.tile_cache_enabled` still switches the whole cache off.
+
+Retention is applied when the cache opens and again on every settings save or
+reload (`AppState::refresh_tile_retention`), so a change takes effect at once.
+Each provider's panel shows what it holds (`get_cache_stats`, summing `<id>`
+and `<id>@<revision>`) with its own Clear.
+
 ## User-defined providers
 
-A user who may use another tile service (their organisation's licensed
-imagery, an agency orthophoto service, Esri World Imagery under their own
-agreement) adds it in Settings > Map > Imagery providers. Each entry is a
-`[[map.custom_providers]]` table in `config.toml`:
+In Settings > Map > Imagery provider, the dropdown lists the built-in
+providers, the user's own, and **Add provider…**, which offers:
+
+- **TomTom, Esri, Mapbox** with your own key. A preset entry has `preset =
+  "tomtom"` (or `esri`, `mapbox`); its endpoint, tile size, zoom range and
+  credit are the service's and are rewritten on every load
+  (`CustomTileProviderConfig::apply_preset`), so only its name, key and cache
+  settings are the user's. The Esri preset is the ArcGIS basemap service
+  (`ibasemaps-api.arcgis.com`) for a key from an ArcGIS Location Platform
+  account; its live source names and tilemap come from the public
+  `services.arcgisonline.com` metadata, which is never sent the key. The
+  backend hands the frontend each preset's entry as a save would store it
+  (`get_imagery_presets`, `ImageryPresetInfo::template`), so a draft draws and
+  fingerprints the same before Save as after.
+- **Custom endpoint**: any XYZ tile service the user may use (their
+  organisation's licensed imagery, an agency orthophoto service), with the full
+  form below.
+
+A built-in provider this build has no key for offers "Add TomTom with your own
+key" (or Mapbox) from its panel. Each entry is a `[[map.custom_providers]]`
+table in `config.toml`:
 
 ```toml
 [map]
@@ -92,6 +183,9 @@ max_zoom = 19                            # up to 24; past it the map enlarges th
 # attribution_url = "https://www.esri.com"
 # service_info_url = "https://.../MapServer?f=json"   # ArcGIS: live source names
 # tilemap_url_template = "https://.../tilemap/{z}/{y}/{x}/128/128?f=json"  # ArcGIS: skip empty tiles
+# preset = "tomtom"          # a known service with the user's key; its endpoint fields are rewritten
+# cache_enabled = false      # never cache this provider's tiles (default true)
+# cache_ttl_days = 7         # keep tiles at most this long, up to the service's limit
 ```
 
 Rules (enforced on save by `normalize_custom_providers`, mirrored in the form by
@@ -99,7 +193,8 @@ Rules (enforced on save by `normalize_custom_providers`, mirrored in the form by
 
 - The URL must be `http(s)://` with a host and contain `{z}`, `{x}` and `{y}`
   (or `{-y}` for a TMS service). `{api_key}` is replaced with the
-  percent-encoded key; a URL with `{api_key}` and no key is incomplete. A
+  percent-encoded key; a URL with `{api_key}` and no key is incomplete, and so
+  is a preset with no key, wherever its key goes. A
   tilemap URL gets the key only when it is on the tile URL's own origin
   (`expand_tilemap_url`), so a key given for one service never reaches another
   host.
@@ -145,21 +240,33 @@ space; a settings save or reload deletes them right away
 (`retired_tile_namespaces`), and every startup drops every namespace no
 provider uses (`known_cache_namespaces`), unless `config.toml` could not be
 read: then nothing is dropped, as the defaults standing in for it list none of
-the user's providers. A per-provider TTL override (`[cache.providers.<id>]`)
-applies to every namespace of that id.
+the user's providers. A provider's retention (`cache_ttl_days`, or a built-in
+provider's `[cache.providers.<id>]`) applies to every namespace of that id.
 
-**Testing.** The editor's Test button calls `test_tile_provider` with the
-entry as typed. It fetches one tile at zoom 15 (clamped to the entry's range)
+**Testing.** The panel's Test button calls `test_tile_provider` with the
+entry as it stands in the draft (normalised first, so a preset is tested
+against its service's endpoint, with its key header). It fetches one tile at zoom 15 (clamped to the entry's range)
 over the project's GPS location, or the GPS origin setting when there is none,
 checks that the answer decodes as an image, and shows it. Each failure has its
 own message: refused (401/403), no tile (404), rate limited (429), other HTTP,
 unreachable, not an image.
 
-### The Esri World Imagery template
+### Esri World Imagery
 
 Esri World Imagery was the built-in provider before Mapbox. It is no longer
-built in; the Add provider dialog offers it as a template (the old URLs,
-credit, `Powered by Esri` notice, live source names and tilemap), and adding it
-requires the user to confirm that their own Esri license covers the use. An
-existing config that selected `esri` switches to Mapbox on upgrade; the user
-re-adds Esri from the template if they are licensed for it.
+built in, and the keyless `services.arcgisonline.com` tile endpoint is not
+offered: Esri's basemap terms want an ArcGIS account behind the requests. The
+Esri preset uses the keyed ArcGIS basemap service instead, with the live
+`copyrightText`, the `Powered by Esri` notice in About, and the tilemap. An
+existing config that selected `esri` switches to Mapbox on upgrade.
+
+### Licensing notes
+
+- The built-in TomTom key is the app's: whether a free-tier key may ship in a
+  public application is TomTom's call, and is worth confirming before release.
+- A Mapbox preset uses the user's own token. Mapbox's terms speak of a
+  "Licensed Application" owned by the token's account holder, so the user is
+  responsible for their account's terms, as with any custom endpoint.
+- Icons are neutral letter badges (`ProviderIcon.tsx`), not the services'
+  logos: Mapbox allows its logo only as its full wordmark at a readable size,
+  TomTom's needs approval and Esri's a licence.

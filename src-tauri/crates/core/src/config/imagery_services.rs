@@ -21,9 +21,10 @@
 //!   (<https://docs.tomtom.com/legal/terms-and-conditions/>): content may be
 //!   cached only where the response's cache control headers allow it, and
 //!   never for longer than their maximum age.
-//! - Esri: the ArcGIS Location Platform terms allow no stored copy beyond what
-//!   the service's own headers grant, so the Esri preset is treated like
-//!   TomTom.
+//! - Esri, Product-Specific Terms of Use
+//!   (<https://www.esri.com/en-us/legal/terms/product-specific-scope-of-use>):
+//!   no number of days, and no offline or bulk storage, so the Esri preset
+//!   keeps to the headers like TomTom, conservatively.
 
 /// How long a client may keep one of a service's tiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

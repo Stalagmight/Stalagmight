@@ -161,7 +161,7 @@ max_reference_shots = 5             # Maximum reference shots to try from each l
 # max_depth_error, max_length_error_*) are in `src-tauri/crates/models/src/config/mod.rs`.
 
 [map]
-satellite_provider = "mapbox"       # Imagery provider: "mapbox" (built in) or a custom provider's id
+satellite_provider = "mapbox"       # Imagery provider: "mapbox" or "tomtom" (built in), or a custom provider's id
 satellite_enabled = true            # Show satellite imagery
 # GPS origin for coordinate alignment (required for satellite tiles)
 satellite_gps_origin = { latitude = 24.55, longitude = -81.78 }
@@ -170,8 +170,8 @@ zoom_min = 0                        # Zoom range clamp
 zoom_max = 22
 zoom_step = 1.0                     # Zoom delta per +/- keypress
 
-# User-defined imagery providers (Settings > Map > Imagery providers), one table
-# each. Full schema, rules and the Mapbox token: docs/map-providers.md.
+# User-defined imagery providers (Settings > Map > Imagery provider), one table
+# each. Full schema, rules, presets and the built-in keys: docs/map-providers.md.
 # [[map.custom_providers]]
 # id = "custom-0a1b2c3d"
 # name = "Agency orthophotos"
@@ -181,6 +181,9 @@ zoom_step = 1.0                     # Zoom delta per +/- keypress
 # tile_size = 256
 # min_zoom = 0
 # max_zoom = 19
+# preset = "tomtom"                 # TomTom, Esri or Mapbox with your own key (endpoint fields rewritten)
+# cache_enabled = true              # false: never cache this provider's tiles
+# cache_ttl_days = 7                # retention, up to the service's limit
 
 [map.controls]
 show_navigation_tools = false       # Put the Pan/Zoom tools back on the toolbar, with their P/Z shortcuts
@@ -204,8 +207,9 @@ enabled_measure = true              # Enable snap-to-station in measure tool
 [cache]
 tile_cache_enabled = true           # The one on/off switch for tile caching
 tile_cache_max_mb = 500             # Maximum cache size in MB
-tile_ttl_days = 30                  # Default retention: days a tile stays on disk
-# Per-provider retention override; omit to use tile_ttl_days.
+tile_ttl_days = 30                  # Retention for a custom endpoint without its own cache_ttl_days
+# Built-in providers keep tiles as long as their terms allow (Mapbox 30 days;
+# TomTom only while each response's max-age lasts). This can only lower that:
 # [cache.providers.mapbox]
 # ttl_days = 7
 #
@@ -213,9 +217,9 @@ tile_ttl_days = 30                  # Default retention: days a tile stays on di
 # keys bound an ordinary HTTP cache; what may be kept, and for how long, is the
 # provider's decision via its own Cache-Control.
 #
-# There is no per-provider on/off switch, because config is not what decides
-# whether a tile is stored. `tile_cache_enabled` permits the cache to be used at
-# all; after that a tile is written ONLY if its response carried a
+# A user's own provider can turn its caching off (`cache_enabled = false`), but
+# config never makes a tile storable. `tile_cache_enabled` permits the cache to
+# be used at all; after that a tile is written ONLY if its response carried a
 # `Cache-Control` granting it (a `max-age`, or `no-cache` for "keep but always
 # revalidate"). A response with no directive is served and dropped - silence is
 # not read as consent, so the app holds third-party imagery only where the
@@ -226,7 +230,9 @@ tile_ttl_days = 30                  # Default retention: days a tile stays on di
 # `Cache-Control: max-age` (Mapbox sends `max-age=43200`), recorded per tile when
 # it is cached. Raising ttl_days therefore only lengthens how long a stored copy
 # remains available to answer a request the network could not; it can never make
-# the app show stale imagery as though it were fresh.
+# the app show stale imagery as though it were fresh. A header-bound provider
+# (TomTom, the Esri preset) has no such stale copy: its tiles are deleted when
+# their max-age runs out.
 #
 # Past max-age the tile is REVALIDATED, not re-downloaded: the request carries
 # the stored ETag as If-None-Match, and the provider answers an unchanged tile

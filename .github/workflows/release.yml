@@ -297,6 +297,14 @@ jobs:
             unset MAPBOX_ACCESS_TOKEN
             echo "::warning::MAPBOX_ACCESS_TOKEN secret not set - building without Mapbox Satellite imagery (see docs/map-providers.md)."
           fi
+          # The TomTom API key, the same way: TomTom Satellite is listed as
+          # unavailable without it.
+          if [ -n "${TOMTOM_API_KEY_SECRET:-}" ]; then
+            export TOMTOM_API_KEY="$TOMTOM_API_KEY_SECRET"
+          else
+            unset TOMTOM_API_KEY
+            echo "::warning::TOMTOM_API_KEY secret not set - building without TomTom Satellite imagery (see docs/map-providers.md)."
+          fi
           if [ -n "$TELEMETRY_ENDPOINT" ]; then
             pnpm tauri build --config "$CFG" -- --features telemetry
           else
@@ -313,6 +321,8 @@ jobs:
           # A Mapbox PUBLIC token (pk.); a secret sk. token fails the build.
           # Staged like the APPLE_* names: exported only when non-empty.
           MAPBOX_ACCESS_TOKEN_SECRET: ${{ secrets.MAPBOX_ACCESS_TOKEN }}
+          # A TomTom API key with the Map Display API; exported only when non-empty.
+          TOMTOM_API_KEY_SECRET: ${{ secrets.TOMTOM_API_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Apple credentials are optional (empty on a fork, or until they are
