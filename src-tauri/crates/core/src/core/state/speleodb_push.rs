@@ -76,7 +76,8 @@ pub(super) enum PushOutcome {
     /// The push outcome was ambiguous (a transport failure after connecting, or a
     /// 5xx): we don't know whether it landed. Stay locked + dirty; the next
     /// attempt recovers via ancestry (#193). Never an upload that was not sent,
-    /// which is an error like a refused one ([`FailedUpload::LandedNothing`]).
+    /// which is an error like a refused one ([`FailedUpload::LandedNothing`]),
+    /// unless an earlier upload's answer is still outstanding.
     Unconfirmed,
 }
 
@@ -1328,6 +1329,15 @@ impl AppState {
                             purpose = "an upload that landed nothing leaves nothing to recover (S8)",
                             "speleodb push: nothing was uploaded; staying dirty"
                         );
+                        // An earlier upload may still have landed, so "your changes
+                        // are only on this computer" could be false: its outcome
+                        // stays the answer until a push reaches SpeleoDB. A
+                        // refusal is the server's own reason and is always shown.
+                        if e.nothing_sent()
+                            && !self.speleodb_own_uploads(project_id).unanswered.is_empty()
+                        {
+                            return Ok(PushOutcome::Unconfirmed);
+                        }
                     }
                     // We don't know whether it landed - stay dirty, recover via
                     // ancestry on the next attempt (#193). A 200 whose body could

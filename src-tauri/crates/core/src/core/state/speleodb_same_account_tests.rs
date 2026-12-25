@@ -734,7 +734,13 @@ fn an_upload_that_was_never_sent_keeps_an_earlier_one_that_may_have_landed() {
         matches!(lost, PushResult::PushUnconfirmed { .. }),
         "{lost:?}"
     );
-    push_into_an_outage(&b, &remote, "U2");
+    remote.lock().expect("remote").outage = Outage::BeforeTheNextUpload;
+    let offline = b.run(push("U2"));
+    assert_eq!(remote.lock().expect("remote").outage, Outage::Away);
+    assert!(
+        matches!(offline, PushResult::PushUnconfirmed { .. }),
+        "U1 may be on SpeleoDB, so the answer is still unknown: {offline:?}"
+    );
     let left = b.run(|state| state.speleodb_own_uploads(ID).unanswered);
     assert_eq!(
         left.iter().map(|u| u.message.as_str()).collect::<Vec<_>>(),

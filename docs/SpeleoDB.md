@@ -82,19 +82,22 @@ failures and its body reads. `Refused` means the connection could not be made (t
 connector failed), so nothing was sent; `Dropped` means it was made and then
 closed, reset or reported unreachable before the whole reply, so the request may
 have reached the server; then `Timeout`, `Dns`, `Tls` and `Unknown`. After
-`Timeout`, `Dropped`, `Tls` (a TLS error after the handshake can follow a request
-already sent) or `Unknown` the request may have reached the server. Over TLS a
+`Dropped` or `Unknown` the request may have reached the server; a `Timeout` or a
+`Tls` failure happens both while connecting and after the request went out, so the
+cause alone does not say. Over TLS a
 connection closed before the reply is an early end of file from rustls, not
 hyper's incomplete message; both are `Dropped`. A read that failed with `Refused`, `Dropped`, `Timeout` or `Dns`
 (`TransportCause::got_no_reply`) got nothing from the server, which is what lets an
-open fall back. Writes ignore the cause, with one exception: after any transport
-failure an upload stays unconfirmed and dirty, an acquire asks the server who holds
-the lock, and no mutation is sent twice. The exception is an acquire whose
-connection could not be made or whose server name did not resolve
-(`TransportCause::nothing_sent`): that request never left this computer, so it is a
-plain failure with nothing to look for and nothing to point at (demo item 3: it used
-to leave a claim, and the next Close asked "Couldn't hand back the lock" about a lock
-request SpeleoDB never saw). When an acquire's outcome is unknown and the holder
+open fall back. Writes ignore the cause and ask one thing, `SpeleoDbError::nothing_sent`:
+the transport's own proof that the connection was never made (refused, an unresolved
+name, a timeout or a TLS failure while still connecting), or a refusal on this
+computer before connecting (#840 S8). Without that proof an upload stays unconfirmed
+and dirty and an acquire asks the server who holds the lock; no mutation is ever sent
+twice. With it the write did not happen: a plain failure with nothing to look for and
+nothing to point at. An acquire leaves no claim (demo item 3: it used to, and the next
+Close asked "Couldn't hand back the lock" about a lock request SpeleoDB never saw), and
+an upload is not recorded as possibly delivered (see "Save,
+switching and exit"). When an acquire's outcome is unknown and the holder
 cannot be read either, the app keeps an unbound claim to the lock that may be this
 account's, and the Start Editing refusal says so (`SpeleoErrorDto.lock_may_be_held`,
 set whenever a refused Start Editing leaves such a claim): the read-only notice adds
@@ -667,7 +670,13 @@ stand between the base and the latest is this session's own upload whose answer
 was lost (the #193 recovery), recognised by what this session recorded when it
 sent it (`core/state/speleodb_own_uploads.rs`: the revisions its uploads were
 answered with, and every upload whose answer never came, with its base and
-description, until an answer or an adoption settles it), never by the email. A
+description, until an answer or an adoption settles it), never by the email. An
+upload that certainly landed nothing (never sent, or refused by the server) is taken
+off that record at once and reported as a failed upload (#840 S8): kept, it let the
+next push take another session's revision with the same description, such as the
+default one, for its own and upload over it. While an earlier upload's answer is still
+outstanding, a retry that never connected stays "could not be confirmed", since the
+earlier one may be on SpeleoDB. A
 revision with no description counts as that upload only on a server that keeps no
 descriptions at all: the upload always carries one, so where the history shows
 them, an undescribed revision on the base is someone else's. A
