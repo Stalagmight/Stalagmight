@@ -146,15 +146,25 @@ pub async fn speleodb_list_projects(
 /// [Track B] (#189, D-B9) `project_name` + `latest_commit_sha` are extra args
 /// (NOT a new command name → EVENT_NAMES stays 418) used to stamp the
 /// `speleo_link` row so the pulled project is `is_remote == true` end-to-end.
+///
+/// `discard_unsaved` is sent when the project reopened is the one open now and the
+/// user agreed to lose its unsaved changes: what the question was about, read when it
+/// was put on screen. Without it those changes are protected like saved ones.
 #[tauri::command]
 pub async fn speleodb_open_project(
     app: AppHandle,
     project_id: String,
     project_name: String,
     latest_commit_sha: Option<String>,
+    discard_unsaved: Option<stalagmight_core::speleodb::SpeleoReleaseContext>,
 ) -> Result<SpeleoOpenResult, SpeleoErrorDto> {
     run_transfer(app, move |s| {
-        s.speleodb_open_project(project_id, project_name, latest_commit_sha)
+        s.speleodb_open_project(
+            project_id,
+            project_name,
+            latest_commit_sha,
+            discard_unsaved.as_ref(),
+        )
     })
     .await
 }
@@ -532,6 +542,19 @@ pub async fn speleodb_remove_link_at(
     expected: crate::core::loading::SpeleoManagedFile,
 ) -> Result<(), SpeleoErrorDto> {
     run_blocking(app, move |s| s.speleodb_remove_link_at(path, expected)).await
+}
+
+/// Remove the managed cache copy at `path` once the project was converted to an
+/// unmanaged file and that file is the one open: `speleodb_unlink` leaves it behind.
+/// `false` when it was kept, because the open project does not hold the same survey
+/// (or it could not be removed): nothing was lost, and the next open from SpeleoDB
+/// asks before it replaces that file.
+#[tauri::command]
+pub async fn speleodb_remove_detached_copy(
+    app: AppHandle,
+    path: std::path::PathBuf,
+) -> Result<bool, SpeleoErrorDto> {
+    run_blocking(app, move |s| Ok(s.speleodb_remove_detached_copy(&path))).await
 }
 
 /// Everyone with access to SpeleoDB project `project_id` (the signed-in user

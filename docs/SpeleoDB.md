@@ -317,6 +317,30 @@ checked. The result is
 announced (a live region) and scrolled into view. With nothing to remove (no copy, or
 only the open project's), the button is disabled and says so.
 
+### A local file at the copy's place
+
+Dropping a managed copy's link leaves an ordinary project at its cache path. "Save my
+version as an unmanaged file" and "Convert to a local file" do that
+(`convertToUnmanagedStalx`), so they finish by removing it: they write the file the
+user picked, save any unsaved edits to the managed copy too, unlink it, open the
+picked file, and then call `speleodb_remove_detached_copy` (`speleodb_detach.rs`). The
+backend removes the cache copy only while it is unlinked, not open, and holds the same
+survey (`survey_digest`) as the project open now. The `.stalx` goes to the trash (where the
+OS has one) and its recents row goes with it. The dive plans beside it are copied beside the picked
+file first and also stay in the cache, where the project's next download finds them.
+If anything does not hold, or plans are beside the picked file already, the cache copy
+is kept and the log says why.
+
+An unlinked project can still be there: one kept that way, one an earlier version left
+behind, or one saved there by hand. It is the user's own file, and nothing in it says
+whether it was edited since it was unlinked. So a download never replaces it without
+asking (`guard_replace`): the open is refused with `unpushed_local.unlinked`, and
+the prompt says a local file is in the way and when it was last saved. The answers are
+Open the local file (as a local project, with no SpeleoDB state), Replace the file
+(after a second confirmation, and only while the file is the one the prompt showed, which
+is checked again once the download is ready) and
+Cancel. An empty file there holds nothing and is replaced.
+
 ## Operations used by the app
 
 All paths below are relative to `/api/v2/`.
@@ -424,7 +448,8 @@ the parent directory is synchronized where supported. Ordinary pulls capture bac
 session ownership before downloading, then check it under the project lock before
 replacement. Native load cancellation invalidates old downloads even if the newer
 open fails; pending native readers also exclude replacement. Replacements
-refuse to overwrite unuploaded edits unless the user explicitly confirms discard.
+refuse to overwrite unuploaded edits, or a project with no SpeleoDB link, unless the
+user explicitly confirms discard.
 When a revision is known, the download is pinned to that SHA; an undated HEAD
 download cannot be stamped with a stale project-list hint.
 
@@ -1077,6 +1102,15 @@ the project as it is then. The survey stays editable while SpeleoDB is answering
 this is an ordinary thing to happen on a slow connection. The refused open's "Discard my
 changes" is about a copy that need not be open: it names the edits by their time, and
 later ones raise the prompt again.
+
+Opening the project that is already open (the managed-file prompt's "Open from
+SpeleoDB" on another copy of it) asks about its unsaved changes first. "Discard changes"
+there sends the same kind of context (`speleodb_open_project`'s `discardUnsaved`). The
+open then protects only what the copy has saved (`LocalEditsPolicy::ProtectSaved`), and
+the backend closes the session without saving, so the copy is read again without those
+changes. A refusal closes nothing and keeps them. Autosave waits from the question until
+the open settles (`utils/unsavedDiscard`). A copy with no BASE survey digest (one an
+earlier version downloaded) keeps its un-uploaded mark, so that open still asks about it.
 
 Going back to SpeleoDB's latest version never guesses which one that is (Discard
 changes, Reload Project, Take the SpeleoDB version, the refused open's "Discard my

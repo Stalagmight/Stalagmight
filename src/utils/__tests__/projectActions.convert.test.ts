@@ -22,6 +22,7 @@ import { convertToUnmanagedStalx } from '../projectActions';
 import { useProjectStore } from '../../store/projectStore';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useUIStore } from '../../store/uiStore';
+import { TOAST_KEYS } from '../toastKeys';
 
 /**
  * The detach flow's data-safety ORDER, under Save-a-Copy semantics (an explicit
@@ -30,16 +31,16 @@ import { useUIStore } from '../../store/uiStore';
  *
  *   1. the copy is written first (durable before anything is given up),
  *   2. `speleodb_unlink` runs only after the copy succeeded,
- *   3. `loadProject(finalPath)` runs LAST, so the session lands on the file
- *      the user chose (the save no longer relocates it there).
- *
- * The old sequence relied on the save relocating the session and would now
- * leave the user editing the CACHE file while told their copy was saved.
+ *   3. `loadProject(finalPath)` runs after it, so the session lands on the file
+ *      the user chose (the save no longer relocates it there),
+ *   4. the managed copy is removed only once that file is open.
  */
 describe('convertToUnmanagedStalx ordering', () => {
   let order: string[];
   let saveProjectMock: ReturnType<typeof vi.fn>;
   let loadProjectMock: ReturnType<typeof vi.fn>;
+  let showToast: ReturnType<typeof vi.fn>;
+  const MANAGED = '/cache/speleodb/p1/project.stalx';
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -55,26 +56,96 @@ describe('convertToUnmanagedStalx ordering', () => {
     });
     invokeIpcMock.mockImplementation(async (cmd: string) => {
       order.push(cmd);
-      return undefined;
+      return cmd === 'speleodb_remove_detached_copy' ? true : undefined;
     });
+    showToast = vi.fn();
     useProjectStore.setState({
+      project: { file_path: MANAGED },
+      isDirty: false,
       saveProject: saveProjectMock,
       loadProject: loadProjectMock,
+      loadRecentProjects: vi.fn(async () => {
+        order.push('recents');
+      }),
     } as never);
     useSpeleoStore.setState({
       refreshLinkStatus: vi.fn(async () => {
         order.push('refresh');
       }),
     } as never);
-    useUIStore.setState({ openDialog: vi.fn() } as never);
+    useUIStore.setState({ openDialog: vi.fn(), showToast } as never);
   });
 
-  it('writes the copy, then unlinks, then loads the copy - in that order', async () => {
+  it('writes the copy, unlinks, loads the copy, then removes the managed one - in that order', async () => {
     const converted = await convertToUnmanagedStalx();
 
     expect(converted).toBe(true);
-    expect(order).toEqual(['save', 'speleodb_unlink', 'refresh', 'load']);
+    expect(order).toEqual(['save', 'speleodb_unlink', 'refresh', 'load', 'speleodb_remove_detached_copy', 'recents']);
     expect(loadProjectMock).toHaveBeenCalledWith('/home/diver/kept.stalx');
+    expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_remove_detached_copy', { path: MANAGED });
+  });
+
+  it('says where the project is now, and nothing about still working on the managed one', async () => {
+    await convertToUnmanagedStalx();
+
+    // The save's own "still working on the SpeleoDB-managed project" is for Save a Copy.
+    expect(saveProjectMock).toHaveBeenCalledWith('/home/diver/kept.stalx', false, { leavingForCopy: true });
+    expect(showToast).toHaveBeenCalledOnce();
+    expect(showToast).toHaveBeenCalledWith(
+      'Saved to /home/diver/kept.stalx and opened it. It is not linked to SpeleoDB.',
+      TOAST_KEYS.SPELEODB_UNLINKED_COPY, 'success');
+  });
+
+  it('puts unsaved edits into the managed copy too, after the chosen file has them', async () => {
+    useProjectStore.setState({ isDirty: true });
+
+    expect(await convertToUnmanagedStalx()).toBe(true);
+    expect(saveProjectMock.mock.calls).toEqual([
+      ['/home/diver/kept.stalx', false, { leavingForCopy: true }],
+      [undefined, true],
+    ]);
+    expect(order.slice(0, 3)).toEqual(['save', 'save', 'speleodb_unlink']);
+  });
+
+  it('a managed copy that cannot take the unsaved edits does not stop the conversion', async () => {
+    useProjectStore.setState({ isDirty: true });
+    saveProjectMock.mockImplementation(async (path?: string) => {
+      if (!path) throw new Error('disk full');
+      return { success: true, unlinked_copy_path: path };
+    });
+
+    expect(await convertToUnmanagedStalx()).toBe(true);
+    expect(loadProjectMock).toHaveBeenCalledWith('/home/diver/kept.stalx');
+  });
+
+  it('a chosen file that does not open leaves the managed copy alone', async () => {
+    loadProjectMock.mockImplementation(async () => {
+      order.push('load');
+      return { success: false };
+    });
+
+    expect(await convertToUnmanagedStalx()).toBe(true);
+    expect(order).toEqual(['save', 'speleodb_unlink', 'refresh', 'load']);
+    expect(showToast).toHaveBeenCalledWith(
+      'Saved an unlinked copy to /home/diver/kept.stalx.', TOAST_KEYS.SPELEODB_UNLINKED_COPY, 'warning');
+  });
+
+  it.each(['kept', 'failed'])('a managed copy the backend %s is no failure of the conversion', async (how) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    invokeIpcMock.mockImplementation(async (cmd: string) => {
+      order.push(cmd);
+      if (cmd !== 'speleodb_remove_detached_copy') return undefined;
+      if (how === 'failed') throw new Error('gone');
+      return false;
+    });
+    const openDialog = vi.fn();
+    useUIStore.setState({ openDialog } as never);
+
+    expect(await convertToUnmanagedStalx()).toBe(true);
+    expect(order[order.length - 1]).toBe('speleodb_remove_detached_copy');
+    expect(openDialog).not.toHaveBeenCalled();
+    expect(surfaceSaveFailureMock).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('a failed save detaches nothing and loads nothing', async () => {

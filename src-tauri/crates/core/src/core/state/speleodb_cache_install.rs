@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use super::conversion_notice::ConversionNotice;
 use super::open_file::FileState;
 use super::project_load::Opened;
-use super::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+use super::speleodb_cache::{InheritedUndo, LocalEditsPolicy, OpenProjectToken};
 use super::AppState;
 use crate::core::HistoryDropped;
 use crate::models::survey::Project;
@@ -160,6 +160,16 @@ pub(super) struct PreparedDownload {
 pub(super) struct ShownLocalEdits {
     /// `None` when the prompt could not say when (an old or unreadable copy).
     pub(super) last_edit_at: Option<String>,
+}
+
+/// What a discard of the copy being replaced was agreed to over, kept until the
+/// download is ready to take its place.
+#[derive(Debug)]
+pub(super) struct AgreedDiscard {
+    pub(super) shown: ShownLocalEdits,
+    /// The open project's edits then. A linked one takes no edit while a download is
+    /// reserved, but a local project open from the same path stays editable.
+    pub(super) edits: OpenProjectToken,
 }
 
 impl PreparedDownload {
@@ -466,26 +476,43 @@ impl AppState {
     /// acquisition as the write, so nothing can land between the two.
     pub(super) fn replace_cache_for_session(
         &self,
+        prepared: PreparedDownload,
+        dest: &Path,
+        project_id: &str,
+        policy: LocalEditsPolicy,
+        generation: u64,
+    ) -> Result<(), SpeleoDbError> {
+        self.replace_cache_as_agreed(prepared, dest, project_id, policy, generation, None)
+    }
+
+    /// [`Self::replace_cache_for_session`] for a discard, refused when the copy, or
+    /// the project open from it, is no longer what the user `agreed` to lose: it was
+    /// saved or edited again while SpeleoDB was answering.
+    pub(super) fn replace_cache_as_agreed(
+        &self,
         mut prepared: PreparedDownload,
         dest: &Path,
         project_id: &str,
         policy: LocalEditsPolicy,
         generation: u64,
+        agreed: Option<&AgreedDiscard>,
     ) -> Result<(), SpeleoDbError> {
         // A download the session has already moved past is refused as such, before
         // the guard reads the copy: there is nothing to ask the user about.
         if self.download_is_stale(generation) {
             return Err(SpeleoDbError::SessionMoved);
         }
-        if policy == LocalEditsPolicy::Protect {
-            self.guard_local_edits(project_id, dest)?;
-        }
+        self.guard_replace(project_id, dest, policy)?;
         // The view toggles of the copy on disk, read before any lock is taken: a
         // legacy copy the cheap read declines is read through the migration, which
         // must not run under the `project` guard. Another install cannot land in between: it would move
         // the session generation, which the commit below checks.
         let on_disk_display = super::speleodb_cache::file_display(dest);
         let _lock_ops = self.speleodb_lock_ops_guard();
+        // After the wait above, which can span another operation's network calls.
+        if let Some(agreed) = agreed {
+            self.guard_shown_local_edits(project_id, dest, &agreed.shown)?;
+        }
         let mut project = self
             .project
             .lock()
@@ -502,16 +529,30 @@ impl AppState {
             .as_ref()
             .and_then(|p| p.file_path.as_deref())
             .is_some_and(|path| super::project_io::same_file(path, dest));
-        if replaces_open && policy == LocalEditsPolicy::Protect {
-            // The open project's link in memory is the authority for its own file:
-            // an edit since the guard above read the disk counts.
-            let link = self.speleo_link();
-            if link.as_ref().is_none_or(|link| link.has_unpushed_edits) {
-                return Err(SpeleoDbError::WouldDiscardLocalEdits {
-                    project_id: project_id.into(),
-                    local_path: dest.to_string_lossy().into_owned(),
-                    last_edit_at: link.and_then(|link| link.last_edit_at),
-                });
+        if replaces_open {
+            let now = self.open_project_token_locked();
+            if agreed.is_some_and(|agreed| !agreed.edits.same_edits(now)) {
+                return Err(SpeleoDbError::SessionMoved);
+            }
+            match (policy, self.speleo_link()) {
+                (LocalEditsPolicy::Discard, _) => {}
+                // The open project's link in memory is the authority for its own
+                // file: an edit since the guard above read the disk counts.
+                (LocalEditsPolicy::Protect, Some(link)) if link.has_unpushed_edits => {
+                    return Err(SpeleoDbError::WouldDiscardLocalEdits {
+                        project_id: project_id.into(),
+                        local_path: dest.to_string_lossy().into_owned(),
+                        last_edit_at: link.last_edit_at,
+                        unlinked: false,
+                    });
+                }
+                (LocalEditsPolicy::ProtectSaved(given_up), Some(_))
+                    if !given_up.same_edits(now) =>
+                {
+                    return Err(SpeleoDbError::SessionMoved);
+                }
+                (_, Some(_)) => {}
+                (_, None) => return Err(super::speleodb_cache::unlinked_refusal(project_id, dest)),
             }
         }
         // Serialize against background display-settings writes to `dest` and

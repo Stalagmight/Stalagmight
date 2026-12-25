@@ -186,3 +186,39 @@ describe("another account's un-uploaded work", () => {
     expectButtonsOnlyInFooter(FOOTER_ORDER);
   });
 });
+
+it('asks again about a file saved since, in the words of a file', async () => {
+  await import('../../i18n');
+  useUIStore.setState({ dialogData: {
+    summary: { id: 'synthetic', name: 'Synthetic cave' }, changed: true,
+    unpushedLocal: { local_path: '/synthetic/cave.stalx', last_edit_at: null, unlinked: true },
+  } });
+  render(<SpeleoUnpushedLocalDialog />);
+  expect(screen.getByTestId('speleodb-unpushed-local-changed')).toHaveTextContent('The file was saved again after you were asked');
+});
+
+it('says an unlinked file is a file of its own, not a copy with changes', async () => {
+  await import('../../i18n');
+  useUIStore.setState({ dialogData: {
+    summary: { id: 'synthetic', name: 'Synthetic cave' },
+    unpushedLocal: { local_path: '/synthetic/cave.stalx', last_edit_at: '2026-12-01T10:00:00+00:00', unlinked: true },
+  } });
+  render(<SpeleoUnpushedLocalDialog />);
+  const dialog = screen.getByTestId('speleodb-unpushed-local-dialog');
+  expect(dialog).toHaveTextContent('A local file is in the way');
+  expect(screen.getByTestId('speleodb-unpushed-local-message')).toHaveTextContent('one that is no longer linked to SpeleoDB');
+  expect(screen.getByTestId('speleodb-unpushed-local-last-edited')).toHaveTextContent(/^Local file last saved: .*2026/);
+  expect(screen.getByTestId('speleodb-unpushed-local-open-local')).toHaveTextContent(/^Open the local file$/);
+  const replace = screen.getByTestId('speleodb-unpushed-local-take-remote');
+  expect(replace).toHaveTextContent(/^Replace the file$/);
+  expectButtonsOnlyInFooter(FOOTER_ORDER);
+
+  // Deleting the file takes the same second step as discarding changes.
+  await userEvent.click(replace);
+  expect(takeRemote).not.toHaveBeenCalled();
+  expect(screen.getByTestId('speleodb-unpushed-local-discard-warning')).toHaveTextContent('permanently deletes the local file');
+  expect(replace).toHaveTextContent(/^Yes, replace the file$/);
+  await userEvent.click(replace);
+  expect(takeRemote).toHaveBeenCalledOnce();
+  expect(dialog).not.toHaveTextContent('my changes');
+});

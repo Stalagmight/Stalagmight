@@ -42,6 +42,8 @@ ryu = { workspace = true }
 itoa = { workspace = true }
 memchr = { workspace = true }
 sha2 = { workspace = true }
+# Staging of a copied dive-plan file.
+tempfile = { workspace = true }
 # The frozen 0.6.0 model and SQLite reader: old `.stalx` files are opened
 # exactly as 0.6.0 opened them and migrated into `models::survey`
 # (`persistence::migrate`). Published with this crate (pinned exactly, like
@@ -54,7 +56,6 @@ stalagmight-legacy = { path = "../legacy", version = "=0.1.0" }
 stalagmight-models = { path = "../models", features = ["test-support"] }
 # The v2 size benches compare the file with its gzip.
 flate2 = { workspace = true }
-tempfile = { workspace = true }
 # The legacy test writer (`write_v18`), so the migration property tests can
 # produce "what an old build wrote" in memory.
 stalagmight-legacy = { path = "../legacy", features = ["writer"] }

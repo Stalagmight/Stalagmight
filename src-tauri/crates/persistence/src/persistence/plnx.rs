@@ -16,6 +16,8 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 use std::path::Path;
 
+use super::stalx_v2::{write_atomic, Guard};
+
 /// `.plnx` file/table schema version (distinct from the payload schema version).
 const PLNX_SCHEMA_VERSION: i32 = 1;
 
@@ -100,6 +102,22 @@ impl PlnxStore {
 
     fn set_user_version(&self, v: i32) -> Result<()> {
         self.conn.pragma_update(None, "user_version", v)?;
+        Ok(())
+    }
+
+    /// Write everything in this store to a new file at `path`, whole and durably or
+    /// not at all. A file already at `path` is refused and left as it is.
+    pub fn copy_to(&self, path: &Path) -> Result<()> {
+        let staging = tempfile::tempdir().context("Failed to stage the dive-plan copy")?;
+        let staged = staging.path().join("copy.plnx");
+        let target = staged
+            .to_str()
+            .context("The staging path is not valid Unicode")?;
+        self.conn
+            .execute("VACUUM INTO ?1", [target])
+            .context("Failed to copy the dive-plan file")?;
+        let bytes = std::fs::read(&staged).context("Failed to read the staged dive-plan copy")?;
+        write_atomic(path, &bytes, Guard::Absent).context("Failed to write the dive-plan copy")?;
         Ok(())
     }
 
@@ -438,6 +456,38 @@ mod tests {
         }
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_copy_holds_every_plan_and_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PlnxStore::open(&dir.path().join("from.plnx")).unwrap();
+        store
+            .ensure_identity("2026-01-01T00:00:00Z", "Synthetic")
+            .unwrap();
+        store
+            .insert("Dive A", "2026-01-01T00:00:00Z", 1, "{}")
+            .unwrap();
+        let to = dir.path().join("to.plnx");
+        store.copy_to(&to).unwrap();
+        let copy = PlnxStore::open(&to).unwrap();
+        assert_eq!(copy.list().unwrap().len(), 1);
+        assert_eq!(
+            copy.stored_project_created_at().unwrap().as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+        drop(copy);
+
+        // Plans that appeared there meanwhile are someone's work.
+        let theirs = b"somebody else's plans".to_vec();
+        std::fs::write(&to, &theirs).unwrap();
+        assert!(store.copy_to(&to).is_err());
+        assert_eq!(std::fs::read(&to).unwrap(), theirs);
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            2,
+            "nothing staged is left beside them"
+        );
     }
 
     /// [#649] A `.plnx` a newer Stalagmight wrote is refused, and `open` does not

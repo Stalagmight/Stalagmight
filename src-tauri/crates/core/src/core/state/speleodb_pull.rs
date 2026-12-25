@@ -8,7 +8,7 @@ use super::speleodb::{local_dto, validate_project_id};
 use super::speleodb_cache::{
     read_cache_file, CacheFile, InheritedUndo, LocalEditsPolicy, OpenProjectToken,
 };
-use super::speleodb_cache_install::ShownLocalEdits;
+use super::speleodb_cache_install::{AgreedDiscard, ShownLocalEdits};
 use super::speleodb_cached::copy_recorded_for_other_account;
 use super::speleodb_discard::no_unique_tip;
 use super::speleodb_lock_loss::holder_of;
@@ -21,6 +21,7 @@ use crate::speleodb::contract::{dto_for_error, Endpoint};
 use crate::speleodb::models::SpeleoProjectSummary;
 use crate::speleodb::{
     client, sync, SpeleoDbError, SpeleoErrorDto, SpeleoOpenResult, SpeleoReadOnlyOpen,
+    SpeleoReleaseContext,
 };
 pub(super) fn usable_tip(tip: Option<String>, project_id: &str) -> Option<String> {
     let sha = tip?;
@@ -69,6 +70,7 @@ pub(super) struct ReloadTransition {
 
 struct DownloadOptions {
     limits: DecodeOptions,
+    agreed: Option<AgreedDiscard>,
     /// The session generation the download was reserved under. The install refuses
     /// once a newer open or login has moved it (`replace_cache_for_session`).
     generation: u64,
@@ -77,6 +79,7 @@ impl DownloadOptions {
     fn for_session(generation: u64) -> Self {
         Self {
             limits: download_decode_options(),
+            agreed: None,
             generation,
         }
     }
@@ -163,7 +166,13 @@ fn name_other_owner(
     endpoint: &str,
     email: &str,
 ) -> SpeleoErrorDto {
-    if let Some(local) = dto.unpushed_local.as_mut() {
+    if let Some(local) = dto
+        .unpushed_local
+        .as_mut()
+        // An unlinked file belongs to whoever uses this computer, not to the account
+        // the copy it came from was downloaded by.
+        .filter(|local| local.unlinked != Some(true))
+    {
         local.other_owner = copy_recorded_for_other_account((endpoint, email), dest);
     }
     dto
@@ -229,20 +238,45 @@ impl AppState {
             .map(SpeleoProjectSummary::from_project)
             .collect())
     }
+    /// Open `project_id` from SpeleoDB: its latest revision, or this computer's copy
+    /// where that is the right answer. Un-uploaded work refuses the open
+    /// (`WouldDiscardLocalEdits`).
+    ///
+    /// `discard_unsaved`: the project is the one open now and the user agreed to
+    /// lose its unsaved changes, as they were when asked. They are dropped, and only
+    /// what the file has saved is protected.
     pub fn speleodb_open_project(
         &self,
         project_id: String,
         project_name: String,
         latest_commit_sha: Option<String>,
+        discard_unsaved: Option<&SpeleoReleaseContext>,
     ) -> Result<SpeleoOpenResult, SpeleoErrorDto> {
-        self.speleodb_pull_project(
-            project_id,
-            project_name,
-            latest_commit_sha,
-            LocalEditsPolicy::Protect,
-            None,
-        )
+        let policy = match discard_unsaved {
+            Some(shown) => self
+                .bind_unsaved_discard(&project_id, shown)
+                .map_err(local_dto)?,
+            None => LocalEditsPolicy::Protect,
+        };
+        self.speleodb_pull_project(project_id, project_name, latest_commit_sha, policy, None)
     }
+
+    /// The consent to lose the open project's unsaved changes while reopening that
+    /// same project, bound to exactly the changes `shown` names. Refused with
+    /// `SessionMoved` when anything moved since the question was put on screen, or
+    /// when the question was about another project.
+    fn bind_unsaved_discard(
+        &self,
+        project_id: &str,
+        shown: &SpeleoReleaseContext,
+    ) -> Result<LocalEditsPolicy, SpeleoDbError> {
+        let (token, link) = self.speleodb_bind_consent(Some(shown))?;
+        if link.project_id != project_id {
+            return Err(SpeleoDbError::SessionMoved);
+        }
+        Ok(LocalEditsPolicy::ProtectSaved(token))
+    }
+
     /// The refused open's "Discard my changes". `shown_edit_at` is the edit time
     /// the prompt showed (`UnpushedLocalEdits::last_edit_at`): the agreement covers
     /// that work and no later edit, so a copy edited since refuses again
@@ -296,13 +330,69 @@ impl AppState {
         policy: LocalEditsPolicy,
         shown: Option<ShownLocalEdits>,
     ) -> Result<SpeleoOpenResult, SpeleoErrorDto> {
+        let opened = self.speleodb_pull_or_open_local(
+            dest,
+            project_id,
+            project_name,
+            latest_commit_sha,
+            policy,
+            shown,
+        )?;
+        if let LocalEditsPolicy::ProtectSaved(given_up) = policy {
+            self.close_given_up_session(dest, given_up)
+                .map_err(local_dto)?;
+        }
+        Ok(opened)
+    }
+
+    /// Close the project open from `dest` without saving, once an open the user gave
+    /// its unsaved changes up for has settled on that same copy: loading a file that
+    /// is open already keeps the session, and the changes with it. A no-op when the
+    /// open replaced the copy, which closed the session itself.
+    fn close_given_up_session(
+        &self,
+        dest: &std::path::Path,
+        given_up: OpenProjectToken,
+    ) -> Result<(), SpeleoDbError> {
+        let mut project = self
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let open_here = project
+            .as_ref()
+            .and_then(|open| open.file_path.as_deref())
+            .is_some_and(|open| super::project_io::same_file(open, dest));
+        if !open_here {
+            return Ok(());
+        }
+        if !given_up.same_edits(self.open_project_token_locked()) {
+            return Err(SpeleoDbError::SessionMoved);
+        }
+        tracing::info!(
+            path = %dest.display(),
+            purpose = "reopen a copy without the unsaved changes the user discarded",
+            "speleodb: closing the open copy without saving"
+        );
+        self.close_open_project_locked(&mut project);
+        Ok(())
+    }
+
+    fn speleodb_pull_or_open_local(
+        &self,
+        dest: &std::path::Path,
+        project_id: String,
+        project_name: String,
+        latest_commit_sha: Option<String>,
+        policy: LocalEditsPolicy,
+        shown: Option<ShownLocalEdits>,
+    ) -> Result<SpeleoOpenResult, SpeleoErrorDto> {
         let generation = self.reserve_download_generation();
         let dest = dest.to_path_buf();
         // Endpoint, token and email from ONE session read, so the owner recorded
         // below is the account whose token did the download.
         let (endpoint, token, email) = match self.speleodb_active_account() {
             Ok(account) => account,
-            Err(SpeleoDbError::NotAuthenticated) if policy == LocalEditsPolicy::Protect => {
+            Err(SpeleoDbError::NotAuthenticated) if policy.protects() => {
                 return signed_out_open_result(&dest, &project_id, SpeleoReadOnlyOpen::SignedOut)
                     .ok_or_else(|| local_dto(SpeleoDbError::NotAuthenticated));
             }
@@ -310,23 +400,32 @@ impl AppState {
         };
         let insecure_http = self.speleodb_insecure_http();
 
-        // Checked once, here: the reservation above shut the edit gate, so no edit
-        // can follow, and any open or login after it makes the install stale.
-        // `command_lock` waits out an edit that passed the gate before it: an edit
-        // stamps its time after releasing `project`, still inside its command.
-        if let Some(shown) = shown.as_ref() {
-            let _commands = self
-                .command_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.guard_shown_local_edits(&project_id, &dest, shown)
-                .map_err(|e| name_other_owner(local_dto(e), &dest, &endpoint, &email))?;
-        }
+        // Checked here, before anything is asked of the server, and again where the
+        // install commits (`replace_cache_as_agreed`). `command_lock` waits out an edit that
+        // passed the gate before the reservation above shut it: an edit stamps its
+        // time after releasing `project`, still inside its command.
+        let agreed = match shown {
+            Some(shown) => {
+                let _commands = self
+                    .command_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.guard_shown_local_edits(&project_id, &dest, &shown)
+                    .map_err(|e| name_other_owner(local_dto(e), &dest, &endpoint, &email))?;
+                let _project = self
+                    .project
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let edits = self.open_project_token_locked();
+                Some(AgreedDiscard { shown, edits })
+            }
+            None => None,
+        };
 
         // Download first so offline opens can recover unsynced cached work too.
         // install_linked_download_with_limits still refuses to replace unpushed edits.
 
-        let history = if policy == LocalEditsPolicy::Discard {
+        let history = if !policy.protects() {
             self.speleodb_history_to_discard_for(
                 (&endpoint, &token, insecure_http),
                 &project_id,
@@ -357,7 +456,7 @@ impl AppState {
             // Another account signed in meanwhile: this open is over, and its
             // rejected token is not worth a download.
             Err(e @ SpeleoDbError::SessionMoved) => return Err(local_dto(e)),
-            Err(e) if policy == LocalEditsPolicy::Discard => {
+            Err(e) if !policy.protects() => {
                 return Err(dto_for_error(Endpoint::GetProject, &e));
             }
             Err(e) => {
@@ -376,13 +475,14 @@ impl AppState {
         // `speleodb_local_fast_forward_open`). Another account's work, or work
         // nobody recorded an owner for, goes through the guarded download below
         // instead, whose refusal prompt asks, and its owner record is not touched.
-        if policy == LocalEditsPolicy::Protect {
+        if policy.protects() {
             if let Some(local) = self.speleodb_local_fast_forward_open(
                 &project_id,
                 &dest,
                 &endpoint,
                 &email,
                 tip.as_deref(),
+                policy,
             ) {
                 // Already recorded as this account's (the arm requires it): refresh
                 // the record, which carries the project's current name.
@@ -407,7 +507,7 @@ impl AppState {
         let native = match download {
             Ok(native) => native,
             Err(error) => {
-                if policy == LocalEditsPolicy::Protect {
+                if policy.protects() {
                     if let Some(cached) =
                         offline_open_result(&dest, &endpoint, &project_id, &error, tip.as_deref())
                     {
@@ -442,7 +542,10 @@ impl AppState {
             link,
             policy,
             InheritedUndo::Drop,
-            DownloadOptions::for_session(generation),
+            DownloadOptions {
+                agreed,
+                ..DownloadOptions::for_session(generation)
+            },
         )
         .map_err(|e| name_other_owner(local_dto(e), &dest, &endpoint, &email))?;
         self.speleodb_record_cache_owner(&dest, &endpoint, &email, &project_name);
@@ -498,7 +601,7 @@ impl AppState {
         error: &SpeleoDbError,
         policy: LocalEditsPolicy,
     ) -> Option<SpeleoOpenResult> {
-        if policy != LocalEditsPolicy::Protect
+        if !policy.protects()
             || !matches!(
                 error,
                 SpeleoDbError::Status {
@@ -561,9 +664,7 @@ impl AppState {
             },
         )?;
         let dest = self.speleodb_cache_path(project_id)?;
-        if policy == LocalEditsPolicy::Protect {
-            self.guard_local_edits(project_id, &dest)?;
-        }
+        self.guard_replace(project_id, &dest, policy)?;
         let revision = pinned.clone();
         let new_link = crate::models::SpeleoLink {
             endpoint: endpoint.to_owned(),
@@ -613,7 +714,14 @@ impl AppState {
         let prepared = self
             .prepare_download(source, link, undo, &options.limits)?
             .holding_revision(revision.as_deref());
-        self.replace_cache_for_session(prepared, dest, &project_id, policy, options.generation)
+        self.replace_cache_as_agreed(
+            prepared,
+            dest,
+            &project_id,
+            policy,
+            options.generation,
+            options.agreed.as_ref(),
+        )
     }
 }
 
@@ -779,6 +887,7 @@ mod tests {
                         LocalEditsPolicy::Protect,
                         InheritedUndo::Drop,
                         DownloadOptions {
+                            agreed: None,
                             limits,
                             generation: state.speleodb_session_generation(),
                         },
@@ -1136,7 +1245,7 @@ mod tests {
                 &Project::new("Downloaded", None),
                 &extras_for(Some(&old_link)),
             );
-            write_v2(&dest, "Previous", None);
+            write_v2(&dest, "Previous", Some(&link()));
             set_display(&dest, "test_view", "local");
             let state = AppState::new().expect("state");
             state

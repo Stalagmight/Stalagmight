@@ -29,7 +29,9 @@
 //! copies: another account's work is never removed through this account's
 //! session. A `.stalx` in the cache that is no longer linked to SpeleoDB (left by
 //! an unlink, and possibly edited and saved since) is the user's own file: no
-//! listing shows it and no removal reaches it, whatever the consent. Nor does a
+//! listing shows it and no removal reaches it, whatever the consent. Only the
+//! conversion that unlinked it removes it, while the file the user chose holds the
+//! same survey (`speleodb_detach`). Nor does a
 //! removal follow a project directory that is a symlink: it would reach whatever
 //! the link points at.
 //!
@@ -268,6 +270,22 @@ fn is_managed_cache_copy(root: &Path, project_id: &str, path: &Path) -> bool {
         && is_the_cached_copy(root, project_id, path)
 }
 
+/// The project whose managed cache copy in the cache at `root` `path` is, by the same
+/// rule as [`is_managed_cache_copy`].
+pub(super) fn cached_copy_project_id(root: &Path, path: &Path) -> Option<String> {
+    let id = path.parent()?.file_name()?.to_str()?;
+    is_managed_cache_copy(root, id, path).then(|| id.to_owned())
+}
+
+/// Drop the owner record of a copy whose `.stalx` is gone, and its directory when
+/// nothing else is in it (dive plans stay for the project's next open).
+pub(super) fn forget_removed_copy(copy: &Path) {
+    let _ = std::fs::remove_file(owner_path_for(copy));
+    if let Some(dir) = copy.parent() {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
 /// Whether `root/<project_id>` is something other than a directory of the cache:
 /// a symlink (to one of the user's own folders, say), a file, or an entry that
 /// cannot be examined. Removing the copy "inside" it would reach whatever it points
@@ -283,7 +301,7 @@ fn cache_dir_is_foreign(root: &Path, project_id: &str) -> bool {
 fn copy_link_endpoint(copy: &Path) -> Option<String> {
     match read_cached_link(copy) {
         CachedLink::Linked(link) => Some(link.endpoint),
-        CachedLink::NotManaged | CachedLink::Unreadable => None,
+        CachedLink::Absent | CachedLink::Unlinked | CachedLink::Unreadable => None,
     }
 }
 
@@ -362,7 +380,7 @@ impl AppState {
                     .as_ref()
                     .filter(|link| is_open && link.project_id == id);
                 let (name, endpoint, dirty, state_unknown) = match (read_cached_link(&path), live) {
-                    (CachedLink::NotManaged, _) => return None,
+                    (CachedLink::Absent | CachedLink::Unlinked, _) => return None,
                     (CachedLink::Linked(link), live) => (
                         link.project_name,
                         Some(link.endpoint),
@@ -706,10 +724,7 @@ impl AppState {
             return Removal::Open;
         }
         // Unlinked, the file is the user's own project now (see the module doc).
-        // An absent file reads as `NotManaged` too, and there nothing is at risk.
-        if matches!(read_cached_link(&path), CachedLink::NotManaged)
-            && path.try_exists().unwrap_or(true)
-        {
+        if matches!(read_cached_link(&path), CachedLink::Unlinked) {
             return Removal::Unlinked;
         }
         if discard_unpushed {
@@ -873,7 +888,7 @@ impl AppState {
     /// ([`Self::cached_copy_removal`]) runs earlier, and a copy opened in between
     /// was closed and trashed. Its directory is checked again here too, right
     /// before the delete, so a symlink put in its place since is never followed.
-    fn trash_cached_copy(&self, root: &Path, project_id: &str) -> Option<CommandResult> {
+    pub(super) fn trash_cached_copy(&self, root: &Path, project_id: &str) -> Option<CommandResult> {
         if cache_dir_is_foreign(root, project_id) {
             return Some(CommandResult::failure(NOT_A_CACHE_DIR_REFUSAL.to_owned()));
         }
@@ -887,7 +902,7 @@ impl AppState {
 pub(super) fn cached_copy_name(copy: &Path) -> Option<String> {
     match read_cached_link(copy) {
         CachedLink::Linked(link) => Some(link.project_name),
-        CachedLink::NotManaged | CachedLink::Unreadable => {
+        CachedLink::Absent | CachedLink::Unlinked | CachedLink::Unreadable => {
             read_owner_for(copy).map(|owner| owner.project_name)
         }
     }

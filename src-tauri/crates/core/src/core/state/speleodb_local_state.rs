@@ -35,6 +35,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::open_file::FileState;
+use super::speleodb_cache::LocalEditsPolicy;
 use super::AppState;
 use crate::models::SpeleoLink;
 use crate::persistence::legacy_link::{self, ReadOptions};
@@ -273,7 +274,9 @@ fn local_read_of(link: CachedLink) -> LocalRead {
             lock_claimed_here: false,
             edits_on_other_server: false,
         }),
-        CachedLink::NotManaged => LocalRead::Known(SpeleoLocalProjectState::default()),
+        CachedLink::Absent | CachedLink::Unlinked => {
+            LocalRead::Known(SpeleoLocalProjectState::default())
+        }
         CachedLink::Unreadable => LocalRead::Unreadable,
     }
 }
@@ -283,8 +286,12 @@ fn local_read_of(link: CachedLink) -> LocalRead {
 pub(super) enum CachedLink {
     /// The file was read and carries a SpeleoDB link.
     Linked(SpeleoLink),
-    /// Nothing managed is there: no file at all, or a `.stalx` with no link row.
-    NotManaged,
+    /// Nothing is there: no file, or an empty one.
+    Absent,
+    /// A project with no SpeleoDB link sits at the copy's path: the user's own
+    /// file, which may hold work saved since it was unlinked. Nothing of it is
+    /// SpeleoDB's to list, upload, remove or replace.
+    Unlinked,
     /// The file EXISTS but its committed state could not be read (a hot journal,
     /// a corrupt or locked file): nothing is known about it, in particular NOT
     /// that it is free of un-uploaded edits.
@@ -298,9 +305,11 @@ pub(super) enum CachedLink {
 pub(super) fn read_cached_link(path: &Path) -> CachedLink {
     match probe_link(path, LegacyRead::HotJournalUnreadable) {
         FileLink::Read(Some(link)) => CachedLink::Linked(link),
-        // No link: a `.stalx` sitting in the cache that is not a managed
-        // project, or no file at all. Nothing to report, and nothing to push.
-        FileLink::Read(None) | FileLink::Missing => CachedLink::NotManaged,
+        FileLink::Missing => CachedLink::Absent,
+        FileLink::Read(None) if std::fs::metadata(path).is_ok_and(|meta| meta.len() == 0) => {
+            CachedLink::Absent
+        }
+        FileLink::Read(None) => CachedLink::Unlinked,
         FileLink::Unreadable(error) => {
             tracing::debug!(
                 path = %path.display(),
@@ -461,6 +470,16 @@ impl AppState {
         })
     }
 
+    /// [`Self::local_copy_state`] from the file at `dest` alone: what is saved
+    /// there, whatever the open session holds on top of it. `None` when it cannot
+    /// be read.
+    pub(super) fn saved_copy_state(dest: &Path) -> Option<SpeleoLocalProjectState> {
+        match read_local_state_at(dest) {
+            LocalRead::Known(state) => Some(state),
+            LocalRead::Unreadable => None,
+        }
+    }
+
     /// [`Self::speleodb_local_project_states`] against an explicit cache root
     /// (`None` = the app dirs are not resolved, so only the open project can be
     /// reported). Split out so tests can point the walk at a temp directory.
@@ -576,7 +595,8 @@ impl AppState {
     ///
     /// `Some` only when ALL of these hold, read from the same source
     /// [`Self::local_copy_state`] trusts (the live in-memory link when `dest` IS the
-    /// open project, the file's own link otherwise):
+    /// open project, the file's own link otherwise, and also under a `policy` that
+    /// gives the open project's unsaved changes up):
     ///
     /// - `tip` is known. An unknown tip (history failed, empty repository, an
     ///   unusable sha) proves nothing, so the caller falls back to the guarded
@@ -605,11 +625,13 @@ impl AppState {
         endpoint: &str,
         email: &str,
         tip: Option<&str>,
+        policy: LocalEditsPolicy,
     ) -> Option<crate::speleodb::SpeleoOpenResult> {
         let tip = tip?;
         let live = self
             .speleodb_open_link()
             .ok()
+            .filter(|_| policy == LocalEditsPolicy::Protect)
             .filter(|link| link.project_id == project_id)
             .filter(|_| {
                 self.open_project_path()
@@ -755,7 +777,14 @@ mod tests {
         let path = seed_based(temp.path(), Some("9fdc7da"), true);
         let state = AppState::new().expect("state");
         let opened = state
-            .speleodb_local_fast_forward_open(ID_A, &path, SERVER, ME, Some("9fdc7da"))
+            .speleodb_local_fast_forward_open(
+                ID_A,
+                &path,
+                SERVER,
+                ME,
+                Some("9fdc7da"),
+                LocalEditsPolicy::Protect,
+            )
             .expect("opened locally");
         assert_eq!(opened.local_path, path.to_string_lossy());
         assert_eq!(opened.has_unpushed_edits, Some(true));
@@ -775,7 +804,14 @@ mod tests {
         let path = seed_based(temp.path(), Some("9fdc7da"), true);
         let state = AppState::new().expect("state");
         assert!(state
-            .speleodb_local_fast_forward_open(ID_A, &path, SERVER, ME, Some("abc1234"))
+            .speleodb_local_fast_forward_open(
+                ID_A,
+                &path,
+                SERVER,
+                ME,
+                Some("abc1234"),
+                LocalEditsPolicy::Protect
+            )
             .is_none());
     }
 
@@ -785,7 +821,14 @@ mod tests {
         let path = seed_based(temp.path(), Some("9fdc7da"), false);
         let state = AppState::new().expect("state");
         assert!(state
-            .speleodb_local_fast_forward_open(ID_A, &path, SERVER, ME, Some("9fdc7da"))
+            .speleodb_local_fast_forward_open(
+                ID_A,
+                &path,
+                SERVER,
+                ME,
+                Some("9fdc7da"),
+                LocalEditsPolicy::Protect
+            )
             .is_none());
     }
 
@@ -796,14 +839,28 @@ mod tests {
         let path = seed_based(temp.path(), Some("9fdc7da"), true);
         assert!(
             state
-                .speleodb_local_fast_forward_open(ID_A, &path, SERVER, ME, None)
+                .speleodb_local_fast_forward_open(
+                    ID_A,
+                    &path,
+                    SERVER,
+                    ME,
+                    None,
+                    LocalEditsPolicy::Protect
+                )
                 .is_none(),
             "no tip: fall back to the guarded download"
         );
         let path = seed_based(temp.path(), None, true);
         assert!(
             state
-                .speleodb_local_fast_forward_open(ID_A, &path, SERVER, ME, Some("9fdc7da"))
+                .speleodb_local_fast_forward_open(
+                    ID_A,
+                    &path,
+                    SERVER,
+                    ME,
+                    Some("9fdc7da"),
+                    LocalEditsPolicy::Protect
+                )
                 .is_none(),
             "no base: nothing proves a fast-forward"
         );
@@ -815,7 +872,14 @@ mod tests {
         let path = seed_based(temp.path(), Some("9fdc7da"), true);
         let state = AppState::new().expect("state");
         assert!(state
-            .speleodb_local_fast_forward_open(ID_B, &path, SERVER, ME, Some("9fdc7da"))
+            .speleodb_local_fast_forward_open(
+                ID_B,
+                &path,
+                SERVER,
+                ME,
+                Some("9fdc7da"),
+                LocalEditsPolicy::Protect
+            )
             .is_none());
         assert!(state
             .speleodb_local_fast_forward_open(
@@ -823,7 +887,8 @@ mod tests {
                 &path,
                 "https://other.example/",
                 ME,
-                Some("9fdc7da")
+                Some("9fdc7da"),
+                LocalEditsPolicy::Protect
             )
             .is_none());
         assert!(
@@ -833,14 +898,22 @@ mod tests {
                     &path,
                     "https://SDB.example",
                     ME,
-                    Some("9fdc7da")
+                    Some("9fdc7da"),
+                    LocalEditsPolicy::Protect
                 )
                 .is_some(),
             "endpoints compare the way the credential layer does"
         );
         let missing = temp.path().join("nowhere").join("project.stalx");
         assert!(state
-            .speleodb_local_fast_forward_open(ID_A, &missing, SERVER, ME, Some("9fdc7da"))
+            .speleodb_local_fast_forward_open(
+                ID_A,
+                &missing,
+                SERVER,
+                ME,
+                Some("9fdc7da"),
+                LocalEditsPolicy::Protect
+            )
             .is_none());
     }
 
@@ -858,7 +931,8 @@ mod tests {
                     &path,
                     SERVER,
                     "someone@example.com",
-                    Some("9fdc7da")
+                    Some("9fdc7da"),
+                    LocalEditsPolicy::Protect
                 )
                 .is_none(),
             "another account on the same instance"
@@ -870,7 +944,8 @@ mod tests {
                     &path,
                     SERVER,
                     "Diver@Example.COM",
-                    Some("9fdc7da")
+                    Some("9fdc7da"),
+                    LocalEditsPolicy::Protect
                 )
                 .is_some(),
             "the owner's own account, however its email is cased"
@@ -878,7 +953,14 @@ mod tests {
         state.speleodb_record_cache_owner(&path, "https://other.example/", ME, "Cached");
         assert!(
             state
-                .speleodb_local_fast_forward_open(ID_A, &path, SERVER, ME, Some("9fdc7da"))
+                .speleodb_local_fast_forward_open(
+                    ID_A,
+                    &path,
+                    SERVER,
+                    ME,
+                    Some("9fdc7da"),
+                    LocalEditsPolicy::Protect
+                )
                 .is_none(),
             "the same email recorded on another instance is another account"
         );
@@ -893,7 +975,14 @@ mod tests {
         std::fs::remove_file(path.with_file_name("owner.json")).expect("make it legacy");
         let state = AppState::new().expect("state");
         assert!(state
-            .speleodb_local_fast_forward_open(ID_A, &path, SERVER, ME, Some("9fdc7da"))
+            .speleodb_local_fast_forward_open(
+                ID_A,
+                &path,
+                SERVER,
+                ME,
+                Some("9fdc7da"),
+                LocalEditsPolicy::Protect
+            )
             .is_none());
         assert_eq!(owner_record(&path), None, "nothing is recorded");
     }
@@ -907,7 +996,14 @@ mod tests {
         let state = AppState::new().expect("state");
         assert!(state.open_project(path.clone()).success, "open the copy");
         assert!(state
-            .speleodb_local_fast_forward_open(ID_A, &path, SERVER, ME, Some("9fdc7da"))
+            .speleodb_local_fast_forward_open(
+                ID_A,
+                &path,
+                SERVER,
+                ME,
+                Some("9fdc7da"),
+                LocalEditsPolicy::Protect
+            )
             .is_none());
         // The edit's dirty stamp, set IN MEMORY only (the file stays clean): the arm
         // must answer from the live link, which is at least as fresh as the file.
@@ -922,7 +1018,14 @@ mod tests {
             "precondition: the file is clean"
         );
         assert!(state
-            .speleodb_local_fast_forward_open(ID_A, &path, SERVER, ME, Some("9fdc7da"))
+            .speleodb_local_fast_forward_open(
+                ID_A,
+                &path,
+                SERVER,
+                ME,
+                Some("9fdc7da"),
+                LocalEditsPolicy::Protect
+            )
             .is_some());
     }
 
@@ -932,11 +1035,10 @@ mod tests {
         // tip and BEFORE the download - and only under the protecting policy, so
         // "take the server copy" still replaces.
         let src = include_str!("speleodb_pull.rs");
-        // The body lives in `speleodb_pull_project_to` (the cache path is injected
-        // so tests can use a temporary cache); `speleodb_pull_project` only resolves
-        // that path and delegates.
+        // The body lives in `speleodb_pull_or_open_local`; `speleodb_pull_project_to`
+        // wraps it (the cache path is injected so tests can use a temporary cache).
         let start = src
-            .find("fn speleodb_pull_project_to(")
+            .find("fn speleodb_pull_or_open_local(")
             .expect("the pull is present");
         let body = &src[start..];
         let body = &body[..body.find("\n    }\n").expect("fn body terminates")];
@@ -950,7 +1052,7 @@ mod tests {
             "tip, then the arm, then the download"
         );
         assert!(
-            body[..arm].contains("LocalEditsPolicy::Protect"),
+            body[..arm].ends_with("if policy.protects() {\n            if let Some(local) = self."),
             "only the protecting open takes the arm"
         );
     }

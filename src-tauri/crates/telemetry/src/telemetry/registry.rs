@@ -194,6 +194,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.speleodb_take_remote",
     "command.speleodb_unlink",
     "command.speleodb_remove_link_at",
+    "command.speleodb_remove_detached_copy",
     // Both retained for telemetry-ID stability; the commands were removed (#671). See
     // REMOVED_COMMANDS.
     "command.speleodb_unwind_target",
@@ -1279,7 +1280,10 @@ mod tests {
         //       tile.{fetch,revalidate,cache}.esri = 767.
         //   + 1 the Map providers form's Test button, which fetches one tile
         //       from an unsaved definition: command.test_tile_provider = 768.
-        assert_eq!(EVENT_NAMES.len(), 769);
+        //   + 1 the clean-up after a conversion to an unmanaged file:
+        //     command.speleodb_remove_detached_copy = 769.
+        //   + 1 the Data workspace view preferences = 770.
+        assert_eq!(EVENT_NAMES.len(), 770);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

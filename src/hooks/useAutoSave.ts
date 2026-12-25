@@ -4,6 +4,7 @@ import { isDmpImportStarting, isDmpImportUnderWay, useUIStore } from '../store/u
 import type { CommandResult } from '../types/commands';
 import { accountChangeUnderWay } from '../utils/accountChangeState';
 import { classifySaveError, type SaveErrorKind } from '../utils/saveErrors';
+import { unsavedDiscardUnderWay } from '../utils/unsavedDiscard';
 
 export type AutoSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
@@ -81,9 +82,9 @@ export function useAutoSave(): AutoSaveState {
   useEffect(() => {
     // The actual save. `flush` is the one made as a DMP import starts.
     const fire = async (flush = false) => {
-      // An answered sign-out may be about to discard these very edits: wait
-      // for it, and save if they are still here afterwards.
-      if (accountChangeUnderWay()) {
+      // Sign-out or a SpeleoDB reopen may discard these edits. Wait
+      // until the decision settles and save only what is still dirty.
+      if (accountChangeUnderWay() || unsavedDiscardUnderWay()) {
         debounceRef.current = setTimeout(() => void fire(), 1000);
         return;
       }
@@ -303,7 +304,7 @@ export function useAutoSave(): AutoSaveState {
       if (!now) {
         const state = useProjectStore.getState();
         if (state.isDirty && !state.loading.isLoading) arm(state);
-      } else if (debounceRef.current && isDmpImportStarting(ui) && !accountChangeUnderWay()) {
+      } else if (debounceRef.current && isDmpImportStarting(ui) && !accountChangeUnderWay() && !unsavedDiscardUnderWay()) {
         // Edits still counting down are not part of the import: save them ahead
         // of it instead of leaving them unsaved until the wizard is done. Only for
         // a new import: one that comes back has lines in the project already.

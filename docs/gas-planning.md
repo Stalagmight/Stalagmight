@@ -325,7 +325,8 @@ wholesale, so it uses tmp-then-rename - see [saving.md](saving.md)). The file is
 stamped once with the project's `created_at`, and ownership is probed before the
 store is opened for use, so a `.plnx` belonging to another project is never
 written or schema-initialized - the probe reads only the identity row. A project never saved has nowhere to anchor a
-sidecar, so plan persistence is refused until its first real save.
+sidecar, so plan persistence is refused until its first real save. A SpeleoDB project
+converted to an unmanaged file takes a copy of its plans along (`copy_dive_plans`).
 
 On disk, station references are stable `StationKey` anchors (`AfterShot(uuid)`),
 not the positional `StationRef` the wire form carries - the invariant merges,
