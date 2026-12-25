@@ -205,6 +205,11 @@ regions). Read the comment blocks in those two files plus
   the prompt's words, and the sign-out dialog lists such a lock with "Release
   anyway" per project instead of releasing it behind Disconnect. A promise like
   "you go on editing" is kept or the read-only notice says it was not.
+- **The user is never named as the other editor.** SpeleoDB can name the signed-in
+  account as the holder that refused the lock (its session on another computer). Any
+  surface that prints a holder's address compares it with the account first and uses
+  the "your account" words instead; `showLockRefusedNotice` words the read-only
+  notice for both the automatic Start Editing and Resume editing (#840 S3).
 - **A lost edit session is never silent.** When a status refresh finds that SpeleoDB
   no longer gives this account the lock the session was editing under (another
   session of the account handed it back, someone else took it, access changed), the
