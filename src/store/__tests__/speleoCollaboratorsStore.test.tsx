@@ -25,11 +25,16 @@ function useBoth() {
   return useLinkedCollaborators();
 }
 
-function linked(projectId: string | null, loggedIn = true, userEmail = 'me@caves.example') {
+function linked(
+  projectId: string | null,
+  loggedIn = true,
+  userEmail = 'me@caves.example',
+  endpoint = 'https://speleodb.internal',
+) {
   useSpeleoStore.setState({
     projectLinkKind: projectId ? 'remote' : 'local',
     remoteProjectId: projectId,
-    session: { loggedIn, userEmail, endpoint: 'https://speleodb.internal' },
+    session: { loggedIn, userEmail, endpoint },
   });
 }
 
@@ -81,6 +86,17 @@ describe('collaborator suggestions', () => {
     await waitFor(() => expect(calls()).toHaveLength(2));
     act(() => linked('p-2', true, 'other@caves.example'));
     await waitFor(() => expect(calls()).toHaveLength(3));
+  });
+
+  it('asks once for one server spelled two ways, and again for another server', async () => {
+    linked('p-1');
+    const { result } = renderHook(() => useBoth());
+    await waitFor(() => expect(result.current).toHaveLength(2));
+    act(() => linked('p-1', true, undefined, 'https://SpeleoDB.internal:443/'));
+    expect(result.current).toHaveLength(2);
+    expect(calls()).toHaveLength(1);
+    act(() => linked('p-1', true, undefined, 'https://speleodb.internal:8443'));
+    await waitFor(() => expect(calls()).toHaveLength(2));
   });
 
   it('a failed fetch leaves no suggestions, no retry loop and no error', async () => {

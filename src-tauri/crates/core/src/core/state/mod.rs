@@ -579,6 +579,13 @@ mod speleodb_same_account_tests;
 #[cfg(test)]
 #[expect(
     clippy::expect_used,
+    clippy::panic,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod speleodb_server_identity_tests;
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
     reason = "test module: panics on a failed assumption are the point"
 )]
 mod speleodb_upload_limit_tests;

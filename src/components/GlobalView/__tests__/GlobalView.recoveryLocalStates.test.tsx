@@ -49,7 +49,7 @@ function makeLocalState(hasUnpushedEdits: boolean): SpeleoLocalStateMap {
       last_edit_at: hasUnpushedEdits ? '2026-11-21T12:05:00.000Z' : null,
       is_open: false,
       state_unknown: false,
-      lock_claimed_here: false,
+      lock_claimed_here: false, edits_on_other_server: false,
     },
   };
 }

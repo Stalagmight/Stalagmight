@@ -5732,7 +5732,7 @@ mod tests {
     #[test]
     fn resolve_endpoint_precedence_and_trimming() {
         // Override wins over env and config (trailing slash is left intact -
-        // normalization is account_key's job, not the resolver's).
+        // normalization is normalize_endpoint's job, not the resolver's).
         assert_eq!(
             resolve_endpoint(
                 Some("https://override/"),
