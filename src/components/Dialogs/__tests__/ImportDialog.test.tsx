@@ -299,6 +299,25 @@ describe('ImportDialog line name (required, unique in the project)', () => {
     });
   });
 
+  it('reopens the form when creating the placed line throws', async () => {
+    let complete_: ((result: unknown) => Promise<void>) | undefined;
+    const openDialog = vi.fn();
+    useUIStore.setState({
+      openDialog: openDialog as never,
+      startPlacementMode: ((_data: unknown, _align: number, onComplete: (r: unknown) => Promise<void>) => {
+        complete_ = onComplete;
+      }) as never,
+    });
+    useProjectStore.setState({ createLine: vi.fn(async () => { throw new Error('backend gone'); }) as never });
+    renderWithDrafts([draft(1, complete)]);
+    fireEvent.click(byTestId('import-line-create'));
+    await complete_?.({ position: { x: 0, y: 0 }, snappedToStation: null });
+    expect(openDialog).toHaveBeenCalledWith('import', {
+      savedFormState: expect.objectContaining({ name: 'Line 1' }),
+      submitError: 'backend gone',
+    });
+  });
+
   it('carries the typed line across the prompt when the write lock is gone', async () => {
     let complete_: ((result: unknown) => Promise<void>) | undefined;
     useUIStore.setState({

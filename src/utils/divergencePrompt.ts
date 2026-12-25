@@ -40,6 +40,28 @@ export function openDivergencePrompt(returnTo: DivergenceReturn): void {
   });
 }
 
+/**
+ * Close the prompt and come back to the work it interrupted, `first` done before
+ * that. The work counts as on its way for the whole time (`isDmpImportUnderWay`):
+ * a half-imported file is in the project while no dialog says so.
+ */
+export async function leaveDivergencePrompt(first?: () => Promise<unknown>): Promise<void> {
+  const returnTo = pendingDivergenceReturn();
+  const release = holdDivergenceReturn(returnTo);
+  try {
+    useUIStore.getState().closeDialog();
+    if (first) await first();
+    returnAfterDivergence(returnTo);
+  } finally {
+    release();
+  }
+}
+
+/** Count the work as on its way back until the returned function is called. */
+export function holdDivergenceReturn(returnTo: IssuedReturn | undefined): () => void {
+  return returnTo ? useUIStore.getState().holdDialogReturn(returnTo.dialog) : () => undefined;
+}
+
 /** What the open prompt is to come back to, if anything. */
 export function pendingDivergenceReturn(): IssuedReturn | undefined {
   return (useUIStore.getState().dialogData as { returnTo?: IssuedReturn }).returnTo;
@@ -67,7 +89,7 @@ export function returnAfterDivergence(returnTo: IssuedReturn | undefined): void 
     return;
   }
   if (useUIStore.getState().activeDialog !== null) {
-    onceSlotIsFree(() => returnAfterDivergence(returnTo));
+    onceSlotIsFree(returnTo);
     return;
   }
   const readOnly = link !== null && link.editState !== 'editing';
@@ -84,17 +106,19 @@ export function returnAfterDivergence(returnTo: IssuedReturn | undefined): void 
  */
 export function restoreDivergencePrompt(returnTo: IssuedReturn | undefined): void {
   if (!returnTo || useUIStore.getState().activeDialog === 'speleodb-divergence') return;
-  onceSlotIsFree(() => returnAfterDivergence(returnTo));
+  onceSlotIsFree(returnTo);
 }
 
-function onceSlotIsFree(then: () => void): void {
+function onceSlotIsFree(returnTo: IssuedReturn): void {
   if (useUIStore.getState().activeDialog === null) {
-    then();
+    returnAfterDivergence(returnTo);
     return;
   }
+  const release = holdDivergenceReturn(returnTo);
   const stop = useUIStore.subscribe((state) => {
     if (state.activeDialog !== null) return;
     stop();
-    then();
+    returnAfterDivergence(returnTo);
+    release();
   });
 }

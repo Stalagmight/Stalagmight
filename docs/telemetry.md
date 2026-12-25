@@ -182,7 +182,7 @@ dwell.global-view              - seconds on the Welcome/project-list screen
 | `openDialog(name)` | `dialog.{name}` |
 | `closeDialog()` | Resumes `placement` or `tool.{activeTool}` |
 | `startPlacementMode()` | `placement` |
-| `cancelPlacementMode()` / `confirmPlacement()` | `tool.{activeTool}` |
+| `cancelPlacementMode()`, or `confirmPlacement()` once the line is added | `tool.{activeTool}`, or the dialog that opened |
 
 **Flush on close**: `flushTelemetry()` calls `flushDwell()` to capture the
 final state's accumulated time before sending.

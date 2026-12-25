@@ -3,7 +3,12 @@ import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useSpeleoActions } from '../../hooks/useSpeleoActions';
-import { pendingDivergenceReturn, restoreDivergencePrompt, returnAfterDivergence } from '../../utils/divergencePrompt';
+import {
+  holdDivergenceReturn,
+  leaveDivergencePrompt,
+  pendingDivergenceReturn,
+  restoreDivergencePrompt,
+} from '../../utils/divergencePrompt';
 import { convertToUnmanagedStalx } from '../../utils/projectActions';
 import { useDiscardConsent } from '../../utils/speleoDiscardConsent';
 import { Button } from '../common/Button';
@@ -42,7 +47,6 @@ import { DialogWrapper } from './DialogWrapper';
  */
 export default function SpeleoDivergenceDialog() {
   const { t } = useTranslation();
-  const closeDialog = useUIStore((s) => s.closeDialog);
   const openDialog = useUIStore((s) => s.openDialog);
   const clearDivergence = useSpeleoStore((s) => s.clearDivergence);
   const lockLost = useSpeleoStore((s) => s.divergence === 'reverify');
@@ -63,10 +67,8 @@ export default function SpeleoDivergenceDialog() {
   const handleCancel = () => finish();
 
   const finish = () => {
-    const returnTo = pendingDivergenceReturn();
     clearDivergence();
-    closeDialog();
-    returnAfterDivergence(returnTo);
+    void leaveDivergencePrompt();
   };
 
   // Keep local → push your version. While we hold the lock, route to the push
@@ -79,19 +81,20 @@ export default function SpeleoDivergenceDialog() {
     if (editState === 'editing') {
       openDialog('speleodb-done', { mode: 'push' });
     } else {
-      const returnTo = pendingDivergenceReturn();
-      closeDialog();
-      void startEditing().then(() => returnAfterDivergence(returnTo));
+      void leaveDivergencePrompt(startEditing);
     }
   };
 
   const saveCopy = async () => {
     const returnTo = pendingDivergenceReturn();
+    // The save can put its own window in this prompt's place.
+    const release = holdDivergenceReturn(returnTo);
     setConverting(true);
     try {
       if (await convertToUnmanagedStalx()) finish();
       else restoreDivergencePrompt(returnTo);
     } finally {
+      release();
       setConverting(false);
     }
   };

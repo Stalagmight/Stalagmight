@@ -16,9 +16,10 @@ use super::super::super::{
 };
 use super::super::lines::absorb_legacy_credit;
 use super::super::EditError;
-use super::plan::{moving_side, Decision, DUST_M};
+use super::plan::{moving_side, stays_at, Decision, DUST_M};
 use super::{
-    CombineReport, JoinedMove, RemovedClosure, ReplacedClosure, TornTie, TornTieKind, TornTieReason,
+    CombineReport, JoinOffsetHeld, JoinedMove, RemovedClosure, ReplacedClosure, TornTie,
+    TornTieKind, TornTieReason,
 };
 
 /// Positions agree within this when the facts compare moves (metres): well
@@ -315,18 +316,24 @@ impl Project {
         let renames = self.combine_rename_report_for(k, o, jk, jo, &prefix_plan);
         self.apply_combine_prefix_plan(k, o, jk, jo, &prefix_plan);
 
+        // Whose hand move the joined station keeps, and so where it is shown.
+        // A gauge on a junction a tear took its id from stays with the
+        // junction's other lines (`rest_of`): it is a position.
+        let stays_at = |s: StationId| stays_at(&rest_of, s);
+        let joined_hand = decision.joined_hand(self, (jk, jo), decision.gauge.map(stays_at));
+
         // The other line lines up start to end with the kept one.
         if join.kept_end == join.other_end {
             self.reverse_line_in_place(o, options.swap_lr)?;
         }
         let append = join.kept_end == LineEnd::End;
 
-        // The fixed side's hand move wins at the join.
+        // One hand move is left at the join.
         let hand_jo = self.line(o).and_then(|l| l.hand_moves.get(&jo).copied());
         if let Some(line) = self.line_mut(o) {
             line.hand_moves.remove(&jo);
         }
-        if !decision.kept_hand_wins {
+        if joined_hand.line == o {
             if let Some(line) = self.line_mut(k) {
                 match hand_jo {
                     Some(hand) => line.hand_moves.insert(jk, hand),
@@ -430,19 +437,9 @@ impl Project {
         if !held {
             // The old placement stations that survive in the joined piece (the
             // other join station's is the joined station now, plan 5.1), the
-            // fixed side's first; laid out where the combine puts them. A
-            // placement on a junction a tear took its id from stays with the
-            // junction's other lines (`rest_of`): a placement is a position.
-            let stays_at = |s: StationId| {
-                let mut at = s;
-                for _ in 0..=rest_of.len() {
-                    match rest_of.get(&at) {
-                        Some(&next) => at = next,
-                        None => break,
-                    }
-                }
-                at
-            };
+            // fixed side's first; laid out where the combine puts them. One on
+            // a join station goes where the joined station is shown, which is
+            // by the hand move kept there, not by the placement's own line's.
             let follow = |s: StationId| match folded {
                 Some((from, to)) if s == from => to,
                 _ => s,
@@ -467,6 +464,11 @@ impl Project {
                         .map(|s| (s, s, s))
                 });
             if let Some((was, at, g)) = g {
+                let (was, at) = match g == jk {
+                    true if joined_hand.line == k => (join.kept_station, jk),
+                    true => (join.other_station, jo),
+                    false => (was, at),
+                };
                 if let Some([x, y]) = intended(was, at, &p0) {
                     self.placements.retain(|p| !joined.contains(&p.station));
                     self.placements.push(Placement { station: g, x, y });
@@ -623,13 +625,14 @@ impl Project {
             moved_lines.insert(0, decision.moving);
         }
         joined_lines.sort_unstable();
-        let dropped_station = if decision.kept_hand_wins { jo } else { jk };
+        let (dropped_line, dropped_station) = if joined_hand.line == k {
+            (o, join.other_station)
+        } else {
+            (k, join.kept_station)
+        };
         let moved_with_joined_station = (!joined_lines.is_empty()).then_some(JoinedMove {
-            station: if dropped_station == jo {
-                join.other_station
-            } else {
-                join.kept_station
-            },
+            station: dropped_station,
+            line: dropped_line,
             lines: joined_lines,
             shift_m: joined_shift,
         });
@@ -647,6 +650,12 @@ impl Project {
             torn_ties: torn,
             azimuth_rotation_deg: rotation,
             join_offset_change_m,
+            join_offset_held: join_offset_change_m
+                .and(joined_hand.because)
+                .map(|because| JoinOffsetHeld {
+                    line: joined_hand.line,
+                    because,
+                }),
             closures_removed_across_one_shot: removed
                 .into_iter()
                 .map(|closure| RemovedClosure {

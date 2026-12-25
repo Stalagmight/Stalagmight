@@ -1423,6 +1423,35 @@ export function checkExportStoreReset(
   );
 }
 
+/** The image options Settings > Export decides. */
+export interface ExportSettingsProbe {
+  format: string;
+  dpi: number;
+  penetrationLabels: boolean;
+}
+
+/** X8c - a fresh export starts from Settings > Export. */
+export function checkSettingsReachExport(
+  args: { settings: ExportSettingsProbe; startsWith: ExportSettingsProbe },
+  reproduce: string,
+): void {
+  const { settings, startsWith } = args;
+  if (
+    settings.format === startsWith.format &&
+    settings.dpi === startsWith.dpi &&
+    settings.penetrationLabels === startsWith.penetrationLabels
+  ) {
+    return;
+  }
+  throw new ExportOracleError(
+    `X8c a fresh export does not start from Settings > Export\n` +
+      `    settings:    ${JSON.stringify(settings)}\n` +
+      `    starts with: ${JSON.stringify(startsWith)}\n` +
+      `    projectConfigActions hands every config it takes to exportStore.applySettings,\n` +
+      `    and reset() goes back to the imageDefaults that leaves.\n  ${reproduce}`,
+  );
+}
+
 /** What the UI store says about geometry and mode. */
 export interface ModeSnapshot {
   appMode: string;

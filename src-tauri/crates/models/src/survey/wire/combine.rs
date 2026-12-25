@@ -17,9 +17,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::{
-    CombineJoinedMove, CombinePlan, CombineRemovedClosure, CombineRemovedKind,
-    CombineReplacedClosure, CombineReplacedKind, StationRef, TornTieKind as WireTornTieKind,
-    TornTieReason as WireTornTieReason,
+    CombineJoinOffsetHeld, CombineJoinedMove, CombinePlan, CombineRemovedClosure,
+    CombineRemovedKind, CombineReplacedClosure, CombineReplacedKind, StationRef,
+    TornTieKind as WireTornTieKind, TornTieReason as WireTornTieReason,
 };
 
 use super::super::{
@@ -169,15 +169,10 @@ impl<'p> Before<'p> {
         })
     }
 
-    fn joined_move(
-        &self,
-        joined: &JoinedMove,
-        report: &CombineReport,
-    ) -> Option<CombineJoinedMove> {
+    fn joined_move(&self, joined: &JoinedMove) -> Option<CombineJoinedMove> {
         let topology = self.project.topology();
-        let station = report
-            .moving_line
-            .and_then(|line| topology.slot_on(joined.station, line))
+        let station = topology
+            .slot_on(joined.station, joined.line)
             .or_else(|| topology.first_slot(joined.station))?;
         Some(CombineJoinedMove {
             station,
@@ -206,12 +201,16 @@ impl<'p> Before<'p> {
             torn_ties: report.torn_ties.iter().map(|tie| self.tie(tie)).collect(),
             azimuth_rotation_deg: report.azimuth_rotation_deg,
             join_offset_change_m: report.join_offset_change_m,
+            join_offset_held: report.join_offset_held.map(|held| CombineJoinOffsetHeld {
+                line: held.line,
+                because: held.because,
+            }),
             closures_removed_across_one_shot: (!removed.is_empty()).then_some(removed),
             closures_replaced: (!replaced.is_empty()).then_some(replaced),
             moved_with_joined_station: report
                 .moved_with_joined_station
                 .as_ref()
-                .and_then(|joined| self.joined_move(joined, report)),
+                .and_then(|joined| self.joined_move(joined)),
             station_renames: report.station_renames.clone(),
             join_archived: report
                 .join_archived

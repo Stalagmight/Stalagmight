@@ -1,4 +1,4 @@
-import { useUIStore } from '../store/uiStore';
+import { isDmpImportUnderWay, useUIStore } from '../store/uiStore';
 import { syncEditDisabled, useSpeleoStore } from '../store/speleoStore';
 import {
   classifySaveError,
@@ -15,7 +15,6 @@ import { importReceiptSummaryParts, isEmptyImportReceipt } from './importReceipt
 import { TOAST_KEYS } from './toastKeys';
 import { showReadOnlyFileNotice } from './blockedNotice';
 import {
-  editRefusalNotice,
   isEditDisabledError,
   isEditRefusalError,
   isReadOnlyFileError,
@@ -136,6 +135,12 @@ export function surfaceCommandFailure(
     if (!context.projectSwitched) useSpeleoStore.getState().notifyReverifyDivergence();
     return;
   }
+  // The DMP wizard prints its own failures, on screen or as it reopens after a
+  // map placement. It only needs the edit state settled.
+  if (context.command === 'import_lines' && isDmpImportUnderWay(ui)) {
+    if (isEditDisabledError(error) && !context.projectSwitched) syncEditDisabled();
+    return;
+  }
   if (isEditDisabledError(error)) {
     if (!context.projectSwitched) syncEditDisabled();
     ui.showToast(READ_ONLY_EDIT_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
@@ -173,23 +178,6 @@ export function surfaceCommandFailure(
   if (ui.activeDialog === null || ui.activeDialog === 'context-menu') {
     ui.showToast(error ?? i18n.t('editGate.commandFailed'), TOAST_KEYS.COMMAND_FAILED, 'error');
   }
-}
-
-/**
- * A refused `import_lines` of the DMP wizard, which calls the backend itself and
- * prints failures inline: reconcile the edit state as the store does for its own
- * commands (a lost lock raises the divergence prompt), and return the line to
- * print. `null` when `error` is an ordinary failure.
- */
-export function claimWizardRefusal(
-  error: string | null | undefined,
-  projectSwitched: boolean,
-): string | null {
-  if (!projectSwitched) {
-    if (isReverifyDivergedError(error)) useSpeleoStore.getState().notifyReverifyDivergence();
-    else if (isEditDisabledError(error)) syncEditDisabled();
-  }
-  return editRefusalNotice(error);
 }
 
 /**

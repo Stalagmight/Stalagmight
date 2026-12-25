@@ -367,8 +367,8 @@ pub use validate::{
 pub use append::{AppendSummary, ShotUuidRename};
 pub use changeset::{Changeset, DerivedImpact, HistoryEntry, Refusal};
 pub use edit::{
-    CombineCandidate, CombineJoin, CombineReport, JoinedMove, RemovedClosure, ReplacedClosure,
-    TornTie, TornTieKind, TornTieReason,
+    CombineCandidate, CombineJoin, CombineReport, JoinOffsetHeld, JoinedMove, RemovedClosure,
+    ReplacedClosure, TornTie, TornTieKind, TornTieReason,
 };
 pub use edit::{
     CreatedShot, DeleteRangePreview, DeleteShotPreview, DeletedLine, DeletedRange, DeletedShot,

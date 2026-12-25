@@ -72,6 +72,14 @@ const CHEVRON_LEFT = <ChevronLeftIcon size={14} />;
 const CHEVRON_UP = <ChevronUpIcon size={14} />;
 const CHEVRON_DOWN = <ChevronDownIcon size={14} />;
 
+/**
+ * What a placement adds to a panel's dimmed wrapper. `pointer-events-none` stops
+ * the mouse only: a grid cell or a button that kept the focus would still take
+ * keys. Constants, so the memoized panels keep their identity.
+ */
+const INERT = { inert: '' };
+const NOT_INERT = {};
+
 export default function SingleSystemView() {
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
@@ -669,21 +677,21 @@ export default function SingleSystemView() {
   // with `pointer-events-none` (or move the dim to an overlay) - don't dim the
   // panel subtree with a filter while leaving it interactive.
   const dimCls = placementModeActive ? 'pointer-events-none select-none opacity-45 grayscale' : '';
+  const shut = placementModeActive ? INERT : NOT_INERT;
   const lines = project?.lines;
   const sectionsContent = useMemo(
     () =>
       lines ? (
-        <div className={`h-full ${dimCls}`}>
-          <ErrorBoundary panelName="Sections">
-            <SectionsPanel lines={lines} />
-          </ErrorBoundary>
-        </div>
+        <ErrorBoundary panelName="Sections">
+          <SectionsPanel lines={lines} />
+        </ErrorBoundary>
       ) : null,
-    [lines, dimCls],
+    [lines],
   );
   const detailContent = useMemo(
     () => (
       <div
+        {...shut}
         className={`h-full ${dimCls}`}
         // A programmatic hover-mode reveal (jump-to-warning) arms a timed auto-close
         // that otherwise only cancels on pointer-enter. Treat keyboard focus / typing
@@ -703,7 +711,7 @@ export default function SingleSystemView() {
         </ErrorBoundary>
       </div>
     ),
-    [dimCls, revealDetail, appMode],
+    [shut, dimCls, revealDetail, appMode],
   );
   const dataInner = useMemo(
     () =>
@@ -716,13 +724,13 @@ export default function SingleSystemView() {
           </div>
         ) : null
       ) : lines ? (
-        <div className={`h-full ${dimCls}`}>
+        <div {...shut} className={`h-full ${dimCls}`}>
           <ErrorBoundary panelName="Data Table">
             <DataTable lines={lines} />
           </ErrorBoundary>
         </div>
       ) : null,
-    [appMode, gasOriginChosen, lines, dimCls],
+    [appMode, gasOriginChosen, lines, shut, dimCls],
   );
 
   // Memoized on `t` (changes only on locale switch): each Dock's `label` and
@@ -782,7 +790,9 @@ export default function SingleSystemView() {
       />
       {/* SpeleoDB status banner (#200 seam) - renders only when the store has a
           banner (push-unconfirmed / concurrent-session); otherwise nothing. */}
-      <SpeleoBanner />
+      <div {...shut} className={dimCls}>
+        <SpeleoBanner />
+      </div>
 
       {/* Main content - the `relative` here is the positioning context for the
           side Docks' overlays + tabs. Each Dock renders a flow spacer (the only
@@ -816,7 +826,10 @@ export default function SingleSystemView() {
           suspendSiblingTransition={dataResizing}
           onResizingChange={onSectionsResizing}
         >
-          <LeftWorkspace key={openPath} sections={sectionsContent} />
+          {/* Both tabs: the SpeleoDB one can upload, reload or close the project. */}
+          <div {...shut} className={`h-full ${dimCls}`}>
+            <LeftWorkspace key={openPath} sections={sectionsContent} />
+          </div>
         </Dock>
         </div>
 
@@ -954,6 +967,7 @@ export default function SingleSystemView() {
           status={autoSave.status}
           countdown={autoSave.countdown}
           isDirty={isDirty}
+          retryDisabled={placementModeActive}
           onSave={() => void useProjectStore.getState().saveProject()}
         />
       </footer>

@@ -560,11 +560,11 @@
       "title": "Export",
       "sections": {
         "imageFormat": "Image Format",
-        "layers": "Default Layers"
+        "labels": "Default Labels"
       },
       "format": {
         "label": "Default format",
-        "help": "File format for exported images",
+        "help": "The format a map image export starts with",
         "aria": "Default image format",
         "options": {
           "png": "PNG",
@@ -573,31 +573,22 @@
         }
       },
       "dpi": {
-        "label": "Default DPI",
-        "help": "Resolution for exported images",
-        "aria": "Default DPI",
+        "label": "Default resolution",
+        "help": "The resolution a PNG export starts with",
+        "aria": "Default resolution",
         "options": {
-          "screen": "72 DPI (Screen)",
-          "lowPrint": "150 DPI (Low Print)",
-          "standardPrint": "300 DPI (Standard Print)",
-          "highQuality": "600 DPI (High Quality)"
+          "low": "Low (72 DPI)",
+          "medium": "Medium (150 DPI)",
+          "high": "High (300 DPI)",
+          "print": "Print (600 DPI)",
+          "custom": "Custom ({{dpi}} DPI)"
         }
       },
-      "layers": {
-        "satellite": {
-          "label": "Include satellite",
-          "help": "Include satellite imagery layer by default",
-          "aria": "Include satellite imagery"
-        },
-        "grid": {
-          "label": "Include grid",
-          "help": "Include grid overlay by default",
-          "aria": "Include grid overlay"
-        },
-        "labels": {
-          "label": "Include labels",
-          "help": "Include station/shot labels by default",
-          "aria": "Include labels"
+      "labels": {
+        "penetration": {
+          "label": "Penetration-distance labels",
+          "help": "Distance from the entrance, at the far end of each thick passage",
+          "aria": "Penetration-distance labels"
         }
       },
       "validation": {
@@ -1616,7 +1607,8 @@
       "skip": "Skip",
       "noSuggestions": "No more automatic connections found.",
       "handoffMessage": "{{count}} lines will be configured manually.",
-      "placing": "Placing {{count}} lines...",
+      "placing_one": "Placing {{count}} line...",
+      "placing_other": "Placing {{count}} lines...",
       "allPlaced": "All lines placed!",
       "confidence": {
         "high": "High confidence",
@@ -2019,6 +2011,8 @@
       "rotationZero": "{{other}}'s bearings keep their values and follow {{kept}}'s north reference from now on.",
       "quality": "The combined line keeps {{kept}}'s quality factor ({{keptQuality}}); {{other}}'s was {{otherQuality}}.",
       "offset": "The two join stations were moved by hand by different amounts. The joined station keeps {{fixed}}'s, so {{moving}}'s end moves {{distance}}.",
+      "offsetHeldDatum": "The two join stations were moved by hand by different amounts. The joined station keeps {{fixed}}'s, because a zero datum or GPS fix is set there, so {{moving}}'s end moves {{distance}}.",
+      "offsetHeldAnchor": "The two join stations were moved by hand by different amounts. The joined station keeps {{fixed}}'s, because the Closures Computed View holds the survey there, so {{moving}}'s end moves {{distance}}.",
       "joinedMoves_one": "{{names}} is merged at {{station}} and moves {{distance}} with the joined station, so it stays merged to it.",
       "joinedMoves_other": "{{names}} are merged at {{station}} and move {{distance}} with the joined station, so they stay merged to it.",
       "passingNote_one": "{{names}} passes through the join and stays merged to the joined station, a crossing.",
@@ -2533,7 +2527,8 @@
       "closureAdjusted": "Closures Computed View",
       "measuredDescription": "Raw measured survey positions.",
       "closureAdjustedDescription": "Loop-closure-corrected positions - read-only.",
-      "noClosures": "No loop closures or GPS fixes to adjust"
+      "noClosures": "No loop closures or GPS fixes to adjust",
+      "placing": "Place or cancel the line on the map first"
     },
     "spacing": {
       "label": "Grid spacing"
@@ -2978,6 +2973,7 @@
     "placement": {
       "title": "Placement",
       "instructions": "Click to place line. Esc for more placement options and metadata changes.",
+      "committing": "Adding to the project...",
       "snapped": "Snapped to station"
     },
     "merge": {

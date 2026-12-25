@@ -154,9 +154,9 @@ const IMPORT_FLOW_DIALOGS = new Set([
  * so `activeDialog` is null for the whole phase while the flow is very much
  * in-flight and its `saveAfterImport` is still to come. `placementMode` is the
  * signal that covers it: `startPlacementMode` sets it (uiStore) and BOTH exits
- * clear it - `confirmPlacement()` and `cancelPlacementMode()` each
- * `set({ placementMode: null })` - so it is false again the moment placement
- * ends, whether the user placed the segment or cancelled back to the wizard.
+ * clear it - `cancelPlacementMode()` at once, `confirmPlacement()` when the
+ * dropped segment has been imported - so there is no moment in between at which
+ * a second file could get in.
  *
  * It reads slightly wider than "import": the paste-lines dialog uses
  * placement too. That is the right side to err on - the rest of the app already

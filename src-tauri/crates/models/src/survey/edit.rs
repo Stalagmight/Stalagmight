@@ -79,6 +79,13 @@ mod combine_archive_tests;
     clippy::float_cmp,
     reason = "test module: panics on a failed assumption are the point, and bit-exact float equality is what it checks"
 )]
+mod combine_join_hand_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    reason = "test module: panics on a failed assumption are the point, and bit-exact float equality is what it checks"
+)]
 mod combine_port_closure_tests;
 #[cfg(test)]
 #[expect(
@@ -155,8 +162,8 @@ mod shots_tests;
 mod split_tests;
 
 pub use combine::{
-    CombineCandidate, CombineJoin, CombineReport, JoinedMove, RemovedClosure, ReplacedClosure,
-    TornTie, TornTieKind, TornTieReason,
+    CombineCandidate, CombineJoin, CombineReport, JoinOffsetHeld, JoinedMove, RemovedClosure,
+    ReplacedClosure, TornTie, TornTieKind, TornTieReason,
 };
 pub use lines::DeletedLine;
 pub use ranges::{DeleteRangePreview, DeletedRange, RangeDeleteMode, SplitWeld};

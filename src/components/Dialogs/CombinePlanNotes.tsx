@@ -64,11 +64,13 @@ export function CombinePlanNotes({
   /** Line names as pills, for a note: `Side, Annex`. */
   const listNames = (ids: LineId[]) => ids.map((id) => prose.line(id)).join(', ');
   // The line whose join station the joined station keeps as shown: the
-  // fixed side's, so the kept one unless the kept side moves.
+  // fixed side's, so the kept one unless the kept side moves, or the one
+  // whose join station holds the survey.
   const otherId = candidate.line_a === keptId ? candidate.line_b : candidate.line_a;
   const keptName = prose.line(keptId);
   const otherName = prose.line(otherId);
-  const fixedId = plan.moving_line === keptId ? otherId : keptId;
+  const held = plan.join_offset_held;
+  const fixedId = held?.line ?? (plan.moving_line === keptId ? otherId : keptId);
   const notes: Array<{ key: string; text: string }> = [];
 
   // A move within the side-by-side tolerance (#740) is planned exactly but
@@ -127,13 +129,13 @@ export function CombinePlanNotes({
     });
   }
   if (plan.join_offset_change_m !== null) {
-    const fixedName = plan.moving_line === keptId ? otherName : keptName;
-    const movedName = plan.moving_line === keptId ? keptName : otherName;
+    // Why the offset kept is not that of the side that stays, when it is not.
+    const key = !held ? 'offset' : held.because === 'zero_datum' ? 'offsetHeldDatum' : 'offsetHeldAnchor';
     notes.push({
       key: 'offset',
-      text: t('dialogs.combineSections.offset', {
-        fixed: fixedName,
-        moving: movedName,
+      text: t(`dialogs.combineSections.${key}`, {
+        fixed: fixedId === keptId ? keptName : otherName,
+        moving: fixedId === keptId ? otherName : keptName,
         distance: distance(plan.join_offset_change_m),
       }),
     });
@@ -193,7 +195,7 @@ export function CombinePlanNotes({
               {plan.torn_ties.map((tie) => {
                 const id = tieId(tie.station_a, tie.station_b);
                 // The datum side is the end that does not move with the moving line.
-                const held = [tie.station_a, tie.station_b].find(
+                const datumEnd = [tie.station_a, tie.station_b].find(
                   (s) => !plan.moved_lines.includes(s.line_id)
                 );
                 return (
@@ -202,13 +204,13 @@ export function CombinePlanNotes({
                       i18nKey={`dialogs.combineSections.${TORN_KEY[tie.kind]}`}
                       components={ends(tie.station_a, tie.station_b)}
                     />
-                    {tie.reason === 'zero_datum' && held && (
+                    {tie.reason === 'zero_datum' && datumEnd && (
                       <>
                         {/* The tie, then the held line as its own sentence. */}
                         {'. '}
                         <Trans
                           i18nKey="dialogs.combineSections.tornHeld"
-                          components={{ held: <LinePill id={held.line_id} name={lineName(held.line_id)} /> }}
+                          components={{ held: <LinePill id={datumEnd.line_id} name={lineName(datumEnd.line_id)} /> }}
                         />
                       </>
                     )}

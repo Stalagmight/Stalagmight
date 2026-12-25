@@ -290,6 +290,7 @@ export default function GpxPlacementDialog() {
                         value={String(zeroDatumIndices[i] ?? 0)}
                         data-testid={`gpx-placement-zero-datum-${i}`}
                         onChange={(v) => handleZeroDatumChange(i, parseInt(v, 10))}
+                        disabled={isImporting}
                         // A GPX import names no station, so each is seeded with
                         // its index as text (SPEC 4.2): `Station 3` is its name.
                         options={Array.from({ length: sec.pointCount }, (_, si) => {

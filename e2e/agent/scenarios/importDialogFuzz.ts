@@ -379,7 +379,7 @@
  * early for every non-Escape key in that state, and the mode carousel and the
  * toolbar sit behind the modal backdrop. Driving the raw store action there
  * reaches a state no user can, and a bug found in one of those is a fabricated
- * bug - the same argument this file already makes for `uiStore.confirmPlacement()`.
+ * bug.
  * So the interjection plays `closeProject` at `idle` only, where it IS
  * reachable, and asserts the contract there. If a future change gives the user
  * a way to close a project mid-import, this becomes a finding on the spot.
@@ -682,9 +682,8 @@ const OVERLAP_MODES_ALWAYS_LEGAL: ReadonlySet<string> = new Set(['existing_data'
  * naming `loadProject` or `deleteProject` must not be quietly skipped inside a
  * privileged webview with the `__E2E_TEST__` hooks live.
  *
- * `ui:confirmPlacement` is deliberately still absent: that store action
- * ABANDONS a placement rather than completing one (see the note in
- * `importDialogGenerators.ts`), so it reaches a state no user can.
+ * `ui:confirmPlacement` is deliberately still absent: a placement is driven
+ * through the map (see the note in `importDialogGenerators.ts`).
  */
 const REPLAYABLE_UI_ACTIONS: ReadonlySet<string> = new Set(['closeProject']);
 
@@ -1440,12 +1439,9 @@ export const importDialogFuzz: Scenario = {
     /**
      * Wait until `idle` is REST, not just a gap between two macrotasks.
      *
-     * Completing a map placement runs `void handlePlacementComplete()` - an
-     * async chain that imports the segment and then REOPENS the wizard. Between
-     * the store update that ends the placement and the reopen, `activeDialog` is
-     * null and `placementMode` is null, so the screen reads `idle` while the
-     * import is still in flight. A flow that ended there measured its residue
-     * mid-completion and reported a context the app was about to clear.
+     * A flow ends in steps: the wizard saves, looks for orphan placements, closes
+     * and clears its context. A flow measured between two of them reported a
+     * context the app was about to clear.
      *
      * So an idle screen is re-observed a few times before it is believed. The
      * settle loop already waits for a stable marker; this adds the "and it is

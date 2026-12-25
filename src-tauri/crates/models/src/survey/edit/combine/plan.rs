@@ -2,12 +2,12 @@
 //! moves, by how much, and which junctions are torn. Read-only: the tears are
 //! tried on scratch copies to see the two sides they leave.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::{KeptMovesReason, LineEnd, LineId, StationId};
+use crate::{CombineJoinKind, KeptMovesReason, LineEnd, LineId, StationId};
 
 use super::super::super::ops_detach::DetachMode;
-use super::super::super::{ClosureStrategy, Project, RawPositions};
+use super::super::super::{ClosureStrategy, Project, RawPositions, ZeroDatum};
 use super::{CombineJoin, TornTieReason};
 
 /// Below this in each axis a gap is float dust and nothing moves (today's
@@ -35,9 +35,73 @@ pub(super) struct Decision {
     pub(super) kept_moves_because: Option<KeptMovesReason>,
     /// The junctions torn, in order.
     pub(super) detaches: Vec<Detach>,
-    /// The joined station keeps the kept line's hand move (else the other's:
-    /// the fixed side's wins).
-    pub(super) kept_hand_wins: bool,
+    /// The adjusted-view gauge ([`Project::combine_gauge`]), when nothing
+    /// moves and the join stations' hand moves differ: the joined station
+    /// keeps the hand move of the one it is on ([`Self::joined_hand`]).
+    pub(super) gauge: Option<StationId>,
+}
+
+/// Whose hand move the joined station keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct JoinedHand {
+    pub(super) line: LineId,
+    /// Why, when it is not the line whose side stays.
+    pub(super) because: Option<KeptMovesReason>,
+}
+
+impl Decision {
+    /// The line whose side stays: the kept one unless its side moves.
+    pub(super) fn fixed_line(&self) -> LineId {
+        if self.moving == self.join.other {
+            self.join.kept
+        } else {
+            self.join.other
+        }
+    }
+
+    /// Whose hand move the joined station keeps, in `p` after the tears, with
+    /// the join stations at `(jk, jo)` and the gauge at `gauge`: the line's
+    /// whose side stays, except that side by side a datum on the other join
+    /// station, or (when nothing moves) the gauge on it, holds that station
+    /// as shown. The other hand move there would carry everything placed
+    /// from it along by the difference. A GPS fix only bends the adjusted
+    /// view, so it gives way to a line branching at the join station that
+    /// stays, which that would move in the measured survey.
+    pub(super) fn joined_hand(
+        &self,
+        p: &Project,
+        (jk, jo): (StationId, StationId),
+        gauge: Option<StationId>,
+    ) -> JoinedHand {
+        let fixed = JoinedHand {
+            line: self.fixed_line(),
+            because: None,
+        };
+        if self.join.kind != CombineJoinKind::CoLocated {
+            return fixed;
+        }
+        let (moving_join, fixed_join) = if self.moving == self.join.other {
+            (jo, jk)
+        } else {
+            (jk, jo)
+        };
+        let holds = |s: StationId| p.datums.iter().any(|d| d.station == s);
+        let branches = p.topology().lines_of(fixed_join).len() > 1;
+        let because = if branches || holds(fixed_join) {
+            None
+        } else if holds(moving_join) {
+            Some(KeptMovesReason::ZeroDatum)
+        } else {
+            (gauge == Some(moving_join)).then_some(KeptMovesReason::AdjustmentAnchor)
+        };
+        if because.is_none() {
+            return fixed;
+        }
+        JoinedHand {
+            line: self.moving,
+            because,
+        }
+    }
 }
 
 /// The tears tried for one choice of moving line, and the moving side they
@@ -45,71 +109,73 @@ pub(super) struct Decision {
 struct Trial {
     detaches: Vec<Detach>,
     scratch: Project,
-    /// The moving side's stations, and where each pre-edit datum sits in the
-    /// copy the side was read from.
+    /// The moving side's stations and datums (pre-edit indices).
     side: BTreeSet<StationId>,
-    side_datums: Vec<StationId>,
+    side_datums: Vec<usize>,
     /// Each torn junction whose id went with the torn line (RS 4.4: the torn
     /// line was its only native line), to the node its other lines are on:
     /// where the junction's position stays.
     rest_of: BTreeMap<StationId, StationId>,
 }
 
-impl Trial {
-    /// Where pre-edit station `s` stays in the scratch copy: itself, unless
-    /// a tear moved its id onto the torn line (then the node its other lines
-    /// took), followed through later tears.
-    fn stays_at(&self, s: StationId) -> StationId {
-        let mut at = s;
-        for _ in 0..=self.rest_of.len() {
-            match self.rest_of.get(&at) {
-                Some(&next) => at = next,
-                None => break,
-            }
+/// Where pre-edit station `s` stays after tears: itself, unless a tear moved
+/// its id onto the torn line, then the node its other lines took (`rest_of`),
+/// followed through later tears.
+pub(super) fn stays_at(rest_of: &BTreeMap<StationId, StationId>, s: StationId) -> StationId {
+    let mut at = s;
+    for _ in 0..=rest_of.len() {
+        match rest_of.get(&at) {
+            Some(&next) => at = next,
+            None => break,
         }
-        at
     }
+    at
+}
 
+impl Trial {
     /// Does the moving side hold one of `placements` (pre-edit indices)?
     fn held(&self, placements: &[usize]) -> bool {
-        placements.iter().any(|&d| {
-            self.side_datums
-                .get(d)
-                .is_some_and(|station| self.side.contains(station))
-        })
+        placements.iter().any(|d| self.side_datums.contains(d))
     }
 }
 
 /// The moving side of `m` in `p`, whose join station is `jm`: its component,
 /// except for a merged join (`jm` is also on the fixed line), where it is
-/// what hangs off `m` without passing the join station (the lines there are
-/// branches of the joined station, on neither side). Returns the side and the
-/// station of every datum in the copy it was read from.
+/// what hangs off `m` without passing the join station. The join station
+/// itself and the lines branching there are on neither side: it stays where
+/// it is shown. Returns the side's stations and its datums (their indices),
+/// among them one on a merged join station that names `m`.
 pub(super) fn moving_side(
     p: &Project,
     m: LineId,
     jm: StationId,
     merged: bool,
-) -> (BTreeSet<StationId>, Vec<StationId>) {
-    let component = |q: &Project, s: StationId| -> BTreeSet<StationId> {
+) -> (BTreeSet<StationId>, Vec<usize>) {
+    let side_of = |q: &Project, s: StationId| -> (BTreeSet<StationId>, Vec<usize>) {
         let topology = q.topology();
-        topology
+        let side: BTreeSet<StationId> = topology
             .component_of(s)
             .and_then(|c| topology.component(c))
             .map(|c| c.stations.iter().copied().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let on = |(i, d): (usize, &ZeroDatum)| side.contains(&d.station).then_some(i);
+        let datums = q.datums.iter().enumerate().filter_map(on).collect();
+        (side, datums)
     };
-    let datums = |q: &Project| q.datums.iter().map(|d| d.station).collect::<Vec<_>>();
     if merged {
         let mut virtual_detach = p.clone();
-        if let Ok(fresh) = virtual_detach
+        if let Ok(line_node) = virtual_detach
             .detach_ids(jm, m, DetachMode::Tear)
             .map(|r| r.line_node())
         {
-            return (component(&virtual_detach, fresh), datums(&virtual_detach));
+            let (mut side, datums) = side_of(&virtual_detach, line_node);
+            // `m` keeps the join station's id when it was its only native
+            // line, and the other lines take another.
+            side.remove(&jm);
+            return (side, datums);
         }
     }
-    (component(p, jm), datums(p))
+    side_of(p, jm)
 }
 
 /// The station at `end` of `line` in `p`.
@@ -148,6 +214,12 @@ impl Project {
     /// component.
     fn placement_datum_indices(&self) -> Vec<usize> {
         self.placement_datums().into_iter().flatten().collect()
+    }
+
+    /// Does `station` hold a zero datum, and only as a GPS fix?
+    fn only_fixes_on(&self, station: StationId) -> bool {
+        let on = |i: usize| self.datums.get(i).is_some_and(|d| d.station == station);
+        (0..self.datums.len()).any(on) && !self.placement_datum_indices().into_iter().any(on)
     }
 
     /// Does `line` carry placement datum `datum` on one of its own stations
@@ -236,38 +308,40 @@ impl Project {
         let merged = join.kept_station == join.other_station;
         let topology = self.topology();
         let third = |s: StationId| topology.lines_of(s).iter().any(|l| *l != k && *l != o);
+        // With the chain gap dust, the stations are shown apart by the
+        // difference of their hand moves.
+        let hands_differ = !merged && beyond_dust(shown);
         let shifting = beyond_dust(gap)
-            || (!merged
-                && beyond_dust(shown)
-                && (third(join.kept_station) || third(join.other_station)));
+            || (hands_differ && (third(join.kept_station) || third(join.other_station)));
+        let nothing_moves = |gauge: Option<StationId>| Decision {
+            join: *join,
+            moving: o,
+            shifting: false,
+            shift: [0.0, 0.0],
+            kept_moves_because: None,
+            detaches: self.trial(join, o).detaches,
+            gauge,
+        };
         if !shifting {
-            let trial = self.trial(join, o);
-            return Ok(Decision {
-                join: *join,
-                moving: o,
-                shifting: false,
-                shift: [0.0, 0.0],
-                kept_moves_because: None,
-                detaches: trial.detaches,
-                kept_hand_wins: true,
-            });
+            let gauge = hands_differ
+                .then(|| self.combine_gauge(join, false))
+                .flatten();
+            return Ok(nothing_moves(gauge));
         }
         let (moving, detaches, because) = self.pick_moving_side(join)?;
         // Today's "idle" plan: the other line was picked only to carry what
-        // sits at its join station (the joined station keeps the kept line's
-        // hand move), the chain gap is dust, and nothing else is there to
-        // carry: nothing moves after all.
-        if moving == o && !beyond_dust(gap) && !third(join.other_station) {
-            let trial = self.trial(join, o);
-            return Ok(Decision {
-                join: *join,
-                moving: o,
-                shifting: false,
-                shift: [0.0, 0.0],
-                kept_moves_because: None,
-                detaches: trial.detaches,
-                kept_hand_wins: true,
-            });
+        // sits at its join station, and there is nothing to carry (nothing
+        // else is there, or a GPS fix keeps the station as shown,
+        // [`Decision::joined_hand`]): nothing moves after all. The gauge is
+        // not on the other line's side here, or that side would have been the
+        // one to stay.
+        let for_datum = detaches
+            .iter()
+            .any(|d| d.reason == TornTieReason::ZeroDatum);
+        let fix_stays =
+            !for_datum && !third(join.kept_station) && self.only_fixes_on(join.other_station);
+        if moving == o && !beyond_dust(gap) && (fix_stays || !third(join.other_station)) {
+            return Ok(nothing_moves(None));
         }
         let shift = if moving == o { gap } else { [-gap[0], -gap[1]] };
         Ok(Decision {
@@ -277,7 +351,7 @@ impl Project {
             shift,
             kept_moves_because: because,
             detaches,
-            kept_hand_wins: moving == o,
+            gauge: None,
         })
     }
 
@@ -305,14 +379,15 @@ impl Project {
     ) -> Result<(LineId, Vec<Detach>, Option<KeptMovesReason>), String> {
         let (k, o) = (join.kept, join.other);
         let placements = self.placement_datum_indices();
-        let anchor = self.combine_gauge(join);
+        let anchor = self.combine_gauge(join, true);
         let mut free: Vec<(LineId, Trial, bool)> = Vec::new();
         for m in [o, k] {
             let trial = self.trial(join, m);
             if !trial.held(&placements) {
                 // The gauge is a position: a tear that moved its id with the
                 // torn line left the gauge with the other lines (RS 4.4).
-                let holds = anchor.is_some_and(|g| trial.side.contains(&trial.stays_at(g)));
+                let holds =
+                    anchor.is_some_and(|g| trial.side.contains(&stays_at(&trial.rest_of, g)));
                 free.push((m, trial, holds));
             }
         }
@@ -547,29 +622,29 @@ impl Project {
     /// solves the joined survey; `None` otherwise (the plain rule applies).
     /// A datum station is never on a free side, so with a datum in the
     /// component no side holds the gauge, as today.
-    fn combine_gauge(&self, join: &CombineJoin) -> Option<StationId> {
+    fn combine_gauge(&self, join: &CombineJoin, shifting: bool) -> Option<StationId> {
         let hold = self.solve_hold(join.kept_station)?;
-        (hold.solved || self.plain_combine_solves(join)).then_some(hold.anchor)
+        (hold.solved || self.plain_combine_solves(join, shifting)).then_some(hold.anchor)
     }
 
-    /// Would the plain plan (the other line moves, its loop tears only) give
-    /// the joined survey something to solve? Only when it tears a tie: a
-    /// dry run of that combine, then [`Project::solve_hold`] on the joined
-    /// station.
-    fn plain_combine_solves(&self, join: &CombineJoin) -> bool {
+    /// Would the plain plan (the other line moves, or nothing does without
+    /// `shifting`; its loop tears only) give the joined survey something to
+    /// solve? Only when it tears a tie, or pulls one apart, or brings a torn
+    /// snap back together: a dry run of that combine (laid out by its shots,
+    /// whatever the shift), then [`Project::solve_hold`] on the joined station.
+    fn plain_combine_solves(&self, join: &CombineJoin, shifting: bool) -> bool {
         let trial = self.trial(join, join.other);
-        let snaps = self.snaps_crossing(join, &trial);
-        if trial.detaches.is_empty() && !snaps {
+        if trial.detaches.is_empty() && !self.ties_touched(join, &trial) {
             return false;
         }
         let decision = Decision {
             join: *join,
             moving: join.other,
-            shifting: true,
+            shifting,
             shift: [0.0, 0.0],
             kept_moves_because: None,
             detaches: trial.detaches,
-            kept_hand_wins: true,
+            gauge: None,
         };
         let mut copy = self.clone();
         let options = super::apply::plain_options();
@@ -581,24 +656,15 @@ impl Project {
             .is_some_and(|hold| hold.solved)
     }
 
-    /// Is a snap (aligned `Move` closure) across the two sides of `trial`?
-    fn snaps_crossing(&self, _join: &CombineJoin, trial: &Trial) -> bool {
-        if self.closures.is_empty() {
-            return false;
-        }
-        let side = &trial.side;
-        let positions = self.raw_positions();
-        let mut scratch_ends: HashMap<super::super::super::ClosureId, (StationId, StationId)> =
-            HashMap::with_capacity(trial.scratch.closures.len());
-        for t in &trial.scratch.closures {
-            scratch_ends.entry(t.id).or_insert((t.a, t.b));
-        }
-        self.closures.iter().any(|c| {
-            (c.strategy == ClosureStrategy::Tie
-                || (c.strategy == ClosureStrategy::Move && self.closure_is_aligned(&positions, c)))
-                && scratch_ends
-                    .get(&c.id)
-                    .is_some_and(|&(a, b)| side.contains(&a) != side.contains(&b))
+    /// Can the combine change what a `Move` closure or a `Tie` is: does one
+    /// leave the moving side of `trial`, or end on a merged join station (on
+    /// the side of the line its `via` names, but where the station stays)?
+    fn ties_touched(&self, join: &CombineJoin, trial: &Trial) -> bool {
+        let merged = join.kept_station == join.other_station;
+        trial.scratch.closures.iter().any(|c| {
+            let rigid = matches!(c.strategy, ClosureStrategy::Move | ClosureStrategy::Tie);
+            let at_join = merged && (c.a == join.kept_station || c.b == join.kept_station);
+            rigid && (at_join || trial.side.contains(&c.a) != trial.side.contains(&c.b))
         })
     }
 }

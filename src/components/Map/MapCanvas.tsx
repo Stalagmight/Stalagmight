@@ -322,7 +322,8 @@ function MapCanvas() {
   const [webgl2Unavailable, setWebgl2Unavailable] = useState(false);
   const [ctrlHeld, setCtrlHeld] = useState(false);
   // True briefly after placement confirmation to suppress the spurious MapLibre click
-  const placementJustConfirmedRef = useRef(false);
+  /** The last canvas press belonged to a placement, so its click does too. */
+  const placementPressRef = useRef(false);
   // True while custom panning gesture is active (Ctrl+left-drag or middle-drag)
   const customPanActiveRef = useRef(false);
   // True while custom panning was initiated with Ctrl+left-drag (for keyup filtering)
@@ -837,45 +838,28 @@ function MapCanvas() {
     [config, placementMode]
   );
 
-  // Handle placement confirmation
-  const handlePlacementConfirm = useCallback(() => {
-    if (!map.current || !placementMode || !mapContainer.current) return;
-
-    const placement = confirmPlacement();
-    if (!placement || !placement.cursorPosition) return;
-
-    // Suppress the spurious MapLibre click that follows pointerDown on touch devices.
-    // The browser synthesizes click after pointerup, but placementMode is already null
-    // by then, so the click would be treated as an empty-click and clear selection.
-    placementJustConfirmedRef.current = true;
-    requestAnimationFrame(() => { placementJustConfirmedRef.current = false; });
-    // Same pointer-before-touch ordering, other consumer: the long-press gate
-    // reads placementMode at touchstart, after this confirm already cleared it,
-    // so stamp the confirm to keep the hold from also opening a context menu.
+  // Drop the line. The store ends the placement once its callback has added the
+  // line, so the preview stays where it was dropped until then.
+  const handlePlacementConfirm = useCallback(async () => {
+    // Pointer events precede touch events: stamp the confirm for the long-press
+    // gate, which may arm after a placement with nothing to wait for has ended.
     surveyLayerRef.current?.notePlacementConfirmed();
-
-    // If there's a callback, call it with the result
-    // The caller is responsible for what to do with the placement
-    if (placement.onComplete) {
-      placement.onComplete({
-        position: placement.cursorPosition,
-        snappedToStation: placement.snappedToStation,
-      });
+    try {
+      await confirmPlacement();
+    } finally {
+      setPlacementCursor(null);
     }
-
-    setPlacementCursor(null);
-  }, [placementMode, confirmPlacement]);
+  }, [confirmPlacement]);
 
   // Handle placement cancel
   const handlePlacementCancel = useCallback(() => {
-    // Get the onCancel callback before canceling
-    const onCancel = placementMode?.onCancel;
+    // A dropped line cannot be called back: its import is already running.
+    if (placementMode?.committing) return;
+    // The callback first: it puts the caller's dialog back up, so the screen is
+    // never free in between, with half an import behind it.
+    placementMode?.onCancel?.();
     cancelPlacementMode();
     setPlacementCursor(null);
-    // Call the cancel callback if provided
-    if (onCancel) {
-      onCancel();
-    }
   }, [placementMode, cancelPlacementMode]);
 
   // Clear snap when tool changes to non-snap tool
@@ -1710,7 +1694,7 @@ function MapCanvas() {
     installPanZoomDebug(map.current, {
       customPanActive: customPanActiveRef,
       ctrlPanActive: ctrlPanActiveRef,
-      placementJustConfirmed: placementJustConfirmedRef,
+      placementPress: placementPressRef,
       ctrlPanMouseEventTime: ctrlPanMouseEventTimeRef,
     });
 
@@ -2950,7 +2934,11 @@ function MapCanvas() {
     // on mousedown/mouseup does NOT prevent click from being dispatched. MapLibre listens
     // for 'click' on the canvas, so we must capture it to prevent spurious map clicks.
     const handleClickCapture = (e: MouseEvent) => {
-      if (customPanActiveRef.current || placementJustConfirmedRef.current) {
+      // A placement's press claims canvas clicks only: Enter on one of the map's
+      // own buttons is a click with no press of its own.
+      const placementClick =
+        placementPressRef.current && map.current?.getCanvas().contains(e.target as Node) === true;
+      if (customPanActiveRef.current || placementClick) {
         e.stopPropagation();
         e.preventDefault();
       }
@@ -2959,6 +2947,12 @@ function MapCanvas() {
     // Capture pointer events during custom pan - MapLibre may use pointer events
     // internally, so capturing only mouse events is insufficient to prevent click leakage
     const handlePointerDownCapture = (e: PointerEvent) => {
+      // Placement drops on the press; the click that follows it must not reach
+      // the active tool, however long the button is held. Canvas only, so the
+      // map's own zoom buttons keep working.
+      placementPressRef.current =
+        useUIStore.getState().placementMode !== null &&
+        map.current?.getCanvas().contains(e.target as Node) === true;
       const isCtrlLeftPan = e.ctrlKey && e.button === 0;
       const isMiddlePan = e.button === 1;
       // Mirrors the outright claim in handleMouseDownCapture. A merely WATCHED
@@ -3668,7 +3662,7 @@ function MapCanvas() {
     if (!map.current) return;
 
     if (placementMode) {
-      map.current.getCanvas().style.cursor = 'crosshair';
+      map.current.getCanvas().style.cursor = placementMode.committing ? 'progress' : 'crosshair';
     } else {
       // Reset cursor based on current tool. This effect keys on `activeTool` as
       // well as `placementMode`, so it also runs on an ordinary tool switch,
@@ -3692,6 +3686,7 @@ function MapCanvas() {
   const handlePointerMove = useCallback(
     (e: React.PointerEvent) => {
       // Handle placement mode
+      if (placementMode?.committing) return;
       if (placementMode && mapContainer.current && map.current) {
         const rect = mapContainer.current.getBoundingClientRect();
         const screenX = e.clientX - rect.left;
@@ -3798,7 +3793,7 @@ function MapCanvas() {
   // Handle placement mode click
   const handlePlacementClick = useCallback(
     (e: React.PointerEvent) => {
-      if (!placementMode || !map.current || !mapContainer.current) return;
+      if (!placementMode || placementMode.committing || !map.current || !mapContainer.current) return;
 
       // Left click confirms placement
       if (e.button === 0) {
@@ -3819,7 +3814,7 @@ function MapCanvas() {
         const snapped = checkPlacementSnap(screenX, screenY);
         updatePlacementSnap(snapped);
 
-        handlePlacementConfirm();
+        void handlePlacementConfirm();
       }
     },
     [placementMode, handlePlacementConfirm, gpsOrigin, updatePlacementCursor, updatePlacementSnap, checkPlacementSnap, noteMapInteraction]
@@ -3975,7 +3970,7 @@ function MapCanvas() {
           isSnapped={placementMode.snappedToStation !== null}
           pixelsPerMeter={pixelsPerMeter}
           additionalLines={placementMode.additionalLines}
-          onCancel={handlePlacementCancel}
+          {...(placementMode.committing ? {} : { onCancel: handlePlacementCancel })}
         />
       )}
 
@@ -4009,8 +4004,8 @@ function MapCanvas() {
           data-testid="placement-mode-indicator"
         >
           <span className="text-accent">{t('map.placement.title')}:</span>{' '}
-          {t('map.placement.instructions')}
-          {placementMode.snappedToStation && (
+          {t(placementMode.committing ? 'map.placement.committing' : 'map.placement.instructions')}
+          {placementMode.snappedToStation && !placementMode.committing && (
             <span className="ml-2 text-success">{t('map.placement.snapped')}</span>
           )}
         </div>
