@@ -37,8 +37,12 @@
 //!    needed and its shots join the kept line;
 //! 5. snaps the move tears, and snaps across the two sides (which would tie
 //!    the combined line to itself), become `Batch`; the fixed side's hand move
-//!    wins at the join (today's rule), the other line's hand moves move to the
-//!    kept line;
+//!    wins at the join (the kept line's when nothing moves), except that side
+//!    by side a zero datum or GPS fix on the other join station, or (when
+//!    nothing moves) the gauge there, keeps that station's: it holds the
+//!    station as shown, and another hand move would carry what it places (for
+//!    a fix, the adjusted view near it) along by the difference. The other
+//!    line's hand moves move to the kept line;
 //! 6. a station the two lines share besides the join would make the combined
 //!    line pass it twice: M's line is detached there into a `Batch` closure.
 //!
@@ -128,8 +132,18 @@ pub struct TornTie {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JoinedMove {
     pub station: StationId,
+    /// The one of the two lines whose join station that is.
+    pub line: LineId,
     pub lines: Vec<LineId>,
     pub shift_m: f64,
+}
+
+/// The line whose hand move the joined station keeps although its side is not
+/// the one that stays, and why: what holds the survey is on its join station.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoinOffsetHeld {
+    pub line: LineId,
+    pub because: KeptMovesReason,
 }
 
 /// A loop closure the combine removed because it would join the two ends of
@@ -171,6 +185,9 @@ pub struct CombineReport {
     /// How far apart the two join stations' hand moves are, when more than
     /// the tolerance (not merged).
     pub join_offset_change_m: Option<f64>,
+    /// Set with `join_offset_change_m` when the hand move kept is not that
+    /// of the side that stays (the kept line's when nothing moves).
+    pub join_offset_held: Option<JoinOffsetHeld>,
     pub closures_removed_across_one_shot: Vec<RemovedClosure>,
     pub closures_replaced: Vec<ReplacedClosure>,
     pub moved_with_joined_station: Option<JoinedMove>,
@@ -208,6 +225,7 @@ impl CombineReport {
             torn_ties: Vec::new(),
             azimuth_rotation_deg: None,
             join_offset_change_m: None,
+            join_offset_held: None,
             closures_removed_across_one_shot: Vec::new(),
             closures_replaced: Vec::new(),
             moved_with_joined_station: None,

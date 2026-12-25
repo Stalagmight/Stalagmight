@@ -202,6 +202,18 @@ pub struct CombineJoinedMove {
     pub shift_m: f64,
 }
 
+/// The line whose manual offset the joined station keeps although its side is
+/// not the one that stays: what holds the survey is on its join station, which
+/// must stay as shown or everything placed from it would move by the
+/// difference of the two offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CombineJoinOffsetHeld {
+    pub line: LineId,
+    /// A zero datum (or a GPS fix) on that station, or the station the
+    /// Closures Computed View holds the survey at.
+    pub because: KeptMovesReason,
+}
+
 /// Why the kept line's side is the one that moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -242,10 +254,17 @@ pub struct CombinePlan {
     /// against the kept line's north reference (the combined line has
     /// one); `None` when the two references agree.
     pub azimuth_rotation_deg: Option<f64>,
-    /// How far (metres) the moving join station's manual offset differs from
-    /// the one the joined station keeps (the fixed side's), when more than
-    /// 1 mm; `None` otherwise.
+    /// How far (metres) the other join station's manual offset differs from
+    /// the one the joined station keeps (the fixed side's, unless
+    /// `join_offset_held` names another), when more than 1 mm; `None`
+    /// otherwise.
     pub join_offset_change_m: Option<f64>,
+    /// Whose manual offset the joined station keeps when that is not the
+    /// side that stays (the kept line when nothing moves), and why. Absent
+    /// otherwise, and when the two offsets do not differ by more than 1 mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub join_offset_held: Option<CombineJoinOffsetHeld>,
     /// The ties the combine removes because the loop closure they are or
     /// become would join the two ends of one shot (#746): exactly what the
     /// combine removes, from the same plan. `torn_ties` leaves them out.

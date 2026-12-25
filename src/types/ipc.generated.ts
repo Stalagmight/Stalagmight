@@ -76,6 +76,7 @@ export * from './ipc/CombineRenameReason';
 export * from './ipc/CombineLineRenames';
 export * from './ipc/CombineStationRename';
 export * from './ipc/CombineStationRenames';
+export * from './ipc/CombineJoinOffsetHeld';
 export * from './ipc/CombineJoinedMove';
 export * from './ipc/CombineRemovedClosure';
 export * from './ipc/CombineRemovedKind';
