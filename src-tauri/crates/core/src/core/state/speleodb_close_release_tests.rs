@@ -543,13 +543,27 @@ fn a_release_that_got_no_reply_carries_its_cause_not_the_raw_diagnostic() {
             let label = format!("{expected:?}, settle={settle}");
             let temp = tempfile::TempDir::new().expect("temp");
             let (state, _path) = editing(temp.path(), &server, true);
+            let start = std::time::Instant::now();
             let failed = if settle {
                 state.speleodb_settle_open_lock(true)
             } else {
                 state.speleodb_close_releasing_lock()
             };
+            let elapsed = start.elapsed();
             assert_still_open_for_the_user(&state, &failed, &label);
-            assert_eq!(failed.lock_release_transport, Some(expected), "{label}");
+            // Windows can retry the closed loopback port until the holder
+            // check times out. Only accept that cause after the real deadline.
+            if cfg!(windows)
+                && expected == TransportCause::Refused
+                && failed.lock_release_transport == Some(TransportCause::Timeout)
+            {
+                assert!(
+                    elapsed >= super::speleodb_lock_release::HOLDER_CHECK_TIMEOUT,
+                    "{label}"
+                );
+            } else {
+                assert_eq!(failed.lock_release_transport, Some(expected), "{label}");
+            }
             let error = failed.error.as_deref().unwrap_or_default();
             assert!(
                 !error.contains("Network error talking to SpeleoDB"),

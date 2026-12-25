@@ -447,7 +447,12 @@ mod tests {
         assert_eq!(launch_path_from_arg(evil.as_str(), None), None);
 
         // The "this machine" spelling still works.
-        let localhost = Url::parse("file://localhost/dives/cave.stalx").unwrap();
+        let localhost = Url::parse(if cfg!(windows) {
+            "file://localhost/C:/dives/cave.stalx"
+        } else {
+            "file://localhost/dives/cave.stalx"
+        })
+        .unwrap();
         assert!(launch_path_from_url(&localhost).is_some());
     }
 

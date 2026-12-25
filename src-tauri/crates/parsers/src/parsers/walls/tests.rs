@@ -1407,10 +1407,13 @@ fn resolve_path_clamps_traversal_and_honors_absolute() {
     );
     // An absolute / drive-qualified `.PATH` is honored verbatim (genuine
     // Walls behavior), not discarded.
-    assert_eq!(
-        resolve_path(root, root, "/data/caves"),
-        PathBuf::from("/data/caves")
-    );
+    // A rooted path without a drive is relative to the current drive on Windows.
+    let absolute = if cfg!(windows) {
+        "C:/data/caves"
+    } else {
+        "/data/caves"
+    };
+    assert_eq!(resolve_path(root, root, absolute), PathBuf::from(absolute));
     assert_eq!(
         resolve_path(root, root, "D:\\Caves"),
         PathBuf::from("D:/Caves")
