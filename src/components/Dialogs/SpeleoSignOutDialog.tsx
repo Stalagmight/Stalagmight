@@ -84,6 +84,8 @@ function SignOutPrompt({ kind, initial, initialError, commit, settle }: {
   const [phase, setPhase] = useState<Phase>(initial ? 'review' : 'checkFailed');
   const [step, setStep] = useState<Step>('choose');
   const [doing, setDoing] = useState<Answer | null>(null);
+  // The last questions are on screen: nothing is being done yet, so nothing says so.
+  const [asking, setAsking] = useState(false);
   const [releasing, setReleasing] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState<string | null>(initialError);
@@ -161,11 +163,12 @@ function SignOutPrompt({ kind, initial, initialError, commit, settle }: {
     if (committed.current === 'closing' || (committed.current === 'open' && chosen !== 'discard')) {
       go = chosen !== 'keep' || await save();
     } else {
+      setAsking(true);
       go = await commit({
         openAnswered: chosen !== 'go',
         closesProject: chosen === 'discard',
         ...(chosen === 'keep' ? { save } : {}),
-      });
+      }).finally(() => setAsking(false));
       if (go) committed.current = chosen === 'discard' ? 'closing' : 'open';
     }
     if (go) return true;
@@ -289,7 +292,7 @@ function SignOutPrompt({ kind, initial, initialError, commit, settle }: {
   const name = (p: SignOutProject) => p.summary.name || t('speleoExitPrompt.signOut.unnamed');
   const names = (projects: SignOutProject[]) => projects.map(name).join(', ');
   /** A button's label, or what it is doing while its answer is carried out. */
-  const label = (of: Answer, idle: string) => doing !== of ? idle
+  const label = (of: Answer, idle: string) => doing !== of || asking ? idle
     : releasing ? t('speleoExitPrompt.signOut.releasingShort')
     : of === 'upload' ? t('speleoExitPrompt.uploading')
     : t('speleoExitPrompt.working');

@@ -74,9 +74,11 @@ export async function askAccountTransition(
     useSpeleoStore.getState().sessionGeneration === generation;
   const ownsProject = () => current() && useProjectStore.getState().project === project;
   const canSave = dirty && !!project?.file_path;
+  const unsavedMessage = i18n.t(canSave ? 'speleoExitPrompt.account.messageCanSave' : 'speleoExitPrompt.account.message',
+    { name: project?.name || i18n.t('speleoExitPrompt.signOut.unnamed') });
   const choice = await askExitChoice(dirty ? {
     title: i18n.t('speleoExitPrompt.account.title'),
-    message: [i18n.t('speleoExitPrompt.account.message'), drafts ?? draftsLostWithEdits].filter(Boolean).join(' '),
+    message: [unsavedMessage, drafts ?? draftsLostWithEdits].filter(Boolean).join(' '),
     confirmLabel: i18n.t('speleoExitPrompt.account.confirm'),
     cancelLabel: i18n.t('common.actions.cancel'),
     ...(canSave ? { saveLabel: i18n.t('speleoExitPrompt.saveLocally') } : {}),

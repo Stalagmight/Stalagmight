@@ -4406,8 +4406,9 @@
       "confirm": "Discard and close"
     },
     "account": {
-      "title": "Discard unsaved changes?",
-      "message": "Changing the account or server discards changes you have not saved yet, including unsaved form changes.",
+      "title": "You have unsaved changes",
+      "message": "\"{{name}}\" has changes you have not saved yet. If you continue, they are lost. Cancel leaves everything as it is.",
+      "messageCanSave": "\"{{name}}\" has changes you have not saved yet. Save them on this computer before you continue, or discard them. Cancel leaves everything as it is.",
       "confirm": "Discard changes"
     },
     "drafts": {
