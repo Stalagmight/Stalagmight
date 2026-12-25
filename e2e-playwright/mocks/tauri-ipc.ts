@@ -755,6 +755,85 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         { label: 'Improve this map', url: 'https://www.mapbox.com/contribute/' },
         { label: '© Maxar', url: 'https://www.maxar.com/' },
       ];
+      // `imagery_presets()` as the backend answers it: each known service's
+      // entry as a save stores it (`imagery_services.rs`), without a key.
+      const presetTemplate = (
+        id: string,
+        name: string,
+        url: string,
+        size: number,
+        attribution: string,
+        extra: Record<string, string | null> = {},
+      ) => ({
+        id: '',
+        name,
+        url_template: url,
+        api_key: '',
+        attribution,
+        tile_size: size,
+        min_zoom: 0,
+        max_zoom: size === 512 ? 22 : 19,
+        attribution_notice: null,
+        attribution_url: null,
+        service_info_url: null,
+        tilemap_url_template: null,
+        preset: id,
+        cache_enabled: true,
+        ...extra,
+      });
+      const MOCK_IMAGERY_PRESETS = [
+        {
+          id: 'tomtom',
+          name: 'TomTom',
+          endpoint: 'https://api.tomtom.com',
+          cache_header_bound: true,
+          cache_limit_days: 365,
+          terms_url: 'https://docs.tomtom.com/legal/terms-and-conditions/',
+          key_url: 'https://developer.tomtom.com/',
+          template: presetTemplate(
+            'tomtom',
+            'TomTom Satellite',
+            'https://api.tomtom.com/maps/orbis/display/satellite/tile/{z}/{x}/{y}?apiVersion=2',
+            256,
+            '© TomTom, © OpenStreetMap, Satellite imagery © Vantor',
+            { attribution_url: 'https://www.tomtom.com/' },
+          ),
+        },
+        {
+          id: 'esri',
+          name: 'Esri',
+          endpoint: 'https://ibasemaps-api.arcgis.com',
+          cache_header_bound: true,
+          cache_limit_days: 365,
+          terms_url: 'https://www.esri.com/en-us/legal/terms/product-specific-scope-of-use',
+          key_url: 'https://location.arcgis.com/',
+          template: presetTemplate(
+            'esri',
+            'Esri World Imagery',
+            'https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?token={api_key}',
+            256,
+            'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community',
+            { attribution_notice: 'Powered by Esri', attribution_url: 'https://www.esri.com' },
+          ),
+        },
+        {
+          id: 'mapbox',
+          name: 'Mapbox',
+          endpoint: 'https://api.mapbox.com',
+          cache_header_bound: false,
+          cache_limit_days: 30,
+          terms_url: 'https://www.mapbox.com/legal/product-terms',
+          key_url: 'https://account.mapbox.com/access-tokens/',
+          template: presetTemplate(
+            'mapbox',
+            'Mapbox Satellite',
+            'https://api.mapbox.com/styles/v1/mapbox/satellite-v9/tiles/512/{z}/{x}/{y}?access_token={api_key}',
+            512,
+            MOCK_MAPBOX_LINKS.map((l) => l.label).join(' '),
+            { attribution_url: 'https://www.mapbox.com/about/maps' },
+          ),
+        },
+      ];
       const MOCK_TEST_TILE_PNG = Array.from(
         atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='),
         (c) => c.charCodeAt(0),
@@ -7909,7 +7988,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'get_tile_providers': {
             // Return TileProviderInfo[] matching the Rust struct shape: the
-            // built-in Mapbox Satellite, then the saved config's own providers.
+            // built-in Mapbox and TomTom Satellite (TomTom without a key, as
+            // in a build that has none), then the saved config's own providers.
             console.log('[Mock IPC] get_tile_providers called');
             const customProviders =
               ((savedConfig?.map as Record<string, unknown> | undefined)?.custom_providers as
@@ -7931,6 +8011,30 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 custom: false,
                 available: true,
                 problem: null,
+                service: 'mapbox',
+                cache_enabled: true,
+                cache_header_bound: false,
+                cache_limit_days: 30,
+              },
+              {
+                name: 'tomtom',
+                display_label: 'TomTom Satellite',
+                attribution: '© TomTom, © OpenStreetMap, Satellite imagery © Vantor',
+                attribution_links: [],
+                attribution_logo: null,
+                attribution_notice: null,
+                attribution_url: 'https://www.tomtom.com/',
+                tile_size: 256,
+                min_zoom: 0,
+                max_zoom: 19,
+                content_type_hint: 'image/jpeg',
+                custom: false,
+                available: false,
+                problem: 'no_token',
+                service: 'tomtom',
+                cache_enabled: true,
+                cache_header_bound: true,
+                cache_limit_days: 365,
               },
               ...customProviders.map((p) => ({
                 name: p.id,
@@ -7947,9 +8051,17 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 custom: true,
                 available: true,
                 problem: null,
+                service: p.preset ?? null,
+                cache_enabled: p.cache_enabled ?? true,
+                cache_header_bound: MOCK_IMAGERY_PRESETS.find((m) => m.id === p.preset)?.cache_header_bound ?? false,
+                cache_limit_days: MOCK_IMAGERY_PRESETS.find((m) => m.id === p.preset)?.cache_limit_days ?? 365,
               })),
             ];
           }
+
+          case 'get_imagery_presets':
+            console.log('[Mock IPC] get_imagery_presets called');
+            return MOCK_IMAGERY_PRESETS;
 
           case 'get_tile_attribution': {
             // Mirrors the offline path of the real command: specs run with no

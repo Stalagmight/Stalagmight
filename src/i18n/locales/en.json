@@ -625,9 +625,9 @@
         "unit": "MB"
       },
       "ttl": {
-        "label": "Cache TTL",
-        "help": "Upper limit on how long a cached tile is kept (1-365 days). Tiles are refreshed as often as the imagery provider's own caching policy says, which is usually far sooner, and are not cached at all unless it allows it.",
-        "aria": "Cache TTL in days",
+        "label": "Custom endpoint TTL",
+        "help": "How long tiles from a custom endpoint are kept (1-365 days), unless you set its own under Map > Imagery provider. Built-in providers, and services added with your own key, keep tiles as long as their terms allow. Tiles are refreshed as often as the provider's own caching policy says, and are not cached at all unless it allows it.",
+        "aria": "Custom endpoint cache TTL in days",
         "unit": "days"
       },
       "validation": {

@@ -8,16 +8,19 @@ import {
 } from './helpers/app';
 
 /**
- * Imagery providers in Settings > Map: the built-in Mapbox Satellite, and the
- * user's own tile services, added, tested, picked and removed there.
+ * Settings > Map > Imagery provider: the dropdown of every provider (built in,
+ * the user's own, and Add provider...), the selected provider's settings below
+ * it, the Add dialog's presets, and each provider's own cache settings.
  *
- * The mocked backend answers `test_tile_provider` with a 1x1 PNG and serves
- * every `stalagmight-tiles` URL, so these cover the frontend's half: the form's
- * rules, the draft-until-Save contract, and that the map then asks for the
- * selected provider's tiles under its own id.
+ * The mocked backend lists Mapbox (with a key) and TomTom (without one, as in
+ * a build that has none), answers `test_tile_provider` with a 1x1 PNG and
+ * serves every `stalagmight-tiles` URL, so these cover the frontend's half:
+ * the draft-until-Save contract, and that the map then asks for the selected
+ * provider's tiles under its own id.
  */
 
 const TILE_URL = 'https://tiles.example.com/{z}/{x}/{y}.jpg?key={api_key}';
+const ADD = '__add__';
 
 async function openMapSettings(page: Page): Promise<void> {
   await openSettingsFromMenu(page);
@@ -35,6 +38,14 @@ async function satelliteTileUrl(page: Page): Promise<string | null> {
   });
 }
 
+/** Add provider... > `preset` (or `custom`). */
+async function addProvider(page: Page, preset: 'tomtom' | 'esri' | 'mapbox' | 'custom'): Promise<void> {
+  await selectDropdownOption(page, 'select-satellite-provider', ADD);
+  await expect(page.getByTestId('map-provider-add-dialog')).toBeVisible();
+  await page.getByTestId(`map-provider-preset-${preset}`).click();
+  await expect(page.getByTestId('map-provider-add-dialog')).toBeHidden();
+}
+
 test.describe('Imagery providers', () => {
   test.beforeEach(async ({ page }) => {
     await setupMockedPage(page);
@@ -42,42 +53,61 @@ test.describe('Imagery providers', () => {
     await waitForMapReady(page);
   });
 
-  test('lists the built-in Mapbox Satellite as the provider in use', async ({ page }) => {
+  test('shows the built-in Mapbox Satellite with its settings below the dropdown', async ({ page }) => {
     await openMapSettings(page);
-    await expect(page.getByTestId('map-provider-row-mapbox')).toContainText('Mapbox Satellite');
-    await expect(page.getByTestId('map-provider-in-use-mapbox')).toBeVisible();
-    await expect(page.getByTestId('map-provider-empty')).toBeVisible();
+    const trigger = page.getByTestId('select-satellite-provider');
+    await expect(trigger).toContainText('Mapbox Satellite');
+    await expect(trigger.getByTestId('provider-icon-mapbox')).toBeVisible();
+    const panel = page.getByTestId('map-provider-panel-mapbox');
+    await expect(panel).toContainText('Included with Stalagmight');
+    await expect(panel.getByTestId('map-provider-cache-policy')).toContainText('up to 30 days');
+    // Nothing to edit on a built-in provider: its key is the app's.
+    await expect(panel.getByTestId('map-provider-key')).toHaveCount(0);
   });
 
-  test('adds a provider, tests it, and draws its tiles once saved', async ({ page }) => {
+  test('offers TomTom with your own key when the build has no TomTom key', async ({ page }) => {
     await openMapSettings(page);
-    await page.getByTestId('map-provider-add').click();
-    const editor = page.getByTestId('map-provider-editor');
-    await expect(editor).toBeVisible();
+    await selectDropdownOption(page, 'select-satellite-provider', 'tomtom');
+    const builtin = page.getByTestId('map-provider-panel-tomtom');
+    await expect(builtin.getByTestId('map-provider-unavailable')).toContainText('no TomTom key');
+    await expect(builtin.getByTestId('map-provider-cache-policy')).toContainText("only for as long as each tile's response says");
+    await builtin.getByTestId('map-provider-add-own-key').click();
 
-    await page.getByTestId('map-provider-name').fill('Agency orthophotos');
-    await page.getByTestId('map-provider-url').fill(TILE_URL);
-    // The URL has a place for a key and none is given yet: Add says why it is off.
-    await expect(page.getByTestId('map-provider-save')).toBeDisabled();
-    await expect(page.getByTestId('map-provider-save')).toHaveAttribute('title', /API key/);
-    await page.getByTestId('map-provider-key').fill('<your_api_key_here>');
-    await expect(page.getByTestId('map-provider-key')).toHaveAttribute('type', 'password');
-    await page.getByTestId('map-provider-attribution').fill('© Agency');
+    const panel = page.locator('[data-testid^="map-provider-panel-custom-"]');
+    await expect(panel.getByTestId('map-provider-panel-kind')).toHaveText('TomTom, with your own key');
+    await expect(panel.getByTestId('map-provider-preset-endpoint')).toContainText('api.tomtom.com');
+    await expect(panel.getByTestId('map-provider-url')).toHaveCount(0);
+    await expect(panel.getByTestId('map-provider-test')).toBeDisabled();
+    await panel.getByTestId('map-provider-key').fill('<your_api_key_here>');
+    await expect(panel.getByTestId('map-provider-key')).toHaveAttribute('type', 'password');
+    await panel.getByTestId('map-provider-test').click();
+    await expect(panel.getByTestId('map-provider-test-result')).toHaveAttribute('data-code', 'ok');
 
-    await page.getByTestId('map-provider-test').click();
-    await expect(page.getByTestId('map-provider-test-result')).toHaveAttribute('data-code', 'ok');
-    await expect(page.getByTestId('map-provider-test-preview')).toBeVisible();
+    await page.getByTestId('settings-save-button').click();
+    await expect(page.getByTestId('settings-dialog')).toBeHidden();
+    await expect.poll(() => satelliteTileUrl(page), { timeout: 5000 }).toMatch(/custom-[0-9a-f]{8}\/\{z\}\/\{y\}\/\{x\}\?r=[0-9a-f]{8}$/);
+    await expect(page.getByTestId('map-attribution-text')).toContainText('TomTom');
+  });
 
-    await expect(page.getByTestId('map-provider-use-now')).toBeChecked();
-    await page.getByTestId('map-provider-save').click();
-    await expect(editor).toBeHidden();
+  test('adds a custom endpoint, tests it, and draws its tiles once saved', async ({ page }) => {
+    await openMapSettings(page);
+    await addProvider(page, 'custom');
+    const panel = page.locator('[data-testid^="map-provider-panel-custom-"]');
+    await expect(panel.getByTestId('map-provider-next-step')).toContainText('Give the provider a name.');
 
-    const row = page.locator('[data-testid^="map-provider-row-custom-"]');
-    await expect(row).toContainText('Agency orthophotos');
-    // The host only, never the path or query a key may sit in.
-    await expect(row).toContainText('tiles.example.com');
-    await expect(row).not.toContainText('your_api_key_here');
-    await expect(row.locator('[data-testid^="map-provider-in-use-"]')).toBeVisible();
+    await panel.getByTestId('map-provider-name').fill('Agency orthophotos');
+    await panel.getByTestId('map-provider-url').fill(TILE_URL);
+    // The URL has a place for a key and none is given yet: Test says why it is off.
+    await expect(panel.getByTestId('map-provider-test')).toBeDisabled();
+    await expect(panel.getByTestId('map-provider-test')).toHaveAttribute('title', /API key/);
+    await panel.getByTestId('map-provider-key').fill('<your_api_key_here>');
+    await panel.getByTestId('map-provider-attribution').fill('© Agency');
+
+    await panel.getByTestId('map-provider-test').click();
+    await expect(panel.getByTestId('map-provider-test-result')).toHaveAttribute('data-code', 'ok');
+    await expect(panel.getByTestId('map-provider-test-preview')).toBeVisible();
+    await expect(panel.getByTestId('map-provider-panel-kind')).toHaveText('Custom endpoint at tiles.example.com');
+    await expect(page.getByTestId('select-satellite-provider')).not.toContainText('your_api_key_here');
 
     await page.getByTestId('settings-save-button').click();
     await expect(page.getByTestId('settings-dialog')).toBeHidden();
@@ -89,76 +119,48 @@ test.describe('Imagery providers', () => {
     await expect(page.getByTestId('map-attribution-logo')).toBeHidden();
   });
 
-  test('switches back to Mapbox from the provider select', async ({ page }) => {
+  test('switches back to Mapbox from the dropdown', async ({ page }) => {
     await openMapSettings(page);
-    await page.getByTestId('map-provider-add').click();
+    await addProvider(page, 'custom');
     await page.getByTestId('map-provider-name').fill('Agency orthophotos');
     await page.getByTestId('map-provider-url').fill('https://tiles.example.com/{z}/{x}/{y}.jpg');
-    await page.getByTestId('map-provider-save').click();
     await page.getByTestId('settings-save-button').click();
     await expect.poll(() => satelliteTileUrl(page), { timeout: 5000 }).toContain('custom-');
 
     await openMapSettings(page);
+    await expect(page.getByTestId('select-satellite-provider').getByTestId('provider-icon-custom')).toBeVisible();
     await selectDropdownOption(page, 'select-satellite-provider', 'mapbox');
     await page.getByTestId('settings-save-button').click();
     await expect.poll(() => satelliteTileUrl(page), { timeout: 5000 }).toContain('mapbox/{z}/{y}/{x}');
     await expect(page.getByTestId('map-attribution-logo')).toBeVisible();
   });
 
-  test('switches provider from its row in the list, and back', async ({ page }) => {
+  test("keeps a preset's cache within its terms, and can turn it off", async ({ page }) => {
     await openMapSettings(page);
-    await page.getByTestId('map-provider-add').click();
-    await page.getByTestId('map-provider-name').fill('Agency orthophotos');
-    await page.getByTestId('map-provider-url').fill('https://tiles.example.com/{z}/{x}/{y}.jpg');
-    await page.getByTestId('map-provider-use-now').uncheck();
-    await page.getByTestId('map-provider-save').click();
+    await addProvider(page, 'mapbox');
+    const panel = page.locator('[data-testid^="map-provider-panel-custom-"]');
+    const days = panel.getByTestId('map-provider-cache-days');
+    await expect(days).toHaveValue('30');
+    await days.fill('90');
+    await days.press('Enter');
+    await expect(days).toHaveValue('30');
+    await days.fill('7');
+    await days.press('Enter');
+    await expect(days).toHaveValue('7');
 
-    // Mapbox stays in use; the new row offers Use, the in-use row does not.
-    await expect(page.getByTestId('map-provider-in-use-mapbox')).toBeVisible();
-    await expect(page.getByTestId('map-provider-use-mapbox')).toHaveCount(0);
-    const useCustom = page.locator('[data-testid^="map-provider-use-custom-"]');
-    await useCustom.click();
-    await expect(page.locator('[data-testid^="map-provider-in-use-custom-"]')).toBeVisible();
-    await expect(page.getByTestId('map-provider-use-mapbox')).toBeVisible();
-    await page.getByTestId('settings-save-button').click();
-    await expect.poll(() => satelliteTileUrl(page), { timeout: 5000 }).toContain('custom-');
-
-    await openMapSettings(page);
-    await page.getByTestId('map-provider-use-mapbox').click();
-    await page.getByTestId('settings-save-button').click();
-    await expect.poll(() => satelliteTileUrl(page), { timeout: 5000 }).toContain('mapbox/{z}/{y}/{x}');
-  });
-
-  test('asks for a license before the Esri World Imagery template can be added', async ({ page }) => {
-    await openMapSettings(page);
-    await page.getByTestId('map-provider-add').click();
-    await selectDropdownOption(page, 'map-provider-template', 'esri-world-imagery');
-
-    await expect(page.getByTestId('map-provider-name')).toHaveValue('Esri World Imagery');
-    await expect(page.getByTestId('map-provider-url')).toHaveValue(/server\.arcgisonline\.com/);
-    await expect(page.getByTestId('map-provider-license')).toContainText('Stalagmight does not include Esri World Imagery');
-    await expect(page.getByTestId('map-provider-save')).toBeDisabled();
-    // Test would contact Esri too, so it waits for the same confirmation.
-    await expect(page.getByTestId('map-provider-test')).toBeDisabled();
-
-    await page.getByTestId('map-provider-license-confirm').check();
-    await expect(page.getByTestId('map-provider-save')).toBeEnabled();
-    await expect(page.getByTestId('map-provider-test')).toBeEnabled();
-    await page.getByTestId('map-provider-save').click();
-    await expect(page.locator('[data-testid^="map-provider-row-custom-"]')).toContainText('Esri World Imagery');
+    await panel.getByTestId('map-provider-cache-enabled').click();
+    await expect(panel.getByTestId('map-provider-cache-disabled')).toBeVisible();
+    await expect(days).toHaveCount(0);
   });
 
   test('removing the provider in use falls back to Mapbox, and Cancel keeps nothing', async ({ page }) => {
     await openMapSettings(page);
-    await page.getByTestId('map-provider-add').click();
-    await page.getByTestId('map-provider-name').fill('Agency orthophotos');
-    await page.getByTestId('map-provider-url').fill('https://tiles.example.com/{z}/{x}/{y}.jpg');
-    await page.getByTestId('map-provider-save').click();
-    await expect(page.getByTestId('map-provider-in-use-mapbox')).toBeHidden();
+    await addProvider(page, 'esri');
+    await expect(page.locator('[data-testid^="map-provider-panel-custom-"]')).toContainText('Esri, with your own key');
 
-    await page.locator('[data-testid^="map-provider-remove-custom-"]').click();
-    await expect(page.getByTestId('map-provider-empty')).toBeVisible();
-    await expect(page.getByTestId('map-provider-in-use-mapbox')).toBeVisible();
+    await page.getByTestId('map-provider-remove').click();
+    await expect(page.getByTestId('map-provider-panel-mapbox')).toBeVisible();
+    await expect(page.getByTestId('select-satellite-provider')).toContainText('Mapbox Satellite');
 
     // Nothing was saved: the draft goes with the dialog.
     await page.getByTestId('settings-cancel-button').click();
