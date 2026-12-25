@@ -51,7 +51,7 @@ beforeEach(() => {
     geometryMode: 'measured',
   });
   useSpeleoStore.setState({ link: null, projectLinkKind: 'local' });
-  useProjectStore.setState({ undo, redo } as never);
+  useProjectStore.setState({ undo, redo, canUndo: true, canRedo: true } as never);
   useDataWorkspaceStore.setState({ mapPaneOpen: false });
 });
 
