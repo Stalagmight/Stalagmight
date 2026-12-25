@@ -4,7 +4,7 @@ An open project is in exactly one of four workspace modes, held in
 `uiStore.appMode`:
 
 - `survey` - the map with the Sections, Details and docked data-table panels. **Editable.**
-- `data` - one full-window table of every section's stations and shots, with an
+- `data` - one full-window table of every line's stations and shots, with an
   optional map pane beside it. **Editable.**
 - `plan` - dive and gas planning over the read-only closure map. **Read-only.**
 - `export` - the WYSIWYG map export. **Read-only.**
@@ -88,7 +88,7 @@ false, so the map column is always the same element.
   Select (`Toolbar`), so reopening never resumes a half-done gesture.
 - Flows that need what Data does not show switch to Survey first:
   `revealWarningsTab` (the Details panel's Warnings tab: Resolve, "Resolve now") and
-  `startPlacementMode` (placing a section needs the full map).
+  `startPlacementMode` (placing a line needs the full map).
 - In Survey the map area also hosts `BackToDataChip`, the way back after Data's
   "Open in Survey".
 
@@ -200,7 +200,7 @@ pane open), where it is equivalent.
 
 `setAppMode` owns all of it. The rules, by edge:
 
-- **Leaving Survey for any mode** exits section focus and data-table fullscreen
+- **Leaving Survey for any mode** exits line focus and data-table fullscreen
   (both are Survey sub-states), and points the left dock at SpeleoDB, remembering
   in `speleoOutsideSurvey` whether SpeleoDB was showing. **Returning to Survey**
   brings back `surveyLeftWorkspace`.

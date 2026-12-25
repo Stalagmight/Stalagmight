@@ -38,6 +38,15 @@ describe('buildColumnDefs', () => {
     expect(col('inclination').text(row('sh:1:103'), ctx)).toBe('3.0');
   });
 
+  it('distinguishes a tiny tie from a zero-length shot at the configured precision', () => {
+    const shot = row('sh:1:101');
+    const data = { ...ctx.data, shotLength: ctx.data.shotLength.slice() };
+    data.shotLength[shot.g] = 0;
+    expect(col('length').text(shot, { ...ctx, data })).toBe('0.00');
+    data.shotLength[shot.g] = 0.001;
+    expect(col('length').text(shot, { ...ctx, data })).toBe('0.001');
+  });
+
   it('uses the locale for display and parsing', () => {
     const de = makeCtx({ locale: 'de-DE' });
     expect(col('length').text(row('sh:1:101'), de)).toBe('8,25');

@@ -11,6 +11,19 @@ the top bar (between **Survey** and **Plan**). You edit here exactly as in the
 [Survey view](survey-view.md): what you change is the same project, and **Undo**
 and **Redo** work as usual.
 
+## Enter and correct shots
+
+Choose **Add line / Import** to enter a line. Placement opens the Survey map.
+For an existing line, use **Open in Survey** to add shots or change connections.
+
+To remove a shot, select its row label and press **Delete**. Review the
+confirmation before committing. Removing the only shot removes the line.
+Selecting a cell and pressing **Delete** clears its value where allowed.
+Small positive lengths that would round to zero show extra digits.
+
+Station names must contain text. For a station shown from another line or a
+loop end, use Survey to confirm which station a name or comment edit affects.
+
 ## The table
 
 - Each line is listed in survey order: station 0, shot 1, station 1, shot 2,

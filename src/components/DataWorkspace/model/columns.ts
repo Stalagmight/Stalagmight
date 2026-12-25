@@ -257,7 +257,13 @@ function shotNumber(
     value: read,
     text: (row, ctx) => {
       const v = read(row, ctx);
-      return v === null ? '' : fmt(ctx, v, places(ctx));
+      if (v === null) return '';
+      const digits = places(ctx);
+      // A tiny positive tie must stay distinguishable from a stored zero.
+      if (field === 'shotLength' && v > 0 && fmt(ctx, v, digits) === fmt(ctx, 0, digits)) {
+        return v.toLocaleString(ctx.locale, { useGrouping: false, maximumSignificantDigits: 9 });
+      }
+      return fmt(ctx, v, digits);
     },
     coerce: (raw, _row, ctx) => (nullable ? parseNullable(raw, ctx) : parseRequired(raw, ctx)),
     frozenLocks: true,
