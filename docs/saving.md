@@ -656,7 +656,7 @@ So whether a copy has un-uploaded work is decided by the survey it holds
   a confirmed landing records one again. An upload that certainly landed nothing
   (never sent, or refused) puts the digest it dropped back, on disk too
   (`speleodb_put_back_base_survey`, #840 S8): SpeleoDB holds what it did before
-  the attempt. After a lost answer the copy goes without one until its next
+  the attempt, also when the refusal ended the login. After a lost answer the copy goes without one until its next
   confirmed upload or download.
 - **Read.** A marked copy whose survey on disk has that digest holds nothing
   to upload. The shared link probe (`probe_link`, `read_cache_file`) reads

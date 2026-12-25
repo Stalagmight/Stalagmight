@@ -66,6 +66,8 @@ enum Next {
     LandSilently,
     /// Land nothing and refuse it with a 400.
     Refuse,
+    /// Land nothing and refuse it with a 401: the token is dead.
+    RefuseLogin,
 }
 
 /// The server's state, shared with the test.
@@ -240,13 +242,18 @@ fn server(base_file: impl FnOnce(&str) -> Vec<u8>) -> (String, Shared) {
                 (200, "application/octet-stream", file)
             } else if line.contains("/upload/") {
                 remote.uploads += 1;
-                if remote.next == Next::Refuse {
+                let refusal = match remote.next {
+                    Next::Refuse => Some(400),
+                    Next::RefuseLogin => Some(401),
+                    Next::Accept | Next::LandSilently => None,
+                };
+                if let Some(status) = refusal {
                     remote.next = Next::Accept;
                     drop(remote);
                     let body = r#"{"error":"Synthetic refusal."}"#;
                     let _ = stream.write_all(
                         format!(
-                            "HTTP/1.1 400 Test\r\nContent-Type: application/json\r\n\
+                            "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\n\
                              Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         )
@@ -658,6 +665,32 @@ fn an_edit_taken_back_after_an_upload_that_landed_nothing_is_clean() {
     }
 }
 
+/// The same after a refusal that ends the login (a 401): it drops the session
+/// before the push hears of it, and the copy still holds what it held.
+/// Injection: putting the digest back only within the same session generation.
+#[test]
+fn a_refusal_that_ends_the_login_keeps_the_digest() {
+    crate::test_helpers::with_isolated_config(|| {
+        let temp = tempfile::tempdir().expect("temp");
+        let _cache = TestCacheRoot::set(temp.path());
+        let (endpoint, remote, dest) = setup(temp.path());
+        let state = signed_in(&endpoint);
+        open_for_editing(&state, &dest);
+        set_elevation(&state, Some(12.5));
+        let generation = state.speleodb_session_generation();
+        remote.lock().expect("remote").next = Next::RefuseLogin;
+        let refused = state.speleodb_push_only(Some("Synthetic push".to_owned()));
+        assert!(refused.is_err(), "{refused:?}");
+        assert_ne!(
+            state.speleodb_session_generation(),
+            generation,
+            "fixture: the login ended"
+        );
+        assert!(has_digest(&dest), "put back, on disk too");
+        assert!(open_link(&state).has_unpushed_edits, "still work");
+    });
+}
+
 /// An edit recorded while the upload was failing is this session's own: the
 /// digest put back speaks for the copy with it, so the edit is still work, and
 /// taking everything back is clean.
@@ -675,7 +708,7 @@ fn an_edit_made_during_an_upload_that_landed_nothing_is_vouched_for() {
         assert!(save(&state).success);
         assert!(!has_digest(&dest), "gone while the upload is under way");
         set_elevation(&state, Some(13.5));
-        state.speleodb_put_back_base_survey(state.speleodb_session_generation(), aside);
+        state.speleodb_put_back_base_survey(aside);
         assert!(has_digest(&dest));
 
         assert_eq!(save(&state).speleodb_unpushed_cleared, None, "still work");
@@ -684,7 +717,7 @@ fn an_edit_made_during_an_upload_that_landed_nothing_is_vouched_for() {
     });
 }
 
-/// A digest set aside for one session or BASE never lands on another.
+/// A digest set aside for one project or BASE never lands on another.
 #[test]
 fn a_digest_set_aside_is_not_put_back_once_the_copy_moved_on() {
     crate::test_helpers::with_isolated_config(|| {
@@ -693,14 +726,16 @@ fn a_digest_set_aside_is_not_put_back_once_the_copy_moved_on() {
         let (endpoint, _remote, dest) = setup(temp.path());
         let state = signed_in(&endpoint);
         open_for_editing(&state, &dest);
-        let generation = state.speleodb_session_generation();
         let recorded = |state: &AppState| {
             state.with_file(|file| file.extras.local.speleodb.base_survey.clone())
         };
 
         let aside = state.speleodb_set_aside_base_survey();
-        state.speleodb_put_back_base_survey(generation.wrapping_add(1), aside);
-        assert_eq!(recorded(&state), None, "another session");
+        let mut other = open_link(&state);
+        other.project_id = "22222222-2222-2222-2222-222222222222".to_owned();
+        state.with_file(|file| file.set_speleo_link(Some(&other)));
+        state.speleodb_put_back_base_survey(aside);
+        assert_eq!(recorded(&state), None, "another project");
 
         state.with_file(|file| {
             file.extras.local.speleodb.base_survey = Some("sha256:synthetic".to_owned());
@@ -709,7 +744,7 @@ fn a_digest_set_aside_is_not_put_back_once_the_copy_moved_on() {
         state.with_file(|file| {
             file.extras.local.speleodb.base_commit = Some("fed9999".to_owned());
         });
-        state.speleodb_put_back_base_survey(generation, aside);
+        state.speleodb_put_back_base_survey(aside);
         assert_eq!(recorded(&state), None, "another BASE");
     });
 }

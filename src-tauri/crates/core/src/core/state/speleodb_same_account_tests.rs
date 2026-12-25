@@ -770,15 +770,64 @@ fn an_upload_that_was_never_sent_is_not_unconfirmed_for_one_from_an_older_base()
     // Publish then took SpeleoDB's latest revision as BASE. That upload has
     // nothing to say about the changes made since, so a later one that never
     // connected is a plain failure, not "could not be confirmed".
-    // Injection: asking whether ANY upload is unanswered.
+    // Injection: not comparing the BASE.
     let temp = tempfile::tempdir().expect("temp");
     let (endpoint, remote) = server();
     let b = Session::start(&temp.path().join("b"), &endpoint);
     b.run(|state| {
         let generation = state.speleodb_session_generation();
         state.speleodb_note_upload_sent(generation, ID, None, "Project Creation");
+        state.speleodb_note_upload_unknown(generation, ID, None);
     });
     push_into_an_outage(&b, &remote, "From B");
+}
+
+#[test]
+fn a_retry_that_was_never_sent_stays_unconfirmed_while_our_upload_may_hold_the_work() {
+    // S8. U1 landed with its answer lost; the retry finds it, takes it as BASE,
+    // and its own upload cannot connect. SpeleoDB holds the changes, so "still
+    // only on this computer" would be false, on that retry and on the next one.
+    // Once SpeleoDB confirms the copy (here a 304), an upload of newer changes
+    // that never connects is a plain failure again.
+    // Injections: not carrying the doubt over the adoption fails the first two
+    // assertions; not ending it at the confirmation fails the last push.
+    let temp = tempfile::tempdir().expect("temp");
+    let (endpoint, remote) = server();
+    let b = Session::start(&temp.path().join("b"), &endpoint);
+    let retry = |state: &AppState| state.speleodb_push_only(Some("U1".to_owned()));
+
+    remote.lock().expect("remote").next = Next::LandSilently;
+    let lost = b.run(push("U1"));
+    assert!(
+        matches!(lost, PushResult::PushUnconfirmed { .. }),
+        "{lost:?}"
+    );
+    for attempt in ["adopts U1", "its BASE is U1"] {
+        remote.lock().expect("remote").outage = Outage::BeforeTheNextUpload;
+        let offline = b.run(retry);
+        assert_eq!(
+            remote.lock().expect("remote").outage,
+            Outage::Away,
+            "{attempt}"
+        );
+        assert!(
+            matches!(offline, Ok(PushResult::PushUnconfirmed { .. })),
+            "{attempt}: {offline:?}"
+        );
+        reconnect(&remote, &endpoint);
+    }
+    assert_eq!(
+        b.link_on_disk().base_commit_sha,
+        remote.lock().expect("remote").tip()
+    );
+
+    remote.lock().expect("remote").next = Next::NotModified;
+    let confirmed = b.run(retry);
+    assert!(
+        matches!(confirmed, Ok(PushResult::Pushed { .. })),
+        "{confirmed:?}"
+    );
+    push_into_an_outage(&b, &remote, "Newer changes");
 }
 
 #[test]
@@ -843,14 +892,15 @@ fn attempts_that_sent_nothing_never_push_out_one_that_may_have_landed() {
     // S8: the record holds a bounded number of unanswered uploads. With it full,
     // each attempt while offline used to evict the oldest before it was taken
     // back itself, so repeated retries forgot uploads that may have landed.
-    // Injection: trimming the record after the push instead of before it.
+    // Injection: trimming the record when an upload is sent, before or after it.
     let temp = tempfile::tempdir().expect("temp");
     let (endpoint, _remote) = server();
     let b = Session::start(&temp.path().join("b"), &endpoint);
     let (before, after) = b.run(|state| {
         let generation = state.speleodb_session_generation();
-        for n in 0..8 {
+        for n in 0..12 {
             state.speleodb_note_upload_sent(generation, ID, None, &format!("U{n}"));
+            state.speleodb_note_upload_unknown(generation, ID, None);
         }
         let before = state.speleodb_own_uploads(ID);
         for _ in 0..20 {

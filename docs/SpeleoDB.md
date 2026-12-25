@@ -674,9 +674,10 @@ description, until an answer or an adoption settles it), never by the email. An
 upload that certainly landed nothing (never sent, or refused by the server) is taken
 off that record at once and reported as a failed upload (#840 S8): kept, it let the
 next push take another session's revision with the same description, such as the
-default one, for its own and upload over it. While an earlier upload from the same base is
-still unanswered, a retry that never connected stays "could not be confirmed", since the
-earlier one may be on SpeleoDB. A
+default one, for its own and upload over it. While an earlier upload may
+hold the same changes (its answer was lost, or it was just found landed and taken as
+the base), a retry that never connected stays "could not be confirmed", since those
+changes may not be only on this computer. A
 revision with no description counts as that upload only on a server that keeps no
 descriptions at all: the upload always carries one, so where the history shows
 them, an undescribed revision on the base is someone else's. A

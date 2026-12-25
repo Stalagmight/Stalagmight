@@ -304,11 +304,18 @@ pub(super) fn clear_stale_mark(bytes: &[u8], extras: &mut Extras) -> Option<Vec<
 #[derive(Debug)]
 #[must_use = "an upload that landed nothing puts it back"]
 pub(super) struct BaseSurveySetAside {
-    base: Option<String>,
+    /// The deployment, project and BASE the digest belongs to.
+    copy: Option<(String, String, Option<String>)>,
     /// `None` when the copy had no digest that still spoke for it: an earlier
     /// upload may have landed (its digest went and never came back), or an edit
     /// no digest vouches for. Then there is nothing to put back.
     digest: Option<String>,
+}
+
+/// Which copy `file` is: its deployment, project and BASE.
+fn copy_of(file: &FileState) -> Option<(String, String, Option<String>)> {
+    file.speleo_link()
+        .map(|link| (link.endpoint, link.project_id, link.base_commit_sha))
 }
 
 impl AppState {
@@ -318,10 +325,11 @@ impl AppState {
     /// The caller holds `project`.
     pub(super) fn speleodb_set_aside_base_survey(&self) -> BaseSurveySetAside {
         self.with_file(|file| {
+            let copy = copy_of(file);
             let sync = &mut file.extras.local.speleodb;
             let vouched = sync.base_survey_edit.take() == sync.last_edit_at;
             BaseSurveySetAside {
-                base: sync.base_commit.clone(),
+                copy,
                 digest: sync.base_survey.take().filter(|_| vouched),
             }
         })
@@ -329,10 +337,12 @@ impl AppState {
 
     /// The upload `aside` was taken for landed nothing: put the digest back, so
     /// the attempt leaves the copy as it was. An edit recorded meanwhile was this
-    /// session's, so the digest vouches for it too. Nothing happens when the
-    /// session or BASE moved, or a newer digest was recorded. A save that fails is
+    /// session's, so the digest vouches for it too. Nothing happens when another
+    /// project or BASE is open by now, or a newer digest was recorded. The login is
+    /// not asked about: a refusal that ends it (a 401) says as much about what
+    /// SpeleoDB holds as any other. A save that fails is
     /// logged: without the digest on disk the mark is only taken at its word.
-    pub(super) fn speleodb_put_back_base_survey(&self, generation: u64, aside: BaseSurveySetAside) {
+    pub(super) fn speleodb_put_back_base_survey(&self, aside: BaseSurveySetAside) {
         let Some(digest) = aside.digest else {
             return;
         };
@@ -340,15 +350,15 @@ impl AppState {
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.speleodb_session_generation() != generation {
-            return;
-        }
         let Some(open) = project.as_ref() else {
             return;
         };
         let restored = self.with_file(|file| {
+            if copy_of(file) != aside.copy {
+                return false;
+            }
             let sync = &mut file.extras.local.speleodb;
-            if sync.base_commit != aside.base || sync.base_survey.is_some() {
+            if sync.base_survey.is_some() {
                 return false;
             }
             sync.base_survey = Some(digest);

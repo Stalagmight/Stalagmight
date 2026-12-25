@@ -77,7 +77,7 @@ pub(super) enum PushOutcome {
     /// 5xx): we don't know whether it landed. Stay locked + dirty; the next
     /// attempt recovers via ancestry (#193). Never an upload that was not sent,
     /// which is an error like a refused one ([`FailedUpload::LandedNothing`]),
-    /// unless an earlier upload from the same BASE is still unanswered.
+    /// unless an earlier upload may hold the same changes.
     Unconfirmed,
 }
 
@@ -847,7 +847,7 @@ impl AppState {
             // current state on top (a 304 if nothing changed since).
             PushPlan::AdoptThenUpload => {
                 // The unanswered upload is answered now: it made the tip.
-                self.speleodb_note_upload_answered(generation, project_id, tip.as_deref());
+                self.speleodb_note_upload_adopted(generation, project_id, tip.clone());
                 let project = self.speleodb_push_project_guard(generation)?;
                 self.speleodb_mutate_link_held(project.as_ref(), |l| {
                     l.base_commit_sha = tip.clone();
@@ -1090,7 +1090,7 @@ impl AppState {
             Ok(staged) => staged,
             Err(refused) => {
                 // Nothing was sent, so nothing of it is on SpeleoDB (S8).
-                self.speleodb_put_back_base_survey(generation, base_survey);
+                self.speleodb_put_back_base_survey(base_survey);
                 return Err(refused);
             }
         };
@@ -1147,6 +1147,7 @@ impl AppState {
                     undo_history_omitted,
                 };
                 let new_base = pushed.latest_commit.as_ref().map(|c| c.id.clone());
+                self.speleodb_note_work_confirmed(generation, project_id);
                 // R3: the answer names the revision this upload made, which is ours
                 // from now on (a status refresh that read BASE before this landing
                 // meets it). A 200 that names nothing leaves the upload unanswered,
@@ -1251,6 +1252,7 @@ impl AppState {
                     };
                     // Nothing new landed from this upload.
                     self.speleodb_note_upload_answered(generation, project_id, None);
+                    self.speleodb_note_work_confirmed(generation, project_id);
                     self.speleodb_heal_managed_type(
                         endpoint,
                         token,
@@ -1296,7 +1298,7 @@ impl AppState {
                         message,
                     ) {
                         self.speleodb_note_upload_answered(generation, project_id, None);
-                        self.speleodb_put_back_base_survey(generation, base_survey);
+                        self.speleodb_put_back_base_survey(base_survey);
                         tracing::warn!(
                             status,
                             detail = %message,
@@ -1322,25 +1324,24 @@ impl AppState {
                     // plain failure it is; the copy stays dirty and locked.
                     FailedUpload::LandedNothing => {
                         self.speleodb_note_upload_answered(generation, project_id, None);
-                        self.speleodb_put_back_base_survey(generation, base_survey);
+                        self.speleodb_put_back_base_survey(base_survey);
                         tracing::warn!(
                             error = %e,
                             project_id,
                             purpose = "an upload that landed nothing leaves nothing to recover (S8)",
                             "speleodb push: nothing was uploaded; staying dirty"
                         );
-                        // An earlier upload from this BASE may still have landed, so
-                        // "your changes are only on this computer" could be false:
-                        // its outcome stays the answer until a push reaches
-                        // SpeleoDB. One from an older BASE is settled (the copy was
-                        // rebased past it). A refusal is the server's own reason and
-                        // is always shown.
-                        let earlier_may_have_landed = self
-                            .speleodb_own_uploads(project_id)
-                            .unanswered
-                            .iter()
-                            .any(|upload| upload.base == upload_base);
-                        if e.nothing_sent() && earlier_may_have_landed {
+                        // An earlier upload may hold these changes, so "still only
+                        // on this computer" could be false: they stay unconfirmed
+                        // until SpeleoDB confirms the copy. A refusal is the
+                        // server's own reason and is always shown.
+                        if e.nothing_sent()
+                            && self.speleodb_work_may_have_landed(
+                                generation,
+                                project_id,
+                                &upload_base,
+                            )
+                        {
                             return Ok(PushOutcome::Unconfirmed);
                         }
                     }
@@ -1349,6 +1350,7 @@ impl AppState {
                     // not be read is one too, but is surfaced as the contract
                     // mismatch it is.
                     FailedUpload::Unknown => {
+                        self.speleodb_note_upload_unknown(generation, project_id, upload_base);
                         tracing::warn!(
                             error = %e,
                             project_id,
