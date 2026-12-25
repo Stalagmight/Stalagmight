@@ -260,10 +260,9 @@ export default function DisplayMenu({
   // GPS fix (#741); otherwise the option is disabled (identical geometry).
   const hasClosures = useProjectStore((s) => (s.project ? hasAdjustmentInputs(s.project) : false));
   const hasNames = useProjectStore((s) => hasStationNames(s.surveyData));
-  // The drop point is read off the map, so the map keeps one geometry until the
-  // placement ends (`startPlacementMode` sets which). The other toggles stay.
+  // A drop is stored as measured coordinates, so the map keeps showing those
+  // until the placement ends (`startPlacementMode` switches to them).
   const placing = useUIStore((s) => s.placementMode !== null);
-  const geometryOffReason = placing ? t('displayMenu.geometry.placing') : undefined;
 
   const selectColorMode = (mode: ColorMode) => {
     if (mode === colorMode) return;
@@ -476,8 +475,6 @@ export default function DisplayMenu({
                 <Pill
                   label={t('displayMenu.geometry.measured')}
                   active={geometryMode === 'measured'}
-                  disabled={placing}
-                  title={geometryOffReason ?? ''}
                   onClick={() => setGeometryMode('measured', 'display-menu')}
                   testId="geometry-mode-measured"
                   icon={showIcons ? <LockOpenIcon size={14} /> : undefined}
@@ -486,7 +483,7 @@ export default function DisplayMenu({
                   label={t('displayMenu.geometry.closureAdjusted')}
                   active={geometryMode === 'closureAdjusted'}
                   disabled={placing || !hasClosures}
-                  title={geometryOffReason ?? (!hasClosures ? t('displayMenu.geometry.noClosures') : '')}
+                  title={placing ? t('displayMenu.geometry.placing') : !hasClosures ? t('displayMenu.geometry.noClosures') : ''}
                   onClick={() => setGeometryMode('closureAdjusted', 'display-menu')}
                   testId="geometry-mode-closureAdjusted"
                   icon={showIcons ? <LockIcon size={14} /> : undefined}

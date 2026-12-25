@@ -1,5 +1,11 @@
 import { test, expect, type Page } from './fixtures/coverage';
-import { setupMockedPage, createProject, createLineViaStore, waitForMapReady } from './helpers/app';
+import {
+  setupMockedPage,
+  createProject,
+  createLineViaStore,
+  waitForDrawnStations,
+  waitForMapReady,
+} from './helpers/app';
 
 /**
  * A DMP import that is placed on the map is one operation from its first
@@ -234,7 +240,8 @@ test.describe('The project is shut while a DMP import is on the map', () => {
     await page.getByTestId('display-menu-button').click();
     await expect(page.getByTestId('display-toggle-showGrid')).toBeEnabled();
     await expect(page.getByTestId('geometry-mode-closureAdjusted')).toBeDisabled();
-    await expect(page.getByTestId('geometry-mode-measured')).toBeDisabled();
+    await expect(page.getByTestId('geometry-mode-closureAdjusted')).toHaveAttribute('title', /Place or cancel/);
+    await expect(page.getByTestId('geometry-mode-measured')).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('autosave waits for the import to finish, then saves it whole @smoke', async ({ page }) => {
@@ -254,6 +261,27 @@ test.describe('The project is shut while a DMP import is on the map', () => {
     await expect(page.getByTestId('dmp-new-import-dialog')).toBeHidden({ timeout: 10000 });
     expect(await lineNames(page)).toEqual(['Existing Line', 'First Segment', 'Second Segment']);
     await expect.poll(() => issued(page, 'save_project'), { timeout: 10000 }).toBe(before + 1);
+  });
+
+  test('the click that drops a line is not also a click of the active tool', async ({ page }) => {
+    await page.evaluate(() => {
+      const ui = (window as unknown as GateWindow).__E2E_TEST__.uiStore.getState();
+      (ui.setActiveTool as (tool: string) => void)('merge');
+    });
+    await startPlacing(page);
+    const [station] = await waitForDrawnStations(page, 2);
+    const box = await page.getByTestId('map-canvas').boundingBox();
+    if (!station || !box) throw new Error('No station to drop on');
+
+    // Held well past the frame in which the press drops the line.
+    await page.mouse.move(box.x + station.x, box.y + station.y);
+    await page.mouse.down();
+    await page.waitForTimeout(150);
+    await page.mouse.up();
+
+    await expect.poll(() => lineNames(page)).toEqual(['Existing Line', 'First Segment']);
+    expect(await page.evaluate(() =>
+      (window as unknown as GateWindow).__E2E_TEST__.uiStore.getState().mergeStationA)).toBeNull();
   });
 
   test('closing the window while placing asks about the import', async ({ page }) => {

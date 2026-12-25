@@ -797,6 +797,11 @@ Auto-save only fires when all of these are true:
   pauses it (retrying would fail the same way) until a save lands or the
   failure banner is dismissed; an integrity save-block pauses it until the
   block clears
+- No DMP import is under way (`isDmpImportUnderWay`). The wizard imports a file
+  piece by piece, and every piece records the content hashes of the whole
+  selection, so a save in between would leave a file that turns the missing lines
+  away as duplicates. Edits already counting down when the wizard opens are saved
+  at once, ahead of the import; the countdown starts again when it ends
 
 ### Configuration
 

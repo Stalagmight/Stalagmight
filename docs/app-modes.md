@@ -92,6 +92,15 @@ on any render where the first term is already true, and React throws "Rendered
 fewer hooks than expected" when it flips back. The hook calls every store hook
 unconditionally; `src/store/__tests__/mapReadOnlyComposition.test.tsx` pins that.
 
+### Placing a line on the map
+
+A map placement is not a mode, but it keeps the same contract from the other
+side: the view cannot turn read-only under it. `startPlacementMode` leaves Plan
+and Export and switches to the Raw Data View, and the mode carousel and the
+geometry switch are off until the line is in the project
+([dmp-import.md](dmp-import.md#the-project-is-shut-while-the-wizard-is-away)).
+The DMP wizard still checks `editingBlockedReasonNow()` before it imports a drop.
+
 ### What the lint enforces
 
 `pnpm lint:readonly-gates` (`scripts/check-readonly-gates.mjs`, a `check`-job CI
