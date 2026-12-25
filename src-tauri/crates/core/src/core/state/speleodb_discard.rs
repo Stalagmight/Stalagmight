@@ -217,7 +217,6 @@ impl AppState {
             let _ = self.speleodb_confirm_lock_for_reload(
                 (&endpoint, &token, insecure_http),
                 &link.project_id,
-                consent.generation,
             );
         }
         let local_path = self
@@ -243,6 +242,8 @@ impl AppState {
                 token,
                 email,
                 insecure_http,
+                // This explicit release holds lock_ops and checks the current claim below.
+                claim: None,
                 project_id: link.project_id,
             })
         } else if self.edit_enabled() {

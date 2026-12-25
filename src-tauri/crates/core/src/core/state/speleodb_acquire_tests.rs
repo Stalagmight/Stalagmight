@@ -26,6 +26,9 @@ enum AcquireReply {
     BadGatewayOnly,
     /// Close the connection without a reply after taking the mutex.
     TakesThenResets,
+    /// The first acquire is refused with a 400, and by the time the holder is
+    /// read the account's other session has the mutex. Later ones are granted.
+    RefusedWhileOurOtherSessionTakesIt,
 }
 
 /// What a project read after the acquire reports.
@@ -108,8 +111,16 @@ fn serve(acquire: AcquireReply, after: AfterAcquire) -> Stub {
                 .to_owned();
             server_log.lock().expect("log").push(line.clone());
             if line.starts_with("POST") && line.contains("/acquire/") {
-                acquired = true;
+                let first = !std::mem::replace(&mut acquired, true);
                 match acquire {
+                    AcquireReply::RefusedWhileOurOtherSessionTakesIt => {
+                        held_by_me = true;
+                        if first {
+                            respond(&mut stream, "400 Bad Request", r#"{"detail":"locked"}"#);
+                        } else {
+                            respond(&mut stream, "200 OK", &body(Some(ME)));
+                        }
+                    }
                     AcquireReply::TakesThenBadGateway => {
                         held_by_me = true;
                         respond(
@@ -230,6 +241,46 @@ fn an_ambiguous_acquire_reports_another_holder_as_contention() {
         !state.speleodb_holds_claim(ID),
         "nothing of ours to point at"
     );
+}
+
+#[test]
+fn a_refusal_that_names_our_own_account_grants_nothing_until_an_acquire_succeeds() {
+    // #840 S3. The refusal's holder read can name the account itself: whoever held
+    // the lock let go, and the account's other session took it before the read. The
+    // answer names the account (the frontend words it as such), and a matching
+    // address alone opens no edit session and claims nothing. Asking again is what
+    // takes the lock, inherited: it was the account's already.
+    let temp = tempfile::TempDir::new().expect("temp");
+    let stub = serve(
+        AcquireReply::RefusedWhileOurOtherSessionTakesIt,
+        AfterAcquire::Truth,
+    );
+    let state = open_linked(temp.path(), &stub.base);
+
+    let refused = state.speleodb_start_editing();
+
+    assert!(
+        matches!(
+            &refused,
+            Ok(StartEditingResult::LockedBy { email: Some(email) }) if email == ME
+        ),
+        "{refused:?}"
+    );
+    assert!(!state.edit_enabled(), "read-only until an acquire succeeds");
+    assert!(!state.speleodb_holds_claim(ID), "nothing was taken here");
+
+    let resumed = state.speleodb_start_editing();
+
+    assert!(
+        matches!(resumed, Ok(StartEditingResult::Editing)),
+        "{resumed:?}"
+    );
+    assert!(state.edit_enabled());
+    assert!(
+        !state.speleodb_lock_acquired_here(ID),
+        "the lock was the account's before this acquire: inherited, not authored"
+    );
+    assert_eq!(stub.requests("/release/"), 0, "the other session keeps it");
 }
 
 #[test]

@@ -25,11 +25,16 @@ function useBoth() {
   return useLinkedCollaborators();
 }
 
-function linked(projectId: string | null, loggedIn = true, userEmail = 'me@caves.example') {
+function linked(
+  projectId: string | null,
+  loggedIn = true,
+  userEmail = 'me@caves.example',
+  endpoint = 'https://speleodb.internal',
+) {
   useSpeleoStore.setState({
     projectLinkKind: projectId ? 'remote' : 'local',
     remoteProjectId: projectId,
-    session: { loggedIn, userEmail, endpoint: 'https://speleodb.internal' },
+    session: { loggedIn, userEmail, endpoint },
   });
 }
 
@@ -83,6 +88,17 @@ describe('collaborator suggestions', () => {
     await waitFor(() => expect(calls()).toHaveLength(3));
   });
 
+  it('asks once for one server spelled two ways, and again for another server', async () => {
+    linked('p-1');
+    const { result } = renderHook(() => useBoth());
+    await waitFor(() => expect(result.current).toHaveLength(2));
+    act(() => linked('p-1', true, undefined, 'https://SpeleoDB.internal:443/'));
+    expect(result.current).toHaveLength(2);
+    expect(calls()).toHaveLength(1);
+    act(() => linked('p-1', true, undefined, 'https://speleodb.internal:8443'));
+    await waitFor(() => expect(calls()).toHaveLength(2));
+  });
+
   it('a failed fetch leaves no suggestions, no retry loop and no error', async () => {
     invokeIpcMock.mockRejectedValue(new Error('offline'));
     linked('p-9');
@@ -130,6 +146,41 @@ describe('collaborator suggestions', () => {
       answer([{ name: 'Late', email: 'late@caves.example', level: 'ADMIN' }]);
     });
     expect(useSpeleoCollaboratorsStore.getState().entries).toEqual({});
+  });
+
+  // #840 S6: the sign-out and the next sign-in can land in one render, so an effect
+  // on "signed in" never saw the change.
+  it.each([
+    ['another account', { userEmail: 'other@caves.example', endpoint: 'https://speleodb.internal' }],
+    ['the same email on another server', { userEmail: 'me@caves.example', endpoint: 'https://other.internal' }],
+  ])('%s forgets them, and a late listing for the first', async (_label, next) => {
+    linked('p-1');
+    const { result } = renderHook(() => useBoth());
+    await waitFor(() => expect(result.current).toHaveLength(2));
+    let answer: (list: unknown) => void = () => {};
+    invokeIpcMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    act(() => linked('p-2'));
+    invokeIpcMock.mockReturnValue(new Promise(() => {}));
+    act(() => {
+      useSpeleoStore.setState({ session: null });
+      useSpeleoStore.setState({ session: { loggedIn: true, ...next } });
+    });
+    expect(result.current).toEqual([]);
+    await act(async () => {
+      answer([{ name: 'Late', email: 'late@caves.example', level: 'ADMIN' }]);
+    });
+    const entries = Object.entries(useSpeleoCollaboratorsStore.getState().entries);
+    expect(entries.map(([key, entry]) => [key.startsWith(next.endpoint) && key.includes(next.userEmail), entry.status]))
+      .toEqual([[true, 'loading']]);
+  });
+
+  it('the same account signing in again keeps them', async () => {
+    linked('p-1');
+    const { result } = renderHook(() => useBoth());
+    await waitFor(() => expect(result.current).toHaveLength(2));
+    act(() => linked('p-1', true, 'ME@caves.example'));
+    expect(result.current).toHaveLength(2);
+    expect(calls()).toHaveLength(1);
   });
 
   it('signing out forgets the collaborators', async () => {

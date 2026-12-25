@@ -39,6 +39,7 @@ use super::AppState;
 use crate::models::SpeleoLink;
 use crate::persistence::legacy_link::{self, ReadOptions};
 use crate::persistence::stalx_v2::{Extras, Format};
+use crate::speleodb::auth::same_server;
 use crate::speleodb::models::SpeleoLocalProjectState;
 use crate::speleodb::SpeleoDbError;
 
@@ -258,7 +259,11 @@ enum LocalRead {
 /// `speleodb_sidecars`). A read-only open trips over the same journal, but the
 /// guard's answer must not hang on that.
 fn read_local_state_at(path: &Path) -> LocalRead {
-    match read_cached_link(path) {
+    local_read_of(read_cached_link(path))
+}
+
+fn local_read_of(link: CachedLink) -> LocalRead {
+    match link {
         CachedLink::Linked(link) => LocalRead::Known(SpeleoLocalProjectState {
             has_local_copy: true,
             has_unpushed_edits: link.has_unpushed_edits,
@@ -266,6 +271,7 @@ fn read_local_state_at(path: &Path) -> LocalRead {
             is_open: false,
             state_unknown: false,
             lock_claimed_here: false,
+            edits_on_other_server: false,
         }),
         CachedLink::NotManaged => LocalRead::Known(SpeleoLocalProjectState::default()),
         CachedLink::Unreadable => LocalRead::Unreadable,
@@ -327,11 +333,24 @@ fn unknown_local_state() -> SpeleoLocalProjectState {
 /// degrades to a "nothing to act on" row so a single bad file costs only its own
 /// row - flagged [`SpeleoLocalProjectState::state_unknown`] so the frontend renders
 /// it as unknown rather than clean.
-fn local_state_at(path: &Path) -> SpeleoLocalProjectState {
-    match read_local_state_at(path) {
-        LocalRead::Known(state) => state,
+///
+/// `server` is the session's, `None` when signed out.
+fn local_state_at(path: &Path, server: Option<&str>) -> SpeleoLocalProjectState {
+    let link = read_cached_link(path);
+    let elsewhere = matches!(&link, CachedLink::Linked(link) if on_other_server(link, server));
+    match local_read_of(link) {
+        LocalRead::Known(state) => SpeleoLocalProjectState {
+            edits_on_other_server: elsewhere && state.has_unpushed_edits,
+            ..state
+        },
         LocalRead::Unreadable => unknown_local_state(),
     }
+}
+
+/// Whether `link` names another server than the session's. Signed out there is no
+/// server to compare with.
+fn on_other_server(link: &SpeleoLink, server: Option<&str>) -> bool {
+    server.is_some_and(|server| !same_server(&link.endpoint, server))
 }
 
 impl AppState {
@@ -420,6 +439,7 @@ impl AppState {
                     is_open: true,
                     state_unknown: false,
                     lock_claimed_here: self.speleodb_holds_claim(project_id),
+                    edits_on_other_server: false,
                 });
             }
         };
@@ -437,6 +457,7 @@ impl AppState {
             is_open: true,
             state_unknown: false,
             lock_claimed_here,
+            edits_on_other_server: false,
         })
     }
 
@@ -453,7 +474,10 @@ impl AppState {
         // accepted edit and only then made durable - so it is at least as fresh as,
         // and (for a legacy file not yet upgraded) fresher than, that project's file
         // on disk.
+        let session = self.speleodb_active_account().ok();
+        let server = session.as_ref().map(|(endpoint, _, _)| endpoint.as_str());
         let open = self.speleodb_open_link().ok().map(|link| {
+            let elsewhere = on_other_server(&link, server);
             (
                 link.project_id,
                 SpeleoLocalProjectState {
@@ -463,6 +487,7 @@ impl AppState {
                     is_open: true,
                     state_unknown: false,
                     lock_claimed_here: false,
+                    edits_on_other_server: elsewhere && link.has_unpushed_edits,
                 },
             )
         });
@@ -482,12 +507,14 @@ impl AppState {
                     // "could not establish it" path in this file fails to `unknown`;
                     // so does this one.
                     let state = cache_root.map_or_else(unknown_local_state, |root| {
-                        local_state_at(&cache_path_in(root, &id))
+                        local_state_at(&cache_path_in(root, &id), server)
                     });
                     (id, state)
                 })
                 .collect(),
-            None => cache_root.map(scan_cache).unwrap_or_default(),
+            None => cache_root
+                .map(|root| scan_cache(root, server))
+                .unwrap_or_default(),
         };
 
         // The live state is folded in LAST. An open project that is not in the cache
@@ -516,11 +543,16 @@ impl AppState {
                     Some(cached) => SpeleoLocalProjectState {
                         has_local_copy: true,
                         has_unpushed_edits: live.has_unpushed_edits || cached.has_unpushed_edits,
-                        last_edit_at: live.last_edit_at.or(cached.last_edit_at),
+                        last_edit_at: live.last_edit_at.clone().or(cached.last_edit_at.clone()),
                         is_open: true,
                         state_unknown: cached.state_unknown
                             && !self.open_project_is_the_cached_copy(cache_root, &id),
                         lock_claimed_here: false,
+                        edits_on_other_server: (live.has_unpushed_edits
+                            || cached.has_unpushed_edits)
+                            && [&live, &cached]
+                                .iter()
+                                .all(|c| !c.has_unpushed_edits || c.edits_on_other_server),
                     },
                     None => live,
                 };
@@ -590,9 +622,10 @@ impl AppState {
                 FileLink::Read(None) | FileLink::Missing | FileLink::Unreadable(_) => return None,
             },
         };
-        let same_server = crate::speleodb::auth::normalize_endpoint(&link.endpoint)
-            == crate::speleodb::auth::normalize_endpoint(endpoint);
-        if link.project_id != project_id || !same_server || !link.has_unpushed_edits {
+        if link.project_id != project_id
+            || !same_server(&link.endpoint, endpoint)
+            || !link.has_unpushed_edits
+        {
             return None;
         }
         if link.base_commit_sha.as_deref() != Some(tip) {
@@ -650,7 +683,7 @@ impl AppState {
 /// dropping them told the caller "this machine holds no copy of that project",
 /// which is exactly the claim the read failed to establish - and it is the claim
 /// under which the held-lock prompt offers to release the lock.
-fn scan_cache(root: &Path) -> HashMap<String, SpeleoLocalProjectState> {
+fn scan_cache(root: &Path, server: Option<&str>) -> HashMap<String, SpeleoLocalProjectState> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return HashMap::new();
     };
@@ -659,7 +692,7 @@ fn scan_cache(root: &Path) -> HashMap<String, SpeleoLocalProjectState> {
         .filter_map(|entry| {
             let id = entry.file_name().into_string().ok()?;
             super::speleodb::validate_project_id(&id).ok()?;
-            let state = local_state_at(&cache_path_in(root, &id));
+            let state = local_state_at(&cache_path_in(root, &id), server);
             (state.has_local_copy || state.state_unknown).then_some((id, state))
         })
         .collect()
@@ -960,6 +993,61 @@ mod tests {
                 undo_mode: None,
             }),
         );
+    }
+
+    #[test]
+    fn edits_under_another_server_are_told_apart_but_still_reported() {
+        // Injection: `on_other_server` answering false fails the `http://y/` rows;
+        // dropping the edits themselves would let the held-lock prompt offer Release.
+        let temp = tempfile::TempDir::new().expect("temp");
+        let root = temp.path();
+        let path = seed_cache(root, ID_A, true);
+        seed_cache(root, ID_B, false);
+        let state = AppState::new().expect("state");
+        let row = |server: &str, id: &str| {
+            {
+                let mut session = state.speleodb_session_lock().expect("session");
+                session.endpoint = (!server.is_empty()).then(|| server.to_owned());
+                session.email = Some(ME.to_owned());
+                session.token_store =
+                    crate::speleodb::auth::TokenStore::from_in_memory_token("tok");
+                session.rehydrate_attempted = true;
+            }
+            let row = state
+                .speleodb_local_project_states_in(Some(root), Some(vec![id.to_owned()]))
+                .remove(id)
+                .expect("an asked id gets a row");
+            (row.has_unpushed_edits, row.edits_on_other_server)
+        };
+        assert_eq!(row("", ID_A), (true, false), "signed out");
+        assert_eq!(row("HTTP://X:80", ID_A), (true, false), "the same server");
+        assert_eq!(row("http://y/", ID_A), (true, true));
+        assert_eq!(row("http://y/", ID_B), (false, false), "a clean copy");
+        assert!(state.open_project(path).success);
+        assert_eq!(
+            row("http://y/", ID_A),
+            (true, true),
+            "open and cached alike"
+        );
+        assert_eq!(row("http://x", ID_A), (true, false));
+
+        // One copy with edits on this server is enough to make them this server's.
+        let elsewhere = temp.path().join("elsewhere.stalx");
+        seed_elsewhere(&elsewhere, ID_B, "Elsewhere", true);
+        relink_to(&cache_path_in(root, ID_B), ID_B, "http://y/");
+        assert!(state.open_project(elsewhere).success);
+        assert_eq!(row("http://y/", ID_B), (true, false));
+        assert_eq!(row("http://x/", ID_B), (true, false));
+        assert_eq!(row("http://z/", ID_B), (true, true));
+    }
+
+    /// Rewrite the cached copy of `project_id` as one with edits, linked to `server`.
+    fn relink_to(path: &Path, project_id: &str, server: &str) {
+        let link = SpeleoLink {
+            endpoint: server.to_owned(),
+            ..cached_link(project_id, true)
+        };
+        write_v2(path, "Cached", Some(&link));
     }
 
     #[test]

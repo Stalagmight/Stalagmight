@@ -33,7 +33,8 @@ The home screen uses the same card or table row for downloaded and undownloaded
 SpeleoDB projects. Selecting one never exposes local Project Details, local open,
 or local deletion actions. Opening while signed in always attempts a fresh download.
 Only a download that got no reply at all allows opening an existing cache, whose
-stored project ID and endpoint must match: the connection could not be made
+stored project ID and server must match (the server, however its address is spelled:
+see "Server identity" below): the connection could not be made
 (refused, or the network or host unreachable), the name did not resolve, the time
 ran out, or the connection was closed or reset before the whole reply arrived (no
 reply, a reply head cut short, or a body shorter than its length). The UI announces
@@ -82,19 +83,22 @@ failures and its body reads. `Refused` means the connection could not be made (t
 connector failed), so nothing was sent; `Dropped` means it was made and then
 closed, reset or reported unreachable before the whole reply, so the request may
 have reached the server; then `Timeout`, `Dns`, `Tls` and `Unknown`. After
-`Timeout`, `Dropped`, `Tls` (a TLS error after the handshake can follow a request
-already sent) or `Unknown` the request may have reached the server. Over TLS a
+`Dropped` or `Unknown` the request may have reached the server; a `Timeout` or a
+`Tls` failure happens both while connecting and after the request went out, so the
+cause alone does not say. Over TLS a
 connection closed before the reply is an early end of file from rustls, not
 hyper's incomplete message; both are `Dropped`. A read that failed with `Refused`, `Dropped`, `Timeout` or `Dns`
 (`TransportCause::got_no_reply`) got nothing from the server, which is what lets an
-open fall back. Writes ignore the cause, with one exception: after any transport
-failure an upload stays unconfirmed and dirty, an acquire asks the server who holds
-the lock, and no mutation is sent twice. The exception is an acquire whose
-connection could not be made or whose server name did not resolve
-(`TransportCause::nothing_sent`): that request never left this computer, so it is a
-plain failure with nothing to look for and nothing to point at (demo item 3: it used
-to leave a claim, and the next Close asked "Couldn't hand back the lock" about a lock
-request SpeleoDB never saw). When an acquire's outcome is unknown and the holder
+open fall back. Writes ignore the cause and ask one thing, `SpeleoDbError::nothing_sent`:
+the transport's own proof that the connection was never made (refused, an unresolved
+name, a timeout or a TLS failure while still connecting), or a refusal on this
+computer before connecting (#840 S8). Without that proof an upload stays unconfirmed
+and dirty and an acquire asks the server who holds the lock; no mutation is ever sent
+twice. With it the write did not happen: a plain failure with nothing to look for and
+nothing to point at. An acquire leaves no claim (demo item 3: it used to, and the next
+Close asked "Couldn't hand back the lock" about a lock request SpeleoDB never saw), and
+an upload is not recorded as possibly delivered (see "Save,
+switching and exit"). When an acquire's outcome is unknown and the holder
 cannot be read either, the app keeps an unbound claim to the lock that may be this
 account's, and the Start Editing refusal says so (`SpeleoErrorDto.lock_may_be_held`,
 set whenever a refused Start Editing leaves such a claim): the read-only notice adds
@@ -109,7 +113,13 @@ A status refresh that ends an edit session because SpeleoDB no longer gives this
 account the lock (handed back elsewhere, for example by a close in another session
 of the same account; taken by someone else; access that no longer allows editing)
 raises the same notice titled "Editing stopped", saying which and that the changes
-are kept on this computer (sdbdemo2 issue 4). A lost connection is
+are kept on this computer (sdbdemo2 issue 4). Any other read that says who holds the
+open project's lock (the project listing, the check before a file open) and finds it
+gone re-reads the status for the same notice, and so does a failed upload or reload,
+or a cancelled sign-out (#840 S2; `noteLockHolders`). The status says itself that the
+session's lock was confirmed gone (`lock_lost`), so the notice comes even when that
+second read gets no answer. When the account holds a lock again by then, the notice
+says another of its sessions has taken a new one. A lost connection is
 worded "The connection to SpeleoDB at <server> was lost before it finished
 answering", never "Could not connect". Before this, a send
 failure knew only timeouts and TLS, so a refused, reset or dropped connection and the
@@ -137,6 +147,41 @@ SpeleoDB access does not allow editing" in the same three places. The SpeleoDB t
 lock badge carries the same words as its tooltip (and accessible description), and,
 for a project that could be edited but is not right now, "Read-only - you are not
 editing this project".
+
+### A change of account inherits nothing (#840 S6)
+
+Permission, lock, collaborators, project listing, held locks and the SpeleoDB notices
+are answers to ONE account on ONE server. `speleoStore.lastAccount` is the account they
+were read for, and a sign-in compares itself with it (email in any letter case, server
+in any spelling, `sameSpeleoAccount`):
+
+- **Another account, or another server** - over a live session, after a sign-out, or
+  through a settings file re-read from disk (`setSession`): all of it is cleared before
+  the new session is shown. Nothing may fall through a first reply that leaves a field
+  out (`seedFromStatus` keeps the last-known permission only within one account). What
+  is about the file stays: that it is a SpeleoDB project, its un-uploaded edits, its
+  undo policy. An account that is not known counts as another one.
+- **The same account again** (a dead token, a password change): kept, so the project
+  still says what is known while offline. Only `'editing'` ends, since the backend shuts
+  the edit gate on every sign-in; the status that follows still says "Editing stopped"
+  when the lock went elsewhere meanwhile.
+
+Until the first status answers, the SpeleoDB tab says "Checking your access..." and
+"Connecting to SpeleoDB", and "Resume editing" is off; it says offline only once the
+request has failed. If the project listing answers and the status did not, the status is
+asked for once more.
+
+A late reply for the previous account changes nothing of the current one:
+
+| Where | Guard |
+|-------|-------|
+| Store and hooks | `sessionGeneration` captured before the call (`speleoSessionStillCurrent`, `speleoProjectSessionStillCurrent`), checked before the reply or the error is applied. Moves on a login, an ending, and a session read that finds another account |
+| Backend token drop | `speleodb_handle_auth` is given the server and token the call was SENT with and drops only that token (`speleodb_forget_rejected`); the whoami that settles an ambiguous 403 uses the same token. When another token is active the caller gets `SessionMoved`, never "sign in again". A drop that lands while a sign-in is on the network does not refuse that sign-in (`speleodb_sign_in_epoch`) |
+| Collaborators | Both caches are keyed by server, account and project, and dropped at every change; a listing that lands after one is neither returned nor kept |
+
+A new call that authenticates must pass its own credentials to `speleodb_handle_auth`,
+and a new frontend handler that calls `clearSession` on "sign in again" must first check
+that the session it was issued under is still the current one.
 
 Collaborator/team management and remote project deletion are absent. Local file
 management, local imports and local exports remain separate application features.
@@ -413,6 +458,34 @@ for both authentication paths. Saved tokens are managed by the backend and do no
 cross the frontend as profile data. Session generations
 and per-account lock claims continue to guard late responses and account changes.
 
+### Server identity
+
+Two addresses name one SpeleoDB server when `speleodb::auth::same_server` says so;
+no server check should compare or key by an address as text. `no_code_compares_endpoints_as_text`
+catches a direct comparison in the Rust sources; a map key built from an address needs
+`normalize_endpoint`, which no check enforces. The session holds the address typed at the last sign-in,
+while a project's link and a cached copy's owner record hold the one typed at an
+earlier sign-in, so a difference in spelling is ordinary.
+
+- One server: whitespace and invisible characters around the address, trailing
+  slashes, the letter case of the scheme and host, the scheme's default port, a
+  missing `https://`.
+- Another server: a different scheme, host, port or path. The client requests
+  `<address>/api/...`, so `https://host/a` and `https://host/b` are two deployments,
+  and a cloned or restored one can hold the same project id. A path keeps its case.
+
+`src/utils/speleoEndpoint.ts` (`endpointsMatch`, `normalizeEndpoint`) mirrors the
+rule for the UI, and both sides test the same table. The account and the project id
+are always compared as well: a matching server alone never makes a copy or a lock
+this session's. A copy from another server is not listed or opened for this server's
+project of the same id, and Home does not mark that project with the copy's edits
+(`SpeleoLocalProjectState.edits_on_other_server`). The edits still count wherever a
+lock could be released, because two addresses can reach one server (`localhost` and
+`127.0.0.1`), which the rule cannot see. The guard in front of a replace protects the
+copy whatever its server, since both servers' copies of one id share a cache path.
+
+### Transport
+
 HTTPS is required (`speleodb/tls.rs`, `validate_endpoint`). Plain HTTP is allowed
 only to the automatic exceptions, compared as written and without DNS: the exact
 host `localhost` (any letter case), the exact IPv4 address `127.0.0.1`, and IPv4
@@ -667,7 +740,14 @@ stand between the base and the latest is this session's own upload whose answer
 was lost (the #193 recovery), recognised by what this session recorded when it
 sent it (`core/state/speleodb_own_uploads.rs`: the revisions its uploads were
 answered with, and every upload whose answer never came, with its base and
-description, until an answer or an adoption settles it), never by the email. A
+description, until an answer or an adoption settles it), never by the email. An
+upload that certainly landed nothing (never sent, or refused by the server) is taken
+off that record at once and reported as a failed upload (#840 S8): kept, it let the
+next push take another session's revision with the same description, such as the
+default one, for its own and upload over it. While an earlier upload may
+hold the same changes (its answer was lost, or it was just found landed and taken as
+the base), a retry that never connected stays "could not be confirmed", since those
+changes may not be only on this computer. A
 revision with no description counts as that upload only on a server that keeps no
 descriptions at all: the upload always carries one, so where the history shows
 them, an undescribed revision on the base is someone else's. A
@@ -910,13 +990,42 @@ on, and every button is in the one footer row, Cancel first and the primary last
   project (a copy, a recent file), may be the lock Stalagmight on another computer
   with this account is editing under, or one a session that did not exit cleanly
   left. It is treated as the held-lock prompt treats it (sdbdemo2 issue 5): the body
-  says so in the prompt's words, each project offers "Release anyway", Disconnect
-  leaves it held, and Cancel keeps the initial focus. It used to be handed back
+  says so in the prompt's words, each project has a "Release anyway" box, Disconnect
+  leaves it held unless the box is ticked, and Cancel keeps the initial focus. It used to be handed back
   behind a plain Disconnect.
 - A lock this computer can positively not have taken is left alone and not listed:
   no claim of this run, no local copy, not open, and no recent file linked to the
   project (`lockNotTakenHere`). Signing out here strands nothing of this computer's
   (demo item 1).
+
+**Every question comes before the first one-way step** (`utils/accountChange`, #840
+S5). The dialog only collects: nothing is uploaded, released or discarded until the
+last question that offers Cancel is answered, so a Cancel anywhere leaves the work,
+the locks, the unsent input and the staged settings as they were. The order is:
+
+1. For a sign-in with something to lose (another account signed in, a project open,
+   unsent input), `speleodb_check_login`: would these credentials log in? It changes
+   nothing here. A mistyped password used to surface only after the previous
+   account's locks were gone, or the unsaved changes dropped.
+2. The sign-out dialog's answer, then the one question about what the change itself
+   drops: unsaved changes the dialog did not cover (including changes only the
+   backend tracks) and unsent SpeleoDB input. Discard closes the project, which
+   drops every unsent draft, so all of them are listed then; a plain sign-out
+   otherwise keeps them.
+3. What can still stop it and loses nothing: the save on this computer, then the
+   staged settings. A save that meets a file another program changed hands over to
+   the save prompt and the sign-out ends there, still connected.
+4. The approved work, in the order that loses least when a step fails: the upload,
+   the locks (the ticked ones too), the discard, and dropping unsaved changes and
+   drafts. Then the account changes.
+
+A step of 4 that fails stops there. The dialog names the projects already handed
+back, its Cancel reads "Stay connected", and Try again repeats only what is left: one
+upload, one release per project (a release whose reply is late is joined, not sent
+again), the questions once. Staying connected re-reads the open project's link and
+the lock badges. From the last question on, another account change is refused rather
+than replacing this one, and autosave waits, so it cannot write changes the user has
+just chosen to discard (`utils/accountChangeState`).
 
 When SpeleoDB cannot be asked, the dialog opens on "Could not check your projects"
 with the cause in plain words from the start (Try again / Disconnect anyway).
@@ -1035,6 +1144,29 @@ Resume editing, Start editing and the prompt's Continue editing take the lock as
 before; a lock this run claims (taken here, kept by a close) is resumed by the open
 too.
 
+A refused Resume editing can name the account too: whoever held the lock let go and
+the account's other session took it between the refusal and the holder read. Every
+surface compares the holder with the signed-in address the same way
+(`utils/speleoLockHolder` over `emailsMatch`: case and surrounding blanks ignored;
+`lock_held_by_me` in the backend), so the account is never shown as another editor
+(#840 S3). `lockedByOther` in the link state means exactly "somebody else, or a
+refusal that named nobody", and it is what stops Save Changes from asking for the
+lock:
+
+| Refusal names | `lockHolder` | `lockedByOther` | Save Changes |
+| --- | --- | --- | --- |
+| This account | the address | false | saves here, then asks for the lock again |
+| Another account | the address | true | saves here and says who is editing |
+| Nobody | the last known other editor, else none | true, until a status answers | saves here and says someone else is editing |
+
+A matching address opens nothing: the project stays read-only, with no lock claim,
+until an acquire succeeds. When the session's address is learned after the holder,
+the store decides again. After a refusal that named this account or nobody, the app
+reads the status once, so the tab shows what SpeleoDB says now. A status that did not
+hear from SpeleoDB (offline, a server error) is no answer: what was known about the
+holder stands, worded as last known while offline, and a server error never reads as
+"Ready for editing".
+
 ## Edit gate and lock claims
 
 The edit gate is not a stored flag. It is derived, on every read, from what is
@@ -1056,9 +1188,10 @@ Editing inherited it.
   (Switch to Read Only re-binds the claim it took out when its release fails).
   An in-place reload (fast-forward, Reload, Restore) carries an existing binding
   into the generation it moves to and cannot create one. Status refresh never
-  opens the gate and never drops a claim.
-- Shutting the gate: releasing or dropping the claim, or unbinding it after a
-  confirmed or unverifiable loss of the lock or permission. Every session
+  opens the gate, and ends a claim only when SpeleoDB answers that its lock is gone
+  (below).
+- Shutting the gate: releasing or dropping the claim, or unbinding it after a lost
+  permission or a loss of the lock that could not be verified. Every session
   boundary (close, open, create, logout, sign-in, a rejected token) moves the
   generation on, which leaves any binding stale, so the gate shuts without the
   boundary having to remember it.
@@ -1084,6 +1217,39 @@ Editing inherited it.
 - A claim whose release failed is kept as an unbound pointer for a retry: the
   user's Retry in "Couldn't hand back the lock", or a later holder-checked
   release. It opens nothing.
+
+### A confirmed lock loss ends the claim
+
+SpeleoDB's lock names an account, not a computer, so a claim that outlives its lock
+matches the account's next one, whichever computer took it: leaving the project then
+released the other computer's lock, an offline close was held up over a lock long
+gone, and a reopen took the other session over (#840 S2). Every read that says who
+holds a lock therefore settles the claim it is about
+(`core/state/speleodb_lock_loss.rs`):
+
+| SpeleoDB's answer | The claim | Editing | Leaving later |
+| --- | --- | --- | --- |
+| The lock is free, or another account's | Ends, a deliberately kept one included | Stops | Sends nothing, needs no connection |
+| This account's lock, but the access no longer allows editing | Stays | Stops (*) | Hands the lock back |
+| 401 or 403 | Stays | Stops (*) | Holder-checked, as above |
+| No reply, any other status, a lock the listing leaves out or carries in an unknown shape | Stays | Goes on | Holder-checked, as above |
+
+(*) On the status refresh and the check before a remote write, which ask about the
+permission too. The other reads leave that to them.
+
+- Such a read is the status refresh, the check before an upload or another remote
+  write, the one before a reload, the project listing (closed projects included), the
+  check before a file open, Start Editing's own, a removed copy's, and the background
+  re-verify while editing.
+- An answer can be old when it arrives. Each acquisition has its own tag, taken down
+  before the request is sent, and an answer ends the claim with that tag or none: a
+  lock acquired while the answer was on its way keeps its claim and its edit session.
+- A release already waiting its turn (a close behind a status read, a sign-out) is
+  stood down when the loss is confirmed first, and a claim whose lock is known gone is
+  not put back after a failed release.
+- What the app cannot see: a lock that was lost AND taken again by the same account
+  between two reads. SpeleoDB's answer is the same before and after, so the claim
+  stands.
 
 Every release - automatic (close, project switch, quit, restart-to-update, logout,
 account switch, unlink, delete, Start Editing's unwind, the

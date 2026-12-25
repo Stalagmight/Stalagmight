@@ -64,6 +64,10 @@ enum Next {
     /// Land it, then close the connection without an answer: the upload is on
     /// the server and the client cannot know.
     LandSilently,
+    /// Land nothing and refuse it with a 400.
+    Refuse,
+    /// Land nothing and refuse it with a 401: the token is dead.
+    RefuseLogin,
 }
 
 /// The server's state, shared with the test.
@@ -80,6 +84,10 @@ struct Remote {
     meanwhile: Option<(String, Vec<u8>)>,
     /// Every GET under `/api/v2/projects/` is closed without a reply (F1).
     lose_reads: bool,
+    /// Stop listening before answering the push's last read, so its upload
+    /// cannot connect (S8), until the test clears `away`.
+    leave_before_upload: bool,
+    away: bool,
     minted: u32,
 }
 
@@ -172,14 +180,39 @@ fn server(base_file: impl FnOnce(&str) -> Vec<u8>) -> (String, Shared) {
         ..Remote::default()
     }));
     let shared = Arc::clone(&remote);
+    let address = endpoint.clone();
     std::thread::spawn(move || {
-        while let Ok((mut stream, _)) = listener.accept() {
+        let mut listening = Some(listener);
+        loop {
+            let Some(listener) = listening.as_ref() else {
+                if shared.lock().is_ok_and(|r| !r.away) {
+                    listening = std::net::TcpListener::bind(endpoint_address(&address)).ok();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
             let request = read_request(&mut stream);
             let head = String::from_utf8_lossy(&request);
             let line = head.lines().next().unwrap_or_default().to_owned();
             let Ok(mut remote) = shared.lock() else {
                 return;
             };
+            // The project read right after the history read is the push's last
+            // request before its upload (the name fold).
+            let last_read = line.starts_with("GET")
+                && !line.contains("/revisions/")
+                && remote
+                    .lines
+                    .last()
+                    .is_some_and(|l| l.contains("/revisions/"));
+            if remote.leave_before_upload && last_read {
+                remote.leave_before_upload = false;
+                remote.away = true;
+                listening = None;
+            }
             remote.lines.push(line.clone());
             if remote.lose_reads && line.starts_with("GET /api/v2/projects/") {
                 // Read, then closed without a word (the F1 trace).
@@ -209,6 +242,26 @@ fn server(base_file: impl FnOnce(&str) -> Vec<u8>) -> (String, Shared) {
                 (200, "application/octet-stream", file)
             } else if line.contains("/upload/") {
                 remote.uploads += 1;
+                let refusal = match remote.next {
+                    Next::Refuse => Some(400),
+                    Next::RefuseLogin => Some(401),
+                    Next::Accept | Next::LandSilently => None,
+                };
+                if let Some(status) = refusal {
+                    remote.next = Next::Accept;
+                    drop(remote);
+                    let body = r#"{"error":"Synthetic refusal."}"#;
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\n\
+                             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                    let _ = stream.flush();
+                    continue;
+                }
                 if let Some((message, file)) = remote.meanwhile.take() {
                     remote.land(&message, file);
                 }
@@ -242,6 +295,22 @@ fn server(base_file: impl FnOnce(&str) -> Vec<u8>) -> (String, Shared) {
         }
     });
     (endpoint, remote)
+}
+
+fn endpoint_address(endpoint: &str) -> &str {
+    endpoint.trim_start_matches("http://")
+}
+
+/// End an outage ([`Remote::away`]) and wait until the server listens again.
+fn reconnect(remote: &Shared, endpoint: &str) {
+    remote.lock().expect("remote").away = false;
+    for _ in 0..500 {
+        if std::net::TcpStream::connect(endpoint_address(endpoint)).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the server did not come back");
 }
 
 /// One whole request (headers and the `Content-Length` body).
@@ -543,6 +612,141 @@ fn an_edit_taken_back_after_an_unconfirmed_upload_is_still_uploaded() {
             has_digest(&dest),
             "the confirmed upload records the new digest"
         );
+    });
+}
+
+/// F2 x S8. An upload that certainly landed nothing leaves SpeleoDB holding what
+/// it did before, so the copy keeps BASE's digest: taking the edit back and
+/// saving is a clean copy again, and Done has nothing to upload. The digest used
+/// to go with every attempt, so the copy stayed marked (and the exit prompts
+/// asked about work that did not exist) until its next upload or download.
+///
+/// Injection: not putting the digest back after a refusal, or after a failure
+/// before sending, fails that case.
+#[test]
+fn an_edit_taken_back_after_an_upload_that_landed_nothing_is_clean() {
+    for case in ["refused by the server", "never sent"] {
+        crate::test_helpers::with_isolated_config(|| {
+            let temp = tempfile::tempdir().expect("temp");
+            let _cache = TestCacheRoot::set(temp.path());
+            let (endpoint, remote, dest) = setup(temp.path());
+            let state = signed_in(&endpoint);
+            open_for_editing(&state, &dest);
+            set_elevation(&state, Some(12.5));
+
+            if case == "never sent" {
+                remote.lock().expect("remote").leave_before_upload = true;
+            } else {
+                remote.lock().expect("remote").next = Next::Refuse;
+            }
+            let failed = state.speleodb_push_only(Some("Synthetic push".to_owned()));
+            assert!(failed.is_err(), "{case}: {failed:?}");
+            if case == "never sent" {
+                reconnect(&remote, &endpoint);
+            }
+            assert!(has_digest(&dest), "{case}: put back, on disk too");
+            assert!(open_link(&state).has_unpushed_edits, "{case}: still work");
+
+            assert!(state.undo().success, "{case}: take the edit back");
+            assert_eq!(
+                save(&state).speleodb_unpushed_cleared,
+                Some(true),
+                "{case}: exactly BASE again, and SpeleoDB holds BASE"
+            );
+            let done = state
+                .speleodb_done(Some("Taken back".to_owned()))
+                .expect("Done answers");
+            assert!(
+                matches!(done, DoneResult::Released { .. }),
+                "{case}: {done:?}"
+            );
+            let remote = remote.lock().expect("remote");
+            assert_eq!(remote.tip().as_deref(), Some(BASE), "{case}");
+        });
+    }
+}
+
+/// The same after a refusal that ends the login (a 401): it drops the session
+/// before the push hears of it, and the copy still holds what it held.
+/// Injection: putting the digest back only within the same session generation.
+#[test]
+fn a_refusal_that_ends_the_login_keeps_the_digest() {
+    crate::test_helpers::with_isolated_config(|| {
+        let temp = tempfile::tempdir().expect("temp");
+        let _cache = TestCacheRoot::set(temp.path());
+        let (endpoint, remote, dest) = setup(temp.path());
+        let state = signed_in(&endpoint);
+        open_for_editing(&state, &dest);
+        set_elevation(&state, Some(12.5));
+        let generation = state.speleodb_session_generation();
+        remote.lock().expect("remote").next = Next::RefuseLogin;
+        let refused = state.speleodb_push_only(Some("Synthetic push".to_owned()));
+        assert!(refused.is_err(), "{refused:?}");
+        assert_ne!(
+            state.speleodb_session_generation(),
+            generation,
+            "fixture: the login ended"
+        );
+        assert!(has_digest(&dest), "put back, on disk too");
+        assert!(open_link(&state).has_unpushed_edits, "still work");
+    });
+}
+
+/// An edit recorded while the upload was failing is this session's own: the
+/// digest put back speaks for the copy with it, so the edit is still work, and
+/// taking everything back is clean.
+#[test]
+fn an_edit_made_during_an_upload_that_landed_nothing_is_vouched_for() {
+    crate::test_helpers::with_isolated_config(|| {
+        let temp = tempfile::tempdir().expect("temp");
+        let _cache = TestCacheRoot::set(temp.path());
+        let (endpoint, _remote, dest) = setup(temp.path());
+        let state = signed_in(&endpoint);
+        open_for_editing(&state, &dest);
+        set_elevation(&state, Some(12.5));
+
+        let aside = state.speleodb_set_aside_base_survey();
+        assert!(save(&state).success);
+        assert!(!has_digest(&dest), "gone while the upload is under way");
+        set_elevation(&state, Some(13.5));
+        state.speleodb_put_back_base_survey(aside);
+        assert!(has_digest(&dest));
+
+        assert_eq!(save(&state).speleodb_unpushed_cleared, None, "still work");
+        assert!(state.undo().success && state.undo().success);
+        assert_eq!(save(&state).speleodb_unpushed_cleared, Some(true));
+    });
+}
+
+/// A digest set aside for one project or BASE never lands on another.
+#[test]
+fn a_digest_set_aside_is_not_put_back_once_the_copy_moved_on() {
+    crate::test_helpers::with_isolated_config(|| {
+        let temp = tempfile::tempdir().expect("temp");
+        let _cache = TestCacheRoot::set(temp.path());
+        let (endpoint, _remote, dest) = setup(temp.path());
+        let state = signed_in(&endpoint);
+        open_for_editing(&state, &dest);
+        let recorded = |state: &AppState| {
+            state.with_file(|file| file.extras.local.speleodb.base_survey.clone())
+        };
+
+        let aside = state.speleodb_set_aside_base_survey();
+        let mut other = open_link(&state);
+        other.project_id = "22222222-2222-2222-2222-222222222222".to_owned();
+        state.with_file(|file| file.set_speleo_link(Some(&other)));
+        state.speleodb_put_back_base_survey(aside);
+        assert_eq!(recorded(&state), None, "another project");
+
+        state.with_file(|file| {
+            file.extras.local.speleodb.base_survey = Some("sha256:synthetic".to_owned());
+        });
+        let aside = state.speleodb_set_aside_base_survey();
+        state.with_file(|file| {
+            file.extras.local.speleodb.base_commit = Some("fed9999".to_owned());
+        });
+        state.speleodb_put_back_base_survey(aside);
+        assert_eq!(recorded(&state), None, "another BASE");
     });
 }
 

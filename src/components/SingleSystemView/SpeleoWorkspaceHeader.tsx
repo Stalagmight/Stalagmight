@@ -29,8 +29,22 @@ export function speleoLockStateLabel(
   // when the caller knows the session.
   const reason = session === undefined ? null : speleoReadOnlyReason(link, session);
   if (reason) return t(speleoReadOnlyReasonKey(reason));
-  if (link.lockHolder && link.lockedByOther) {
-    return t('speleodb.lockState.beingEditedBy', { email: link.lockHolder });
+  // Demo item 6. While the connection is unavailable (the header's next line
+  // says so) the status could not read the lock: no holder is "not known", not
+  // "free", and "Ready for editing" beside the read-only badge read as if this
+  // copy could be edited. Say it is offline, and what was last known: the holder a
+  // refusal or a status named, else what the last scan saw.
+  if (session?.loggedIn && offline(link)) {
+    const last = link.lockHolder ?? (link.lockedByOther ? t('speleodb.editBar.someone') : lastKnown);
+    if (last === null) return t('speleodb.lockState.offlineFree');
+    if (last === undefined) return t('speleodb.lockState.offlineUnknown');
+    return emailsMatch(last, session.userEmail ?? null)
+      ? t('speleodb.lockState.offlineHeldByYou')
+      : t('speleodb.lockState.offlineHeldBy', { email: last });
+  }
+  // A refusal that named nobody is still a refusal: never "Ready for editing".
+  if (link.lockedByOther) {
+    return t('speleodb.lockState.beingEditedBy', { email: link.lockHolder ?? t('speleodb.editBar.someone') });
   }
   // This account holds the lock and this session is not editing under it: it
   // may be another computer's edit session (sdbdemo2 issue 3), and "Read-only"
@@ -38,18 +52,8 @@ export function speleoLockStateLabel(
   if (link.lockHolder && emailsMatch(link.lockHolder, session?.userEmail ?? null)) {
     return t('speleodb.lockState.heldByYourAccount');
   }
-  // Demo item 6. While the connection is unavailable (the header's next line
-  // says so) the status could not read the lock: no holder is "not known", not
-  // "free", and "Ready for editing" beside the read-only badge read as if this
-  // copy could be edited. Say it is offline, and what was last known.
-  if (session?.loggedIn && offline(link)) {
-    if (lastKnown === null) return t('speleodb.lockState.offlineFree');
-    if (lastKnown === undefined) return t('speleodb.lockState.offlineUnknown');
-    return emailsMatch(lastKnown, session.userEmail ?? null)
-      ? t('speleodb.lockState.offlineHeldByYou')
-      : t('speleodb.lockState.offlineHeldBy', { email: lastKnown });
-  }
-  if (!link.lockHolder && !link.noAccess && permissionAtLeast(link.permission, 'READ_AND_WRITE')) {
+  // A server error in place of the status: nothing says the lock is free.
+  if (!link.lockHolder && !link.serverError && !link.noAccess && permissionAtLeast(link.permission, 'READ_AND_WRITE')) {
     return t('speleodb.lockState.readyForEditing');
   }
   return t('speleodb.lockState.readOnly');
@@ -60,12 +64,24 @@ function offline(link: SpeleoLinkState): boolean {
   return !link.serverError && link.remoteState === 'unknown';
 }
 
+/**
+ * Nothing on screen says how this account stands with the project, so an answer on
+ * its way (right after a sign-in or an open) is what to say, not "offline" (#840 S6).
+ * An edit session and a known lasting reason keep their own words.
+ */
+function unansweredFor(link: SpeleoLinkState, session: { loggedIn: boolean } | null): boolean {
+  return offline(link) && !link.noAccess && link.editState !== 'editing' &&
+    speleoReadOnlyReason(link, session) === null;
+}
+
 /** Project name, lock and connection state, and the recovery actions they call for. */
 export function SpeleoWorkspaceHeader({ link }: { link: SpeleoLinkState }) {
   const { t } = useTranslation();
   const projectName = useProjectStore((s) => s.project?.name);
   const session = useSpeleoStore((s) => s.session);
   const lastKnown = useSpeleoStore((s) => (s.remoteProjectId ? s.remoteLocks[s.remoteProjectId] : undefined));
+  const refreshing = useSpeleoStore((s) => s.statusRefreshCount > 0);
+  const checking = refreshing && unansweredFor(link, session);
   // Demo item 5: the copy is behind SpeleoDB (an open whose download was lost, or
   // another session's upload since) - said for as long as the status knows it,
   // not only in the open's toast. Resume editing downloads the newer revision
@@ -82,8 +98,8 @@ export function SpeleoWorkspaceHeader({ link }: { link: SpeleoLinkState }) {
   return (
     <div className="shrink-0 border-b border-border pb-3 space-y-1" data-testid="speleodb-workspace-project-header">
       <h2 className="font-semibold break-words">{projectName}</h2>
-      <p data-testid="speleodb-workspace-lock-state">{speleoLockStateLabel(link, t, session, lastKnown)}</p>
-      <p className="text-text-secondary">{!session?.loggedIn ? 'Not connected' : link.serverError ? link.serverError.message : offline(link) ? 'Connection unavailable' : 'Connected'}</p>
+      <p data-testid="speleodb-workspace-lock-state">{checking ? t('speleodb.lockState.checking') : speleoLockStateLabel(link, t, session, lastKnown)}</p>
+      <p className="text-text-secondary">{!session?.loggedIn ? 'Not connected' : checking ? 'Connecting to SpeleoDB' : link.serverError ? link.serverError.message : offline(link) ? 'Connection unavailable' : 'Connected'}</p>
       {behind && (
         <p className="text-warning-text" data-testid="speleodb-workspace-newer-on-server">
           {t(behindKey)}

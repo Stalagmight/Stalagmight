@@ -253,13 +253,11 @@ impl AppState {
         name_b: String,
         color_b: Option<String>,
     ) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
-        };
         // Read-only edit gate (#191, D-B6): gated on a read-only remote project.
-        if let Err(f) = self.guard_mutation("Delete shot and split line") {
-            return f;
-        }
+        let permit = match self.begin_edit("Delete shot and split line") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
         // The halves' names replace the line's: refused like a rename when
         // empty or another line's, before anything changes.
         let (name_a, name_b) = match self.validate_split_names(line_id, &name_a, &name_b) {
@@ -273,6 +271,7 @@ impl AppState {
             "Executing delete_shot_and_split as single undo unit"
         );
         let result = self.run_recorded(
+            &permit,
             |project| {
                 let label = super::command_shot::shot_index(project, line_id, shot_id)
                     .map(|i| delete_shots_label(project, line_id, i, i, ShotsDeleted::Split))
@@ -354,13 +353,11 @@ impl AppState {
         (name_a, name_b): (String, String),
         color_b: Option<String>,
     ) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
-        };
         // Read-only edit gate (#191, D-B6): gated on a read-only remote project.
-        if let Err(f) = self.guard_mutation("Delete shot range and split line") {
-            return f;
-        }
+        let permit = match self.begin_edit("Delete shot range and split line") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
         let (name_a, name_b) = match self.validate_split_names(line_id, &name_a, &name_b) {
             Ok(names) => names,
             Err(refusal) => return CommandResult::failure(refusal),
@@ -373,6 +370,7 @@ impl AppState {
             "Executing delete_shot_range_split as single undo unit"
         );
         let result = self.run_recorded(
+            &permit,
             |project| {
                 let label = range_positions(project, line_id, start_shot_id, end_shot_id)
                     .map(|(a, b, _)| {
@@ -437,13 +435,11 @@ impl AppState {
         start_shot_id: ShotId,
         end_shot_id: ShotId,
     ) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
-        };
         // Read-only edit gate (#191, D-B6): gated on a read-only remote project.
-        if let Err(f) = self.guard_mutation("Delete shot range and shift") {
-            return f;
-        }
+        let permit = match self.begin_edit("Delete shot range and shift") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
         tracing::info!(
             line_id,
             start_shot_id,
@@ -452,6 +448,7 @@ impl AppState {
             "Executing delete_shot_range_shift as single undo unit"
         );
         let result = self.run_recorded(
+            &permit,
             |project| {
                 let label = range_positions(project, line_id, start_shot_id, end_shot_id)
                     .map(|(a, b, _)| {
@@ -522,13 +519,11 @@ impl AppState {
         line_id: LineId,
         shot_id: ShotId,
     ) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
-        };
         // Read-only edit gate (#191, D-B6): gated on a read-only remote project.
-        if let Err(f) = self.guard_mutation("Delete last shot and line") {
-            return f;
-        }
+        let permit = match self.begin_edit("Delete last shot and line") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
         tracing::info!(
             line_id,
             shot_id,
@@ -536,6 +531,7 @@ impl AppState {
             "Executing delete_last_shot_and_line as single undo unit"
         );
         let result = self.run_recorded(
+            &permit,
             |project| {
                 let label = delete_shots_label(project, line_id, 0, 0, ShotsDeleted::LastOfLine);
                 recipe_record(project, label, line_id)

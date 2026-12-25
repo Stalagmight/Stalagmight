@@ -67,6 +67,9 @@ import {
 } from '../../utils/segmentContext';
 import { lineColorPalette } from '../../utils/colors';
 import { debugLog } from '../../utils/debugLog';
+import { openDivergencePrompt } from '../../utils/divergencePrompt';
+import { editRefusalNotice, isEditRefusalError, LOCK_LOST_NOTICE } from '../../utils/editErrors';
+import { claimWizardRefusal } from '../../utils/saveFeedback';
 import { useUIStore, type PlacementResult } from '../../store/uiStore';
 import { setSource, trackDialogComplete } from '../../utils/telemetry';
 import {
@@ -230,6 +233,9 @@ export interface SavedManualPlacingState {
    * older build has none, and absent means "unknown", which never refuses.
    */
   projectKey?: string | null;
+  /** Set when the early import was refused over a lost write lock, so nothing it
+      would have done is done: the suggestions it anchors lines with. */
+  refusedEarlyImport?: { fullPool: CrossLineSuggestion[] };
   /** DMP indices of segments the user chose to discard ("Do not place"). */
   discardedIndices?: number[];
 }
@@ -902,7 +908,11 @@ export default function DmpNewImportDialog({
   );
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [showBackConfirm, setShowBackConfirm] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Reopened after a refused import: why, which no instance on screen could say.
+  const [refusedBefore] = useState(
+    () => (useUIStore.getState().dialogData as { refusalNotice?: string }).refusalNotice ?? null,
+  );
+  const [error, setError] = useState<string | null>(refusedBefore);
   // F8: registers this dialog's footer height with the toast stack for as long
   // as the footer is mounted, so a lingering toast (e.g. the manual-placement
   // hint, which fires just before this dialog closes and can still be on
@@ -974,7 +984,9 @@ export default function DmpNewImportDialog({
   // Cache all cross-line suggestions from startup calculation
   const suggestionPoolRef = useRef<CrossLineSuggestion[]>([]);
   // Keep full pool (unfiltered) so buildBatchImport can find existing-target anchors
-  const fullPoolRef = useRef<CrossLineSuggestion[]>([]);
+  const fullPoolRef = useRef<CrossLineSuggestion[]>(saved?.refusedEarlyImport?.fullPool ?? []);
+  // Reopened after the early import was refused: the late import does its work.
+  const refusedEarlyImportRef = useRef(saved?.refusedEarlyImport !== undefined);
   const temporalDistanceCacheRef = useRef<Map<string, number>>(new Map());
   const temporalDistanceFetchedOriginsRef = useRef<Set<string>>(new Set());
 
@@ -1104,6 +1116,17 @@ export default function DmpNewImportDialog({
   const importProjectKeyRef = useRef<string | null>(
     saved?.projectKey ?? useProjectStore.getState().project?.created_at ?? null
   );
+  /** A failed `import_lines` in words, a lost write lock or read-only project
+      settled with the stores on the way (these calls bypass `executeCommand`). */
+  const importRefusalLine = useCallback((error: string | null | undefined): string | null => {
+    lastRefusalRef.current = claimWizardRefusal(
+      error,
+      projectSwitched(importProjectKeyRef.current, useProjectStore.getState().project?.created_at ?? null),
+    ) ?? error ?? null;
+    return lastRefusalRef.current;
+  }, []);
+  /** The last failure in words: a map placement reports it after this instance closed. */
+  const lastRefusalRef = useRef<string | null>(null);
   // Accumulate the import_receipt from each import_lines call (early/segment/
   // late/pending) into one #391 summary for the whole wizard run, keyed by
   // constant file-level provenance (source label/name/total lines) spread
@@ -1965,6 +1988,64 @@ export default function DmpNewImportDialog({
     );
   }, [dmpFile.lines, t]);
 
+  /** Everything a reopened wizard needs to go on from here. Reads refs only. */
+  const buildSavedState = useCallback((
+    queue: number[][],
+    anchor: { lineIndex: number; stationIndex: number },
+    directPlacements: DirectPlacement[],
+  ): SavedManualPlacingState => ({
+    connections: [...connectionsRef.current],
+    skippedIndices: Array.from(skippedIndicesRef.current),
+    segmentQueue: queue,
+    segmentAnchor: anchor,
+    directPlacements,
+    skippedSuggestions: Array.from(skippedSuggestionsRef.current.entries()),
+    segmentSkipCounts: Array.from(segmentSkipCountRef.current.entries()),
+    lineEdits: Array.from(lineEditsRef.current.entries()),
+    confirmedOverlaps: Array.from(confirmedOverlapsRef.current.entries()),
+    existingShotUpdates: [...existingShotUpdatesRef.current],
+    earlyImported: Array.from(earlyImportedRef.current.entries()),
+    discardedIndices: Array.from(discardedIndicesRef.current),
+    // Read live, not captured: the segment import that precedes the reopen
+    // (`importPlacedSegmentNow`) banks its receipt into this ref first, and
+    // this builder runs inside the placement callback, after it.
+    importedReceipts: [...importedReceiptsRef.current],
+    // Same liveness requirement, same call: that import also banks the
+    // line ids the reopened instance must complete with.
+    importedLineIds: [...importedLineIdsRef.current],
+    // Which project they mean. Ids alone are ambiguous across a switch.
+    projectKey: importProjectKeyRef.current,
+  }), []);
+
+  /**
+   * A refused import found the SpeleoDB write lock gone: its prompt takes this
+   * dialog's place, so hand it the wizard as it stands to come back to (#840 S9).
+   * A no-op after any other failure. `early` names the import before manual
+   * placing, whose skipped lines nobody has been asked about yet.
+   */
+  const dialogFilePathRef = useRef((useUIStore.getState().dialogData as Record<string, unknown>).filePath);
+  const carryAcrossLostLock = useCallback((step: 'anchor' | 'early' | 'late') => {
+    if (useSpeleoStore.getState().divergence !== 'reverify') return;
+    openDivergencePrompt({
+      dialog: 'dmp-import-new',
+      refusal: { refusalNotice: LOCK_LOST_NOTICE() },
+      data: {
+        dmpFile,
+        filePath: dialogFilePathRef.current,
+        selectionConfig,
+        zeroDatumConfig,
+        autoStartManualPlacement: false,
+        // Refused at the anchor, nothing has been done: it starts over.
+        ...(step === 'anchor' ? {} : {
+          savedManualPlacingState: {
+            ...buildSavedState([], { lineIndex: 0, stationIndex: 0 }, [...directPlacementsRef.current]),
+            ...(step === 'early' ? { refusedEarlyImport: { fullPool: fullPoolRef.current } } : {}),
+          },
+        }),
+      },
+    });
+  }, [buildSavedState, dmpFile, selectionConfig, zeroDatumConfig]);
+
   // Transition from suggesting phase: import reachable lines immediately (early import),
   // then enter manual_placing for unreachable segments, or complete if none.
   const transitionToPlacingOrManual = useCallback(async () => {
@@ -2033,7 +2114,8 @@ export default function DmpNewImportDialog({
           }, { purpose: 'import reachable lines (early import)' });
 
           if (!result.success) {
-            setError(result.error ?? 'Import failed');
+            setError(importRefusalLine(result.error) ?? 'Import failed');
+            carryAcrossLostLock('early');
             return;
           }
 
@@ -2137,7 +2219,8 @@ export default function DmpNewImportDialog({
         }
 
         if (!result.success) {
-          setError(result.error ?? 'Failed to import zero datum line');
+          setError(editRefusalNotice(result.error) ?? result.error ?? 'Failed to import zero datum line');
+          carryAcrossLostLock('anchor');
           return;
         }
 
@@ -2312,6 +2395,11 @@ export default function DmpNewImportDialog({
               existingShotUpdatesRef.current,
               pendingSet,
             );
+          } else if (isEditRefusalError(result.error)) {
+            // No later import would do better: say so rather than complete.
+            setError(importRefusalLine(result.error));
+            carryAcrossLostLock('late');
+            return;
           }
         }
       } catch (e) {
@@ -2366,7 +2454,7 @@ export default function DmpNewImportDialog({
           fullPoolRef.current,
           directPlacementsRef.current,
           earlyImportedRef.current,
-          undefined,
+          refusedEarlyImportRef.current ? skippedIndicesRef.current : undefined,
           resolvedTheme,
         ));
         reportEmptyLines(emptyLines);
@@ -2387,7 +2475,8 @@ export default function DmpNewImportDialog({
           }, { purpose: 'import remaining lines (late import)' });
 
           if (!result.success) {
-            setError(result.error ?? 'Late import failed');
+            setError(importRefusalLine(result.error) ?? 'Late import failed');
+            carryAcrossLostLock(refusedEarlyImportRef.current ? 'early' : 'late');
             return;
           }
 
@@ -2396,6 +2485,7 @@ export default function DmpNewImportDialog({
           }
           if (result.import_receipt) importedReceiptsRef.current.push(result.import_receipt);
 
+          refusedEarlyImportRef.current = false;
           await refreshProjectState();
           markSuccessfulDmpImportDirty();
           existingShotUpdatesRef.current = removeExistingShotUpdatesForLines(
@@ -3233,7 +3323,7 @@ export default function DmpNewImportDialog({
       }, { purpose: 'import placed segment lines' });
 
       if (!result.success) {
-        setError(result.error ?? 'Segment import failed');
+        setError(importRefusalLine(result.error) ?? 'Segment import failed');
         return false;
       }
 
@@ -3293,32 +3383,10 @@ export default function DmpNewImportDialog({
       zeroDatumConfig,
     };
 
-    const buildSavedState = (
-      queue: number[][],
-      anchor: { lineIndex: number; stationIndex: number },
-      directPlacements: DirectPlacement[],
-    ): SavedManualPlacingState => ({
-      connections: [...connectionsRef.current],
-      skippedIndices: Array.from(skippedIndicesRef.current),
-      segmentQueue: queue,
-      segmentAnchor: anchor,
-      directPlacements,
-      skippedSuggestions: Array.from(skippedSuggestionsRef.current.entries()),
-      segmentSkipCounts: Array.from(segmentSkipCountRef.current.entries()),
-      lineEdits: Array.from(lineEditsRef.current.entries()),
-      confirmedOverlaps: Array.from(confirmedOverlapsRef.current.entries()),
-      existingShotUpdates: [...existingShotUpdatesRef.current],
-      earlyImported: Array.from(earlyImportedRef.current.entries()),
-      discardedIndices: Array.from(discardedIndicesRef.current),
-      // Read live, not captured: the segment import that precedes the reopen
-      // (`importPlacedSegmentNow`) banks its receipt into this ref first, and
-      // this builder runs inside the placement callback, after it.
-      importedReceipts: [...importedReceiptsRef.current],
-      // Same liveness requirement, same call: that import also banks the
-      // line ids the reopened instance must complete with.
-      importedLineIds: [...importedLineIdsRef.current],
-      // Which project they mean. Ids alone are ambiguous across a switch.
-      projectKey: importProjectKeyRef.current,
+    const placementDialogData = (...state: Parameters<typeof buildSavedState>) => ({
+      ...reopenData,
+      autoStartManualPlacement: false,
+      savedManualPlacingState: buildSavedState(...state),
     });
 
     const openPlacementDialog = (
@@ -3327,11 +3395,7 @@ export default function DmpNewImportDialog({
       directPlacements: DirectPlacement[],
     ) => {
       setSource('dialog');
-      openDialog('dmp-import-new', {
-        ...reopenData,
-        autoStartManualPlacement: false,
-        savedManualPlacingState: buildSavedState(queue, anchor, directPlacements),
-      });
+      openDialog('dmp-import-new', placementDialogData(queue, anchor, directPlacements));
     };
 
     const startSegmentPlacement = (
@@ -3384,17 +3448,31 @@ export default function DmpNewImportDialog({
             directPlacementsRef.current = nextDirectPlacements;
 
             let segmentImported = false;
+            lastRefusalRef.current = null;
             setIsImporting(true);
             try {
               segmentImported = await importPlacedSegmentNow(segment, nextDirectPlacements);
             } catch (e) {
               console.error('[manualPlacement] Immediate segment import failed:', e);
-              setError(importErrorMessage(e));
+              lastRefusalRef.current = importErrorMessage(e);
             } finally {
               setIsImporting(false);
             }
             if (!segmentImported) {
-              openPlacementDialog(queue, anchor, directPlacements);
+              if (useSpeleoStore.getState().divergence === 'reverify') {
+                // The write lock is gone: SpeleoDB's prompt first, then this step.
+                openDivergencePrompt({
+                  dialog: 'dmp-import-new',
+                  data: placementDialogData(queue, anchor, directPlacements),
+                  refusal: { refusalNotice: LOCK_LOST_NOTICE() },
+                });
+                return;
+              }
+              setSource('dialog');
+              openDialog('dmp-import-new', {
+                ...placementDialogData(queue, anchor, directPlacements),
+                refusalNotice: lastRefusalRef.current ?? undefined,
+              });
               return;
             }
 
@@ -3600,7 +3678,7 @@ export default function DmpNewImportDialog({
             : []),
         ]);
         if (!result.success) {
-          setError(result.error ?? t('dialogs.dmpNewImport.removeImportedFailed'));
+          setError(editRefusalNotice(result.error) ?? result.error ?? t('dialogs.dmpNewImport.removeImportedFailed'));
           return false;
         }
 
@@ -3786,6 +3864,11 @@ export default function DmpNewImportDialog({
               · {t('dialogs.dmpNewImport.skipped', { count: skippedCount })}
             </span>
           )}
+          {/* Up here, not with the errors at the end of the scrolled form: the
+              user did nothing in this instance that would send them looking. */}
+          {refusedBefore && error === refusedBefore && (
+            <p className="mt-1 text-error" data-testid="wizard-refused-before">{refusedBefore}</p>
+          )}
         </div>
 
         {/* Body: side-by-side when showing suggestion, centered otherwise */}
@@ -3922,7 +4005,7 @@ export default function DmpNewImportDialog({
               </div>
 
               {/* Error */}
-              {error && (
+              {error && error !== refusedBefore && (
                 <div className="text-sm text-error" data-testid="wizard-error">
                   {error}
                 </div>
@@ -4114,7 +4197,7 @@ export default function DmpNewImportDialog({
               )}
 
               {/* Error */}
-              {error && (
+              {error && error !== refusedBefore && (
                 <div className="text-sm text-error" data-testid="wizard-error">
                   {error}
                 </div>

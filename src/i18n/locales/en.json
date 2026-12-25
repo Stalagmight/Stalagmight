@@ -3067,6 +3067,7 @@
     }
   },
   "editGate": {
+    "lockLostNotice": "The write lock on this project is no longer yours on SpeleoDB, so this change was not made.",
     "readOnlyNotice": "This project is open read-only - click Start editing to take the write lock.",
     "readOnlyFileNotice": "This project was made with a newer version of Stalagmight, so it is open read-only. Update Stalagmight to change it.",
     "readOnlyViewNotice": "Closures Computed View is read-only - switch to Raw Data View to edit.",
@@ -3849,6 +3850,8 @@
     "divergence": {
       "title": "Resolve SpeleoDB conflict",
       "description": "Your local changes and the version on SpeleoDB have diverged. Choose how to resolve it.",
+      "lockLost": "The write lock on this project is no longer yours on SpeleoDB, so editing stopped and your last change was not made. Everything before it is still in this copy. Choose how to go on.",
+      "workDropped": "The import you were placing was closed, because the survey it was being placed on was replaced. Import the file again to go on.",
       "keepLocal": {
         "label": "Keep my local version",
         "help": "Check SpeleoDB again and upload your version if nothing new has landed there. While SpeleoDB has a revision your copy does not contain, this comes back here: to keep your edits then, save them as an unmanaged file."
@@ -4092,7 +4095,7 @@
       "invalidAddress": "{{endpoint}} is not a server address Stalagmight can use. Enter the full address, starting with https:// (or http:// for a server on your own network)."
     },
     "banner": {
-      "pushUnconfirmed": "The upload could not be confirmed. Your changes are kept - click Done again to retry.",
+      "pushUnconfirmed": "SpeleoDB has not confirmed all of your changes. They are kept on this computer. Use Save Changes to upload them again.",
       "pushFailed": "Your changes were NOT uploaded and are still only on this computer. {{message}}",
       "retryPush": "Retry upload",
       "startEditingToRetry": "Start editing to upload",
@@ -4156,6 +4159,7 @@
     },
     "lockState": {
       "youAreEditing": "You are editing",
+      "checking": "Checking your access…",
       "beingEditedBy": "Currently being edited by {{email}}",
       "readyForEditing": "Ready for editing",
       "readOnly": "Read-only",
@@ -4326,6 +4330,7 @@
       "lockLostTitle": "Editing stopped",
       "lockLostReleased": "SpeleoDB no longer holds the write lock for your account: it was handed back elsewhere, for example by Stalagmight open on another computer with this account. This project is read-only now, and your changes are kept on this computer. Resume editing takes the lock again.",
       "lockLostTaken": "{{email}} holds the write lock now, so this project is read-only. Your changes are kept on this computer, and you can upload them once {{email}} has finished.",
+      "lockLostRetaken": "The write lock you were editing under was handed back elsewhere, and your account has taken a new one since, for example in Stalagmight open on another computer. This project is read-only here now, and your changes are kept on this computer. Resume editing edits it here too.",
       "lockLostPermission": "Your SpeleoDB access no longer allows editing this project, so it is read-only now. Your changes are kept on this computer.",
       "reloadLockReleased": "SpeleoDB no longer holds the write lock for your account: it was handed back elsewhere, for example by Stalagmight open on another computer with this account. The SpeleoDB version is open read-only. Resume editing takes the lock again.",
       "reloadLockTaken": "{{email}} holds the write lock now, so the SpeleoDB version is open read-only.",
@@ -4335,6 +4340,7 @@
       "failed": "The editing lock could not be acquired. This project is open read-only.",
       "reloadedNotEditing": "The SpeleoDB version is open, but editing did not start. Resume editing tries again.",
       "heldByYourAccount": "Your account already holds this project's write lock. It may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so the project opened read-only. Resume editing edits it here too.",
+      "heldByYourAccountRetry": "SpeleoDB says your own account holds this project's write lock, but editing did not start here. The lock may belong to Stalagmight open on another computer with this account. Resume editing tries again.",
       "heldByYourAccountKeepsChanges": "Your account already holds this project's write lock. It may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so the project opened read-only. Your changes are kept on this computer, and Resume editing edits it here too.",
       "continue": "Continue read-only"
     },
@@ -4412,8 +4418,9 @@
       "confirm": "Discard and close"
     },
     "account": {
-      "title": "Discard unsaved changes?",
-      "message": "Changing the account or server discards changes you have not saved yet, including unsaved form changes.",
+      "title": "You have unsaved changes",
+      "message": "\"{{name}}\" has changes you have not saved yet. If you continue, they are lost. Cancel leaves everything as it is.",
+      "messageCanSave": "\"{{name}}\" has changes you have not saved yet. Save them on this computer before you continue, or discard them. Cancel leaves everything as it is.",
       "confirm": "Discard changes"
     },
     "drafts": {
@@ -4421,6 +4428,7 @@
       "message": "You have not sent {{items}} to SpeleoDB yet. If you continue, it is lost.",
       "confirm": "Discard and continue",
       "alsoLost": "You have also not sent {{items}} to SpeleoDB yet. If you continue, it is lost, whichever you choose.",
+      "lostWithDiscard": "You have also not sent {{items}} to SpeleoDB yet. Discarding the changes discards that too.",
       "upload": "the description of your upload",
       "publish": "the SpeleoDB project form"
     },
@@ -4447,7 +4455,7 @@
       "uploadAndSwitch": "Upload and switch",
       "discardAndSignOut": "Discard and disconnect",
       "discardAndSwitch": "Discard and switch",
-      "keepFailed": "Your changes could not be saved on this computer, so they were not kept.",
+      "keepFailed": "Your changes could not be saved on this computer, so you are still connected.",
       "discardBody": "Your changes to \"{{name}}\" will be lost forever:",
       "lostUnsaved": "the changes you have not saved yet",
       "lostUnuploaded": "the changes saved on this computer that are not on SpeleoDB",
@@ -4455,8 +4463,8 @@
       "discardOthersKept": "Only this project is affected: the other projects keep their changes on this computer.",
       "discardFailed": "The changes to \"{{name}}\" could not be discarded.",
       "willRelease": "These projects will be handed back so others can edit them:",
-    "heldUnclaimedBody_one": "Your account holds the write lock on this project, and Stalagmight on this computer did not take it. It may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so disconnecting leaves it held. If that session is still editing, releasing the lock lets others change the project under it.",
-    "heldUnclaimedBody_other": "Your account holds the write lock on these {{count}} projects, and Stalagmight on this computer did not take them. Each may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so disconnecting leaves them held. If that session is still editing, releasing its lock lets others change the project under it.",
+    "heldUnclaimedBody_one": "Your account holds the write lock on this project, and Stalagmight on this computer did not take it. It may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so disconnecting leaves it held unless you tick Release anyway. If that session is still editing, releasing the lock lets others change the project under it.",
+    "heldUnclaimedBody_other": "Your account holds the write lock on these {{count}} projects, and Stalagmight on this computer did not take them. Each may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so disconnecting leaves them held unless you tick Release anyway. If that session is still editing, releasing its lock lets others change the project under it.",
       "signOut": "Disconnect",
       "switch": "Switch account",
       "releasing": "Handing projects back to SpeleoDB…",
@@ -4466,6 +4474,9 @@
       "signOutAnywayHint": "If you disconnect anyway, these projects stay reserved for you, and nobody else can edit them until you connect again and hand them back.",
       "retry": "Try again",
       "signOutAnyway": "Disconnect anyway",
+      "handedBack": "Already handed back to SpeleoDB: {{names}}. If you stay connected, use Resume editing to edit them again.",
+      "stayConnected": "Stay connected",
+      "stoppedHalfway": "The open project changed meanwhile, so the account was not changed. Projects may already have been handed back to SpeleoDB.",
       "unnamed": "Unnamed project"
     }
   },

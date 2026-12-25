@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 vi.mock('../../../utils/ipc', () => ({ invokeIpc: vi.fn(), getErrorMessage: String }));
 import { SpeleoWorkspaceHeader } from '../SpeleoWorkspaceHeader';
 import { useProjectStore } from '../../../store/projectStore';
@@ -33,6 +33,12 @@ describe('SpeleoDB workspace lock-state copy', () => {
     expect(lockLine({ lockHolder: 'ME@example.com' }))
       .toHaveTextContent(/^Read-only - your account holds the write lock$/);
   });
+  it('never says "Ready for editing" after a refusal that named nobody (#840 S3)', () => {
+    expect(lockLine({ lockedByOther: true })).toHaveTextContent(/^Currently being edited by someone else$/);
+  });
+  it('a server error in place of the status does not say the lock is free', () => {
+    expect(lockLine({ remoteState: 'unknown', serverError: { message: 'Synthetic 503' } as never })).toHaveTextContent(/^Read-only$/);
+  });
   it('says "Ready for editing" when the lock is free and we may take it', () => {
     expect(lockLine({})).toHaveTextContent(/^Ready for editing$/);
   });
@@ -61,6 +67,36 @@ describe('SpeleoDB workspace lock-state copy', () => {
 // reads no lock holder. While the connection is unavailable the line says it is
 // offline and what the last sign-in or lock scan saw.
 describe('SpeleoDB workspace lock-state copy, offline', () => {
+  // A refusal is newer than the last scan, which may still say the lock was free.
+  it.each([
+    [{ lockHolder: 'editor@example.com', lockedByOther: true }, 'Offline - editor@example.com was editing when last checked'],
+    [{ lockHolder: 'ME@example.com' }, 'Offline - your account held the lock when last checked'],
+    [{ lockedByOther: true }, 'Offline - someone else was editing when last checked'],
+  ])('what a refusal said comes before the last scan: %j', (link, text) => {
+    useSpeleoStore.setState({ remoteProjectId: 'p1', remoteLocks: { p1: null } });
+    expect(lockLine({ remoteState: 'unknown', ...link }).textContent).toBe(text);
+  });
+
+  // #840 S6: a new account starts with nothing known. While its first answer is on
+  // its way the tab says it is checking; "offline" is only said once it did not come.
+  it('says it is checking until the first answer for this account', () => {
+    useSpeleoStore.setState({ statusRefreshCount: 1, remoteLocks: {} });
+    const { rerender } = render(<SpeleoWorkspaceHeader link={{ ...LINK, remoteState: 'unknown', permission: null }} />);
+    const header = screen.getByTestId('speleodb-workspace-project-header');
+    expect(header).toHaveTextContent('Checking your access');
+    expect(header).toHaveTextContent('Connecting to SpeleoDB');
+    // The same account back again: its access is remembered, its lock is not.
+    rerender(<SpeleoWorkspaceHeader link={{ ...LINK, remoteState: 'unknown' }} />);
+    expect(header).toHaveTextContent('Checking your access');
+    // What is known keeps its own words.
+    rerender(<SpeleoWorkspaceHeader link={{ ...LINK, remoteState: 'unknown', editState: 'editing' }} />);
+    expect(header).toHaveTextContent('You are editing');
+    rerender(<SpeleoWorkspaceHeader link={{ ...LINK, remoteState: 'unknown', permission: 'READ_ONLY' }} />);
+    expect(header).toHaveTextContent('your SpeleoDB access does not allow editing');
+    act(() => useSpeleoStore.setState({ statusRefreshCount: 0 }));
+    rerender(<SpeleoWorkspaceHeader link={{ ...LINK, remoteState: 'unknown', permission: null }} />);
+    expect(header).toHaveTextContent('Connection unavailable');
+  });
   it.each([
     [null, 'Offline - the lock was free when last checked'],
     ['editor@example.com', 'Offline - editor@example.com was editing when last checked'],

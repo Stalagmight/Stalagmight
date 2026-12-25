@@ -117,6 +117,9 @@ export function resetSpeleoExitPromptForTests(): void {
  */
 export type ExitCloseOutcome = { ok: true; warning?: string } | { ok: false; error: string; handedOff?: boolean };
 
+/** How {@link saveBeforeLeaving} ended; `handedOff` as in {@link ExitCloseOutcome}. */
+export type ExitSaveOutcome = { ok: true } | { ok: false; error: string; handedOff?: boolean };
+
 async function closeWith(opts: { releaseLock?: boolean; discardLocal?: DiscardAnswer }): Promise<ExitCloseOutcome> {
   let result;
   try {
@@ -137,38 +140,50 @@ async function closeWith(opts: { releaseLock?: boolean; discardLocal?: DiscardAn
 }
 
 /**
+ * Put the open project's unsaved changes on disk before a way out goes on ("Keep
+ * the lock", the sign-out's "Keep on this computer"). Unsaved means the
+ * frontend's edits or the backend's own (a 0.6.0 copy's SpeleoDB bookkeeping),
+ * asked as every exit asks. A project that moved during the ask is not the one
+ * the answer was for: nothing is saved.
+ *
+ * `handedOff`: the save raised a dialog of its own (the save prompt for a file
+ * another program changed, the folder-access guidance). That dialog decides now,
+ * so the way out must step aside for it rather than wait on top of it.
+ */
+export async function saveBeforeLeaving(): Promise<ExitSaveOutcome> {
+  const asked = await askOpenProjectUnsaved();
+  if (!asked.stillOpen) return { ok: false, error: i18n.t('speleoExitPrompt.errors.projectChanged') };
+  if (!asked.unsaved) return { ok: true };
+  const shownBefore = useUIStore.getState().activeDialog;
+  let saved;
+  try {
+    saved = await useProjectStore.getState().saveProject();
+  } catch (error) {
+    return { ok: false, error: getErrorMessage(error, i18n.t('speleoExitPrompt.errors.saveFailed')) };
+  }
+  if (saved?.success) return { ok: true };
+  if (!saved?.error) return { ok: false, error: i18n.t('speleoExitPrompt.errors.saveFailed') };
+  // Another program changed the copy since it was opened: the save prompt
+  // decides which version to keep (plan 6.5), as Ctrl+S would. The exit
+  // steps aside for it; the user leaves again once it is settled.
+  if (classifySaveError(saved.error) === 'externally-modified') {
+    useUIStore.getState().openDialog('save-conflict', { error: saved.error });
+    return { ok: false, error: saveFailureLine(saved.error), handedOff: true };
+  }
+  const shown = useUIStore.getState().activeDialog;
+  const handedOff = !!shown && shown !== shownBefore;
+  return { ok: false, error: saveFailureLine(saved.error), ...(handedOff ? { handedOff } : {}) };
+}
+
+/**
  * "Keep the lock": put any unsaved changes on disk first - keeping the lock is
  * pointless if the work it protects is lost - then close WITHOUT releasing. The
  * next open finds the copy sitting on the server tip and resumes editing under
- * the same lock, with no prompt (`speleodb_local_fast_forward_open`). Unsaved
- * means the frontend's edits or the backend's own (a 0.6.0 copy's SpeleoDB
- * bookkeeping), asked as every exit asks. A project that moved during the ask
- * is not the one the answer was for: nothing is saved or closed.
+ * the same lock, with no prompt (`speleodb_local_fast_forward_open`).
  */
 export async function closeKeepingLock(): Promise<ExitCloseOutcome> {
-  const store = useProjectStore.getState();
-  const asked = await askOpenProjectUnsaved();
-  if (!asked.stillOpen) return { ok: false, error: i18n.t('speleoExitPrompt.errors.projectChanged') };
-  if (asked.unsaved) {
-    let saved;
-    try {
-      saved = await store.saveProject();
-    } catch (error) {
-      return { ok: false, error: getErrorMessage(error, i18n.t('speleoExitPrompt.errors.saveFailed')) };
-    }
-    if (!saved?.success) {
-      if (!saved?.error) return { ok: false, error: i18n.t('speleoExitPrompt.errors.saveFailed') };
-      // Another program changed the copy since it was opened: the save prompt
-      // decides which version to keep (plan 6.5), as Ctrl+S would. The exit
-      // steps aside for it; the user leaves again once it is settled.
-      if (classifySaveError(saved.error) === 'externally-modified') {
-        useUIStore.getState().openDialog('save-conflict', { error: saved.error });
-        return { ok: false, error: saveFailureLine(saved.error), handedOff: true };
-      }
-      return { ok: false, error: saveFailureLine(saved.error) };
-    }
-  }
-  return closeWith({ releaseLock: false });
+  const saved = await saveBeforeLeaving();
+  return saved.ok ? closeWith({ releaseLock: false }) : saved;
 }
 
 /**

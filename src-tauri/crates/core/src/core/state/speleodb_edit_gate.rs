@@ -30,7 +30,8 @@
 //!   ([`AppState::speleodb_commit_open_gate`]); it cannot conjure one.
 //! - SHUT: [`AppState::speleodb_shut_edit_gate`] (unbind, keep the claim as the
 //!   pointer a later release needs), or removing the claim
-//!   (`speleodb_forget_lock_acquired_for` and every release built on it). Every
+//!   (`speleodb_forget_lock_acquired_for` and every release built on it, and
+//!   `speleodb_settle_lock_watch` once SpeleoDB confirms the lock gone). Every
 //!   session boundary - close, open, create, logout, login, a 401 drop - moves the
 //!   generation on, so a binding never outlives the session it was made in and
 //!   none of them has to remember to shut anything.
@@ -222,6 +223,8 @@ impl AppState {
             session.acquired_by_this_flow = Some(claim.clone());
         }
         session.locks_acquired_here.push(claim);
+        self.speleodb_lock_lost_in
+            .store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
         drop(session);
         // Opening the gate also drops any pending #202 lock re-verify: it was
         // started under an edit session that has ended, and whatever it finds
@@ -235,8 +238,9 @@ impl AppState {
     }
 
     /// SHUT the edit gate, keeping every claim as the pointer a later
-    /// holder-checked release needs: lost or unverifiable ownership, a release
-    /// that ends the session. (Not Take remote: it keeps the lock and the
+    /// holder-checked release needs: a lost permission, unverifiable ownership, a
+    /// release that ends the session. A lock SpeleoDB CONFIRMS gone is not one of
+    /// them: that ends the claim itself (`speleodb_lock_loss`). (Not Take remote: it keeps the lock and the
     /// session, see `speleodb_take_remote`.)
     pub(super) fn speleodb_shut_edit_gate(&self) {
         self.speleodb
@@ -295,6 +299,7 @@ impl AppState {
 
     /// Whether the signed-in account's claim on `project_id` is deliberately kept
     /// (see `LockClaim::kept`).
+    #[cfg(test)]
     pub(super) fn speleodb_claim_is_kept(&self, project_id: &str) -> bool {
         self.speleodb_session_lock().is_ok_and(|session| {
             session.locks_acquired_here.iter().any(|claim| {

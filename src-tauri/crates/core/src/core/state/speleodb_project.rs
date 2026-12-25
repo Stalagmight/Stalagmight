@@ -264,6 +264,7 @@ impl AppState {
         let created = self
             .speleodb_handle_auth(
                 Endpoint::CreateProject,
+                (&endpoint, &token),
                 client::create_project_with(&endpoint, &token, insecure_http, &payload),
             )
             .map_err(|e| dto_for_error(Endpoint::CreateProject, &e))?;
@@ -349,6 +350,7 @@ impl AppState {
         let mut upload_format_refused = None;
         match self.speleodb_handle_auth(
             Endpoint::Acquire,
+            (&endpoint, &token),
             client::acquire_lock(&endpoint, &token, insecure_http, &project_id),
         ) {
             Ok(_) => {
@@ -372,6 +374,7 @@ impl AppState {
                         email,
                         insecure_http,
                         project_id: project_id.clone(),
+                        claim: None,
                     },
                 );
                 undo_history_omitted = publish_undo_history_omitted(&upload);

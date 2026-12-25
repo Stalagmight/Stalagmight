@@ -119,6 +119,11 @@ input refused, a newer version refused, a newer feature opened read-only, a
 legacy revision migrated in memory), the push serialization (no `local`, no
 redo, undo only in Full mode, cut at the watermark and to the 5 MiB limit),
 revision fencing and lock-ownership races.
+`edit_admission_tests` runs every mutation entry point from the same two starting
+states, a finished lock check that found the lock gone and an interval that ran
+out, against a loopback server that counts requests; the compiler holds a new
+recorded edit to the check, and a name scan (`every_public_mutation_method_is_enumerated`)
+holds the usual unrecorded names to the table.
 Credential-file tests cover malformed/unreadable input without resetting general
 preferences, preservation during unrelated saves, rollback after a failed settings
 write, owner-only permissions and token-safe diagnostics. Native installation tests
@@ -142,6 +147,23 @@ stands a release down, whoever is signed in.
 TELEMETRY_ENDPOINT=http://localhost/dummy cargo test --manifest-path src-tauri/Cargo.toml \
   -p stalagmight-core --lib speleodb_foreign_claim_tests
 ```
+
+### A change of account (#840 S6)
+
+`speleodb_account_switch_tests` signs two accounts in to one loopback server that knows
+them by token and can hold one account's reply until the other has signed in. It pins
+that a late 401 (and a 403 the whoami calls a dead token) for the first account leaves
+the second one's session and saved token alone, that a 401 for the live token still
+ends its session, and that the collaborator cache is dropped by another account, a
+sign-out or a re-read settings file but kept by the same account. The frontend half is
+`speleoStore.accountChange.test.ts` (what each kind of sign-in clears and keeps, late
+status / listing / release replies) and `e2e-playwright/speleodb-account-change.spec.ts`
+(Disconnect then Connect, and a sign-in over a live edit session, with the new
+account's replies held back).
+
+By hand: connect as A, open a project A may edit, disconnect, stop the network, connect
+as B (or hold B's replies in a proxy). The SpeleoDB tab must not offer "Resume editing"
+and Home must not list A's projects.
 
 ### Version 2 uploads and the server prerequisite
 
@@ -233,6 +255,20 @@ next open of that project shows "SpeleoDB is unreachable. Opened the last downlo
 copy; it may be out of date." and the copy opens read-only. Never do this against a
 shared or real SpeleoDB server.
 
+### One server, several spellings
+
+Which addresses name one server is a rule of its own ([SpeleoDB.md](SpeleoDB.md),
+Server identity). `speleodb/auth.rs` and `src/utils/__tests__/speleoEndpoint.test.ts`
+run the same table of spellings; change both together.
+`speleodb_offline_open_tests.rs` opens a copy linked under each spelling offline, and
+refuses the copy of another scheme, host, port or path.
+`speleodb_server_identity_tests.rs` covers the release consent, the BASE digest and
+the source check that no comparison uses the text.
+
+By hand, on the proxy above: sign in to `http://localhost:<port>/`, open a project,
+disconnect, sign in to `http://localhost:<port>` (no slash), then lose the replies.
+Opening the project opens the downloaded copy.
+
 ### Un-uploaded work is decided by content
 
 An edit marks the copy un-uploaded at once; the edit itself reaches the file
@@ -299,6 +335,25 @@ test account in two app instances (two machines, or two config and cache roots),
 open the same project in both, upload from one, then upload from the other: the
 second shows the conflict prompt and SpeleoDB's history gains nothing.
 
+An upload that never reached the server must leave nothing behind (#840 S8). The
+same suite stops the loopback server between the push's last read and its upload, so
+the upload's connection is refused, then brings it back on the same port:
+`an_upload_that_was_never_sent_is_no_licence_to_adopt_an_identical_looking_revision`
+(the other session pushes with the same description meanwhile: the status and the
+retry report the conflict),
+`a_retry_after_an_upload_that_was_never_sent_just_uploads`,
+`an_upload_that_was_never_sent_keeps_an_earlier_one_that_may_have_landed`,
+`attempts_that_sent_nothing_never_push_out_one_that_may_have_landed` and
+`only_an_upload_proven_to_have_landed_nothing_is_taken_back` (every outcome). The
+proof itself is pinned through the real client in
+`speleodb/client/tests/transport_causes.rs`: a refused connection, an unresolved name,
+a failed TLS handshake and a timeout while connecting sent nothing; a lost reply and a
+timeout waiting for one may have. By hand: with two sessions as above, put a
+forwarding proxy you control in front of one of them, make it close its listener
+before answering the project read that follows the revisions read of a Save Changes,
+and that upload is refused. Upload from the other session with the same description,
+bring the proxy back and retry: the conflict prompt opens.
+
 ### Where the sync fixes meet
 
 The F1, F2, F4 and R3 fixes above each have their suite;
@@ -310,7 +365,9 @@ lose its replies: an offline open of a copy whose mark is stale opens it clean,
 a saved edit still marked (`an_offline_open_decides_un_uploaded_work_by_content`);
 an edit taken back after an upload whose answer was lost is still uploaded, on
 top of our own revision, because every upload drops the BASE digest
-(`an_edit_taken_back_after_an_unconfirmed_upload_is_still_uploaded`); a stale
+(`an_edit_taken_back_after_an_unconfirmed_upload_is_still_uploaded`), while one
+that certainly landed nothing puts the digest back
+(`an_edit_taken_back_after_an_upload_that_landed_nothing_is_clean`); a stale
 mark is no conflict when another session of the account pushed
 (`a_stale_mark_is_no_conflict_when_another_session_of_the_account_pushed`); an
 exit upload refused for another session's revision keeps the lock through the
@@ -350,6 +407,11 @@ UI regression coverage must include:
   its lock silently. Signing out offers Upload and disconnect, Keep on this
   computer (the copy is kept, the lock handed back) or Discard (confirmed) for the
   open project's work; other copies with changes are always kept on this computer.
+- Signing out or switching accounts sends no release, upload or discard before its
+  last cancellable question is answered: cancel the unsaved-changes or unsent-input
+  question after answering the sign-out dialog and check on the server that every
+  lock is still held (`accountChange.test.tsx`, and "Cancel in the last question" in
+  `speleodb-exit-prompt.spec.ts`). A wrong password on a switch releases nothing.
 - Quitting while an upload, acquire, download or exit-prompt action is in flight
   waits for it with a toast and a waiting prompt (Keep Stalagmight open / Quit
   now behind a warning), then quits.

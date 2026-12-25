@@ -43,6 +43,21 @@ const status = (o: Partial<SpeleoLinkStatus> = {}): SpeleoLinkStatus => ({
 /** What a status says once the lock is back on SpeleoDB: no holder, editing off. */
 const RELEASED = status({ edit_enabled: false, lock_holder: null });
 
+/** #840 S6: the bound gives up on a slow release, the switch goes on, and the
+    release lands later - for an account that is gone. */
+it('a sign-out release that lands after the switch does not end the next account\'s edit session', async () => {
+  let land!: () => void;
+  routes.speleodb_release_lock = () => new Promise((resolve) => { land = () => resolve(null); });
+  const project = { summary: { id: 'p1' } as never, holdsLock: true, claimedHere: true, lastEditAt: null };
+  const releasing = releaseSignOutLocks([project]);
+  await flush();
+  useSpeleoStore.getState().setSessionFromLogin({ user_email: 'second@example.com', endpoint: 'https://speleodb.example' });
+  useSpeleoStore.setState((s) => ({ remoteProjectId: 'p1', link: { ...s.link!, editState: 'editing' } }));
+  land();
+  await releasing;
+  expect(useSpeleoStore.getState().link?.editState).toBe('editing');
+});
+
 type Routes = Record<string, (args?: Record<string, unknown>) => unknown>;
 let routes: Routes;
 /** The first status refresh waits; whoever calls `answerStatus` replies to it. */
@@ -268,15 +283,18 @@ describe('a release this session starts is never "Editing stopped"', () => {
       // Counted as failed at the bound: the dialog offers Try again.
       expect((await pending).map((p) => p.summary.id)).toEqual(['p1']);
       // A refresh while the release is still running...
+      const replies: Array<(status: SpeleoLinkStatus) => void> = [];
       routes.speleodb_link_status = () => {
         statusCalls += 1;
-        return new Promise<SpeleoLinkStatus>((resolve) => { answerStatus = resolve; });
+        return new Promise<SpeleoLinkStatus>((resolve) => { replies.push(resolve); });
       };
       const during = useSpeleoStore.getState().refreshLinkStatus();
-      // ...and the release lands late; the refresh's reply comes after it.
+      // ...and the release lands late; the refresh's reply comes after it. With no
+      // sign-out left to show it, the landing reads the link again itself.
       land();
       await vi.advanceTimersByTimeAsync(0);
-      answerStatus?.(RELEASED);
+      expect(replies).toHaveLength(2);
+      for (const reply of replies) reply(RELEASED);
       await during;
       expect(notice()).toBeNull();
       // And a refresh after it has no edit session to lose.

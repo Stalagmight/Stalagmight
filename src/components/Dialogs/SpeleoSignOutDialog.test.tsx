@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const doneMock = vi.hoisted(() => vi.fn());
@@ -14,7 +14,7 @@ import SpeleoSignOutDialog from './SpeleoSignOutDialog';
 import { useProjectStore } from '../../store/projectStore';
 import { useSpeleoStore, type SpeleoLinkState } from '../../store/speleoStore';
 import { useUIStore } from '../../store/uiStore';
-import { useSpeleoSignOut, type SignOutProject, type SignOutSurvey } from '../../utils/speleoSignOut';
+import { useSpeleoSignOut, type CommitSignOut, type SignOutProject, type SignOutSurvey } from '../../utils/speleoSignOut';
 import type { SpeleoProjectSummary } from '../../types/ipc.generated';
 
 const ME = 'diver@example.com';
@@ -31,11 +31,13 @@ const link = (o: Partial<SpeleoLinkState> = {}): SpeleoLinkState => ({
 
 let closeProject: ReturnType<typeof vi.fn>;
 let released: string[];
+/** The questions still to ask, as `utils/accountChange` runs them: none here, so it only saves. */
+let commit: ReturnType<typeof vi.fn<CommitSignOut>>;
 
 /** Open the dialog the way `guardSpeleoSignOut` does; resolves with its answer. */
 function show(survey: SignOutSurvey | null, kind: 'signOut' | 'switch' = 'signOut', error: string | null = null): Promise<boolean> {
   const answer = new Promise<boolean>((resolve) => {
-    useSpeleoSignOut.setState({ request: { id: Math.random(), kind, survey, error, settle: (go) => {
+    useSpeleoSignOut.setState({ request: { id: Math.random(), kind, survey, error, commit, settle: (go) => {
       useSpeleoSignOut.setState({ request: null });
       resolve(go);
     } } });
@@ -46,6 +48,7 @@ function show(survey: SignOutSurvey | null, kind: 'signOut' | 'switch' = 'signOu
 
 beforeEach(() => {
   released = [];
+  commit = vi.fn<CommitSignOut>(async ({ save }) => !save || save());
   doneMock.mockReset().mockImplementation(async () => {
     useSpeleoStore.setState({ link: link({ editState: 'read-only', hasUnpushedEdits: false }) });
     return { kind: 'released' };
@@ -67,6 +70,7 @@ beforeEach(() => {
     link: link(), remoteProjectId: 'open', banner: null,
   });
   useSpeleoSignOut.setState({ request: null });
+  useUIStore.setState({ activeDialog: 'settings', dialogData: {} });
 });
 
 /**
@@ -109,7 +113,8 @@ describe('SpeleoSignOutDialog', () => {
     expect(section).toHaveTextContent('Stalagmight on this computer did not take it');
     expect(section).toHaveTextContent('another computer with this account');
     expect(section).toHaveTextContent('disconnecting leaves it held');
-    expect(screen.getByTestId('speleodb-signout-release-anyway-shared')).toHaveTextContent('Release anyway');
+    expect(section).toHaveTextContent('Release anyway');
+    expect(screen.getByRole('checkbox', { name: 'Release the write lock on Cave shared anyway' })).not.toBeChecked();
     expect(screen.getByTestId('speleodb-signout-releasable')).toHaveTextContent('Cave mine');
     expect(screen.getByTestId('speleodb-signout-releasable')).not.toHaveTextContent('Cave shared');
     // Cancel is the initial focus, never a row's Release anyway.
@@ -120,7 +125,8 @@ describe('SpeleoSignOutDialog', () => {
     expect(released).toEqual(['mine']);
   });
 
-  it('Release anyway hands back that one lock, and Disconnect goes on', async () => {
+  // #840 S5: the button used to release at once, so Cancel after it came too late.
+  it('Release anyway is part of the answer: nothing is sent until Disconnect', async () => {
     const answer = show({
       openProject: null, releasable: [], unuploaded: [],
       heldUnclaimed: [{ ...entry('shared'), claimedHere: false }, { ...entry('other'), claimedHere: false }],
@@ -128,9 +134,9 @@ describe('SpeleoSignOutDialog', () => {
     // Nothing of this computer's to hand back: the "hands back every project" line is not said.
     expect(screen.getByTestId('speleodb-signout-dialog')).not.toHaveTextContent('hands back every project');
     await userEvent.click(screen.getByTestId('speleodb-signout-release-anyway-shared'));
-    await vi.waitFor(() => expect(screen.queryByTestId('speleodb-signout-unclaimed-shared')).toBeNull());
-    expect(released).toEqual(['shared']);
-    expect(screen.getByTestId('speleodb-signout-unclaimed-other')).toBeInTheDocument();
+    expect(screen.getByTestId('speleodb-signout-release-anyway-shared')).toBeChecked();
+    expect(screen.getByTestId('speleodb-signout-release-anyway-other')).not.toBeChecked();
+    expect(released).toEqual([]);
     await userEvent.click(screen.getByTestId('speleodb-signout-go'));
     expect(await answer).toBe(true);
     expect(released).toEqual(['shared']);
@@ -481,6 +487,236 @@ describe('SpeleoSignOutDialog', () => {
     const answer = show({ openProject: entry('open'), releasable: [entry('a')], unuploaded: [], heldUnclaimed: [] });
     await userEvent.keyboard('{Escape}');
     expect(await answer).toBe(false);
+    expect(released).toEqual([]);
+  });
+
+  // #840 S5: every question that offers Cancel comes before the first one-way step.
+  describe('collects the answer before acting', () => {
+    const full = (): SignOutSurvey => ({
+      openProject: entry('open'), releasable: [entry('a')], unuploaded: [entry('x')],
+      heldUnclaimed: [{ ...entry('shared'), claimedHere: false }],
+    });
+    const nothingDone = () => {
+      expect(released).toEqual([]);
+      expect(doneMock).not.toHaveBeenCalled();
+      expect(closeProject).not.toHaveBeenCalled();
+    };
+    const answers: Array<[string, { openAnswered: boolean; closesProject: boolean }, () => Promise<void>]> = [
+      ['Keep', { openAnswered: true, closesProject: false }, async () => {
+        await userEvent.click(screen.getByTestId('speleodb-signout-open-keep'));
+      }],
+      ['Upload', { openAnswered: true, closesProject: false }, async () => {
+        await userEvent.click(screen.getByTestId('speleodb-signout-open-upload'));
+        await userEvent.type(screen.getByTestId('speleodb-signout-message'), 'm');
+        await userEvent.click(screen.getByTestId('speleodb-signout-open-upload-confirm'));
+      }],
+      ['Discard', { openAnswered: true, closesProject: true }, async () => {
+        await userEvent.click(screen.getByTestId('speleodb-signout-open-discard'));
+        await userEvent.click(screen.getByTestId('speleodb-signout-open-discard-confirm'));
+      }],
+    ];
+
+    it.each(answers)('%s: a Cancel in the last question leaves every lock and all work', async (_name, expected, press) => {
+      commit.mockResolvedValue(false);
+      const answer = show(full());
+      await userEvent.click(screen.getByTestId('speleodb-signout-release-anyway-shared'));
+      await press();
+      expect(await answer).toBe(false);
+      expect(commit).toHaveBeenCalledOnce();
+      expect(commit).toHaveBeenCalledWith(expect.objectContaining(expected));
+      nothingDone();
+    });
+
+    it.each(answers)('%s: nothing runs while the last question is still open', async (_name, _expected, press) => {
+      let decide!: (go: boolean) => void;
+      commit.mockImplementation(() => new Promise((resolve) => { decide = resolve; }));
+      const answer = show(full());
+      await press();
+      nothingDone();
+      expect(screen.getAllByRole('button').filter((b) => screen.getByTestId('speleodb-signout-footer').contains(b))
+        .every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+      decide(true);
+      expect(await answer).toBe(true);
+    });
+
+    it('"Disconnect anyway" after a failed check still asks what is left', async () => {
+      commit.mockResolvedValue(false);
+      const answer = show(null);
+      await userEvent.click(screen.getByTestId('speleodb-signout-anyway'));
+      expect(await answer).toBe(false);
+      expect(commit).toHaveBeenCalledWith(expect.objectContaining({ openAnswered: false }));
+    });
+
+    it('questions that throw leave the dialog usable, with the reason', async () => {
+      commit.mockRejectedValueOnce(new Error('Synthetic question failure'));
+      void show(full());
+      await userEvent.click(screen.getByTestId('speleodb-signout-open-keep'));
+      expect(await screen.findByTestId('speleodb-signout-error')).toHaveTextContent('Synthetic question failure');
+      expect(screen.getByTestId('speleodb-signout-cancel')).toBeEnabled();
+      nothingDone();
+    });
+  });
+
+  it('a re-check whose questions throw does not leave the dialog busy for good', async () => {
+    commit.mockRejectedValueOnce(new Error('Synthetic question failure'));
+    void show(null);
+    await userEvent.click(screen.getByTestId('speleodb-signout-retry'));
+    expect(await screen.findByTestId('speleodb-signout-error')).toHaveTextContent('Synthetic question failure');
+    expect(screen.getByTestId('speleodb-signout-cancel')).toBeEnabled();
+  });
+
+  it('a session that ended behind the dialog discards nothing for it', async () => {
+    invokeIpcMock.mockImplementation(async (command: string) => {
+      if (command === 'speleodb_release_lock') throw new Error('Synthetic offline');
+      return null;
+    });
+    const answer = show({ openProject: entry('open'), releasable: [entry('b')], unuploaded: [], heldUnclaimed: [] });
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard'));
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard-confirm'));
+    const anyway = await screen.findByTestId('speleodb-signout-anyway');
+    act(() => useSpeleoStore.setState((s) => ({ sessionGeneration: s.sessionGeneration + 1 })));
+    await userEvent.click(anyway);
+    expect(await answer).toBe(false);
+    expect(closeProject).not.toHaveBeenCalled();
+  });
+
+  // The backend's own unsaved changes (`isDirty` false): Keep handed the lock back
+  // over them and left them to a later question that offered Cancel.
+  it('Keep saves changes only the backend knows of, before any lock goes back', async () => {
+    const order: string[] = [];
+    const saveProject = vi.fn(async () => { order.push('save'); return ok; });
+    useProjectStore.setState({ isDirty: false, saveProject } as never);
+    invokeIpcMock.mockImplementation(async (command: string) => {
+      if (command === 'has_unsaved_changes') return true;
+      if (command === 'speleodb_release_lock') order.push('release');
+      return null;
+    });
+    const answer = show({ openProject: entry('open'), releasable: [], unuploaded: [], heldUnclaimed: [] });
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-keep'));
+    expect(await answer).toBe(true);
+    expect(order).toEqual(['save', 'release']);
+  });
+
+  it('Keep steps aside for the save prompt when another program changed the file', async () => {
+    const openDialog = vi.fn();
+    useUIStore.setState({ openDialog: openDialog as never });
+    const saveProject = vi.fn(async () => ({ success: false, error: 'EXTERNALLY_MODIFIED: synthetic' }));
+    useProjectStore.setState({ isDirty: true, saveProject } as never);
+    const answer = show({ openProject: entry('open'), releasable: [entry('a')], unuploaded: [], heldUnclaimed: [] });
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-keep'));
+    expect(await answer).toBe(false);
+    expect(openDialog).toHaveBeenCalledWith('save-conflict', { error: 'EXTERNALLY_MODIFIED: synthetic' });
+    expect(released).toEqual([]);
+  });
+
+  it('the discard runs last: a lock that cannot go back leaves the work, and staying keeps it', async () => {
+    invokeIpcMock.mockImplementation(async (command: string, args: { projectId: string }) => {
+      if (command !== 'speleodb_release_lock') return null;
+      if (args.projectId === 'b') throw new Error('Synthetic offline');
+      released.push(args.projectId);
+      return null;
+    });
+    const answer = show({ openProject: entry('open'), releasable: [entry('a'), entry('b')], unuploaded: [], heldUnclaimed: [] });
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard'));
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard-confirm'));
+    expect(await screen.findByTestId('speleodb-signout-release-failed')).toHaveTextContent('Cave b');
+    expect(closeProject).not.toHaveBeenCalled();
+    // What cannot be taken back is said, and the way out no longer reads as an undo.
+    expect(screen.getByTestId('speleodb-signout-handed-back')).toHaveTextContent('Cave a');
+    expect(screen.getByTestId('speleodb-signout-cancel')).toHaveTextContent('Stay connected');
+    await userEvent.click(screen.getByTestId('speleodb-signout-cancel'));
+    expect(await answer).toBe(false);
+    expect(closeProject).not.toHaveBeenCalled();
+  });
+
+  it('"Disconnect anyway" still carries out the confirmed discard', async () => {
+    invokeIpcMock.mockImplementation(async (command: string) => {
+      if (command === 'speleodb_release_lock') throw new Error('Synthetic offline');
+      return null;
+    });
+    const answer = show({ openProject: entry('open'), releasable: [entry('b')], unuploaded: [], heldUnclaimed: [] });
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard'));
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard-confirm'));
+    await userEvent.click(await screen.findByTestId('speleodb-signout-anyway'));
+    expect(await answer).toBe(true);
+    expect(closeProject).toHaveBeenCalledOnce();
+  });
+
+  it('retrying another lock release keeps the original discard consent', async () => {
+    const expected = { project_edits: '12' };
+    let reads = 0;
+    let fail = true;
+    invokeIpcMock.mockImplementation(async (command: string) => {
+      if (command === 'speleodb_project_access_at') {
+        reads += 1;
+        return { release_context: expected };
+      }
+      if (command === 'speleodb_release_lock' && fail) throw new Error('Synthetic offline');
+      return null;
+    });
+    const answer = show({ openProject: entry('open'), releasable: [entry('b')], unuploaded: [], heldUnclaimed: [] });
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard'));
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard-confirm'));
+    await screen.findByTestId('speleodb-signout-release-failed');
+    expect(closeProject).not.toHaveBeenCalled();
+    fail = false;
+    await userEvent.click(screen.getByTestId('speleodb-signout-retry'));
+    expect(await answer).toBe(true);
+    expect(reads).toBe(1);
+    expect(closeProject).toHaveBeenCalledWith({ discardLocal: { expected } });
+  });
+
+  it('a retry does each approved step once: one upload, one release per project, the questions once', async () => {
+    let failB = true;
+    invokeIpcMock.mockImplementation(async (command: string, args: { projectId: string }) => {
+      if (command !== 'speleodb_release_lock') return null;
+      if (args.projectId === 'b' && failB) throw new Error('Synthetic offline');
+      released.push(args.projectId);
+      return null;
+    });
+    const answer = show({ openProject: entry('open'), releasable: [entry('a'), entry('b')], unuploaded: [], heldUnclaimed: [] });
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-upload'));
+    await userEvent.type(screen.getByTestId('speleodb-signout-message'), 'm');
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-upload-confirm'));
+    await screen.findByTestId('speleodb-signout-release-failed');
+    expect(screen.getByTestId('speleodb-signout-handed-back')).toHaveTextContent('Cave open, Cave a');
+    failB = false;
+    await userEvent.click(screen.getByTestId('speleodb-signout-retry'));
+    expect(await answer).toBe(true);
+    expect(doneMock).toHaveBeenCalledOnce();
+    expect(released).toEqual(['a', 'b']);
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
+  it('after a failed upload, Discard asks again: it drops drafts the upload did not', async () => {
+    doneMock.mockResolvedValue(null);
+    const answer = show({ openProject: entry('open'), releasable: [], unuploaded: [], heldUnclaimed: [] });
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-upload'));
+    await userEvent.type(screen.getByTestId('speleodb-signout-message'), 'm');
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-upload-confirm'));
+    await vi.waitFor(() => expect(screen.getByTestId('speleodb-signout-open-back')).toBeEnabled());
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-back'));
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard'));
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard-confirm'));
+    expect(await answer).toBe(true);
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(commit).toHaveBeenLastCalledWith(expect.objectContaining({ closesProject: true }));
+  });
+
+  it('edits made during the upload: back to the choices, without an Upload that has no lock', async () => {
+    doneMock.mockImplementation(async () => {
+      useSpeleoStore.setState({ link: link({ editState: 'read-only', hasUnpushedEdits: true }) });
+      return { kind: 'released' };
+    });
+    const answer = show({ openProject: entry('open'), releasable: [], unuploaded: [], heldUnclaimed: [] });
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-upload'));
+    await userEvent.type(screen.getByTestId('speleodb-signout-message'), 'm');
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-upload-confirm'));
+    expect(await screen.findByTestId('speleodb-signout-error')).toHaveTextContent('more changes while uploading');
+    expect(screen.queryByTestId('speleodb-signout-open-upload')).toBeNull();
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-keep'));
+    expect(await answer).toBe(true);
+    // The upload handed the open project back already.
     expect(released).toEqual([]);
   });
 });

@@ -249,6 +249,7 @@ fn a_connection_that_cannot_be_made_is_refused() {
     drop(listener);
     let error = get_project(&base, "t", false, ID).expect_err("nothing listens");
     assert_eq!(cause_of(&error), Some(TransportCause::Refused), "{error:?}");
+    assert!(error.nothing_sent(), "{error:?}");
     let error = download_stalx(&base, "t", false, ID).expect_err("nothing listens");
     assert_eq!(cause_of(&error), Some(TransportCause::Refused), "{error:?}");
 }
@@ -261,6 +262,7 @@ fn an_https_name_that_does_not_resolve_is_a_dns_failure() {
     let base = "https://speleodb-offline.invalid";
     let error = get_project(base, "t", false, ID).expect_err("never resolves");
     assert_eq!(cause_of(&error), Some(TransportCause::Dns), "{error:?}");
+    assert!(error.nothing_sent(), "{error:?}");
 }
 
 #[test]
@@ -338,6 +340,10 @@ fn a_write_whose_reply_is_lost_is_dropped_and_never_sent_again() {
                 cause_of(&error),
                 Some(TransportCause::Dropped),
                 "{fault:?}: {name}: {error:?}"
+            );
+            assert!(
+                !error.nothing_sent(),
+                "{fault:?}: {name} may have arrived: {error:?}"
             );
         }
     }
@@ -468,4 +474,91 @@ fn refused_is_only_a_connection_that_was_never_made() {
         cause_of_tree(&timed_out, TransportFlags::default()),
         TransportCause::Timeout
     );
+}
+
+/// An upload of a small synthetic file to `base`.
+fn upload_to(base: &str) -> SpeleoDbError {
+    let file = tempfile::NamedTempFile::new().expect("file");
+    std::fs::write(file.path(), b"{\"format\":\"stalx\",\"version\":2}").expect("write");
+    upload_stalx(base, "t", false, ID, file.path(), "Synthetic").expect_err("no server")
+}
+
+#[test]
+fn an_upload_that_never_connected_says_nothing_was_sent() {
+    // S8, through the real client: a refused connection, a name that does not
+    // resolve, and a TLS handshake that fails (a plaintext peer, which sees the
+    // hello and no request). The last is `Tls`, a cause that also follows a
+    // request already sent, so only the error itself can say it.
+    // Injection: `never_connected` answering from the cause alone (`Refused` or
+    // `Dns`) fails the handshake.
+    let closed = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let refused = format!("http://{}", closed.local_addr().expect("address"));
+    drop(closed);
+    let error = upload_to(&refused);
+    assert_eq!(cause_of(&error), Some(TransportCause::Refused), "{error:?}");
+    assert!(error.nothing_sent(), "{error:?}");
+
+    let error = upload_to("https://speleodb-offline.invalid");
+    assert_eq!(cause_of(&error), Some(TransportCause::Dns), "{error:?}");
+    assert!(error.nothing_sent(), "{error:?}");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let base = format!("https://{}", listener.local_addr().expect("address"));
+    let worker = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
+    let error = upload_to(&base);
+    worker.join().expect("server");
+    assert_eq!(cause_of(&error), Some(TransportCause::Tls), "{error:?}");
+    assert!(error.nothing_sent(), "{error:?}");
+}
+
+#[test]
+fn only_a_timeout_while_connecting_says_nothing_was_sent() {
+    // S8: both are `Timeout`. One ran out before there was a connection (the name
+    // lookup never answers, inside the connect timeout: an unplugged network, a
+    // blackholed address); the other after the server had the whole request.
+    struct NeverResolves;
+    impl reqwest::dns::Resolve for NeverResolves {
+        fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            Box::pin(std::future::pending())
+        }
+    }
+    let connecting = runtime().expect("runtime").block_on(async {
+        reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_millis(50))
+            .dns_resolver(Arc::new(NeverResolves))
+            .build()
+            .expect("client")
+            .put("http://synthetic.invalid/")
+            .body("synthetic")
+            .send()
+            .await
+            .expect_err("never connects")
+    });
+    let connecting = network_error(connecting);
+    assert_eq!(cause_of(&connecting), Some(TransportCause::Timeout));
+    assert!(connecting.nothing_sent(), "{connecting:?}");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let worker = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let line = read_request(&mut stream, false);
+        std::thread::sleep(Duration::from_millis(900));
+        line
+    });
+    let _settings = TestSettings::install(Settings {
+        timeout: Some(Duration::from_millis(400)),
+        ..Settings::default()
+    });
+    let waiting = upload_to(&base);
+    assert!(worker.join().expect("server").contains("/upload/"));
+    assert_eq!(cause_of(&waiting), Some(TransportCause::Timeout));
+    assert!(!waiting.nothing_sent(), "it has the request: {waiting:?}");
 }

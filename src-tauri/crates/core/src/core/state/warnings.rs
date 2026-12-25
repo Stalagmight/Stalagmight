@@ -779,7 +779,7 @@ impl AppState {
     /// [`Self::ignore_code_for`] its warning, so a datum gap's ignore names
     /// the datum's GPS (#741 U2).
     pub fn save_resolved_warning_gated(&self, warning: &ResolvedWarning) -> Result<(), String> {
-        self.guard_ignore("Resolve warning")?;
+        let _permit = self.begin_ignore("Resolve warning")?;
         let warning = ResolvedWarning {
             warning_code: self.ignore_code_for(
                 warning.line_id,
@@ -803,7 +803,7 @@ impl AppState {
         warning_code: &str,
         shot_uuid: Option<&str>,
     ) -> Result<(), String> {
-        self.guard_ignore("Unresolve warning")?;
+        let _permit = self.begin_ignore("Unresolve warning")?;
         let warning_code = self.ignore_code_for(line_id, shot_id, warning_code);
         self.delete_resolved_warning(line_id, shot_id, &warning_code, shot_uuid)
             .map_err(|e| e.to_string())?;
@@ -811,15 +811,11 @@ impl AppState {
         Ok(())
     }
 
-    /// The gates of an ignore change: collect any completed background lock
-    /// re-verify (which shuts the gate on divergence), enforce the SpeleoDB
-    /// read-only gate ([`Self::guard_mutation`]), then enforce the read-only
-    /// file gate (an unknown `requires`), whose save would be refused, and
-    /// schedule a lazy re-verify if the lock window elapsed.
-    fn guard_ignore(&self, what: &str) -> Result<(), String> {
-        self.speleodb_collect_reverify()
-            .map_err(|f| f.error.unwrap_or_default())?;
-        self.guard_mutation(what)
+    /// Admit an ignore change like every edit (`edit_admission`), then refuse a
+    /// read-only file (an unknown `requires`), whose save would be refused.
+    fn begin_ignore(&self, what: &str) -> Result<super::edit_admission::EditPermit<'_>, String> {
+        let permit = self
+            .begin_edit(what)
             .map_err(|f| f.error.unwrap_or_default())?;
         if self.with_file(|file| file.extras.read_only.is_some()) {
             return Err(format!(
@@ -828,8 +824,7 @@ impl AppState {
                 super::open_file::READ_ONLY_FILE_CODE
             ));
         }
-        self.speleodb_verify_lock_if_expired();
-        Ok(())
+        Ok(permit)
     }
 
     /// The code an ignore of `warning_code` on `(line_id, shot_id)` is stored

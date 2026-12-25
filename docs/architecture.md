@@ -144,8 +144,8 @@ taking `project`. [Saving](saving.md) has the whole save side.
 **The pipeline** (`core/state/commands.rs`). `AppState::execute` takes
 `command_lock`, handles the lifecycle commands itself (create, open, save,
 close; Merge Projects and Add .stalx go to their own modules), runs the gates
-(the SpeleoDB lock re-verify and edit session through `guard_mutation`), then
-calls `run_recorded`:
+every edit shares (`edit_admission.rs`: the SpeleoDB lock re-verify and the edit
+session, returned as an `EditPermit`), then calls `run_recorded` with the permit:
 
 1. refuse a file opened read-only (`READ_ONLY_FILE`);
 2. build the `Record`: kind, label worded now with the names before the edit,
@@ -170,8 +170,8 @@ method rather than a `Command` variant: Split Line Here
 delete-and-split family (`command_delete_split.rs`), split shot at distance and
 Insert Station (`command_split_shot.rs`), imports and create-and-merge
 (`command_import.rs`), Add .stalx (`project_add.rs`), project settings and
-surface elevation (`project_create.rs`). Each takes `command_lock`, calls
-`guard_mutation(..)`, and runs `run_recorded` with its own `Record`, so it gets
+surface elevation (`project_create.rs`). Each is
+admitted by `begin_edit(..)` and runs `run_recorded` with its own `Record`, so it gets
 the same rollback, validation, capture and one undo step.
 
 **Derived views.** Nothing derived is stored in the model, so granular
@@ -243,7 +243,7 @@ the base-SHA fence and ancestry recovery. Orchestration against `AppState` lives
 `commands/speleodb.rs`. The model is a
 single-writer hand-off: a pulled project is read-only until the write lock is acquired, and
 unlike the mode-driven read-only above, that one has a real backend backstop -
-`AppState::guard_mutation` refuses every gated mutation while the lock is missing.
+`AppState::begin_edit` refuses every mutation while the lock is missing.
 See [SpeleoDB.md](SpeleoDB.md) for the integration contract and
 [speleodb-dev-testing.md](speleodb-dev-testing.md) for API test setup.
 

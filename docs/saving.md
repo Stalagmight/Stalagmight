@@ -653,8 +653,11 @@ So whether a copy has un-uploaded work is decided by the survey it holds
   landed (#193), and a survey taken back to BASE's is then a change to upload,
   not a clean copy, so the push drops the digest in the save it starts with
   (`speleodb_upload`): a crash during the upload cannot bring it back, and only
-  a confirmed landing records one again. A refused upload leaves the copy
-  without one until its next confirmed upload or download.
+  a confirmed landing records one again. An upload that certainly landed nothing
+  (never sent, or refused) puts the digest it dropped back, on disk too
+  (`speleodb_put_back_base_survey`, #840 S8): SpeleoDB holds what it did before
+  the attempt, also when the refusal ended the login. After a lost answer the copy goes without one until its next
+  confirmed upload or download.
 - **Read.** A marked copy whose survey on disk has that digest holds nothing
   to upload. The shared link probe (`probe_link`, `read_cache_file`) reads
   such a file whole and reports it clean, writing nothing: the listing behind

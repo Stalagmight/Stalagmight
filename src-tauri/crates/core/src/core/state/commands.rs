@@ -5,8 +5,9 @@
 //! imports, repair, settings, elevation) through [`AppState::run_recorded`]
 //! with its own record:
 //!
-//! 1. `command_lock` (the caller holds it), the read-only gates (SpeleoDB
-//!    edit session; a file made with a newer Stalagmight);
+//! 1. the admission every edit shares (`edit_admission`: `command_lock`, the
+//!    SpeleoDB lock check and edit session), whose permit the pipeline takes,
+//!    then the refusal of a file made with a newer Stalagmight;
 //! 2. the record (kind, label worded with the names in force now, stable
 //!    refs, recorded preview rows);
 //! 3. `before = project.clone()`;
@@ -21,6 +22,7 @@
 //!    the entry pushed (redo cleared), the file marked dirty, the SpeleoDB
 //!    dirty bit and Unwind position updated.
 
+use super::edit_admission::EditPermit;
 use super::AppState;
 use crate::core::{Command, CommandResult, ReversedLine, ValidationWarning};
 use crate::models::survey::changeset::{capture, HistoryRefs, RecordedPreview};
@@ -307,16 +309,20 @@ impl AppState {
     }
 
     /// The pipeline's steps 2-7 (module docs) for one recorded edit. The
-    /// caller holds `command_lock` and has passed the edit-session gate.
+    /// permit is the caller's proof of step 1 (`command_lock`, the SpeleoDB
+    /// lock check and the edit-session gate).
     /// `record` words the entry on the project before the edit; `mutate`
     /// changes it (any partial change is rolled back on `Err`) and may add
     /// to the record (preview rows, a refined label) from what it did.
     pub(crate) fn run_recorded<T>(
         &self,
+        permit: &EditPermit<'_>,
         record: impl FnOnce(&Project) -> Record,
         mutate: impl FnOnce(&mut Project, &mut Record) -> Result<T, String>,
     ) -> Result<Recorded<T>, CommandResult> {
-        self.run_recorded_from(record, |project, record, _before| mutate(project, record))
+        self.run_recorded_from(permit, record, |project, record, _before| {
+            mutate(project, record)
+        })
     }
 
     /// [`Self::run_recorded`] whose mutation also reads the project as it
@@ -325,6 +331,7 @@ impl AppState {
     /// survey a second time (Combine Lines, C4).
     pub(crate) fn run_recorded_from<T>(
         &self,
+        _permit: &EditPermit<'_>,
         record: impl FnOnce(&Project) -> Record,
         mutate: impl FnOnce(&mut Project, &mut Record, &Project) -> Result<T, String>,
     ) -> Result<Recorded<T>, CommandResult> {
@@ -410,8 +417,9 @@ impl AppState {
 
     /// Execute a command and return the result.
     pub fn execute(&self, cmd: Command) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
+        let command_lock = match self.lock_commands() {
+            Ok(guard) => guard,
+            Err(refused) => return refused,
         };
         match &cmd {
             Command::CreateProject { name, location } => {
@@ -431,26 +439,25 @@ impl AppState {
             }
             _ => {}
         }
-        // A background lock re-verify (#202) that found the write lock gone
-        // shuts the gate and refuses this edit with the re-verify code.
-        if let Err(f) = self.speleodb_collect_reverify() {
-            return f;
-        }
-        if let Err(f) = self.guard_mutation_for(&cmd) {
-            return f;
-        }
-        self.speleodb_verify_lock_if_expired();
+        let permit = match self.admit_edit(command_lock, || self.command_label(&cmd)) {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
         // Reads its source file before it takes the project lock, so it is a
         // recipe (`project_add.rs`) rather than a family `apply`.
         if matches!(cmd, Command::AddProjectFile { .. }) {
-            return self.execute_add_project_file(&cmd);
+            return self.execute_add_project_file(&permit, &cmd);
         }
         tracing::info!(
             command = crate::core::command_kind(&cmd),
             purpose = "apply user action",
             "Executing command to update project state"
         );
-        match self.run_recorded(|p| Record::of(p, &cmd), |p, r| apply_command(p, r, &cmd)) {
+        match self.run_recorded(
+            &permit,
+            |p| Record::of(p, &cmd),
+            |p, r| apply_command(p, r, &cmd),
+        ) {
             Ok(recorded) => recorded.into_result(Applied::into_result),
             Err(failure) => failure,
         }

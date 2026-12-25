@@ -214,7 +214,7 @@ export function SystemTable({
               myEmail,
               remoteProjects,
               localStates,
-              { ...remoteSummaries, [item.projectId]: item.summary },
+              remoteSummaries,
               linkedProjectIds?.has(item.projectId) ?? true,
             ), item.cached);
             return (

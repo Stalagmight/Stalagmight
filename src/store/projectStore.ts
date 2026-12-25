@@ -715,18 +715,14 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         if (lostSession(issued)) return result;
         await get().refreshProjectState();
         if (lostSession(issued)) return result;
-        if (isReverifyDivergedError(result.error)) {
-          useSpeleoStore.getState().notifyReverifyDivergence();
-        } else {
-          const current = get();
-          const projectChanged = issued.openPath !== null && current.project?.file_path !== issued.openPath;
-          surfaceCommandFailure(result.error, {
-            command,
-            args,
-            openPath: issued.openPath,
-            projectSwitched: projectChanged,
-          });
-        }
+        const current = get();
+        const projectChanged = issued.openPath !== null && current.project?.file_path !== issued.openPath;
+        surfaceCommandFailure(result.error, {
+          command,
+          args,
+          openPath: issued.openPath,
+          projectSwitched: projectChanged,
+        });
       }
       return result;
     } catch (e) {

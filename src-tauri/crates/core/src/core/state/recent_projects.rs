@@ -682,16 +682,14 @@ impl AppState {
 
     /// The open project's half of [`Self::set_project_name_for_path`].
     fn rename_open_project(&self, path: &Path, name: &str) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
-        };
         // Read-only edit gate (#191, D-B6): the open project's name is remote
         // content, so a rename of a locked remote project is a real edit. A
         // closed remote file is not gated (deferred to the issue that owns
         // closed-file remote state).
-        if let Err(f) = self.guard_mutation("Rename project") {
-            return f;
-        }
+        let _permit = match self.begin_edit("Rename project") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
         {
             let mut proj = self
                 .project

@@ -611,7 +611,7 @@ fn a_removed_closure_names_its_stations_alone_on_the_stack() {
         closure_id,
         renames: None,
     };
-    let r = state.run_recorded(
+    let r = state.run_admitted(
         |p| Record::of(p, &cmd),
         |p, _| {
             p.remove_closure(closure_id, &[])

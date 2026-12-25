@@ -232,6 +232,19 @@ describe('useRevertRevision - refusing before it takes anything', () => {
     expect(issued()).toEqual(['speleodb_start_editing']);
   });
 
+  // #840 S3: our own address is no other editor for the dialog to name. The notice
+  // behind it says whose lock it is.
+  it('never names this account as the editor in the way', async () => {
+    useSpeleoStore.setState({ session: { loggedIn: true, userEmail: 'me@x', endpoint: null } });
+    ipc({ speleodb_start_editing: ok({ kind: 'locked_by', email: 'ME@x' }) });
+
+    const outcome = await run();
+
+    expect(outcome).toEqual({ kind: 'lock_failed' });
+    expect(issued()).not.toContain('speleodb_release_lock_acquired_here');
+    expect(issued()).not.toContain('speleodb_restore_revision');
+  });
+
   it('reports a divergence and unwinds nothing (the backend released its own lock)', async () => {
     ipc({ speleodb_start_editing: ok({ kind: 'divergence_needed' }) });
 

@@ -183,6 +183,12 @@ remain accessible whenever the tab is open; survey and revision editing stay
 Survey-only. Hidden tab bodies retain their state, and tab navigation does not
 acquire or release a lock.
 
+While editing, every editing action (a command, Split, Combine, an import, undo and
+redo, a rename, ignoring a warning) runs the same check of the write lock
+(`core/state/edit_admission.rs`): at most one request every 20 minutes, in the
+background, with the answer reported by the next edit, whichever it is. A lost lock
+refuses that edit, shuts the gate and opens the divergence prompt.
+
 Only Start Editing can open the remote edit gate, after acquiring the lock and
 verifying live revision history: the gate is the lock claim bound to the editing
 session, so editing without a held lock cannot happen. Releasing or losing the
@@ -191,7 +197,9 @@ bound - Take remote releases nothing, so an editing session goes on editing the
 server version and a read-only one stays read-only (the frontend reconciles an
 in-place reload without a project switch, which would end the session). Status
 refresh can close a lost session, saying "Editing stopped" and why, but cannot
-resume one. Switch to Read Only Mode requires locally saved and uploaded work.
+resume one. A sign-in shuts it as well, for the same account too, and another account
+starts read-only with no permission or lock carried over until SpeleoDB answers it
+([SpeleoDB.md](SpeleoDB.md)). Switch to Read Only Mode requires locally saved and uploaded work.
 Reload Project preserves the existing mode and does not acquire a lock; pending
 work requires Discard changes / Cancel, and an edit made after that question was
 asked is never discarded by its answer: the question comes back (docs/SpeleoDB.md). Local settings retains validation and
