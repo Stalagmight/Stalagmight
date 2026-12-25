@@ -12,6 +12,7 @@ use crate::persistence::stalx_v2::{
 use super::legacy_upgrade::{self, UpgradeError};
 use super::open_file::{guard_refusal, FileOrigin, LocalSaveError, SavedV2, READ_ONLY_FILE_CODE};
 use super::project_io::{generator, same_file};
+use super::speleodb_cache::OpenProjectToken;
 use super::AppState;
 
 impl AppState {
@@ -199,7 +200,7 @@ impl AppState {
     ) -> CommandResult {
         self.delete_project_impl(path, trash_name, IfOpen::CloseIt)
             .unwrap_or_else(|| {
-                // Unreachable: only `IfOpen::Refuse` declines to delete.
+                // Unreachable: `IfOpen::CloseIt` never declines to delete.
                 CommandResult::failure("The project is open. Nothing was deleted.".to_owned())
             })
     }
@@ -218,9 +219,22 @@ impl AppState {
         self.delete_project_impl(path, trash_name, IfOpen::Refuse)
     }
 
-    /// The body of [`Self::delete_project_as`] and
-    /// [`Self::delete_project_unless_open`]: `None` only when `if_open` is
-    /// [`IfOpen::Refuse`] and `path` is the open project.
+    /// [`Self::delete_project_as`] for the open project's own discard, agreed to
+    /// over exactly `consent`. `None`, with nothing done at all, when `path` is not
+    /// the open project any more or it changed since (#840 S7). Asked under the
+    /// `project` acquisition the teardown uses, so nothing lands in between.
+    pub(super) fn delete_open_project_if_unchanged(
+        &self,
+        path: PathBuf,
+        trash_name: Option<&str>,
+        consent: OpenProjectToken,
+    ) -> Option<CommandResult> {
+        self.delete_project_impl(path, trash_name, IfOpen::CloseIfUnchanged(consent))
+    }
+
+    /// The body of the deletes above. `None`, with nothing done, when `if_open`
+    /// refuses: `path` is the open project under [`IfOpen::Refuse`], or is not
+    /// the project [`IfOpen::CloseIfUnchanged`] was agreed to over.
     fn delete_project_impl(
         &self,
         path: PathBuf,
@@ -402,6 +416,16 @@ impl AppState {
                     "Refusing to delete: the file is the open project"
                 );
                 return None;
+            }
+            if let IfOpen::CloseIfUnchanged(consent) = if_open {
+                if !deleting_open_project || !self.open_project_token_holds_locked(consent) {
+                    tracing::info!(
+                        path = ?path,
+                        purpose = "a discard covers only what the user was asked about (#840 S7)",
+                        "Refusing to delete: the open project changed since the user agreed"
+                    );
+                    return None;
+                }
             }
             let mut held_lock = None;
             if deleting_open_project {
@@ -1041,6 +1065,8 @@ enum IfOpen {
     CloseIt,
     /// Refuse with nothing done (a removal of a copy that must not be open).
     Refuse,
+    /// Tear it down only while it is still exactly this project and state.
+    CloseIfUnchanged(OpenProjectToken),
 }
 
 /// Hand `path` to `trash` under the bare file name `name`, when given: the file is

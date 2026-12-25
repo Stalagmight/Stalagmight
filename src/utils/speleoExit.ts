@@ -30,6 +30,8 @@ import i18n from '../i18n';
 import { useProjectStore } from '../store/projectStore';
 import { useSpeleoStore, type SpeleoLinkState } from '../store/speleoStore';
 import { useUIStore } from '../store/uiStore';
+import type { SpeleoReleaseContext } from '../types/ipc.generated';
+import type { DiscardAnswer } from './speleoDiscardConsent';
 import { getErrorMessage } from './ipc';
 import { RELEASE_CANCELLED } from './speleoReleaseFailure';
 import { classifySaveError } from './saveErrors';
@@ -118,7 +120,7 @@ export type ExitCloseOutcome = { ok: true; warning?: string } | { ok: false; err
 /** How {@link saveBeforeLeaving} ended; `handedOff` as in {@link ExitCloseOutcome}. */
 export type ExitSaveOutcome = { ok: true } | { ok: false; error: string; handedOff?: boolean };
 
-async function closeWith(opts: { releaseLock?: boolean; discardLocal?: boolean }): Promise<ExitCloseOutcome> {
+async function closeWith(opts: { releaseLock?: boolean; discardLocal?: DiscardAnswer }): Promise<ExitCloseOutcome> {
   let result;
   try {
     result = await useProjectStore.getState().closeProject(opts);
@@ -184,9 +186,13 @@ export async function closeKeepingLock(): Promise<ExitCloseOutcome> {
   return saved.ok ? closeWith({ releaseLock: false }) : saved;
 }
 
-/** "Discard changes", confirmed: the backend removes the local copy, then releases. */
-export function closeDiscardingLocal(): Promise<ExitCloseOutcome> {
-  return closeWith({ discardLocal: true });
+/**
+ * "Discard changes", confirmed: the backend removes the local copy, then releases.
+ * `expected` is what the confirmation was about (`useDiscardConsent`): over a
+ * project that changed since, nothing is removed or closed and the outcome says so.
+ */
+export function closeDiscardingLocal(expected: SpeleoReleaseContext | null): Promise<ExitCloseOutcome> {
+  return closeWith({ discardLocal: { expected } });
 }
 
 /** After a successful upload the copy is clean and the lock already released. */

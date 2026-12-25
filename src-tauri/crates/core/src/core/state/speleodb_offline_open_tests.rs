@@ -221,7 +221,7 @@ fn open(
     policy: LocalEditsPolicy,
 ) -> Result<SpeleoOpenResult, Refusal> {
     state
-        .speleodb_pull_project_to(copy, ID.to_owned(), "Remote".to_owned(), None, policy)
+        .speleodb_pull_project_to(copy, ID.to_owned(), "Remote".to_owned(), None, policy, None)
         .map_err(|e| Refusal {
             action: e.action,
             transport: e.transport,

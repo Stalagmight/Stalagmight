@@ -5,9 +5,14 @@
 //! legacy SQLite revision migrated, the link and the history rule applied. The
 //! cache file a pull or a fast-forward installs is always version 2.
 use super::speleodb::{local_dto, validate_project_id};
-use super::speleodb_cache::{read_cache_file, CacheFile, InheritedUndo, LocalEditsPolicy};
+use super::speleodb_cache::{
+    read_cache_file, CacheFile, InheritedUndo, LocalEditsPolicy, OpenProjectToken,
+};
+use super::speleodb_cache_install::ShownLocalEdits;
 use super::speleodb_cached::copy_recorded_for_other_account;
+use super::speleodb_discard::no_unique_tip;
 use super::speleodb_lock_loss::holder_of;
+use super::speleodb_push::head_with_empty_retry;
 use super::speleodb_revisions::validate_hexsha;
 use super::AppState;
 use crate::persistence::stalx_v2::DecodeOptions;
@@ -44,6 +49,22 @@ pub(super) fn download_decode_options() -> DecodeOptions {
         max_file_bytes: DOWNLOADED_VALUE_LIMIT.unsigned_abs().into(),
         ..DecodeOptions::default()
     }
+}
+
+/// How an in-place reload of the open project from SpeleoDB may commit
+/// ([`AppState::speleodb_fast_forward`]).
+pub(super) struct ReloadTransition {
+    /// What it may do to un-uploaded local work.
+    pub(super) policy: LocalEditsPolicy,
+    /// The session generation the caller read the open link under.
+    pub(super) generation: u64,
+    /// The exact project the user's discard was agreed to over (#303, #840 S7):
+    /// an edit or a reopen since refuses with `SessionMoved` before the download
+    /// replaces anything. `None` protects the project as it is when the reload
+    /// starts.
+    pub(super) consent: Option<OpenProjectToken>,
+    /// Whether an open edit session goes on over the reload.
+    pub(super) carry_editing: bool,
 }
 
 struct DownloadOptions {
@@ -219,19 +240,29 @@ impl AppState {
             project_name,
             latest_commit_sha,
             LocalEditsPolicy::Protect,
+            None,
         )
     }
+    /// The refused open's "Discard my changes". `shown_edit_at` is the edit time
+    /// the prompt showed (`UnpushedLocalEdits::last_edit_at`): the agreement covers
+    /// that work and no later edit, so a copy edited since refuses again
+    /// (`WouldDiscardLocalEdits`, with what it holds now) and the user is asked
+    /// about it (#840 S7).
     pub fn speleodb_open_project_discarding_local(
         &self,
         project_id: String,
         project_name: String,
         latest_commit_sha: Option<String>,
+        shown_edit_at: Option<String>,
     ) -> Result<SpeleoOpenResult, SpeleoErrorDto> {
         self.speleodb_pull_project(
             project_id,
             project_name,
             latest_commit_sha,
             LocalEditsPolicy::Discard,
+            Some(ShownLocalEdits {
+                last_edit_at: shown_edit_at,
+            }),
         )
     }
     fn speleodb_pull_project(
@@ -240,10 +271,18 @@ impl AppState {
         project_name: String,
         latest_commit_sha: Option<String>,
         policy: LocalEditsPolicy,
+        shown: Option<ShownLocalEdits>,
     ) -> Result<SpeleoOpenResult, SpeleoErrorDto> {
         validate_project_id(&project_id).map_err(local_dto)?;
         let dest = self.speleodb_cache_path(&project_id).map_err(local_dto)?;
-        self.speleodb_pull_project_to(&dest, project_id, project_name, latest_commit_sha, policy)
+        self.speleodb_pull_project_to(
+            &dest,
+            project_id,
+            project_name,
+            latest_commit_sha,
+            policy,
+            shown,
+        )
     }
 
     /// [`Self::speleodb_pull_project`] into an explicit cache path (`project_id`
@@ -255,6 +294,7 @@ impl AppState {
         project_name: String,
         latest_commit_sha: Option<String>,
         policy: LocalEditsPolicy,
+        shown: Option<ShownLocalEdits>,
     ) -> Result<SpeleoOpenResult, SpeleoErrorDto> {
         let generation = self.reserve_download_generation();
         let dest = dest.to_path_buf();
@@ -270,18 +310,39 @@ impl AppState {
         };
         let insecure_http = self.speleodb_insecure_http();
 
+        // Checked once, here: the reservation above shut the edit gate, so no edit
+        // can follow, and any open or login after it makes the install stale.
+        // `command_lock` waits out an edit that passed the gate before it: an edit
+        // stamps its time after releasing `project`, still inside its command.
+        if let Some(shown) = shown.as_ref() {
+            let _commands = self
+                .command_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.guard_shown_local_edits(&project_id, &dest, shown)
+                .map_err(|e| name_other_owner(local_dto(e), &dest, &endpoint, &email))?;
+        }
+
         // Download first so offline opens can recover unsynced cached work too.
         // install_linked_download_with_limits still refuses to replace unpushed edits.
 
-        let tip = match self.speleodb_handle_auth(
-            Endpoint::GetProject,
-            (&endpoint, &token),
-            client::get_revisions(&endpoint, &token, insecure_http, &project_id),
-        ) {
-            Ok(history) => usable_tip(
-                sync::tip_of(&history.commits).map(str::to_owned),
+        let history = if policy == LocalEditsPolicy::Discard {
+            self.speleodb_history_to_discard_for(
+                (&endpoint, &token, insecure_http),
                 &project_id,
-            ),
+                &dest,
+            )
+        } else {
+            self.speleodb_handle_auth(
+                Endpoint::GetProject,
+                (&endpoint, &token),
+                client::get_revisions(&endpoint, &token, insecure_http, &project_id),
+            )
+            .map(|history| sync::tip_of(&history.commits).map(str::to_owned))
+        };
+        let tip = match history {
+            Ok(tip) => usable_tip(tip, &project_id),
+            Err(e @ SpeleoDbError::NoSingleLatestRevision) => return Err(local_dto(e)),
             Err(
                 e @ SpeleoDbError::Status {
                     status: 401 | 403 | 404,
@@ -296,6 +357,9 @@ impl AppState {
             // Another account signed in meanwhile: this open is over, and its
             // rejected token is not worth a download.
             Err(e @ SpeleoDbError::SessionMoved) => return Err(local_dto(e)),
+            Err(e) if policy == LocalEditsPolicy::Discard => {
+                return Err(dto_for_error(Endpoint::GetProject, &e));
+            }
             Err(e) => {
                 tracing::warn!(
                     error = %e,
@@ -393,6 +457,33 @@ impl AppState {
         })
     }
 
+    /// The latest revision an open that destroys the local work at `dest` replaces
+    /// it with. Unlike an ordinary open, which may download the undated HEAD, it
+    /// must not guess: a history that forks, or that is empty for a copy with a
+    /// BASE (re-read once, as every fence does), is refused. A copy whose BASE
+    /// cannot be read counts as having one.
+    fn speleodb_history_to_discard_for(
+        &self,
+        (endpoint, token, insecure_http): (&str, &str, bool),
+        project_id: &str,
+        dest: &std::path::Path,
+    ) -> Result<Option<String>, SpeleoDbError> {
+        let base = match read_cache_file(dest) {
+            CacheFile::Read { link, .. } => link.and_then(|link| link.base_commit_sha),
+            CacheFile::Absent => None,
+            CacheFile::Unreadable => Some(String::new()),
+        };
+        let (tip, commits) = head_with_empty_retry(base.as_deref(), || {
+            self.speleodb_server_head(endpoint, token, insecure_http, project_id)
+        })?;
+        // A tip whose id cannot be asked for by name is no better than none.
+        let named = tip.and_then(|tip| usable_tip(Some(tip), project_id));
+        if no_unique_tip(base.as_deref(), named.as_deref(), &commits) {
+            return Err(SpeleoDbError::NoSingleLatestRevision);
+        }
+        Ok(named)
+    }
+
     /// An open the server refused for the SESSION rather than for the project: a
     /// 401, or a 403 the whoami probe confirmed is a dead token. `speleodb_handle_auth`
     /// has already dropped the token, so the app is signed out now and the open
@@ -424,11 +515,8 @@ impl AppState {
     /// Download the server copy at `tip` (the undated HEAD when `None`) and
     /// reload the open project from it in place: BASE = tip, clean, the undo
     /// history and the Unwind chain empty (a fast-forward, Take remote, the
-    /// return to the tip). `transition` is the policy over un-pushed local work,
-    /// the session generation the caller read the open link under, and the
-    /// project revision the caller's consent was taken over (a discard, #303):
-    /// an edit or a reopen since either refuses with `SessionMoved` before the
-    /// download replaces anything.
+    /// return to the tip). `transition` says over what and how it may commit
+    /// ([`ReloadTransition`]).
     pub(super) fn speleodb_fast_forward(
         &self,
         endpoint: &str,
@@ -436,23 +524,26 @@ impl AppState {
         insecure_http: bool,
         link: &crate::models::SpeleoLink,
         tip: Option<&str>,
-        transition: (LocalEditsPolicy, u64, Option<u64>),
+        transition: ReloadTransition,
     ) -> Result<String, SpeleoDbError> {
-        let (policy, generation, expected_revision) = transition;
+        let ReloadTransition {
+            policy,
+            generation,
+            consent: agreed,
+            carry_editing,
+        } = transition;
         let consent = {
             let _project = self
                 .project
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let token = self.open_project_token_locked();
-            if token.generation != generation
-                || expected_revision.is_some_and(|expected| expected != token.revision)
-            {
+            if token.generation != generation || agreed.is_some_and(|agreed| agreed != token) {
                 return Err(SpeleoDbError::SessionMoved);
             }
             token
         };
-        let was_editing = self.edit_enabled();
+        let was_editing = carry_editing && self.edit_enabled();
         let project_id = &link.project_id;
         // A verified revision must be downloaded by its exact identifier.
         let pinned = tip.map(str::to_owned);

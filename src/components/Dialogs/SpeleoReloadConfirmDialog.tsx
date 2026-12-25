@@ -24,6 +24,11 @@ export function SpeleoReloadConfirmDialog() {
   return (
     <DialogWrapper title={t('speleodb.reloadConfirm.title')} onClose={cancel} size="md" data-testid="speleodb-reload-confirm-dialog">
       <div className="space-y-4">
+        {pending.changed && (
+          <p role="alert" className="text-sm text-error" data-testid="speleodb-reload-confirm-changed">
+            {t('speleodb.discardConsent.changed')}
+          </p>
+        )}
         <p className="text-sm text-text-secondary" data-testid="speleodb-reload-confirm-body">
           {t('speleodb.reloadConfirm.body')}
         </p>

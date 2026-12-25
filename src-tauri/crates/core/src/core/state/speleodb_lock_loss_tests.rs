@@ -796,7 +796,7 @@ fn taking_the_speleodb_version_holds_the_lock_ops_span() {
         hold_up(&remote, "/revisions/", move || {
             *saw.lock().expect("saw") = Some(a.speleodb_lock_ops.try_lock().is_err());
         });
-        let _ = state.speleodb_take_remote();
+        let _ = state.speleodb_take_remote(state.speleodb_consent_context().as_ref());
         assert_eq!(*excluded.lock().expect("saw"), Some(true));
     });
 }

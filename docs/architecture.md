@@ -115,7 +115,7 @@ sibling `<stem>.plnx` file.
 | `file_io_lock: Arc<Mutex<()>>` | serializes open-file disk writes while dropping `file` across fsync (background display persistence holds only `file_io_lock`; full saves still hold `project` across fsync) |
 | `file: Arc<Mutex<FileState>>` | everything else the file holds (`core/state/open_file.rs`) |
 | `display_persist: DisplayPersistHandle` | coalesced background persistence for display-setting toggles (`core/state/display_persist.rs`) |
-| `revision: AtomicU64` | bumped on every change of the project slot (session-consent tokens, SpeleoDB `OpenProjectToken`) |
+| `revision: AtomicU64` | bumped on every change of the project slot (session-consent tokens, SpeleoDB `OpenProjectToken`, which adds `FileState::dirty_seq` for changes outside the survey) |
 | `raw_revision`, `adjusted_revision`, `gas_revision: AtomicU64` | granular derived-view revisions bumped only when `Changeset::derived_impact()` proves that view can change |
 | `derived: Mutex<Option<DerivedCache>>` | memoised raw layout, Closures Computed View, gas reach field, and lock-free snapshot, each keyed by its own revision |
 | `undo_stack: Mutex<UndoStack>` | both history stacks (`core/undo.rs`) |

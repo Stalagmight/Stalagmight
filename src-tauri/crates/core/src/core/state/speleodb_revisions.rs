@@ -402,13 +402,15 @@ impl AppState {
             .collect())
     }
 
+    /// `discard_local` is the consent to replace un-uploaded work, `None` without
+    /// one (the guard then refuses over such work). A View ignores it.
     pub fn speleodb_restore_revision(
         &self,
         project_id: String,
         project_name: String,
         hexsha: String,
         restore: bool,
-        discard_local: bool,
+        discard_local: Option<&crate::speleodb::SpeleoReleaseContext>,
         keep_undo_history: bool,
         discard_unpushed: bool,
         chain_forward: bool,
@@ -423,6 +425,16 @@ impl AppState {
         let open_link = &binding.link;
         if open_link.project_id != project_id {
             return Err(local_dto(SpeleoDbError::NoRemoteProject));
+        }
+        // Replacing un-uploaded work is agreed to over one exact state of it, which
+        // must be the one this swap is bound to (`speleodb_discard`).
+        if restore && discard_local.is_some() {
+            let (consent, _) = self
+                .speleodb_bind_online_consent(discard_local)
+                .map_err(local_dto)?;
+            if !binding.is_for(consent) {
+                return Err(local_dto(SpeleoDbError::SessionMoved));
+            }
         }
         if restore && !self.edit_enabled() {
             return Err(local_dto(SpeleoDbError::Io(
@@ -479,7 +491,7 @@ impl AppState {
                 )));
             }
         }
-        let policy = if restore && discard_local {
+        let policy = if restore && discard_local.is_some() {
             LocalEditsPolicy::Discard
         } else {
             LocalEditsPolicy::Protect
@@ -755,7 +767,7 @@ mod tests {
                 "Linked".to_owned(),
                 "deadbeefcafe".to_owned(),
                 restore,
-                false,
+                None,
                 true,
                 false,
                 false,

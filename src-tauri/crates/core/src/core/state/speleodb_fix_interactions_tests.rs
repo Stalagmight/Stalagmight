@@ -403,6 +403,7 @@ fn pull(state: &AppState, dest: &Path) -> Result<SpeleoOpenResult, SpeleoErrorDt
         NAME.to_owned(),
         None,
         LocalEditsPolicy::Protect,
+        None,
     )
 }
 

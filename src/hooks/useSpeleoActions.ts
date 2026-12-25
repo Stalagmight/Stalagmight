@@ -19,7 +19,9 @@ import {
 } from '../store/speleoStore';
 import { invokeIpc } from '../utils/ipc';
 import { openExitPrompt, type PendingExit } from '../utils/quit';
-import { speleoErrorAction, humanizeSpeleoError } from '../utils/speleoError';
+import { describeSpeleoError, speleoErrorAction, humanizeSpeleoError } from '../utils/speleoError';
+import { projectChangedSinceAsked, readDiscardConsent } from '../utils/speleoDiscardConsent';
+import { askReleaseFailure } from '../utils/speleoReleaseFailure';
 import { reportedHolder } from '../utils/speleoLockHolder';
 import { replacedRevisionsOf } from '../utils/speleoReplacedRevisions';
 import { applySpeleoTreeReplacement } from '../utils/speleoTreeReplacement';
@@ -27,14 +29,51 @@ import { editingStoppedMessage, ownSpeleoRelease } from '../utils/speleoLockLost
 import { confirmSpeleoReloadDiscard } from '../utils/speleoReloadConfirm';
 import { TOAST_KEYS } from '../utils/toastKeys';
 import type {
+  DiscardResult,
   DoneResult,
   EditingStopped,
   PushResult,
-  SpeleoFileAccess,
+  SpeleoReleaseContext,
   StartEditingResult,
   TakeRemoteResult,
   UpdateResult,
 } from '../types/ipc.generated';
+
+/**
+ * How a Discard ended. A thrown error, `diverged` (the divergence dialog is up) and
+ * `stale` (the user moved on) aside, the changes are gone in every one of them, and
+ * the outcome says what became of the write lock. The two that left it other than
+ * asked have already said so: `discarded_without_lock` in the read-only notice,
+ * `hand_back_failed` in "Couldn't hand back the lock".
+ */
+export type DiscardOutcome =
+  | 'editing' | 'released' | 'not_held' | 'discarded_without_lock' | 'hand_back_failed'
+  | 'diverged' | 'stale';
+
+/** How Take the SpeleoDB version ended; `changed` is the refusal to ask again over. */
+export type TakeRemoteOutcome = 'taken' | 'changed' | 'failed';
+
+/**
+ * The changes are discarded, but the lock could not be handed back: ask, with the
+ * same prompt a close raises. Not awaited by the discard, which is over.
+ */
+async function askAboutLockAfterDiscard(
+  issuedFor: ReturnType<typeof speleoProjectSessionIssuedFor>,
+  detail: string,
+): Promise<void> {
+  const { projectId } = issuedFor;
+  if (!projectId) return;
+  await askReleaseFailure('discard', detail, async () => {
+    // Another project or account by now: the lock is its close's to settle.
+    if (!speleoProjectSessionStillCurrent(issuedFor)) return { ok: true };
+    try {
+      await useSpeleoStore.getState().releaseLock(projectId);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, detail: describeSpeleoError(error) };
+    }
+  });
+}
 
 /**
  * The single-writer hand-off verbs (#204), with backend-result routing. Keeps
@@ -60,7 +99,8 @@ export interface SpeleoActions {
       when the caller asks to keep editing. The discard error is left to the caller. */
   discardChanges: (
     keepLock: boolean,
-  ) => Promise<'editing' | 'released' | 'discarded_without_lock' | 'stale'>;
+    expected: SpeleoReleaseContext | null,
+  ) => Promise<DiscardOutcome>;
   update: () => Promise<void>;
   /** Push edits without releasing the lock (T2d); uploading UI requires a message.
       Returns the backend outcome (or `null` if the call threw) so callers can keep
@@ -86,9 +126,10 @@ export interface SpeleoActions {
   ) => Promise<DoneResult | null>;
   /** #198 "Take remote": DISCARD local unpushed edits and reset to the server
       tip, keeping the lock (an edit session goes on editing the server version).
-      Returns `true` once the tree is reloaded, `false` if the call threw.
-      The caller must gate this behind a destroy-confirmation. */
-  takeRemote: () => Promise<boolean>;
+      The caller must gate this behind a destroy-confirmation, and `expected` is
+      what that confirmation was about (`useDiscardConsent`): `changed` means the
+      project is not that any more, nothing was taken, and the caller asks again. */
+  takeRemote: (expected: SpeleoReleaseContext | null) => Promise<TakeRemoteOutcome>;
 }
 
 export function useSpeleoActions(): SpeleoActions {
@@ -282,38 +323,57 @@ export function useSpeleoActions(): SpeleoActions {
   }, [routeStartEditingResult, humanizeError, beginBusy, endBusy, editingAfterReload, showToast, t]);
 
   const discardChanges = useCallback(
-    async (
-      keepLock: boolean,
-    ): Promise<'editing' | 'released' | 'discarded_without_lock' | 'stale'> => {
+    async (keepLock: boolean, expected: SpeleoReleaseContext | null): Promise<DiscardOutcome> => {
       const issuedFor = speleoProjectSessionIssuedFor(
         useSpeleoStore.getState().remoteProjectId,
       );
       const busyToken = beginBusy();
       try {
-        const result = await ownSpeleoRelease(issuedFor.projectId, () => invokeIpc<StartEditingResult | null>('speleodb_discard_changes', {
+        const result = await ownSpeleoRelease(issuedFor.projectId, () => invokeIpc<DiscardResult>('speleodb_discard_changes', {
           keepLock,
           acknowledged: true,
+          expected,
         }));
-        // `null`: the backend handed the lock back after the discard. The edit
-        // session is over by this session's hand, so the status the tree
-        // replacement re-reads below (no holder) is not "Editing stopped"
-        // (pre-PR review of the X3 round, must-fix 1).
-        if (result === null && speleoProjectSessionStillCurrent(issuedFor)) markOwnReleaseEnded();
-        const routed = result
-          ? await routeStartEditingResult(result, false, issuedFor)
+        if (!speleoProjectSessionStillCurrent(issuedFor)) return 'stale';
+        if (result.kind === 'divergence_needed') {
+          // Nothing was discarded: SpeleoDB's history has no single latest version.
+          applyUpdate(result);
+          showToast(t('speleodb.discardConsent.noSingleVersion'), TOAST_KEYS.SPELEODB_ACTION_ERROR, 'warning');
+          return 'diverged';
+        }
+        // [#473] The local copy WAS replaced, whatever `lock` says about the lock, so
+        // the view is always reconciled from here on.
+        const { lock } = result;
+        // The edit session is over by this session's hand, so the status the tree
+        // replacement re-reads below is not "Editing stopped" (pre-PR review of the
+        // X3 round, must-fix 1).
+        if (!keepLock) markOwnReleaseEnded();
+        const routed = lock.kind === 'start_editing'
+          ? await routeStartEditingResult(lock.result, false, issuedFor)
           : null;
         if (routed && !routed.landed) return 'stale';
-        // [#473] ALWAYS a tree replacement, whatever `result` is. Discard runs
-        // `speleodb_return_to_tip_discarding` - "replace the local copy with the server
-        // tip, throwing away whatever it held" - UNCONDITIONALLY, and only afterwards
-        // decides whether to hand the lock back (`speleodb_push.rs`). So a `null` result
-        // means "released AND swapped", not "nothing happened": gating on `result !== null`
-        // here skipped the discarded-history re-read on the very flow that replaced the
-        // bytes, which is silent loss of the banner in one direction and a stale banner
-        // over the new tip in the other.
         if (!(await applySpeleoTreeReplacement(issuedFor, true))) return 'stale';
-        if (!result) return 'released';
-        return routed?.editing ? 'editing' : 'discarded_without_lock';
+        switch (lock.kind) {
+          case 'editing':
+            return editingAfterReload(issuedFor) ? 'editing' : 'discarded_without_lock';
+          case 'start_editing':
+            return routed?.editing ? 'editing' : 'discarded_without_lock';
+          case 'start_editing_failed':
+            forgetLastKnownLockIfMayBeHeld(lock.error);
+            showSpeleoReadOnlyNotice(
+              startEditingFailureNotice(
+                humanizeError(lock.error, 'speleodb.discardChanges.startEditingFailed'), lock.error),
+              'stillReadOnly',
+            );
+            return 'discarded_without_lock';
+          case 'released':
+            return 'released';
+          case 'not_held':
+            return 'not_held';
+          case 'hand_back_failed':
+            void askAboutLockAfterDiscard(issuedFor, describeSpeleoError(lock.error));
+            return 'hand_back_failed';
+        }
       } catch (e) {
         // A failure for an account that is gone (or a project left since) is not
         // news for the one on screen, as for every other verb here.
@@ -323,33 +383,41 @@ export function useSpeleoActions(): SpeleoActions {
         endBusy(busyToken);
       }
     },
-    [routeStartEditingResult, beginBusy, endBusy],
+    [applyUpdate, routeStartEditingResult, editingAfterReload, humanizeError, showToast, t, beginBusy, endBusy],
   );
 
   const update = useCallback(async () => {
     const issuedFor = speleoProjectSessionIssuedFor(
       useSpeleoStore.getState().remoteProjectId,
     );
-    const project = useProjectStore.getState();
-    const path = project.project?.file_path;
-    const tree = project.projectTreeGeneration;
+    const path = useProjectStore.getState().project?.file_path;
+    // The project and login this reload is for. Edits are the backend's to judge,
+    // against what was on screen when the question was asked (`expected`).
     const current = () => speleoProjectSessionStillCurrent(issuedFor) &&
-      useProjectStore.getState().project?.file_path === path &&
-      useProjectStore.getState().projectTreeGeneration === tree;
-    const pending = project.isDirty || useSpeleoStore.getState().link?.hasUnpushedEdits;
+      useProjectStore.getState().project?.file_path === path;
+    if (!path) return;
     const busyToken = beginBusy();
-    try {
-      let discardChanges = false;
-      if (pending) {
-        discardChanges = await confirmSpeleoReloadDiscard();
-        if (!discardChanges || !current()) return;
+    /** One request, asked about first when there is work to lose; `null` = stop. */
+    let discarding = false;
+    const reload = async (askedBefore: boolean): Promise<UpdateResult | null> => {
+      const expected = await readDiscardConsent();
+      if (!current()) return null;
+      const pending = useProjectStore.getState().isDirty || useSpeleoStore.getState().link?.hasUnpushedEdits;
+      const discardChanges = pending ? await confirmSpeleoReloadDiscard(askedBefore) : false;
+      if (!current() || (pending && !discardChanges)) return null;
+      discarding = discardChanges;
+      try {
+        return await invokeIpc<UpdateResult>('speleodb_update', { discardChanges, expected });
+      } catch (e) {
+        // Edited since it was asked, so nothing was reloaded: ask about the project
+        // as it is now. A clean project that changed has nothing to ask yet.
+        if (projectChangedSinceAsked(e) && discardChanges && expected && current()) return reload(true);
+        throw e;
       }
-      if (!current() || !path) return;
-      const access = await invokeIpc<SpeleoFileAccess | null>('speleodb_project_access_at', { path, localOnly: true });
-      if (!current()) return;
-      if (!access?.release_context) throw new Error('The project or account changed. Try again.');
-      const result = await invokeIpc<UpdateResult>('speleodb_update', { discardChanges, expected: access.release_context });
-      if (!current()) return;
+    };
+    try {
+      const result = await reload(false);
+      if (!result || !current()) return;
       applyUpdate(result);
       switch (result.kind) {
         case 'up_to_date':
@@ -373,6 +441,11 @@ export function useSpeleoActions(): SpeleoActions {
           }
           break;
         case 'divergence_needed':
+          // A confirmed discard only comes back here when there is no single version
+          // to replace the work with: say that it is all still there.
+          if (discarding) {
+            showToast(t('speleodb.discardConsent.noSingleVersion'), TOAST_KEYS.SPELEODB_ACTION_ERROR, 'warning');
+          }
           break;
       }
     } catch (e) {
@@ -640,7 +713,7 @@ export function useSpeleoActions(): SpeleoActions {
     ],
   );
 
-  const takeRemote = useCallback(async (): Promise<boolean> => {
+  const takeRemote = useCallback(async (expected: SpeleoReleaseContext | null): Promise<TakeRemoteOutcome> => {
     const issuedFor = speleoProjectSessionIssuedFor(
       useSpeleoStore.getState().remoteProjectId,
     );
@@ -657,9 +730,8 @@ export function useSpeleoActions(): SpeleoActions {
       // while SpeleoDB still records this account's lock: when it does not (the
       // account's other session handed it back), the backend shuts the gate
       // before the reload and says why (`editing_stopped`).
-      const took = await invokeIpc<TakeRemoteResult>('speleodb_take_remote');
-      // Before anything is applied: the reply may be the previous account's (#840 S6).
-      if (!speleoProjectSessionStillCurrent(issuedFor)) return false;
+      const took = await invokeIpc<TakeRemoteResult>('speleodb_take_remote', { expected });
+      if (!speleoProjectSessionStillCurrent(issuedFor)) return 'failed';
       stopEditingBeforeReload(took.editing_stopped);
       // Reconcile the view through the shared seam, never `loadProject`: that is
       // a project switch, and its `cancel_loading` moved the backend's session on,
@@ -667,7 +739,7 @@ export function useSpeleoActions(): SpeleoActions {
       // 1: "You keep the write lock and go on editing", then read-only). A false
       // here is a reload the user left (another project, another login): no
       // success toast, and the divergence dialog does not close over it.
-      if (!(await applySpeleoTreeReplacement(issuedFor, true))) return false;
+      if (!(await applySpeleoTreeReplacement(issuedFor, true))) return 'failed';
       showToast(t('speleodb.editBar.toasts.tookRemote'), TOAST_KEYS.SPELEODB_TOOK_REMOTE, 'success');
       // The confirmation said editing goes on; when it did not, the notice says
       // why (the lock SpeleoDB no longer records) or at least that it did not,
@@ -677,14 +749,13 @@ export function useSpeleoActions(): SpeleoActions {
       } else if (wasEditing) {
         editingAfterReload(issuedFor);
       }
-      return true;
+      return 'taken';
     } catch (e) {
-      // A late "sign in again" for the previous account must not sign this one out.
-      if (speleoProjectSessionStillCurrent(issuedFor)) {
-        handleError(e, 'speleodb.editBar.toasts.takeRemoteFailed');
-        recheckEditingAfterFailure();
-      }
-      return false;
+      if (!speleoProjectSessionStillCurrent(issuedFor)) return 'failed';
+      if (projectChangedSinceAsked(e)) return 'changed';
+      handleError(e, 'speleodb.editBar.toasts.takeRemoteFailed');
+      recheckEditingAfterFailure();
+      return 'failed';
     } finally {
       endBusy(busyToken);
     }

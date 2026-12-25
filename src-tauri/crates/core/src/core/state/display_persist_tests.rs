@@ -785,6 +785,7 @@ fn speleodb_in_place_download_reload_serializes_with_background_display_writer()
     let consent = OpenProjectToken {
         generation: state.speleodb_session_generation(),
         revision: state.current_revision(),
+        dirty_seq: state.with_file(|file| file.dirty_seq),
     };
     state
         .open_project_download(prepared, path.clone(), consent, false)

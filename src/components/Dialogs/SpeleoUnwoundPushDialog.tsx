@@ -6,6 +6,7 @@ import { useSpeleoStore } from '../../store/speleoStore';
 import { useUIStore } from '../../store/uiStore';
 import { useSpeleoActions } from '../../hooks/useSpeleoActions';
 import { describeSpeleoError } from '../../utils/speleoError';
+import { projectChangedSinceAsked, useDiscardConsent } from '../../utils/speleoDiscardConsent';
 import { abandonUpdateRestart, closeExitStillCurrent, handBackProject, performQuit, readPendingExit } from '../../utils/quit';
 import { landedOverReplacedRevisions } from '../../utils/speleoReplacedRevisions';
 import { trackDialogComplete } from '../../utils/telemetry';
@@ -50,6 +51,8 @@ export default function SpeleoUnwoundPushDialog() {
   const message = typeof dialogData.message === 'string' ? dialogData.message : null;
   const mode = dialogData.mode === 'push' ? 'push' : 'release';
   const [busy, setBusy] = useState(false);
+  const [changed, setChanged] = useState(false);
+  const consent = useDiscardConsent(true);
 
   // [#303] The exit this confirmation interrupted, when it was raised out of one. `done`
   // short-circuits here from the quit and close prompts too, and those prompts are the
@@ -65,7 +68,14 @@ export default function SpeleoUnwoundPushDialog() {
   const owner = useRef(identity);
   if (owner.current.data !== dialogData) owner.current = identity;
   const issuedFor = owner.current;
-  useEffect(() => { setBusy(false); }, [dialogData]);
+  const { askAgain } = consent;
+  const askedFor = useRef(dialogData);
+  useEffect(() => {
+    setBusy(false);
+    setChanged(false);
+    // Raised again over itself: a new question, about the project as it is now.
+    if (askedFor.current !== dialogData) { askedFor.current = dialogData; askAgain(); }
+  }, [dialogData, askAgain]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const current = () => mounted.current &&
     useUIStore.getState().activeDialog === 'speleodb-unwound-push' &&
@@ -104,11 +114,19 @@ export default function SpeleoUnwoundPushDialog() {
   const discardAndLock = async () => {
     if (stopIfStale()) return;
     setBusy(true);
+    setChanged(false);
     try {
       // Keeps the lock: this branch exists so the user can carry on from the latest.
       // [#303] See SpeleoDiscardChangesDialog: the backend refuses an unacknowledged
       // discard, and this dialog's whole body is the acknowledgement.
-      const outcome = await discardChanges(true);
+      const agreed = await consent.given();
+      if (stopIfStale()) return;
+      const outcome = await discardChanges(true, agreed);
+      if (outcome === 'diverged') {
+        // Opened here too: App opens it only when a divergence is newly recorded.
+        openDialog('speleodb-divergence');
+        return;
+      }
       if (stopIfStale()) return;
       if (outcome === 'editing') {
         showToast(t('speleodb.unwoundPush.discardedToast'), TOAST_KEYS.SPELEODB_DISCARDED, 'success');
@@ -121,6 +139,12 @@ export default function SpeleoUnwoundPushDialog() {
       returnToCaller();
     } catch (e) {
       if (stopIfStale()) return;
+      if (projectChangedSinceAsked(e)) {
+        askAgain();
+        setChanged(true);
+        setBusy(false);
+        return;
+      }
       openDialog('error', {
         title: t('speleodb.unwoundPush.discardFailedTitle'),
         message: describeSpeleoError(e, t('speleodb.unwoundPush.discardFailedMessage')),
@@ -217,6 +241,12 @@ export default function SpeleoUnwoundPushDialog() {
           {t('speleodb.unwoundPush.warning')}
         </p>
         <p className="text-xs text-text-secondary">{t('speleodb.unwoundPush.discardHint')}</p>
+
+        {changed && (
+          <p role="alert" className="text-sm text-error" data-testid="speleodb-unwound-push-changed">
+            {t('speleodb.discardConsent.changed')}
+          </p>
+        )}
 
         <SpeleoPushFailureNotice />
 

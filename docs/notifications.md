@@ -233,6 +233,11 @@ regions). Read the comment blocks in those two files plus
   made. Work the edit was about to add and the project does not hold yet (a typed-in
   line, a DMP import being placed) goes with it through `openDivergencePrompt` and
   comes back when the prompt closes.
+- **A refused discard keeps its question on screen.** When the project changed after a
+  discard was confirmed, nothing was discarded; the dialog that asked says so inline
+  and asks again, never a toast over a closed dialog. A discard that happened but
+  whose lock could not be handed back is reported as those two facts ("Couldn't hand
+  back the lock"), never as a failed discard or a released lock.
 - **An upload that replaced someone's revision is a banner, and stops an exit.**
   When a SpeleoDB upload lands on top of a revision another session uploaded
   between the push's check and the upload (R3), the upload succeeded but that

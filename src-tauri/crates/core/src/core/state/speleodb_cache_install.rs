@@ -153,6 +153,15 @@ pub(super) struct PreparedDownload {
     upgrade_pending: bool,
 }
 
+/// The un-uploaded edits a prompt named when the user agreed to discard a copy
+/// that need not be the open project. Every edit restamps the time
+/// (`mark_remote_dirty`), so another time is other work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ShownLocalEdits {
+    /// `None` when the prompt could not say when (an old or unreadable copy).
+    pub(super) last_edit_at: Option<String>,
+}
+
 impl PreparedDownload {
     /// Name the revision these bytes are (`None`: not known). The install records
     /// BASE's survey digest only for bytes it knows are BASE's: the revision named
@@ -428,6 +437,25 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.bump_speleodb_session();
         self.speleodb_session_generation()
+    }
+
+    /// [`Self::guard_local_edits`] for a replace the user agreed to: refuses only
+    /// when the copy's un-uploaded work is not what the prompt showed. The refusal
+    /// carries what the copy holds now, so the user can be asked about that.
+    pub(super) fn guard_shown_local_edits(
+        &self,
+        project_id: &str,
+        dest: &Path,
+        shown: &ShownLocalEdits,
+    ) -> Result<(), SpeleoDbError> {
+        match self.guard_local_edits(project_id, dest) {
+            Err(SpeleoDbError::WouldDiscardLocalEdits { last_edit_at, .. })
+                if last_edit_at == shown.last_edit_at =>
+            {
+                Ok(())
+            }
+            other => other,
+        }
     }
 
     /// Install a prepared download at `dest` without opening it (the pull: the

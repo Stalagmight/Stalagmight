@@ -10,6 +10,11 @@ import { useRestoreRevision } from './useRestoreRevision';
 import { humanizeSpeleoError, unpushedLocalEdits, } from '../utils/speleoError';
 import type { } from '../types/ipc.generated';
 import { TOAST_KEYS } from '../utils/toastKeys';
+import {
+  projectChangedMessage,
+  projectChangedSinceAsked,
+  type DiscardAnswer,
+} from '../utils/speleoDiscardConsent';
 
 export interface RevertRevisionArgs {
   projectId: string;
@@ -21,10 +26,11 @@ export interface RevertRevisionArgs {
   /** Commit message for the push that publishes the revert; `null` lets the server pick. */
   message: string | null;
   /**
-   * Waive the backend's un-pushed-edits guard. Only ever `true` for the dialog's
-   * armed second press, after the user has been told which local work it replaces.
+   * Waive the backend's un-pushed-edits guard. Only ever set for the dialog's
+   * armed second press, after the user has been told which local work it replaces,
+   * with the state that press was about.
    */
-  discardLocal?: boolean;
+  discardLocal?: DiscardAnswer;
   /**
    * Resume a revert whose restore already landed: re-issue ONLY the upload +
    * release, against the working copy this flow already swapped in and the write
@@ -152,7 +158,7 @@ export function useRevertRevision() {
       hexsha,
       shortSha,
       message,
-      discardLocal = false,
+      discardLocal,
       resumeAtPush = false,
       onStep,
     }: RevertRevisionArgs): Promise<RevertOutcome> => {
@@ -307,7 +313,7 @@ export function useRevertRevision() {
           hexsha,
           shortSha,
           restore: true,
-          discardLocal,
+          ...(discardLocal ? { discardLocal } : {}),
           quiet: true,
         });
         if (!applied) {
@@ -361,7 +367,9 @@ export function useRevertRevision() {
         if (unpushedLocalEdits(e)) return { kind: 'needs_discard', lockHeld };
         return {
           kind: 'restore_failed',
-          message: humanizeSpeleoError(e, t('speleodb.revert.errors.restorePrefix', { sha: shortSha })),
+          message: discardLocal && projectChangedSinceAsked(e)
+            ? projectChangedMessage().replace(/\.$/, '')
+            : humanizeSpeleoError(e, t('speleodb.revert.errors.restorePrefix', { sha: shortSha })),
           lockHeld,
         };
       }

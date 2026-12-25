@@ -201,7 +201,8 @@ resume one. A sign-in shuts it as well, for the same account too, and another ac
 starts read-only with no permission or lock carried over until SpeleoDB answers it
 ([SpeleoDB.md](SpeleoDB.md)). Switch to Read Only Mode requires locally saved and uploaded work.
 Reload Project preserves the existing mode and does not acquire a lock; pending
-work requires Discard changes / Cancel. Local settings retains validation and
+work requires Discard changes / Cancel, and an edit made after that question was
+asked is never discarded by its answer: the question comes back (docs/SpeleoDB.md). Local settings retains validation and
 elevation gates, while linked names remain immutable. Account and connection forms
 exist only in application Settings. Local project editors expose only the centered conversion prompt in their SpeleoDB tab.
 The creation form saves, uploads and opens a fresh remote copy; successful conversion

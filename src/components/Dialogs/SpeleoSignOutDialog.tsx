@@ -7,6 +7,7 @@ import { useScreenOccupant } from '../../hooks/useScreenOccupant';
 import { describeSpeleoError } from '../../utils/speleoError';
 import { closeDiscardingLocal, saveBeforeLeaving, type ExitSaveOutcome } from '../../utils/speleoExit';
 import { discardWorkspaceDrafts } from '../../utils/workspaceDrafts';
+import { useDiscardConsent } from '../../utils/speleoDiscardConsent';
 import { commitMessageTooLong } from '../../utils/commitMessage';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import {
@@ -86,6 +87,8 @@ function SignOutPrompt({ kind, initial, initialError, commit, settle }: {
   const [doing, setDoing] = useState<Answer | null>(null);
   // The last questions are on screen: nothing is being done yet, so nothing says so.
   const [asking, setAsking] = useState(false);
+  // Retrying a failed release still acts on the original discard answer.
+  const consent = useDiscardConsent(step === 'discard');
   const [releasing, setReleasing] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState<string | null>(initialError);
@@ -213,13 +216,14 @@ function SignOutPrompt({ kind, initial, initialError, commit, settle }: {
       // Answered with the questions; the close would ask about them again.
       discardWorkspaceDrafts();
       try {
-        const closed = await closeDiscardingLocal();
+        const closed = await closeDiscardingLocal(await consent.given());
         outcome = closed.ok ? { ok: true, warning: closed.warning } : { ok: false, error: closed.error };
       } catch (e) {
         outcome = { ok: false, error: describeSpeleoError(e) };
       }
     }
     if (!outcome.ok) {
+      consent.askAgain();
       setPhase('review');
       setStep('discard');
       stop(outcome.error || t('speleoExitPrompt.signOut.discardFailed', { name: project.summary.name }));

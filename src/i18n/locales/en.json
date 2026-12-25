@@ -3926,6 +3926,10 @@
       "discardFailedTitle": "Could not get the latest version",
       "discardFailedMessage": "The local copy was left as it was."
     },
+    "discardConsent": {
+      "changed": "The project changed after you were asked, so nothing was discarded. Check your changes, then choose again.",
+      "noSingleVersion": "SpeleoDB does not name a single latest version of this project, so there is no version to go back to. Nothing was discarded."
+    },
     "discardChanges": {
       "title": "Discard changes",
       "bodyUnwound": "This copy is at an older version of the survey - you stepped back through its history and have not changed anything. Discarding brings this computer back to the latest version from SpeleoDB.",
@@ -3936,6 +3940,8 @@
       "working": "Working…",
       "doneKeptToast": "Back at the latest version from SpeleoDB, and you still hold the write lock.",
       "doneReleasedToast": "Back at the latest version from SpeleoDB, and the write lock is released.",
+      "doneNotHeldToast": "Back at the latest version from SpeleoDB. There was no write lock of this session's to release.",
+      "startEditingFailed": "Your changes were discarded and the latest version from SpeleoDB is open, but editing did not start",
       "failedTitle": "Could not get the latest version",
       "failedMessage": "The local copy was left as it was."
     },
@@ -4484,7 +4490,12 @@
     "retry": "Retry",
     "retrying": "Retrying...",
     "keep": "Close and keep the lock",
-    "stillOpen": "The SpeleoDB lock was not handed back, so the project is still open."
+    "stillOpen": "The SpeleoDB lock was not handed back, so the project is still open.",
+    "afterDiscard": {
+      "body": "Your changes were discarded, and \"{{name}}\" is open read-only at the latest version from SpeleoDB. Stalagmight could not hand back the SpeleoDB lock, though. Until it is handed back, nobody else can edit the project.",
+      "choices": "Retry asks SpeleoDB again and hands the lock back if it is still yours. Not now leaves the project reserved for you: Resume editing goes on under the lock, and closing the project tries to hand it back again.",
+      "notNow": "Not now"
+    }
   },
   "projectClose": {
     "failedTitle": "Close Project failed",

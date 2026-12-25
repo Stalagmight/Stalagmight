@@ -282,7 +282,7 @@ describe('SpeleoSignOutDialog', () => {
     expect(screen.getByTestId('speleodb-signout-open-discard-confirm')).toHaveClass('bg-error');
     await userEvent.click(screen.getByTestId('speleodb-signout-open-discard-confirm'));
     expect(await answer).toBe(true);
-    expect(closeProject).toHaveBeenCalledWith({ discardLocal: true });
+    expect(closeProject).toHaveBeenCalledWith({ discardLocal: { expected: null } });
     expect(released).toEqual(['a', 'x']);
     expect(invokeIpcMock).not.toHaveBeenCalledWith('speleodb_discard_cached_copy', expect.anything(), expect.anything());
   });
@@ -304,7 +304,7 @@ describe('SpeleoSignOutDialog', () => {
     // The same surface and words as the exit prompt: the backend's warning, as a toast.
     expect(showToast).toHaveBeenCalledOnce();
     expect(showToast).toHaveBeenCalledWith(message, 'speleodb-lock', 'warning');
-    expect(closeProject).toHaveBeenCalledWith({ discardLocal: true });
+    expect(closeProject).toHaveBeenCalledWith({ discardLocal: { expected: null } });
     // The sign-out carries on: the other locks are handed back as before.
     expect(released).toEqual(['a']);
   });
@@ -640,6 +640,30 @@ describe('SpeleoSignOutDialog', () => {
     await userEvent.click(await screen.findByTestId('speleodb-signout-anyway'));
     expect(await answer).toBe(true);
     expect(closeProject).toHaveBeenCalledOnce();
+  });
+
+  it('retrying another lock release keeps the original discard consent', async () => {
+    const expected = { project_edits: '12' };
+    let reads = 0;
+    let fail = true;
+    invokeIpcMock.mockImplementation(async (command: string) => {
+      if (command === 'speleodb_project_access_at') {
+        reads += 1;
+        return { release_context: expected };
+      }
+      if (command === 'speleodb_release_lock' && fail) throw new Error('Synthetic offline');
+      return null;
+    });
+    const answer = show({ openProject: entry('open'), releasable: [entry('b')], unuploaded: [], heldUnclaimed: [] });
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard'));
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard-confirm'));
+    await screen.findByTestId('speleodb-signout-release-failed');
+    expect(closeProject).not.toHaveBeenCalled();
+    fail = false;
+    await userEvent.click(screen.getByTestId('speleodb-signout-retry'));
+    expect(await answer).toBe(true);
+    expect(reads).toBe(1);
+    expect(closeProject).toHaveBeenCalledWith({ discardLocal: { expected } });
   });
 
   it('a retry does each approved step once: one upload, one release per project, the questions once', async () => {

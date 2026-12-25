@@ -132,7 +132,7 @@ test.describe('SpeleoDB exit prompt - close', () => {
     await page.getByTestId('speleodb-exit-discard-confirm').click();
     await expect(page.getByTestId('speleodb-exit-dialog')).toBeHidden();
     await expect(page.getByTestId('single-system-view')).toBeHidden();
-    expect((await calls(page, 'close_project')).map((c) => c.args)).toEqual([{ releaseLock: true, discardLocal: true }]);
+    expect((await calls(page, 'close_project')).map((c) => c.args)).toEqual([{ releaseLock: true, discardLocal: true, expected: null }]);
   });
 
   test('Upload runs the normal upload with the description, then closes', async ({ page }) => {
@@ -214,7 +214,7 @@ test.describe('SpeleoDB exit prompt - quit (window X)', () => {
     await page.getByTestId('speleodb-exit-discard').click();
     await page.getByTestId('speleodb-exit-discard-confirm').click();
     await expect.poll(() => windowTeardownCounts(page)).toMatchObject({ close: 1 });
-    expect((await calls(page, 'close_project')).map((c) => c.args)).toEqual([{ releaseLock: true, discardLocal: true }]);
+    expect((await calls(page, 'close_project')).map((c) => c.args)).toEqual([{ releaseLock: true, discardLocal: true, expected: null }]);
     expect(await calls(page, 'save_project')).toEqual([]);
   });
 
@@ -395,7 +395,7 @@ test.describe('Sign-out never strands a lock or un-uploaded work', () => {
     expect(await calls(page, 'close_project')).toEqual([]);
     await page.getByTestId('speleodb-signout-open-discard-confirm').click();
     await expect.poll(() => authResult(page)).toEqual({ ok: true });
-    expect((await calls(page, 'close_project')).map((c) => c.args)).toEqual([{ releaseLock: true, discardLocal: true }]);
+    expect((await calls(page, 'close_project')).map((c) => c.args)).toEqual([{ releaseLock: true, discardLocal: true, expected: null }]);
     expect(await calls(page, 'speleodb_discard_cached_copy')).toEqual([]);
     expect((await calls(page, 'speleodb_release_lock')).map((c) => c.args)).toEqual([{ projectId: 'x' }]);
   });

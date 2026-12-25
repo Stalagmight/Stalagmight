@@ -1664,6 +1664,7 @@ fn test_close_project_clears_state() {
     assert_success(&project::close_project_impl(
         state(&app).inner(),
         project::CloseLock::Release,
+        None,
     ));
     assert!(get_project_state(&app).is_none());
 }
@@ -1756,6 +1757,7 @@ fn test_project_lifecycle_persists_undo_and_state() {
         assert_success(&project::close_project_impl(
             state(&app).inner(),
             project::CloseLock::Release,
+            None,
         ));
         let open_result = open_project(state(&app), saved_path);
         assert_success(&open_result);
@@ -3378,6 +3380,7 @@ fn test_delete_project_reports_whether_it_closed_the_session() {
             assert_success(&project::close_project_impl(
                 state(&app).inner(),
                 project::CloseLock::Release,
+                None,
             ));
 
             // ...and the one that IS open, in its own directory so the two saves
@@ -3533,6 +3536,7 @@ fn test_delete_project_by_an_alias_prunes_the_recents_entry() {
             assert_success(&project::close_project_impl(
                 state(&app).inner(),
                 project::CloseLock::Release,
+                None,
             ));
 
             // An unrelated bystander, in its own directory so the two saves don't
@@ -3747,6 +3751,7 @@ fn test_delete_project_of_the_symlink_it_was_opened_through_closes_the_session()
             assert_success(&project::close_project_impl(
                 state(&app).inner(),
                 project::CloseLock::Release,
+                None,
             ));
 
             let link = dir.path().join("link.stalx");

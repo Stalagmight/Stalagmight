@@ -174,6 +174,12 @@ impl LockClaim {
         self.kept
     }
 
+    /// The lock is not wanted any more: the user asked for it to go by name, so an
+    /// automatic release may hand it back.
+    pub(super) fn end_keep(&mut self) {
+        self.kept = false;
+    }
+
     /// Whether this process took the lock itself (see [`LockClaim::authored`]).
     pub(super) fn is_authored(&self) -> bool {
         self.authored

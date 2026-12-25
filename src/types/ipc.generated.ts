@@ -288,6 +288,8 @@ export * from './ipc/SpeleoLinkStatus';
 export * from './ipc/RemoteState';
 export * from './ipc/SpeleoLocalProjectState';
 export * from './ipc/StartEditingResult';
+export * from './ipc/DiscardLock';
+export * from './ipc/DiscardResult';
 export * from './ipc/DoneResult';
 export * from './ipc/UpdateResult';
 export * from './ipc/PushResult';

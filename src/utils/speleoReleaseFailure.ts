@@ -35,8 +35,12 @@ import { invokeIpc } from './ipc';
 import { describeSpeleoError, describeTransportCause } from './speleoError';
 import { ownSpeleoRelease } from './speleoLockLost';
 
-/** What the user is leaving the project for. Picks the wording only. */
-export type ReleaseFailureReason = 'close' | 'switch' | 'quit';
+/**
+ * What the user is leaving the project for. Picks the wording - except `discard`:
+ * a Discard that also gives the lock back leaves nothing (the project stays open
+ * on SpeleoDB's version), so there is no Close and keep the lock to offer.
+ */
+export type ReleaseFailureReason = 'close' | 'switch' | 'quit' | 'discard';
 
 /** How one Retry went: settled (released, not ours, or another outcome), or failed again. */
 export type ReleaseRetryOutcome = { ok: true } | { ok: false; detail: string };
@@ -187,7 +191,7 @@ export function pauseOpenEditing(): void {
  * so a read-only project with no lock is a cheap local no-op.
  */
 export async function settleOpenLockBeforeLeaving(
-  reason: Exclude<ReleaseFailureReason, 'close'>,
+  reason: Exclude<ReleaseFailureReason, 'close' | 'discard'>,
   projectOpen: boolean,
   isCurrent: () => boolean = () => true,
 ): Promise<boolean> {

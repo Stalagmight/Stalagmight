@@ -217,7 +217,7 @@ describe('useRevertRevision - refusing before it takes anything', () => {
     useProjectStore.setState({ isDirty: true });
     ipc({});
 
-    const outcome = await run({ discardLocal: true });
+    const outcome = await run({ discardLocal: { expected: null } });
 
     expect(outcome).toEqual({ kind: 'unsaved_local' });
     expect(issued()).toEqual([]);
@@ -341,7 +341,7 @@ describe('useRevertRevision - unwinding a failed restore', () => {
       speleodb_restore_revision: rejects({ message: 'offline' }),
     });
 
-    const outcome = await run({ discardLocal: true });
+    const outcome = await run({ discardLocal: { expected: null } });
 
     expect(outcome).toMatchObject({ kind: 'restore_failed', lockHeld: true });
     expect(issued()).not.toContain('speleodb_done');

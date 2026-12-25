@@ -136,6 +136,10 @@ fn the_stale_context_unwind_never_frees_another_accounts_lock() {
 fn read_only_context(state: &AppState, server: &str) -> crate::speleodb::SpeleoReleaseContext {
     let (generation, link) = state.speleodb_session_snapshot().expect("snapshot");
     crate::speleodb::SpeleoReleaseContext {
+        project_edits: state
+            .speleodb_consent_context()
+            .expect("consent")
+            .project_edits,
         session_generation: generation.to_string(),
         project_id: link.project_id,
         endpoint: server.to_owned(),

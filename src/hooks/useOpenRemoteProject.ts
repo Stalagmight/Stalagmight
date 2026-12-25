@@ -404,6 +404,7 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
   const takeRemoteDiscardingLocal = useCallback(
     async (
       summary: SpeleoProjectSummary,
+      shown: UnpushedLocalEdits,
     ): Promise<OpenRemoteOutcome> => {
       // Discarding the target's cached copy does not authorize discarding newly
       // unsaved work in the project currently on screen. Ask separately if needed.
@@ -424,9 +425,22 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
           projectId: summary.id,
           projectName: summary.name,
           latestCommitSha: summary.latest_commit_sha ?? null,
+          // The answer covers the changes the prompt named, and no later ones.
+          shownEditAt: shown.last_edit_at,
         });
       } catch (e) {
         if (!ownership.latest()) return { status: 'cancelled' };
+        const unpushed = unpushedLocalEdits(e);
+        if (unpushed) {
+          // Edited since it was asked, so nothing was replaced: ask about that.
+          openDialog('speleodb-unpushed-local', {
+            summary,
+            unpushedLocal: unpushed,
+            changed: true,
+            ...(cancelReturnsTo ? { cancelReturnsTo } : {}),
+          });
+          return { status: 'unpushed_local' };
+        }
         return {
           status: 'error',
           message: humanizeSpeleoError(e, t('speleodb.errors.openFailed')),
@@ -444,6 +458,8 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
       confirmUnsavedHandBack,
       handBackRefusal,
       handBackRefusalAfterPull,
+      openDialog,
+      cancelReturnsTo,
       t,
     ],
   );

@@ -93,12 +93,13 @@ use stalagmight_lib::persistence::{
     BackupInfo, BackupKind, RawTableData, RepairResult, SalvagedData,
 };
 use stalagmight_lib::speleodb::{
-    DoneResult, EditingStopped, EndpointRefusal, Permission, PushResult, RemoteState,
-    SpeleoAccessVerification, SpeleoCollaborator, SpeleoDbAction, SpeleoErrorDto, SpeleoFileAccess,
-    SpeleoLinkStatus, SpeleoLocalProjectState, SpeleoLoginResult, SpeleoOpenResult,
-    SpeleoProjectSummary, SpeleoPublishParams, SpeleoPublishResult, SpeleoReadOnlyOpen,
-    SpeleoReleaseContext, SpeleoRevision, SpeleoSessionStatus, StartEditingResult,
-    TakeRemoteResult, TransportCause, UnpushedLocalEdits, UpdateResult, Visibility,
+    DiscardLock, DiscardResult, DoneResult, EditingStopped, EndpointRefusal, Permission,
+    PushResult, RemoteState, SpeleoAccessVerification, SpeleoCollaborator, SpeleoDbAction,
+    SpeleoErrorDto, SpeleoFileAccess, SpeleoLinkStatus, SpeleoLocalProjectState, SpeleoLoginResult,
+    SpeleoOpenResult, SpeleoProjectSummary, SpeleoPublishParams, SpeleoPublishResult,
+    SpeleoReadOnlyOpen, SpeleoReleaseContext, SpeleoRevision, SpeleoSessionStatus,
+    StartEditingResult, TakeRemoteResult, TransportCause, UnpushedLocalEdits, UpdateResult,
+    Visibility,
 };
 use stalagmight_lib::tile_attribution::TileAttribution;
 use stalagmight_lib::tile_providers::TileProviderInfo;
@@ -571,6 +572,8 @@ fn main() {
     export::<SpeleoLocalProjectState>(&out_dir);
     // SpeleoDB single-writer hand-off DTOs (#194/#197) + push-without-unlock (T2d)
     export::<StartEditingResult>(&out_dir);
+    export::<DiscardLock>(&out_dir);
+    export::<DiscardResult>(&out_dir);
     export::<DoneResult>(&out_dir);
     export::<UpdateResult>(&out_dir);
     export::<PushResult>(&out_dir);
@@ -875,6 +878,8 @@ fn main() {
         "RemoteState",
         "SpeleoLocalProjectState",
         "StartEditingResult",
+        "DiscardLock",
+        "DiscardResult",
         "DoneResult",
         "UpdateResult",
         "PushResult",

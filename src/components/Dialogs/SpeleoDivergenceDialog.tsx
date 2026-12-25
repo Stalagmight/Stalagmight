@@ -5,6 +5,7 @@ import { useSpeleoStore } from '../../store/speleoStore';
 import { useSpeleoActions } from '../../hooks/useSpeleoActions';
 import { pendingDivergenceReturn, restoreDivergencePrompt, returnAfterDivergence } from '../../utils/divergencePrompt';
 import { convertToUnmanagedStalx } from '../../utils/projectActions';
+import { useDiscardConsent } from '../../utils/speleoDiscardConsent';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
 
@@ -52,6 +53,8 @@ export default function SpeleoDivergenceDialog() {
   // Second-step gate for the destructive Take-remote choice (no single-click path).
   const [confirmingTakeRemote, setConfirmingTakeRemote] = useState(false);
   const busy = converting || takingRemote;
+  const [changed, setChanged] = useState(false);
+  const consent = useDiscardConsent(confirmingTakeRemote);
 
   // Closing without resolving leaves the divergence for later, but must CLEAR the
   // transient flag so the App-level effect doesn't immediately re-open this dialog
@@ -96,8 +99,16 @@ export default function SpeleoDivergenceDialog() {
   // Second step confirmed: discard local edits and reset to the server tip.
   const destroyAndContinue = async () => {
     setTakingRemote(true);
+    setChanged(false);
     try {
-      if (await takeRemote()) finish();
+      const outcome = await takeRemote(await consent.given());
+      if (outcome === 'taken') {
+        finish();
+      } else if (outcome === 'changed') {
+        // Nothing was taken: ask again, about the project as it is now.
+        consent.askAgain();
+        setChanged(true);
+      }
     } finally {
       setTakingRemote(false);
     }
@@ -123,10 +134,15 @@ export default function SpeleoDivergenceDialog() {
           <p className="text-xs text-text-secondary">
             {t('speleodb.divergence.takeRemote.confirm.hint')}
           </p>
+          {changed && (
+            <p role="alert" className="text-sm text-error" data-testid="speleodb-take-remote-changed">
+              {t('speleodb.discardConsent.changed')}
+            </p>
+          )}
 
           <div className="flex justify-end gap-2 pt-2 border-t border-border">
             <Button
-              onClick={() => setConfirmingTakeRemote(false)}
+              onClick={() => { setChanged(false); setConfirmingTakeRemote(false); }}
               disabled={busy}
               data-testid="speleodb-take-remote-back"
             >

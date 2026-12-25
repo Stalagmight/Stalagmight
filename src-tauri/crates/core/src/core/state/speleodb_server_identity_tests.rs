@@ -43,7 +43,7 @@ fn a_release_is_offered_for_the_open_project_however_its_server_is_spelled() {
         let open = dir.path().join("open.stalx");
         write_v2(&open, "Remote", Some(&link_to(SERVER)));
         let state = AppState::new().expect("state");
-        assert!(state.open_project(open).success);
+        assert!(state.open_project(open.clone()).success);
         {
             let mut session = state.speleodb_session_lock().expect("session lock");
             session.endpoint = Some(format!("{SERVER}/"));
@@ -51,16 +51,18 @@ fn a_release_is_offered_for_the_open_project_however_its_server_is_spelled() {
             session.token_store = crate::speleodb::auth::TokenStore::from_in_memory_token("tok");
             session.rehydrate_attempted = true;
         }
-        let offered = |endpoint: &str| {
-            let copy = dir.path().join("copy.stalx");
-            write_v2(&copy, "Remote", Some(&link_to(endpoint)));
+        let offered_at = |path: &Path, endpoint: &str| {
+            write_v2(path, "Remote", Some(&link_to(endpoint)));
             state
-                .speleodb_project_access_at(copy.to_string_lossy().into_owned(), true)
+                .speleodb_project_access_at(path.to_string_lossy().into_owned(), true)
                 .expect("inspection")
                 .expect("linked")
                 .release_context
                 .is_some()
         };
+        // Consent is bound to the open file, even for the same project.
+        assert!(!offered_at(&dir.path().join("copy.stalx"), SERVER));
+        let offered = |endpoint: &str| offered_at(&open, endpoint);
         assert!(offered(SERVER));
         assert!(offered(RESPELLED));
         for other in OTHERS {

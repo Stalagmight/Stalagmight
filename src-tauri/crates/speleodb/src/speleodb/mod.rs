@@ -40,12 +40,12 @@ pub use tls::{clean_endpoint_input, validate_endpoint};
 // [Track A] #186/D-B2: SpeleoDbAction + the structured SpeleoErrorDto cross IPC.
 pub use contract::{EndpointRefusal, SpeleoDbAction, TransportCause};
 pub use models::{
-    DoneResult, EditingStopped, Permission, PushResult, RemoteState, SpeleoAccessVerification,
-    SpeleoCollaborator, SpeleoErrorDto, SpeleoFileAccess, SpeleoLinkStatus,
-    SpeleoLocalProjectState, SpeleoLoginResult, SpeleoOpenResult, SpeleoProjectSummary,
-    SpeleoPublishParams, SpeleoPublishResult, SpeleoReadOnlyOpen, SpeleoReleaseContext,
-    SpeleoRevision, SpeleoSessionStatus, StartEditingResult, TakeRemoteResult, UnpushedLocalEdits,
-    UpdateResult, Visibility,
+    DiscardLock, DiscardResult, DoneResult, EditingStopped, Permission, PushResult, RemoteState,
+    SpeleoAccessVerification, SpeleoCollaborator, SpeleoErrorDto, SpeleoFileAccess,
+    SpeleoLinkStatus, SpeleoLocalProjectState, SpeleoLoginResult, SpeleoOpenResult,
+    SpeleoProjectSummary, SpeleoPublishParams, SpeleoPublishResult, SpeleoReadOnlyOpen,
+    SpeleoReleaseContext, SpeleoRevision, SpeleoSessionStatus, StartEditingResult,
+    TakeRemoteResult, UnpushedLocalEdits, UpdateResult, Visibility,
 };
 
 /// Errors from the SpeleoDB client and native-file handling.
@@ -168,6 +168,15 @@ pub enum SpeleoDbError {
          can still save a copy of it"
     )]
     OtherAccountsCopy { owner: String },
+    /// The project's history names no single latest revision (it forks, or it came
+    /// back empty for a copy downloaded from a revision), so a verb that would
+    /// replace local work has nothing to replace it with but a guess. Nothing was
+    /// replaced.
+    #[error(
+        "SpeleoDB does not name a single latest version of this project, so there is no \
+         version to go back to. Nothing was discarded"
+    )]
+    NoSingleLatestRevision,
     /// The open project changed - or went away - between the moment a SpeleoDB
     /// operation read it and the moment it was ready to commit (a delete, close,
     /// project switch or logout landed inside the network window): Start Editing

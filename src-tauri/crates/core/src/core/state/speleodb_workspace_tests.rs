@@ -4,6 +4,10 @@ const WORKSPACE_NEWER_BODY: &str = r#"{"id":"11111111-1111-1111-1111-11111111111
 fn workspace_context(state: &AppState) -> crate::speleodb::SpeleoReleaseContext {
     let (generation, link) = state.speleodb_session_snapshot().expect("snapshot");
     crate::speleodb::SpeleoReleaseContext {
+        project_edits: state
+            .speleodb_consent_context()
+            .expect("consent")
+            .project_edits,
         session_generation: generation.to_string(),
         project_id: link.project_id,
         endpoint: link.endpoint,

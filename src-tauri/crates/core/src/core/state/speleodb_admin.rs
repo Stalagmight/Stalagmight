@@ -49,11 +49,19 @@ impl AppState {
         use super::speleodb_local_state::{probe_link, FileLink, LegacyRead};
         use crate::speleodb::{SpeleoAccessVerification, SpeleoFileAccess, SpeleoProjectSummary};
         let path = std::path::Path::new(&path);
+        // The open project's own state is in memory; its file may be damaged or gone.
+        let is_open = self
+            .open_project_path()
+            .is_some_and(|open| super::project_io::same_file(&open, path));
+        let open_link = self.speleo_link().filter(|_| is_open);
         let link = match probe_link(path, LegacyRead::ReadOnly) {
             FileLink::Read(Some(link)) => link,
             FileLink::Read(None) => return Ok(None),
             // The normal loader reports invalid and missing files.
-            FileLink::Missing | FileLink::Unreadable(_) => return Ok(None),
+            FileLink::Missing | FileLink::Unreadable(_) => match open_link.clone() {
+                Some(link) if local_only => link,
+                _ => return Ok(None),
+            },
         };
         validate_project_id(&link.project_id).map_err(admin_dto)?;
         // Unknown access (offline, signed out, another deployment) opens read-only.
@@ -70,33 +78,13 @@ impl AppState {
             type_tag: "STALAGMIGHT".to_owned(),
             latest_commit_sha: None,
         };
-        let release_context =
-            self.speleodb_session_snapshot()
-                .ok()
-                .and_then(|(generation, open)| {
-                    if open.project_id != link.project_id
-                        || !same_server(&open.endpoint, &link.endpoint)
-                    {
-                        return None;
-                    }
-                    let (endpoint, _, user_email) = self.speleodb_active_account().ok()?;
-                    if !same_server(&endpoint, &link.endpoint) {
-                        return None;
-                    }
-                    Some(crate::speleodb::SpeleoReleaseContext {
-                        project_id: open.project_id,
-                        endpoint,
-                        user_email,
-                        session_generation: generation.to_string(),
-                        project_modified_at: self
-                            .project
-                            .lock()
-                            .ok()?
-                            .as_ref()?
-                            .modified_at
-                            .to_rfc3339(),
-                    })
-                });
+        // A file at the open path may have been replaced by another project.
+        // Match its link before offering consent over the in-memory edits.
+        let release_context = open_link
+            .filter(|open| {
+                open.project_id == link.project_id && same_server(&open.endpoint, &link.endpoint)
+            })
+            .and_then(|_| self.speleodb_consent_context());
         let unavailable = || SpeleoFileAccess {
             project: fallback.clone(),
             endpoint: link.endpoint.clone(),
@@ -156,9 +144,10 @@ impl AppState {
         expected: Option<crate::speleodb::SpeleoReleaseContext>,
     ) -> Result<(), SpeleoErrorDto> {
         let _lock_ops = self.speleodb_lock_ops_guard();
-        self.speleodb_check_expected_context(expected.as_ref())
+        let (consent, _) = self
+            .speleodb_bind_online_consent(expected.as_ref())
             .map_err(admin_dto)?;
-        let generation = self.speleodb_session_generation();
+        let generation = consent.generation;
         let (link, endpoint, token, insecure_http) = self.speleodb_admin_context()?;
         if link.has_unpushed_edits {
             return Err(admin_dto(SpeleoDbError::Io(SAVE_FIRST.into())));
@@ -192,14 +181,7 @@ impl AppState {
                 .project
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if generation != self.speleodb_session_generation()
-                || expected.as_ref().is_none_or(|expected| {
-                    expected.session_generation != generation.to_string()
-                        || project.as_ref().is_none_or(|project| {
-                            project.modified_at.to_rfc3339() != expected.project_modified_at
-                        })
-                })
-            {
+            if !self.open_project_token_holds_locked(consent) {
                 return Err(admin_dto(SpeleoDbError::SessionMoved));
             }
             self.speleodb_require_clean_project(project.as_ref())
@@ -264,37 +246,5 @@ impl AppState {
         } else {
             Err(SpeleoDbError::Io(SAVE_FIRST.into()))
         }
-    }
-
-    /// Bind UI consent to the open project and authenticated backend session.
-    pub(super) fn speleodb_check_expected_context(
-        &self,
-        expected: Option<&crate::speleodb::SpeleoReleaseContext>,
-    ) -> Result<(), SpeleoDbError> {
-        let Some(expected) = expected else {
-            return Err(SpeleoDbError::SessionMoved);
-        };
-        let (generation, link) = self
-            .speleodb_session_snapshot()
-            .map_err(|_| SpeleoDbError::SessionMoved)?;
-        let (endpoint, _, email) = self.speleodb_active_account()?;
-        let project = self
-            .project
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if project
-            .as_ref()
-            .is_none_or(|p| p.modified_at.to_rfc3339() != expected.project_modified_at)
-            || expected.session_generation != generation.to_string()
-            || expected.project_id != link.project_id
-            || crate::speleodb::auth::normalize_endpoint(&expected.endpoint)
-                != crate::speleodb::auth::normalize_endpoint(&endpoint)
-            || crate::speleodb::auth::normalize_endpoint(&link.endpoint)
-                != crate::speleodb::auth::normalize_endpoint(&endpoint)
-            || !super::speleodb::lock_held_by_me(Some(&expected.user_email), Some(&email))
-        {
-            return Err(SpeleoDbError::SessionMoved);
-        }
-        Ok(())
     }
 }

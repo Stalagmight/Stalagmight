@@ -252,6 +252,7 @@ fn pull(
         NAME.to_owned(),
         None,
         LocalEditsPolicy::Protect,
+        None,
     )
 }
 
@@ -779,7 +780,7 @@ fn restore(
         NAME.to_owned(),
         hexsha.to_owned(),
         true,
-        false,
+        None,
         false,
         false,
         false,
