@@ -7,11 +7,15 @@ use crate::models::SpeleoLink;
 use crate::speleodb::contract::{dto_for_error, Endpoint};
 use crate::speleodb::{client, Permission, SpeleoDbError, SpeleoErrorDto};
 
-/// The refusal of a remote write whose lock, or write permission, is gone.
+/// The refusal of a remote write whose lock, or write permission, is gone. Its
+/// words are shown as they are: nothing went wrong on this computer, so not under
+/// the "filesystem error" an `Io` error is introduced with.
 pub(super) fn ownership_lost() -> SpeleoErrorDto {
-    local_dto(SpeleoDbError::Io(
-        "write permission or the editing lock was lost; resume editing before uploading".to_owned(),
-    ))
+    let message =
+        "the editing lock or your write permission is gone. Resume editing, then try again.";
+    let mut refusal = local_dto(SpeleoDbError::Io(message.to_owned()));
+    message.clone_into(&mut refusal.message);
+    refusal
 }
 
 impl AppState {

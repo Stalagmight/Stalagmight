@@ -723,7 +723,12 @@ fn an_upload_stops_when_the_lock_goes_after_its_ownership_check() {
         // The ownership check still sees our lock; the next project read does not.
         set(&remote, |r| r.after_reads = Some((1, None)));
 
-        assert!(state.speleodb_push_only(None).is_err());
+        let refused = state.speleodb_push_only(None).expect_err("refused");
+        assert!(
+            refused.message.starts_with("the editing lock"),
+            "said as it is, not as a filesystem error: {}",
+            refused.message
+        );
 
         assert_eq!(sent(&remote, "/upload/"), 0, "nothing goes up without it");
         assert!(!state.edit_enabled() && !state.speleodb_holds_claim(ID));
