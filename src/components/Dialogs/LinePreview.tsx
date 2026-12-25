@@ -7,7 +7,8 @@ import { circularMeanDegrees } from '../../utils/angles';
 import { useUIStore } from '../../store/uiStore';
 import { useNetworkStore } from '../../store/networkStore';
 import { getMapThemeColors, getThemeColor } from '../../utils/themeColors';
-import { getTileConfig } from '../../utils/tileConfig';
+import { useSatelliteImagery } from '../../hooks/useSatelliteImagery';
+import { syncSatelliteLayer, SATELLITE_SOURCE_ID } from '../Map/satelliteLayer';
 import { attachDragReleaseForwarder } from '../../utils/mapDragRelease';
 import { MapAttribution } from '../Map/MapAttribution';
 import { createMap } from '../Map/createMap';
@@ -506,58 +507,27 @@ export default function LinePreview({
     };
   }, []);
 
-  // Toggle satellite tiles when gpsOrigin changes
+  // Toggle satellite tiles when gpsOrigin changes, and follow the selected
+  // imagery provider (Settings > Map)
+  const imagery = useSatelliteImagery();
   useEffect(() => {
     if (!mapRef.current || !mapLoaded) return;
     const map = mapRef.current;
 
-    if (gpsOrigin) {
-      // Add satellite tiles if not already present
-      if (!map.getSource('satellite-tiles')) {
-        const tileConfig = getTileConfig('esri');
-        map.addSource('satellite-tiles', {
-          type: 'raster',
-          tiles: tileConfig.tiles,
-          tileSize: tileConfig.tileSize,
-          attribution: tileConfig.attribution,
-          minzoom: tileConfig.minZoom,
-          maxzoom: tileConfig.maxZoom,
-        });
-        // Insert satellite below all other layers (above background)
-        map.addLayer(
-          {
-            id: 'satellite-tiles-layer',
-            type: 'raster',
-            source: 'satellite-tiles',
-            paint: { 'raster-opacity': 0.85 },
-          },
-          'preview-context-shots-layer'
-        );
-      }
-      // Dim the background so satellite shows through
-      if (map.getLayer('background')) {
-        map.setPaintProperty('background', 'background-opacity', 0);
-      }
-    } else {
-      // Remove satellite tiles
-      if (map.getLayer('satellite-tiles-layer')) {
-        map.removeLayer('satellite-tiles-layer');
-      }
-      if (map.getSource('satellite-tiles')) {
-        map.removeSource('satellite-tiles');
-      }
-      // Restore background
-      if (map.getLayer('background')) {
-        map.setPaintProperty('background', 'background-opacity', 1);
-      }
+    // Inserted below all other layers (above background)
+    const drawn = gpsOrigin ? imagery.tileConfig : null;
+    syncSatelliteLayer(map, drawn, { opacity: 0.85, beforeId: 'preview-context-shots-layer' });
+    // Dim the background so satellite shows through; restore it otherwise
+    if (map.getLayer('background')) {
+      map.setPaintProperty('background', 'background-opacity', drawn ? 0 : 1);
     }
-  }, [gpsOrigin, mapLoaded]);
+  }, [gpsOrigin, imagery.tileConfig, mapLoaded]);
 
   // Reload stale satellite tiles after offline→online recovery
   const tileReloadGeneration = useNetworkStore((s) => s.tileReloadGeneration);
   useEffect(() => {
     if (!mapRef.current || !mapLoaded || !gpsOrigin || tileReloadGeneration === 0) return;
-    const source = mapRef.current.getSource('satellite-tiles');
+    const source = mapRef.current.getSource(SATELLITE_SOURCE_ID);
     if (source && 'clearTiles' in source) {
       (source as any).clearTiles();
       mapRef.current.triggerRepaint();
@@ -1184,11 +1154,14 @@ export default function LinePreview({
 
       {/* Imagery attribution, forced compact. This preview is a few hundred
           pixels square and the whole point of it is the geometry underneath, so
-          the source names live behind the `i` that Esri's guidance allows for
-          exactly this case. The panel is portalled by Tooltip, which is what
-          keeps it out of this container's `overflow-hidden`. */}
+          the credit lives behind the `i` (with the provider's logo, where one is
+          required). The panel is portalled by Tooltip, which is what keeps it
+          out of this container's `overflow-hidden`. */}
       <MapAttribution
         visible={!!gpsOrigin}
+        provider={imagery.providerId}
+        unavailable={imagery.available ? null : imagery.problem}
+        linkToSettings={false}
         variant="compact"
         className="absolute bottom-1 right-1 z-10"
       />

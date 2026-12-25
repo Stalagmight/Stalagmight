@@ -1,10 +1,14 @@
 /**
- * Component tests for the on-map Esri attribution.
+ * Component tests for the on-map imagery attribution.
  *
  * The defect these guard is the one that shipped: three MapLibre instances built
  * with `attributionControl: false`, so imagery drew with no attribution at all.
- * The obligations under test come from
- * https://developers.arcgis.com/documentation/esri-and-data-attribution/interactive-maps/
+ *
+ * Mapbox Satellite (built in) must carry the Mapbox logo and its linked credit
+ * (https://docs.mapbox.com/help/dive-deeper/attribution/). Most cases below use
+ * an ArcGIS service the user added from the Esri template instead, because its
+ * credit is the demanding one
+ * (https://developers.arcgis.com/documentation/esri-and-data-attribution/interactive-maps/):
  *
  *   - the source names are visible for as long as the imagery is drawn
  *   - they may collapse behind an expandable affordance when they do not fit
@@ -19,13 +23,35 @@ const invokeIpc = vi.fn();
 vi.mock('../../../utils/ipc', () => ({
   invokeIpc: (...args: unknown[]) => invokeIpc(...args),
 }));
+const openUrl = vi.fn((_url: string) => Promise.resolve());
+vi.mock('@tauri-apps/plugin-opener', () => ({
+  openUrl: (url: string) => openUrl(url),
+}));
 
 import '../../../i18n';
 import { MapAttribution, primarySourceName } from '../MapAttribution';
 import { resetTileAttributionCache } from '../../../hooks/useTileAttribution';
+import { useProjectStore } from '../../../store/projectStore';
+import { useUIStore } from '../../../store/uiStore';
+import { defaultConfig } from '../../../types/config';
+import { PROVIDER_TEMPLATES } from '../../../utils/mapProviders';
 
 const FALLBACK = 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community';
 const LIVE = 'Source: Esri, Somebody New, and the GIS User Community';
+
+/** An ArcGIS service the user added from the Esri World Imagery template. */
+const ESRI = 'custom-e5e5e5e5';
+const ESRI_TEMPLATE = PROVIDER_TEMPLATES.find((t) => t.id === 'esri-world-imagery');
+if (!ESRI_TEMPLATE) throw new Error('the Esri World Imagery template is gone');
+
+function seedConfigWithEsri() {
+  useProjectStore.setState({
+    config: {
+      ...defaultConfig,
+      map: { ...defaultConfig.map, custom_providers: [{ ...ESRI_TEMPLATE!.fields, id: ESRI }] },
+    },
+  });
+}
 
 /**
  * Force the auto variant one way or the other. `MapAttribution` measures the
@@ -43,9 +69,11 @@ function setHostWidth(width: number) {
 
 beforeEach(() => {
   resetTileAttributionCache();
+  seedConfigWithEsri();
+  openUrl.mockClear();
   invokeIpc.mockReset();
   invokeIpc.mockResolvedValue({
-    provider: 'esri',
+    provider: ESRI,
     text: LIVE,
     notice: 'Powered by Esri',
     notice_url: 'https://www.esri.com',
@@ -60,14 +88,14 @@ afterEach(() => {
 
 describe('MapAttribution', () => {
   it('renders the source names while imagery is drawn', async () => {
-    render(<MapAttribution visible />);
+    render(<MapAttribution provider={ESRI} visible />);
     expect(await screen.findByTestId('map-attribution-text')).toHaveTextContent(LIVE);
   });
 
   it('renders nothing when the imagery is not drawn', () => {
     // The obligation tracks the layer, not the map: satellite off means there is
     // nothing to attribute, and a stale credit over a blank map is wrong.
-    render(<MapAttribution visible={false} />);
+    render(<MapAttribution provider={ESRI} visible={false} />);
     expect(screen.queryByTestId('map-attribution')).not.toBeInTheDocument();
   });
 
@@ -75,7 +103,7 @@ describe('MapAttribution', () => {
     // The fetch reaches Esri's servers. Opening a project with satellite off
     // must not phone a third party for a credit that will never be shown - this
     // app tells its users it does not touch the network unasked.
-    render(<MapAttribution visible={false} />);
+    render(<MapAttribution provider={ESRI} visible={false} />);
     expect(invokeIpc).not.toHaveBeenCalled();
   });
 
@@ -84,9 +112,9 @@ describe('MapAttribution', () => {
     // a Line Preview opening at once must not each pay for the same string.
     render(
       <>
-        <MapAttribution visible />
-        <MapAttribution visible />
-        <MapAttribution visible />
+        <MapAttribution provider={ESRI} visible />
+        <MapAttribution provider={ESRI} visible />
+        <MapAttribution provider={ESRI} visible />
       </>,
     );
     await waitFor(() => expect(screen.getAllByTestId('map-attribution-text')).toHaveLength(3));
@@ -102,12 +130,12 @@ describe('MapAttribution', () => {
     // session outliving the backend's TTL. Which is the drift this feature
     // exists to prevent - the built-in list said "Maxar" long after that
     // company was renamed.
-    const first = render(<MapAttribution visible />);
+    const first = render(<MapAttribution provider={ESRI} visible />);
     expect(await screen.findByTestId('map-attribution-text')).toHaveTextContent(LIVE);
     expect(invokeIpc).toHaveBeenCalledTimes(1);
     first.unmount();
 
-    render(<MapAttribution visible />);
+    render(<MapAttribution provider={ESRI} visible />);
     expect(await screen.findByTestId('map-attribution-text')).toHaveTextContent(LIVE);
     expect(invokeIpc).toHaveBeenCalledTimes(2);
   });
@@ -117,31 +145,31 @@ describe('MapAttribution', () => {
     // is what the backend answers when its OWN fetch failed, and that is a
     // RESOLVED promise - so this is the case a naive memo would have pinned.
     invokeIpc.mockResolvedValueOnce({
-      provider: 'esri',
+      provider: ESRI,
       text: FALLBACK,
       notice: null,
       notice_url: null,
       live: false,
     });
 
-    const first = render(<MapAttribution visible />);
+    const first = render(<MapAttribution provider={ESRI} visible />);
     await waitFor(() => expect(invokeIpc).toHaveBeenCalledTimes(1));
     first.unmount();
 
-    render(<MapAttribution visible />);
+    render(<MapAttribution provider={ESRI} visible />);
     expect(await screen.findByTestId('map-attribution-text')).toHaveTextContent(LIVE);
     expect(invokeIpc).toHaveBeenCalledTimes(2);
   });
 
   it('contacts the provider once the imagery is switched on', async () => {
-    const { rerender } = render(<MapAttribution visible={false} />);
+    const { rerender } = render(<MapAttribution provider={ESRI} visible={false} />);
     expect(invokeIpc).not.toHaveBeenCalled();
 
-    rerender(<MapAttribution visible />);
+    rerender(<MapAttribution provider={ESRI} visible />);
     expect(await screen.findByTestId('map-attribution-text')).toHaveTextContent(LIVE);
     expect(invokeIpc).toHaveBeenCalledWith(
       'get_tile_attribution',
-      { provider: 'esri' },
+      { provider: ESRI },
       expect.anything(),
     );
   });
@@ -150,18 +178,18 @@ describe('MapAttribution', () => {
     let resolve!: (v: unknown) => void;
     invokeIpc.mockReturnValue(new Promise((r) => { resolve = r; }));
 
-    render(<MapAttribution visible />);
+    render(<MapAttribution provider={ESRI} visible />);
 
     // Imagery is already on screen at this point, so "attribution pending" is
     // not an acceptable state to render.
     expect(screen.getByTestId('map-attribution-text')).toHaveTextContent(FALLBACK);
-    act(() => resolve({ provider: 'esri', text: LIVE, notice: null, notice_url: null, live: true }));
+    act(() => resolve({ provider: ESRI, text: LIVE, notice: null, notice_url: null, live: true }));
   });
 
   it('keeps the compiled-in names when the backend call fails', async () => {
     // The offline case, which is the normal case in a cave.
     invokeIpc.mockRejectedValue(new Error('offline'));
-    render(<MapAttribution visible />);
+    render(<MapAttribution provider={ESRI} visible />);
     await waitFor(() =>
       expect(screen.getByTestId('map-attribution-text')).toHaveTextContent(FALLBACK),
     );
@@ -169,20 +197,20 @@ describe('MapAttribution', () => {
 
   it('keeps the compiled-in names when the backend answers with an empty string', async () => {
     invokeIpc.mockResolvedValue({
-      provider: 'esri',
+      provider: ESRI,
       text: '',
       notice: null,
       notice_url: null,
       live: true,
     });
-    render(<MapAttribution visible />);
+    render(<MapAttribution provider={ESRI} visible />);
     await waitFor(() =>
       expect(screen.getByTestId('map-attribution-text')).toHaveTextContent(FALLBACK),
     );
   });
 
   it('does not put the "Powered by Esri" notice on the map', async () => {
-    render(<MapAttribution visible />);
+    render(<MapAttribution provider={ESRI} visible />);
     await screen.findByTestId('map-attribution-text');
     // Esri allows that notice behind a menu or button, and the About dialog
     // carries it. Map space goes to what the licence actually requires there.
@@ -191,8 +219,8 @@ describe('MapAttribution', () => {
 
   describe('chrome', () => {
     it('takes its colours from the theme rather than a fixed palette', async () => {
-      render(<MapAttribution visible />);
-      const chip = await screen.findByTestId('map-attribution');
+      render(<MapAttribution provider={ESRI} visible />);
+      const chip = await screen.findByTestId('map-attribution-bar');
       // This shipped with Esri's recommended #323232-on-white applied inline,
       // which punched a white card into the dark theme. The durable guard is
       // that no colour is hard-coded at all: the tokens resolve per theme.
@@ -206,8 +234,8 @@ describe('MapAttribution', () => {
       // It is a bottom-flush bar butted against the map edge and the Data dock
       // tab, not a floating card - a fully rounded chip reads as detached, and
       // top-left is the sole corner not meeting something.
-      render(<MapAttribution visible />);
-      const chip = await screen.findByTestId('map-attribution');
+      render(<MapAttribution provider={ESRI} visible />);
+      const chip = await screen.findByTestId('map-attribution-bar');
       // Token-wise, not substring: `rounded-tl` contains `rounded`.
       const rounding = [...chip.classList].filter((c) => c.startsWith('rounded'));
       expect(rounding).toEqual(['rounded-tl']);
@@ -217,13 +245,14 @@ describe('MapAttribution', () => {
   describe('compact affordance', () => {
     it('collapses when the map is too narrow for the names', async () => {
       setHostWidth(300);
-      render(<MapAttribution visible />);
+      render(<MapAttribution provider={ESRI} visible />);
       expect(await screen.findByTestId('map-attribution-toggle')).toBeInTheDocument();
       expect(screen.queryByTestId('map-attribution-text')).not.toBeInTheDocument();
     });
 
     it('collapses for a provider with no compiled-in fallback, once its names arrive', async () => {
-      // Only `esri` is in the compiled-in table, so any other provider renders
+      // Only `mapbox` and the user's own providers have a compiled-in or
+      // configured credit, so any other provider renders
       // nothing until the IPC answers. The sizing observer is installed by an
       // effect that early-returns while there is no element to measure, so it
       // has to re-run when the names land - otherwise the wide bar renders on a
@@ -246,13 +275,13 @@ describe('MapAttribution', () => {
       // The Line Preview passes variant="compact": it is a few hundred pixels
       // square and exists to show the geometry underneath.
       setHostWidth(1200);
-      render(<MapAttribution visible variant="compact" />);
+      render(<MapAttribution provider={ESRI} visible variant="compact" />);
       expect(await screen.findByTestId('map-attribution-toggle')).toBeInTheDocument();
     });
 
     it('opens the names only after the pointer dwells', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
-      render(<MapAttribution visible variant="compact" />);
+      render(<MapAttribution provider={ESRI} visible variant="compact" />);
       const toggle = await screen.findByTestId('map-attribution-toggle');
 
       fireEvent.mouseEnter(toggle.parentElement as HTMLElement);
@@ -270,7 +299,7 @@ describe('MapAttribution', () => {
       // cancel each other out - which is exactly the bug this once hid, leaving
       // the names unreachable by tap.
       const user = userEvent.setup();
-      render(<MapAttribution visible variant="compact" />);
+      render(<MapAttribution provider={ESRI} visible variant="compact" />);
       const toggle = await screen.findByTestId('map-attribution-toggle');
 
       await user.click(toggle);
@@ -293,7 +322,7 @@ describe('MapAttribution', () => {
       const user = userEvent.setup();
       render(
         <div>
-          <MapAttribution visible variant="compact" />
+          <MapAttribution provider={ESRI} visible variant="compact" />
           <button type="button" data-testid="elsewhere">elsewhere</button>
         </div>,
       );
@@ -312,7 +341,7 @@ describe('MapAttribution', () => {
       // the keyboard route is the click route - no separate focus handling, and
       // nothing for a click to fight with.
       const user = userEvent.setup();
-      render(<MapAttribution visible variant="compact" />);
+      render(<MapAttribution provider={ESRI} visible variant="compact" />);
       const toggle = await screen.findByTestId('map-attribution-toggle');
 
       await user.tab();
@@ -326,7 +355,7 @@ describe('MapAttribution', () => {
 
     it('closes a pinned panel on Escape', async () => {
       const user = userEvent.setup();
-      render(<MapAttribution visible variant="compact" />);
+      render(<MapAttribution provider={ESRI} visible variant="compact" />);
       const toggle = await screen.findByTestId('map-attribution-toggle');
 
       await user.click(toggle);
@@ -341,19 +370,19 @@ describe('MapAttribution', () => {
     it('names the primary source rather than showing a bare i', async () => {
       // A lone `i` credits nobody. The collapsed chip stays an attribution by
       // naming the first source, with the rest of the list in the panel.
-      render(<MapAttribution visible variant="compact" />);
+      render(<MapAttribution provider={ESRI} visible variant="compact" />);
       expect(await screen.findByTestId('map-attribution-label')).toHaveTextContent('by Esri');
     });
 
     it('falls back to the bare i when no source name can be read', async () => {
       invokeIpc.mockResolvedValue({
-        provider: 'esri',
+        provider: ESRI,
         text: 'Sources:',
         notice: null,
         notice_url: null,
         live: true,
       });
-      render(<MapAttribution visible variant="compact" />);
+      render(<MapAttribution provider={ESRI} visible variant="compact" />);
       // "Sources:" parses to nothing; inventing a name would be worse than the
       // fallback list, which is what actually renders here.
       const toggle = await screen.findByTestId('map-attribution-toggle');
@@ -361,7 +390,7 @@ describe('MapAttribution', () => {
     });
 
     it('carries the names on the button itself, so they survive a missed hover', async () => {
-      render(<MapAttribution visible variant="compact" />);
+      render(<MapAttribution provider={ESRI} visible variant="compact" />);
       const toggle = await screen.findByTestId('map-attribution-toggle');
       expect(toggle).toHaveAttribute('title', LIVE);
       expect(toggle).toHaveAccessibleName();
@@ -381,6 +410,16 @@ describe('MapAttribution', () => {
       expect(primarySourceName('Esri, TomTom')).toBe('Esri');
     });
 
+    it('names the first linked part, without its copyright sign', () => {
+      expect(
+        primarySourceName('© Mapbox © OpenStreetMap', [
+          { label: '© Mapbox', url: 'https://www.mapbox.com/about/maps' },
+          { label: '© OpenStreetMap', url: 'https://www.openstreetmap.org/copyright' },
+        ]),
+      ).toBe('Mapbox');
+      expect(primarySourceName('(c) Agency, Someone')).toBe('Agency');
+    });
+
     it('yields nothing rather than a stray fragment', () => {
       expect(primarySourceName('')).toBe('');
       expect(primarySourceName('Source:')).toBe('');
@@ -393,17 +432,108 @@ describe('MapAttribution', () => {
     // round trips for one string.
     render(
       <>
-        <MapAttribution visible />
-        <MapAttribution visible />
-        <MapAttribution visible variant="compact" />
+        <MapAttribution provider={ESRI} visible />
+        <MapAttribution provider={ESRI} visible />
+        <MapAttribution provider={ESRI} visible variant="compact" />
       </>,
     );
     await screen.findAllByTestId('map-attribution');
     expect(invokeIpc).toHaveBeenCalledTimes(1);
     expect(invokeIpc).toHaveBeenCalledWith(
       'get_tile_attribution',
-      { provider: 'esri' },
+      { provider: ESRI },
       expect.anything(),
     );
+  });
+
+  describe('Mapbox Satellite (built in)', () => {
+    const MAPBOX_LINKS = [
+      { label: '© Mapbox', url: 'https://www.mapbox.com/about/maps' },
+      { label: '© OpenStreetMap', url: 'https://www.openstreetmap.org/copyright' },
+      { label: 'Improve this map', url: 'https://www.mapbox.com/contribute/' },
+      { label: '© Maxar', url: 'https://www.maxar.com/' },
+    ];
+
+    beforeEach(() => {
+      invokeIpc.mockResolvedValue({
+        provider: 'mapbox',
+        text: MAPBOX_LINKS.map((l) => l.label).join(' '),
+        notice: null,
+        notice_url: null,
+        links: MAPBOX_LINKS,
+        logo: 'mapbox',
+        live: false,
+      });
+    });
+
+    it('is the default, and shows the Mapbox logo beside the linked credit', async () => {
+      render(<MapAttribution visible />);
+      expect(await screen.findByTestId('map-attribution-logo')).toHaveAttribute('aria-label', 'Mapbox');
+      const links = screen.getAllByTestId(/^map-attribution-link-/);
+      expect(links.map((a) => a.textContent)).toEqual(MAPBOX_LINKS.map((l) => l.label));
+      expect(invokeIpc).toHaveBeenCalledWith('get_tile_attribution', { provider: 'mapbox' }, expect.anything());
+    });
+
+    it('renders the logo and links offline, from the compiled-in credit', async () => {
+      invokeIpc.mockRejectedValue(new Error('offline'));
+      render(<MapAttribution visible />);
+      expect(screen.getByTestId('map-attribution-logo')).toBeInTheDocument();
+      expect(screen.getAllByTestId(/^map-attribution-link-/)).toHaveLength(4);
+      await waitFor(() => expect(invokeIpc).toHaveBeenCalled());
+    });
+
+    it('opens a credit link in the browser instead of navigating the app', async () => {
+      const user = userEvent.setup();
+      render(<MapAttribution visible />);
+      const [first] = await screen.findAllByTestId(/^map-attribution-link-/);
+      await user.click(first as HTMLElement);
+      expect(openUrl).toHaveBeenCalledWith('https://www.mapbox.com/about/maps');
+      await user.click(screen.getByTestId('map-attribution-logo'));
+      expect(openUrl).toHaveBeenCalledWith('https://www.mapbox.com/');
+    });
+
+    it('keeps the logo when collapsed, and names Mapbox on the chip', async () => {
+      render(<MapAttribution visible variant="compact" />);
+      expect(await screen.findByTestId('map-attribution-label')).toHaveTextContent('by Mapbox');
+      expect(screen.getByTestId('map-attribution-logo')).toBeInTheDocument();
+    });
+  });
+
+  describe('unavailable imagery', () => {
+    it('says the imagery is unavailable instead of crediting it, and does not ask for a credit', () => {
+      render(<MapAttribution visible unavailable="no_token" />);
+      expect(screen.getByTestId('map-imagery-unavailable')).toHaveTextContent('Satellite imagery unavailable');
+      expect(screen.queryByTestId('map-attribution-logo')).not.toBeInTheDocument();
+      expect(invokeIpc).not.toHaveBeenCalled();
+    });
+
+    it('opens Settings at Map, where a provider can be added', async () => {
+      const user = userEvent.setup();
+      const openDialog = vi.fn();
+      useUIStore.setState({ openDialog } as Partial<ReturnType<typeof useUIStore.getState>>);
+      render(<MapAttribution visible unavailable="missing_key" />);
+      await user.click(screen.getByTestId('map-imagery-unavailable'));
+      expect(openDialog).toHaveBeenCalledWith('settings', { initialCategory: 'map' });
+    });
+
+    it('inside a dialog, does not open Settings over it and says where to fix it instead', async () => {
+      const user = userEvent.setup();
+      const openDialog = vi.fn();
+      useUIStore.setState({ openDialog } as Partial<ReturnType<typeof useUIStore.getState>>);
+      render(<MapAttribution visible unavailable="no_token" linkToSettings={false} />);
+      const chip = screen.getByTestId('map-imagery-unavailable');
+      expect(chip.tagName).not.toBe('BUTTON');
+      await user.click(chip);
+      expect(openDialog).not.toHaveBeenCalled();
+      await user.hover(chip);
+      expect(await screen.findByTestId('map-imagery-unavailable-reason')).toHaveTextContent(
+        'after closing this dialog',
+      );
+    });
+
+    it('renders nothing while satellite is off', () => {
+      render(<MapAttribution visible={false} unavailable="no_token" />);
+      expect(screen.queryByTestId('map-attribution')).not.toBeInTheDocument();
+    });
   });
 });

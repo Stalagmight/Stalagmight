@@ -158,6 +158,21 @@ describe('OrphanPlacementDialog - finishes once (#681)', () => {
     expect(showToast).toHaveBeenCalledTimes(1);
   });
 
+  it('takes no more changes while its last save runs, and reopens if that fails', async () => {
+    let resolveSave!: (saved: boolean) => void;
+    saveAfterImport.mockImplementation(() => new Promise<boolean>((resolve) => { resolveSave = resolve; }));
+    render(<OrphanPlacementDialog suggestions={[makeSuggestion()]} />);
+
+    await userEvent.click(screen.getByTestId('orphan-skip'));
+    await waitFor(() => expect(saveAfterImport).toHaveBeenCalled());
+    expect(screen.getByTestId('orphan-placement-body')).toHaveAttribute('inert');
+    expect(screen.getByTestId('orphan-accept')).toBeDisabled();
+
+    resolveSave(false);
+    await waitFor(() => expect(screen.getByTestId('orphan-accept')).toBeEnabled());
+    expect(screen.getByTestId('orphan-placement-body')).not.toHaveAttribute('inert');
+  });
+
   it('the X while the last Accept is still saving does not save again', async () => {
     let resolveSave!: (saved: boolean) => void;
     saveAfterImport.mockImplementation(() => new Promise<boolean>((resolve) => { resolveSave = resolve; }));

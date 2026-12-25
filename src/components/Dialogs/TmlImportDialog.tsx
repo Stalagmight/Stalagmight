@@ -691,6 +691,7 @@ export default function TmlImportDialog({ tmlFile, filePath }: TmlImportDialogPr
               type="checkbox"
               checked={includeExcluded}
               onChange={(e) => setIncludeExcluded(e.target.checked)}
+              disabled={isImporting}
               data-testid="tml-include-excluded"
             />
             {t('dialogs.tmlImport.includeExcluded', { count: stats.excludedCount })}
@@ -704,6 +705,7 @@ export default function TmlImportDialog({ tmlFile, filePath }: TmlImportDialogPr
               type="checkbox"
               checked={!commentsOnStations}
               onChange={(e) => setCommentsOnStations(!e.target.checked)}
+              disabled={isImporting}
               data-testid="tml-comments-on-shots"
             />
             {t('dialogs.tmlImport.keepCommentsOnShots')}
@@ -720,6 +722,7 @@ export default function TmlImportDialog({ tmlFile, filePath }: TmlImportDialogPr
             <Select
               value={virtualShotMode}
               onChange={(v) => setVirtualShotMode(v as VirtualShotMode)}
+              disabled={isImporting}
               options={[
                 { value: 'Auto', label: t('dialogs.tmlImport.virtualMode.auto') },
                 { value: 'AllJumps', label: t('dialogs.tmlImport.virtualMode.allJumps') },

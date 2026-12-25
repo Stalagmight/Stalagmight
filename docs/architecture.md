@@ -276,8 +276,9 @@ in `src-tauri/src/commands/telemetry_coverage_tests.rs`.
 | `src-tauri/crates/models/src/geo.rs` | GPS-to-local coordinate transformation (WGS84 → ENU) |
 | `src-tauri/crates/speleodb/src/speleodb/mod.rs` | SpeleoDB client module root (HTTP, auth, native files, sync, TLS policy) |
 | `src-tauri/crates/persistence/src/cache/tiles.rs` | Satellite tile cache (SQLite-based) |
-| `src-tauri/crates/core/src/tile_providers.rs` | Tile provider registry (provider metadata, URL expansion) |
-| `src-tauri/src/commands/cache.rs` | Cache IPC commands (stats, clear, fetch) |
+| `src-tauri/crates/core/src/tile_providers.rs` | Tile provider registry: built-in Mapbox Satellite, user-defined providers, URL expansion, key redaction (see [map-providers.md](map-providers.md)) |
+| `src-tauri/crates/core/src/config/map_providers.rs` | User-defined imagery providers (`map.custom_providers`): validation, normalization |
+| `src-tauri/src/commands/cache.rs` | Cache IPC commands (stats, clear, fetch, imagery provider test) |
 | `src-tauri/src/commands/survey_geometry.rs` | Survey geometry IPC command (`get_survey_geometry_for_file`) |
 | `src/store/projectStore.ts` | Frontend state, Tauri IPC calls |
 | `src/store/uiStore.ts` | UI state (selection, tools, panels, `appMode`) |
@@ -479,7 +480,7 @@ GlobalView.tsx (container)
             │
             ▼
 GlobalViewMap.tsx
-    ├── Initializes MapLibre with Esri World Imagery via stalagmight-tiles:// protocol
+    ├── Initializes MapLibre with the selected imagery provider via stalagmight-tiles:// protocol
     ├── Restores persisted map position from localStorage
     ├── Creates GlobalSurveyLayer for geometry rendering
     └── On map moveend → loadGeometryBatch(visible systems)

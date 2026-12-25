@@ -1021,10 +1021,10 @@ pnpm agent:fuzz-matrix --scenario export-roundtrip-fuzz \
   --axis STALAGMIGHT_FUZZ_EXPORT_FORMATS=csv,json,tml,png,svg,pdf --seeds 1..2
 ```
 
-The nine oracles, the two probe results it recorded rather than asserted (the
-`.plnx` x image guard asymmetry, and the inert `ExportSettings` config
-defaults), and the findings it produced are all written up in the scenario
-file's header, each with the `reproduce:` line that still runs.
+The nine oracles, the probe result it recorded rather than asserted (the
+`.plnx` x image guard asymmetry), and the findings it produced are all written
+up in the scenario file's header, each with the `reproduce:` line that still
+runs.
 
 **A recorded run replays as its whole STRUCTURE.** Per episode the trace carries
 a `reload` step, one `export` step per move, and one `oracle` step per

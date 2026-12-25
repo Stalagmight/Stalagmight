@@ -128,7 +128,8 @@ describe('defaultConfig structure', () => {
     });
 
     it('has correct satellite defaults', () => {
-      expect(defaultConfig.map.satellite_provider).toBe('esri');
+      expect(defaultConfig.map.satellite_provider).toBe('mapbox');
+      expect(defaultConfig.map.custom_providers).toEqual([]);
       expect(defaultConfig.map.satellite_enabled).toBe(true);
     });
   });

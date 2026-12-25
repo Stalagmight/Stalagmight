@@ -9,6 +9,8 @@
 //! reach them, and they are translated in both directions here: the grid column
 //! key the `[panels]` layouts store, and the highlighting role the
 //! `[syntactic_highlighting.overrides.<preset>]` tables are keyed by.
+//!
+//! [`RETIRED_KEYS`] is the same promise for settings that are gone.
 
 use toml::Value;
 
@@ -48,6 +50,13 @@ const KEYS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Settings this build no longer has but an older build requires: (table, name
+/// on disk, value). Nothing reads them in any build, so a fixed value does.
+const RETIRED_KEYS: &[(&str, &str, bool)] = &[
+    ("export", "default_include_satellite", true),
+    ("export", "default_include_grid", false),
+];
+
 /// Grid column keys a `[panels]` layout stores: (name in code, name on disk).
 const COLUMN_KEYS: &[(&str, &str)] = &[("line_id", "section_id")];
 
@@ -63,7 +72,8 @@ const COLUMN_LAYOUT_SUFFIXES: &[&str] = &[
     "_column_widths",
 ];
 
-/// Rename a config document this build serialized into the file's vocabulary.
+/// Rename a config document this build serialized into the file's vocabulary,
+/// and add the keys only older builds need.
 pub(super) fn to_disk(document: &mut Value) {
     let Some(root) = document.as_table_mut() else {
         return;
@@ -79,6 +89,11 @@ pub(super) fn to_disk(document: &mut Value) {
         };
         if let Some(value) = target.remove(code) {
             target.insert(disk.to_string(), value);
+        }
+    }
+    for &(table, disk, value) in RETIRED_KEYS {
+        if let Some(target) = root.get_mut(table).and_then(Value::as_table_mut) {
+            target.insert(disk.to_string(), Value::Boolean(value));
         }
     }
     for &(code, disk) in COLUMN_KEYS {

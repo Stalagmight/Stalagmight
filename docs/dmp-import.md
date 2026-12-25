@@ -79,7 +79,7 @@ separate follow-up.
 | Phase | What happens |
 |-------|-------------|
 | `init` | Import the zero-datum line (if provided), then call `suggest_all_import_placements` for all remaining import lines |
-| `suggesting` | Present suggestions one at a time; user confirms, edits, or skips each |
+| `suggesting` | Present suggestions one at a time; user confirms, edits, or skips each. The last answer starts the early import (see [below](#when-the-suggestion-screen-takes-edits)) |
 | `manual_placing` | Nothing was suggested for the remaining import lines, so they are offered one SEGMENT at a time (`computeUnreachableSegments`) with four choices: reuse a skipped suggestion, attach to an existing line, place on the map by hand, or discard. Entered with `autoStartManualPlacementPending` set, which hides the dialog (`DialogWrapper`'s `hidden`) until the map placement it auto-starts has begun |
 | `placing` | Late import: build batch `ImportLineConfig[]` for anything manual placement added and call `import_lines` again (overlap treatment already ran on the way out of `suggesting`) |
 | `done` | All lines placed and `onComplete` fires; if any remain unconnected the wizard re-enters `manual_placing` instead |
@@ -89,6 +89,34 @@ mirrored, for the onboarding tour, as `DmpImportWizardPhase` in `src/store/uiSto
 The STORE copy only ever takes `suggesting`, `manual_placing` or `null`, so it is not
 a phase oracle - the DOM markers (`wizard-suggestion`, `wizard-manual-placing`, ...)
 are.
+
+### When the suggestion screen takes edits
+
+The edits, joins and overlap choices made on the suggestion screen are read once, when
+the last suggestion is confirmed or skipped. `suggestionStep` keeps the screen from
+offering anything that would not be used:
+
+| `suggestionStep` | When | Screen |
+|---|---|---|
+| `open` | Waiting for an answer | Live |
+| `advancing` | Answered; `pickFromPool` is choosing the next suggestion, which can wait for `get_station_distances_from` | On screen but `inert` (`WizardScrollBody`'s `locked`), so nothing flickers |
+| `committed` | From the moment the early import starts | Replaced by `wizard-early-importing`; Confirm and Skip disabled |
+
+`committed` ends only when the import fails. After a success it holds until the wizard
+moves on to `manual_placing` or the host closes the dialog: `onComplete` still saves and
+looks for lines to connect, and a live Confirm there would import every line again.
+`isImporting` is not a substitute, as it ends before that work and also covers a removal
+(Cancel or Back), which leaves the suggestion where it is.
+
+A failed import takes back the answer that started it (`captureDecisions`), the
+suggestions that answer ruled out, and what the import rewrote in the wizard's own state:
+overlap treatment and redirected targets. Trying again from the rewritten state would treat the shots twice, drop the
+updates owed to existing lines, and ignore what the user changed in between. A refusal
+over a lost SpeleoDB write lock is the exception: the reopened wizard goes on from the
+rewritten state, which `carryAcrossLostLock` copies first.
+
+The other import screens follow the same rule with `disabled` or `inert` controls while
+their import or placement runs.
 
 ### The manual-placement round trip
 
@@ -562,5 +590,12 @@ whose IPC mock keeps a fake project that `import_lines` and `execute_batch`
 really mutate, so "the second pass leaves one line" is measured rather than
 inferred from call counts. That a batch of `delete_line` is ONE undo entry is
 pinned in Rust: `batched_line_deletes_are_one_undo_entry`.
+
+The suggestion screen around the early import:
+`src/components/Dialogs/__tests__/DmpNewImportDialog.commitWindow.test.tsx` compares
+the `import_lines` payloads with what the wizard showed, and
+`e2e-playwright/dmp-import-commit-window.spec.ts` tries it with real mouse and keyboard.
+`src/components/Dialogs/__tests__/importOptionsLocked.test.tsx` covers the other import
+screens.
 
 Backend integration test for overlap interpolation: `src-tauri/crates/core/src/core/state/line_commands_tests.rs` (`kb5_import_overlap_interpolation_integration`, currently `#[ignore]`).

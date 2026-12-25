@@ -182,6 +182,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                 type="checkbox"
                 checked={importWaypoints}
                 onChange={(e) => setImportWaypoints(e.target.checked)}
+                disabled={isImporting}
                 data-testid="gpx-import-waypoints"
               />
               {t('dialogs.gpxSelection.importWaypoints', { count: gpxFile.waypoints.length })}
@@ -193,6 +194,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                 type="checkbox"
                 checked={importTracks}
                 onChange={(e) => setImportTracks(e.target.checked)}
+                disabled={isImporting}
                 data-testid="gpx-import-tracks"
               />
               {t('dialogs.gpxSelection.importTracks', { count: gpxFile.tracks.length })}
@@ -204,6 +206,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                 type="checkbox"
                 checked={importRoutes}
                 onChange={(e) => setImportRoutes(e.target.checked)}
+                disabled={isImporting}
                 data-testid="gpx-import-routes"
               />
               {t('dialogs.gpxSelection.importRoutes', { count: gpxFile.routes.length })}
@@ -218,6 +221,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
               type="checkbox"
               checked={depthInverted}
               onChange={(e) => setDepthInverted(e.target.checked)}
+              disabled={isImporting}
               data-testid="gpx-depth-inverted"
             />
             <span>

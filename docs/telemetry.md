@@ -59,7 +59,7 @@ parsed back into `TelemetryPayload` and re-serialized and gzipped by
   "events": {
     "command.create_shot": 42,
     "action.tool.merge:keyboard": 10,
-    "tile.fetch.esri": 250,
+    "tile.fetch.mapbox": 250,
     "display-state.showGrid:true": 1
   }
 }
@@ -238,7 +238,8 @@ LATENCY_BUCKETS` and fails until the new kind's eleven names are in `EVENT_NAMES
 ### Map-tile consumption - `tile.<source>.<provider>` (#31)
 
 One event per **served** tile, tagged by provider and by where its bytes came
-from. Emitted from the custom tile protocol handler in `lib.rs`. Errors (nothing
+from. `<provider>` is `mapbox` for the built-in provider and `custom` for every
+user-defined one: a custom provider's id, name and host never reach telemetry. Emitted from the custom tile protocol handler in `lib.rs`. Errors (nothing
 served) are not counted, so the three buckets are disjoint and sum to the tiles a
 session used for that provider.
 
@@ -253,8 +254,8 @@ tile.cache.<provider>       - bytes came from cache without a successful
 ```
 
 **Why revalidations are their own bucket.** The cache stores a tile for as long
-as the provider's `Cache-Control` grants (Esri: a day) and then revalidates with
-`If-None-Match` rather than re-downloading. Past that first day nearly every
+as the provider's `Cache-Control` grants (Mapbox: 12 hours) and then revalidates with
+`If-None-Match` rather than re-downloading. Past that first grant nearly every
 request is a `304`, so folding revalidations into `tile.fetch` would report
 near-total provider consumption for a session that downloaded almost nothing -
 and consumption is the one thing this metric exists to size. The split also makes

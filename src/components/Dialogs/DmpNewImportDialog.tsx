@@ -895,6 +895,15 @@ export default function DmpNewImportDialog({
   const [showAlternatives, setShowAlternatives] = useState(true);
   const [isCalculating, setIsCalculating] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  /**
+   * Whether the suggestion screen still takes edits. `advancing`: an answer was
+   * given and the next suggestion is being picked, so the screen stays but is
+   * locked. `committed`: the edits have been serialized, so the screen is gone
+   * until the wizard moves on or the host closes it; only a failed import reopens
+   * it. `isImporting` cannot say this: it also covers a removal, which leaves the
+   * screen as it is, and it ends before the host has finished.
+   */
+  const [suggestionStep, setSuggestionStep] = useState<'open' | 'advancing' | 'committed'>('open');
   const [phase, setPhase] = useState<'init' | 'suggesting' | 'manual_placing' | 'placing' | 'done'>(
     saved ? 'manual_placing' : 'init'
   );
@@ -2077,13 +2086,47 @@ export default function DmpNewImportDialog({
     });
   }, [buildSavedState, dmpFile, selectionConfig, zeroDatumConfig]);
 
+  /**
+   * Everything a confirm or skip, and the early import it may start, changes.
+   * Returns the way back to it. The import rewrites the shots and joins it sends
+   * (overlap treatment, redirected targets), so trying again from those would
+   * treat them twice and ignore what the user changes in between. The pool loses
+   * every suggestion the answer rules out.
+   */
+  const captureDecisions = useCallback(() => {
+    const connections = connectionsRef.current.map((conn) => ({ ...conn }));
+    const skipped = skippedIndicesRef.current;
+    const skippedSuggestions = new Map(skippedSuggestionsRef.current);
+    const confirmedOverlaps = new Map(confirmedOverlapsRef.current);
+    const lineEdits = new Map(lineEditsRef.current);
+    const existingShotUpdates = existingShotUpdatesRef.current;
+    const suggestionPool = suggestionPoolRef.current;
+    return () => {
+      connectionsRef.current = connections;
+      setConnections(connections);
+      skippedIndicesRef.current = skipped;
+      setSkippedIndices(skipped);
+      skippedSuggestionsRef.current = skippedSuggestions;
+      confirmedOverlapsRef.current = confirmedOverlaps;
+      lineEditsRef.current = lineEdits;
+      existingShotUpdatesRef.current = existingShotUpdates;
+      suggestionPoolRef.current = suggestionPool;
+    };
+  }, []);
+
   // Transition from suggesting phase: import reachable lines immediately (early import),
   // then enter manual_placing for unreachable segments, or complete if none.
-  const transitionToPlacingOrManual = useCallback(async () => {
+  // `undoAnswer` takes back the confirm or skip that got here, if the import fails.
+  const transitionToPlacingOrManual = useCallback(async (undoAnswer?: () => void) => {
     if (transitionToPlacingInFlightRef.current) return;
     transitionToPlacingInFlightRef.current = true;
+    setSuggestionStep('committed');
     setIsImporting(true);
     setError(null);
+    const reopenSuggestion = () => {
+      undoAnswer?.();
+      setSuggestionStep('open');
+    };
 
     try {
       let unreachable: number[] = [];
@@ -2140,12 +2183,14 @@ export default function DmpNewImportDialog({
           if (!result.success) {
             setError(importRefusalLine(result.error) ?? 'Import failed');
             carryAcrossLostLock('early');
+            reopenSuggestion();
             return;
           }
         }
       } catch (e) {
         console.error('[earlyImport] Error during early import:', e);
         setError(importErrorMessage(e));
+        reopenSuggestion();
         return;
       } finally {
         setIsImporting(false);
@@ -2677,6 +2722,8 @@ export default function DmpNewImportDialog({
     if (refuseIncompleteShots()) return;
     if (suggestionActionInFlightRef.current || transitionToPlacingInFlightRef.current) return;
     suggestionActionInFlightRef.current = true;
+    const undoAnswer = captureDecisions();
+    setSuggestionStep('advancing');
     try {
       debugLog(
         `[handleConfirm] import=${currentSuggestion.importLineIndex} "${currentSuggestion.importLineName}"`,
@@ -2739,19 +2786,21 @@ export default function DmpNewImportDialog({
 
       if (remaining.length === 0) {
         // All handled - transition to placing (or manual_placing if unreachable)
-        transitionToPlacingOrManual();
+        transitionToPlacingOrManual(undoAnswer);
         return;
       }
 
       // Pick next from pool
       if (!(await pickFromPool())) {
         // Pool exhausted - check for unreachable lines
-        transitionToPlacingOrManual();
+        transitionToPlacingOrManual(undoAnswer);
         return;
       }
     } finally {
       if (!transitionToPlacingInFlightRef.current) {
         suggestionActionInFlightRef.current = false;
+        // 'committed' is the import's to end.
+        setSuggestionStep((step) => (step === 'advancing' ? 'open' : step));
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2763,7 +2812,10 @@ export default function DmpNewImportDialog({
     if (!currentSuggestion) return;
     if (suggestionActionInFlightRef.current || transitionToPlacingInFlightRef.current) return;
     suggestionActionInFlightRef.current = true;
+    const undoAnswer = captureDecisions();
+    setSuggestionStep('advancing');
     try {
+      setError(null);
       const skippedIdx = currentSuggestion.importLineIndex;
       const mergeImportStation = selectedMergePair?.importStation ?? currentSuggestion.importStationIndex;
       const mergeExistingStation = selectedMergePair?.existingStation ?? currentSuggestion.existingStationIndex;
@@ -2793,17 +2845,19 @@ export default function DmpNewImportDialog({
       );
 
       if (remaining.length === 0) {
-        transitionToPlacingOrManual();
+        transitionToPlacingOrManual(undoAnswer);
         return;
       }
 
       if (!(await pickFromPool())) {
-        transitionToPlacingOrManual();
+        transitionToPlacingOrManual(undoAnswer);
         return;
       }
     } finally {
       if (!transitionToPlacingInFlightRef.current) {
         suggestionActionInFlightRef.current = false;
+        // 'committed' is the import's to end.
+        setSuggestionStep((step) => (step === 'advancing' ? 'open' : step));
       }
     }
   }, [currentSuggestion, selectedMergePair, zeroDatumConfig, selectedIndices, pickFromPool, transitionToPlacingOrManual]);
@@ -2831,14 +2885,14 @@ export default function DmpNewImportDialog({
   const showToast = useUIStore((s) => s.showToast);
   const setDmpImportWizardPhase = useUIStore((s) => s.setDmpImportWizardPhase);
   const onboardingWizardPhase = useMemo(() => {
-    if (phase === 'suggesting' && !isCalculating && currentSuggestion) {
+    if (phase === 'suggesting' && !isCalculating && currentSuggestion && suggestionStep !== 'committed') {
       return 'suggesting' as const;
     }
     if (phase === 'manual_placing' && currentSegment && !autoStartManualPlacementPending) {
       return 'manual_placing' as const;
     }
     return null;
-  }, [phase, isCalculating, currentSuggestion, currentSegment, autoStartManualPlacementPending]);
+  }, [phase, isCalculating, currentSuggestion, suggestionStep, currentSegment, autoStartManualPlacementPending]);
 
   useEffect(() => {
     setDmpImportWizardPhase(onboardingWizardPhase);
@@ -3751,7 +3805,8 @@ export default function DmpNewImportDialog({
   const skippedCount = skippedIndices.size;
 
   // Whether we're in the suggestion view with a current suggestion (side-by-side layout)
-  const showSideBySide = phase === 'suggesting' && !isCalculating && currentSuggestion != null;
+  const showSideBySide = phase === 'suggesting' && !isCalculating && currentSuggestion != null
+    && suggestionStep !== 'committed';
 
   // Whether we're in the manual_placing phase
   const showManualPlacing = phase === 'manual_placing' && currentSegment != null;
@@ -3807,6 +3862,7 @@ export default function DmpNewImportDialog({
         {showSideBySide ? (
           <WizardScrollBody
             bodyRef={suggestionBodyRef}
+            locked={suggestionStep === 'advancing'}
             table={
               editState ? (
                 <ShotTableEditor
@@ -4172,8 +4228,8 @@ export default function DmpNewImportDialog({
               </div>
             )}
 
-            {/* Early import in progress (between suggesting and manual_placing/done) */}
-            {phase === 'suggesting' && isImporting && (
+            {/* Early import and what the host does after it, up to closing the dialog */}
+            {phase === 'suggesting' && suggestionStep === 'committed' && (
               <div className="text-center" data-testid="wizard-early-importing">
                 <div className="text-lg mb-2">{t('dialogs.dmpNewImport.placing', { count: connectedIndices.size })}</div>
                 <div className="animate-pulse text-text-secondary">...</div>
@@ -4226,7 +4282,7 @@ export default function DmpNewImportDialog({
               <>
                 <Button
                   onClick={handleSkip}
-                  disabled={isImporting}
+                  disabled={isImporting || suggestionStep === 'committed'}
                   className={importSecondaryButtonClass}
                   data-testid="skip-button"
                 >
@@ -4235,7 +4291,7 @@ export default function DmpNewImportDialog({
                 <Button
                   variant="primary"
                   onClick={handleConfirm}
-                  disabled={isImporting}
+                  disabled={isImporting || suggestionStep === 'committed'}
                   data-testid="confirm-button"
                 >
                   {t('dialogs.dmpNewImport.confirm')}

@@ -118,6 +118,9 @@ export function getCategoryDefaults(
           shot: { ...defaultConfig.map.shot },
           snap: { ...defaultConfig.map.snap },
           animation: { ...defaultConfig.map.animation },
+          // The user's own imagery providers (and their API keys) are data,
+          // not preferences, like the DPV rig above: a reset keeps them.
+          custom_providers: (current?.map.custom_providers ?? []).map((p) => ({ ...p })),
         },
       };
     case 'validation':
@@ -249,6 +252,7 @@ function mergeConfig(base: Config, updates: Partial<Config>): Config {
     map: {
       ...base.map,
       satellite_gps_origin: { ...base.map.satellite_gps_origin },
+      custom_providers: (base.map.custom_providers ?? []).map((p) => ({ ...p })),
       controls: { ...base.map.controls },
       station: { ...base.map.station },
       shot: { ...base.map.shot },

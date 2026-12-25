@@ -2,15 +2,17 @@
  * Shared tile configuration utility.
  *
  * Returns tile source parameters (URL template, attribution, size, zoom range)
- * for a given map tile provider. Used by both MapCanvas and GlobalViewMap
- * to avoid duplicating provider-specific configuration.
+ * for a given map tile provider. Used by MapCanvas, GlobalViewMap and the Line
+ * Preview, so the three draw the same imagery the same way.
  *
  * The frontend uses the stalagmight-tiles:// custom protocol for all tile URLs.
  * This routes through the Rust backend for SQLite caching and offline support.
- * The actual provider URL template is only used by the backend internally.
+ * The provider's own URL template (and any key it carries) never reaches the
+ * frontend: the backend resolves `<provider>` per request.
  */
 
-import type { TileProviderInfo } from '../types/tile';
+import type { TileProviderInfo, AttributionLink } from '../types/tile';
+import { MAPBOX_PROVIDER } from './mapProviders';
 
 export interface TileConfig {
   /** Tile URL templates (MapLibre raster source format) */
@@ -18,27 +20,23 @@ export interface TileConfig {
   /** Attribution HTML string */
   attribution: string;
   /**
-   * Tile size in pixels.
+   * Tile size in pixels, which is also the ground a tile covers for MapLibre.
    *
-   * No `@2x`/retina variant is selected here, and that is a property of the
-   * providers rather than an oversight (#429). Esri is the only one registered -
-   * on this side and in `src-tauri/src/tile_providers.rs` - and World_Imagery is
-   * a `singleFusedMapCache` service whose `tileInfo` declares 256x256: the
-   * endpoint silently IGNORES an `@2x` suffix rather than rejecting it, so
-   * `.../tile/3/2/4@2x` returns the very same 256px JPEG, byte for byte, as
-   * `.../tile/3/2/4`. There is no larger rendition to ask for, so keying a URL
-   * off `devicePixelRatio` would only double the cache keys for identical bytes.
-   * Re-verify before adding one:
-   *   curl -s '<service_info_url>' | jq '.tileInfo.rows, .tileInfo.cols'
-   * A provider that DOES serve retina tiles wants the `@2x` URL with this field
-   * left at the ground coverage (256), not doubled - `tileSize` is the area a
-   * tile covers, not the size of the image that arrives.
+   * Mapbox Satellite is fetched at 512 (the Static Tiles API default): a 512 px
+   * tile at z/x/y covers the same ground as a 256 px one at the same z/x/y, so
+   * MapLibre asks for a quarter of the tiles, and Mapbox bills per request. A
+   * custom provider says which it serves (256 or 512) in its definition.
    */
   tileSize: number;
   /** Minimum supported zoom level */
   minZoom: number;
   /** Maximum supported zoom level */
   maxZoom: number;
+  /**
+   * Changes when a custom provider's key does (`credentialRevision`). Not in
+   * the tile URL; only tells the map to rebuild its imagery source.
+   */
+  credentialKey?: string;
 }
 
 /**
@@ -50,51 +48,67 @@ export interface TileConfig {
  * (provider moves into the path). On macOS/Linux (WRY) and Android (MapLibre
  * addProtocol, see tileProtocol.ts) the bare `stalagmight-tiles://` scheme with
  * the provider as host works directly. The Rust handler's parse_tile_uri
- * accepts both forms.
+ * accepts both forms, and ignores the query: `revision` is only there to give
+ * an edited custom provider a new URL, so MapLibre drops the tiles it holds.
  */
-function tileUrlTemplate(provider: string): string {
+export function tileUrlTemplate(provider: string, revision?: string): string {
   // `navigator` exists in the WebView at runtime, but this module is also
   // imported by unit tests under a Node environment where `navigator` may be
   // undefined (Node <21 has no global `navigator`). Guard the access so
   // getTileConfig() never throws a ReferenceError outside the browser.
   const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   const isWindows = userAgent.includes('Windows');
+  const query = revision ? `?r=${revision}` : '';
   return isWindows
-    ? `http://stalagmight-tiles.localhost/${provider}/{z}/{y}/{x}`
-    : `stalagmight-tiles://${provider}/{z}/{y}/{x}`;
+    ? `http://stalagmight-tiles.localhost/${provider}/{z}/{y}/{x}${query}`
+    : `stalagmight-tiles://${provider}/{z}/{y}/{x}${query}`;
+}
+
+/** What a provider's imagery must be credited with, as the UI renders it. */
+export interface ProviderAttribution {
+  /** The credit as plain text. Shown wherever the imagery is drawn. */
+  attribution: string;
+  /** The same credit as linked parts, when the provider requires links. */
+  links: AttributionLink[];
+  /** A logo the provider requires on the map (`'mapbox'`), or `null`. */
+  logo: string | null;
+  /** Notice credited in About ("Powered by Esri"), or `null`. */
+  notice: string | null;
+  /** Link for the notice, or for the provider generally. */
+  noticeUrl: string | null;
 }
 
 /**
- * Attribution a provider's imagery must be shown with, used until the live
- * value arrives from the backend (and forever, offline).
- *
- * Esri splits this in two, and so does this table. `attribution` names the data
- * sources and has to be visible wherever the imagery is drawn; `notice` is the
- * "Powered by Esri" credit, which Esri explicitly allows to live behind a menu
- * or button, so the app puts it in the About dialog instead of on the map. See
- * https://developers.arcgis.com/documentation/esri-and-data-attribution/interactive-maps/
- *
- * These mirror the Rust registry in `src-tauri/src/tile_providers.rs`; that
- * side is authoritative and is the copy the live fetch falls back to.
+ * Mapbox's required credit for Mapbox Satellite: its logo plus these four
+ * links (https://docs.mapbox.com/help/dive-deeper/attribution/). Mirrors
+ * `mapbox_attribution_links` in `src-tauri/crates/core/src/tile_providers.rs`,
+ * which is authoritative; this copy renders before the IPC answers.
  */
-const ESRI_ATTRIBUTION = {
-  attribution: 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community',
-  notice: 'Powered by Esri',
-  noticeUrl: 'https://www.esri.com',
-} as const;
+const MAPBOX_LINKS: AttributionLink[] = [
+  { label: '© Mapbox', url: 'https://www.mapbox.com/about/maps' },
+  { label: '© OpenStreetMap', url: 'https://www.openstreetmap.org/copyright' },
+  { label: 'Improve this map', url: 'https://www.mapbox.com/contribute/' },
+  { label: '© Maxar', url: 'https://www.maxar.com/' },
+];
 
-export const PROVIDER_ATTRIBUTION: Record<
-  string,
-  { attribution: string; notice: string | null; noticeUrl: string | null }
-> = {
-  esri: ESRI_ATTRIBUTION,
+const MAPBOX_ATTRIBUTION: ProviderAttribution = {
+  attribution: MAPBOX_LINKS.map((l) => l.label).join(' '),
+  links: MAPBOX_LINKS,
+  logo: 'mapbox',
+  notice: null,
+  noticeUrl: 'https://www.mapbox.com/about/maps',
+};
+
+/** Compiled-in credits for the built-in providers. */
+export const PROVIDER_ATTRIBUTION: Record<string, ProviderAttribution> = {
+  [MAPBOX_PROVIDER]: MAPBOX_ATTRIBUTION,
 };
 
 /** Default hardcoded values for fallback when no metadata available */
 const DEFAULT_PROVIDER_METADATA: Record<string, Omit<TileConfig, 'tiles'>> = {
-  esri: {
-    attribution: ESRI_ATTRIBUTION.attribution,
-    tileSize: 256,
+  [MAPBOX_PROVIDER]: {
+    attribution: MAPBOX_ATTRIBUTION.attribution,
+    tileSize: 512,
     minZoom: 0,
     maxZoom: 22,
   },
@@ -103,21 +117,25 @@ const DEFAULT_PROVIDER_METADATA: Record<string, Omit<TileConfig, 'tiles'>> = {
 /**
  * Get tile configuration for a map tile provider.
  *
- * @param provider - Provider name (default: 'esri')
+ * @param provider - Provider id (default: 'mapbox')
  * @param metadata - Optional provider metadata from backend IPC (get_tile_providers).
  *                   If provided, uses metadata fields (attribution, tile_size, min_zoom, max_zoom).
- *                   The url_template is NOT used - frontend always uses stalagmight-tiles:// protocol.
+ * @param revision - Optional fingerprint of a custom provider's definition
+ *                   (`tileRevision`), so an edit yields a new tile URL.
  * @returns Tile configuration object
  * @throws Error if provider is unknown and no metadata provided
  */
-export function getTileConfig(provider: string = 'esri', metadata?: TileProviderInfo): TileConfig {
+export function getTileConfig(
+  provider: string = MAPBOX_PROVIDER,
+  metadata?: TileProviderInfo,
+  revision?: string,
+): TileConfig {
   // Route tile requests through Rust backend for caching and offline support.
   // On desktop: uses Tauri's native protocol handler (register_asynchronous_uri_scheme_protocol)
   // On Android: uses MapLibre's addProtocol with IPC-based fetching (see tileProtocol.ts)
   // Both use the same stalagmight-tiles:// URL scheme.
-  const tiles = [tileUrlTemplate(provider)];
+  const tiles = [tileUrlTemplate(provider, revision)];
 
-  // If metadata provided from backend, use it (except url_template)
   if (metadata) {
     return {
       tiles,

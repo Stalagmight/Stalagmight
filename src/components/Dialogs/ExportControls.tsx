@@ -14,11 +14,11 @@ import { LoadingProgress } from '../LoadingProgress/LoadingProgress';
 import ExportPreview from './ExportPreview';
 import type { ExportImageOptions, ImageFormat, ColorMode } from '../../types/commands';
 import type { LoadingProgressPayload } from '../../types/loading';
-import type { ExportType, DataFormat } from '../../store/exportStore';
+import { useExportStore, type ExportType, type DataFormat } from '../../store/exportStore';
 import { ensureExtension, exportSaveFilters } from '../../utils/fileDialogs';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { ChevronRightIcon } from '../common/icons';
-import { setStationLabelOption } from '../../utils/exportOptions';
+import { resolutionOptions, setStationLabelOption } from '../../utils/exportOptions';
 import { hasStationNames } from '../../types/survey-data';
 import { lineDisplayName } from '../../utils/stationIdentity';
 import { extractFilename } from '../../utils/path';
@@ -84,6 +84,7 @@ export default function ExportControls({
       })),
     );
   const showToast = useUIStore((s) => s.showToast);
+  const defaultDpi = useExportStore((s) => s.imageDefaults.dpi);
   const { t } = useTranslation();
   const hasNames = useProjectStore((s) => hasStationNames(s.surveyData));
   // A file a newer Stalagmight made is open read-only: Set Zero Datum is off
@@ -394,12 +395,7 @@ export default function ExportControls({
                   <Select
                     value={String(imageOptions.dpi)}
                     onChange={(v) => onImageOptionsChange({ ...imageOptions, dpi: parseInt(v) })}
-                    options={[
-                      { value: '72', label: 'Low (72 DPI)' },
-                      { value: '150', label: 'Medium (150 DPI)' },
-                      { value: '300', label: 'High (300 DPI)' },
-                      { value: '600', label: 'Print (600 DPI)' },
-                    ]}
+                    options={resolutionOptions(t, imageOptions.dpi, defaultDpi)}
                     data-testid="resolution-select"
                   />
                 </div>

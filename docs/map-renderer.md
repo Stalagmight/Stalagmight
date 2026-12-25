@@ -431,8 +431,21 @@ querying something that no longer exists.
 
 ## Imagery attribution
 
-The satellite basemap is Esri World Imagery, and Esri asks for two different
-things that this app deliberately puts in two different places
+The satellite basemap is the selected imagery provider: the built-in Mapbox
+Satellite, or one the user added (see [map-providers.md](map-providers.md)).
+Each surface resolves it through `useSatelliteImagery` and adds it with
+`syncSatelliteLayer` (`Map/satelliteLayer.ts`), so all three draw the same
+imagery the same way.
+
+Mapbox requires its **logo** and its **text credit as links** (`© Mapbox`,
+`© OpenStreetMap`, `Improve this map`, `© Maxar`) on the map
+([the rules](https://docs.mapbox.com/help/dive-deeper/attribution/)).
+`MapAttribution` draws the logo straight on the imagery, beside the credit bar,
+untinted (Mapbox does not allow it to be restyled), and keeps it when the credit
+collapses. A custom provider is credited with the text the user gave it.
+
+An ArcGIS service (the Esri World Imagery template) asks for two different
+things that this app puts in two different places
 ([the rules](https://developers.arcgis.com/documentation/esri-and-data-attribution/interactive-maps/)):
 
 | What | Where Esri allows it | Where it lives here |
@@ -441,7 +454,12 @@ things that this app deliberately puts in two different places
 | **Esri attribution** - `Powered by Esri` | on the map, *or* "in a window that is accessible from a menu or button" | `Dialogs/AboutMapImagery.tsx`, in About (Settings -> About) |
 
 Only the first is required over the map, so only the first is there. A survey map
-spends its pixels on survey data.
+spends its pixels on survey data. About also names the provider in use.
+
+When the selected provider cannot draw (a build without a Mapbox token, an
+incomplete custom provider), no layer is added and `MapAttribution` shows a
+"Satellite imagery unavailable" chip instead of a credit; its tooltip says why
+and a click opens Settings > Map.
 
 `MapAttribution` is mounted on all three surfaces that can draw imagery, each
 passing its own visibility because the obligation follows the *layer*, not the
@@ -465,20 +483,21 @@ portalled to Main with its own left/right offsets, so `tabInset` is not relative
 the map column; and the tab's width changes when the panel opens (label to pin +
 close icons) and again under webview text-zoom. A static offset left a 9px gap.
 
-It collapses automatically below a 540px host width, and always in the Line
-Preview. That threshold is a budget for everything on the bottom edge (names + tab
-inset + ScaleControl) - undershooting it slides the names under the scale bar,
-which is the obstruction the terms forbid.
+It collapses automatically below a 620px host width, and always in the Line
+Preview. That threshold is a budget for everything on the bottom edge (credit +
+logo + tab inset + ScaleControl) - undershooting it slides the credit under the
+scale bar, which is the obstruction the terms forbid.
 
 Collapsed, it reads `by <first source> (i)` rather than a bare `i`, so the chip is
 still an attribution on its own; `primarySourceName` reads that name out of the
-live string (falling back to the bare `i` if none parses, rather than inventing
-one). The rest of the list is one hover, click or focus away, in a panel portalled
+first credit link or the live string, without a leading `©` ("by Mapbox"),
+falling back to the bare `i` if none parses, rather than inventing one. The rest of the list is one hover, click or focus away, in a panel portalled
 through `common/Tooltip.tsx` - which is what keeps it clear of the Line
 Preview's `overflow-hidden`.
 
 Colours come from the app's theme tokens (`bg-panel-90 text-text-secondary`), the
-same ones `PanelOpenerTab` uses, so a dark theme gets a dark bar. Esri's
+same ones `PanelOpenerTab` uses, so a dark theme gets a dark bar (the Mapbox
+logo, white with a dark halo, sits on the imagery, not on the bar). Esri's
 recommended design (`#323232` on white at 65%, 12px or larger) is guidance rather
 than a term of use; what the terms require is legible, unobstructed names, and the
 bar renders at 10px in a 20px-tall strip against a themed backing.
@@ -487,7 +506,7 @@ bar renders at 10px in a 20px-tall strip against a themed backing.
 cache: a tile is written only where the provider's own `Cache-Control` grants it,
 kept no longer than it grants, and revalidated with the provider's `ETag` once
 that runs out. Nothing bulk-downloads a region and nothing calls an export API
-(the service disables that anyway - `exportTilesAllowed: false`). A stored copy is
+(Esri's service disables that anyway - `exportTilesAllowed: false`). A stored copy is
 served only as a last resort when the provider cannot be reached at all
 (`stale-if-error`, RFC 5861) - a transport failure or a 5xx, never a 403 or 404,
 which are the provider answering rather than absent. It is never presented as
@@ -496,14 +515,15 @@ current, and any `Age` on the response is subtracted from the grant first, since
 it. See
 `src-tauri/crates/persistence/src/cache/tiles.rs`.
 
-**The string is fetched, not hard-coded.** `src-tauri/src/tile_attribution.rs`
-reads `copyrightText` from the provider's `service_info_url`, caches it for a day,
-and falls back to the registry's own `attribution` when the fetch fails - which is
-the normal case offline. Both copies of the fallback (`tile_providers.rs` and
-`utils/tileConfig.ts`) assert the exact same string in their tests, because two
-different attributions for one basemap is its own bug. Esri's list does change:
-it said "Maxar" for as long as that was the only copy and nobody noticed the
-rename to Vantor.
+**An ArcGIS credit is fetched, not hard-coded.** For a provider with a
+`service_info_url`, `src-tauri/src/tile_attribution.rs` reads `copyrightText`
+from it, caches it for a day, and falls back to the provider's own
+`attribution` when the fetch fails - which is the normal case offline. Esri's
+list does change: it said "Maxar" for as long as that was the only copy and
+nobody noticed the rename to Vantor. Mapbox has no such endpoint; its credit is
+compiled in, and both copies (`tile_providers.rs` and `utils/tileConfig.ts`)
+assert the same links in their tests, because two different credits for one
+basemap is its own bug.
 
 Note that `attributionControl: false` on the MapLibre instances is intentional and
 should stay: MapLibre offers no way to update a live source's `attribution` after

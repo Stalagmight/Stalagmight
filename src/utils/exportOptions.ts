@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { getMapThemeColors } from './themeColors';
 import type { ExportImageOptions } from '../types/commands';
 import type { ExportColorScale, MapPaletteConfig } from '../types/ipc.generated';
@@ -29,6 +30,27 @@ export function setStationLabelOption(
 ): ExportImageOptions {
   const partner: StationLabelOption = key === 'show_station_labels' ? 'show_station_names' : 'show_station_labels';
   return { ...options, [key]: on, ...(on ? { [partner]: false } : {}) };
+}
+
+/**
+ * The PNG resolutions on offer, in the Export controls and in Settings > Export.
+ * A DPI off the menu (`config.toml` accepts 72 to 1200) gets its own entry: pass
+ * the one in effect and the default, so both can be shown and picked again.
+ */
+export function resolutionOptions(t: TFunction, ...inUse: number[]): { value: string; label: string }[] {
+  const menu = [
+    { dpi: 72, label: t('settings.export.dpi.options.low') },
+    { dpi: 150, label: t('settings.export.dpi.options.medium') },
+    { dpi: 300, label: t('settings.export.dpi.options.high') },
+    { dpi: 600, label: t('settings.export.dpi.options.print') },
+  ];
+  for (const dpi of inUse) {
+    if (!menu.some((option) => option.dpi === dpi)) {
+      menu.push({ dpi, label: t('settings.export.dpi.options.custom', { dpi }) });
+    }
+  }
+  menu.sort((a, b) => a.dpi - b.dpi);
+  return menu.map((option) => ({ value: String(option.dpi), label: option.label }));
 }
 
 /**

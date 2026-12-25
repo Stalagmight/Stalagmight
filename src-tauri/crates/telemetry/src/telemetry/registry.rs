@@ -208,6 +208,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.suggest_all_import_placements",
     "command.suggest_import_placement",
     "command.suggest_orphan_placements",
+    "command.test_tile_provider",
     "command.unarm_app_update_restart",
     "command.undo",
     "command.undo_to",
@@ -607,12 +608,15 @@ pub const EVENT_NAMES: &[&str] = &[
     // is what keeps `tile.fetch` meaning "consumed from the provider": past the
     // first day nearly every request revalidates, so folding those into `fetch`
     // would report near-total consumption for a session that downloaded nothing.
-    // Add all three here (and in the worker registry) when a provider is added
-    // to tile_providers.rs; unregistered providers still report, via the
-    // overflow map.
-    "tile.fetch.esri",
-    "tile.revalidate.esri",
-    "tile.cache.esri",
+    // Add all three here when a provider is added to tile_providers.rs. Every
+    // user-defined provider (Settings > Map providers) reports as `custom`: its
+    // id is the user's data, so it never becomes part of an event name.
+    "tile.fetch.mapbox",
+    "tile.revalidate.mapbox",
+    "tile.cache.mapbox",
+    "tile.fetch.custom",
+    "tile.revalidate.custom",
+    "tile.cache.custom",
     // Active-dwell mirror of every dwell state (#31): like `dwell.<state>` but
     // only accumulates while the user interacted within the last 15s (active vs
     // merely open). Keep one per dwell entry (the mirror is asserted by a test).
@@ -1267,7 +1271,13 @@ mod tests {
         //   + 1 atomic recovery export: command.save_salvaged_data = 763.
         //   + 1 the credential check before an account switch (#840 S5):
         //     command.speleodb_check_login = 764.
-        assert_eq!(EVENT_NAMES.len(), 764);
+        //   + 3 Mapbox Satellite replaces Esri World Imagery as the built-in
+        //       provider, and user-added providers report under one `custom`
+        //       name: tile.{fetch,revalidate,cache}.{mapbox,custom} replace
+        //       tile.{fetch,revalidate,cache}.esri = 767.
+        //   + 1 the Map providers form's Test button, which fetches one tile
+        //       from an unsaved definition: command.test_tile_provider = 768.
+        assert_eq!(EVENT_NAMES.len(), 768);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there
