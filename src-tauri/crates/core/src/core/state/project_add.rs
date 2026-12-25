@@ -244,7 +244,11 @@ impl AppState {
     /// open file is read-only, when `path` is the open project's own file,
     /// when the file cannot be read, when an id space would run out, and when
     /// another project was opened while the file was being read.
-    pub(super) fn execute_add_project_file(&self, cmd: &Command) -> CommandResult {
+    pub(super) fn execute_add_project_file(
+        &self,
+        permit: &super::edit_admission::EditPermit<'_>,
+        cmd: &Command,
+    ) -> CommandResult {
         let Command::AddProjectFile { path, .. } = cmd else {
             return CommandResult::failure("Not an add of a project file".to_string());
         };
@@ -282,6 +286,7 @@ impl AppState {
 
         let mut carried: Vec<(String, String)> = Vec::new();
         let outcome = self.run_recorded(
+            permit,
             |project| Record::of(project, cmd),
             |project, record| {
                 // The project the add was started against left the slot

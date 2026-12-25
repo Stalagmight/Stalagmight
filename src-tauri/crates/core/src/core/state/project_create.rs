@@ -555,14 +555,13 @@ impl AppState {
         name: String,
         validation: crate::config::ValidationConfig,
     ) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
+        let permit = match self.begin_edit("Update project settings") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
         };
-        if let Err(f) = self.guard_mutation("Update project settings") {
-            return f;
-        }
         let linked = self.speleo_link().is_some();
         let result = self.run_recorded(
+            &permit,
             |p| super::commands::Record::of(p, &crate::core::Command::UpdateProjectSettings),
             |project, _| {
                 if linked && project.name != name {
@@ -581,13 +580,12 @@ impl AppState {
         if elevation.is_some_and(|v| !v.is_finite()) {
             return CommandResult::failure("Elevation must be a finite number".to_string());
         }
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
+        let permit = match self.begin_edit("Set entrance elevation") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
         };
-        if let Err(f) = self.guard_mutation("Set entrance elevation") {
-            return f;
-        }
         let result = self.run_recorded(
+            &permit,
             |p| super::commands::Record::of(p, &crate::core::Command::SetSurfaceElevation),
             |project, _| {
                 project.settings.surface_elevation = elevation;

@@ -134,7 +134,7 @@ fn exec(state: &AppState, cmd: Command) {
 /// Record `cmd` through the pipeline with the survey operation `op` as its
 /// mutation (see the module docs).
 fn record(state: &AppState, cmd: &Command, op: impl FnOnce(&mut Project) -> Result<(), String>) {
-    let r = state.run_recorded(|p| Record::of(p, cmd), |p, _| op(p));
+    let r = state.run_admitted(|p| Record::of(p, cmd), |p, _| op(p));
     assert!(r.is_ok(), "{:?}", r.err().and_then(|f| f.error));
 }
 
@@ -1326,7 +1326,7 @@ fn an_added_project_shows_the_file_and_what_it_brought() {
     };
     let done = o
         .state
-        .run_recorded(recorded, added("Added", 2, [50.0, 50.0]));
+        .run_admitted(recorded, added("Added", 2, [50.0, 50.0]));
     assert!(done.is_ok());
     let item = assert_survives(&o);
     assert_eq!(item.description, "Add 'second.stalx' to project");
@@ -1345,7 +1345,7 @@ fn an_added_project_shows_the_file_and_what_it_brought() {
         label: "Add 'third.stalx' to project".to_string(),
         ..Record::default()
     };
-    let done = o.state.run_recorded(bare, added("Third", 1, [80.0, 50.0]));
+    let done = o.state.run_admitted(bare, added("Third", 1, [80.0, 50.0]));
     assert!(done.is_ok());
     assert_eq!(
         rows(&top(&o.state)),
@@ -1389,7 +1389,7 @@ fn labels_never_change_after_a_reverse_an_insert_or_a_rename() {
     );
     // An Insert Station on Main shifts every station index after it.
     let head = survey_of(&o.state).line(MAIN).unwrap().shots[0].id;
-    let done = o.state.run_recorded(
+    let done = o.state.run_admitted(
         |p| Record {
             kind: "batch".to_string(),
             label: format!("Insert station in line \"{}\"", p.line_label_of(MAIN)),
