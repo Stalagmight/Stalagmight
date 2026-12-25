@@ -1,5 +1,8 @@
 //! The conversion notice: what opening an older file changed that a line
-//! shows, and the banner's view of it (demo issue I-5). Two routes raise it:
+//! shows, and the banner's view of it (demo issue I-5). What the frozen
+//! 0.6.0 reader's own load changed counts too ([`LoadChanges`]): a merge torn
+//! between two datum-placed pieces opened into a loop closure, a closure
+//! merged, a line moved. Two routes raise the notice:
 //! a 0.6.0 (SQLite) file converted to version 2 (plan 7.2.10, C4, UR2;
 //! review findings UX-1, UX-3), and a version 2 file an earlier build wrote,
 //! upgraded to kept and archived stations (plan 2026-11-23 RS 8.2).
@@ -17,6 +20,11 @@
 //! that already happened. A long list goes behind a Details disclosure
 //! ([`ConversionNoticeView::details`]), grouped by line.
 //!
+//! A notice that says the SURVEY changed (what the load changed, or a station
+//! that moved, changed depth or lost its place; not a name or a comment) is
+//! an unsaved change of the open project ([`ConversionNotice::changes_survey`],
+//! `FileState::conversion_unsaved`), and a warning in an Add's receipt.
+//!
 //! A clause that names stations or lines carries the same words as prose
 //! parts too ([`ConversionNoticeView::change_parts`],
 //! [`ConversionNoticeView::detail_parts`], RS-PROSE): each clause is worded
@@ -29,7 +37,10 @@ use ts_rs::TS;
 use crate::core::command::MAX_FILE_NAME_LEN;
 use crate::models::prose::{self, ProsePart, ProseStation};
 use crate::models::{sanitize_display_text, LineId, StationId};
-use crate::persistence::migrate::{IdentityChanges, MigrationReport, NameChange, Verification};
+use crate::persistence::migrate::{
+    IdentityChanges, LoadChanges, MigratedExtras, MigrationReport, NameChange, OpenedMerge,
+    StationShown, Verification,
+};
 use crate::persistence::stalx_v2::UpgradeReport;
 
 /// What a converted file's notice says about saving, and where the original
@@ -83,16 +94,18 @@ pub struct ConversionNoticeView {
     /// Which older file was converted: the banner's lead.
     pub source: ConversionSource,
     /// What the conversion changed that a line shows, one short clause each,
-    /// worded with its count ("1 station moved by 0.40 m", "3 stations moved
-    /// by up to 2.50 m", "Side / 0 is now shown as Main / 12", "Side / 2 is
-    /// now shown as 2a", "the comment of Side / 0 is hidden"), in this order:
-    /// moves, depth changes, stations not placed, then what lines show
-    /// differently, by line. Never empty.
+    /// worded with its count ("the merge of Main / 4 and Side / 3, 12.04 m
+    /// apart, is now a loop closure", "1 station moved by 0.40 m", "3 stations
+    /// moved by up to 2.50 m", "Side / 0 is now shown as Main / 12", "Side / 2
+    /// is now shown as 2a", "the comment of Side / 0 is hidden"), in this
+    /// order: what the load changed in the survey, moves, depth changes,
+    /// stations not placed, then what lines show differently, by line. Never
+    /// empty.
     pub changes: Vec<String>,
-    /// Every station shown differently, every hidden comment and every loop
-    /// closure that keeps both names, grouped by line, when there are more
-    /// than `changes` spells out (it then counts them), for a Details
-    /// disclosure; empty otherwise.
+    /// Every change of the load's, every station shown differently, every
+    /// hidden comment and every loop closure that keeps both names, grouped
+    /// by line, when there are more than `changes` spells out (it then counts
+    /// them), for a Details disclosure; empty otherwise.
     pub details: Vec<String>,
     /// `changes` as prose parts (RS-PROSE), index-aligned: entry `i` holds
     /// the parts of `changes[i]`, its words with each station and line it
@@ -109,12 +122,24 @@ pub struct ConversionNoticeView {
     /// Closure brings back each station now shown under another station's
     /// name and each hidden comment.
     pub brings_back: bool,
+    /// Whether a merge became a loop closure: the banner then says why, and
+    /// that Remove Closure, then Merge Stations joins the two stations again
+    /// (the Merge tool refuses a pair a closure still joins).
+    #[serde(default)]
+    pub merges_opened: bool,
+    /// Whether the open project counts as modified because of this
+    /// conversion ([`ConversionNotice::changes_survey`]) and no save has
+    /// written it yet: the status bar says so and every exit asks.
+    #[serde(default)]
+    pub unsaved: bool,
     /// Whether the new format is on disk yet, and where the original is.
     pub file: ConversionFile,
 }
 
 /// The notice an upgrade shows when it changed what the user sees (plan
-/// 7.2.10, G4, C4; RS 8.2 and 8.3): stations moved in plan (a torn legacy
+/// 7.2.10, G4, C4; RS 8.2 and 8.3): what the 0.6.0 load itself changed in the
+/// survey (a merge opened, a closure merged, a line moved), stations moved in
+/// plan (a torn legacy
 /// merge collapsed, or an unexplained raw difference), stations whose depth
 /// changed (a snap's derived alignment changed a depth tie, or an
 /// unexplained one), stations the conversion could not place, or what a line
@@ -133,6 +158,9 @@ pub(crate) struct ConversionNotice {
     /// Slots with no finite migrated position.
     pub(crate) unplaced: usize,
     pub(crate) unexplained: usize,
+    /// What the 0.6.0 load changed before the conversion (survey content:
+    /// shown, never logged).
+    pub(crate) load: LoadChanges,
     /// What lines show differently (survey content: shown, never logged).
     pub(crate) changes: IdentityChanges,
     /// Where the unconverted original is, which the notice tells the user.
@@ -155,7 +183,9 @@ pub(crate) enum ConversionOriginal {
 }
 
 /// How many entries of what lines show differently the banner lists in its
-/// sentence; more are counted there and listed behind Details.
+/// sentence; more are counted there and listed behind Details. What the load
+/// changed comes first and takes one of the places. It is named only when it is
+/// one change: each is a long clause with two stations.
 pub(crate) const NAMES_INLINE: usize = 3;
 
 /// The clause of a notice whose only difference is an unexplained one.
@@ -239,6 +269,51 @@ fn rename_clause(change: &NameChange) -> String {
             change.from_identity,
         )
     )
+}
+
+/// A station the load changed something at, as the file named it. Marked.
+fn shown_marked(station: &StationShown) -> String {
+    station_marked(
+        Some(station.line_id),
+        Some(text(&station.line)),
+        text(&station.name),
+        station.identity,
+    )
+}
+
+/// "the merge of Main / 4 and Side / 3, 12.04 m apart, is now a loop closure".
+fn opened_clause(merge: &OpenedMerge) -> String {
+    format!(
+        "the merge of {} and {}, {:.2} m apart, is now a loop closure",
+        shown_marked(&merge.a),
+        shown_marked(&merge.b),
+        merge.apart_m
+    )
+}
+
+/// Every change of the load's, worded: the merges it opened, the closures it
+/// merged, the lines it moved. Marked.
+fn load_entries(load: &LoadChanges) -> Vec<String> {
+    let opened = load.merges_opened.iter().map(opened_clause);
+    let merged = load.closures_merged.iter().map(|(a, b)| {
+        format!(
+            "the loop closure between {} and {}, their only connection, is now a merge",
+            shown_marked(a),
+            shown_marked(b)
+        )
+    });
+    let moved = load.lines_moved.iter().map(|line| {
+        format!(
+            "{} moved by {:.2} m to meet the station it is connected to",
+            prose::mark(&prose::line_part(
+                Some(line.line_id),
+                &text(&line.line),
+                false
+            )),
+            line.moved_m
+        )
+    });
+    opened.chain(merged).chain(moved).collect()
 }
 
 /// `A`, `A and B`, `A, B and C`.
@@ -361,23 +436,36 @@ fn identity_entries(changes: &IdentityChanges) -> Vec<String> {
 }
 
 impl ConversionNotice {
-    /// [`Self::of`] plus what a 0.6.0 file's lines show differently (RS 8.3).
-    /// A notice also when nothing moved but something visible changed
-    /// (review finding UX-1, U-P1-2).
+    /// [`Self::of`] plus what the 0.6.0 load changed in the survey and what a
+    /// 0.6.0 file's lines show differently (RS 8.3). A notice also when
+    /// nothing moved but something visible changed (review finding UX-1,
+    /// U-P1-2).
     pub(crate) fn of_migration(
         report: &MigrationReport,
-        changes: &IdentityChanges,
+        migrated: &MigratedExtras,
     ) -> Option<Self> {
-        match Self::of(&report.verification) {
-            Some(notice) => Some(Self {
+        let (load, changes) = (&migrated.load_changes, &migrated.changes);
+        Self::of(&report.verification)
+            .or_else(|| {
+                (!load.is_empty() || !changes.is_empty())
+                    .then(|| Self::nothing(ConversionSource::OldFormat))
+            })
+            .map(|notice| Self {
+                load: load.clone(),
                 changes: changes.clone(),
                 ..notice
-            }),
-            None => (!changes.is_empty()).then(|| Self {
-                changes: changes.clone(),
-                ..Self::nothing(ConversionSource::OldFormat)
-            }),
-        }
+            })
+    }
+
+    /// Whether the survey itself is not the one the file held: a connection
+    /// changed, or a line or a station is somewhere else or nowhere. A name,
+    /// a letter or a hidden comment is only shown differently.
+    pub(crate) fn changes_survey(&self) -> bool {
+        !self.load.is_empty()
+            || self.slots_moved > 0
+            || self.depth_changed > 0
+            || self.unplaced > 0
+            || self.unexplained > 0
     }
 
     /// The notice of an earlier version 2 file's upgrade (RS 8.2): what its
@@ -399,6 +487,7 @@ impl ConversionNotice {
             max_depth_change_m: 0.0,
             unplaced: 0,
             unexplained: 0,
+            load: LoadChanges::default(),
             changes: IdentityChanges::default(),
             original: ConversionOriginal::LocalFile,
         }
@@ -436,10 +525,51 @@ impl ConversionNotice {
     /// lines and Station IDs, so the banner's "Side / 0" would not match
     /// what the user then sees. The banner's order; never empty.
     pub(crate) fn counts(&self) -> Vec<String> {
-        let mut out = self.geometry_clauses();
+        let mut out = self.load_counts();
+        out.extend(self.geometry_clauses());
         out.extend(self.identity_counts());
         if out.is_empty() {
             out.push(SOMETHING_CHANGED.to_owned());
+        }
+        out
+    }
+
+    /// What the load changed, counted by kind. No commas: an Add's note joins
+    /// its clauses with them.
+    fn load_counts(&self) -> Vec<String> {
+        let load = &self.load;
+        let mut out = Vec::new();
+        match load.merges_opened.len() {
+            0 => {}
+            1 => out.push(format!(
+                "1 merge of stations {:.2} m apart is now a loop closure",
+                load.max_apart_m()
+            )),
+            n => out.push(format!(
+                "{n} merges of stations up to {:.2} m apart are now loop closures",
+                load.max_apart_m()
+            )),
+        }
+        match load.closures_merged.len() {
+            0 => {}
+            n => out.push(count(
+                n,
+                "loop closure that was the only connection between its stations is now a merge",
+                "loop closures that were the only connection between their stations are now merges",
+            )),
+        }
+        match load.lines_moved.len() {
+            0 => {}
+            n => out.push(format!(
+                "{} moved {} to meet the {} connected to",
+                count(n, "line", "lines"),
+                by(n, load.max_moved_m()),
+                if n == 1 {
+                    "station it is"
+                } else {
+                    "stations they are"
+                }
+            )),
         }
         out
     }
@@ -505,15 +635,23 @@ impl ConversionNotice {
     /// format (a closed file's Recents rename or link strip upgraded it
     /// before this open); ignored for a downloaded revision.
     pub(crate) fn view(&self, saved: bool) -> ConversionNoticeView {
-        let mut changes = self.geometry_clauses();
+        let mut details = Vec::new();
+        let load = load_entries(&self.load);
+        let names_left = NAMES_INLINE - load.len().min(1);
+        let mut changes = if load.len() > 1 {
+            details.extend(load);
+            self.load_counts()
+        } else {
+            load
+        };
+        changes.extend(self.geometry_clauses());
         let entries = identity_entries(&self.changes);
-        let details = if entries.len() > NAMES_INLINE {
+        if entries.len() > names_left {
             changes.extend(self.identity_counts());
-            entries
+            details.extend(entries);
         } else {
             changes.extend(entries);
-            Vec::new()
-        };
+        }
         if changes.is_empty() {
             // `of`, `of_migration` and `of_upgrade` raise no notice without
             // one of the counts above; never "0 stations moved" all the same.
@@ -534,6 +672,8 @@ impl ConversionNotice {
             change_parts,
             detail_parts,
             brings_back: identity.shown_as_other() > 0 || !identity.comments_hidden.is_empty(),
+            merges_opened: !self.load.merges_opened.is_empty(),
+            unsaved: false,
             file,
         }
     }

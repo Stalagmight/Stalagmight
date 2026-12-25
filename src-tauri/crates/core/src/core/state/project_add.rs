@@ -213,12 +213,17 @@ fn add_receipt(label: &str, source: &SourceProject, report: &AddReport) -> Impor
     if source.project.lines().is_empty() {
         warnings.push(format!("'{label}' holds no survey lines"));
     }
-    let info = source
-        .converted
-        .as_ref()
-        .map(|notice| converted_source_note(label, notice))
-        .into_iter()
-        .collect();
+    // A conversion that changed the survey is a warning, so the receipt stays
+    // on screen; one that only shows names differently is a note.
+    let mut info = Vec::new();
+    if let Some(notice) = &source.converted {
+        let note = converted_source_note(label, notice);
+        if notice.changes_survey() {
+            warnings.push(note);
+        } else {
+            info.push(note);
+        }
+    }
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let mut receipt = ImportReceipt {
         source_format: "Stalagmight".to_string(),

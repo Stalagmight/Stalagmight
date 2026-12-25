@@ -10,8 +10,8 @@ use super::conversion_notice::{ConversionFile, ConversionNotice, ConversionSourc
 use crate::models::prose;
 use crate::models::{ProsePart, ProseStation};
 use crate::persistence::migrate::{
-    Axis, ClassStats, ClosureKeepsBoth, CommentHidden, ExpectedClass, IdentityChanges, Mismatch,
-    NameChange, Verification,
+    Axis, ClassStats, ClosureKeepsBoth, CommentHidden, ExpectedClass, IdentityChanges,
+    MigratedExtras, Mismatch, NameChange, Verification,
 };
 
 /// RS-PROSE: the parts lists are index-aligned with the clauses, each says
@@ -119,6 +119,14 @@ fn identity(names: Vec<NameChange>, hidden: &[(&str, &str)]) -> IdentityChanges 
         comments_hidden,
         closures_keep_both: Vec::new(),
         lines,
+    }
+}
+
+/// A migration that only shows names differently.
+fn showing(changes: IdentityChanges) -> MigratedExtras {
+    MigratedExtras {
+        changes,
+        ..MigratedExtras::default()
     }
 }
 
@@ -243,7 +251,7 @@ fn changes_are_named_by_line_and_a_long_list_goes_behind_details() {
         ],
         &[("North Passage", "0")],
     );
-    let view = ConversionNotice::of_migration(&report, &few)
+    let view = ConversionNotice::of_migration(&report, &showing(few.clone()))
         .expect("a notice")
         .view(false);
     assert_eq!(view.source, ConversionSource::OldFormat);
@@ -284,7 +292,7 @@ fn changes_are_named_by_line_and_a_long_list_goes_behind_details() {
         b: "Main / 3".to_owned(),
         ..ClosureKeepsBoth::default()
     });
-    let view = ConversionNotice::of_migration(&report, &many)
+    let view = ConversionNotice::of_migration(&report, &showing(many.clone()))
         .expect("a notice")
         .view(false);
     assert_eq!(
@@ -342,7 +350,7 @@ fn a_closure_that_keeps_both_names_draws_its_ends() {
         b_parts: vec![side],
     });
     let report = crate::persistence::migrate::MigrationReport::default();
-    let view = ConversionNotice::of_migration(&report, &changes)
+    let view = ConversionNotice::of_migration(&report, &showing(changes.clone()))
         .expect("a notice")
         .view(false);
     assert_eq!(
@@ -359,7 +367,7 @@ fn a_closure_that_keeps_both_names_draws_its_ends() {
 fn letters_alone_do_not_say_what_brings_them_back() {
     let report = crate::persistence::migrate::MigrationReport::default();
     let only_letters = identity(vec![lettered("Side", "2", "2a")], &[]);
-    let view = ConversionNotice::of_migration(&report, &only_letters)
+    let view = ConversionNotice::of_migration(&report, &showing(only_letters.clone()))
         .expect("a notice")
         .view(false);
     assert!(!view.brings_back);
@@ -406,7 +414,7 @@ fn the_file_state_says_where_the_original_is() {
 fn a_rename_shows_no_bidi_control() {
     let report = crate::persistence::migrate::MigrationReport::default();
     let changes = identity(vec![lettered("Side\u{202e}", "0", "0a")], &[]);
-    let view = ConversionNotice::of_migration(&report, &changes)
+    let view = ConversionNotice::of_migration(&report, &showing(changes.clone()))
         .expect("a notice")
         .view(false);
     assert_eq!(view.changes, ["Side / 0 is now shown as 0a"]);

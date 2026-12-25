@@ -385,6 +385,29 @@ fn a_pulled_legacy_revision_that_moved_stations_raises_the_conversion_notice() {
     });
 }
 
+/// A legacy revision with a merge torn between two datum-placed pieces: the
+/// open of the copy the pull converted says the merge is a loop closure now.
+/// The copy is version 2 on disk already, so nothing is unsaved.
+#[test]
+fn a_pulled_legacy_revision_with_a_torn_merge_says_so() {
+    crate::test_helpers::with_isolated_config(|| {
+        crate::app_dirs::init_for_test();
+        let dir = tempfile::tempdir().expect("temp");
+        let source = super::load_change_notice_tests::torn_file(dir.path(), "download", &["Side"]);
+        let dest = dir.path().join("cache").join("project.stalx");
+        std::fs::create_dir_all(dest.parent().expect("parent")).expect("cache dir");
+        let state = AppState::new().expect("state");
+        install(&state, &source, &dest, LocalEditsPolicy::Discard).expect("install");
+        let opened = state.execute(crate::core::Command::OpenProject { path: dest });
+        assert!(opened.success, "{:?}", opened.error);
+        let notice = state.take_conversion_notice().expect("a notice");
+        assert!(notice.merges_opened, "{notice:?}");
+        assert!(notice.changes[0].ends_with("is now a loop closure"));
+        assert_eq!(notice.file, super::ConversionFile::Downloaded);
+        assert!(!notice.unsaved && !state.has_unsaved_changes());
+    });
+}
+
 /// The pull's notice is for the copy it installed: an open that reads other
 /// bytes at the cache path (here a later install of a version 2 revision there
 /// before the copy was opened, as a fast-forward, a revision swap or a reload
