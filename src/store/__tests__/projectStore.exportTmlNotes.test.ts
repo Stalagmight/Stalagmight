@@ -1,11 +1,11 @@
 /**
- * The Ariane export's azimuth notes reach the user (#438).
+ * The Ariane export's notes reach the user.
  *
- * `export_tml` returns note CODES for the two cases where the single-flag
- * `.tml` format cannot carry what the project knows about its north references:
- * either every bearing was rotated on the way out, or the document could not be
- * made consistent at all. Both change what the file MEANS relative to the
- * project, and the export is the only moment the user is looking at it.
+ * `export_tml` returns a note (a CODE and, for one that counts things, how
+ * many) for what the `.tml` format cannot carry: mixed north references, a GPS
+ * fix's accuracy, an entrance station's comment, ... Each changes what
+ * the file MEANS relative to the project, and the export is the only moment
+ * the user is looking at it.
  *
  * Before this, the only surface was a `tracing::warn` in the backend - which is
  * to say, none. The assertions below are about the wiring, not the copy: that a
@@ -25,8 +25,11 @@ vi.mock('../../utils/ipc', () => ({
 import { useProjectStore } from '../projectStore';
 import { useUIStore } from '../uiStore';
 import { TOAST_KEYS } from '../../utils/toastKeys';
+import type { ExportNote } from '../../types/commands';
 
-describe('exportTml surfaces the backend azimuth notes', () => {
+const note = (code: string, count: number | null = null): ExportNote => ({ code, count });
+
+describe('exportTml surfaces the backend notes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(useUIStore.getState(), 'showToast').mockImplementation(showToastMock);
@@ -45,16 +48,14 @@ describe('exportTml surfaces the backend azimuth notes', () => {
     expect(showToastMock).not.toHaveBeenCalled();
   });
 
-  it('raises a warning toast per note, translated, keyed per code', async () => {
-    invokeIpcMock.mockResolvedValue(['azimuth-rotated-to-true']);
+  it('raises a warning toast, translated', async () => {
+    invokeIpcMock.mockResolvedValue([note('azimuth-rotated-to-true')]);
 
     await useProjectStore.getState().exportTml('/tmp/cave.tml');
 
     expect(showToastMock).toHaveBeenCalledTimes(1);
     const [message, key, kind] = showToastMock.mock.calls[0] as [string, string, string];
-    // Per CODE, not the bare shared key: two notes from one export must not
-    // dedup into a single toast (#378 added a second possible code).
-    expect(key).toBe(`${TOAST_KEYS.EXPORT_NOTE}:azimuth-rotated-to-true`);
+    expect(key).toBe(TOAST_KEYS.EXPORT_NOTE);
     // `warning`, per docs/notifications.md: the export SUCCEEDED, with a caveat.
     expect(kind).toBe('warning');
     // Translated, not the raw code - a code on screen is the defect this asserts
@@ -64,7 +65,7 @@ describe('exportTml surfaces the backend azimuth notes', () => {
   });
 
   it('translates the unresolved-mix note too', async () => {
-    invokeIpcMock.mockResolvedValue(['azimuth-mixed-unresolved']);
+    invokeIpcMock.mockResolvedValue([note('azimuth-mixed-unresolved')]);
 
     await useProjectStore.getState().exportTml('/tmp/cave.tml');
 
@@ -77,39 +78,59 @@ describe('exportTml surfaces the backend azimuth notes', () => {
    * file (its row is a START), so the export says it left it out.
    */
   it('translates the left-out station comments note', async () => {
-    invokeIpcMock.mockResolvedValue(['station-comments-not-written']);
+    invokeIpcMock.mockResolvedValue([note('station-comments-not-written', 2)]);
 
     await useProjectStore.getState().exportTml('/tmp/cave.tml');
 
     const [message, key, kind] = showToastMock.mock.calls[0] as [string, string, string];
     expect(message).not.toBe('station-comments-not-written');
     expect(message).toContain('entrance stations');
-    expect(key).toBe(`${TOAST_KEYS.EXPORT_NOTE}:station-comments-not-written`);
+    expect(key).toBe(TOAST_KEYS.EXPORT_NOTE);
     expect(kind).toBe('warning');
   });
 
   /**
    * XML 1.0 illegal characters removed during Ariane export surface as a
-   * non-blocking warning toast keyed per note code.
+   * non-blocking warning toast.
    */
   it('translates the invalid XML characters removed note', async () => {
-    invokeIpcMock.mockResolvedValue(['invalid-xml-chars-removed']);
+    invokeIpcMock.mockResolvedValue([note('invalid-xml-chars-removed', 3)]);
 
     await useProjectStore.getState().exportTml('/tmp/cave.tml');
 
     const [message, key, kind] = showToastMock.mock.calls[0] as [string, string, string];
     expect(message).not.toBe('invalid-xml-chars-removed');
     expect(message.length).toBeGreaterThan(0);
-    expect(key).toBe(`${TOAST_KEYS.EXPORT_NOTE}:invalid-xml-chars-removed`);
+    expect(key).toBe(TOAST_KEYS.EXPORT_NOTE);
     expect(kind).toBe('warning');
   });
 
   /**
-   * A backend that grows a third note must not crash the export: an unknown
+   * Ariane pins every GPS fix, so one the app only pulls the survey
+   * toward (it has an accuracy) can bend the survey much harder there. The
+   * words are asserted whole: the count picks the singular or the plural, and
+   * a missing form would show the code or a bare "{{count}}".
+   */
+  it.each([
+    [1, 'Ariane pins 1 GPS fix exactly, ignoring its accuracy'],
+    [2, 'Ariane pins 2 GPS fixes exactly, ignoring their accuracy'],
+    [12, 'Ariane pins 12 GPS fixes exactly, ignoring their accuracy'],
+  ])('counts the GPS fixes whose accuracy Ariane ignores: %i', async (count, words) => {
+    invokeIpcMock.mockResolvedValue([note('gps-accuracy-not-written', count)]);
+
+    await useProjectStore.getState().exportTml('/tmp/cave.tml');
+
+    expect(showToastMock.mock.calls).toEqual([
+      [words, TOAST_KEYS.EXPORT_NOTE, 'warning'],
+    ]);
+  });
+
+  /**
+   * A backend that grows another note must not crash the export: an unknown
    * code falls back to itself rather than rendering the i18n key path.
    */
   it('falls back to the code for a note this build does not know', async () => {
-    invokeIpcMock.mockResolvedValue(['azimuth-something-new']);
+    invokeIpcMock.mockResolvedValue([note('azimuth-something-new')]);
 
     await useProjectStore.getState().exportTml('/tmp/cave.tml');
 
@@ -117,15 +138,28 @@ describe('exportTml surfaces the backend azimuth notes', () => {
     expect(message).toBe('azimuth-something-new');
   });
 
-  /** Two notes from ONE export keep distinct keys, so neither replaces the other. */
-  it('keeps two simultaneous notes on distinct toast keys', async () => {
-    invokeIpcMock.mockResolvedValue(['azimuth-rotated-to-true', 'gps-anchors-not-written']);
+  /**
+   * Several notes from ONE export are one toast, a line each: a small window
+   * shows two toasts at most, so a toast each would push the first ones out.
+   */
+  it('says every note of one export in one toast', async () => {
+    invokeIpcMock.mockResolvedValue([
+      note('azimuth-rotated-to-true'),
+      note('gps-accuracy-not-written', 2),
+      note('azimuth-something-new'),
+    ]);
 
     await useProjectStore.getState().exportTml('/tmp/cave.tml');
 
-    expect(showToastMock).toHaveBeenCalledTimes(2);
-    const keys = showToastMock.mock.calls.map((call) => call[1] as string);
-    expect(new Set(keys).size).toBe(2);
+    expect(showToastMock.mock.calls).toEqual([
+      [
+        'Bearings rotated to true north for Ariane\n' +
+          'Ariane pins 2 GPS fixes exactly, ignoring their accuracy\n' +
+          'azimuth-something-new',
+        TOAST_KEYS.EXPORT_NOTE,
+        'warning',
+      ],
+    ]);
   });
 
   /** A command that returns nothing at all (an older backend) is not a crash. */

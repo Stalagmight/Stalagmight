@@ -283,8 +283,6 @@ const UNMOCKED_COMMAND_REASONS: Record<string, string> = {
   // frontend caller reaches these from any mocked e2e flow today.
   get_rigid_connected_line_ids:
     'LineAdjustDialog calls it (line-adjust-dialog.spec.ts) but no spec asserts on the derived connected count; a null response is swallowed by the dialog\'s own .catch()',
-  export_tml:
-    'export-dialog.spec.ts drives the TML export flow, but only asserts the dialog closes afterward, which happens regardless of the (missing) mock response',
   get_line_relationships:
     'ConfirmDialog calls it when deleting a line, but no seeded e2e project has merges/closures/offsets on the deleted line, so a null fallback renders identically to a real empty response',
   get_recent_logs_since: 'no frontend caller (only get_recent_logs, the unbounded variant, is used)',

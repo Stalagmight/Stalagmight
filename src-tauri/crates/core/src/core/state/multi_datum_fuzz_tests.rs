@@ -120,7 +120,8 @@ use crate::models::{
 };
 use crate::persistence::stalx_v2::{self, Extras, Mode};
 
-/// `adjust.rs`'s `HARD_FIX_ACCURACY_M`.
+/// The solve's `HARD_FIX_ACCURACY_M`, written out so the oracle does not
+/// follow the code it checks.
 const HARD_FIX_ACCURACY_M: f64 = 1e-3;
 
 /// Raw coordinates a re-anchoring must keep (a placement laid out from

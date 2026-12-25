@@ -7,6 +7,7 @@ pub mod image;
 mod image_labels;
 mod image_sketch;
 pub mod json;
+mod note;
 pub mod survey;
 mod tml;
 mod tml_azimuth;
@@ -17,6 +18,7 @@ pub use csv::*;
 pub use dive_profile::*;
 pub use image::*;
 pub use json::*;
+pub use note::ExportNote;
 
 use serde::{Deserialize, Serialize};
 

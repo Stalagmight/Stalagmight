@@ -41,6 +41,7 @@ export type {
   PreviewData,
   FieldChange,
   ExportImageOptions,
+  ExportNote,
   ImageFormat,
   ColorMode,
   GpxFile,

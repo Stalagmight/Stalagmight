@@ -103,7 +103,8 @@ Roles follow the survey, so they can change when you edit it.
   is written as a START with its own GPS, also a fix that is not an entrance.
   A fix part-way along a line gets a START of its own at its GPS, tied in
   to the fix station. Ariane holds every START exactly, whatever its
-  accuracy. See [Exporting](../workflows/exporting.md).
+  accuracy, and the export tells you when that ignores a fix's accuracy. See
+  [Exporting](../workflows/exporting.md).
 - **Older versions of Stalagmight** cannot modify or resave a project saved by
   this version (pre-v2 SQLite versions cannot open the version 2 format at all,
   and earlier version 2 builds open it read-only), so they cannot drop its GPS

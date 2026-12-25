@@ -1698,6 +1698,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       // Track last export_image call for test assertions
       let lastExportImageArgs: Record<string, unknown> | null = null;
 
+      // What the next export_tml has to tell the user (`ExportNote[]`), set by
+      // `__E2E_MOCKS__.setExportTmlNotes`: the mock writes no file to judge.
+      let exportTmlNotes: { code: string; count: number | null }[] = [];
+
       // Per-path project-name overrides applied by set_project_name_for_path,
       // so list_recent_projects reflects renames within a test.
       const recentNameOverrides: Record<string, string> = {};
@@ -1796,6 +1800,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         getCurrentProject: () => currentProject,
         getLastExportImageArgs: () => lastExportImageArgs,
         clearLastExportImageArgs: () => { lastExportImageArgs = null; },
+        setExportTmlNotes: (notes: typeof exportTmlNotes) => { exportTmlNotes = notes; },
       };
 
       // Display settings persistence - in-memory storage for testing reload behavior
@@ -6614,6 +6619,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'export_json':
             console.log('[Mock IPC] export_json called with:', args);
             return { success: true, path: args?.path };
+
+          case 'export_tml':
+            console.log('[Mock IPC] export_tml called with:', args);
+            return exportTmlNotes;
 
           // Dive-profile export (#299). Records the call so a spec can assert the plan INPUTS
           // reached the backend - the real command recomputes the reach field from them rather

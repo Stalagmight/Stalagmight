@@ -185,6 +185,7 @@ export * from './ipc/InvalidShotCounts';
 export * from './ipc/WallsFile';
 export * from './ipc/WallsSurveySummary';
 export * from './ipc/ExportImageOptions';
+export * from './ipc/ExportNote';
 export * from './ipc/ImageFormat';
 export * from './ipc/ColorMode';
 export * from './ipc/ExportColorScale';

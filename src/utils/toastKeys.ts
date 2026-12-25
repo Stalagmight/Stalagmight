@@ -80,12 +80,11 @@ export const TOAST_KEYS = {
    * do NOT go through `executeCommand`, so the catch-all never fires for them.
    */
   EXPORT_FAILED: 'export-failed',
-  /*
-   * PREFIX for export notes: the shown key is `export-note:<code>`, one per
-   * note code. An export can return more than one code since #378 (an azimuth
-   * note plus the GPS-anchors note), and a shared literal key would let the
-   * second toast replace the first inside the burst window - silencing one
-   * file-level compromise. Same code across two exports still collapses.
+  /**
+   * What an exported file does not say: every note of ONE export, a line each
+   * in one toast (`ToastStack` splits this key's message, and no other's).
+   * Never a toast per note: a small window shows only two toasts, so the first
+   * notes would be gone before anyone read them.
    */
   EXPORT_NOTE: 'export-note',
   /** An export wrote its file: the success toast names it (demo finding I-13). */
