@@ -50,7 +50,7 @@
  */
 import { create } from 'zustand';
 import { useProjectStore } from '../store/projectStore';
-import { markOwnReleaseEnded, useSpeleoStore } from '../store/speleoStore';
+import { markOwnReleaseEnded, noteLockHolders, useSpeleoStore } from '../store/speleoStore';
 import type { SpeleoProjectSummary } from '../types/ipc.generated';
 import { emailsMatch } from './email';
 import { invokeIpc } from './ipc';
@@ -82,6 +82,8 @@ export interface SignOutSurvey {
   /** (d) The account's locks this run never claimed, over a copy or a recent
       file here: may be another session's; left held unless released anyway. */
   heldUnclaimed: SignOutProject[];
+  /** The listing the survey read: who holds each project's lock. */
+  listed?: SpeleoProjectSummary[];
 }
 
 /** The locks Disconnect hands back besides the open project's: the clean ones
@@ -130,7 +132,7 @@ export async function surveySignOut(): Promise<SignOutSurvey> {
   const openNeedsAnswer = openId !== null && (needsSpeleoExitPrompt(link, isDirty) ||
     (link?.editState === 'editing' && local[openId]?.has_unpushed_edits === true));
 
-  const survey: SignOutSurvey = { openProject: null, releasable: [], unuploaded: [], heldUnclaimed: [] };
+  const survey: SignOutSurvey = { openProject: null, releasable: [], unuploaded: [], heldUnclaimed: [], listed };
   for (const summary of listed) {
     const state = local[summary.id];
     const entry: SignOutProject = {
@@ -298,6 +300,10 @@ export async function guardSpeleoSignOut(
   }
   // A newer request took over while SpeleoDB was asked: its dialog is not ours to replace.
   if (!isCurrent()) return false;
-  if (survey && !signOutHasWork(survey)) return commit({ openAnswered: false });
-  return openSignOutDialog(kind, survey, commit, error);
+  const signedOut = survey && !signOutHasWork(survey)
+    ? await commit({ openAnswered: false })
+    : await openSignOutDialog(kind, survey, commit, error);
+  // A cancelled survey may have found that this account lost the lock.
+  if (!signedOut && isCurrent()) noteLockHolders(survey?.listed ?? []);
+  return signedOut;
 }

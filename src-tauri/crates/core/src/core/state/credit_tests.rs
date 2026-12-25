@@ -112,7 +112,7 @@ fn run_model(
     state: &AppState,
     f: impl FnOnce(&mut Project) -> Result<(), String>,
 ) -> CommandResult {
-    let recorded = state.run_recorded(
+    let recorded = state.run_admitted(
         |_| Record {
             kind: "create_shot".to_string(),
             label: "Create shot".to_string(),

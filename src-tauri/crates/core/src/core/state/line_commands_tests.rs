@@ -95,7 +95,7 @@ fn run_model(
     kind: &str,
     f: impl FnOnce(&mut Project) -> Result<(), String>,
 ) -> CommandResult {
-    let recorded = state.run_recorded(
+    let recorded = state.run_admitted(
         |_| Record {
             kind: kind.to_string(),
             label: kind.to_string(),

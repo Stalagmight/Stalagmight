@@ -51,7 +51,7 @@ impl AppState {
 /// spread across the family - a scan that stops seeing a file stops guarding it, and
 /// an absence assertion goes on passing while it does.
 #[cfg(test)]
-fn speleodb_prod_sources() -> [(&'static str, &'static str); 23] {
+pub(super) fn speleodb_prod_sources() -> [(&'static str, &'static str); 24] {
     [
         ("speleodb.rs", include_str!("speleodb.rs")),
         ("speleodb_admin.rs", include_str!("speleodb_admin.rs")),
@@ -81,6 +81,10 @@ fn speleodb_prod_sources() -> [(&'static str, &'static str); 23] {
         (
             "speleodb_local_state.rs",
             include_str!("speleodb_local_state.rs"),
+        ),
+        (
+            "speleodb_lock_loss.rs",
+            include_str!("speleodb_lock_loss.rs"),
         ),
         (
             "speleodb_lock_release.rs",

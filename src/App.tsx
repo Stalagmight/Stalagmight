@@ -111,7 +111,9 @@ function App() {
     // tab offers "Resolve synchronization conflict" whenever the status reports the
     // conflict (`remoteState === 'conflict'`). No re-open loop: `openDialog` doesn't
     // touch `divergence`, so this only runs when the divergence itself changes.
-    if (speleoDivergence !== null) {
+    // An action refused over a lost lock may have opened the prompt itself, with the
+    // form to come back to: opening it again would drop that (#840 S9).
+    if (speleoDivergence !== null && useUIStore.getState().activeDialog !== 'speleodb-divergence') {
       openDialog('speleodb-divergence');
     }
   }, [speleoDivergence, openDialog]);

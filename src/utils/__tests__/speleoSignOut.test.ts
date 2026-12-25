@@ -21,7 +21,7 @@ const summary = (id: string, lockHolder: string | null = null): SpeleoProjectSum
 });
 const localState = (o: Partial<SpeleoLocalProjectState> = {}): SpeleoLocalProjectState => ({
   has_local_copy: true, has_unpushed_edits: false, last_edit_at: null, is_open: false, state_unknown: false,
-  lock_claimed_here: false, ...o,
+  lock_claimed_here: false, edits_on_other_server: false, ...o,
 });
 const link = (o: Partial<SpeleoLinkState> = {}): SpeleoLinkState => ({
   permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: ME, lockedByOther: false,
@@ -179,6 +179,21 @@ describe('guardSpeleoSignOut', () => {
     expect(request?.survey?.releasable.map((p) => p.summary.id)).toEqual(['a']);
     request?.settle(false);
     expect(await answer).toBe(false);
+  });
+
+  it.each([
+    ['found gone', null, 1],
+    ['still held', ME, 0],
+  ])('staying signed in re-reads the open session only when its lock was %s (#840 S2)', async (_case, holder, reads) => {
+    const refreshLinkStatus = vi.fn(async () => {});
+    useSpeleoStore.setState({ link: link(), remoteProjectId: 'open', refreshLinkStatus });
+    serve([summary('open', holder), summary('a', ME)], { a: localState({ lock_claimed_here: true }) });
+    const answer = guardSpeleoSignOut('signOut', async () => true);
+    await vi.waitFor(() => expect(useSpeleoSignOut.getState().request).not.toBeNull());
+    expect(refreshLinkStatus, 'not over the dialog').not.toHaveBeenCalled();
+    useSpeleoSignOut.getState().request?.settle(false);
+    expect(await answer).toBe(false);
+    expect(refreshLinkStatus).toHaveBeenCalledTimes(reads);
   });
 
   it('raises the dialog in its "could not check" state when the server cannot be asked', async () => {

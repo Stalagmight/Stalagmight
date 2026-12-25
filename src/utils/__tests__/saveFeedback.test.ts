@@ -620,6 +620,24 @@ describe('surfaceImportFailure', () => {
     });
   });
 
+  // #840 S9: the store has said it (the divergence prompt or the read-only toast),
+  // and the prompt lives in the dialog slot an error window would take.
+  it.each(['EDIT_REVERIFY_DIVERGED: lock lost', 'EDIT_DISABLED: read-only', `${READ_ONLY_FILE}: newer`])(
+    'a refused edit (%s) closes the import and opens no error dialog',
+    (error) => {
+      const ui = mockUi();
+      useUIStore.setState({ activeDialog: 'tml-import' });
+      surfaceImportFailure('tml-import', ui, { phase: 'command', error });
+      expect(ui.closeDialog).toHaveBeenCalledTimes(1);
+      expect(ui.openDialog).not.toHaveBeenCalled();
+
+      useUIStore.setState({ activeDialog: 'speleodb-divergence' });
+      surfaceImportFailure('tml-import', ui, { phase: 'command', error });
+      expect(ui.closeDialog).toHaveBeenCalledTimes(1);
+      useUIStore.setState({ activeDialog: null });
+    },
+  );
+
   it('transport failure: skips the shared exit sequence (no complete, no view switch)', () => {
     const ui = mockUi();
 

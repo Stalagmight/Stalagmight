@@ -209,13 +209,30 @@ regions). Read the comment blocks in those two files plus
   collects every answer first and acts once nothing cancellable is left
   (`utils/accountChange` for a sign-out). When a step then fails halfway, the dialog
   says what was already done and its way out reads "Stay connected", not "Cancel".
-- **A lost edit session is never silent.** When a status refresh finds that SpeleoDB
+- **The user is never named as the other editor.** SpeleoDB can name the signed-in
+  account as the holder that refused the lock (its session on another computer). Any
+  surface that prints a holder's address compares it with the account first and uses
+  the "your account" words instead; `showLockRefusedNotice` words the read-only
+  notice for both the automatic Start Editing and Resume editing (#840 S3).
+- **A lost edit session is never silent.** When a status refresh, or any other read
+  that says who holds the lock (the project listing, the check before a file open, a
+  failed upload; `noteLockHolders`, #840 S2), finds that SpeleoDB
   no longer gives this account the lock the session was editing under (another
   session of the account handed it back, someone else took it, access changed), the
   read-only notice says "Editing stopped" and why; work at risk behind a read-only
   badge is a modal, not a state change to notice. A release this session made
   itself (Discard and hand back the lock, Done, Switch to Read Only, a close) is
   not a loss and never raises it.
+- **A lost lock found by an edit is the divergence prompt, from every action.** The
+  background check answers the next edit with `EDIT_REVERIFY_DIVERGED` once; every
+  later refusal is a plain `EDIT_DISABLED`, so a surface that drops the first one, or
+  opens something in the prompt's place, loses it. Route a refused edit through
+  `surfaceCommandFailure` (or `claimWizardRefusal` for a caller of `import_lines`),
+  never open an error dialog over `isEditRefusalError`, and never print the coded
+  string (`editRefusalNotice` has the words). The prompt says the change was not
+  made. Work the edit was about to add and the project does not hold yet (a typed-in
+  line, a DMP import being placed) goes with it through `openDivergencePrompt` and
+  comes back when the prompt closes.
 - **An upload that replaced someone's revision is a banner, and stops an exit.**
   When a SpeleoDB upload lands on top of a revision another session uploaded
   between the push's check and the upload (R3), the upload succeeded but that

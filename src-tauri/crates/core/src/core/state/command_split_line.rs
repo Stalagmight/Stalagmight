@@ -109,15 +109,14 @@ impl AppState {
         at: SplitAt,
         options: SplitLineOptions,
     ) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
+        let permit = match self.begin_edit("Split line") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
         };
-        if let Err(refused) = self.guard_mutation("Split line") {
-            return refused;
-        }
         tracing::info!(line_id, ?at, "Executing split_line as single undo unit");
         let options = split_options(&options);
         let result = self.run_recorded(
+            &permit,
             |_| Record {
                 kind: "batch".to_string(),
                 ..Record::default()

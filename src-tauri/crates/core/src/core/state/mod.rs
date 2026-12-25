@@ -19,6 +19,7 @@ mod conversion_notice;
 mod display_persist;
 mod display_settings;
 pub mod dive_plan;
+mod edit_admission;
 pub mod export_views;
 mod import_classify;
 mod import_funnel;
@@ -49,6 +50,7 @@ mod speleodb_credentials;
 mod speleodb_edit_gate;
 mod speleodb_foreign;
 mod speleodb_local_state;
+mod speleodb_lock_loss;
 mod speleodb_lock_release;
 mod speleodb_logout;
 mod speleodb_own_uploads;
@@ -182,6 +184,12 @@ mod display_persist_tests;
     reason = "test module: panics on a failed assumption are the point"
 )]
 mod earlier_version2_tests;
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod edit_admission_tests;
 #[cfg(test)]
 #[expect(
     clippy::expect_used,
@@ -546,6 +554,13 @@ mod speleodb_install_sidecar_tests;
 #[cfg(test)]
 #[expect(
     clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod speleodb_lock_loss_tests;
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
     clippy::panic,
     reason = "test module: panics on a failed assumption are the point"
 )]
@@ -576,6 +591,13 @@ mod speleodb_restore_refusal_tests;
     reason = "test module: panics on a failed assumption are the point"
 )]
 mod speleodb_same_account_tests;
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod speleodb_server_identity_tests;
 #[cfg(test)]
 #[expect(
     clippy::expect_used,

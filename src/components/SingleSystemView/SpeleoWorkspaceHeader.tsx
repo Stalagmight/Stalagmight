@@ -29,8 +29,22 @@ export function speleoLockStateLabel(
   // when the caller knows the session.
   const reason = session === undefined ? null : speleoReadOnlyReason(link, session);
   if (reason) return t(speleoReadOnlyReasonKey(reason));
-  if (link.lockHolder && link.lockedByOther) {
-    return t('speleodb.lockState.beingEditedBy', { email: link.lockHolder });
+  // Demo item 6. While the connection is unavailable (the header's next line
+  // says so) the status could not read the lock: no holder is "not known", not
+  // "free", and "Ready for editing" beside the read-only badge read as if this
+  // copy could be edited. Say it is offline, and what was last known: the holder a
+  // refusal or a status named, else what the last scan saw.
+  if (session?.loggedIn && offline(link)) {
+    const last = link.lockHolder ?? (link.lockedByOther ? t('speleodb.editBar.someone') : lastKnown);
+    if (last === null) return t('speleodb.lockState.offlineFree');
+    if (last === undefined) return t('speleodb.lockState.offlineUnknown');
+    return emailsMatch(last, session.userEmail ?? null)
+      ? t('speleodb.lockState.offlineHeldByYou')
+      : t('speleodb.lockState.offlineHeldBy', { email: last });
+  }
+  // A refusal that named nobody is still a refusal: never "Ready for editing".
+  if (link.lockedByOther) {
+    return t('speleodb.lockState.beingEditedBy', { email: link.lockHolder ?? t('speleodb.editBar.someone') });
   }
   // This account holds the lock and this session is not editing under it: it
   // may be another computer's edit session (sdbdemo2 issue 3), and "Read-only"
@@ -38,18 +52,8 @@ export function speleoLockStateLabel(
   if (link.lockHolder && emailsMatch(link.lockHolder, session?.userEmail ?? null)) {
     return t('speleodb.lockState.heldByYourAccount');
   }
-  // Demo item 6. While the connection is unavailable (the header's next line
-  // says so) the status could not read the lock: no holder is "not known", not
-  // "free", and "Ready for editing" beside the read-only badge read as if this
-  // copy could be edited. Say it is offline, and what was last known.
-  if (session?.loggedIn && offline(link)) {
-    if (lastKnown === null) return t('speleodb.lockState.offlineFree');
-    if (lastKnown === undefined) return t('speleodb.lockState.offlineUnknown');
-    return emailsMatch(lastKnown, session.userEmail ?? null)
-      ? t('speleodb.lockState.offlineHeldByYou')
-      : t('speleodb.lockState.offlineHeldBy', { email: lastKnown });
-  }
-  if (!link.lockHolder && !link.noAccess && permissionAtLeast(link.permission, 'READ_AND_WRITE')) {
+  // A server error in place of the status: nothing says the lock is free.
+  if (!link.lockHolder && !link.serverError && !link.noAccess && permissionAtLeast(link.permission, 'READ_AND_WRITE')) {
     return t('speleodb.lockState.readyForEditing');
   }
   return t('speleodb.lockState.readOnly');

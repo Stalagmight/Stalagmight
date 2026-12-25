@@ -12,7 +12,7 @@
  * what the reopened instance COMPLETES with.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import type { DmpFile } from '../../../types/commands';
 import type { ImportReceipt } from '../../../types/ipc/ImportReceipt';
 import type { DmpSelectionConfig } from '../DmpSelectionDialog';
@@ -48,6 +48,7 @@ vi.mock('../../../utils/ipc', () => ({
 import DmpNewImportDialog, { type SavedManualPlacingState } from '../DmpNewImportDialog';
 import type { ZeroDatumConfigResult } from '../ZeroDatumConfigDialog';
 import { convertToEditableShots } from '../../../hooks/useImportState';
+import { useSpeleoStore } from '../../../store/speleoStore';
 import { useUIStore } from '../../../store/uiStore';
 
 const receipt = (overrides: Partial<ImportReceipt> = {}): ImportReceipt => ({
@@ -252,6 +253,45 @@ describe('DMP wizard receipt carry across manual placement', () => {
       expect.anything(),
       expect.anything(),
     );
+  });
+
+  // #840 S9: this wizard calls `import_lines` itself, so it has to hand a lost
+  // write lock to the prompt itself, and never print the coded string.
+  it('raises the divergence prompt when an import finds the write lock gone', async () => {
+    invokeIpcMock.mockResolvedValue({
+      success: false, error: 'EDIT_REVERIFY_DIVERGED: lock lost', warnings: [], line_ids: [],
+    });
+    const onComplete = vi.fn();
+    renderWizard(
+      savedState({
+        directPlacements: [
+          {
+            anchorLineIndex: 0,
+            anchorStationIndex: 0,
+            placement: { type: 'manual', align_station_index: 0, offset: { x: 0, y: 0, z: 0 } },
+          },
+        ],
+      }),
+      { onComplete, selected: [0] },
+    );
+    await waitFor(() => expect(useUIStore.getState().activeDialog).toBe('speleodb-divergence'));
+    expect(useSpeleoStore.getState().divergence).toBe('reverify');
+    useSpeleoStore.setState({ divergence: null });
+    // The wizard comes back as it stood, and the reopened one imports the line.
+    const { returnTo } = useUIStore.getState().dialogData as {
+      returnTo: { dialog: string; data: { savedManualPlacingState: SavedManualPlacingState } };
+    };
+    expect(returnTo.dialog).toBe('dmp-import-new');
+    const carried = returnTo.data.savedManualPlacingState;
+    expect(carried.directPlacements).toHaveLength(1);
+    cleanup();
+    invokeIpcMock.mockReset();
+    invokeIpcMock.mockResolvedValue({ success: true, warnings: [], line_ids: [101], import_receipt: SEGMENT_RECEIPT });
+    renderWizard(carried, { onComplete, selected: [0] });
+    await waitFor(() => expect(onComplete).toHaveBeenCalledWith([101], expect.anything()));
+    onComplete.mockClear();
+    expect(document.body.textContent).not.toContain('EDIT_REVERIFY_DIVERGED');
+    expect(onComplete).not.toHaveBeenCalled();
   });
 
   /**

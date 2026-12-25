@@ -372,6 +372,7 @@ impl AppState {
                         email,
                         insecure_http,
                         project_id: project_id.clone(),
+                        claim: None,
                     },
                 );
                 undo_history_omitted = publish_undo_history_omitted(&upload);

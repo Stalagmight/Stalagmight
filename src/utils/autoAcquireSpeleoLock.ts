@@ -41,6 +41,35 @@ export function showSpeleoReadOnlyNotice(message: string, kind: ReadOnlyNoticeKi
 }
 
 /**
+ * The read-only notice for a Start Editing SpeleoDB refused because the lock is
+ * held, worded by whose lock it is (#840 S3). One function for the automatic Start
+ * Editing after an open (`opened`) and for Resume editing (`stillReadOnly`): only
+ * the first used to know this account's own address, so Resume editing told the
+ * user that they themselves were "currently editing this project".
+ *
+ * `opened` names a lock another session of the account holds, which Resume editing
+ * takes on purpose. `stillReadOnly` follows a Resume editing that was just refused,
+ * so the holder changed while it was asked: trying again is the answer.
+ */
+export function showLockRefusedNotice(email: string | null, kind: 'opened' | 'stillReadOnly'): void {
+  const { link, session } = useSpeleoStore.getState();
+  // Opened over un-uploaded work of our own (a fast-forward copy, or "Open my
+  // local copy"): say that it is safe, not just that the project is read-only.
+  const keeps = kind === 'opened' && link?.hasUnpushedEdits === true;
+  let key: string;
+  if (emailsMatch(email, session?.userEmail)) {
+    key = kind === 'stillReadOnly' ? 'speleodb.readOnlyNotice.heldByYourAccountRetry'
+      : keeps ? 'speleodb.readOnlyNotice.heldByYourAccountKeepsChanges'
+        : 'speleodb.readOnlyNotice.heldByYourAccount';
+  } else if (email?.trim()) {
+    key = keeps ? 'speleoExitPrompt.readOnly.lockedByKeepsChanges' : 'speleodb.readOnlyNotice.lockedBy';
+  } else {
+    key = keeps ? 'speleoExitPrompt.readOnly.unavailableKeepsChanges' : 'speleodb.readOnlyNotice.unavailable';
+  }
+  showSpeleoReadOnlyNotice(i18n.t(key, { email }), kind);
+}
+
+/**
  * The read-only notice's text for a failed Start Editing: `message`, and when the
  * refusal says this account may now hold the lock (`lockMayBeHeld`: a lock
  * request that may have reached SpeleoDB, which nothing could confirm), one
@@ -90,6 +119,11 @@ export async function autoAcquireSpeleoLock(path: string, current: () => boolean
       }, true);
       if (!reconciled) return;
     }
+    // A cold start can get here before the session's address is known, and the
+    // notice's words depend on it.
+    if (result.kind === 'locked_by' && !useSpeleoStore.getState().session) {
+      await useSpeleoStore.getState().refreshSession();
+    }
     if (!stillCurrent()) return;
     useSpeleoStore.getState().applyStartEditing(result);
     if (result.kind === 'editing' || result.kind === 'fast_forwarded') {
@@ -100,22 +134,7 @@ export async function autoAcquireSpeleoLock(path: string, current: () => boolean
           heldLockPromptOpen: heldLocks.length > 0 && state.heldLockPromptOpen };
       });
     }
-    // Opened with un-uploaded work of our own (a fast-forward copy, or "Open my
-    // local copy"): say that it is safe, not just that the project is read-only.
-    const keeps = useSpeleoStore.getState().link?.hasUnpushedEdits === true;
-    if (result.kind === 'locked_by' && emailsMatch(result.email, useSpeleoStore.getState().session?.userEmail ?? null)) {
-      // This account's own lock, which this computer did not take: the same
-      // words as the held-lock prompt, and Resume editing edits it here too
-      // (with the kept-changes sentence over un-uploaded work: pre-PR should-fix 3).
-      showSpeleoReadOnlyNotice(i18n.t(keeps
-        ? 'speleodb.readOnlyNotice.heldByYourAccountKeepsChanges'
-        : 'speleodb.readOnlyNotice.heldByYourAccount'), 'opened');
-    } else if (result.kind === 'locked_by') {
-      const key = result.email
-        ? (keeps ? 'speleoExitPrompt.readOnly.lockedByKeepsChanges' : 'speleodb.readOnlyNotice.lockedBy')
-        : (keeps ? 'speleoExitPrompt.readOnly.unavailableKeepsChanges' : 'speleodb.readOnlyNotice.unavailable');
-      showSpeleoReadOnlyNotice(i18n.t(key, { email: result.email }), 'opened');
-    }
+    if (result.kind === 'locked_by') showLockRefusedNotice(result.email, 'opened');
     // Divergence already has its own resolution dialog. Successful acquisition is silent.
     void useSpeleoStore.getState().refreshLinkStatus();
   } catch (error) {

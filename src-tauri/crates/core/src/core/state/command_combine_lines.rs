@@ -200,15 +200,14 @@ impl AppState {
         other: LineId,
         options: CombineLinesOptions,
     ) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
-        };
         // Read-only edit gate (#191, D-B6).
-        if let Err(f) = self.guard_mutation("Combine lines") {
-            return f;
-        }
+        let permit = match self.begin_edit("Combine lines") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
         tracing::info!(kept, other, "Executing combine_lines as single undo unit");
         let result = self.run_recorded_from(
+            &permit,
             |project| {
                 let mut lines: Vec<LineId> = [kept, other]
                     .into_iter()

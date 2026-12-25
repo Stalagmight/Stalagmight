@@ -211,6 +211,27 @@ describe('useSpeleoActions - a failed push/unlock raises the persistent banner (
  * nothing was uploaded. The remote dirty bit (`link.hasUnpushedEdits`) captured
  * BEFORE the call picks the wording.
  */
+describe('useSpeleoActions - a failure re-reads the edit session (#840 S2)', () => {
+  const refreshLinkStatus = vi.fn(async () => {});
+  const run = async (verb: 'push' | 'done' | 'takeRemote', editState: 'editing' | 'read-only') => {
+    refreshLinkStatus.mockClear();
+    useSpeleoStore.setState({ refreshLinkStatus, link: { editState } as never });
+    invokeIpcMock.mockRejectedValue({ message: 'the editing lock was lost' });
+    const { result } = renderHook(() => useSpeleoActions());
+    await act(async () => { await result.current[verb](); });
+  };
+
+  it.each(['push', 'done', 'takeRemote'] as const)('%s: the check that failed it may have ended editing', async (verb) => {
+    await run(verb, 'editing');
+    expect(refreshLinkStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('a read-only session has nothing to re-read', async () => {
+    await run('takeRemote', 'read-only');
+    expect(refreshLinkStatus).not.toHaveBeenCalled();
+  });
+});
+
 describe('useSpeleoActions - the release toast reflects whether anything was uploaded (#260)', () => {
   const seedLink = (hasUnpushedEdits: boolean) =>
     useSpeleoStore.setState({
@@ -837,6 +858,34 @@ describe('useSpeleoActions - startEditing falls to the REFUSING answer (#270)', 
       await result.current.startEditing();
     });
     expect(useSpeleoReadOnlyNotice.getState().notice?.kind).toBe('stillReadOnly');
+  });
+});
+
+// #840 S3: Resume editing told the user that their own address was "currently
+// editing this project". The notice now knows the account, as the one after an open
+// does, and whoever holds the lock is asked again unless somebody else was named.
+describe('useSpeleoActions - whose lock refused Resume editing', () => {
+  it.each([
+    ['our own account, in another case', 'ME@Example.com', 'speleodb.readOnlyNotice.heldByYourAccountRetry', false, 1],
+    ['another account', 'other@example.com', 'speleodb.readOnlyNotice.lockedBy', true, 0],
+    ['nobody it could name', null, 'speleodb.readOnlyNotice.unavailable', true, 1],
+  ] as const)('%s', async (_name, email, key, lockedByOther, asked) => {
+    const refreshLinkStatus = vi.fn(async () => {});
+    useSpeleoReadOnlyNotice.setState({ notice: null });
+    useSpeleoStore.setState({ ...useSpeleoStore.getInitialState(), refreshLinkStatus,
+      session: { loggedIn: true, userEmail: 'me@example.com', endpoint: null } });
+    useSpeleoStore.getState().syncProjectLink(true, '/remote.stalx');
+    invokeIpcMock.mockResolvedValue({ kind: 'locked_by', email });
+    const { result } = renderHook(() => useSpeleoActions());
+    let editing: boolean | undefined;
+    await act(async () => { editing = await result.current.startEditing(); });
+
+    expect(editing).toBe(false);
+    const notice = useSpeleoReadOnlyNotice.getState().notice;
+    expect(notice).toMatchObject({ kind: 'stillReadOnly', message: i18n.t(key, { email }) });
+    expect(notice?.message.toLowerCase()).not.toContain('me@example.com');
+    expect(useSpeleoStore.getState().link).toMatchObject({ editState: 'read-only', lockedByOther });
+    expect(refreshLinkStatus).toHaveBeenCalledTimes(asked);
   });
 });
 

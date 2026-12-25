@@ -837,6 +837,21 @@ fn list_only_projection_tolerates_unknown_enums_without_granting_permissions() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].permission, Some(Permission::Admin));
     assert_eq!(rows[1].permission, None);
+    assert!(rows.iter().all(|row| !row.lock_unreadable));
+    s.finish();
+    // "No lock" is a null lock. One left out, or of an unknown shape, says nothing.
+    let mut left_out = future.clone();
+    left_out
+        .as_object_mut()
+        .expect("a project")
+        .remove("active_mutex");
+    let mut unknown_shape = future.clone();
+    unknown_shape["active_mutex"] = json!({"holder": 7});
+    let s = Server::json(json!([left_out, unknown_shape]));
+    let rows = list_projects(&s.base, "t", false).unwrap();
+    assert!(rows
+        .iter()
+        .all(|row| row.active_mutex.is_none() && row.lock_unreadable));
     s.finish();
     for invalid in [
         json!({"not":"an array"}),
@@ -1253,6 +1268,7 @@ fn a_parse_failure_is_its_own_metrics_outcome() {
     assert_eq!(attempt_outcome(&status), Outcome::ClientError);
     let transport: Result<(), _> = Err(SpeleoDbError::Transport {
         cause: TransportCause::Tls,
+        nothing_sent: false,
         detail: "handshake".into(),
     });
     assert_eq!(attempt_outcome(&transport), Outcome::NetworkError);
@@ -1782,7 +1798,7 @@ fn a_middleware_failure_keeps_no_url() {
     assert!(
         matches!(
             &error,
-            SpeleoDbError::Transport { cause: TransportCause::Unknown, detail }
+            SpeleoDbError::Transport { cause: TransportCause::Unknown, nothing_sent: false, detail }
                 if !detail.contains("https://") && !detail.contains("11111111-1111")
         ),
         "a transport failure with no URL in its detail: {error:?}"

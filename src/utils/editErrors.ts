@@ -32,6 +32,12 @@ export function isReverifyDivergedError(error?: string | null): boolean {
   return !!error && error.startsWith(EDIT_REVERIFY_DIVERGED);
 }
 
+/** What an edit refused because the write lock was gone says beside the work it
+    was refused for. The divergence prompt offers the way on. */
+export function LOCK_LOST_NOTICE(): string {
+  return i18n.t('editGate.lockLostNotice');
+}
+
 /** User-facing toast shown when a read-only project rejects an edit. Says "write
     lock" like the rest of the SpeleoDB copy: the point is that someone else has
     exclusive write access, not that the file itself is locked. */
@@ -54,6 +60,15 @@ export function isReadOnlyFileError(error?: string | null): boolean {
 /** User-facing toast when a read-only (newer-version) file refuses an edit. */
 export function READ_ONLY_FILE_NOTICE(): string {
   return i18n.t('editGate.readOnlyFileNotice');
+}
+
+/** The refusal in words, for a surface that prints `CommandResult.error` itself:
+    the coded string never reaches the user. `null` when it is not a refusal. */
+export function editRefusalNotice(error?: string | null): string | null {
+  if (isReverifyDivergedError(error)) return LOCK_LOST_NOTICE();
+  if (isEditDisabledError(error)) return READ_ONLY_EDIT_NOTICE();
+  if (isReadOnlyFileError(error)) return READ_ONLY_FILE_NOTICE();
+  return null;
 }
 
 /**

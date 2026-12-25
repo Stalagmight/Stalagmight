@@ -33,6 +33,12 @@ describe('SpeleoDB workspace lock-state copy', () => {
     expect(lockLine({ lockHolder: 'ME@example.com' }))
       .toHaveTextContent(/^Read-only - your account holds the write lock$/);
   });
+  it('never says "Ready for editing" after a refusal that named nobody (#840 S3)', () => {
+    expect(lockLine({ lockedByOther: true })).toHaveTextContent(/^Currently being edited by someone else$/);
+  });
+  it('a server error in place of the status does not say the lock is free', () => {
+    expect(lockLine({ remoteState: 'unknown', serverError: { message: 'Synthetic 503' } as never })).toHaveTextContent(/^Read-only$/);
+  });
   it('says "Ready for editing" when the lock is free and we may take it', () => {
     expect(lockLine({})).toHaveTextContent(/^Ready for editing$/);
   });
@@ -61,6 +67,15 @@ describe('SpeleoDB workspace lock-state copy', () => {
 // reads no lock holder. While the connection is unavailable the line says it is
 // offline and what the last sign-in or lock scan saw.
 describe('SpeleoDB workspace lock-state copy, offline', () => {
+  // A refusal is newer than the last scan, which may still say the lock was free.
+  it.each([
+    [{ lockHolder: 'editor@example.com', lockedByOther: true }, 'Offline - editor@example.com was editing when last checked'],
+    [{ lockHolder: 'ME@example.com' }, 'Offline - your account held the lock when last checked'],
+    [{ lockedByOther: true }, 'Offline - someone else was editing when last checked'],
+  ])('what a refusal said comes before the last scan: %j', (link, text) => {
+    useSpeleoStore.setState({ remoteProjectId: 'p1', remoteLocks: { p1: null } });
+    expect(lockLine({ remoteState: 'unknown', ...link }).textContent).toBe(text);
+  });
   it.each([
     [null, 'Offline - the lock was free when last checked'],
     ['editor@example.com', 'Offline - editor@example.com was editing when last checked'],
