@@ -2222,7 +2222,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             id: line.id,
             name: line.name ?? null,
             color: line.color ?? '#888888',
-            direction: line.direction ?? 'Forward',
+            direction: line.direction ?? 'in',
             quality: line.quality ?? 1.0,
             shot_offset,
             shot_count,
@@ -3657,6 +3657,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               surveyor: args && 'surveyor' in args ? ((args.surveyor as string | null) ?? null) : 'Test Surveyor',
               date: args && 'date' in args ? ((args.date as string | null) ?? null) : new Date().toISOString().split('T')[0],
               color: '#3b82f6',
+              direction: args?.direction === 'out' ? 'out' : 'in',
               shots,
             };
             // #327: an optional target Section, as the backend's create_line takes it.
