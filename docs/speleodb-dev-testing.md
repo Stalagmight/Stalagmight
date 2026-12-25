@@ -119,6 +119,10 @@ input refused, a newer version refused, a newer feature opened read-only, a
 legacy revision migrated in memory), the push serialization (no `local`, no
 redo, undo only in Full mode, cut at the watermark and to the 5 MiB limit),
 revision fencing and lock-ownership races.
+`edit_admission_tests` runs every mutation entry point from the same two starting
+states, a finished lock check that found the lock gone and an interval that ran
+out, against a loopback server that counts requests; a new entry point fails it
+until it is in the table.
 Credential-file tests cover malformed/unreadable input without resetting general
 preferences, preservation during unrelated saves, rollback after a failed settings
 write, owner-only permissions and token-safe diagnostics. Native installation tests
