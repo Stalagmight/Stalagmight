@@ -13,7 +13,7 @@ and **Redo** work as usual.
 
 ## Enter and correct shots
 
-Choose **Add line / Import** to enter a line. Placement opens the Survey map.
+Choose **+ Add line** to enter a line. Placement opens the Survey map.
 For an existing line, use **Open in Survey** to add shots or change connections.
 
 To remove a shot, select its row label and press **Delete**. Review the

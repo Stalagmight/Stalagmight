@@ -10,6 +10,8 @@
  * accessible name and tooltip) - measured, see useToolbarCompact.
  * Reads the model / view from the shell's contexts and the workspace store.
  */
+import { useUIStore } from '../../store/uiStore';
+import { Button } from '../common/Button';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDataModel, useDataView, type DataModel } from './DataModelContext';
@@ -105,6 +107,14 @@ function Toolbar({ model, view }: { model: DataModel; view: DataView }) {
           <ColumnsMenu revealed={view.revealedColumns} />
           <TintMenu ctx={model.ctx} />
           <ViewMenu ctx={model.ctx} />
+          <Button
+            size="sm"
+            disabled={model.ctx.editingBlocked}
+            onClick={() => useUIStore.getState().openDialog('import')}
+            data-testid="data-add-line"
+          >
+            {t('dataWorkspace.addLine')}
+          </Button>
           <MapToggle />
         </div>
         <FilterChips model={model} view={view} />

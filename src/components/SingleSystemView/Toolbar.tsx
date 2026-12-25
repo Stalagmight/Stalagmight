@@ -271,7 +271,6 @@ export default function Toolbar({
   // Until the persisted view arrives, `mapPaneOpen` is the default (closed),
   // not the user's choice: nothing may be decided on it yet.
   const dataViewLoaded = useDataWorkspaceStore((s) => s.viewLoaded);
-  const importLabel = t(appMode === 'data' ? 'dataWorkspace.addLine' : 'common.actions.import');
   const showMapControls = appMode !== 'data' || dataMapPaneOpen;
   // Toolbar icons appear at the 'toolbar_only' syntactic level and up; the
   // `--sh-*` color vars are the role colors there and a neutral gray at 'off'.
@@ -524,11 +523,11 @@ export default function Toolbar({
                 // The yellow import icon shows at the toolbar syntactic level, and is
                 // forced on when condensed (icon-only) so the button is never empty.
                 icon={showToolbarIcons || importCondensed ? <span style={{ color: 'var(--sh-comment)' }}><DownloadIcon size={18} /></span> : undefined}
-                aria-label={importCondensed ? importLabel : undefined}
-                title={importCondensed && readOnlyReason === undefined ? importLabel : undefined}
+                aria-label={importCondensed ? t('common.actions.import') : undefined}
+                title={importCondensed && readOnlyReason === undefined ? t('common.actions.import') : undefined}
                 data-testid="toolbar-import-button"
               >
-                {importCondensed ? null : importLabel}
+                {importCondensed ? null : t('common.actions.import')}
               </Button>
               </ImportReason>
             )}

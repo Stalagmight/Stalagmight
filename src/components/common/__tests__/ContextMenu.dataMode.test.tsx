@@ -63,7 +63,6 @@ vi.mock('../../../utils/telemetry', () => ({
   trackContextMenuAction: vi.fn(),
   trackDialogComplete: vi.fn(),
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 import ContextMenu from '../ContextMenu';
 

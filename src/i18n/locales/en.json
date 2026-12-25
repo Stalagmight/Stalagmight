@@ -2300,7 +2300,7 @@
     }
   },
   "dataWorkspace": {
-    "addLine": "Add line / Import",
+    "addLine": "+ Add line",
     "selectOneShot": "Select one shot row to delete it. No cells were cleared.",
     "title": "Data",
     "rowNoun_one": "row",
@@ -2489,7 +2489,7 @@
     },
     "empty": {
       "noProject": "Open or create a project to see its data here.",
-      "noLines": "This project has no lines yet. Choose Add line / Import to enter shots.",
+      "noLines": "This project has no lines yet. Choose Add line to enter shots.",
       "noRows": "No rows match the current filters.",
       "noMatches": "No rows contain “{{query}}”.",
       "noMatchesFiltered": "No rows the filters show contain “{{query}}”.",

@@ -568,7 +568,8 @@ test.describe('Sections (groups of lines)', () => {
   test('the New Line dialog puts the new line straight into a Section', async ({ page }) => {
     const ids = await setup(page);
     const upper = await createSection(page, 'Upper level', [ids.Upper!]);
-    await page.evaluate(() => (window as unknown as E2EWindow).__E2E_TEST__.uiStore.getState().openDialog('import' as never));
+    await page.getByTestId('mode-data').click();
+    await page.getByTestId('data-add-line').click();
     const dialog = page.getByTestId('import-line-dialog');
     await expect(dialog).toBeVisible();
     await page.getByTestId('import-line-section-select').click();

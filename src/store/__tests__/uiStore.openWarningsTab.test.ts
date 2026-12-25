@@ -79,7 +79,7 @@ describe('openWarningsTab', () => {
     useUIStore.getState().triggerResolveWarning(3, 7);
     const s = useUIStore.getState();
     expect(s.appMode).toBe('survey');
-    expect(s.requestResolveWarning).toEqual({ sectionId: 3, shotId: 7 });
+    expect(s.requestResolveWarning).toEqual({ lineId: 3, shotId: 7 });
     expect(s.detailPanelTab).toBe('warnings');
     expect(s.detailPanelOpen).toBe(true);
   });
