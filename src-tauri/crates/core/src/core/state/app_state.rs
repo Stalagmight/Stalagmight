@@ -385,7 +385,48 @@ impl AppState {
         if let Err(e) = cache.purge_retired() {
             tracing::warn!(error = %e, "Failed to drop tiles past retention at startup");
         }
+        // Tiles of a provider that no longer exists: one the user removed while
+        // the cache was off, or Esri World Imagery from a build that shipped it.
+        // Nothing can request them again, so they would only hold disk space
+        // (and third-party imagery) until retention ran out.
+        let known = crate::tile_providers::known_names(&config.map.custom_providers);
+        match cache.retain_providers(&known) {
+            Ok(0) => {}
+            Ok(dropped) => tracing::info!(
+                dropped,
+                purpose = "drop imagery of removed providers",
+                "Dropped cached tiles of providers that no longer exist"
+            ),
+            Err(e) => tracing::warn!(error = %e, "Failed to drop tiles of removed providers"),
+        }
         Ok(cache)
+    }
+
+    /// Drop every stored tile (and tilemap answer) of `providers`.
+    pub(super) fn forget_provider_tiles(&self, providers: &[String]) {
+        if let Ok(mut guard) = self.tile_cache.lock() {
+            if let Some(cache) = guard.as_mut() {
+                for provider in providers {
+                    if let Err(e) = cache.clear_provider(provider) {
+                        tracing::warn!(
+                            error = %e,
+                            purpose = "drop imagery of a changed provider",
+                            "Failed to clear a provider's cached tiles"
+                        );
+                    }
+                }
+            }
+        }
+        if let Ok(mut tilemap) = self.tilemap_cache.lock() {
+            for provider in providers {
+                tilemap.clear_provider(provider);
+            }
+        }
+        tracing::info!(
+            count = providers.len(),
+            purpose = "drop imagery of a changed provider",
+            "Cleared cached tiles of removed or re-pointed map providers"
+        );
     }
 
     /// Get a clone of the tile cache Arc for sharing across threads

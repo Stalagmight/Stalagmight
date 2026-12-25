@@ -285,6 +285,10 @@ impl AppState {
         let old_undo_history_limit = existing.general.undo_history_limit;
         config.normalize_except_shortcuts();
         let new_cache_enabled = config.cache.tile_cache_enabled;
+        let retired_providers = crate::config::retired_custom_providers(
+            &existing.map.custom_providers,
+            &config.map.custom_providers,
+        );
 
         if let Err(e) = config.save() {
             tracing::error!(
@@ -316,6 +320,13 @@ impl AppState {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .forget();
             self.clear_collaborator_cache();
+        }
+
+        // A custom provider that was removed, or now fetches different tiles,
+        // takes its stored imagery with it: under the same id the old tiles
+        // would otherwise be served as the new service's.
+        if !retired_providers.is_empty() {
+            self.forget_provider_tiles(&retired_providers);
         }
 
         // Sync tile cache if cache setting changed

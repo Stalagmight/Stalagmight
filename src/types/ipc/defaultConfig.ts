@@ -55,7 +55,7 @@ export const defaultConfig: Config = {
     ]
   },
   "map": {
-    "satellite_provider": "esri",
+    "satellite_provider": "mapbox",
     "satellite_enabled": true,
     "satellite_gps_origin": {
       "latitude": 24.55,
@@ -93,7 +93,8 @@ export const defaultConfig: Config = {
       "duration": 300,
       "point_zoom": 18
     },
-    "highlight_warnings_on_tab_switch": true
+    "highlight_warnings_on_tab_switch": true,
+    "custom_providers": []
   },
   "validation": {
     "warn_shot_length_min": 0.3,

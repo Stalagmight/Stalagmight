@@ -121,7 +121,7 @@ impl Default for LineColorsConfig {
 impl Default for MapConfig {
     fn default() -> Self {
         Self {
-            satellite_provider: "esri".to_string(),
+            satellite_provider: crate::tile_providers::DEFAULT_PROVIDER.to_string(),
             satellite_enabled: true,
             satellite_gps_origin: GpsOrigin {
                 latitude: 24.55,
@@ -137,6 +137,7 @@ impl Default for MapConfig {
             snap: MapSnapConfig::default(),
             animation: MapAnimationConfig::default(),
             highlight_warnings_on_tab_switch: true,
+            custom_providers: Vec::new(),
         }
     }
 }

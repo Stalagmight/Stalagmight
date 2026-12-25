@@ -1085,6 +1085,27 @@ impl TileCache {
         Ok(())
     }
 
+    /// Delete the tiles of every provider NOT in `keep`, returning how many
+    /// rows went.
+    pub fn retain_providers(&mut self, keep: &[String]) -> Result<u64> {
+        let stored: Vec<String> = {
+            let mut stmt = self.conn.prepare("SELECT DISTINCT provider FROM tiles")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let mut dropped = 0u64;
+        for provider in stored.iter().filter(|p| !keep.contains(p)) {
+            dropped += self
+                .conn
+                .execute("DELETE FROM tiles WHERE provider = ?1", params![provider])?
+                as u64;
+        }
+        if dropped > 0 {
+            let _ = self.conn.execute("PRAGMA incremental_vacuum(100)", []);
+        }
+        Ok(dropped)
+    }
+
     /// Get cache statistics.
     pub fn get_stats(&self) -> CacheStats {
         let tile_count: i64 = self
@@ -1447,6 +1468,25 @@ mod tests {
 
         let stats = cache.get_stats();
         assert_eq!(stats.tile_count, 1);
+    }
+
+    #[test]
+    fn retain_providers_drops_every_provider_not_kept() {
+        let mut cache = TileCache::in_memory(100, 30).unwrap();
+        for (provider, x) in [("esri", 0), ("esri", 1), ("mapbox", 0), ("custom-a", 0)] {
+            cache
+                .put_granted(provider, 1, 0, x, b"tile", "image/jpeg")
+                .unwrap();
+        }
+        let dropped = cache
+            .retain_providers(&["mapbox".to_string(), "custom-a".to_string()])
+            .unwrap();
+        assert_eq!(dropped, 2);
+        assert!(cache.get("esri", 1, 0, 0).is_none());
+        assert!(cache.get("mapbox", 1, 0, 0).is_some());
+        assert!(cache.get("custom-a", 1, 0, 0).is_some());
+        assert_eq!(cache.retain_providers(&["mapbox".to_string()]).unwrap(), 1);
+        assert_eq!(cache.get_stats().tile_count, 1);
     }
 
     // === Test 7: cache_stats returns correct counts ===

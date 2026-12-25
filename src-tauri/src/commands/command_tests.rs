@@ -5254,7 +5254,7 @@ fn test_fetch_tile_cache_hit_returns_data() {
         let mut guard = cache.lock().unwrap();
         *guard = Some(crate::cache::TileCache::in_memory(1, 30).unwrap());
         let c = guard.as_mut().unwrap();
-        c.put_granted("esri", 1, 2, 3, b"data", "image/png")
+        c.put_granted("mapbox", 1, 2, 3, b"data", "image/png")
             .unwrap();
     }
     // Through the impl, not the command: the command takes a concrete
@@ -5263,13 +5263,59 @@ fn test_fetch_tile_cache_hit_returns_data() {
     let bytes = tauri::async_runtime::block_on(cache::fetch_tile_impl(
         None,
         state(&app).inner(),
-        "esri".to_string(),
+        "mapbox".to_string(),
         1,
         2,
         3,
     ))
     .unwrap();
     assert_eq!(bytes, b"data");
+}
+
+/// A provider from `map.custom_providers` serves through the same command, so
+/// a provider added in Settings works on Android (which uses this path) too.
+#[test]
+fn test_fetch_tile_serves_a_custom_provider_from_config() {
+    let app = app_with_state();
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![crate::config::CustomTileProviderConfig {
+                id: "custom-a".to_string(),
+                name: "Imagery".to_string(),
+                url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
+                api_key: String::new(),
+                attribution: String::new(),
+                tile_size: 256,
+                min_zoom: 0,
+                max_zoom: 19,
+                attribution_notice: None,
+                attribution_url: None,
+                service_info_url: None,
+                tilemap_url_template: None,
+            }];
+            Ok(())
+        })
+        .unwrap();
+    let cache = state(&app).tile_cache();
+    {
+        let mut guard = cache.lock().unwrap();
+        *guard = Some(crate::cache::TileCache::in_memory(1, 30).unwrap());
+        guard
+            .as_mut()
+            .unwrap()
+            .put_granted("custom-a", 1, 2, 3, b"custom", "image/png")
+            .unwrap();
+    }
+    let bytes = tauri::async_runtime::block_on(cache::fetch_tile_impl(
+        None,
+        state(&app).inner(),
+        "custom-a".to_string(),
+        1,
+        2,
+        3,
+    ))
+    .unwrap();
+    assert_eq!(bytes, b"custom");
 }
 
 #[test]
