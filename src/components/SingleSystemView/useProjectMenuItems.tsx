@@ -168,9 +168,13 @@ export function useProjectMenuItems({ onSave, saveFailed = false }: UseProjectMe
       // Switching projects stays on the Open row above, which keeps the full
       // unified picker and its replacement guards. No editingBlocked disable:
       // the router rejects exactly the additive DMP case, with a tailored
-      // message naming the read-only cause.
-      importMenuItem(t),
-      ...mnemoImportMenuItem(t, { onOpen: () => openDialog('mnemo-import') }),
+      // message naming the read-only cause. A read-only FILE is the exception:
+      // nothing can be added to it whatever is picked, and no switch fixes it.
+      { ...importMenuItem(t), ...readOnlyOff },
+      ...mnemoImportMenuItem(t, { onOpen: () => openDialog('mnemo-import') }).map((item) => ({
+        ...item,
+        ...readOnlyOff,
+      })),
       // Export is a workspace, not a dialog: this row enters it, and inside it
       // the same row (and its Ctrl+E hint) closes it again, back to the mode it
       // was entered from - so the menu never offers an action that does nothing.
@@ -252,5 +256,5 @@ export function useProjectMenuItems({ onSave, saveFailed = false }: UseProjectMe
     if (!exportRunning) return items;
     const busy = { disabled: true, title: t('exportPanel.inProgress') };
     return items.map((item) => (PROJECT_LIFECYCLE_ROWS.has(item.id) ? { ...item, ...busy } : item));
-  }, [t, openDialog, inExport, exportRunning, enterExport, closeExport, showDevStats, showMemoryStats, showMapStats, showZoomStats, toggleDisplay, onSave, saveFailed, handleNewProject, handleSaveProjectAs, handleCloseProject, speleoLink]);
+  }, [t, openDialog, inExport, exportRunning, enterExport, closeExport, showDevStats, showMemoryStats, showMapStats, showZoomStats, toggleDisplay, onSave, saveFailed, handleNewProject, handleSaveProjectAs, handleCloseProject, speleoLink, fileReadOnly]);
 }
