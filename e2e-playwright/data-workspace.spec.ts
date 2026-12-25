@@ -252,5 +252,6 @@ test('Data gutter Delete confirms a zero-length shot and Cancel preserves its fi
   await page.keyboard.press('Delete');
   await dialog.getByRole('button', { name: 'Delete' }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.projectStore
-    .getState().project!.lines[0]!.shots.map((s) => s.length))).toEqual([0.001]);
+    .getState().project!.lines[0]!.shots.map((s) => s.length))).toEqual([expect.closeTo(0.001, 7)]);
+  await expect(page.getByTestId(`data-line-counts-${main}`)).toContainText('1 shot · 0.001 m');
 });

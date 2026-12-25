@@ -2439,7 +2439,8 @@
       "collapse": "Collapse line",
       "expand": "Expand line",
       "continuesFrom": "continues from",
-      "counts": "{{stations}} stations · {{shots}} shots · {{length}} m"
+      "counts_one": "{{stations}} stations · {{shots}} shot · {{length}} m",
+      "counts_other": "{{stations}} stations · {{shots}} shots · {{length}} m"
     },
     "menu": {
       "showOnMap": "Show on map",

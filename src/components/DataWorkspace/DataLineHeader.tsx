@@ -12,10 +12,10 @@
 import type { CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDownIcon, ChevronRightIcon } from '../common/icons';
-import { formatFixed, formatNumber } from '../../i18n/format';
+import { formatNumber } from '../../i18n/format';
 import { useDataWorkspaceStore } from './store';
 import type { DataModelCtx } from './types';
-import { stationName } from './model/ctx';
+import { formatLength, stationName } from './model/ctx';
 import { branchFromOfLine, stationRefKey } from './model/links';
 import type { LineStats } from './useDataWorkspaceModel';
 import type { DataNav } from './useDataNavigation';
@@ -65,8 +65,9 @@ export function DataLineHeader({
         <span className="ml-1.5 shrink-0 tabular-nums text-text-secondary" data-testid={`data-line-counts-${lineId}`}>
           {t('dataWorkspace.line.counts', {
             stations: formatNumber(stats.stations),
+            count: stats.shots,
             shots: formatNumber(stats.shots),
-            length: formatFixed(stats.length, ctx.locale, ctx.decimals?.length ?? ctx.precision),
+            length: formatLength(ctx, stats.length, ctx.decimals?.length ?? ctx.precision),
           })}
         </span>
       )}

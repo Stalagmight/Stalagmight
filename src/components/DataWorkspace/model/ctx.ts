@@ -27,6 +27,14 @@ export function fmt(ctx: DataModelCtx, value: number, places: number): string {
   return Number.isFinite(value) ? formatFixed(value, ctx.locale, places) : '';
 }
 
+// Keep positive ties visible even when the configured precision would show zero.
+export function formatLength(ctx: DataModelCtx, value: number, digits: number): string {
+  const text = fmt(ctx, value, digits);
+  return value > 0 && value < 1 && text === fmt(ctx, 0, digits)
+    ? value.toLocaleString(ctx.locale, { useGrouping: false, maximumSignificantDigits: 7 })
+    : text;
+}
+
 /** `t(key, opts)` when the ctx has a translator, else the English fallback with
  *  `{{name}}` placeholders filled from `opts`. */
 export function tr(ctx: Pick<DataModelCtx, 't'>, key: string, fallback: string, opts?: Record<string, unknown>): string {

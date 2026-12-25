@@ -30,7 +30,7 @@ import { shotKindGlyph } from '../../../utils/shotKind';
 import { xyToGps } from '../../../utils/coordinates';
 import { parseLocaleNumber } from '../../common/SpreadsheetGrid/gridClipboard';
 import { formatPeopleCell, parseDateCell, parsePeopleCell } from '../../SingleSystemView/dataTableCreditColumns';
-import { decimalsOf, fmt, gpsOriginOf, shotCredit, tr } from './ctx';
+import { decimalsOf, fmt, formatLength, gpsOriginOf, shotCredit, tr } from './ctx';
 import { stationGlobalIndex } from './rows';
 
 // ─── Shared value readers ─────────────────────────────────────────────────
@@ -259,11 +259,7 @@ function shotNumber(
       const v = read(row, ctx);
       if (v === null) return '';
       const digits = places(ctx);
-      // A tiny positive tie must stay distinguishable from a stored zero.
-      if (field === 'shotLength' && v > 0 && fmt(ctx, v, digits) === fmt(ctx, 0, digits)) {
-        return v.toLocaleString(ctx.locale, { useGrouping: false, maximumSignificantDigits: 9 });
-      }
-      return fmt(ctx, v, digits);
+      return field === 'shotLength' ? formatLength(ctx, v, digits) : fmt(ctx, v, digits);
     },
     coerce: (raw, _row, ctx) => (nullable ? parseNullable(raw, ctx) : parseRequired(raw, ctx)),
     frozenLocks: true,
