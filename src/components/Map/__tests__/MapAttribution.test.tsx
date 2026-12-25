@@ -34,21 +34,19 @@ import { resetTileAttributionCache } from '../../../hooks/useTileAttribution';
 import { useProjectStore } from '../../../store/projectStore';
 import { useUIStore } from '../../../store/uiStore';
 import { defaultConfig } from '../../../types/config';
-import { PROVIDER_TEMPLATES } from '../../../utils/mapProviders';
+import { esriPresetEntry } from '../../../test/esriPresetEntry';
 
 const FALLBACK = 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community';
 const LIVE = 'Source: Esri, Somebody New, and the GIS User Community';
 
-/** An ArcGIS service the user added from the Esri World Imagery template. */
+/** Esri World Imagery, added from the Esri preset with the user's key. */
 const ESRI = 'custom-e5e5e5e5';
-const ESRI_TEMPLATE = PROVIDER_TEMPLATES.find((t) => t.id === 'esri-world-imagery');
-if (!ESRI_TEMPLATE) throw new Error('the Esri World Imagery template is gone');
 
 function seedConfigWithEsri() {
   useProjectStore.setState({
     config: {
       ...defaultConfig,
-      map: { ...defaultConfig.map, custom_providers: [{ ...ESRI_TEMPLATE!.fields, id: ESRI }] },
+      map: { ...defaultConfig.map, custom_providers: [esriPresetEntry(ESRI)] },
     },
   });
 }

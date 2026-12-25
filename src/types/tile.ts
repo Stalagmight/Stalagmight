@@ -5,5 +5,6 @@ export type {
   TileAttribution,
   AttributionLink,
   CustomTileProviderConfig,
+  ImageryPresetInfo,
   TileProviderTestResult,
 } from './ipc.generated';

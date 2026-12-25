@@ -949,7 +949,7 @@
       "title": "Map",
       "sections": {
         "satellite": "Satellite",
-        "providers": "Imagery providers",
+        "providers": "Imagery provider",
         "zoom": "Zoom",
         "controls": "Controls",
         "station": "Station Appearance",
@@ -959,43 +959,65 @@
         "warnings": "Warnings"
       },
       "providers": {
-        "intro": "Add a tile service you are allowed to use, such as imagery your organisation licenses. A provider's API key is kept in Stalagmight's settings file on this computer.",
-        "builtIn": "Built in",
-        "inUse": "In use",
         "incomplete": "Incomplete",
         "unavailable": "Unavailable",
-        "empty": "No providers of your own yet.",
-        "add": "Add provider",
-        "edit": "Edit",
+        "add": "Add provider…",
         "remove": "Remove",
-        "editAria": "Edit {{name}}",
         "removeAria": "Remove {{name}}",
-        "use": "Use",
-        "useAria": "Use {{name}} for satellite imagery",
         "limit": "You can add up to {{count}} providers.",
-        "unsaved": "Saved when you click Save.",
+        "unsaved": "Changes here are saved when you click Save.",
         "problems": {
           "missing_name": "Give the provider a name.",
           "missing_url": "Enter the tile URL.",
           "bad_scheme": "The tile URL must start with https:// or http://.",
           "missing_placeholders": "The tile URL needs {z}, {x} and {y} (or {-y}).",
-          "missing_key": "The tile URL contains {api_key}, so enter the API key.",
-          "no_token": "This build has no Mapbox access token."
+          "missing_key": "Enter the API key.",
+          "no_token": "This build has no {{service}} key."
         },
-        "templates": {
-          "label": "Start from",
-          "aria": "Provider template",
-          "blank": "Blank",
-          "esri": "Esri World Imagery"
+        "panel": {
+          "builtIn": "Included with Stalagmight",
+          "ownKey": "{{service}}, with your own key",
+          "endpoint": "Custom endpoint",
+          "endpointAt": "Custom endpoint at {{host}}",
+          "unnamed": "Unnamed provider",
+          "loading": "Loading providers…",
+          "noKey": "This build of Stalagmight has no {{service}} key, so its imagery cannot be shown. If you have a {{service}} account, you can add it with your own key.",
+          "addOwnKey": "Add {{service}} with your own key",
+          "credit": "Credit on the map: {{credit}}",
+          "keyHelp": "Sent only to {{host}}, with each tile request. Kept in Stalagmight's settings file on this computer, and never shown on the map or written to the logs.",
+          "getKey": "Get a {{service}} key",
+          "presetEndpoint": "Tiles come from {{host}}. The endpoint, zoom levels and credit are set for {{service}}, so only the name and key are yours to change."
         },
-        "license": {
-          "esri": "Stalagmight does not include Esri World Imagery. Add it only if you have an Esri license, such as an ArcGIS account or agreement, that covers using its imagery in Stalagmight.",
-          "terms": "{{licensor}} terms",
-          "confirm": "My {{licensor}} license covers this use"
+        "cache": {
+          "title": "Tile cache",
+          "enabledAria": "Cache tiles from {{name}}",
+          "globalOff": "The tile cache is off for every provider (Settings > Cache).",
+          "disabled": "Tiles from this provider are not cached: each one is downloaded every time it is shown.",
+          "builtinDays": "Tiles are kept for up to {{days}} days, the longest {{service}} allows, so the imagery is downloaded as rarely as possible.",
+          "builtinHeaders": "Tiles are kept as long as {{service}} allows, which is only for as long as each tile's response says, so the imagery is downloaded as rarely as possible.",
+          "presetDays": "{{service}} allows tiles to be kept for up to {{days}} days. You can keep them for less.",
+          "presetHeaders": "{{service}} allows a tile to be kept only for as long as its response says, so tiles are dropped then even if this is longer. You can keep them for less.",
+          "endpoint": "Keep tiles for no longer than the provider's terms allow. A tile is also only stored if its response allows it, and never for longer than it says.",
+          "terms": "{{service}} terms",
+          "days": {
+            "label": "Keep tiles for",
+            "aria": "Days to keep tiles",
+            "unit": "days (1 to {{max}})"
+          },
+          "held_one": "Holds {{tiles}} tile ({{size}}).",
+          "held_other": "Holds {{tiles}} tiles ({{size}}).",
+          "heldUnknown": "Holds an unknown number of tiles.",
+          "clear": "Clear",
+          "clearedOnSave": "Its stored tiles are deleted when you click Save."
+        },
+        "addDialog": {
+          "title": "Add imagery provider",
+          "intro": "Use a service you have an account with, with your own key, or any XYZ tile service you are allowed to use.",
+          "presetHelp": "With your own {{service}} key",
+          "custom": "Custom endpoint",
+          "customHelp": "Any XYZ tile URL, such as imagery your organisation licenses"
         },
         "editor": {
-          "titleAdd": "Add imagery provider",
-          "titleEdit": "Edit imagery provider",
           "name": {
             "label": "Name",
             "placeholder": "e.g. Agency orthophotos"
@@ -1009,7 +1031,7 @@
           },
           "key": {
             "label": "API key",
-            "help": "Optional. Sent in place of {api_key}. It is never shown on the map or written to the logs.",
+            "help": "Optional. Sent in place of {api_key}. Never shown on the map or written to the logs.",
             "show": "Show the key",
             "hide": "Hide the key"
           },
@@ -1047,13 +1069,8 @@
             "label": "ArcGIS tilemap URL",
             "help": "Lets the map skip tiles the service has no imagery for. Use {z}, {x} and {y}."
           },
-          "useNow": "Use this provider for satellite imagery",
-          "cancel": "Cancel",
           "test": "Test",
           "testing": "Testing...",
-          "saveAdd": "Add provider",
-          "saveEdit": "Done",
-          "confirmLicenseFirst": "Confirm your license first.",
           "testAt": "Tested one tile at zoom {{z}}, over {{latitude}}, {{longitude}} ({{where}}).",
           "testWhere": {
             "project": "the open project",
@@ -1080,11 +1097,10 @@
       "satellite": {
         "provider": {
           "label": "Imagery provider",
-          "help": "Where the satellite imagery comes from. Add more under Imagery providers.",
+          "help": "Where the satellite imagery comes from. Its settings are below.",
           "aria": "Satellite imagery provider"
         },
         "providerUnavailable": "{{provider}} (unavailable)",
-        "noToken": "This build of Stalagmight has no Mapbox access token, so Mapbox imagery cannot be shown. Add a provider you are allowed to use under Imagery providers.",
         "providerIncomplete": "{{provider}} cannot be used yet: {{reason}}",
         "enabled": {
           "label": "Enable satellite",
@@ -1100,7 +1116,8 @@
           "label": "GPS origin longitude",
           "help": "Default longitude for satellite alignment (-180 to 180)",
           "aria": "GPS origin longitude"
-        }
+        },
+        "providerIncompleteOption": "{{provider}} (incomplete)"
       },
       "zoom": {
         "default": {
@@ -2822,7 +2839,7 @@
         "openSettings": "Click to open Settings > Map.",
         "laterInSettings": "You can fix this in Settings > Map after closing this dialog.",
         "generic": "The selected imagery provider cannot be used.",
-        "no_token": "This build of Stalagmight has no Mapbox access token, so Mapbox imagery cannot load. You can add an imagery provider you are allowed to use.",
+        "no_token": "This build of Stalagmight has no key for the selected imagery provider, so its imagery cannot load. You can pick another provider, or add one with your own key.",
         "missing_name": "The selected imagery provider has no name.",
         "missing_url": "The selected imagery provider has no tile URL.",
         "bad_scheme": "The selected imagery provider's tile URL is not a web address.",
@@ -4275,7 +4292,7 @@
     "workspace": {
       "newerOnServer": "SpeleoDB has a newer revision than this copy.",
       "newerOnServerResume": "SpeleoDB has a newer revision than this copy. Resume editing downloads it first.",
-    "newerOnServerReload": "SpeleoDB has a newer revision than this copy. Reload Project downloads it, and you go on editing.",
+      "newerOnServerReload": "SpeleoDB has a newer revision than this copy. Reload Project downloads it, and you go on editing.",
       "disabled": {
         "busy": "Wait for the current SpeleoDB operation to finish.",
         "noAccess": "Your SpeleoDB account has no access to this project.",
@@ -4603,8 +4620,8 @@
       "discardOthersKept": "Only this project is affected: the other projects keep their changes on this computer.",
       "discardFailed": "The changes to \"{{name}}\" could not be discarded.",
       "willRelease": "These projects will be handed back so others can edit them:",
-    "heldUnclaimedBody_one": "Your account holds the write lock on this project, and Stalagmight on this computer did not take it. It may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so disconnecting leaves it held unless you tick Release anyway. If that session is still editing, releasing the lock lets others change the project under it.",
-    "heldUnclaimedBody_other": "Your account holds the write lock on these {{count}} projects, and Stalagmight on this computer did not take them. Each may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so disconnecting leaves them held unless you tick Release anyway. If that session is still editing, releasing its lock lets others change the project under it.",
+      "heldUnclaimedBody_one": "Your account holds the write lock on this project, and Stalagmight on this computer did not take it. It may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so disconnecting leaves it held unless you tick Release anyway. If that session is still editing, releasing the lock lets others change the project under it.",
+      "heldUnclaimedBody_other": "Your account holds the write lock on these {{count}} projects, and Stalagmight on this computer did not take them. Each may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so disconnecting leaves them held unless you tick Release anyway. If that session is still editing, releasing its lock lets others change the project under it.",
       "signOut": "Disconnect",
       "switch": "Switch account",
       "releasing": "Handing projects back to SpeleoDB…",

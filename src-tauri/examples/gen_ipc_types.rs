@@ -104,7 +104,7 @@ use stalagmight_lib::speleodb::{
     Visibility,
 };
 use stalagmight_lib::tile_attribution::TileAttribution;
-use stalagmight_lib::tile_providers::{AttributionLink, TileProviderInfo};
+use stalagmight_lib::tile_providers::{AttributionLink, ImageryPresetInfo, TileProviderInfo};
 
 fn export<T: TS + 'static>(out_dir: &Path) {
     let export_to = T::EXPORT_TO
@@ -445,6 +445,7 @@ fn main() {
     export::<TileFetchStatsResponse>(&out_dir);
     export::<TileProviderInfo>(&out_dir);
     export::<AttributionLink>(&out_dir);
+    export::<ImageryPresetInfo>(&out_dir);
     export::<TileAttribution>(&out_dir);
     export::<TileProviderTestResult>(&out_dir);
 
@@ -792,6 +793,7 @@ fn main() {
         "TileFetchStatsResponse",
         "TileProviderInfo",
         "AttributionLink",
+        "ImageryPresetInfo",
         "TileAttribution",
         "TileProviderTestResult",
         "SegmentGeometry",

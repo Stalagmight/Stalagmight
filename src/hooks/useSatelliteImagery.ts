@@ -14,8 +14,8 @@ import type { CustomTileProviderConfig, TileProviderInfo } from '../types/tile';
 
 /**
  * The built-in providers as the backend reports them. Only their availability
- * needs the backend (whether this build carries a Mapbox token); it cannot
- * change while the app runs, so one answer serves the session.
+ * needs the backend (whether this build carries their keys); it cannot change
+ * while the app runs, so one answer serves the session.
  */
 let builtinsRequest: Promise<TileProviderInfo[]> | null = null;
 let builtinsValue: TileProviderInfo[] | null = null;
@@ -69,6 +69,10 @@ function assumedBuiltins(): TileProviderInfo[] {
     custom: false,
     available: true,
     problem: null,
+    service: DEFAULT_PROVIDER,
+    cache_enabled: true,
+    cache_header_bound: false,
+    cache_limit_days: 30,
   }];
 }
 

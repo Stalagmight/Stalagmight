@@ -10,24 +10,12 @@ import type { SettingsCategoryProps } from './types';
 import { isFieldChanged, createNumericHandler, createToggleHandler, parseIntRadix10 } from './types';
 import type { CacheStats } from '../../../types/cache';
 import { defaultConfig } from '../../../types/config';
-import { formatFixed, formatNumber } from '../../../i18n/format';
+import { formatNumber } from '../../../i18n/format';
+import { formatCacheBytes as formatBytes } from '../../../utils/formatCacheBytes';
 import { clamp } from '../../../utils/clamp';
 
 const MIN_CACHE_SIZE_MB = 100;
 const MAX_CACHE_SIZE_MB = 10000;
-
-/**
- * Format bytes to human-readable string (e.g., "12.5 MB")
- */
-function formatBytes(bytes: number | bigint): string {
-  const value = typeof bytes === 'bigint' ? Number(bytes) : bytes;
-  if (value === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(value) / Math.log(k));
-  const scaled = value / Math.pow(k, i);
-  return `${formatFixed(scaled, undefined, 1)} ${sizes[i]}`;
-}
 
 /**
  * Cache settings category content.

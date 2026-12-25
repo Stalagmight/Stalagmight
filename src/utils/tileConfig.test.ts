@@ -73,6 +73,10 @@ describe('getTileConfig', () => {
       custom: true,
       available: true,
       problem: null,
+      service: 'mapbox',
+      cache_enabled: true,
+      cache_header_bound: false,
+      cache_limit_days: 30,
     };
     expect(getTileConfig('custom-0a1b2c3d', meta, 'deadbeef')).toEqual({
       tiles: ['stalagmight-tiles://custom-0a1b2c3d/{z}/{y}/{x}?r=deadbeef'],

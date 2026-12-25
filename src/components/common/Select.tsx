@@ -74,6 +74,8 @@ interface SelectProps {
   'aria-labelledby'?: string;
   /** Callback when an option is hovered (mouse or keyboard). Fires null on close. */
   onOptionHover?: (value: string | null) => void;
+  /** Also show the selected option's `icon` in the trigger, before its label. */
+  showSelectedIcon?: boolean;
 }
 
 /**
@@ -86,6 +88,11 @@ function isGroupedOptions(options: SelectOption[] | SelectOptionGroup[]): option
 /**
  * Find the label for a value in options
  */
+function findOption(options: SelectOption[] | SelectOptionGroup[], value: string): SelectOption | undefined {
+  const flat = isGroupedOptions(options) ? options.flatMap((g) => g.options) : options;
+  return flat.find((o) => o.value === value);
+}
+
 function findLabel(options: SelectOption[] | SelectOptionGroup[], value: string): string | null {
   if (isGroupedOptions(options)) {
     for (const group of options) {
@@ -182,6 +189,7 @@ export function Select({
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledBy,
   onOptionHover,
+  showSelectedIcon = false,
 }: SelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -494,6 +502,7 @@ export function Select({
   }, [disabled, isOpen, highlightedIndex, flatOptions, findNextEnabledIndex, findFirstEnabledIndex, findLastEnabledIndex, findSelectedIndex, handleSelect, openDropdown, onOptionHover]);
 
   const selectedLabel = findLabel(options, value);
+  const selectedIcon = showSelectedIcon ? findOption(options, value)?.icon : undefined;
 
   // Trigger chrome per `variant`. 'cell' drops the box (background, border, radius,
   // size padding) so the trigger reads as the grid cell it fills, keeps `px-2` to line
@@ -625,8 +634,9 @@ export function Select({
         aria-owns={isOpen ? listboxId : undefined}
         aria-activedescendant={isOpen && highlightedIndex >= 0 ? getOptionId(highlightedIndex) : undefined}
       >
-        <span className={selectedLabel ? 'text-text-primary' : 'text-text-secondary'}>
-          {selectedLabel || placeholder}
+        <span className={`${selectedLabel ? 'text-text-primary' : 'text-text-secondary'} ${selectedIcon ? 'flex min-w-0 items-center gap-2' : ''}`}>
+          {selectedIcon && <span className="shrink-0" aria-hidden="true">{selectedIcon}</span>}
+          {selectedIcon ? <span className="truncate">{selectedLabel || placeholder}</span> : selectedLabel || placeholder}
         </span>
         <svg
           className={`w-4 h-4 text-text-secondary transition-transform ${isOpen ? 'rotate-180' : ''}`}

@@ -27,12 +27,10 @@ import { resetTileAttributionCache } from '../../../hooks/useTileAttribution';
 import { resetBuiltinTileProviders } from '../../../hooks/useSatelliteImagery';
 import { useProjectStore } from '../../../store/projectStore';
 import { defaultConfig } from '../../../types/config';
-import { PROVIDER_TEMPLATES } from '../../../utils/mapProviders';
+import { esriPresetEntry } from '../../../test/esriPresetEntry';
 
 const SOURCES = 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community';
 const ESRI = 'custom-e5e5e5e5';
-const ESRI_FIELDS = PROVIDER_TEMPLATES.find((t) => t.id === 'esri-world-imagery')?.fields;
-if (!ESRI_FIELDS) throw new Error('the Esri World Imagery template is gone');
 
 const MAPBOX_LINKS = [
   { label: '© Mapbox', url: 'https://www.mapbox.com/about/maps' },
@@ -46,7 +44,7 @@ function selectProvider(provider: string) {
       map: {
         ...defaultConfig.map,
         satellite_provider: provider,
-        custom_providers: [{ ...ESRI_FIELDS!, id: ESRI, name: 'Our Esri imagery' }],
+        custom_providers: [esriPresetEntry(ESRI, 'Our Esri imagery')],
       },
     },
   });

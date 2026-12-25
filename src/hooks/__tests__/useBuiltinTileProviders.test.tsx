@@ -28,6 +28,10 @@ const mapbox: TileProviderInfo = {
   custom: false,
   available: false,
   problem: 'no_token',
+  service: 'mapbox',
+  cache_enabled: true,
+  cache_header_bound: false,
+  cache_limit_days: 30,
 };
 
 describe('useBuiltinTileProviders', () => {

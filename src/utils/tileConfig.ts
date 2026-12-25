@@ -12,7 +12,7 @@
  */
 
 import type { TileProviderInfo, AttributionLink } from '../types/tile';
-import { MAPBOX_PROVIDER } from './mapProviders';
+import { MAPBOX_PROVIDER, TOMTOM_PROVIDER } from './mapProviders';
 
 export interface TileConfig {
   /** Tile URL templates (MapLibre raster source format) */
@@ -81,8 +81,8 @@ export interface ProviderAttribution {
 /**
  * Mapbox's required credit for Mapbox Satellite: its logo plus these four
  * links (https://docs.mapbox.com/help/dive-deeper/attribution/). Mirrors
- * `mapbox_attribution_links` in `src-tauri/crates/core/src/tile_providers.rs`,
- * which is authoritative; this copy renders before the IPC answers.
+ * `MAPBOX` in `src-tauri/crates/core/src/config/imagery_services.rs`, which is
+ * authoritative; this copy renders before the IPC answers.
  */
 const MAPBOX_LINKS: AttributionLink[] = [
   { label: '© Mapbox', url: 'https://www.mapbox.com/about/maps' },
@@ -99,9 +99,23 @@ const MAPBOX_ATTRIBUTION: ProviderAttribution = {
   noticeUrl: 'https://www.mapbox.com/about/maps',
 };
 
+/**
+ * TomTom Satellite's credit before its live caption arrives. Mirrors `TOMTOM`
+ * in `src-tauri/crates/core/src/config/imagery_services.rs`. No logo: TomTom's
+ * needs its prior written approval.
+ */
+const TOMTOM_ATTRIBUTION: ProviderAttribution = {
+  attribution: '© TomTom, © OpenStreetMap, Satellite imagery © Vantor',
+  links: [],
+  logo: null,
+  notice: null,
+  noticeUrl: 'https://www.tomtom.com/',
+};
+
 /** Compiled-in credits for the built-in providers. */
 export const PROVIDER_ATTRIBUTION: Record<string, ProviderAttribution> = {
   [MAPBOX_PROVIDER]: MAPBOX_ATTRIBUTION,
+  [TOMTOM_PROVIDER]: TOMTOM_ATTRIBUTION,
 };
 
 /** Default hardcoded values for fallback when no metadata available */
@@ -111,6 +125,12 @@ const DEFAULT_PROVIDER_METADATA: Record<string, Omit<TileConfig, 'tiles'>> = {
     tileSize: 512,
     minZoom: 0,
     maxZoom: 22,
+  },
+  [TOMTOM_PROVIDER]: {
+    attribution: TOMTOM_ATTRIBUTION.attribution,
+    tileSize: 256,
+    minZoom: 0,
+    maxZoom: 19,
   },
 };
 

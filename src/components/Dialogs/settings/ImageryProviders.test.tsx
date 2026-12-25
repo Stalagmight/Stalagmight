@@ -1,0 +1,346 @@
+/**
+ * Settings > Map > Imagery provider: the dropdown (with "Add provider..."),
+ * the selected provider's panel, the preset picker, and each provider's own
+ * cache settings. Driven through a stateful harness, so every edit lands in
+ * the draft and renders back, as in the Settings dialog.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
+
+vi.mock('../../../utils/ipc', () => ({
+  invokeIpc: vi.fn(),
+  getErrorMessage: (e: unknown) => String(e),
+}));
+vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
+
+import '../../../i18n';
+import { invokeIpc } from '../../../utils/ipc';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { ImageryProviders, ADD_PROVIDER_OPTION } from './ImageryProviders';
+import { heldBy } from './ProviderCache';
+import { resetImageryPresets } from '../../../hooks/useImageryPresets';
+import { defaultConfig, type AppConfig } from '../../../types/config';
+import { blankCustomProvider } from '../../../utils/mapProviders';
+import { esriPresetEntry } from '../../../test/esriPresetEntry';
+import type { CustomTileProviderConfig, ImageryPresetInfo, TileProviderInfo } from '../../../types/tile';
+
+function builtin(name: string, label: string, patch: Partial<TileProviderInfo> = {}): TileProviderInfo {
+  return {
+    name,
+    display_label: label,
+    attribution: `(c) ${label}`,
+    attribution_links: [],
+    attribution_logo: null,
+    attribution_notice: null,
+    attribution_url: null,
+    tile_size: 256,
+    min_zoom: 0,
+    max_zoom: 19,
+    content_type_hint: 'image/jpeg',
+    custom: false,
+    available: true,
+    problem: null,
+    service: name,
+    cache_enabled: true,
+    cache_header_bound: false,
+    cache_limit_days: 30,
+    ...patch,
+  };
+}
+
+const MAPBOX = builtin('mapbox', 'Mapbox Satellite');
+const TOMTOM_NO_KEY = builtin('tomtom', 'TomTom Satellite', {
+  available: false,
+  problem: 'no_token',
+  cache_header_bound: true,
+  cache_limit_days: 365,
+});
+
+function preset(id: string, name: string, days: number, headerBound: boolean): ImageryPresetInfo {
+  return {
+    id,
+    name,
+    endpoint: `https://api.${id}.example.invalid`,
+    cache_header_bound: headerBound,
+    cache_limit_days: days,
+    terms_url: `https://${id}.example.invalid/terms`,
+    key_url: `https://${id}.example.invalid/keys`,
+    template: {
+      ...esriPresetEntry(''),
+      preset: id,
+      name: `${name} Satellite`,
+      api_key: '',
+      url_template: `https://api.${id}.example.invalid/{z}/{x}/{y}`,
+    },
+  };
+}
+
+const PRESETS = [preset('tomtom', 'TomTom', 365, true), preset('esri', 'Esri', 365, true), preset('mapbox', 'Mapbox', 30, false)];
+
+let stats: { total_tiles: bigint; total_bytes: bigint; providers: Record<string, { tiles: bigint; bytes: bigint }> };
+
+function mockBackend() {
+  vi.mocked(invokeIpc).mockImplementation(async (cmd: string) => {
+    if (cmd === 'get_imagery_presets') return PRESETS;
+    if (cmd === 'get_cache_stats') return stats;
+    if (cmd === 'clear_tile_cache') return undefined;
+    throw new Error(`unexpected ${cmd}`);
+  });
+}
+
+let latest: AppConfig;
+
+function Harness({ initial, builtins }: { initial: AppConfig; builtins: TileProviderInfo[] | null }) {
+  const [config, setConfig] = useState(initial);
+  latest = config;
+  return (
+    <ImageryProviders
+      config={config}
+      onChange={(patch) => setConfig((c) => ({ ...c, ...patch }) as AppConfig)}
+      changedFields={new Set()}
+      builtins={builtins}
+    />
+  );
+}
+
+function renderProviders(map: Partial<AppConfig['map']> = {}, builtins: TileProviderInfo[] | null = [MAPBOX, TOMTOM_NO_KEY]) {
+  const initial = { ...defaultConfig, map: { ...defaultConfig.map, ...map } } as AppConfig;
+  return render(<Harness initial={initial} builtins={builtins} />);
+}
+
+async function choose(value: string) {
+  fireEvent.click(screen.getByTestId('select-satellite-provider'));
+  fireEvent.click(await screen.findByTestId(`select-satellite-provider-option-${encodeURIComponent(value)}`));
+}
+
+function endpoint(patch: Partial<CustomTileProviderConfig> = {}): CustomTileProviderConfig {
+  return {
+    ...blankCustomProvider('custom-0a1b2c3d'),
+    name: 'Orthophotos',
+    url_template: 'https://tiles.example.invalid/{z}/{x}/{y}.jpg',
+    ...patch,
+  };
+}
+
+beforeEach(() => {
+  resetImageryPresets();
+  vi.mocked(invokeIpc).mockReset();
+  vi.mocked(openUrl).mockClear();
+  stats = { total_tiles: 0n, total_bytes: 0n, providers: {} };
+  mockBackend();
+  // jsdom does not implement scrollIntoView; Select calls it on open.
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+describe('ImageryProviders', () => {
+  it('shows the selected provider with its icon, and its settings below', async () => {
+    renderProviders();
+    const trigger = screen.getByTestId('select-satellite-provider');
+    expect(within(trigger).getByTestId('provider-icon-mapbox')).toBeInTheDocument();
+    const panel = screen.getByTestId('map-provider-panel-mapbox');
+    expect(panel).toHaveTextContent('Included with Stalagmight');
+    expect(await within(panel).findByTestId('map-provider-cache-policy')).toHaveTextContent('up to 30 days');
+  });
+
+  it('lists every provider with an icon, and Add provider last', async () => {
+    renderProviders({ custom_providers: [endpoint()] });
+    fireEvent.click(screen.getByTestId('select-satellite-provider'));
+    const options = await screen.findAllByRole('option');
+    expect(options.map((o) => o.getAttribute('data-value'))).toEqual(['mapbox', 'tomtom', 'custom-0a1b2c3d', ADD_PROVIDER_OPTION]);
+    expect(within(options[1]!).getByTestId('provider-icon-tomtom')).toBeInTheDocument();
+    expect(within(options[2]!).getByTestId('provider-icon-custom')).toBeInTheDocument();
+    expect(options[1]).toHaveTextContent('TomTom Satellite (unavailable)');
+  });
+
+  it('offers to add an unavailable built-in with your own key', async () => {
+    renderProviders();
+    await choose('tomtom');
+    const panel = screen.getByTestId('map-provider-panel-tomtom');
+    expect(within(panel).getByTestId('map-provider-unavailable')).toHaveTextContent('no TomTom key');
+    fireEvent.click(await within(panel).findByTestId('map-provider-add-own-key'));
+    const added = latest.map.custom_providers.at(-1)!;
+    expect(added.preset).toBe('tomtom');
+    expect(added.id).toMatch(/^custom-[0-9a-f]{8}$/);
+    expect(latest.map.satellite_provider).toBe(added.id);
+    expect(screen.getByTestId(`map-provider-panel-${added.id}`)).toHaveTextContent('TomTom, with your own key');
+  });
+
+  it('adds a preset from the picker: only its name and key are editable', async () => {
+    renderProviders();
+    await choose(ADD_PROVIDER_OPTION);
+    const dialog = await screen.findByTestId('map-provider-add-dialog');
+    expect(within(dialog).getAllByRole('button').map((b) => b.getAttribute('data-testid'))).toEqual(
+      expect.arrayContaining(['map-provider-preset-tomtom', 'map-provider-preset-esri', 'map-provider-preset-mapbox', 'map-provider-preset-custom']),
+    );
+    fireEvent.click(within(dialog).getByTestId('map-provider-preset-esri'));
+    expect(screen.queryByTestId('map-provider-add-dialog')).toBeNull();
+    expect(screen.queryByTestId('map-provider-url')).toBeNull();
+    expect(screen.getByTestId('map-provider-preset-endpoint')).toHaveTextContent('api.esri.example.invalid');
+    expect(screen.getByTestId('map-provider-next-step')).toHaveTextContent('Enter the API key.');
+    expect(screen.getByTestId('map-provider-test')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('map-provider-key'), { target: { value: '<your_api_key_here>' } });
+    expect(screen.getByTestId('map-provider-test')).toBeEnabled();
+    expect(latest.map.custom_providers.at(-1)!.api_key).toBe('<your_api_key_here>');
+    fireEvent.click(screen.getByTestId('map-provider-key-link'));
+    expect(openUrl).toHaveBeenCalledWith('https://esri.example.invalid/keys');
+  });
+
+  it('adds a custom endpoint with the full form', async () => {
+    renderProviders();
+    await choose(ADD_PROVIDER_OPTION);
+    fireEvent.click(await screen.findByTestId('map-provider-preset-custom'));
+    expect(screen.getByTestId('map-provider-url')).toBeInTheDocument();
+    expect(latest.map.custom_providers.at(-1)!.preset ?? null).toBeNull();
+    fireEvent.change(screen.getByTestId('map-provider-url'), { target: { value: 'https://t.example.invalid/{z}/{x}' } });
+    // The first thing missing is the name, which has not been typed yet.
+    expect(screen.getByTestId('map-provider-next-step')).toHaveTextContent('Give the provider a name.');
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.change(screen.getByTestId('map-provider-name'), { target: { value: 'Orthophotos' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('{z}, {x} and {y}');
+    expect(screen.queryByTestId('map-provider-next-step')).toBeNull();
+  });
+
+  it('keeps a typed zoom until the box is left, then clamps it', async () => {
+    const user = userEvent.setup();
+    renderProviders({ custom_providers: [endpoint({ min_zoom: 5 })], satellite_provider: 'custom-0a1b2c3d' });
+    const max = screen.getByTestId('map-provider-max-zoom');
+    await user.clear(max);
+    await user.type(max, '18');
+    expect(max).toHaveValue(18);
+    await user.tab();
+    const min = screen.getByTestId('map-provider-min-zoom');
+    await user.clear(min);
+    await user.type(min, '30');
+    await user.tab();
+    expect(min).toHaveValue(18);
+    expect(latest.map.custom_providers[0]).toEqual(expect.objectContaining({ min_zoom: 18, max_zoom: 18 }));
+  });
+
+  it('warns about a key typed into the URL and about http, without blocking Test', () => {
+    renderProviders({
+      custom_providers: [endpoint({ url_template: 'https://tiles.example.invalid/{z}/{x}/{y}.jpg?token=<your_token_here>' })],
+      satellite_provider: 'custom-0a1b2c3d',
+    });
+    expect(screen.getAllByTestId('map-provider-url-warning').map((w) => w.textContent)).toEqual([
+      expect.stringContaining('Move it to the API key field'),
+    ]);
+    fireEvent.change(screen.getByTestId('map-provider-url'), {
+      target: { value: 'http://tiles.example.invalid/{z}/{x}/{y}.jpg?token={api_key}' },
+    });
+    fireEvent.change(screen.getByTestId('map-provider-key'), { target: { value: '<your_token_here>' } });
+    expect(screen.getAllByTestId('map-provider-url-warning').map((w) => w.textContent)).toEqual([
+      expect.stringContaining('sent unencrypted'),
+    ]);
+    expect(screen.getByTestId('map-provider-test')).toBeEnabled();
+  });
+
+  it('says where it tested, and drops a result the entry has moved past', async () => {
+    renderProviders({ custom_providers: [endpoint()], satellite_provider: 'custom-0a1b2c3d' });
+    vi.mocked(invokeIpc).mockImplementation(async (cmd: string) => {
+      if (cmd === 'test_tile_provider') return { ok: false, code: 'denied', status: 401, z: 15, x: 1, y: 2, image: null, content_type: null };
+      if (cmd === 'get_imagery_presets') return PRESETS;
+      return stats;
+    });
+    fireEvent.click(screen.getByTestId('map-provider-test'));
+    expect(await screen.findByTestId('map-provider-test-result')).toHaveTextContent(
+      `Tested one tile at zoom 15, over ${defaultConfig.map.satellite_gps_origin.latitude.toFixed(4)}`,
+    );
+    fireEvent.change(screen.getByTestId('map-provider-name'), { target: { value: 'Renamed' } });
+    expect(screen.queryByTestId('map-provider-test-result')).toBeNull();
+  });
+
+  it('does not make a preview for a Test that answers after the panel went', async () => {
+    let answer: (value: unknown) => void = () => {};
+    const createObjectURL = vi.fn(() => 'blob:preview');
+    Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() });
+    const { unmount } = renderProviders({ custom_providers: [endpoint()], satellite_provider: 'custom-0a1b2c3d' });
+    vi.mocked(invokeIpc).mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    fireEvent.click(screen.getByTestId('map-provider-test'));
+    unmount();
+    await act(async () => {
+      answer({ ok: true, code: 'ok', status: 200, z: 15, x: 1, y: 2, image: [1, 2, 3], content_type: 'image/png' });
+    });
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("lets a preset's cache be lowered but not raised past its terms", async () => {
+    const user = userEvent.setup();
+    const mapbox = { ...PRESETS[2]!.template, id: 'custom-0a1b2c3d', api_key: '<your_api_key_here>' };
+    renderProviders({ custom_providers: [mapbox], satellite_provider: mapbox.id });
+    // Not offered until the preset's limit is known.
+    expect(screen.queryByTestId('map-provider-cache-days')).toBeNull();
+    const days = await screen.findByTestId('map-provider-cache-days');
+    expect(days).toHaveValue(30);
+    await user.clear(days);
+    await user.type(days, '90');
+    await user.tab();
+    expect(days).toHaveValue(30);
+    expect(latest.map.custom_providers[0]!.cache_ttl_days ?? null).toBeNull();
+    await user.clear(days);
+    await user.type(days, '7');
+    await user.tab();
+    expect(latest.map.custom_providers[0]!.cache_ttl_days).toBe(7);
+  });
+
+  it("turns a provider's caching off, and says its tiles go on Save", async () => {
+    stats = { total_tiles: 3n, total_bytes: 3072n, providers: { 'custom-0a1b2c3d@1234abcd': { tiles: 3n, bytes: 3072n }, mapbox: { tiles: 9n, bytes: 1n } } };
+    renderProviders({ custom_providers: [endpoint()], satellite_provider: 'custom-0a1b2c3d' });
+    expect(await screen.findByTestId('map-provider-cache-held')).toHaveTextContent('Holds 3 tiles (3.0 KB).');
+    fireEvent.click(screen.getByTestId('map-provider-cache-enabled'));
+    expect(latest.map.custom_providers[0]!.cache_enabled).toBe(false);
+    expect(screen.getByTestId('map-provider-cache-disabled')).toBeInTheDocument();
+    expect(screen.queryByTestId('map-provider-cache-days')).toBeNull();
+    expect(screen.getByTestId('map-provider-cache')).toHaveTextContent('deleted when you click Save');
+  });
+
+  it("clears one provider's tiles, logging a custom one only as custom", async () => {
+    stats = { total_tiles: 2n, total_bytes: 2048n, providers: { 'custom-0a1b2c3d@1234abcd': { tiles: 2n, bytes: 2048n } } };
+    renderProviders({ custom_providers: [endpoint()], satellite_provider: 'custom-0a1b2c3d' });
+    const clear = await screen.findByTestId('map-provider-cache-clear');
+    await waitFor(() => expect(clear).toBeEnabled());
+    fireEvent.click(clear);
+    await waitFor(() =>
+      expect(invokeIpc).toHaveBeenCalledWith(
+        'clear_tile_cache',
+        { provider: 'custom-0a1b2c3d' },
+        expect.objectContaining({ fields: { provider: 'custom' } }),
+      ),
+    );
+  });
+
+  it('removes a provider and falls back to the default', async () => {
+    renderProviders({ custom_providers: [endpoint()], satellite_provider: 'custom-0a1b2c3d' });
+    fireEvent.click(screen.getByTestId('map-provider-remove'));
+    expect(latest.map.custom_providers).toEqual([]);
+    expect(latest.map.satellite_provider).toBe('mapbox');
+    expect(screen.getByTestId('map-provider-panel-mapbox')).toBeInTheDocument();
+  });
+
+  it('says the whole cache is off rather than offering per-provider days', async () => {
+    const initial = {
+      ...defaultConfig,
+      cache: { ...defaultConfig.cache, tile_cache_enabled: false },
+      map: { ...defaultConfig.map, custom_providers: [endpoint()], satellite_provider: 'custom-0a1b2c3d' },
+    } as AppConfig;
+    render(<Harness initial={initial} builtins={[MAPBOX]} />);
+    expect(await screen.findByTestId('map-provider-cache-off')).toBeInTheDocument();
+    expect(screen.getByTestId('map-provider-cache-enabled')).toHaveAttribute('aria-disabled', 'true');
+  });
+});
+
+describe('heldBy', () => {
+  it("sums a provider's namespaces and no one else's", () => {
+    const providers = {
+      tomtom: { tiles: 4n, bytes: 40n },
+      'custom-a@00000001': { tiles: 1n, bytes: 10n },
+      'custom-a@00000002': { tiles: 2n, bytes: 20n },
+      'custom-ab@00000001': { tiles: 8n, bytes: 80n },
+    };
+    const all = { total_tiles: 15n, total_bytes: 150n, providers };
+    expect(heldBy(all, 'custom-a')).toEqual({ tiles: 3, bytes: 30 });
+    expect(heldBy(all, 'tomtom')).toEqual({ tiles: 4, bytes: 40 });
+    expect(heldBy(all, 'mapbox')).toEqual({ tiles: 0, bytes: 0 });
+  });
+});

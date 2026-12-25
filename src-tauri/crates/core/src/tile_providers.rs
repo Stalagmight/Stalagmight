@@ -355,16 +355,8 @@ pub struct ImageryPresetInfo {
     pub id: String,
     /// The service's name ("TomTom").
     pub name: String,
-    /// The imagery product's name, the new entry's default name.
-    pub display_label: String,
     /// `scheme://host` of its tile endpoint.
     pub endpoint: String,
-    pub tile_size: u32,
-    pub min_zoom: u32,
-    pub max_zoom: u32,
-    /// The credit its imagery is drawn with (the offline fallback, where it is
-    /// read live).
-    pub attribution: String,
     /// `true` when a tile is kept only while its response's `max-age` lasts.
     pub cache_header_bound: bool,
     /// The most days its tiles may be kept.
@@ -373,6 +365,9 @@ pub struct ImageryPresetInfo {
     pub terms_url: String,
     /// Where to get a key.
     pub key_url: String,
+    /// A new entry for it, as a save would store it, with an empty `id` and
+    /// key: the form mints the one and the user types the other.
+    pub template: CustomTileProviderConfig,
 }
 
 /// Every known service, for the Add provider dialog.
@@ -382,16 +377,28 @@ pub fn imagery_presets() -> Vec<ImageryPresetInfo> {
         .map(|s| ImageryPresetInfo {
             id: s.id.to_string(),
             name: s.name.to_string(),
-            display_label: s.display_label.to_string(),
             endpoint: origin_of(s.url_template).unwrap_or_default(),
-            tile_size: s.tile_size,
-            min_zoom: s.min_zoom,
-            max_zoom: s.max_zoom,
-            attribution: s.attribution.to_string(),
             cache_header_bound: s.cache_limit.header_bound(),
             cache_limit_days: s.cache_limit.max_days(),
             terms_url: s.terms_url.to_string(),
             key_url: s.key_url.to_string(),
+            template: CustomTileProviderConfig {
+                id: String::new(),
+                name: s.display_label.to_string(),
+                url_template: s.url_template.to_string(),
+                api_key: String::new(),
+                attribution: s.attribution.to_string(),
+                tile_size: s.tile_size,
+                min_zoom: s.min_zoom,
+                max_zoom: s.max_zoom,
+                attribution_notice: s.attribution_notice.map(str::to_string),
+                attribution_url: s.attribution_url.map(str::to_string),
+                service_info_url: s.service_info_url.map(str::to_string),
+                tilemap_url_template: s.tilemap_url_template.map(str::to_string),
+                preset: Some(s.id.to_string()),
+                cache_enabled: true,
+                cache_ttl_days: None,
+            },
         })
         .collect()
 }
@@ -867,7 +874,7 @@ mod tests {
     }
 
     #[test]
-    fn the_presets_carry_no_key_and_name_their_hosts() {
+    fn a_presets_template_is_what_a_save_would_store() {
         let presets = imagery_presets();
         let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["tomtom", "esri", "mapbox"]);
@@ -875,9 +882,16 @@ mod tests {
         assert_eq!(esri.endpoint, "https://ibasemaps-api.arcgis.com");
         assert!(esri.cache_header_bound);
         assert_eq!(presets[2].cache_limit_days, 30);
-        let json = serde_json::to_string(&presets).unwrap();
-        assert!(!json.contains("{api_key}"));
-        assert!(!json.contains("url_template"));
+        for preset in presets {
+            assert!(preset.template.api_key.is_empty());
+            let mut saved = preset.template.clone();
+            saved.id = "custom-a1".to_string();
+            let mut list = vec![saved.clone()];
+            crate::config::normalize_custom_providers(&mut list);
+            // The frontend draws and fingerprints the draft from these fields,
+            // so they must already be what normalisation writes.
+            assert_eq!(list[0], saved, "{}", preset.id);
+        }
     }
 
     #[test]

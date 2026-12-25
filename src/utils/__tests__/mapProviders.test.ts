@@ -11,13 +11,16 @@ import {
   hasInlineCredential,
   isHttpUrl,
   newCustomProviderId,
-  PROVIDER_TEMPLATES,
+  presetProvider,
+  providerCacheDays,
+  providerCacheLimit,
   providerHost,
   sendsKeyInClear,
   tileRevision,
 } from '../mapProviders';
 import { resolveSatelliteImagery } from '../../hooks/useSatelliteImagery';
-import type { CustomTileProviderConfig, TileProviderInfo } from '../../types/tile';
+import type { CustomTileProviderConfig, ImageryPresetInfo, TileProviderInfo } from '../../types/tile';
+import { esriPresetEntry } from '../../test/esriPresetEntry';
 
 function entry(patch: Partial<CustomTileProviderConfig> = {}): CustomTileProviderConfig {
   return {
@@ -43,7 +46,25 @@ const MAPBOX_INFO: TileProviderInfo = {
   custom: false,
   available: true,
   problem: null,
+  service: 'mapbox',
+  cache_enabled: true,
+  cache_header_bound: false,
+  cache_limit_days: 30,
 };
+
+function preset(id: string, days: number, headerBound: boolean): ImageryPresetInfo {
+  const template = { ...esriPresetEntry(''), preset: id, api_key: '' };
+  return {
+    id,
+    name: id,
+    endpoint: 'https://ibasemaps-api.arcgis.com',
+    cache_header_bound: headerBound,
+    cache_limit_days: days,
+    terms_url: 'https://example.com/terms',
+    key_url: 'https://example.com/key',
+    template,
+  };
+}
 
 describe('customProviderProblem', () => {
   it('accepts a complete entry', () => {
@@ -117,11 +138,37 @@ describe('helpers', () => {
     expect(sendsKeyInClear(entry({ url_template: http.replace('http:', 'https:'), api_key: '<your_api_key_here>' }))).toBe(false);
   });
 
-  it('offers the Esri World Imagery template behind a license confirmation', () => {
-    const esri = PROVIDER_TEMPLATES.find((t) => t.id === 'esri-world-imagery');
-    expect(esri?.licensor).toBe('Esri');
-    expect(esri && customProviderProblem({ ...esri.fields, id: 'custom-00000000' })).toBeNull();
-    expect(PROVIDER_TEMPLATES.find((t) => t.id === 'blank')?.licensor).toBeNull();
+  it('needs a key for a preset even when its URL has no placeholder', () => {
+    const tomtom = entry({ preset: 'tomtom', url_template: 'https://api.tomtom.com/maps/{z}/{x}/{y}?apiVersion=2' });
+    expect(customProviderProblem(tomtom)).toBe('missing_key');
+    expect(customProviderProblem({ ...tomtom, api_key: '<your_api_key_here>' })).toBeNull();
+  });
+
+  it("starts a preset entry from the service's template with the minted id", () => {
+    const added = presetProvider(preset('esri', 365, true), 'custom-0a1b2c3d');
+    expect(added.id).toBe('custom-0a1b2c3d');
+    expect(added.preset).toBe('esri');
+    expect(added.api_key).toBe('');
+    expect(customProviderProblem(added)).toBe('missing_key');
+  });
+});
+
+describe('provider cache retention', () => {
+  const presets = [preset('mapbox', 30, false), preset('tomtom', 365, true)];
+
+  it("takes a preset's limit, and the global days for a custom endpoint", () => {
+    const mapbox = entry({ preset: 'mapbox' });
+    const limit = providerCacheLimit(mapbox, presets);
+    expect(limit).toEqual({ days: 30, headerBound: false });
+    expect(providerCacheDays(mapbox, limit, 7)).toBe(30);
+    expect(providerCacheDays({ ...mapbox, cache_ttl_days: 5 }, limit, 7)).toBe(5);
+    expect(providerCacheDays({ ...mapbox, cache_ttl_days: 90 }, limit, 7)).toBe(30);
+
+    const endpoint = entry();
+    const open = providerCacheLimit(endpoint, presets);
+    expect(open).toEqual({ days: 365, headerBound: false });
+    expect(providerCacheDays(endpoint, open, 7)).toBe(7);
+    expect(providerCacheLimit(entry({ preset: 'tomtom' }), presets).headerBound).toBe(true);
   });
 });
 
