@@ -247,6 +247,21 @@ declutter, decimate, dim and hide with their geometry exactly like the IDs.
 Showing or hiding the current text is the usual uniform flip; switching between
 IDs and names is a rebuild, because the text lives in the glyph quads.
 
+**One station comment per junction.** On the station graph a junction is one
+station whose slots share a `StationId` and comment, so `buildLabelDescriptors`
+emits ONE `STATION_COMMENT` per merge group (via `labelMergeGroups.ts`, elected
+independently of `STATION_LABEL` and `namesMode` so unnamed junctions in Station
+Names mode still deduplicate, and skipping `loop_end` slots). Its virtual-shot
+flags merge across visible members like `STATION_LABEL`, and `stationGroup` /
+`stationId` carry the group identity so `labelController.ts` hides that single
+comment during `move_comment` pickup from any member slot or archived loop end
+(and during any member or line drag). In `move_comment` tint mode,
+`labelTessellate.ts`, `colorResolvers.ts`, and `interactOverlayFeatures.ts` all
+derive the palette key from the junction's cached canonical full-graph
+representative (`canonicalStationCommentReps`), keeping bulk dots, hovered or
+selected overlay dots, and comment labels colour-matched across line draw
+orders, selection raising, loop ends, and Section toggles.
+
 ## Hit-testing
 
 MapLibre returns nothing from a custom layer, so `queryRenderedFeatures` is not

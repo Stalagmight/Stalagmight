@@ -21,6 +21,7 @@ import {
 } from '../displayColor';
 import { GAS_FAR } from '../../../../utils/gasReach';
 import { packCssColor, type Rgba8 } from './colorPack';
+import { canonicalStationCommentReps, commentOwnerKeyForStation } from './labelMergeGroups';
 import { makeOverlayColor } from './overlayColor';
 
 export interface ColorResolvers {
@@ -74,7 +75,14 @@ export function makeColorResolvers(
   // in its deterministic palette color; everything else keeps its base color.
   // Mirrors the stock `coalesce(['get','commentColor'], base)`; the tint yields
   // to an active overlay (checked first) exactly as `shotsLineColor` does.
+  // For junctions and loop ends, every slot of the shared station resolves to
+  // the canonical representative's owner key so the dot colour matches the single
+  // emitted comment label regardless of line draw order or hidden Sections.
   const commentTint = colorCtx.commentTint === true;
+  const stationCommentReps =
+    commentTint && surveyData.stationComments.size > 0
+      ? canonicalStationCommentReps(surveyData)
+      : null;
 
   // Plan-mode idle tint (#395 revision): every shot/station paints the gas
   // ramp's flat far color while there is no origin (and hence no `overlay`) yet.
@@ -117,7 +125,7 @@ export function makeColorResolvers(
     }
     if (planIdleColor) return planIdleColor;
     if (commentTint && surveyData.stationComments.get(g)) {
-      return pack(commentColorForKey(`${lineId}:st${surveyData.stationIndices[g]!}`));
+      return pack(commentColorForKey(commentOwnerKeyForStation(surveyData, g, stationCommentReps)));
     }
     const lineColor = lineById.get(lineId)?.color ?? stationDefault;
     return pack(resolveStationDisplayColor(surveyData, lineColor, g, colorCtx));

@@ -1,7 +1,16 @@
 import type { SurveyData } from '../../../types/survey-data';
 import { shotKindFromFlags } from '../../../types/survey-data';
 import { SHOT_ALPHA_BY_KIND, SHOT_ALPHA_DIMMED, GAS_DIM_ALPHA } from './customRender/shaders';
-import { resolveShotDisplayColor, resolveStationDisplayColor, type DisplayColorContext } from './displayColor';
+import {
+  commentColorForKey,
+  resolveShotDisplayColor,
+  resolveStationDisplayColor,
+  type DisplayColorContext,
+} from './displayColor';
+import {
+  canonicalStationCommentReps,
+  commentOwnerKeyForStation,
+} from './customRender/labelMergeGroups';
 import { SurveyGeometryIndex, isKindVisible, type VisibleKinds } from './geometryIndex';
 import { offsetOverlayPoint, offsetOverlayShot, type MovingEnd, type Projector } from './dragPreviewSource';
 import type { DistanceFeatureState } from '../../../utils/distanceGradient';
@@ -60,16 +69,21 @@ export function shotOverlayFeature(
   // its line color while there is no gas field yet - it paints the SAME flat
   // far color + dim alpha the bulk geometry does.
   const idleActive = deps.isPlanIdleActive;
+  const overlayOwnsColor = deps.distanceMode || deps.gasReachMode;
   const color = measured
     ? deps.measureTintColor
     : idleActive
       ? GAS_FAR
-      : resolveShotDisplayColor(
-          deps.cachedSurveyData,
-          line?.color ?? deps.themeColors.stationDefault,
-          geo.globalIdx,
-          deps.displayColorContext,
-        );
+      : !overlayOwnsColor &&
+          deps.displayColorContext.commentTint &&
+          deps.cachedSurveyData.shotComments.get(geo.globalIdx)
+        ? commentColorForKey(`${lineId}:s${shotId}`)
+        : resolveShotDisplayColor(
+            deps.cachedSurveyData,
+            line?.color ?? deps.themeColors.stationDefault,
+            geo.globalIdx,
+            deps.displayColorContext,
+          );
   // Per-kind, from the same table the shader is generated from (#27):
   // `geo.isReference` is "any virtual kind", so a flat 0.5 here drew a
   // hovered/selected reference tie brighter than its own base geometry.
@@ -140,16 +154,25 @@ export function stationOverlayFeature(
   // Plan-mode idle tint (#395 revision): see shotOverlayFeature - same flat far
   // color + dim alpha instead of line color while there is no gas field yet.
   const idleActive = deps.isPlanIdleActive;
+  const overlayOwnsColor = deps.distanceMode || deps.gasReachMode;
   const color = measured
     ? deps.measureTintColor
     : idleActive
       ? GAS_FAR
-      : resolveStationDisplayColor(
-          deps.cachedSurveyData,
-          line?.color ?? deps.themeColors.stationDefault,
-          g,
-          ctx,
-        );
+      : !overlayOwnsColor && ctx.commentTint && deps.cachedSurveyData.stationComments.get(g)
+        ? commentColorForKey(
+            commentOwnerKeyForStation(
+              deps.cachedSurveyData,
+              g,
+              canonicalStationCommentReps(deps.cachedSurveyData),
+            ),
+          )
+        : resolveStationDisplayColor(
+            deps.cachedSurveyData,
+            line?.color ?? deps.themeColors.stationDefault,
+            g,
+            ctx,
+          );
   const properties: Record<string, unknown> = {
     kind: 'station',
     color,

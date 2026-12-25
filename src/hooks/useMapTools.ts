@@ -22,7 +22,8 @@ import { projectParamOnSegment } from '../components/Map/surveyLayer/hitTest';
 import { TOAST_KEYS } from '../utils/toastKeys';
 import { projectIdentityKey } from '../utils/projectIdentity';
 import { findLineById, findStation } from '../utils/findStation';
-import { surveyDataOfStationArray } from '../types/survey-index';
+import { findStationGlobalIndex, surveyDataOfStationArray } from '../types/survey-index';
+import { shownStationIdAt } from '../components/Map/surveyLayer/customRender/labelMergeGroups';
 import { editNeedsOwnerPrompt } from '../components/Dialogs/ShownIdentityPrompt';
 
 /**
@@ -617,6 +618,36 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
               setMoveCommentSource({ type: 'station', stationRef: ref, comment, screenPos });
             });
           } else {
+            // Second click on the SAME station (including another slot of the
+            // same junction or an archived loop end showing that station): put
+            // the comment back down instead of opening a self-swap dialog.
+            if (moveCommentSource.type === 'station' && moveCommentSource.stationRef) {
+              const srcRef = moveCommentSource.stationRef;
+              let sameStation =
+                srcRef.line_id === ref.line_id && srcRef.station_index === ref.station_index;
+              if (!sameStation) {
+                const soa = surveyDataOfStationArray(stations);
+                let srcId: number | undefined;
+                let dstId: number | undefined;
+                if (soa) {
+                  const srcG = findStationGlobalIndex(soa, srcRef.line_id, srcRef.station_index);
+                  const dstG = findStationGlobalIndex(soa, ref.line_id, ref.station_index);
+                  srcId = srcG !== null ? shownStationIdAt(soa, srcG) : undefined;
+                  dstId = dstG !== null ? shownStationIdAt(soa, dstG) : undefined;
+                } else {
+                  const srcStation = findStation(stations, srcRef.line_id, srcRef.station_index);
+                  srcId = srcStation?.shown?.id ?? srcStation?.id;
+                  dstId = mcStation?.shown?.id ?? mcStation?.id;
+                }
+                if (srcId !== undefined && dstId !== undefined && srcId === dstId) {
+                  sameStation = true;
+                }
+              }
+              if (sameStation) {
+                useUIStore.getState().clearMoveCommentSource();
+                break;
+              }
+            }
             // Second click: target - use atomic move_comment IPC
             const targetComment = mcStation?.comment ?? '';
             await askFirst(async () => {
@@ -804,6 +835,16 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
             setSelection({ type: 'shot', lineId, shotId });
             setMoveCommentSource({ type: 'shot', lineId, shotId, comment: mcShot.comment, screenPos: { x: mouseEvent.clientX, y: mouseEvent.clientY } });
           } else {
+            // Second click on the same shot: put the comment back down instead
+            // of opening a self-swap dialog.
+            if (
+              moveCommentSource.type === 'shot' &&
+              moveCommentSource.lineId === lineId &&
+              moveCommentSource.shotId === shotId
+            ) {
+              clearMoveCommentSource();
+              break;
+            }
             // Second click: target - use atomic move_comment IPC
             const targetComment = mcShot?.comment ?? '';
             if (targetComment) {

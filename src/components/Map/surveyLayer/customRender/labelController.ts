@@ -50,6 +50,7 @@
 import type { Map as MaplibreMap } from 'maplibre-gl';
 import type { GpsOrigin, DecimalPrecision } from '../../../../types/config';
 import type { SurveyData } from '../../../../types/survey-data';
+import { findStationGlobalIndex } from '../../../../types/survey-index';
 import type { MapThemeColors } from '../../../../utils/themeColors';
 import { debugLog } from '../../../../utils/debugLog';
 import { FEATURE_ID_STRIDE } from '../../../../utils/ids';
@@ -66,6 +67,7 @@ import {
   type LabelDescriptor,
   type ViewportRel,
 } from './labelTessellate';
+import { shownStationIdAt } from './labelMergeGroups';
 import { shapedExtent, ShapeCache, type ExtentEm, type ShapedLabel } from './labelLayout';
 import {
   computeRevealZooms,
@@ -191,6 +193,14 @@ export interface HiddenComment {
   type: 'station' | 'shot';
   lineId: number;
   id: number;
+}
+
+/** Resolved station identity for a station-type {@link HiddenComment}, computed
+ *  once per build / flags-only refresh so pickup from ANY slot of a junction
+ *  (or from an archived loop end) hides the station's single emitted comment. */
+interface ResolvedHiddenStation {
+  global: number | null;
+  stationId: number | undefined;
 }
 
 /** The padded viewport rect (anchor-relative mercator) used for the build set,
@@ -820,9 +830,10 @@ export class SurveyLabelController {
     this.lastBuiltWantFull = this.fullLabelsBuilt;
     this.lastReserved = reserved;
 
+    const hiddenStation = this.resolveHiddenStation(surveyData);
     const buffers = buildLabelBuffersFromShaped(
       descriptors, shaped,
-      (i) => this.labelFlagByte(descriptors[i]!),
+      (i) => this.labelFlagByte(descriptors[i]!, hiddenStation, surveyData),
       (i) => reveal[i]!,
     );
     debugLog('[customRender] label build', {
@@ -841,6 +852,17 @@ export class SurveyLabelController {
     return this.lastData;
   }
 
+  /** Resolve the picked-up station comment's global index + shown Station ID
+   *  once per build / flag refresh so `commentHideBitFor` stays O(1). */
+  private resolveHiddenStation(surveyData: SurveyData | null | undefined): ResolvedHiddenStation | null {
+    const hidden = this.hiddenComment;
+    if (hidden === null || hidden.type !== 'station') return null;
+    if (!surveyData) return { global: null, stationId: undefined };
+    const global = findStationGlobalIndex(surveyData, hidden.lineId, hidden.id);
+    const stationId = global !== null ? shownStationIdAt(surveyData, global) : undefined;
+    return { global, stationId };
+  }
+
   /**
    * The full per-label flag byte = STATIC bits (FIRST_IN_LINE / REFERENCE /
    * ALL_REFERENCE, from the descriptor) OR the dynamic interaction bits: DIM
@@ -850,28 +872,60 @@ export class SurveyLabelController {
    * versa. One place both the build emit and the flags-only refresh compute the
    * byte, so they never diverge.
    */
-  private labelFlagByte(desc: LabelDescriptor): number {
+  private labelFlagByte(
+    desc: LabelDescriptor,
+    hiddenStation: ResolvedHiddenStation | null,
+    surveyData: SurveyData | null | undefined,
+  ): number {
     let f = desc.flags;
     if (this.dimBitFor(desc)) f |= LABEL_FLAG.DIM;
-    if (this.dragBitFor(desc)) f |= LABEL_FLAG.DRAG_HIDE;
-    if (this.commentHideBitFor(desc)) f |= LABEL_FLAG.COMMENT_HIDE;
+    if (this.dragBitFor(desc, surveyData)) f |= LABEL_FLAG.DRAG_HIDE;
+    if (this.commentHideBitFor(desc, hiddenStation)) f |= LABEL_FLAG.COMMENT_HIDE;
     return f;
   }
 
   /**
    * Whether a label is the ONE comment picked up during move_comment
-   * (setHiddenComment), keyed on the SAME identity the deleted stock
-   * hidden-comment filter used: a station comment matches by `lineId` +
-   * `stationIndex`, a shot comment by `lineId` + `shotId`. Only comment kinds
-   * can match, so a station/shot LABEL sharing the anchor never hides. (C3)
+   * (setHiddenComment). Shot comments match by `lineId` + `shotId`. Station
+   * comments are shared across every slot of a junction (and shown through any
+   * archived loop end), so a station pickup matches the direct slot, any
+   * member in `desc.stationGroup`, or the resolved shown `StationId` (which
+   * also covers hidden-section representative handoffs and loop-end pickups).
+   * Only comment kinds can match, so a station/shot LABEL sharing the anchor
+   * never hides.
    */
-  private commentHideBitFor(desc: LabelDescriptor): boolean {
+  private commentHideBitFor(
+    desc: LabelDescriptor,
+    hiddenStation: ResolvedHiddenStation | null,
+  ): boolean {
     const hidden = this.hiddenComment;
-    if (hidden === null || desc.lineId !== hidden.lineId) return false;
-    if (hidden.type === 'station') {
-      return desc.kind === LABEL_KIND.STATION_COMMENT && desc.stationIndex === hidden.id;
+    if (hidden === null) return false;
+    if (hidden.type === 'shot') {
+      return (
+        desc.kind === LABEL_KIND.SHOT_COMMENT &&
+        desc.lineId === hidden.lineId &&
+        desc.shotId === hidden.id
+      );
     }
-    return desc.kind === LABEL_KIND.SHOT_COMMENT && desc.shotId === hidden.id;
+    if (desc.kind !== LABEL_KIND.STATION_COMMENT) return false;
+    if (desc.lineId === hidden.lineId && desc.stationIndex === hidden.id) return true;
+    if (
+      hiddenStation !== null &&
+      hiddenStation.global !== null &&
+      desc.stationGroup !== undefined &&
+      desc.stationGroup.includes(hiddenStation.global)
+    ) {
+      return true;
+    }
+    if (
+      hiddenStation !== null &&
+      hiddenStation.stationId !== undefined &&
+      desc.stationId !== undefined &&
+      desc.stationId === hiddenStation.stationId
+    ) {
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -948,7 +1002,7 @@ export class SurveyLabelController {
    * back to their lines). The name reappears at the new anchor on the
    * synchronous commit / cancel rebuild.
    */
-  private dragBitFor(desc: LabelDescriptor): boolean {
+  private dragBitFor(desc: LabelDescriptor, surveyData: SurveyData | null | undefined): boolean {
     const { lineIds, stationGlobalIndices, shotGlobalIndices, affectedLineIds } = this.hideState;
     const sid = desc.lineId;
     if (sid === undefined) return false;
@@ -957,12 +1011,21 @@ export class SurveyLabelController {
     if (lineIds?.has(sid) === true) return true;
     switch (desc.kind) {
       case LABEL_KIND.STATION_LABEL:
-        // A merge group draws one label: it hides when any member is dragged.
-        if (desc.stationGroup !== undefined && stationGlobalIndices) {
-          return desc.stationGroup.some((g) => stationGlobalIndices.has(g));
-        }
-        return desc.stationGlobal !== undefined && stationGlobalIndices?.has(desc.stationGlobal) === true;
       case LABEL_KIND.STATION_COMMENT:
+        // A merge group draws one label / one comment: it hides when any member
+        // (or any member's line during a whole-line drag) is dragged.
+        if (desc.stationGroup !== undefined) {
+          if (stationGlobalIndices && desc.stationGroup.some((g) => stationGlobalIndices.has(g))) {
+            return true;
+          }
+          if (
+            lineIds &&
+            surveyData &&
+            desc.stationGroup.some((g) => lineIds.has(surveyData.stationLineIds[g]!))
+          ) {
+            return true;
+          }
+        }
         return desc.stationGlobal !== undefined && stationGlobalIndices?.has(desc.stationGlobal) === true;
       case LABEL_KIND.SHOT_LABEL:
       case LABEL_KIND.SHOT_COMMENT:
@@ -995,7 +1058,11 @@ export class SurveyLabelController {
   private refreshFlags(): void {
     if (!this.active || !this.layer || !this.lastDescriptors || !this.lastShaped) return;
     const descriptors = this.lastDescriptors;
-    const flags = buildLabelFlags(this.lastShaped, (i) => this.labelFlagByte(descriptors[i]!));
+    const surveyData = this.pendingParams?.surveyData;
+    const hiddenStation = this.resolveHiddenStation(surveyData);
+    const flags = buildLabelFlags(this.lastShaped, (i) =>
+      this.labelFlagByte(descriptors[i]!, hiddenStation, surveyData),
+    );
     this.layer.updateFlags(flags);
     this.map.triggerRepaint?.();
   }
@@ -1051,15 +1118,32 @@ export class SurveyLabelController {
   }
 
   /** E2E / harness read-out of the emitted labels: kind, text, the zoom from
-   *  which each draws, and whether its kind is toggled on. Labels have no
+   *  which each draws, whether its kind is toggled on, whether it is currently
+   *  hidden by `move_comment` pickup, and its RGBA8 color. Labels have no
    *  MapLibre features, so this is the only way to assert what is drawn. */
-  snapshot(): { kind: LabelKind; text: string; revealZoom: number; kindVisible: boolean; score?: number }[] {
+  snapshot(): {
+    kind: LabelKind;
+    text: string;
+    revealZoom: number;
+    kindVisible: boolean;
+    commentHidden?: boolean;
+    color?: readonly [number, number, number, number];
+    score?: number;
+  }[] {
     const descriptors = this.lastDescriptors ?? [];
+    const surveyData = this.pendingParams?.surveyData;
+    const hiddenStation = this.resolveHiddenStation(surveyData);
     return descriptors.map((d, i) => ({
       kind: d.kind,
       text: d.text,
       revealZoom: this.lastReveal?.[i] ?? 0,
       kindVisible: this.kindVisible[d.kind] ?? false,
+      ...(d.kind === LABEL_KIND.STATION_COMMENT || d.kind === LABEL_KIND.SHOT_COMMENT
+        ? {
+            commentHidden: this.commentHideBitFor(d, hiddenStation),
+            color: d.color,
+          }
+        : {}),
       ...(d.score !== undefined ? { score: d.score } : {}),
     }));
   }
