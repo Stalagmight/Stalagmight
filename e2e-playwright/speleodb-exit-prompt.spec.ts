@@ -420,8 +420,9 @@ test.describe('Sign-out never strands a lock or un-uploaded work', () => {
     await expect(page.getByTestId('speleodb-signout-releasable')).toHaveCount(0);
     await expect(page.getByTestId('speleodb-signout-cancel')).toBeFocused();
 
-    await page.getByTestId('speleodb-signout-release-anyway-shared').click();
-    await expect(page.getByTestId('speleodb-signout-unclaimed-shared')).toHaveCount(0);
+    // Collected, not sent: Cancel must still be able to leave it held (#840 S5).
+    await page.getByTestId('speleodb-signout-release-anyway-shared').check();
+    expect(await calls(page, 'speleodb_release_lock')).toEqual([]);
     await page.getByTestId('speleodb-signout-go').click();
     await expect.poll(() => authResult(page)).toEqual({ ok: true });
     expect((await calls(page, 'speleodb_release_lock')).map((c) => c.args)).toEqual([{ projectId: 'shared' }]);
@@ -463,6 +464,82 @@ test.describe('Sign-out never strands a lock or un-uploaded work', () => {
     await expect.poll(() => authResult(page)).toEqual({ ok: true });
     const order = (await calls(page)).map((c) => c.cmd).filter((c) => ['speleodb_release_lock', 'speleodb_login'].includes(c));
     expect(order).toEqual(['speleodb_release_lock', 'speleodb_login']);
+  });
+});
+
+// #840 S5: a Cancel after the sign-out dialog used to keep the account but not its locks.
+test.describe('Cancel in the last question leaves the locks and the work', () => {
+  const ACTS = ['speleodb_done', 'save_project', 'close_project', 'speleodb_release_lock', 'speleodb_logout', 'speleodb_login'];
+  const acts = async (page: Page) => (await calls(page)).map((c) => c.cmd).filter((c) => ACTS.includes(c));
+
+  test.beforeEach(async ({ page }) => {
+    await setupMockedPage(page);
+    await createProject(page, 'Synthetic late cancel');
+    await seedLockedWithChanges(page);
+    await setIpcOverrides(page, {
+      speleodb_done: { kind: 'released' },
+      speleodb_list_projects: [summary('synthetic-open', ME), summary('b', ME)],
+      speleodb_local_project_states: { 'synthetic-open': { ...localState(true), is_open: true }, b: localState(false) },
+    });
+  });
+
+  /** The open project is clean for SpeleoDB, but the backend holds unsaved changes. */
+  async function backendOnlyChanges(page: Page): Promise<void> {
+    await page.evaluate(() => {
+      const s = (window as unknown as { __E2E_TEST__: { speleoStore: { getState: () => { link: object }; setState: (s: unknown) => void } } }).__E2E_TEST__.speleoStore;
+      s.setState({ link: { ...s.getState().link, hasUnpushedEdits: false } });
+    });
+    await setIpcOverrides(page, {
+      has_unsaved_changes: true,
+      speleodb_local_project_states: { 'synthetic-open': { ...localState(false), is_open: true }, b: localState(false) },
+    });
+  }
+
+  test('unsaved changes only the backend tracks: Cancel keeps every lock, then the retry runs once', async ({ page }) => {
+    await backendOnlyChanges(page);
+    await startAuthChange(page, { kind: 'logout' });
+    await page.getByTestId('speleodb-signout-go').click();
+    await expect(page.getByTestId('exit-confirm-dialog')).toBeVisible();
+    expect(await acts(page)).toEqual([]);
+    await page.getByTestId('exit-confirm-cancel').click();
+    await expect.poll(() => authResult(page)).toEqual({ ok: false, cancelled: true });
+    await expect(page.getByTestId('speleodb-signout-dialog')).toHaveCount(0);
+    expect(await acts(page)).toEqual([]);
+
+    await startAuthChange(page, { kind: 'logout' });
+    await page.getByTestId('speleodb-signout-go').click();
+    await page.getByTestId('exit-confirm-ok').click();
+    await expect.poll(() => authResult(page)).toEqual({ ok: true });
+    expect(await acts(page)).toEqual(['speleodb_release_lock', 'speleodb_release_lock', 'close_project', 'speleodb_logout']);
+  });
+
+  test('refused credentials on a switch ask nothing and release nothing', async ({ page }) => {
+    await setIpcOverrides(page, { speleodb_check_login: { __throw: 'Invalid credentials' } });
+    await startAuthChange(page, { kind: 'login', email: 'someone.else@example.com', password: '<your_password_here>', token: '', useToken: false });
+    await expect.poll(async () => (await authResult(page) as { ok?: boolean } | undefined)?.ok).toBe(false);
+    await expect(page.getByTestId('speleodb-signout-dialog')).toHaveCount(0);
+    expect(await acts(page)).toEqual([]);
+  });
+
+  test('a partly failed hand-back names what is done, and Try again repeats only the rest', async ({ page }) => {
+    await page.evaluate(() => {
+      const w = window as unknown as { __MOCK_IPC_OVERRIDES__: Record<string, unknown> };
+      let sent = 0;
+      Object.defineProperty(w.__MOCK_IPC_OVERRIDES__, 'speleodb_release_lock', {
+        configurable: true, enumerable: true,
+        get: () => (++sent === 2 ? { __throw: 'Synthetic offline' } : null),
+      });
+    });
+    await startAuthChange(page, { kind: 'logout' });
+    await page.getByTestId('speleodb-signout-open-keep').click();
+    await expect(page.getByTestId('speleodb-signout-release-failed')).toContainText('Synthetic synthetic-open');
+    await expect(page.getByTestId('speleodb-signout-handed-back')).toContainText('Synthetic b');
+    await expect(page.getByTestId('speleodb-signout-cancel')).toHaveText('Stay connected');
+    expect(await calls(page, 'speleodb_logout')).toEqual([]);
+    await page.getByTestId('speleodb-signout-retry').click();
+    await expect.poll(() => authResult(page)).toEqual({ ok: true });
+    expect((await calls(page, 'speleodb_release_lock')).map((c) => c.args)).toEqual(
+      [{ projectId: 'b' }, { projectId: 'synthetic-open' }, { projectId: 'synthetic-open' }]);
   });
 });
 

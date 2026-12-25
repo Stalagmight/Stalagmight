@@ -891,13 +891,40 @@ on, and every button is in the one footer row, Cancel first and the primary last
   project (a copy, a recent file), may be the lock Stalagmight on another computer
   with this account is editing under, or one a session that did not exit cleanly
   left. It is treated as the held-lock prompt treats it (sdbdemo2 issue 5): the body
-  says so in the prompt's words, each project offers "Release anyway", Disconnect
-  leaves it held, and Cancel keeps the initial focus. It used to be handed back
+  says so in the prompt's words, each project has a "Release anyway" box, Disconnect
+  leaves it held unless the box is ticked, and Cancel keeps the initial focus. It used to be handed back
   behind a plain Disconnect.
 - A lock this computer can positively not have taken is left alone and not listed:
   no claim of this run, no local copy, not open, and no recent file linked to the
   project (`lockNotTakenHere`). Signing out here strands nothing of this computer's
   (demo item 1).
+
+**Every question comes before the first one-way step** (`utils/accountChange`, #840
+S5). The dialog only collects: nothing is uploaded, released or discarded until the
+last question that offers Cancel is answered, so a Cancel anywhere leaves the work,
+the locks, the unsent input and the staged settings as they were. The order is:
+
+1. For an account switch, `speleodb_check_login`: would these credentials log in? It
+   changes nothing. A mistyped password used to surface only after the previous
+   account's locks were gone.
+2. The sign-out dialog's answer, then the one question about what the change itself
+   drops: unsaved changes the dialog did not cover (including changes only the
+   backend tracks) and unsent SpeleoDB input. Discard closes the project, which
+   drops every unsent draft, so all of them are listed then; a plain sign-out
+   otherwise keeps them.
+3. What can still stop it and loses nothing: the save on this computer, then the
+   staged settings. A save that meets a file another program changed hands over to
+   the save prompt and the sign-out ends there, still connected.
+4. The approved work, in the order that loses least when a step fails: the upload,
+   the locks (the ticked ones too), the discard, and dropping unsaved changes and
+   drafts. Then the account changes.
+
+A step of 4 that fails stops there. The dialog names the projects already handed
+back, its Cancel reads "Stay connected", and Try again repeats only what is left: one
+upload, one release per project (a release whose reply is late is joined, not sent
+again), the questions once. Staying connected re-reads the open project's link and
+the lock badges. While step 4 runs, another sign-out request is refused rather than
+replacing it.
 
 When SpeleoDB cannot be asked, the dialog opens on "Could not check your projects"
 with the cause in plain words from the start (Try again / Disconnect anyway).

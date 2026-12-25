@@ -118,7 +118,9 @@ screen uses the same words for the same lock ("You are editing" only for a lock 
 run claims), opening such a project opens it read-only with a notice instead of
 taking the lock over (Resume editing then edits it here too), and Disconnect hands
 back only the locks this run claims: any other lock of the account over a copy here
-is listed with "Release anyway" and left held. A session whose lock another session
+is listed with a "Release anyway" box and left held unless it is ticked. A sign-out
+or account switch asks every question first and hands back, uploads or discards only
+after the last one, so Cancel always leaves the locks and the work as they were. A session whose lock another session
 of the account handed back says "Editing stopped" at its next status refresh.
 An upload that landed on top of a revision pushed between that check and the upload
 names it on a banner of its own that stays until dismissed (it stays in the

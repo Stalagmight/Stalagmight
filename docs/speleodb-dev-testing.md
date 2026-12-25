@@ -350,6 +350,11 @@ UI regression coverage must include:
   its lock silently. Signing out offers Upload and disconnect, Keep on this
   computer (the copy is kept, the lock handed back) or Discard (confirmed) for the
   open project's work; other copies with changes are always kept on this computer.
+- Signing out or switching accounts sends no release, upload or discard before its
+  last cancellable question is answered: cancel the unsaved-changes or unsent-input
+  question after answering the sign-out dialog and check on the server that every
+  lock is still held (`accountChange.test.tsx`, and "Cancel in the last question" in
+  `speleodb-exit-prompt.spec.ts`). A wrong password on a switch releases nothing.
 - Quitting while an upload, acquire, download or exit-prompt action is in flight
   waits for it with a toast and a waiting prompt (Keep Stalagmight open / Quit
   now behind a warning), then quits.

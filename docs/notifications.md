@@ -203,9 +203,13 @@ regions). Read the comment blocks in those two files plus
   goes for any confirmation whose action reaches past this computer: say what
   happens to the lock (Take the SpeleoDB version: "You keep the write lock"), and
   for every other surface that shows or releases the same lock: the home screen uses
-  the prompt's words, and the sign-out dialog lists such a lock with "Release
-  anyway" per project instead of releasing it behind Disconnect. A promise like
+  the prompt's words, and the sign-out dialog lists such a lock with a "Release
+  anyway" box per project instead of releasing it behind Disconnect. A promise like
   "you go on editing" is kept or the read-only notice says it was not.
+- **Cancel never comes after the act.** A flow that asks more than one question
+  collects every answer first and acts once nothing cancellable is left
+  (`utils/accountChange` for a sign-out). When a step then fails halfway, the dialog
+  says what was already done and its way out reads "Stay connected", not "Cancel".
 - **A lost edit session is never silent.** When a status refresh finds that SpeleoDB
   no longer gives this account the lock the session was editing under (another
   session of the account handed it back, someone else took it, access changed), the
