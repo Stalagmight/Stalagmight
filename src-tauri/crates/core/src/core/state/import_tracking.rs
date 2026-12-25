@@ -70,13 +70,12 @@ impl AppState {
 
     /// Run a tracking change as a recorded edit (gated like every edit).
     fn record_tracking(&self, label: &str, change: impl FnOnce(&mut Project)) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
+        let permit = match self.begin_edit(label) {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
         };
-        if let Err(f) = self.guard_mutation(label) {
-            return f;
-        }
         let recorded = self.run_recorded(
+            &permit,
             |_| Record {
                 kind: "track_import".to_string(),
                 label: label.to_string(),

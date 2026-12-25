@@ -1826,15 +1826,14 @@ impl AppState {
 
     /// #202 lazy lock re-verify: when EDITING a remote project with a real held
     /// lock, at most once per [`REVERIFY_INTERVAL_SECS`], re-GET the project and
-    /// confirm we STILL HOLD the write lock. Called from the `execute()` command
-    /// chokepoint AFTER `guard_mutation` (so it runs only for an enabled edit session
-    /// on that path - undo/redo and the other direct mutation entrypoints
-    /// deliberately do NOT re-verify; they are covered by the same backstops). It
-    /// bounds wasted work; it is NOT a correctness guard (the release-time fence + a
-    /// 403 on push are).
+    /// confirm we STILL HOLD the write lock. Called only by the admission every
+    /// edit shares (`edit_admission`), AFTER `guard_mutation`, so it runs only for
+    /// an enabled edit session and the same way whichever editing action is used
+    /// (#840 S9). It bounds wasted work; it is NOT a correctness guard (the
+    /// release-time fence + a 403 on push are).
     ///
-    /// The GET runs on a background thread and NEVER on the caller's: `execute()`
-    /// is reached from synchronous commands, which Tauri runs on the main thread,
+    /// The GET runs on a background thread and NEVER on the caller's: edits
+    /// are reached from synchronous commands, which Tauri runs on the main thread,
     /// under `command_lock`. An inline probe froze the whole window for up to the
     /// probe budget once per interval, and held every other edit, undo and save
     /// behind it. This call stamps the attempt and returns at once; the edit that
@@ -1868,8 +1867,8 @@ impl AppState {
             return; // logged out: the close/logout path already drops the gate
         };
         let generation = self.speleodb_session_generation();
-        // `execute()` holds `command_lock`, so nothing else starts a probe between
-        // this check and the store below.
+        // Every admission holds `command_lock`, so nothing else starts a probe
+        // between this check and the store below.
         if self
             .speleodb_reverify
             .lock()
@@ -1914,8 +1913,8 @@ impl AppState {
     }
 
     /// Collect a finished background re-verify (see
-    /// [`Self::speleodb_verify_lock_if_expired`]). Called from `execute()` BEFORE
-    /// `guard_mutation`, under `command_lock`; never waits for an unfinished probe.
+    /// [`Self::speleodb_verify_lock_if_expired`]). Called by the shared edit
+    /// admission BEFORE `guard_mutation`, under `command_lock`; never waits for an unfinished probe.
     ///
     /// A probe that found the write lock no longer ours (released, admin-cleared, or
     /// taken by another session) drops the edit gate - so further edits are cleanly

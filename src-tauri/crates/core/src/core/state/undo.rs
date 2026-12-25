@@ -43,18 +43,16 @@ impl AppState {
     }
 
     fn step_history(&self, direction: Direction, to: Option<usize>) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
-        };
         let verb = match direction {
             Direction::Undo => "Undo",
             Direction::Redo => "Redo",
         };
-        // Read-only edit gate (#191, D-B6): a read-only remote project cannot
-        // be changed even to revert.
-        if let Err(f) = self.guard_mutation(verb) {
-            return f;
-        }
+        // Admitted like every edit (`edit_admission`): a read-only remote project
+        // cannot be changed even to revert, and a step hears a lost write lock.
+        let _permit = match self.begin_edit(verb) {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
         let read_only = self.with_file(|file| file.extras.read_only.is_some());
         if read_only {
             return CommandResult::failure(format!(

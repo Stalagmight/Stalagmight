@@ -299,6 +299,34 @@ describe('ImportDialog line name (required, unique in the project)', () => {
     });
   });
 
+  it('carries the typed line across the prompt when the write lock is gone', async () => {
+    let complete_: ((result: unknown) => Promise<void>) | undefined;
+    useUIStore.setState({
+      startPlacementMode: ((_data: unknown, _align: number, onComplete: (r: unknown) => Promise<void>) => {
+        complete_ = onComplete;
+      }) as never,
+    });
+    useProjectStore.setState({
+      createLine: (async () => {
+        useSpeleoStore.setState({ divergence: 'reverify' });
+        return { success: false, error: 'EDIT_REVERIFY_DIVERGED: lock lost' };
+      }) as never,
+    });
+    renderWithDrafts([draft(1, complete)]);
+    fireEvent.click(byTestId('import-line-create'));
+    await complete_?.({ position: { x: 0, y: 0 }, snappedToStation: null });
+    const ui = useUIStore.getState();
+    useSpeleoStore.setState({ divergence: null });
+    expect(ui.activeDialog).toBe('speleodb-divergence');
+    expect(ui.dialogData).toMatchObject({
+      returnTo: {
+        dialog: 'import',
+        data: { savedFormState: { name: 'Line 1', drafts: [expect.anything()] } },
+        refusal: { submitError: expect.stringContaining('no longer yours') },
+      },
+    });
+  });
+
   it('shows a refusal it was reopened with at the name, until the name changes', () => {
     useUIStore.setState({
       dialogData: {

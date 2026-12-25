@@ -77,7 +77,7 @@ fn run_model(
     state: &AppState,
     f: impl FnOnce(&mut Project) -> Result<(), String>,
 ) -> crate::core::CommandResult {
-    let recorded = state.run_recorded(
+    let recorded = state.run_admitted(
         |_| Record {
             kind: "edit".to_string(),
             label: "Edit".to_string(),

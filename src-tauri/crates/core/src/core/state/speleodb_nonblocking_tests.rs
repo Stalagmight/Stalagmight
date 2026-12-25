@@ -32,7 +32,7 @@ use crate::speleodb::SpeleoReleaseContext;
 use crate::test_helpers::{with_isolated_config, ConfigHandoff};
 
 const ID: &str = "11111111-1111-1111-1111-111111111111";
-const ME: &str = "diver@example.com";
+pub(super) const ME: &str = "diver@example.com";
 /// Generous for a local, uncontended write; far below any SpeleoDB timeout.
 const PROMPT: Duration = Duration::from_secs(2);
 /// How long a call that SHOULD be waiting is given to (wrongly) finish.
@@ -55,7 +55,7 @@ fn reply(status: u16, body: &str, hold: bool) -> Reply {
 }
 
 /// A project body whose write lock is held by `holder`.
-fn project_held_by(holder: &str) -> String {
+pub(super) fn project_held_by(holder: &str) -> String {
     format!(
         r#"{{"id":"{ID}","name":"Remote","permission":"READ_AND_WRITE","active_mutex":{{"user":"{holder}"}}}}"#
     )
@@ -126,7 +126,7 @@ impl ScriptedServer {
 
 /// Read one HTTP request (headers plus a `Content-Length` body) and return its
 /// request line.
-fn read_request(stream: &mut std::net::TcpStream) -> String {
+pub(super) fn read_request(stream: &mut std::net::TcpStream) -> String {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut data = Vec::new();
     let mut chunk = [0_u8; 4096];
@@ -160,7 +160,7 @@ fn read_request(stream: &mut std::net::TcpStream) -> String {
 /// An open, clean, linked project at `endpoint`, signed in as [`ME`] there, with
 /// the edit gate open and this process's lock claim recorded: an edit session.
 /// The config names the same instance, so a Settings save can change it.
-fn editing_session(dir: &Path, endpoint: &str) -> AppState {
+pub(super) fn editing_session(dir: &Path, endpoint: &str) -> AppState {
     let path = dir.join("remote.stalx");
     write_file(
         &path,
@@ -219,7 +219,7 @@ fn release_context(state: &AppState, endpoint: &str) -> SpeleoReleaseContext {
 
 /// A small edit through the `execute()` chokepoint: reverse the fixture's line
 /// (`_why` says which step of the test it is).
-fn an_edit(_why: &str) -> Command {
+pub(super) fn an_edit(_why: &str) -> Command {
     let survey = line_survey("Remote");
     let line_id = survey.lines().first().expect("the fixture line").id;
     Command::ReverseLine {
@@ -542,7 +542,7 @@ fn a_failed_read_only_release_after_the_session_ended_keeps_the_claim_for_the_ja
 // --- the #202 lock re-verify --------------------------------------------------------
 
 /// Wait until the background re-verify has its answer.
-fn wait_for_reverify(state: &AppState) {
+pub(super) fn wait_for_reverify(state: &AppState) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         let settled = state

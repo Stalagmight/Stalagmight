@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useSpeleoActions } from '../../hooks/useSpeleoActions';
+import { pendingDivergenceReturn, restoreDivergencePrompt, returnAfterDivergence } from '../../utils/divergencePrompt';
 import { convertToUnmanagedStalx } from '../../utils/projectActions';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
@@ -11,7 +12,10 @@ import { DialogWrapper } from './DialogWrapper';
  * SpeleoDB conflict / divergence resolution (#198). Reached from any hand-off verb
  * that reported `divergence_needed`, and from the SpeleoDB tab's "Resolve
  * synchronization conflict" button while the status reports the conflict, when the
- * local copy and the server have diverged.
+ * local copy and the server have diverged. Also reached from any edit refused because
+ * the background check found the write lock gone (`reverify`), which it says in its
+ * own words; work that edit was about to add comes back once the prompt closes
+ * (`divergencePrompt`).
  *
  * Three peer resolutions - the framing biases toward preserving local work, the
  * only non-recoverable artifact (the server side is always recoverable from SDB
@@ -40,6 +44,7 @@ export default function SpeleoDivergenceDialog() {
   const closeDialog = useUIStore((s) => s.closeDialog);
   const openDialog = useUIStore((s) => s.openDialog);
   const clearDivergence = useSpeleoStore((s) => s.clearDivergence);
+  const lockLost = useSpeleoStore((s) => s.divergence === 'reverify');
   const editState = useSpeleoStore((s) => s.link?.editState ?? 'read-only');
   const { startEditing, takeRemote } = useSpeleoActions();
   const [converting, setConverting] = useState(false);
@@ -52,9 +57,13 @@ export default function SpeleoDivergenceDialog() {
   // transient flag so the App-level effect doesn't immediately re-open this dialog
   // (fix 3). The button stays crimson while `remoteState === 'conflict'`, so the
   // user can reopen from there.
-  const handleCancel = () => {
+  const handleCancel = () => finish();
+
+  const finish = () => {
+    const returnTo = pendingDivergenceReturn();
     clearDivergence();
     closeDialog();
+    returnAfterDivergence(returnTo);
   };
 
   // Keep local → push your version. While we hold the lock, route to the push
@@ -67,18 +76,18 @@ export default function SpeleoDivergenceDialog() {
     if (editState === 'editing') {
       openDialog('speleodb-done', { mode: 'push' });
     } else {
+      const returnTo = pendingDivergenceReturn();
       closeDialog();
-      void startEditing();
+      void startEditing().then(() => returnAfterDivergence(returnTo));
     }
   };
 
   const saveCopy = async () => {
+    const returnTo = pendingDivergenceReturn();
     setConverting(true);
     try {
-      if (await convertToUnmanagedStalx()) {
-        clearDivergence();
-        closeDialog();
-      }
+      if (await convertToUnmanagedStalx()) finish();
+      else restoreDivergencePrompt(returnTo);
     } finally {
       setConverting(false);
     }
@@ -88,10 +97,7 @@ export default function SpeleoDivergenceDialog() {
   const destroyAndContinue = async () => {
     setTakingRemote(true);
     try {
-      if (await takeRemote()) {
-        clearDivergence();
-        closeDialog();
-      }
+      if (await takeRemote()) finish();
     } finally {
       setTakingRemote(false);
     }
@@ -150,7 +156,9 @@ export default function SpeleoDivergenceDialog() {
       data-testid="speleodb-divergence-dialog"
     >
       <div className="space-y-4">
-        <p className="text-sm text-text-secondary">{t('speleodb.divergence.description')}</p>
+        <p className="text-sm text-text-secondary" data-testid="speleodb-divergence-description">
+          {lockLost ? t('speleodb.divergence.lockLost') : t('speleodb.divergence.description')}
+        </p>
 
         <div className="space-y-2">
           <button

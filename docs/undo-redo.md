@@ -69,9 +69,8 @@ epilogue (sweep, anchor settle, validate).
 One pipeline for `execute()`, a `Batch`, and every recipe
 (`core/state/commands.rs`, `AppState::run_recorded`; plan 9.1):
 
-1. `command_lock` (the caller holds it), the read-only gates (the SpeleoDB
-   edit session through `guard_mutation`; a file made with a newer
-   Stalagmight);
+1. the admission every edit shares (below), whose permit the pipeline takes;
+   then the refusal of a file made with a newer Stalagmight;
 2. the `Record`: kind, label worded now, stable refs, the preview rows the
    changeset cannot say (`core/state/labels.rs`);
 3. `let before = project.clone()`;
@@ -83,6 +82,17 @@ One pipeline for `execute()`, a `Batch`, and every recipe
    the entry (redo cleared), mark the file dirty, set the SpeleoDB dirty bit
    and drop the Unwind position.
 
+**Admission** (`core/state/edit_admission.rs`). `AppState::begin_edit` is the one
+way into an edit: it takes `command_lock`, collects a finished background check
+of the SpeleoDB write lock, asks the read-only edit gate (`guard_mutation`) and
+starts the next check when the last is over 20 minutes old. It returns an
+`EditPermit` that holds `command_lock`; `run_recorded` takes one, and only that
+module can make one, so a recorded edit cannot skip the sequence. `execute`,
+every recipe, undo and redo, a rename and a warning ignore go through it, so
+which editing action is used never decides when a lost lock is noticed (#840 S9).
+A preview changes nothing and asks `guard_mutation` alone: it starts no check
+and leaves a lost lock for the edit to report.
+
 If the entry of a successful edit cannot be encoded (a model bug: `validate`
 refuses non-finite numbers), the edit stands and both stacks are cleared, so
 undo never steps over a missing entry.
@@ -92,8 +102,8 @@ split shot at distance and Insert Station, imports and create-and-merge, Add
 .stalx, project settings and surface elevation are `AppState` methods rather
 than `Command` variants, because one user action is several model steps
 (Split may insert a station first; Combine may reverse the other line first).
-Each takes `command_lock`, calls `guard_mutation(..)`, and runs `run_recorded`
-with its own `Record`, so it is one entry like any command.
+Each is admitted by `begin_edit(..)` and runs `run_recorded` with the permit and
+its own `Record`, so it is one entry like any command.
 
 **Batches** (`Command::Batch { commands }`) are atomic: every sub-command runs
 through its family's `apply` on the same project and the same record, and the
@@ -434,7 +444,7 @@ and `project` before its release request. The SpeleoDB session generation
 (`speleodb_session_generation`) is likewise only ever bumped while holding
 `project`; see the module doc in `speleodb_session.rs` for the rules.
 
-The read-only edit gate that every mutation entry (`guard_mutation`) checks is
+The read-only edit gate that every edit's admission (`guard_mutation`) checks is
 not a stored flag but a function of the lock claim bound to the editing session
 (`core/state/speleodb_edit_gate.rs`): a local project passes `guard_mutation`
 (though a newer-format read-only file is independently refused with

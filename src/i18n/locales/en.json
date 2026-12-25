@@ -3067,6 +3067,7 @@
     }
   },
   "editGate": {
+    "lockLostNotice": "The write lock on this project is no longer yours on SpeleoDB, so this change was not made.",
     "readOnlyNotice": "This project is open read-only - click Start editing to take the write lock.",
     "readOnlyFileNotice": "This project was made with a newer version of Stalagmight, so it is open read-only. Update Stalagmight to change it.",
     "readOnlyViewNotice": "Closures Computed View is read-only - switch to Raw Data View to edit.",
@@ -3849,6 +3850,8 @@
     "divergence": {
       "title": "Resolve SpeleoDB conflict",
       "description": "Your local changes and the version on SpeleoDB have diverged. Choose how to resolve it.",
+      "lockLost": "The write lock on this project is no longer yours on SpeleoDB, so editing stopped and your last change was not made. Everything before it is still in this copy. Choose how to go on.",
+      "workDropped": "The import you were placing was closed, because the survey it was being placed on was replaced. Import the file again to go on.",
       "keepLocal": {
         "label": "Keep my local version",
         "help": "Check SpeleoDB again and upload your version if nothing new has landed there. While SpeleoDB has a revision your copy does not contain, this comes back here: to keep your edits then, save them as an unmanaged file."
