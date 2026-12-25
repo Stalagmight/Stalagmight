@@ -39,9 +39,9 @@ const rect = (width: number) => ({ left: 0, top: 0, right: width, bottom: 28, wi
 /**
  * Geometry: the find column is `findWidth` wide and its input 140 px (no CSS in
  * jsdom, so no min-width: all 140 px are slack) - at its narrowest it is
- * `findWidth - 140`. Every other child (row type, five menus, map) is 100 px
- * labelled and 40 px compact. With findWidth 300: labelled need 160 + 700 =
- * 860, compact need 160 + 280 = 440 (the labels take 420).
+ * `findWidth - 140`. Add line stays 100 px. Every other child (row type, five menus, map) is 100 px
+ * labelled and 40 px compact. With findWidth 300: labelled need 160 + 800 =
+ * 960, compact need 160 + 380 = 540 (the labels take 420).
  */
 let rowWidth = 1200;
 let findWidth = 300;
@@ -54,6 +54,7 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', FakeResizeObserver);
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     if (this.dataset.testid === 'data-toolbar-row') return rect(rowWidth);
+    if (this.dataset.testid === 'data-add-line') return rect(100);
     if (this.dataset.testid === 'data-find-input') return rect(140);
     if (this.parentElement?.dataset.testid === 'data-toolbar-row') {
       if (this.dataset.toolbarShrink !== undefined) return rect(findWidth);
@@ -72,7 +73,7 @@ const labelled = () => screen.getByTestId('data-toolbar').getAttribute('data-com
 
 describe('Data toolbar labels', () => {
   it('keep their labels while the labelled row fits with the find box at its narrowest', () => {
-    rowWidth = 860;
+    rowWidth = 960;
     render(<Harness model={makeModel()} />);
     expect(labelled()).toBe(true);
     expect(screen.getByTestId('data-lines-button')).toHaveTextContent('Lines');
@@ -81,7 +82,7 @@ describe('Data toolbar labels', () => {
   it('drop to icons once it does not, keeping the label as the accessible name and tooltip', () => {
     render(<Harness model={makeModel()} />);
     expect(labelled()).toBe(true);
-    rowWidth = 850;
+    rowWidth = 950;
     resize();
     expect(labelled()).toBe(false);
     const lines = screen.getByTestId('data-lines-button');
@@ -92,33 +93,33 @@ describe('Data toolbar labels', () => {
   });
 
   it('come back only once the row is as wide as the labelled row needs', () => {
-    rowWidth = 850;
+    rowWidth = 950;
     render(<Harness model={makeModel()} />);
     expect(labelled()).toBe(false);
-    rowWidth = 855;
+    rowWidth = 955;
     resize();
     expect(labelled()).toBe(false);
-    rowWidth = 860;
+    rowWidth = 960;
     resize();
     expect(labelled()).toBe(true);
   });
 
   it('come back when the find box content shrinks (a match count goes away)', () => {
-    rowWidth = 850;
+    rowWidth = 950;
     render(<Harness model={makeModel()} />);
     expect(labelled()).toBe(false);
-    findWidth = 290; // narrowest 150: 150 + 280 + 420 = 850
+    findWidth = 290; // narrowest 150: 150 + 380 + 420 = 950
     resize();
     expect(labelled()).toBe(true);
   });
 
   it('learn the labels from the flip, not from a find box that changed since', () => {
-    // A wide count makes the labelled row overflow at 900...
-    rowWidth = 900;
-    findWidth = 380; // narrowest 240: 240 + 700 = 940 > 900
+    // A wide count makes the labelled row overflow at 1000...
+    rowWidth = 1000;
+    findWidth = 380; // narrowest 240: 240 + 800 = 1040 > 1000
     render(<Harness model={makeModel()} />);
     expect(labelled()).toBe(false);
-    // ...then it goes away while compact: 160 + 280 + 420 = 860 fits.
+    // ...then it goes away while compact: 160 + 380 + 420 = 960 fits.
     findWidth = 300;
     resize();
     expect(labelled()).toBe(true);
