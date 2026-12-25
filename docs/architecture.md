@@ -112,7 +112,7 @@ sibling `<stem>.plnx` file.
 | Field | What |
 |---|---|
 | `project: Mutex<Option<survey::Project>>` | the survey in memory, the authority |
-| `file_io_lock: Arc<Mutex<()>>` | serializes open-file disk writes without holding `project` or `file` across fsync |
+| `file_io_lock: Arc<Mutex<()>>` | serializes open-file disk writes while dropping `file` across fsync (background display persistence holds only `file_io_lock`; full saves still hold `project` across fsync) |
 | `file: Arc<Mutex<FileState>>` | everything else the file holds (`core/state/open_file.rs`) |
 | `display_persist: DisplayPersistHandle` | coalesced background persistence for display-setting toggles (`core/state/display_persist.rs`) |
 | `revision: AtomicU64` | bumped on every change of the project slot (session-consent tokens, SpeleoDB `OpenProjectToken`) |

@@ -61,8 +61,10 @@ edits locally), Discard (removing the local copy and releasing the lock), or
 Cancel - the backend never releases the lock over un-uploaded work without a
 confirmed discard. Without the lock, unsaved edits get the unsaved-changes
 dialog (Save on this computer / Discard / Cancel) and saved un-uploaded work
-stays local. Unsent SpeleoDB form drafts are asked about first, in-app. See
-[SpeleoDB integration](SpeleoDB.md) for navigation, ownership and offline behavior.
+stays local. Unsent SpeleoDB form drafts (including an active upload
+description, though not one parked with Resolve now) are asked about first,
+in-app. See [SpeleoDB integration](SpeleoDB.md) for navigation, ownership and
+offline behavior.
 
 Switch to Read Only Mode requires a clean local file and no unuploaded work. It
 refuses pending changes with Save Changes guidance and performs no implicit upload
@@ -310,13 +312,17 @@ Every write of a project file, the local-only ones included, goes through
    Where the volume has no hard links, and on Windows, it is the checked rename,
    with that brief window open. An unlink that fails after the link (or a crash
    between the two) leaves the temp as a second NAME of the saved file, not a
-   copy: the post-placement sweep of the next save unlinks that name only, and
-   the recovery dialog never offers it as an interrupted save (the backup list
-   skips any file that is the project's own, `same_file_on_disk`)
+   copy. While it still shares `<file>`'s inode (before a later save replaces
+   `<file>`), the recovery dialog skips it (`same_file_on_disk`). The
+   post-placement sweep of the next save unlinks that name in the same process
+   or on Linux (via dead-PID detection); on macOS, because the next save
+   replaces `<file>` with a new inode before sweeping and dead-PID detection is
+   Linux-only, a crashed prior-PID link is not swept automatically and can then
+   appear in recovery as an older interrupted save
 5. Sweep superseded temp siblings after successful placement: any leftover
    legacy `<file>.tmp` (if not a directory), plus stale unique temps from this
    PID, from dead PIDs on Linux (`/proc/<pid>`), or on Unix any hard link
-   sharing `<file>`'s `(dev, ino)`
+   sharing the newly placed `<file>`'s `(dev, ino)`
 6. Sync the folder (Unix; a failure is logged, not returned: the file is
    already in place. The warning is logged once per run, later failures at
    debug level, so a network or removable volume does not repeat it on every

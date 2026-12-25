@@ -175,8 +175,8 @@ Sections remains Survey-only. The SpeleoDB workspace lives in the left dock's
 SpeleoDB tab (there is no dedicated toolbar button or menu item). Plan and
 Export keep the left dock hidden unless the SpeleoDB tab was already selected
 and visible before leaving Survey (`leftWorkspace === 'speleodb' &&
-leftWorkspaceVisible`), or opened programmatically (for example from the
-push-failure banner or revision Revert); otherwise returning to Survey is the
+leftWorkspaceVisible`), or opened programmatically (for example from a
+SpeleoDB status or push-failure banner); otherwise returning to Survey is the
 way to reach the tab. Returning to Survey restores the previous Survey tab. History,
 synchronization and Close Project controls and links to application Settings
 remain accessible whenever the tab is open; survey and revision editing stay

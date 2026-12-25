@@ -344,8 +344,10 @@ size):
 
 - within the limit, it uploads with the remaining eligible undo history intact;
 - over it in Full mode, the encoder trims the oldest remaining undo entries
-  until the file fits under the 5 MiB limit (keeping as many newest entries as
-  fit, and logging the cut). Only when no undo entry survives under
+  until the file fits under the 5 MiB limit (sizing the kept tail
+  conservatively against the pre-trim payload before dropping dead ignored
+  warnings belonging only to trimmed entries, and logging the cut). Only when
+  no undo entry survives under
   the budget (`cut.size_cut > 0 && cut.undo_kept == 0`) does the success toast
   become a warning that the revision was uploaded without undo history
   (`undo_history_omitted` on the `released` / `pushed` result, and on the

@@ -377,9 +377,10 @@ UI regression coverage must include:
   un-uploaded edits), the in-app exit prompt offers Upload, Keep the lock,
   Discard, or Cancel (the backend never releases over un-uploaded work without
   confirmed discard); without the lock, unsaved edits get the unsaved-changes
-  dialog (Save on this computer / Discard / Cancel). The SpeleoDB workspace
-  offers Switch to Read Only Mode only when locally saved and uploaded; Resume
-  editing retries editing when it becomes available. A different holder is never
+  dialog (Save on this computer / Discard / Cancel). Switch to Read Only Mode
+  refuses pending local or un-uploaded edits with Save Changes guidance rather
+  than releasing the lock; Resume editing retries editing when it becomes
+  available. A different holder is never
   released. Local release/acquire/refresh operations are serialized.
 - Read-only users cannot acquire or upload; another user's mutex does not become
   a lock owned by this process. Offline/failed metadata checks never grant editing.

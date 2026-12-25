@@ -43,8 +43,8 @@ The SpeleoDB workspace lives in the left dock's **SpeleoDB** tab (there is no
 dedicated toolbar button or menu item). Survey opens on Sections and offers
 Sections | SpeleoDB tabs in one left dock. Plan and Export keep the left dock
 hidden unless the SpeleoDB tab was already selected and visible before leaving
-Survey, or opened programmatically (for example from the push-failure banner or
-revision Revert); returning to Survey restores its previous tab. Tab navigation preserves map, selection,
+Survey, or opened programmatically (for example from a SpeleoDB status or
+push-failure banner); returning to Survey restores its previous tab. Tab navigation preserves map, selection,
 section expansion, scroll and unfinished drafts, without changing lock ownership.
 A local project's SpeleoDB tab contains a centered explanation of version history
 and team collaboration and one Convert to a SpeleoDB project action. It opens the
@@ -142,7 +142,8 @@ saved un-uploaded edits), the in-app exit prompt offers Upload, Keep the lock
 (saving unsaved edits locally), Discard (removing the local copy and releasing
 the lock), or Cancel; without the lock, unsaved survey edits get the
 unsaved-changes prompt (Save on this computer / Discard / Cancel) and unsent
-SpeleoDB form drafts are asked about first, in-app. A release that fails or is uncertain never
+SpeleoDB form drafts (including an active upload description, though not one
+parked with Resolve now) are asked about first, in-app. A release that fails or is uncertain never
 leaves silently: Close, project switches and Quit stay put and ask "Couldn't hand
 back the lock" (Retry / Close and keep the lock / Cancel), saying what went wrong in
 the words of its cause, never the raw network diagnostic. Dirtiness is independent of validity.
@@ -3131,9 +3132,10 @@ responses without a directive are served without writing to disk):
   max-age` (`expires_at`) and the effective retention TTL (`tile_ttl_days`, or
   `[cache.providers.<id>].ttl_days` when set), whichever expires first (entries
   marked `no-cache` are never served without revalidation).
-- **Retention** (`get_stale`, eviction): a stored tile can remain on disk up to
-  its effective retention TTL even after its provider `max-age` freshness window
-  has passed. Past `max-age`, requests go to the network and revalidate with the
+- **Retention** (`get_stale`, eviction): a stored tile remains eligible past its
+  provider `max-age` freshness window up to its effective retention TTL
+  (physical deletion of expired rows happens at startup and on subsequent cache
+  writes). Past `max-age`, requests go to the network and revalidate with the
   stored `etag`; the stored copy is served as a last resort (`stale-if-error`,
   RFC 5861) only when the provider fails with a transport error or HTTP 5xx
   (never on 4xx refusals, and never for `no-cache` entries on a failed

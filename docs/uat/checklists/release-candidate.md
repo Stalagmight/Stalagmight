@@ -55,5 +55,7 @@ broken and only a human session caught them:
       walks both ways (the #413 class). `save-reopen-identity` automates only
       DEPTH survival across the reopen - the walk itself is this manual item
       (or the strict `undo-persistence-fuzz` scenario, on request).
-- [ ] Force-quit mid-session, relaunch: no data loss beyond the last save, and
-      no leftover `*.tmp` file beside the project after the next save.
+- [ ] Force-quit mid-session, relaunch: no data loss beyond the last save; on
+      Linux (or for any legacy `<file>.tmp`), no leftover `*.tmp` file beside
+      the project after the next save (on macOS/Windows, unique temp files left
+      by a killed prior PID are not swept automatically).

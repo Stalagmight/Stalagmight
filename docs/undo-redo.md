@@ -448,9 +448,10 @@ acquisition of the session mutex, so a reader never sees the gate of a session
 that kept editing flicker shut. Undo and redo on a SpeleoDB project are therefore
 refused whenever there is no edit session (for example, a read-only open or
 after a View, which carries no claim). Take remote carries the existing binding
-when the session was editing and SpeleoDB still confirms this account's lock,
-and stays read-only otherwise; a Restore that loads a revision's undo history
-carries the claim through the swap as well.
+when the session was editing unless SpeleoDB reports no holder or another
+holder (an unreadable lock check keeps the editing session, and each upload
+checks ownership again), and stays read-only otherwise; a Restore that loads a
+revision's undo history carries the claim through the swap as well.
 
 `core/state/concurrency_tests.rs` drives one `AppState` from several threads
 over all of these paths and checks liveness, no poison, a coherent derived
