@@ -2,7 +2,7 @@ import { LoadingSpinner } from '../common/LoadingSpinner';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
-import { useSpeleoStore } from '../../store/speleoStore';
+import { noteLockHolders, useSpeleoStore } from '../../store/speleoStore';
 import { useOpenRemoteProject, type OpenRemoteOutcome } from '../../hooks/useOpenRemoteProject';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { useSpeleoOperationBusy } from '../../hooks/useSpeleoOperationBusy';
@@ -89,7 +89,10 @@ export default function OpenFromSpeleoDbDialog() {
 
   const refreshProjects = async (isCancelled: () => boolean = () => false) => {
     const list = await invokeIpc<SpeleoProjectSummary[]>('speleodb_list_projects');
-    if (!isCancelled() && useSpeleoStore.getState().sessionGeneration === sessionGeneration) {
+    if (useSpeleoStore.getState().sessionGeneration !== sessionGeneration) return;
+    // Whether or not this picker is still open: the backend has heard the answer.
+    noteLockHolders(list);
+    if (!isCancelled()) {
       setProjects(list);
       setListFailed(false);
     }

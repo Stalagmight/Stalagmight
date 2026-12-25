@@ -44,7 +44,7 @@
  */
 import { create } from 'zustand';
 import { useProjectStore } from '../store/projectStore';
-import { markOwnReleaseEnded, useSpeleoStore } from '../store/speleoStore';
+import { markOwnReleaseEnded, noteLockHolders, useSpeleoStore } from '../store/speleoStore';
 import type { SpeleoProjectSummary } from '../types/ipc.generated';
 import { emailsMatch } from './email';
 import { invokeIpc } from './ipc';
@@ -76,6 +76,8 @@ export interface SignOutSurvey {
   /** (d) The account's locks this run never claimed, over a copy or a recent
       file here: may be another session's; left held unless released anyway. */
   heldUnclaimed: SignOutProject[];
+  /** The listing the survey read: who holds each project's lock. */
+  listed?: SpeleoProjectSummary[];
 }
 
 /** The locks Disconnect hands back besides the open project's: the clean ones
@@ -121,7 +123,7 @@ export async function surveySignOut(): Promise<SignOutSurvey> {
   const openId = project ? remoteProjectId : null;
   const openNeedsAnswer = openId !== null && needsSpeleoExitPrompt(link, isDirty);
 
-  const survey: SignOutSurvey = { openProject: null, releasable: [], unuploaded: [], heldUnclaimed: [] };
+  const survey: SignOutSurvey = { openProject: null, releasable: [], unuploaded: [], heldUnclaimed: [], listed };
   for (const summary of listed) {
     const state = local[summary.id];
     const entry: SignOutProject = {
@@ -230,5 +232,9 @@ export async function guardSpeleoSignOut(kind: SignOutKind): Promise<boolean> {
     error = describeSpeleoError(e);
   }
   if (survey && !signOutHasWork(survey)) return true;
-  return openSignOutDialog(kind, survey, error);
+  if (await openSignOutDialog(kind, survey, error)) return true;
+  // Staying signed in. The survey may have found the open project's lock gone
+  // (#840 S2): say so now that its dialog is closed.
+  noteLockHolders(survey?.listed ?? []);
+  return false;
 }

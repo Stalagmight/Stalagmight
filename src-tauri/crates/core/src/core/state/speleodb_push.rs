@@ -394,6 +394,7 @@ impl AppState {
                                 email,
                                 insecure_http,
                                 project_id: link.project_id.clone(),
+                                claim: None,
                             },
                         ),
                     )
@@ -727,11 +728,8 @@ impl AppState {
         // The reload carries an edit session only over a lock SpeleoDB still
         // records as this account's (farm finding P2-take-remote-editable: the
         // account's other session can hand it back without this one hearing).
-        let editing_stopped = self.speleodb_confirm_lock_for_reload(
-            (&endpoint, &token, insecure_http),
-            &link.project_id,
-            consent.generation,
-        );
+        let editing_stopped = self
+            .speleodb_confirm_lock_for_reload((&endpoint, &token, insecure_http), &link.project_id);
         let local_path = self
             .speleodb_fast_forward(
                 &endpoint,
@@ -1027,6 +1025,7 @@ impl AppState {
         // not read it, which is not the same as "it is fine" - see the heal.
         let mut server_kind: Option<String> = None;
         if fold_metadata {
+            let watch = self.speleodb_watch_lock(endpoint, token, project_id);
             // `fetched`, not `project`, and deliberately so:
             // `bump_sites_are_exactly_the_known_set` recognises a commit into the
             // AppState project slot by the shape of the assignment, and assigning
@@ -1036,6 +1035,17 @@ impl AppState {
             // session-boundary bug it exists to catch. (Which is also why this comment
             // describes the needle rather than quoting it.)
             match client::get_project(endpoint, token, insecure_http, project_id) {
+                // The lock went since the ownership check a moment ago. This is the
+                // later answer, so it stands: the claim ends (`speleodb_lock_loss`)
+                // and nothing is uploaded without the lock.
+                Ok(fetched)
+                    if self.speleodb_settle_lock_watch(
+                        &watch,
+                        super::speleodb_lock_loss::holder_of(&fetched),
+                    ) =>
+                {
+                    return Err(super::speleodb_write_guard::ownership_lost());
+                }
                 Ok(fetched) => {
                     self.speleodb_fold_local_name(&fetched.name, project_id, generation);
                     server_kind = Some(fetched.kind);

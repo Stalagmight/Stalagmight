@@ -4323,6 +4323,7 @@
       "lockLostTitle": "Editing stopped",
       "lockLostReleased": "SpeleoDB no longer holds the write lock for your account: it was handed back elsewhere, for example by Stalagmight open on another computer with this account. This project is read-only now, and your changes are kept on this computer. Resume editing takes the lock again.",
       "lockLostTaken": "{{email}} holds the write lock now, so this project is read-only. Your changes are kept on this computer, and you can upload them once {{email}} has finished.",
+      "lockLostRetaken": "The write lock you were editing under was handed back elsewhere, and your account has taken a new one since, for example in Stalagmight open on another computer. This project is read-only here now, and your changes are kept on this computer. Resume editing edits it here too.",
       "lockLostPermission": "Your SpeleoDB access no longer allows editing this project, so it is read-only now. Your changes are kept on this computer.",
       "reloadLockReleased": "SpeleoDB no longer holds the write lock for your account: it was handed back elsewhere, for example by Stalagmight open on another computer with this account. The SpeleoDB version is open read-only. Resume editing takes the lock again.",
       "reloadLockTaken": "{{email}} holds the write lock now, so the SpeleoDB version is open read-only.",

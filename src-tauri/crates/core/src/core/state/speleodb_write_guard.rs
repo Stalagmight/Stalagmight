@@ -1,10 +1,22 @@
 //! Fresh server ownership checks for remote writes. Local offline editing uses
 //! the acquired session gate; uploads and metadata writes require connectivity.
-use super::speleodb::{local_dto, lock_held_by_me};
+use super::speleodb::local_dto;
+use super::speleodb_lock_loss::holder_of;
 use super::AppState;
 use crate::models::SpeleoLink;
 use crate::speleodb::contract::{dto_for_error, Endpoint};
 use crate::speleodb::{client, Permission, SpeleoDbError, SpeleoErrorDto};
+
+/// The refusal of a remote write whose lock, or write permission, is gone. Its
+/// words are shown as they are: nothing went wrong on this computer, so not under
+/// the "filesystem error" an `Io` error is introduced with.
+pub(super) fn ownership_lost() -> SpeleoErrorDto {
+    let message =
+        "the editing lock or your write permission is gone. Resume editing, then try again.";
+    let mut refusal = local_dto(SpeleoDbError::Io(message.to_owned()));
+    message.clone_into(&mut refusal.message);
+    refusal
+}
 
 impl AppState {
     #[cfg(test)]
@@ -33,12 +45,13 @@ impl AppState {
                 "acquire the editing lock before changing this project".to_owned(),
             )));
         }
-        let (endpoint, token, email) = self.speleodb_active_account().map_err(local_dto)?;
+        let (endpoint, token) = self.speleodb_active_token().map_err(local_dto)?;
         if crate::speleodb::auth::normalize_endpoint(&endpoint)
             != crate::speleodb::auth::normalize_endpoint(&link.endpoint)
         {
             return Err(local_dto(SpeleoDbError::SessionMoved));
         }
+        let watch = self.speleodb_watch_lock(&endpoint, &token, &link.project_id);
         let project = self
             .speleodb_handle_auth(
                 Endpoint::GetProject,
@@ -61,6 +74,9 @@ impl AppState {
                 }
                 dto_for_error(Endpoint::GetProject, &error)
             })?;
+        // A lock SpeleoDB says is gone ends the claim it was held under, wherever the
+        // session has moved since (`speleodb_lock_loss`).
+        let lock_lost = self.speleodb_settle_lock_watch(&watch, holder_of(&project));
         // Session boundaries take this mutex. The final ownership check and a
         // possible gate close must be atomic against a replacement project.
         let _project = self
@@ -71,26 +87,21 @@ impl AppState {
         if self.speleodb_session_generation() != generation
             || !crate::speleodb::auth::same_server(&now_endpoint, &endpoint)
             || now_token != token
-            || !self.edit_enabled()
+            || (!lock_lost && !self.edit_enabled())
         {
             return Err(local_dto(SpeleoDbError::Io(
                 "the project or account changed; retry in the current session".to_owned(),
             )));
         }
-        let holder = project
-            .active_mutex
-            .as_ref()
-            .map(|mutex| mutex.user.as_str());
         if project
             .permission
             .is_none_or(|permission| permission < Permission::ReadAndWrite)
-            || !lock_held_by_me(holder, Some(email.as_str()))
+            || lock_lost
         {
+            // The lock itself may still be ours when only the permission went: the
+            // claim stays then, to hand it back.
             self.speleodb_shut_edit_gate();
-            return Err(local_dto(SpeleoDbError::Io(
-                "write permission or the editing lock was lost; resume editing before uploading"
-                    .to_owned(),
-            )));
+            return Err(ownership_lost());
         }
         // Callers must use these verified credentials, rather than reading a
         // replacement account after this probe has completed.

@@ -114,6 +114,7 @@ impl AppState {
         {
             return Ok(Some(unavailable()));
         }
+        let watch = self.speleodb_watch_lock(&endpoint, &token, &link.project_id);
         Ok(Some(
             match client::get_project_probe(
                 &endpoint,
@@ -121,12 +122,18 @@ impl AppState {
                 self.speleodb_insecure_http(),
                 &link.project_id,
             ) {
-                Ok(project) => SpeleoFileAccess {
-                    project: SpeleoProjectSummary::from_project(project),
-                    endpoint: link.endpoint,
-                    verification: SpeleoAccessVerification::Verified,
-                    release_context: release_context.clone(),
-                },
+                Ok(project) => {
+                    self.speleodb_settle_lock_watch(
+                        &watch,
+                        super::speleodb_lock_loss::holder_of(&project),
+                    );
+                    SpeleoFileAccess {
+                        project: SpeleoProjectSummary::from_project(project),
+                        endpoint: link.endpoint,
+                        verification: SpeleoAccessVerification::Verified,
+                        release_context: release_context.clone(),
+                    }
+                }
                 Err(_) => unavailable(),
             },
         ))
@@ -214,8 +221,11 @@ impl AppState {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let authored = claim.as_ref().is_some_and(LockClaim::is_authored);
+                // Unless another read confirmed meanwhile that the lock is gone
+                // (`speleodb_lock_loss`): then nothing goes back, the gate included.
+                let gone = claim.as_ref().is_some_and(|claim| claim.tag().is_over());
                 self.speleodb_restore_lock_claim(claim);
-                if gate_was_open && generation == self.speleodb_session_generation() {
+                if gate_was_open && !gone && generation == self.speleodb_session_generation() {
                     // Re-bound through the one way in, as the same kind of claim
                     // it was; never recorded as a flow's fresh acquisition.
                     let _ = self.speleodb_bind_edit_claim(

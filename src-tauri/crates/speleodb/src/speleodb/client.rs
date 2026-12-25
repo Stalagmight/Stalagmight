@@ -707,6 +707,7 @@ fn project(value: types::Project) -> Result<Project, SpeleoDbError> {
         name: value.name,
         permission,
         active_mutex,
+        lock_unreadable: false,
         latest_commit,
         kind: value.r#type.to_string().to_ascii_lowercase(),
     })
@@ -848,13 +849,16 @@ fn list_projection(value: serde_json::Value) -> Result<Vec<Project>, SpeleoDbErr
                 .and_then(|v| v.as_str().or_else(|| v.get(field)?.as_str()))
                 .map(str::to_owned)
         };
+        let active_mutex = nested("active_mutex", "user").map(|user| ActiveMutex { user });
         projects.push(Project {
             modified_date: optional("modified_date"),
             id: id.into(),
             name: name.into(),
             kind: "stalagmight".into(),
             permission,
-            active_mutex: nested("active_mutex", "user").map(|user| ActiveMutex { user }),
+            lock_unreadable: active_mutex.is_none()
+                && row.get("active_mutex").is_none_or(|v| !v.is_null()),
+            active_mutex,
             latest_commit: nested("latest_commit", "id").map(|id| Commit { id }),
         });
     }

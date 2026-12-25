@@ -113,7 +113,13 @@ A status refresh that ends an edit session because SpeleoDB no longer gives this
 account the lock (handed back elsewhere, for example by a close in another session
 of the same account; taken by someone else; access that no longer allows editing)
 raises the same notice titled "Editing stopped", saying which and that the changes
-are kept on this computer (sdbdemo2 issue 4). A lost connection is
+are kept on this computer (sdbdemo2 issue 4). Any other read that says who holds the
+open project's lock (the project listing, the check before a file open) and finds it
+gone re-reads the status for the same notice, and so does a failed upload or reload,
+or a cancelled sign-out (#840 S2; `noteLockHolders`). The status says itself that the
+session's lock was confirmed gone (`lock_lost`), so the notice comes even when that
+second read gets no answer. When the account holds a lock again by then, the notice
+says another of its sessions has taken a new one. A lost connection is
 worded "The connection to SpeleoDB at <server> was lost before it finished
 answering", never "Could not connect". Before this, a send
 failure knew only timeouts and TLS, so a refused, reset or dropped connection and the
@@ -1086,9 +1092,10 @@ Editing inherited it.
   (Switch to Read Only re-binds the claim it took out when its release fails).
   An in-place reload (fast-forward, Reload, Restore) carries an existing binding
   into the generation it moves to and cannot create one. Status refresh never
-  opens the gate and never drops a claim.
-- Shutting the gate: releasing or dropping the claim, or unbinding it after a
-  confirmed or unverifiable loss of the lock or permission. Every session
+  opens the gate, and ends a claim only when SpeleoDB answers that its lock is gone
+  (below).
+- Shutting the gate: releasing or dropping the claim, or unbinding it after a lost
+  permission or a loss of the lock that could not be verified. Every session
   boundary (close, open, create, logout, sign-in, a rejected token) moves the
   generation on, which leaves any binding stale, so the gate shuts without the
   boundary having to remember it.
@@ -1114,6 +1121,39 @@ Editing inherited it.
 - A claim whose release failed is kept as an unbound pointer for a retry: the
   user's Retry in "Couldn't hand back the lock", or a later holder-checked
   release. It opens nothing.
+
+### A confirmed lock loss ends the claim
+
+SpeleoDB's lock names an account, not a computer, so a claim that outlives its lock
+matches the account's next one, whichever computer took it: leaving the project then
+released the other computer's lock, an offline close was held up over a lock long
+gone, and a reopen took the other session over (#840 S2). Every read that says who
+holds a lock therefore settles the claim it is about
+(`core/state/speleodb_lock_loss.rs`):
+
+| SpeleoDB's answer | The claim | Editing | Leaving later |
+| --- | --- | --- | --- |
+| The lock is free, or another account's | Ends, a deliberately kept one included | Stops | Sends nothing, needs no connection |
+| This account's lock, but the access no longer allows editing | Stays | Stops (*) | Hands the lock back |
+| 401 or 403 | Stays | Stops (*) | Holder-checked, as above |
+| No reply, any other status, a lock the listing leaves out or carries in an unknown shape | Stays | Goes on | Holder-checked, as above |
+
+(*) On the status refresh and the check before a remote write, which ask about the
+permission too. The other reads leave that to them.
+
+- Such a read is the status refresh, the check before an upload or another remote
+  write, the one before a reload, the project listing (closed projects included), the
+  check before a file open, Start Editing's own, a removed copy's, and the background
+  re-verify while editing.
+- An answer can be old when it arrives. Each acquisition has its own tag, taken down
+  before the request is sent, and an answer ends the claim with that tag or none: a
+  lock acquired while the answer was on its way keeps its claim and its edit session.
+- A release already waiting its turn (a close behind a status read, a sign-out) is
+  stood down when the loss is confirmed first, and a claim whose lock is known gone is
+  not put back after a failed release.
+- What the app cannot see: a lock that was lost AND taken again by the same account
+  between two reads. SpeleoDB's answer is the same before and after, so the claim
+  stands.
 
 Every release - automatic (close, project switch, quit, restart-to-update, logout,
 account switch, unlink, delete, Start Editing's unwind, the

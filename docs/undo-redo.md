@@ -432,7 +432,8 @@ One lock sits OUTSIDE even `command_lock`: `speleodb_lock_ops`
 operation** against every other and is deliberately held across network calls.
 Start Editing takes it before its first read (generation, link, token, holder)
 and holds it through the commit; so do the reclaim-checked releases, the status
-refresh's short lock-holder probe, logout, and a settings save or reload that
+refresh's short lock-holder probe, Reload Project and Take the SpeleoDB version
+(whose holder read decides whether editing goes on), logout, and a settings save or reload that
 moves to another SpeleoDB instance (taken before `config_write_lock`) - each of
 which can invalidate a fact another one of them is mid-way through acting on.
 Nothing holding `project` / `file` / `undo_stack` / `config_write_lock` may

@@ -211,6 +211,27 @@ describe('useSpeleoActions - a failed push/unlock raises the persistent banner (
  * nothing was uploaded. The remote dirty bit (`link.hasUnpushedEdits`) captured
  * BEFORE the call picks the wording.
  */
+describe('useSpeleoActions - a failure re-reads the edit session (#840 S2)', () => {
+  const refreshLinkStatus = vi.fn(async () => {});
+  const run = async (verb: 'push' | 'done' | 'takeRemote', editState: 'editing' | 'read-only') => {
+    refreshLinkStatus.mockClear();
+    useSpeleoStore.setState({ refreshLinkStatus, link: { editState } as never });
+    invokeIpcMock.mockRejectedValue({ message: 'the editing lock was lost' });
+    const { result } = renderHook(() => useSpeleoActions());
+    await act(async () => { await result.current[verb](); });
+  };
+
+  it.each(['push', 'done', 'takeRemote'] as const)('%s: the check that failed it may have ended editing', async (verb) => {
+    await run(verb, 'editing');
+    expect(refreshLinkStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('a read-only session has nothing to re-read', async () => {
+    await run('takeRemote', 'read-only');
+    expect(refreshLinkStatus).not.toHaveBeenCalled();
+  });
+});
+
 describe('useSpeleoActions - the release toast reflects whether anything was uploaded (#260)', () => {
   const seedLink = (hasUnpushedEdits: boolean) =>
     useSpeleoStore.setState({

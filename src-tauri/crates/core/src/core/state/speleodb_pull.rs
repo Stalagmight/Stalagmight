@@ -7,6 +7,7 @@
 use super::speleodb::{local_dto, validate_project_id};
 use super::speleodb_cache::{read_cache_file, CacheFile, InheritedUndo, LocalEditsPolicy};
 use super::speleodb_cached::copy_recorded_for_other_account;
+use super::speleodb_lock_loss::holder_of;
 use super::speleodb_revisions::validate_hexsha;
 use super::AppState;
 use crate::persistence::stalx_v2::DecodeOptions;
@@ -183,12 +184,24 @@ impl AppState {
     pub fn speleodb_list_projects(&self) -> Result<Vec<SpeleoProjectSummary>, SpeleoErrorDto> {
         let (endpoint, token) = self.speleodb_active_token().map_err(local_dto)?;
         let insecure_http = self.speleodb_insecure_http();
+        let watches = self.speleodb_watch_account_locks(&endpoint, &token);
         let projects = self
             .speleodb_handle_auth(
                 Endpoint::ListProjects,
                 client::list_projects(&endpoint, &token, insecure_http),
             )
             .map_err(|e| dto_for_error(Endpoint::ListProjects, &e))?;
+        // The listing says who holds each project's lock, closed ones included, so it
+        // settles this run's claims too (`speleodb_lock_loss`). A project it leaves
+        // out, or whose lock it could not read, says nothing.
+        for watch in &watches {
+            if let Some(project) = projects
+                .iter()
+                .find(|project| watch.is_about(&project.id) && !project.lock_unreadable)
+            {
+                self.speleodb_settle_lock_watch(watch, holder_of(project));
+            }
+        }
         Ok(projects
             .into_iter()
             .map(SpeleoProjectSummary::from_project)

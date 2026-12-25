@@ -97,6 +97,19 @@ export function markOwnReleaseEnded(): void {
     : {}));
 }
 
+/** SpeleoDB just answered who holds these projects' locks, on a read that was not
+    a status refresh (the project listing, the check before a file open). When it
+    says the lock the open project is edited under is gone, the backend has ended
+    the edit session (#840 S2), so the shell reads the status now, and says why
+    editing stopped, instead of showing "Editing" until the next edit is refused. */
+export function noteLockHolders(rows: Pick<SpeleoProjectSummary, 'id' | 'lock_holder'>[]): void {
+  const { link, remoteProjectId, session, refreshLinkStatus } = useSpeleoStore.getState();
+  if (link?.editState !== 'editing' || !session?.userEmail) return;
+  const open = rows.find((row) => row.id === remoteProjectId);
+  if (!open || emailsMatch(open.lock_holder, session.userEmail)) return;
+  void refreshLinkStatus();
+}
+
 /** The backend refused a mutation with `EDIT_DISABLED`, so the edit gate is
     closed even if the frontend's cached link still read `'editing'`. Drop back
     to `'read-only'` immediately so toolbar controls and open dialogs stop
@@ -1109,6 +1122,7 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
             !get().session?.loggedIn || get().session?.userEmail?.toLowerCase() !== me) {
           return;
         }
+        noteLockHolders(projects);
         const remoteLocks: Record<string, string | null> = {};
         const remoteProjects: Record<string, string> = {};
         const remoteSummaries: Record<string, SpeleoProjectSummary> = {};

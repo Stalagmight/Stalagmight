@@ -259,6 +259,10 @@ pub struct AppState {
     /// [`Self::revision`] / `unrecognised_shot_kinds`, applied to
     /// the one slot that never had it. See `core::state::speleodb_session`.
     pub(super) speleodb_session_generation: AtomicU64,
+    /// The session generation whose edit session a confirmed lock loss ended
+    /// (`core::state::speleodb_lock_loss`); `u64::MAX` for none. What the status
+    /// reply's `lock_lost` is read from. Written under the SpeleoDB session lock.
+    pub(super) speleodb_lock_lost_in: AtomicU64,
     /// Serializes SpeleoDB lock-acquisition spans against lock releases that run
     /// detached from the session that captured them (the delete's captured
     /// release, the stranded-claim janitor). Start Editing holds this across
@@ -355,6 +359,7 @@ impl AppState {
             pending_download_notice: Mutex::new(None),
             pending_upgrade_notices: Mutex::new(Vec::new()),
             speleodb_session_generation: AtomicU64::new(0),
+            speleodb_lock_lost_in: AtomicU64::new(u64::MAX),
             speleodb_lock_ops: Mutex::new(()),
             speleodb_reverify: Mutex::new(None),
             speleodb_own_uploads: Mutex::new(None),

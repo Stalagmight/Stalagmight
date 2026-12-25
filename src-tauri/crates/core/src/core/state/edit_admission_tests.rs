@@ -15,7 +15,7 @@ use std::sync::Arc;
 use super::misc_state_tests::{import_config, MUTATION_ENTRYPOINTS};
 use super::speleodb::PendingReverify;
 use super::speleodb_nonblocking_tests::{
-    an_edit, editing_session, project_held_by, read_request, wait_for_reverify, ME,
+    an_edit, editing_session, project_held_by, read_request, wait_for_reverify, ID, ME,
 };
 use super::tests_support::sdk_fixture;
 use super::AppState;
@@ -224,11 +224,12 @@ fn for_every_entry(endpoint: &str, check: impl Fn(&str, &AppState, &Call)) {
     }
 }
 
-/// Queue a finished background check of `generation`: `lost` is its verdict.
-fn queue_verdict(state: &AppState, generation: u64, lost: bool) {
+/// Queue a finished probe that found the current acquisition lost.
+fn queue_loss(state: &AppState) {
     *state.speleodb_reverify.lock().expect("slot") = Some(PendingReverify {
-        generation,
-        probe: std::thread::spawn(move || lost),
+        generation: state.speleodb_session_generation(),
+        watch: state.speleodb_watch_lock(OFFLINE, "tok-1", ID),
+        probe: std::thread::spawn(|| Some(None)),
     });
     wait_for_reverify(state);
 }
@@ -331,7 +332,7 @@ fn the_table_holds_every_mutation_entry_point() {
 fn every_entry_reports_a_lost_lock_once_and_changes_nothing() {
     for_every_entry(OFFLINE, |name, state, (_, call)| {
         assert!(state.execute(an_edit("something to undo")).success);
-        queue_verdict(state, state.speleodb_session_generation(), true);
+        queue_loss(state);
         let before = content(state);
 
         let refusal = call(state);
@@ -440,8 +441,8 @@ fn an_ignore_waits_its_turn_like_every_edit() {
 #[test]
 fn a_verdict_of_an_earlier_session_refuses_no_action() {
     for_every_entry(OFFLINE, |name, state, (_, call)| {
-        let earlier = state.speleodb_session_generation().wrapping_sub(1);
-        queue_verdict(state, earlier, true);
+        queue_loss(state);
+        state.speleodb_note_lock_acquired(Some(ID));
         let refusal = call(state);
         assert!(
             !code_is(refusal.as_ref(), EDIT_REVERIFY_DIVERGED_CODE),
@@ -474,7 +475,7 @@ fn a_refused_undo_can_be_undone_after_resuming() {
         let dir = tempfile::tempdir().expect("temp dir");
         let state = editing_session(dir.path(), OFFLINE);
         assert!(state.execute(an_edit("to undo")).success);
-        queue_verdict(&state, state.speleodb_session_generation(), true);
+        queue_loss(&state);
         assert!(!state.undo().success);
         assert_eq!(state.get_undo_stack().len(), 1);
 
@@ -495,7 +496,7 @@ fn a_preview_leaves_the_check_to_the_edit() {
         let _ = state.split_line_preview(line, split_at(), &split_names());
         assert!(!is_pending(&state), "a preview starts no check");
 
-        queue_verdict(&state, state.speleodb_session_generation(), true);
+        queue_loss(&state);
         let _ = state.split_line_preview(line, split_at(), &split_names());
         assert!(is_pending(&state), "a preview leaves the verdict");
         let split = state.execute_split_line(line, split_at(), split_names());

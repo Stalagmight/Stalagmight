@@ -72,6 +72,7 @@
 use std::sync::atomic::Ordering;
 
 use super::speleodb::local_dto;
+use super::speleodb_lock_loss::ClaimTag;
 use super::speleodb_lock_release::{HolderCheckedRelease, LockReleaseParams};
 use super::AppState;
 use crate::speleodb::auth::normalize_endpoint;
@@ -134,6 +135,10 @@ pub(super) struct LockClaim {
     /// the lock again is a new decision, and the next release is the ordinary
     /// one.
     kept: bool,
+    /// Which acquisition this is, shared by every copy of the claim: what a read of
+    /// the lock's holder is matched against, so a reply about an earlier lock can
+    /// never end a later one's claim (see `speleodb_lock_loss`).
+    tag: ClaimTag,
 }
 
 impl LockClaim {
@@ -150,7 +155,18 @@ impl LockClaim {
             kept: false,
             authored,
             editing: None,
+            tag: ClaimTag::default(),
         }
+    }
+
+    /// Which acquisition this claim is (see [`LockClaim::tag`]).
+    pub(super) fn tag(&self) -> &ClaimTag {
+        &self.tag
+    }
+
+    /// Make this claim a new acquisition's (`speleodb_renew_claim_tag`).
+    pub(super) fn renew_tag(&mut self) {
+        self.tag = ClaimTag::default();
     }
 
     /// Whether this lock is deliberately held back (see [`LockClaim::kept`]).
@@ -480,6 +496,9 @@ impl AppState {
         &self,
         params: &LockReleaseParams,
     ) -> Result<HolderCheckedRelease, SpeleoDbError> {
+        if params.lock_is_over() {
+            return Ok(HolderCheckedRelease::NotHeldByUs);
+        }
         if self.speleodb_claimed_by_releasing_account(params) {
             tracing::info!(
                 project_id = %params.project_id,
@@ -574,6 +593,8 @@ impl AppState {
     ///
     /// Declines if the same lock has been claimed meanwhile: a successor's entry
     /// is newer and describes the same mutex, so two would say one thing twice.
+    /// Declines as well if SpeleoDB has confirmed since that this claim's lock is
+    /// gone (`speleodb_lock_loss`): it points at nothing any more.
     ///
     /// Restored UNBOUND: a claim put back for a retry is a pointer to a mutex,
     /// never an edit session. A release that failed must not reopen the gate it
@@ -586,6 +607,11 @@ impl AppState {
         let Ok(mut session) = self.speleodb_session_lock() else {
             return;
         };
+        // Asked under the session lock a loss is recorded under, so none can land
+        // between the question and the push.
+        if claim.tag().is_over() {
+            return;
+        }
         if !session
             .locks_acquired_here
             .iter()
@@ -717,6 +743,7 @@ impl AppState {
                     email: me,
                     insecure_http: self.speleodb_insecure_http(),
                     project_id: claim.project_id.clone(),
+                    claim: Some(claim.tag().clone()),
                 },
                 claim,
             )
@@ -744,22 +771,14 @@ impl AppState {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if proj_guard.is_none() {
-                if let Ok(mut session) = self.speleodb_session_lock() {
-                    // Only if nothing has re-claimed THIS lock meanwhile: a
-                    // successor's entry is newer than ours and must stand.
-                    // Compared on the full identity - project, deployment AND
-                    // account - because a same-UUID claim on a cloned
-                    // deployment is a different lock entirely, and reading it
-                    // as a successor would suppress this restore and lose the
-                    // retry pointer for a mutex still held over here.
-                    if !session
-                        .locks_acquired_here
-                        .iter()
-                        .any(|live| live.is_same_lock(&claim))
-                    {
-                        session.locks_acquired_here.push(claim);
-                    }
-                }
+                // Only if nothing has re-claimed THIS lock meanwhile: a
+                // successor's entry is newer than ours and must stand.
+                // Compared on the full identity - project, deployment AND
+                // account - because a same-UUID claim on a cloned
+                // deployment is a different lock entirely, and reading it
+                // as a successor would suppress this restore and lose the
+                // retry pointer for a mutex still held over here.
+                self.speleodb_restore_lock_claim(Some(claim));
             }
         }
     }
@@ -1082,6 +1101,7 @@ mod tests {
             email: "diver@example.com".to_owned(),
             insecure_http: true,
             project_id: ID.to_owned(),
+            claim: None,
         }
     }
 
@@ -1389,6 +1409,7 @@ mod tests {
             email: "diver@example.com".to_owned(),
             insecure_http: true,
             project_id: ID.to_owned(),
+            claim: None,
         };
         assert!(
             state.speleodb_release_unless_reclaimed(&elsewhere).is_err(),
@@ -1404,6 +1425,7 @@ mod tests {
             email: "diver@example.com".to_owned(),
             insecure_http: true,
             project_id: ID.to_owned(),
+            claim: None,
         };
         state
             .speleodb_release_unless_reclaimed(&here)
@@ -1630,6 +1652,7 @@ mod tests {
             email: "diver@example.com".to_owned(),
             insecure_http: true,
             project_id: ID.to_owned(),
+            claim: None,
         };
         state
             .speleodb_release_unless_reclaimed(&params)
@@ -1650,6 +1673,7 @@ mod tests {
             email: "diver@example.com".to_owned(),
             insecure_http: true,
             project_id: ID.to_owned(),
+            claim: None,
         };
 
         // No project open at all.
