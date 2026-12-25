@@ -2314,33 +2314,102 @@ theme = "neon"
 // ========================================================================
 
 #[test]
-fn test_map_config_normalize_unknown_provider_to_esri() {
+fn test_map_config_normalize_unknown_provider_to_mapbox() {
     let mut config = MapConfig {
         satellite_provider: "unknown_provider".to_string(),
         ..Default::default()
     };
     config.normalize();
-    assert_eq!(config.satellite_provider, "esri");
+    assert_eq!(config.satellite_provider, "mapbox");
 }
 
 #[test]
 fn test_map_config_normalize_valid_provider_unchanged() {
     let mut config = MapConfig {
-        satellite_provider: "esri".to_string(),
+        satellite_provider: "mapbox".to_string(),
         ..Default::default()
     };
     config.normalize();
-    assert_eq!(config.satellite_provider, "esri");
+    assert_eq!(config.satellite_provider, "mapbox");
 }
 
 #[test]
-fn test_map_config_normalize_empty_provider_to_esri() {
+fn test_map_config_normalize_empty_provider_to_mapbox() {
     let mut config = MapConfig {
         satellite_provider: String::new(),
         ..Default::default()
     };
     config.normalize();
-    assert_eq!(config.satellite_provider, "esri");
+    assert_eq!(config.satellite_provider, "mapbox");
+}
+
+/// A config written by a build that shipped Esri World Imagery as the built-in
+/// provider: Esri is no longer built in, so it moves to Mapbox. Re-adding Esri
+/// is a deliberate act (Settings > Map providers), not something an upgrade
+/// does on the user's behalf.
+#[test]
+fn test_map_config_normalize_moves_a_built_in_esri_selection_to_mapbox() {
+    let mut config = MapConfig {
+        satellite_provider: "esri".to_string(),
+        ..Default::default()
+    };
+    config.normalize();
+    assert_eq!(config.satellite_provider, "mapbox");
+}
+
+#[test]
+fn test_map_config_normalize_keeps_a_selected_custom_provider() {
+    let mut config = MapConfig {
+        satellite_provider: "custom-1a2b".to_string(),
+        custom_providers: vec![CustomTileProviderConfig {
+            id: "custom-1a2b".to_string(),
+            name: "My imagery".to_string(),
+            url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
+            api_key: String::new(),
+            attribution: String::new(),
+            tile_size: 256,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        }],
+        ..Default::default()
+    };
+    config.normalize();
+    assert_eq!(config.satellite_provider, "custom-1a2b");
+    // Removing the provider while it is selected falls back to the default.
+    config.custom_providers.clear();
+    config.normalize();
+    assert_eq!(config.satellite_provider, "mapbox");
+}
+
+/// `[[map.custom_providers]]` survives a save and load through `config.toml`.
+#[test]
+fn test_custom_providers_round_trip_through_config_toml() {
+    let mut config = Config::default();
+    config.map.custom_providers = vec![CustomTileProviderConfig {
+        id: "custom-rt".to_string(),
+        name: "Round trip".to_string(),
+        url_template: "https://imagery.example.invalid/{z}/{x}/{-y}.png?k={api_key}".to_string(),
+        api_key: "<your_api_key_here>".to_string(),
+        attribution: "(c) Example".to_string(),
+        tile_size: 512,
+        min_zoom: 2,
+        max_zoom: 18,
+        attribution_notice: Some("Powered by Example".to_string()),
+        attribution_url: Some("https://example.invalid".to_string()),
+        service_info_url: None,
+        tilemap_url_template: None,
+    }];
+    config.map.satellite_provider = "custom-rt".to_string();
+    let text = toml::to_string_pretty(&config).unwrap();
+    assert!(text.contains("[[map.custom_providers]]"), "{text}");
+    let mut back: Config = toml::from_str(&text).unwrap();
+    back.normalize();
+    assert_eq!(back.map.custom_providers, config.map.custom_providers);
+    assert_eq!(back.map.satellite_provider, "custom-rt");
 }
 
 // ========================================================================
@@ -3627,6 +3696,45 @@ fn test_save_preserves_the_config_files_own_mode() {
 }
 
 #[test]
+fn test_a_config_holding_a_provider_key_is_saved_owner_only() {
+    // An imagery provider's API key is a credential. A config the user (or an
+    // older build) left 0664 must not keep publishing it to the group once a key
+    // is stored, while a config without one keeps its own mode (the test above).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Config::default().save_to_path(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+
+        let mut config = Config::default();
+        config.map.custom_providers = vec![CustomTileProviderConfig {
+            id: "custom-key".to_string(),
+            name: "Keyed".to_string(),
+            url_template: "https://imagery.example.invalid/{z}/{x}/{y}?k={api_key}".to_string(),
+            api_key: "<your_api_key_here>".to_string(),
+            attribution: String::new(),
+            tile_size: 256,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        }];
+        config.save_to_path(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "got {mode:o}");
+        assert_eq!(
+            Config::load_from_path(&path).unwrap().map.custom_providers[0].api_key,
+            "<your_api_key_here>"
+        );
+    }
+}
+
+#[test]
 fn test_first_save_creates_a_private_config_file() {
     // With no destination to inherit from there is no user intent to preserve,
     // so the default is the private one rather than the umask's. Same file,
@@ -4177,4 +4285,68 @@ fn test_a_save_writes_the_pre_rename_names_and_reads_them_back() {
         loaded.syntactic_highlighting.overrides,
         config.syntactic_highlighting.overrides
     );
+}
+
+// ========================================================================
+// [export]: retired keys and normalization
+// ========================================================================
+
+/// `[export]` as 0.5.x declares it. Every field is required, and a file that
+/// does not parse there resets every setting.
+#[derive(serde::Deserialize)]
+struct ReleasedExportConfig {
+    default_image_format: String,
+    default_dpi: u32,
+    default_include_satellite: bool,
+    default_include_grid: bool,
+    default_include_labels: bool,
+}
+
+#[test]
+fn test_a_released_build_still_parses_the_export_table_this_build_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut config = Config::default();
+    config.export.default_image_format = "pdf".to_string();
+    config.export.default_dpi = 600;
+    config.export.default_include_labels = false;
+    config.save_to_path(&path).unwrap();
+
+    let written: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let released: ReleasedExportConfig = written["export"].clone().try_into().unwrap();
+    assert_eq!(released.default_image_format, "pdf");
+    assert_eq!(released.default_dpi, 600);
+    assert!(!released.default_include_labels);
+    // The shipped values, so the released Settings page shows what it always did.
+    assert!(released.default_include_satellite);
+    assert!(!released.default_include_grid);
+
+    // ...and the keys do not get in the way of reading the file back here.
+    let loaded = Config::load_from_path(&path).unwrap();
+    assert_eq!(loaded.export.default_image_format, "pdf");
+    assert_eq!(loaded.export.default_dpi, 600);
+    assert!(!loaded.export.default_include_labels);
+}
+
+#[test]
+fn test_loading_repairs_export_defaults_no_export_could_use() {
+    let load = |format: &str, dpi: u32| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        config.export.default_image_format = format.to_string();
+        config.export.default_dpi = dpi;
+        config.save_to_path(&path).unwrap();
+        let export = Config::load_from_path(&path).unwrap().export;
+        (export.default_image_format, export.default_dpi)
+    };
+    let png = |dpi| ("png".to_string(), dpi);
+
+    assert_eq!(load("svg", 150), ("svg".to_string(), 150));
+    assert_eq!(load(" PDF ", 300), ("pdf".to_string(), 300));
+    assert_eq!(load("bmp", 300), png(300), "unknown format");
+    assert_eq!(load("", 300), png(300), "empty format");
+    assert_eq!(load("png", 0), png(72), "the exporter refuses 0 DPI");
+    assert_eq!(load("png", 100_000), png(1200));
+    assert_eq!(load("png", 200), png(200), "in range but not on the menu");
 }

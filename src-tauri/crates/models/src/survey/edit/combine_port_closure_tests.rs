@@ -1164,20 +1164,24 @@ impl Rng {
 /// residual within the tolerance from P, with a branch, a connector back into
 /// P's piece, or nothing, sometimes held by a datum), `HandMoved` (#755: as
 /// `SideBySide` or O starting on P, with legacy hand moves on P's line at P
-/// and on O at its near end, and a branch at O's near end).
+/// and on O at its near end, and a branch at O's near end), `HeldJoin` (as
+/// `HandMoved` without that branch, often with a zero datum or a GPS fix on
+/// one of the two near ends).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shape {
     Plain,
     Passage,
     SideBySide,
     HandMoved,
+    HeldJoin,
 }
 
-const SHAPES: [Shape; 4] = [
+const SHAPES: [Shape; 5] = [
     Shape::Plain,
     Shape::Passage,
     Shape::SideBySide,
     Shape::HandMoved,
+    Shape::HeldJoin,
 ];
 
 /// Seeds per shape (legacy: 120, 60, 40 and 40; chains 40 each).
@@ -1250,6 +1254,19 @@ fn hold_with_datum(p: &mut Project, station: StationId) {
         plant_datum_where_it_is(p, station, gps(20.0001, -87.0002));
     } else {
         add_datum(p, station, gps0());
+    }
+}
+
+/// A datum on `station`: it holds the piece where it is, or is a GPS fix when
+/// the piece has a datum already.
+fn datum_or_fix(p: &mut Project, station: StationId) {
+    let topology = p.topology_arc();
+    let piece = topology.component_of(station);
+    let held = |d: &ZeroDatum| topology.component_of(d.station) == piece;
+    if p.datums.iter().any(held) {
+        p.push_datum(ZeroDatum::new(station, gps(20.0002, -87.0001)));
+    } else {
+        hold_with_datum(p, station);
     }
 }
 
@@ -1336,8 +1353,11 @@ fn network(seed: u64, shape: Shape) -> Project {
             strategy[rng.below(2)],
         );
     }
-    if matches!(shape, Shape::SideBySide | Shape::HandMoved) {
-        let hands = shape == Shape::HandMoved;
+    if matches!(
+        shape,
+        Shape::SideBySide | Shape::HandMoved | Shape::HeldJoin
+    ) {
+        let hands = shape != Shape::SideBySide;
         let hand = |rng: &mut Rng, on: bool| {
             let sizes = [
                 rng.range(0.02e-3, 0.95e-3),
@@ -1391,7 +1411,7 @@ fn network(seed: u64, shape: Shape) -> Project {
         if hands && near_s != p_s {
             p.line_mut(o).unwrap().hand_moves.insert(near_s, hand_o);
         }
-        if hands {
+        if shape == Shape::HandMoved {
             let shots = random_shots(&mut rng, "TB");
             line_from(&mut p, "TB", near_s, shots);
         }
@@ -1421,6 +1441,10 @@ fn network(seed: u64, shape: Shape) -> Project {
         }
         if rng.below(4) == 0 {
             hold_with_datum(&mut p, held);
+        }
+        if shape == Shape::HeldJoin && rng.below(3) != 0 {
+            let on = [near_s, p_s][rng.below(2)];
+            datum_or_fix(&mut p, on);
         }
     }
     assert_valid(&p);
@@ -1512,6 +1536,18 @@ fn check_combine(
     }
     // Third lines: rigidly by the shift, with the joined station, or not.
     let joined = report.moved_with_joined_station.as_ref();
+    if let Some(j) = joined {
+        // What moves with the joined station hangs off the join station whose
+        // hand move goes, by its own shots.
+        let two = |l: LineId, _: usize| l == kept || l == other;
+        let there = &before.reach_without_shots(&[j.station], &two, false)[0];
+        let hangs = |l: &LineId| chain(before, *l).iter().all(|s| there.contains(s));
+        assert!([a, b].contains(&j.station), "{what}: {j:?}");
+        assert!(
+            j.lines.iter().all(hangs),
+            "{what}: {j:?} is not merged there"
+        );
+    }
     for line in before
         .lines()
         .iter()
@@ -1637,6 +1673,7 @@ struct Reached {
     residual: usize,
     removed: usize,
     joined_moved: usize,
+    offset_held: usize,
 }
 
 /// Combine `candidate` keeping `kept` on a copy of `p`, check it, count it.
@@ -1675,6 +1712,7 @@ fn combine_and_check(
     reached.residual += usize::from(residual);
     reached.removed += report.closures_removed_across_one_shot.len();
     reached.joined_moved += usize::from(report.moved_with_joined_station.is_some());
+    reached.offset_held += usize::from(report.join_offset_held.is_some());
     after
 }
 
@@ -1730,6 +1768,7 @@ fn every_offered_combine_in_random_networks_keeps_the_invariants() {
             Shape::Passage => reached.removed > 0,
             Shape::SideBySide => reached.residual > 0,
             Shape::HandMoved => reached.joined_moved > 0,
+            Shape::HeldJoin => reached.offset_held > 0,
         };
         assert!(reach, "{what}");
     }

@@ -292,7 +292,7 @@ test.describe('Satellite Bug Regressions', () => {
     });
 
     test('should include provider in tile URL path', async ({ page }) => {
-      // The tile URL should include the provider (e.g., esri) for routing
+      // The tile URL should include the provider (e.g., mapbox) for routing
 
       await createProject(page, 'Provider Test');
       await openDisplayMenu(page);
@@ -305,8 +305,8 @@ test.describe('Satellite Bug Regressions', () => {
       // Verify tile URL includes provider
       const tileUrl = await getTileUrl(page, 'satellite-tiles');
 
-      // Should include esri provider
-      expect(tileUrl).toContain('esri');
+      // Should include the built-in Mapbox provider
+      expect(tileUrl).toContain('mapbox');
       // Should include tile coordinate placeholders
       expect(tileUrl).toContain('{z}');
       expect(tileUrl).toContain('{x}');

@@ -524,8 +524,6 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
             export: {
               default_image_format: 'png',
               default_dpi: 300,
-              default_include_satellite: true,
-              default_include_grid: false,
               default_include_labels: true,
             },
             logging: {

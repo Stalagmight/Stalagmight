@@ -2068,6 +2068,12 @@ pairs regardless of the dialog. See [closures.md](closures.md#create-loop-closur
 └──────────────────────────────────────────────────────────────────┘
 ```
 
+The dialog and Export mode both start from Settings > Export (format, PNG
+resolution, penetration-distance labels). The dialog starts over each time it
+opens. Export mode keeps its options until another project is opened: a default
+changed meanwhile applies there too, except to an option already changed for
+this project.
+
 When the file is written the dialog closes and a success toast names it
 ("Exported to demo-cave.tml"); a failed export shows an error toast and keeps
 the dialog open; a cancelled save picker shows nothing (demo finding I-13).
@@ -2563,7 +2569,15 @@ it, for the line it shows as kept, before the user confirms:
 - The kept line's quality factor wins; the fixed side's legacy hand move on
   the join station wins (the dialog says how far the other moves), and a line
   that meets the other join station moves with the joined station (#755; the
-  dialog lists it); the other line's hand moves move to the kept line. A depth
+  dialog lists it); the other line's hand moves move to the kept line. Side by
+  side, a zero datum or a GPS fix on the other join station keeps that
+  station's own hand move instead, and so does the station the Closures
+  Computed View holds the kept line's piece at when nothing has to move; the
+  dialog says why (#773). Another hand move there would shift everything placed
+  from it, or for a GPS fix bend that view near it. A GPS fix gives way when a
+  line branches at the join station that stays, since a fix never moves the
+  measured survey. A shared (merged) join station is on
+  neither side: it stays where it is shown, whichever line it belongs to. A depth
   gap between side-by-side join stations is reported, whatever its size (the
   joined station's depth is the mean of its readings); a line with no shots is
   absorbed at its one station. Shot uuids are project-unique, so no shot gets a
@@ -2774,7 +2788,7 @@ The sidebar displays 12 settings categories, with a visual separator before the 
 | Display | Grid/font colors, grid spacing, font size, measure-path color, line color palette |
 | Map | Satellite provider/toggle/GPS origin, zoom settings, pan/zoom controls, station/shot appearance, snap settings, animation settings |
 | Validation | Shot length min/max warnings, depth change warnings, azimuth deviation warnings, in/out difference thresholds |
-| Export | Default image format (PNG/SVG/PDF), default DPI, default layer includes (satellite, grid, labels) |
+| Export | What a map image export starts with: format (PNG/SVG/PDF), PNG resolution, penetration-distance labels |
 | Shortcuts | Searchable shortcut editor with categories (File - 7 actions: New, Open, Save, Save As, Import, Export, Quit; Tools; Edit; View; Panels), primary/secondary binding slots, conflict detection, reserved shortcuts display |
 | Cache | Tile cache statistics, clear cache button, cache enable toggle, max size, TTL days |
 | SpeleoDB | Account Connect / Disconnect, API endpoint, token authentication, automatic transport policy, startup and manual refresh, "Purge all cached files" (keeps copies with un-uploaded changes unless their deletion is confirmed twice) |

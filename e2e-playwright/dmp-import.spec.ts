@@ -458,12 +458,11 @@ test.describe('DMP Import Dialog - Zero Datum + Wizard Flow', () => {
   });
 
   /**
-   * The line preview starts drawing Esri imagery the moment valid GPS
+   * The line preview starts drawing satellite imagery the moment valid GPS
    * coordinates are entered, so it owes attribution from that moment too. It is
-   * a few hundred pixels square, so the source names live behind the `i` button
-   * Esri's guidance allows for exactly this case - and that panel has to escape
-   * the preview's own `overflow-hidden`, which is why it is portalled.
-   * https://developers.arcgis.com/documentation/esri-and-data-attribution/interactive-maps/
+   * a few hundred pixels square, so the credit lives behind the `i` button (the
+   * Mapbox logo stays beside it) - and that panel has to escape the preview's
+   * own `overflow-hidden`, which is why it is portalled.
    */
   test('attributes the imagery the line preview draws, behind an i button', async ({ page }) => {
     await createProject(page, 'Zero Datum Attribution Test');
@@ -488,12 +487,13 @@ test.describe('DMP Import Dialog - Zero Datum + Wizard Flow', () => {
     const toggle = preview.getByTestId('map-attribution-toggle');
     await expect(toggle).toBeVisible({ timeout: 5000 });
     // Reachable without hovering at all: the names are on the button itself.
-    await expect(toggle).toHaveAttribute('title', /Esri/);
+    await expect(toggle).toHaveAttribute('title', /Mapbox/);
+    await expect(preview.getByTestId('map-attribution-logo')).toBeVisible();
 
     await toggle.click();
     const panel = page.getByTestId('map-attribution-panel');
     await expect(panel).toBeVisible();
-    await expect(panel).toContainText('Esri');
+    await expect(panel).toContainText('© OpenStreetMap');
 
     // The preview clips its own children; the panel must not be one of them.
     const escapesPreview = await page.evaluate(() => {

@@ -9,7 +9,9 @@ use ts_rs::TS;
 use stalagmight_lib::commands::app_update::{
     AppUpdateCheck, AppUpdateInstallError, AppUpdateProgress, AppUpdateStatus,
 };
-use stalagmight_lib::commands::cache::{CacheStats, ProviderStats, TileFetchStatsResponse};
+use stalagmight_lib::commands::cache::{
+    CacheStats, ProviderStats, TileFetchStatsResponse, TileProviderTestResult,
+};
 use stalagmight_lib::commands::export::DiveProfileRequest;
 use stalagmight_lib::commands::history::{FieldChange, PreviewData, UndoHistoryItem};
 use stalagmight_lib::commands::line::{SegmentGeometry, SegmentLineGeometry};
@@ -20,14 +22,14 @@ use stalagmight_lib::commands::survey_geometry::{
 };
 use stalagmight_lib::config::{
     AngleUnit, AppearanceConfig, CacheConfig, ClosureAdjustmentConfig, ColorTheme, Config,
-    DebugConfig, DecimalPrecision, DisplayConfig, DpvRig, DpvUnit, ExportConfig, GasConfig,
-    GasUnits, GeneralConfig, GlobalViewConfig, GpsOrigin, ImportConfig, IssueCombine, LengthUnit,
-    LineColorsConfig, LoggingConfig, MapAnimationConfig, MapConfig, MapControlsConfig,
-    MapDebugConfig, MapPaletteConfig, MapSnapConfig, OverlapMode, PaletteChoiceConfig,
-    PanelsConfig, PeopleConfig, PlacementSuggestionConfig, ProviderCacheConfig, ReservePreset,
-    ReserveProfile, ShortcutFeedback, ShortcutsConfig, ShotConfig, SpeleoDbConfig, StationConfig,
-    SyntacticHighlightLevel, SyntacticHighlightPreset, SyntacticHighlightingConfig, ThemeMode,
-    UnitsConfig, UpdateTrack, ValidationConfig,
+    CustomTileProviderConfig, DebugConfig, DecimalPrecision, DisplayConfig, DpvRig, DpvUnit,
+    ExportConfig, GasConfig, GasUnits, GeneralConfig, GlobalViewConfig, GpsOrigin, ImportConfig,
+    IssueCombine, LengthUnit, LineColorsConfig, LoggingConfig, MapAnimationConfig, MapConfig,
+    MapControlsConfig, MapDebugConfig, MapPaletteConfig, MapSnapConfig, OverlapMode,
+    PaletteChoiceConfig, PanelsConfig, PeopleConfig, PlacementSuggestionConfig,
+    ProviderCacheConfig, ReservePreset, ReserveProfile, ShortcutFeedback, ShortcutsConfig,
+    ShotConfig, SpeleoDbConfig, StationConfig, SyntacticHighlightLevel, SyntacticHighlightPreset,
+    SyntacticHighlightingConfig, ThemeMode, UnitsConfig, UpdateTrack, ValidationConfig,
 };
 use stalagmight_lib::core::command::{
     CommandResult, CommentHolder, ImportReceipt, LockReleaseOutcome, ReversedLine,
@@ -54,22 +56,22 @@ use stalagmight_lib::models::survey::wire::{LineWire, ProjectStateWire, ProjectW
 use stalagmight_lib::models::{
     AdjustmentFailureReport, AdjustmentReport, AlongLineResult, AzimuthReference, ClosurePair,
     ClosurePreview, ClosureRef, ClosureStrategy, CombineCandidate, CombineJoinEnds,
-    CombineJoinKind, CombineJoinedMove, CombineLineRenames, CombineLinesOptions, CombinePick,
-    CombinePlan, CombineRemovedClosure, CombineRemovedKind, CombineRenameReason,
-    CombineReplacedClosure, CombineReplacedKind, CombineStationRename, CombineStationRenames,
-    ConnectivityResult, Coordinates, CorrectionSource, CreditEdit, CreditTargets, CreditedPerson,
-    CylRole, Cylinder, DatumGap, DatumRole, DeleteShotImpact, DeleteShotRangeImpact,
-    DetachLinePreview, DetachLineResult, DistanceField, DivePlan, DivePlanMeta, DivePlanSnapshot,
-    Diver, ExistingShotUpdate, FarGpsFix, FrozenShotRef, GasReachField, GpsBounds, GpsCoordinates,
-    ImportLineConfig, ImportPlacement, KeptMovesReason, LineCreditSummary, LineData, LineEnd,
-    LineRelationships, LineStats, LineUpdates, LoopClosureWire, MarkedPoint, MergeDatumShift,
-    MergeDepthReading, MergeDepths, MergeJunction, MergePreview, NorthReference, PathShot, Person,
-    PlanAnchorSet, PlanMode, PlanSegment, ProjectMetadata, ProjectStats, ProjectWarning,
-    RangeDeleteKind, RouteLeg, RouteProfilePoint, RulerEndpoint, Section, Shot, ShotData, ShotKind,
-    ShotUpdates, SkippedClosure, SpeleoLink, SplitAt, SplitLineOptions, SplitPreview, SplitSide,
-    Station, StationMergeWire, StationPair, StationRef, SurveyCredit, SurveyDirection,
-    TankMaterial, Team, TornTie, TornTieKind, TornTieReason, UnrecognisedShotKind,
-    ZeroDatumPreview, ZeroDatumWire,
+    CombineJoinKind, CombineJoinOffsetHeld, CombineJoinedMove, CombineLineRenames,
+    CombineLinesOptions, CombinePick, CombinePlan, CombineRemovedClosure, CombineRemovedKind,
+    CombineRenameReason, CombineReplacedClosure, CombineReplacedKind, CombineStationRename,
+    CombineStationRenames, ConnectivityResult, Coordinates, CorrectionSource, CreditEdit,
+    CreditTargets, CreditedPerson, CylRole, Cylinder, DatumGap, DatumRole, DeleteShotImpact,
+    DeleteShotRangeImpact, DetachLinePreview, DetachLineResult, DistanceField, DivePlan,
+    DivePlanMeta, DivePlanSnapshot, Diver, ExistingShotUpdate, FarGpsFix, FrozenShotRef,
+    GasReachField, GpsBounds, GpsCoordinates, ImportLineConfig, ImportPlacement, KeptMovesReason,
+    LineCreditSummary, LineData, LineEnd, LineRelationships, LineStats, LineUpdates,
+    LoopClosureWire, MarkedPoint, MergeDatumShift, MergeDepthReading, MergeDepths, MergeJunction,
+    MergePreview, NorthReference, PathShot, Person, PlanAnchorSet, PlanMode, PlanSegment,
+    ProjectMetadata, ProjectStats, ProjectWarning, RangeDeleteKind, RouteLeg, RouteProfilePoint,
+    RulerEndpoint, Section, Shot, ShotData, ShotKind, ShotUpdates, SkippedClosure, SpeleoLink,
+    SplitAt, SplitLineOptions, SplitPreview, SplitSide, Station, StationMergeWire, StationPair,
+    StationRef, SurveyCredit, SurveyDirection, TankMaterial, Team, TornTie, TornTieKind,
+    TornTieReason, UnrecognisedShotKind, ZeroDatumPreview, ZeroDatumWire,
 };
 use stalagmight_lib::models::{
     ArchivedStationWire, ClosureArchive, ClosureEndWire, ClosureKeepPreview, IdentityNotice,
@@ -102,7 +104,7 @@ use stalagmight_lib::speleodb::{
     Visibility,
 };
 use stalagmight_lib::tile_attribution::TileAttribution;
-use stalagmight_lib::tile_providers::TileProviderInfo;
+use stalagmight_lib::tile_providers::{AttributionLink, TileProviderInfo};
 
 fn export<T: TS + 'static>(out_dir: &Path) {
     let export_to = T::EXPORT_TO
@@ -294,6 +296,7 @@ fn main() {
     export::<CombineLineRenames>(&out_dir);
     export::<CombineStationRename>(&out_dir);
     export::<CombineStationRenames>(&out_dir);
+    export::<CombineJoinOffsetHeld>(&out_dir);
     export::<CombineJoinedMove>(&out_dir);
     export::<CombineRemovedClosure>(&out_dir);
     export::<CombineRemovedKind>(&out_dir);
@@ -441,7 +444,9 @@ fn main() {
     export::<CacheStats>(&out_dir);
     export::<TileFetchStatsResponse>(&out_dir);
     export::<TileProviderInfo>(&out_dir);
+    export::<AttributionLink>(&out_dir);
     export::<TileAttribution>(&out_dir);
+    export::<TileProviderTestResult>(&out_dir);
 
     // Segment geometry (for import preview)
     export::<SegmentGeometry>(&out_dir);
@@ -478,6 +483,7 @@ fn main() {
     export::<PaletteChoiceConfig>(&out_dir);
     export::<IssueCombine>(&out_dir);
     export::<PeopleConfig>(&out_dir);
+    export::<CustomTileProviderConfig>(&out_dir);
     export::<GasUnits>(&out_dir);
     export::<ReservePreset>(&out_dir);
     export::<ReserveProfile>(&out_dir);
@@ -666,6 +672,7 @@ fn main() {
         "CombineLineRenames",
         "CombineStationRename",
         "CombineStationRenames",
+        "CombineJoinOffsetHeld",
         "CombineJoinedMove",
         "CombineRemovedClosure",
         "CombineRemovedKind",
@@ -784,7 +791,9 @@ fn main() {
         "CacheStats",
         "TileFetchStatsResponse",
         "TileProviderInfo",
+        "AttributionLink",
         "TileAttribution",
+        "TileProviderTestResult",
         "SegmentGeometry",
         "SegmentLineGeometry",
         "GeometryShot",
@@ -837,6 +846,7 @@ fn main() {
         "PaletteChoiceConfig",
         "IssueCombine",
         "PeopleConfig",
+        "CustomTileProviderConfig",
         "GasUnits",
         "ReservePreset",
         "ReserveProfile",

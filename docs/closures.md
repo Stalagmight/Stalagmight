@@ -338,6 +338,13 @@ difference of its two stations' hand moves on its line, so a hand move on the
 held station does not shift the whole adjusted survey and a hand move on a
 loop station does not vanish into its shots.
 
+Combine Lines leaves one hand move where two stations become one. The station
+the kept line's piece is held at is held as shown, so when that is one of two
+join stations side by side its hand move is the one that stays (#773;
+`Decision::joined_hand` in `survey/edit/combine/plan.rs`). A GPS fix counts too,
+unless a line branches at the join station that stays: a fix only bends this
+view and never moves the measured survey.
+
 ### Failures are reported
 
 A component whose solve fails (for example a closure that ties two placement

@@ -936,20 +936,28 @@ pub struct MapConfig {
     /// map's Issue-severity coloring (restored on leaving the tab).
     #[serde(default = "default_true")]
     pub highlight_warnings_on_tab_switch: bool,
+    /// Imagery services the user added (Settings > Map > Map providers).
+    /// `satellite_provider` may name one of these by its `id`.
+    #[serde(default)]
+    pub custom_providers: Vec<super::CustomTileProviderConfig>,
 }
 
 impl MapConfig {
     /// Normalize zoom_step and nested config values (station, shot, snap) to valid ranges
     /// Handles NaN/inf by falling back to defaults
-    /// Normalizes unknown satellite_provider to "esri" with a logged warning
+    /// Normalizes an unknown satellite_provider to the default provider with a
+    /// logged warning. "Unknown" means neither built in nor one of
+    /// `custom_providers`, which is how a config from a build that shipped Esri
+    /// arrives: `"esri"` is no longer built in, so it moves to Mapbox.
     pub fn normalize(&mut self) {
-        // Normalize satellite_provider: unknown providers fall back to "esri"
-        if crate::tile_providers::get_provider(&self.satellite_provider).is_none() {
+        super::normalize_custom_providers(&mut self.custom_providers);
+        if !crate::tile_providers::is_known(&self.satellite_provider, &self.custom_providers) {
             tracing::warn!(
                 provider = %self.satellite_provider,
-                "Unknown satellite_provider in config, normalizing to \"esri\""
+                default = crate::tile_providers::DEFAULT_PROVIDER,
+                "Unknown satellite_provider in config, normalizing to the default provider"
             );
-            self.satellite_provider = "esri".to_string();
+            self.satellite_provider = crate::tile_providers::DEFAULT_PROVIDER.to_string();
         }
 
         if self.zoom_step.is_finite() {
@@ -1027,13 +1035,31 @@ fn default_zoom_speed() -> f64 {
     0.55
 }
 
+/// What a map image export starts with, in Export mode and in the Export dialog.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExportConfig {
+    /// "png", "svg" or "pdf".
     pub default_image_format: String,
+    /// PNG resolution (72-1200). SVG and PDF ignore it.
     pub default_dpi: u32,
-    pub default_include_satellite: bool,
-    pub default_include_grid: bool,
+    /// Whether the penetration-distance labels start ticked.
     pub default_include_labels: bool,
+}
+
+const EXPORT_IMAGE_FORMATS: [&str; 3] = ["png", "svg", "pdf"];
+const EXPORT_DPI_MIN: u32 = 72;
+const EXPORT_DPI_MAX: u32 = 1200;
+
+impl ExportConfig {
+    pub fn normalize(&mut self) {
+        let format = self.default_image_format.trim().to_ascii_lowercase();
+        self.default_image_format = if EXPORT_IMAGE_FORMATS.contains(&format.as_str()) {
+            format
+        } else {
+            Self::default().default_image_format
+        };
+        self.default_dpi = self.default_dpi.clamp(EXPORT_DPI_MIN, EXPORT_DPI_MAX);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1530,7 +1556,14 @@ impl Config {
             contents.push('\n');
             contents.push_str(&section);
         }
-        super::speleodb_file::save_with_general(&self.speleodb, path, &contents)?;
+        // A custom imagery provider's API key is a credential: keep the file
+        // owner-only while one is stored, even if it was created wider.
+        let holds_key = self
+            .map
+            .custom_providers
+            .iter()
+            .any(super::CustomTileProviderConfig::holds_credential);
+        super::speleodb_file::save_with_general(&self.speleodb, path, &contents, holds_key)?;
         tracing::info!(config_path = ?path, "Saved config to file");
         Ok(())
     }
@@ -1610,6 +1643,7 @@ impl Config {
     /// pre-existing one, not a new one.
     pub fn normalize_except_shortcuts(&mut self) {
         self.map.normalize();
+        self.export.normalize();
         self.panels.normalize();
         self.global_view.normalize();
         self.appearance.normalize();

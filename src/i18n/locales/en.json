@@ -560,11 +560,11 @@
       "title": "Export",
       "sections": {
         "imageFormat": "Image Format",
-        "layers": "Default Layers"
+        "labels": "Default Labels"
       },
       "format": {
         "label": "Default format",
-        "help": "File format for exported images",
+        "help": "The format a map image export starts with",
         "aria": "Default image format",
         "options": {
           "png": "PNG",
@@ -573,31 +573,22 @@
         }
       },
       "dpi": {
-        "label": "Default DPI",
-        "help": "Resolution for exported images",
-        "aria": "Default DPI",
+        "label": "Default resolution",
+        "help": "The resolution a PNG export starts with",
+        "aria": "Default resolution",
         "options": {
-          "screen": "72 DPI (Screen)",
-          "lowPrint": "150 DPI (Low Print)",
-          "standardPrint": "300 DPI (Standard Print)",
-          "highQuality": "600 DPI (High Quality)"
+          "low": "Low (72 DPI)",
+          "medium": "Medium (150 DPI)",
+          "high": "High (300 DPI)",
+          "print": "Print (600 DPI)",
+          "custom": "Custom ({{dpi}} DPI)"
         }
       },
-      "layers": {
-        "satellite": {
-          "label": "Include satellite",
-          "help": "Include satellite imagery layer by default",
-          "aria": "Include satellite imagery"
-        },
-        "grid": {
-          "label": "Include grid",
-          "help": "Include grid overlay by default",
-          "aria": "Include grid overlay"
-        },
-        "labels": {
-          "label": "Include labels",
-          "help": "Include station/shot labels by default",
-          "aria": "Include labels"
+      "labels": {
+        "penetration": {
+          "label": "Penetration-distance labels",
+          "help": "Distance from the entrance, at the far end of each thick passage",
+          "aria": "Penetration-distance labels"
         }
       },
       "validation": {
@@ -958,6 +949,7 @@
       "title": "Map",
       "sections": {
         "satellite": "Satellite",
+        "providers": "Imagery providers",
         "zoom": "Zoom",
         "controls": "Controls",
         "station": "Station Appearance",
@@ -966,6 +958,120 @@
         "animation": "Animation",
         "warnings": "Warnings"
       },
+      "providers": {
+        "intro": "Add a tile service you are allowed to use, such as imagery your organisation licenses. A provider's API key is kept in Stalagmight's settings file on this computer.",
+        "builtIn": "Built in",
+        "inUse": "In use",
+        "incomplete": "Incomplete",
+        "unavailable": "Unavailable",
+        "empty": "No providers of your own yet.",
+        "add": "Add provider",
+        "edit": "Edit",
+        "remove": "Remove",
+        "editAria": "Edit {{name}}",
+        "removeAria": "Remove {{name}}",
+        "use": "Use",
+        "useAria": "Use {{name}} for satellite imagery",
+        "limit": "You can add up to {{count}} providers.",
+        "unsaved": "Saved when you click Save.",
+        "problems": {
+          "missing_name": "Give the provider a name.",
+          "missing_url": "Enter the tile URL.",
+          "bad_scheme": "The tile URL must start with https:// or http://.",
+          "missing_placeholders": "The tile URL needs {z}, {x} and {y} (or {-y}).",
+          "missing_key": "The tile URL contains {api_key}, so enter the API key.",
+          "no_token": "This build has no Mapbox access token."
+        },
+        "templates": {
+          "label": "Start from",
+          "aria": "Provider template",
+          "blank": "Blank",
+          "esri": "Esri World Imagery"
+        },
+        "license": {
+          "esri": "Stalagmight does not include Esri World Imagery. Add it only if you have an Esri license, such as an ArcGIS account or agreement, that covers using its imagery in Stalagmight.",
+          "terms": "{{licensor}} terms",
+          "confirm": "My {{licensor}} license covers this use"
+        },
+        "editor": {
+          "titleAdd": "Add imagery provider",
+          "titleEdit": "Edit imagery provider",
+          "name": {
+            "label": "Name",
+            "placeholder": "e.g. Agency orthophotos"
+          },
+          "url": {
+            "label": "Tile URL",
+            "placeholder": "e.g. https://tiles.example.com/{z}/{x}/{y}.jpg?key={api_key}",
+            "help": "Use {z}, {x} and {y} for the tile, or {-y} for a TMS service. Put {api_key} where the key goes.",
+            "inlineKey": "This URL seems to contain a key or password. Move it to the API key field and write {api_key} in its place, so it stays hidden on screen.",
+            "cleartextKey": "This URL starts with http://, so the key is sent unencrypted. Use https:// if the service offers it."
+          },
+          "key": {
+            "label": "API key",
+            "help": "Optional. Sent in place of {api_key}. It is never shown on the map or written to the logs.",
+            "show": "Show the key",
+            "hide": "Hide the key"
+          },
+          "attribution": {
+            "label": "Credit on the map",
+            "help": "Shown on the map over the imagery. Most providers require one.",
+            "placeholder": "e.g. © Imagery provider"
+          },
+          "tileSize": {
+            "label": "Tile size",
+            "aria": "Tile size in pixels",
+            "option": "{{size}} px"
+          },
+          "zoom": {
+            "label": "Zoom levels",
+            "help": "The zoom levels the service has tiles for (0 to 24). Further in, the map enlarges the closest level.",
+            "minAria": "Lowest zoom level",
+            "maxAria": "Highest zoom level",
+            "to": "to"
+          },
+          "advanced": "Advanced",
+          "notice": {
+            "label": "Credit in About",
+            "help": "A notice shown in About, such as \"Powered by Esri\"."
+          },
+          "noticeUrl": {
+            "label": "Credit link",
+            "help": "Where the About credit links to."
+          },
+          "serviceInfo": {
+            "label": "ArcGIS service URL",
+            "help": "An ArcGIS MapServer URL ending in ?f=json. Its live source names replace the credit on the map."
+          },
+          "tilemap": {
+            "label": "ArcGIS tilemap URL",
+            "help": "Lets the map skip tiles the service has no imagery for. Use {z}, {x} and {y}."
+          },
+          "useNow": "Use this provider for satellite imagery",
+          "cancel": "Cancel",
+          "test": "Test",
+          "testing": "Testing...",
+          "saveAdd": "Add provider",
+          "saveEdit": "Done",
+          "confirmLicenseFirst": "Confirm your license first.",
+          "testAt": "Tested one tile at zoom {{z}}, over {{latitude}}, {{longitude}} ({{where}}).",
+          "testWhere": {
+            "project": "the open project",
+            "origin": "the satellite GPS origin"
+          },
+          "previewAlt": "Test tile from {{name}}",
+          "testResult": {
+            "ok": "The provider sent imagery.",
+            "denied": "The provider refused the request (HTTP {{status}}). Check the API key, and that your account may use this service.",
+            "not_found": "The provider has no tile here (HTTP 404). Check the URL, or lower the highest zoom level.",
+            "rate_limited": "The provider is limiting requests (HTTP 429). Try again later.",
+            "http_error": "The provider answered HTTP {{status}}. Check the URL.",
+            "unreachable": "The provider could not be reached. Check the URL and your connection.",
+            "not_image": "The provider answered, but not with an image. Check the URL.",
+            "failed": "The test could not run: {{message}}"
+          }
+        }
+      },
       "highlightWarnings": {
         "label": "Switching to warnings tab highlights issues on the map",
         "help": "When you open the Warnings tab, color shots and stations by validation severity (red = error, yellow = warning, green = clear), then restore the previous coloring when you leave.",
@@ -973,11 +1079,13 @@
       },
       "satellite": {
         "provider": {
-          "label": "Tile provider",
-          "help": "Source for satellite imagery tiles",
-          "aria": "Satellite tile provider"
+          "label": "Imagery provider",
+          "help": "Where the satellite imagery comes from. Add more under Imagery providers.",
+          "aria": "Satellite imagery provider"
         },
-        "providerRequiresKey": "{{provider}} (requires API key)",
+        "providerUnavailable": "{{provider}} (unavailable)",
+        "noToken": "This build of Stalagmight has no Mapbox access token, so Mapbox imagery cannot be shown. Add a provider you are allowed to use under Imagery providers.",
+        "providerIncomplete": "{{provider}} cannot be used yet: {{reason}}",
         "enabled": {
           "label": "Enable satellite",
           "help": "Show satellite imagery by default",
@@ -1903,6 +2011,8 @@
       "rotationZero": "{{other}}'s bearings keep their values and follow {{kept}}'s north reference from now on.",
       "quality": "The combined line keeps {{kept}}'s quality factor ({{keptQuality}}); {{other}}'s was {{otherQuality}}.",
       "offset": "The two join stations were moved by hand by different amounts. The joined station keeps {{fixed}}'s, so {{moving}}'s end moves {{distance}}.",
+      "offsetHeldDatum": "The two join stations were moved by hand by different amounts. The joined station keeps {{fixed}}'s, because a zero datum or GPS fix is set there, so {{moving}}'s end moves {{distance}}.",
+      "offsetHeldAnchor": "The two join stations were moved by hand by different amounts. The joined station keeps {{fixed}}'s, because the Closures Computed View holds the survey there, so {{moving}}'s end moves {{distance}}.",
       "joinedMoves_one": "{{names}} is merged at {{station}} and moves {{distance}} with the joined station, so it stays merged to it.",
       "joinedMoves_other": "{{names}} are merged at {{station}} and move {{distance}} with the joined station, so they stay merged to it.",
       "passingNote_one": "{{names}} passes through the join and stays merged to the joined station, a crossing.",
@@ -2705,7 +2815,19 @@
     },
     "attribution": {
       "expandAria": "Show map imagery sources",
-      "collapsed": "by {{source}}"
+      "collapsed": "by {{source}}",
+      "unavailable": {
+        "label": "Satellite imagery unavailable",
+        "openSettings": "Click to open Settings > Map.",
+        "laterInSettings": "You can fix this in Settings > Map after closing this dialog.",
+        "generic": "The selected imagery provider cannot be used.",
+        "no_token": "This build of Stalagmight has no Mapbox access token, so Mapbox imagery cannot load. You can add an imagery provider you are allowed to use.",
+        "missing_name": "The selected imagery provider has no name.",
+        "missing_url": "The selected imagery provider has no tile URL.",
+        "bad_scheme": "The selected imagery provider's tile URL is not a web address.",
+        "missing_placeholders": "The selected imagery provider's tile URL lacks {z}, {x} or {y}.",
+        "missing_key": "The selected imagery provider needs an API key."
+      }
     },
     "readOnlyPill": {
       "resume": "Resume editing",

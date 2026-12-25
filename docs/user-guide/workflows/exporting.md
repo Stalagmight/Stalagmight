@@ -20,7 +20,10 @@ replacing stays as it was.
 ## Map image
 
 - **Format**: **PNG**, **SVG** or **PDF**. For PNG, **Resolution** goes from
-  **Low (72 DPI)** to **Print (600 DPI)**; the default is **High (300 DPI)**.
+  **Low (72 DPI)** to **Print (600 DPI)**.
+- **Settings > Export** holds the format, the resolution and the
+  **Penetration-distance labels** choice an export starts with: **PNG**,
+  **High (300 DPI)** and on, until you change them.
 - The preview is exactly what will be written: large in the map area in Export
   mode, small under **Preview** in the dialog.
 - The image shows the whole survey, north up, with a small margin on a
@@ -111,7 +114,7 @@ these are usually the ties to the GPS fixes, not your survey.
 
 - Export mode is read-only: the right panel holds the export options, and the
   **Data** panel and **Display** menu are hidden. Click **Survey** to edit again.
-- Export mode keeps your options while the project is open. The dialog starts
-  from the defaults each time.
+- Export mode keeps the options you change while the project is open. The
+  dialog starts from **Settings > Export** each time.
 - An export cannot overwrite the open project file.
 - Sending a project to SpeleoDB uploads the project itself, not an export.

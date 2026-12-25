@@ -86,12 +86,24 @@ pub(super) fn load_or_preserve(settings: &mut SpeleoDbConfig, config_path: &Path
     }
 }
 
+/// Replace the general `config.toml`. `private` forces mode 0600 even over a
+/// wider existing file: set while the document holds a credential (a custom
+/// imagery provider's API key), otherwise the file keeps the mode it had.
+fn write_general(config_path: &Path, general: &str, private: bool) -> Result<()> {
+    if private {
+        super::atomic_write::write_private_atomically(config_path, general)
+    } else {
+        super::atomic_write::write_atomically(config_path, general)
+    }
+}
+
 /// A failed general-config write must not leave a different durable account.
 /// Preserve old bytes/absence, and report a failed rollback explicitly.
 pub(super) fn save_with_general(
     settings: &SpeleoDbConfig,
     config_path: &Path,
     general: &str,
+    private_general: bool,
 ) -> Result<()> {
     if settings.preserve_unreadable_file {
         // Preserve recovery information in the old general document as well.
@@ -113,9 +125,10 @@ pub(super) fn save_with_general(
                 }
             }
         }
-        return super::atomic_write::write_atomically(
+        return write_general(
             config_path,
             &toml::to_string_pretty(&document)?,
+            private_general,
         );
     }
     let path = file_path(config_path);
@@ -125,7 +138,7 @@ pub(super) fn save_with_general(
         Err(error) => return Err(error).context("Failed to read prior SpeleoDB configuration"),
     };
     save(settings, config_path)?;
-    if let Err(error) = super::atomic_write::write_atomically(config_path, general) {
+    if let Err(error) = write_general(config_path, general, private_general) {
         let rollback = match previous {
             Some(bytes) => super::atomic_write::write_private_bytes_atomically(&path, &bytes),
             None => {

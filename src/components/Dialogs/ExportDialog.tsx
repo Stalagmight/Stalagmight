@@ -2,21 +2,24 @@ import { useState, useCallback, useRef } from 'react';
 import { useUIStore } from '../../store/uiStore';
 import { DialogWrapper } from './DialogWrapper';
 import ExportControls from './ExportControls';
-import { DEFAULT_IMAGE_OPTIONS } from '../../store/exportStore';
+import { useExportStore } from '../../store/exportStore';
 import type { ExportType, DataFormat } from '../../store/exportStore';
 import type { ExportImageOptions } from '../../types/commands';
 
 /**
  * Modal Export dialog (reached from the project menu / Ctrl+E). A thin
  * `DialogWrapper` around the shared {@link ExportControls}. Keeps its OWN local
- * state - defaulting to the data/CSV selection its e2e suite asserts - rather
- * than the Export-mode `exportStore` (that store is panel + center only).
+ * state - defaulting to the data/CSV selection its e2e suite asserts, and to
+ * the image options Settings > Export decides - rather than the options set in
+ * Export mode.
  */
 export default function ExportDialog() {
   const closeDialog = useUIStore((s) => s.closeDialog);
   const [exportType, setExportType] = useState<ExportType>('data');
   const [dataFormat, setDataFormat] = useState<DataFormat>('csv');
-  const [imageOptions, setImageOptions] = useState<ExportImageOptions>(DEFAULT_IMAGE_OPTIONS);
+  const [imageOptions, setImageOptions] = useState<ExportImageOptions>(
+    () => useExportStore.getState().imageDefaults,
+  );
 
   // Read synchronously in the close-guard (not React state) so a close attempt
   // the instant an export starts can't slip through a not-yet-committed render.

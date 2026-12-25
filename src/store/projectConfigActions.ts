@@ -3,6 +3,7 @@ import { invokeIpc } from '../utils/ipc';
 import type { Config } from '../types/config';
 import type { GasConfig } from '../types/ipc.generated';
 import type { CommandResult } from '../types/commands';
+import { useExportStore } from './exportStore';
 import { emptyCommandResult, type ProjectStore } from './projectStore';
 
 /**
@@ -32,13 +33,19 @@ export function createProjectConfigActions(
   set: StoreApi<ProjectStore>['setState'],
   get: StoreApi<ProjectStore>['getState']
 ): ProjectConfigActions {
+  /** Every whole config enters the store here, so Settings > Export always reaches the export options. */
+  const takeConfig = (config: Config, rest: Partial<ProjectStore> = {}): void => {
+    set({ config, ...rest });
+    useExportStore.getState().applySettings(config.export);
+  };
+
   return {
     loadConfig: async () => {
       try {
         const config = await invokeIpc<Config>('get_config', undefined, {
           purpose: 'load user configuration',
         });
-        set({ config });
+        takeConfig(config);
       } catch (e) {
         console.error('Failed to load config:', e);
       }
@@ -116,7 +123,7 @@ export function createProjectConfigActions(
       // Replacing the config (e.g. Settings ▸ Advanced "Reload from disk") can change
       // the closure-adjustment sigmas, so drop the cached adjusted geometry here too -
       // this is the shared config-replacement path that `updateConfig` doesn't use.
-      set({ config, stationsAdjusted: null, surveyDataAdjusted: null });
+      takeConfig(config, { stationsAdjusted: null, surveyDataAdjusted: null });
     },
   };
 }
