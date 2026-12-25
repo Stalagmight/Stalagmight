@@ -1534,8 +1534,7 @@ changes there - never path-ignore `e2e/**`.
 
 ### Inducing save failures must be root-safe
 
-The self-hosted CI runner executes tests as **uid 0 with `CAP_DAC_OVERRIDE`**,
-so a `chmod 0444` directory does *not* produce `EACCES` and a permissions-based
+In a container running as **uid 0 with `CAP_DAC_OVERRIDE`**, a `chmod 0444` directory does *not* produce `EACCES` and a permissions-based
 inducer silently passes. Use uid-independent inducers instead:
 
 - **Generic "cannot save":** point `file_path` at a **missing parent directory**:

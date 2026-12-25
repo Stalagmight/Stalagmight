@@ -11,6 +11,12 @@ name: CI
 # (Blocklist, not allowlist: a new/unlisted path defaults to running CI.)
 # Filters are safe because `master` is unprotected - no required-check deadlock (#122).
 on:
+  # The manual benchmark calls this workflow with no secrets.
+  workflow_call:
+    inputs:
+      rust_runner:
+        type: string
+        default: cargo
   push:
     branches: [master, 'release/**']
     paths-ignore: ['**/*.md', 'docs/**', 'e2e-playwright/**']
@@ -20,89 +26,24 @@ on:
 
 # Cancel superseded runs on the same ref (e.g. rapid pushes to a PR).
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 # Build the bundled SQLite without FTS3/4/5, RTREE, DBSTAT and extension
 # loading, so a hostile .stalx cannot reach them (#608, docs/toolchain.md).
 env:
   LIBSQLITE3_FLAGS: "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_OMIT_LOAD_EXTENSION"
+  CARGO_INCREMENTAL: "0"
 
 jobs:
-  # The runner picker lives in its own reusable workflow so `check` and `smoke`
-  # share ONE copy of the decision - see .github/workflows/pick-runner.yml for
-  # why it is hekatrine-or-cloud, and why it matches on the label rather than the
-  # runner name.
-  #
-  # The secret name still says NUC: it is an org-wide runner-read token and reads
-  # hekatrine no differently, and renaming it means rotating the secret first, so
-  # it is left alone rather than half-changed.
-  pick:
-    uses: ./.github/workflows/pick-runner.yml
-    secrets:
-      runner_read_pat: ${{ secrets.NUC_RUNNER_READ_PAT }}
-
-  check:
-    needs: pick
-    # Default-guard the expression: if pick somehow emits no output, fall back
-    # to hosted rather than crash the run with a fromJSON("") error.
-    runs-on: ${{ fromJSON(needs.pick.outputs.runs_on || '["ubuntu-latest"]') }}
-    # hekatrine ≈ 3m on the manual benchmark (a full pass, cargo test included);
-    # hosted ≈ 3m. The ≈ 7m cold / ≈ 4m warm figures this used to cite were the
-    # NUC's, which no longer takes CI. The release-profile check (#541) adds a
-    # second target profile on top of that: 2m37s cold on an M-series Mac,
-    # near-free once target/release is warm in the cache. Headroom holds.
-    timeout-minutes: 30
-    env:
-      # Required for sccache to cache on the self-hosted runner; harmless on
-      # hosted (rust-cache sets it too).
-      CARGO_INCREMENTAL: "0"
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # tauri/gtk build deps. Hosted installs them; the self-hosted runner
-      # image bakes them, so skip the apt-get there.
-      - name: Install tauri apt deps (hosted only)
-        if: runner.environment == 'github-hosted'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch @ 2026-06-30
-        with:
-          components: rustfmt, clippy
-
-      # Formatting gate: `cargo fmt` is the formatter for src-tauri (rustfmt.toml
-      # pins edition 2021). Fail fast on any drift before the expensive
-      # pnpm/build/test steps - sub-second, needs only the toolchain above.
-      # `check` triggers on src-tauri/** so a Rust format regression always runs it.
-      # NOT `--all`: cargo-fmt --all also formats local path deps regardless of the
-      # [workspace] exclude, which would gate the vendored compass_data crate
-      # (deliberately left unformatted - see docs/linting.md). The loop discovers
-      # workspace members under crates/ instead, so an extraction commit cannot
-      # land a crate the gate does not see.
-      - name: Rust formatting (cargo fmt --check)
-        run: |
-          cargo fmt --manifest-path src-tauri/Cargo.toml --check
-          for m in src-tauri/crates/*/Cargo.toml; do
-            [ -e "$m" ] || continue
-            cargo fmt --manifest-path "$m" --check
-          done
-
-      # Hosted: actions/cache-backed rust-cache restores a prebuilt target/.
-      # Self-hosted: that's useless on an ephemeral (--rm) runner - it uses the
-      # persistent sccache Docker volume instead (RUSTC_WRAPPER=sccache is set
-      # in the container env). 100% warm hit-rate measured in #134.
-      - name: Rust cache (hosted only)
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
-        with:
-          # vendor/compass_data and vendor/igrf are [workspace]-excluded, so each
-          # builds into its own target dir; without these lines their deps
-          # recompile cold every hosted run.
-          workspaces: |
-            src-tauri
-            src-tauri/vendor/compass_data
-            src-tauri/vendor/igrf
-
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -121,13 +62,6 @@ jobs:
       # is exercised on-demand only - this seconds-cheap step is its one
       # automated gate against silent rot.
       - run: pnpm typecheck:agent
-      # Release tooling (#352). This suite existed but ran nowhere automatically,
-      # which is exactly how Cargo.lock drifted three releases behind while
-      # everything looked fine - the check was written and then never enforced.
-      # 13s, and it needs only git/awk/sed/python3 (no node, no network): it drives
-      # the real release.sh in throwaway clones.
-      - name: Release tooling
-        run: ./scripts/test-release.sh
       # File-size ratchet (#157): keep non-test src-tauri/src/*.rs files from
       # re-bloating past their committed baseline. Pure-Node, no deps; sub-second.
       # The fixture test pins the prod-LOC strip heuristic (the under-count class).
@@ -150,35 +84,105 @@ jobs:
         run: |
           pnpm lint:readonly-gates:test
           pnpm lint:readonly-gates
-      # vitest unit + component tests (issue #107). `vitest` auto-detects CI
-      # (CI=true) and runs once instead of watching.
-      - run: pnpm test
-      # Zero sccache counters so the post-step reports THIS run's hit-rate, not
-      # lifetime totals. Self-hosted only - no sccache on hosted. `|| true`: an
-      # observability step must never be able to fail the merge gate. (Likely
-      # redundant - each ephemeral --rm container starts a fresh per-container
-      # sccache server, so stats are already isolated + zero - but this
-      # guarantees per-run numbers, and a single runner = one job at a time so
-      # there's no cross-job zero-stats race.)
-      - name: sccache zero-stats (self-hosted only)
-        if: runner.environment == 'self-hosted'
-        run: sccache --zero-stats || true
+
+  vitest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run
+
+  tooling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch @ 2026-06-30
+        with:
+          components: rustfmt
+      # Check each member separately to exclude vendored path dependencies.
+      - name: Rust formatting (cargo fmt --check)
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml --check
+          for m in src-tauri/crates/*/Cargo.toml; do
+            [ -e "$m" ] || continue
+            cargo fmt --manifest-path "$m" --check
+          done
+      - name: Release tooling
+        run: ./scripts/test-release.sh
+
+  rust-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Pushes and PRs use focused macOS and Windows tests. The manual
+        # benchmark can compare nextest or two independent Cargo builds.
+        suite: ${{ fromJSON(inputs.rust_runner == 'split' && '["app","core"]' || inputs.rust_runner == 'nextest' && '["nextest"]' || '["cargo"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      FOCUSED: ${{ matrix.os != 'ubuntu-latest' && (github.event_name != 'workflow_dispatch' || inputs.rust_runner == 'focused') }}
+      SPELEODB_API_TEST_ENABLED: "false"
+      TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Linux build dependencies
+        if: matrix.suite != 'core' && runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch @ 2026-06-30
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          # PR-only caches cannot warm other branches and crowd out the
+          # platform caches. Refresh them on pushes and manual benchmarks.
+          # Cargo and nextest build the same workspace test binaries.
+          key: ${{ matrix.suite == 'nextest' && 'cargo' || matrix.suite }}
+          save-if: ${{ github.event_name != 'pull_request' }}
+          workspaces: |
+            src-tauri
+            src-tauri/vendor/compass_data
+            src-tauri/vendor/igrf
+
+      - name: Install nextest for the manual comparison
+        if: matrix.suite == 'nextest'
+        shell: python
+        run: |
+          import hashlib, os, pathlib, tarfile, urllib.request
+
+          version = "cargo-nextest-0.9.138"
+          target, digest = {
+              "Linux": ("x86_64-unknown-linux-gnu", "3793bf0c27607b196f502c39b2108f571de89fcda7586ae6beefa11ee177b216"),
+              "macOS": ("universal-apple-darwin", "124baa34d160355fa8a8bed053856270cfcf132659e76a0bc8bbcdfc093266b7"),
+              "Windows": ("x86_64-pc-windows-msvc", "e4606198dd067299f16863dcf5b9be007b9cae041e468c417884fc224760c0f4"),
+          }[os.environ["RUNNER_OS"]]
+          url = f"https://github.com/nextest-rs/nextest/releases/download/{version}/{version}-{target}.tar.gz"
+          dest = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nextest"
+          dest.mkdir()
+          archive = dest / "nextest.tar.gz"
+          urllib.request.urlretrieve(url, archive)
+          if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+              raise SystemExit("Unexpected nextest archive checksum")
+          binary = "cargo-nextest.exe" if os.environ["RUNNER_OS"] == "Windows" else "cargo-nextest"
+          with tarfile.open(archive) as tar:
+              (dest / binary).write_bytes(tar.extractfile(binary).read())
+          (dest / binary).chmod(0o755)
+          with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as path:
+              print(dest, file=path)
       - name: Offline Rust workspace tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --features telemetry -- --skip speleodb::client::tests::live_used_api_calls_with_email_and_token
+        shell: bash
+        run: ./scripts/test-rust-ci.sh "${{ env.FOCUSED == 'true' && 'focused' || matrix.suite }}"
         env:
-          SPELEODB_API_TEST_ENABLED: "false"
           XDG_CONFIG_HOME: ${{ runner.temp }}/config
-          TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
-      # `src-tauri/bindings/` is a COMMITTED generated tree that nothing consumes
-      # and, until this step, nothing gated. `pnpm gen:ipc-types` does NOT write it
-      # (the generator hardcodes `../src/types/ipc`); ts-rs does, because every
-      # `#[ts(export)]` derive emits an `export_bindings_*` test - so the tree is a
-      # side effect of the `cargo test` step directly above, and this is the only
-      # place in CI where drift is observable. Nothing else would catch a stale
-      # entry: no tsconfig `include` covers it and no module imports from it, which
-      # is exactly why it is easy to hand-edit (or forget) when a type is renamed
-      # or removed. Keep this step immediately after `cargo test`.
+      # Only Linux checks generated bindings. Keep the drift check next
+      # to the tests that generate them, including untracked new types.
       - name: ts-rs bindings tree matches the checkout
+        if: runner.os == 'Linux'
         run: |
           # Untracked matters as much as modified: a NEW `#[ts(export)]` type
           # writes a file `git diff` cannot see, so check for both.
@@ -195,7 +199,9 @@ jobs:
       # The flags above only take effect if libsqlite3-sys reads them; this pins
       # the compiled-in options. Ignored in a plain local `cargo test` (#608).
       - name: Bundled SQLite compile options
-        run: cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-persistence --lib -- --ignored --exact persistence::sqlite::tests::bundled_sqlite_omits_virtual_table_modules_and_extension_loading
+        if: matrix.suite != 'core'
+        shell: bash
+        run: ./scripts/test-sqlite-build.sh
       # Vendored compass_data is [workspace]-excluded, so `cargo test --workspace`
       # compiles it (as a path dep) but never runs its tests (#494). Test it
       # directly. No telemetry feature or TELEMETRY_ENDPOINT - the crate defines
@@ -204,75 +210,66 @@ jobs:
       # not cover a workspace-excluded package), so assert it instead of letting
       # a semver-compatible crates.io release change what CI tests.
       - name: Vendored compass_data tests
+        if: matrix.suite != 'core' && env.FOCUSED != 'true'
         run: cargo test --locked --manifest-path src-tauri/vendor/compass_data/Cargo.toml
       # Vendored igrf (IGRF-14 geomagnetic model, #811): same shape as
       # compass_data - workspace-excluded, own committed Cargo.lock, no
       # fmt/clippy. Its tests pin the model data the build script generates.
       - name: Vendored igrf tests
+        if: matrix.suite != 'core' && env.FOCUSED != 'true'
         run: cargo test --locked --manifest-path src-tauri/vendor/igrf/Cargo.toml
-      # Clippy deny-level lint gate (issue #147). The crate has a strict
-      # [lints.clippy] policy (deny unwrap/expect/panic/print/dbg/...) authored in
-      # 17dc4feb; this enforces it so it can't silently rot again. Pedantic lints
-      # stay warn-level (advisory) - only the deny-level policy fails the build.
+
+  rust-checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [clippy, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch @ 2026-06-30
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.task }}
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Clippy (deny-level lint gate)
+        if: matrix.task == 'clippy'
         run: cargo clippy --workspace --manifest-path src-tauri/Cargo.toml --features telemetry --all-targets
-        env:
-          TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
-      # Release-profile compile check (#541): nothing else in this job
-      # compiles with debug_assertions off, so a call whose only target is
-      # #[cfg(any(debug_assertions, test))]-gated type-checks everywhere here
-      # (debug_assert! expands to `if cfg!(debug_assertions) { assert!(..) }`)
-      # while `pnpm tauri build` cannot compile it - the class that cost rc4
-      # prep nine hours (#530). The hard stop before the paid matrix is the
-      # same step in release.yml's verify job (master is unprotected, so this
-      # job is advisory); this copy just fails on the PR/push, days earlier.
-      # Scope is deliberately narrow, matching the sibling clippy/test steps:
-      # type resolution only (no codegen, LTO or linking), Linux host only,
-      # telemetry feature on - the no-secret fork build path is not covered.
+      # Catch code that only type-checks with debug assertions enabled (#541).
       - name: Release-profile compile check
+        if: matrix.task == 'release'
         run: cargo check --release --workspace --manifest-path src-tauri/Cargo.toml --features telemetry
-        env:
-          TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
-      # stalx-reader and the three internal crates it depends on (models, the
-      # frozen 0.6.0 reader `stalagmight-legacy` and persistence) are published
-      # to crates.io (#593). Keep them publishable between releases: a path
-      # dependency without a version, a new unpublished internal dependency or
-      # missing metadata fails here, not on release day; and each package must
-      # carry the AGPL text. `cargo package`, not `publish --dry-run`, so an
-      # already-published version cannot turn this red. --no-verify skips the
-      # rebuild from the packaged sources (minutes); the release runs it in full.
       - name: crates.io packaging check (stalx-reader)
+        if: matrix.task == 'release'
         run: |
-          crates="stalagmight-models stalagmight-legacy stalagmight-persistence stalx-reader"
-          cargo package --no-verify --manifest-path src-tauri/Cargo.toml $(printf -- '-p %s ' $crates)
-          for c in $crates; do
+          crates=(stalagmight-models stalagmight-legacy stalagmight-persistence stalx-reader)
+          args=()
+          for c in "${crates[@]}"; do args+=(-p "$c"); done
+          cargo package --no-verify --manifest-path src-tauri/Cargo.toml "${args[@]}"
+          for c in "${crates[@]}"; do
             cargo package --list --manifest-path src-tauri/Cargo.toml -p "$c" | grep -qx LICENSE \
               || { echo "::error::$c does not package a LICENSE"; exit 1; }
           done
-      # sccache health on the self-hosted path (the cache that replaces rust-cache
-      # on the ephemeral runner). Skipped on hosted. !cancelled() (not always()):
-      # still report on cargo FAILURE, but skip on a superseded/cancelled run.
-      # Hit-rate is also echoed to the run summary page.
-      - name: sccache stats (self-hosted only)
-        if: ${{ !cancelled() && runner.environment == 'self-hosted' }}
-        run: |
-          stats=$(sccache --show-stats 2>&1) || true
-          echo "$stats"
-          rate=$(printf '%s\n' "$stats" | grep -m1 -E 'Cache hits rate +[0-9]' | grep -oE '[0-9.]+ %' | head -1)
-          size=$(printf '%s\n' "$stats" | grep -m1 -E '^[[:space:]]*Cache size[[:space:]]+[0-9]' | sed -E 's/.*Cache size[[:space:]]+//')
-          max=$(printf '%s\n' "$stats" | grep -m1 -E '^[[:space:]]*Max cache size[[:space:]]+[0-9]' | sed -E 's/.*Max cache size[[:space:]]+//')
-          reqs=$(printf '%s\n' "$stats" | grep -m1 -E 'Compile requests +[0-9]' | grep -oE '[0-9]+' | head -1)
-          echo "🦀 **sccache:** hit rate ${rate:-n/a} · cache ${size:-n/a} / ${max:-10 GiB}" >> "$GITHUB_STEP_SUMMARY"
-          # Warn ONLY when a run that actually compiled a lot still had a very low
-          # hit rate - a cold/wiped/evicted cache, not a normal big incremental.
-          # Threshold deliberately low to avoid false alarms; tune as needed.
-          pct=$(printf '%s' "${rate:-0}" | grep -oE '^[0-9]+' | head -1)
-          if [ "${reqs:-0}" -gt 100 ] && [ "${pct:-100}" -lt 25 ]; then
-            echo "::warning title=sccache cold::Low sccache hit rate (${rate:-n/a}) over ${reqs} compile requests - cache may be cold, wiped, or evicted (cap ${max:-10 GiB})."
-          fi
 
+  live:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch @ 2026-06-30
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          workspaces: src-tauri
       - name: SpeleoDB live API tests
-        if: github.event_name != 'pull_request'
         run: cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-speleodb --lib --features telemetry speleodb::client::tests::live_used_api_calls_with_email_and_token -- --exact --nocapture
         env:
           SPELEODB_API_TEST_ENABLED: "true"
@@ -282,3 +279,18 @@ jobs:
           SPELEODB_PASSWORD: ${{ secrets.SPELEODB_PASSWORD }}
           XDG_CONFIG_HOME: ${{ runner.temp }}/config
           TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
+
+  # Preserve the single check result. Only branch pushes run the live test.
+  check:
+    if: always()
+    needs: [frontend, vitest, tooling, rust-tests, rust-checks, live]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every applicable job to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          EXPECTED_LIVE: ${{ github.event_name == 'push' && 'success' || 'skipped' }}
+        run: |
+          jq 'map_values(.result)' <<< "$RESULTS"
+          jq -e '.live.result == env.EXPECTED_LIVE and (del(.live) | all(.[]; .result == "success"))' <<< "$RESULTS"

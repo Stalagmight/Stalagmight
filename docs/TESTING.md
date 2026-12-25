@@ -90,7 +90,7 @@ work:
 | Tier | What | When it runs |
 |------|------|--------------|
 | **Smoke** | tests tagged `@smoke` (count them with `--grep @smoke`) | `e2e-smoke.yml`, on every PR/push its `paths-ignore` does not skip |
-| **Full** | the entire Playwright suite | `nightly-e2e.yml`, 07:00 UTC daily, skipped when nothing merged in the last 2 days; upstream repo only (it needs the self-hosted runner - on a fork, run `pnpm test:ui` locally) |
+| **Full** | the entire Playwright suite | `nightly-e2e.yml`, 07:00 UTC daily, skipped when nothing merged in the last 2 days; upstream repo only, on GitHub-hosted Ubuntu |
 
 - **Tag `@smoke` only if the test covers a critical path *and* is reliable.**
   Append the tag to the test title: `test('does X @smoke', ...)`. Selection is
@@ -114,21 +114,19 @@ The authoritative list of commands to run before pushing is the **Pre-Push
 Checklist in [`CLAUDE.md`](../CLAUDE.md)** - it is kept in sync with the
 workflows, and is not repeated here.
 
-Three workflows gate `master` (and `release/**`):
+Three workflows gate `master` and `release/**` branches.
 
-- **`ci.yml` (`check`)** - the Rust and TypeScript gate: `cargo fmt --check`
-  (root package + every workspace member), `tsc`, `lint:test-ids`, the
-  agent-harness typecheck, `./scripts/test-release.sh`, the Rust/TS file-size
-  ratchets and read-only-gating tripwire (each running its own `:test` fixture
-  first), the Vitest suite, `cargo test --workspace --features telemetry`, a
-  cleanliness check that `src-tauri/bindings/` matches the generated `ts-rs`
-  output (no modified or untracked files), `--locked` tests for both excluded
-  vendored crates (`compass_data` and `igrf`), `cargo clippy --workspace` at
-  deny level, a release-profile `cargo check`, and `cargo package --no-verify`
-  for `stalx-reader` and its internal crates. (Note: `ci.yml` still contains a
-  `Bundled SQLite compile options` step targeting the removed
-  `persistence::sqlite` module, so that exact filter currently matches 0 tests
-  until the test is restored, #889.)
+- **`ci.yml` (`check`)** collects the [parallel job results](releasing.md#ci-githubworkflowsciyml).
+  GitHub-hosted Linux runs the full offline Rust workspace and both vendored
+  suites. macOS and Windows run focused library tests on pushes and PRs.
+  All three check bundled SQLite options. Use the manual runner benchmark
+  with `cargo` for full macOS and Windows coverage, also required before release packaging.
+  Linux also checks the generated `src-tauri/bindings/` tree for modified or
+  untracked files. Other jobs run `cargo fmt --check` (root and workspace members),
+  deny-level Clippy, release-profile `cargo check`, `cargo package --no-verify`
+  for `stalx-reader` and its internal crates, `./scripts/test-release.sh`, `tsc`,
+  the agent-harness typecheck, Vitest, and the UI test ID, file-size and
+  read-only checks with their fixture suites. Live SpeleoDB tests run on pushes.
 - **`e2e-smoke.yml` (`smoke`)** - in order: `pnpm lint:e2e-parallel` (the
   Playwright parallel-safety scanner), `pnpm typecheck:playwright`,
   `pnpm test:mock-contract`, `pnpm lint:pw-timing:test`, then the `@smoke`

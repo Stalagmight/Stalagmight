@@ -1,8 +1,8 @@
 # Rust Linting & Formatting Policy
 
 This repo runs a deliberately strict Rust lint + format policy whose primary job
-is to **catch AI-generated-code smells** before they land. Both gates run in the
-CI `check` job and must be green to merge.
+is to **catch AI-generated-code smells** before they land. CI runs formatting in `tooling`
+and Clippy in `rust-checks`. Both feed the combined `check` result.
 
 | Gate | Command | Config |
 |------|---------|--------|
@@ -16,7 +16,7 @@ Run `cargo fmt` and `cargo clippy` locally before pushing (they're in the
 
 `cargo fmt` is the formatter for the **`src-tauri` workspace** (the
 `stalagmight` app package plus the member crates under
-`src-tauri/crates/`), enforced in CI: the `check` job runs
+`src-tauri/crates/`), enforced in CI. The `tooling` job runs
 `cargo fmt --manifest-path src-tauri/Cargo.toml --check` and then the same
 check in a loop over `src-tauri/crates/*/Cargo.toml`, failing on any drift.
 Run `cargo fmt` (root + the same loop, without `--check`) to fix formatting

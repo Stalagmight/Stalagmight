@@ -1257,10 +1257,12 @@ fn a_non_regular_or_oversized_source_is_refused() {
     // A FIFO (opening one for reading would block the add forever), where
     // the platform can make one without unsafe code.
     let fifo = temp.path().join("pipe.stalx");
-    if std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .is_ok_and(|status| status.success())
+    // Git Bash also ships mkfifo, but its pipes are not native Windows files.
+    if cfg!(unix)
+        && std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|status| status.success())
     {
         cases.push((fifo, "'pipe.stalx' is not a project file"));
     }

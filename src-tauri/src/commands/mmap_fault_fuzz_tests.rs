@@ -175,10 +175,32 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+#[cfg(unix)]
 /// The inode behind `path` (device, inode), if it exists.
 fn file_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
     std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// Like the Unix device and inode, these survive an external rename.
+#[cfg(windows)]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    let file = std::fs::File::open(path).ok()?;
+    let info = winapi_util::file::information(&file).ok()?;
+    Some((info.volume_serial_number(), info.file_index()))
+}
+
+#[test]
+fn file_identity_tracks_a_rename_and_distinguishes_the_replacement() {
+    let dir = TempDir::new().expect("temporary directory");
+    let path = dir.path().join("original");
+    let moved = dir.path().join("moved");
+    std::fs::write(&path, b"one").expect("write original");
+    let original = file_id(&path).expect("original identity");
+    std::fs::rename(&path, &moved).expect("rename original");
+    std::fs::write(&path, b"two").expect("write replacement");
+    assert_eq!(file_id(&moved), Some(original));
+    assert_ne!(file_id(&path).expect("replacement identity"), original);
 }
 
 /// Where `restore_from_backup` writes its safety copy of `project`

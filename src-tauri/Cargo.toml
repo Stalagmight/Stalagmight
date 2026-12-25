@@ -327,6 +327,10 @@ unreachable_pub = "deny"
 [lints]
 workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+# File identity across renames in the mmap fault tests.
+winapi-util = "0.1.11"
+
 [dev-dependencies]
 # `test-support` compiles the member's test-only helpers (formerly plain
 # `#[cfg(test)]` in the unsplit crate) for this crate's own test builds;

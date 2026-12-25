@@ -5,17 +5,10 @@ name: Nightly E2E Regression
 # fast pre-push / @smoke gate. Like the smoke workflow it runs against the Vite
 # dev server with mocked Tauri IPC (Node + Chromium only).
 #
-# The `full` job runs on the self-hosted runner (labels: self-hosted,
-# ubuntu-latest-local) so the weekly suite costs zero Actions minutes (#130).
-#
 # Real-app coverage lives in the agent harness (journeys/scenarios, on-demand
 # and per-RC - docs/agent-harness.md); the old WDIO suite is gone (#549).
 on:
   schedule:
-    # 07:00 UTC nightly - overnight in the Americas, morning in CET. Runs on the
-    # self-hosted runner (zero Actions minutes, #130/#131), so the old weekly cap
-    # (to conserve minutes, #114) no longer applies; the gate job still skips a
-    # run when nothing has merged since the last one.
     - cron: '0 7 * * *'
   workflow_dispatch: {}
 
@@ -23,10 +16,11 @@ concurrency:
   group: nightly-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  # Skip a scheduled run when nothing has merged since the last nightly - the
-  # self-hosted run is free, but there's no point re-testing unchanged code (and re-flagging
-  # flakes). This gate job is ~15s; a manual workflow_dispatch always proceeds.
+  # Skip quiet periods. Manual dispatch always runs the suite.
   gate:
     runs-on: ubuntu-latest
     outputs:
@@ -50,18 +44,8 @@ jobs:
 
   full:
     needs: gate
-    # The repository guard keeps forks out of this job: it hard-pins a
-    # self-hosted runner that only the upstream repo has, so on a fork a
-    # workflow_dispatch would otherwise queue until the 24h scheduler gives up.
-    # (Scheduled runs are disabled on forks by GitHub by default; the guard
-    # covers a fork that re-enables them. If the upstream repo is ever renamed,
-    # this silently disables the nightly - update the literal.) To run the full
-    # suite on a fork, run `pnpm test:ui` locally or point runs-on at a hosted
-    # runner in your fork's branch.
     if: needs.gate.outputs.run == 'true' && github.repository == 'Stalagmight/Stalagmight'
-    # Optional self-hosted runner - zero Actions minutes (#130).
-    runs-on: [self-hosted, ubuntu-latest-local]
-    # Slower box than hosted (~44m at 2 workers); generous headroom over 60.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,12 +55,6 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Install the browser fresh each run; no actions/cache step on purpose.
-      # This runner is ephemeral (--rm), so ~/.cache/ms-playwright is wiped
-      # between jobs and the GitHub cache would just be a network round-trip for
-      # the same ~150MB we install anyway (and the shared hosted key was missing
-      # chrome-headless-shell). A persistent local volume on the runner is the
-      # real fix. (Container runs as root → --with-deps apt works.)
       - name: Install Playwright browser + system deps
         run: pnpm exec playwright install --with-deps chromium
       # --reporter on the CLI (github annotations + a json report file) overrides
@@ -95,10 +73,7 @@ jobs:
           # to see which specs failed and why. github → annotations; json → the
           # machine-readable per-test report.
           PLAYWRIGHT_JSON_OUTPUT_NAME: playwright-report/results.json
-          # A small self-hosted runner (no GPU) renders MapLibre specs via
-          # SwiftShader (CPU+RAM heavy). A CPU percentage sets the worker count
-          # (validated sweet spot: 848 passed, 0 flaky, RAM headroom). Percentage,
-          # not a bare integer - playwright.config.ts rejects a non-percentage string.
+          # Leave CPU and memory for software rendering in MapLibre tests.
           PW_WORKERS: '50%'
       # Surface results on the run summary page, flag flake/failures as
       # annotations, and signal the upload step (issues=true) to keep the report.
@@ -110,7 +85,7 @@ jobs:
         run: |
           f="playwright-report/results.json"
           if [ ! -f "$f" ]; then
-            echo "🎭 **Nightly E2E** on self-hosted runner - results file not found (see job log)." >> "$GITHUB_STEP_SUMMARY"
+            echo "🎭 **Nightly E2E** - results file not found (see job log)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           node -e '
@@ -118,13 +93,13 @@ jobs:
             const fs = require("fs");
             const ms = s.duration || 0;
             const dur = !ms ? "?" : ms >= 120000 ? Math.round(ms / 60000) + "m" : Math.round(ms / 1000) + "s";
-            const line = `🎭 **Nightly E2E** on self-hosted runner - ${s.expected ?? "?"} passed, ${s.flaky ?? 0} flaky, ${s.unexpected ?? 0} failed, ${s.skipped ?? 0} skipped (${dur})`;
+            const line = `🎭 **Nightly E2E** - ${s.expected ?? "?"} passed, ${s.flaky ?? 0} flaky, ${s.unexpected ?? 0} failed, ${s.skipped ?? 0} skipped (${dur})`;
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + "\n");
             const issues = (s.unexpected ?? 0) > 0 || (s.flaky ?? 0) > 0;
             if (issues && process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, "issues=true\n");
             if ((s.unexpected ?? 0) > 0) console.log(`::warning title=E2E failures::${s.unexpected} failed test(s) - full report in the nightly-e2e-report artifact (gh run download).`);
             else if ((s.flaky ?? 0) > 0) console.log(`::warning title=E2E flake::${s.flaky} flaky test(s) (passed on retry) - trace in the nightly-e2e-report artifact.`);
-          ' "$f" || echo "🎭 **Nightly E2E** on self-hosted runner - could not parse results (see job log)." >> "$GITHUB_STEP_SUMMARY"
+          ' "$f" || echo "🎭 **Nightly E2E** - could not parse results (see job log)." >> "$GITHUB_STEP_SUMMARY"
       # Durable report for post-hoc debugging - primary consumer is an AI pulling
       # `gh run download <run-id> -n nightly-e2e-report` on a failed/flaky nightly.
       # Uploads on any failure OR when the summary flagged failed/flaky specs (a
