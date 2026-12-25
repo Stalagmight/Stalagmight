@@ -904,9 +904,10 @@ S5). The dialog only collects: nothing is uploaded, released or discarded until 
 last question that offers Cancel is answered, so a Cancel anywhere leaves the work,
 the locks, the unsent input and the staged settings as they were. The order is:
 
-1. For an account switch, `speleodb_check_login`: would these credentials log in? It
-   changes nothing. A mistyped password used to surface only after the previous
-   account's locks were gone.
+1. For a sign-in with something to lose (another account signed in, a project open,
+   unsent input), `speleodb_check_login`: would these credentials log in? It changes
+   nothing here. A mistyped password used to surface only after the previous
+   account's locks were gone, or the unsaved changes dropped.
 2. The sign-out dialog's answer, then the one question about what the change itself
    drops: unsaved changes the dialog did not cover (including changes only the
    backend tracks) and unsent SpeleoDB input. Discard closes the project, which
@@ -923,8 +924,9 @@ A step of 4 that fails stops there. The dialog names the projects already handed
 back, its Cancel reads "Stay connected", and Try again repeats only what is left: one
 upload, one release per project (a release whose reply is late is joined, not sent
 again), the questions once. Staying connected re-reads the open project's link and
-the lock badges. While step 4 runs, another sign-out request is refused rather than
-replacing it.
+the lock badges. From the last question on, another account change is refused rather
+than replacing this one, and autosave waits, so it cannot write changes the user has
+just chosen to discard (`utils/accountChangeState`).
 
 When SpeleoDB cannot be asked, the dialog opens on "Could not check your projects"
 with the cause in plain words from the start (Try again / Disconnect anyway).

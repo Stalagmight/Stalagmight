@@ -252,19 +252,7 @@ interface SignOutRequest {
   settle: (proceed: boolean) => void;
 }
 
-interface SignOutState {
-  request: SignOutRequest | null;
-  /** An answer is being carried out (from the last questions on): it is past being
-      replaced by another sign-out, as the exit prompt's `working` is. */
-  working: boolean;
-}
-
-export const useSpeleoSignOut = create<SignOutState>(() => ({ request: null, working: false }));
-
-export function signOutUnderWay(): boolean {
-  const { request, working } = useSpeleoSignOut.getState();
-  return request !== null && working;
-}
+export const useSpeleoSignOut = create<{ request: SignOutRequest | null }>(() => ({ request: null }));
 
 let nextId = 0;
 
@@ -279,11 +267,11 @@ function openSignOutDialog(
     const settle = (proceed: boolean) => {
       if (settled) return;
       settled = true;
-      if (useSpeleoSignOut.getState().request?.id === id) useSpeleoSignOut.setState({ request: null, working: false });
+      if (useSpeleoSignOut.getState().request?.id === id) useSpeleoSignOut.setState({ request: null });
       if (!proceed && releasesAttempted) reconcileStoppedSignOut();
       resolve(proceed);
     };
-    useSpeleoSignOut.setState({ request: { id, kind, survey, error, commit, settle }, working: false });
+    useSpeleoSignOut.setState({ request: { id, kind, survey, error, commit, settle } });
   });
 }
 

@@ -4,7 +4,7 @@
  * dialog and question dialog, over a recorded IPC. Synthetic projects only.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const invokeIpcMock = vi.hoisted(() => vi.fn());
@@ -17,6 +17,7 @@ vi.mock('../../hooks/useSpeleoActions', () => ({ useSpeleoActions: () => ({ done
 
 import ExitConfirmDialog from '../../components/Dialogs/ExitConfirmDialog';
 import SpeleoSignOutDialog from '../../components/Dialogs/SpeleoSignOutDialog';
+import { useAutoSave } from '../../hooks/useAutoSave';
 import { useProjectStore } from '../../store/projectStore';
 import { useSpeleoStore, type SpeleoLinkState } from '../../store/speleoStore';
 import { useUIStore } from '../../store/uiStore';
@@ -81,7 +82,7 @@ beforeEach(() => {
     link: link(), remoteProjectId: 'open',
     refreshLinkStatus: vi.fn(async () => {}), scanLocksOnOpen: vi.fn(async () => {}),
   });
-  useSpeleoSignOut.setState({ request: null, working: false });
+  useSpeleoSignOut.setState({ request: null });
   useExitConfirm.setState({ request: null });
   setUploadContinuation(null);
 });
@@ -118,7 +119,7 @@ describe('a cancelled question leaves the work, the locks and the drafts', () =>
     expect(acts).toEqual([]);
     expect(getUploadContinuation(PATH)?.message).toBe('Synthetic description');
     expect(useSpeleoStore.getState().link?.editState).toBe('editing');
-    expect(useSpeleoSignOut.getState()).toMatchObject({ request: null, working: false });
+    expect(useSpeleoSignOut.getState()).toMatchObject({ request: null });
   });
 
   it.each(['logout', 'switch'] as const)('%s, changes only the backend tracks: cancelling releases nothing', async (kind) => {
@@ -221,6 +222,16 @@ describe('an account switch checks the new credentials first', () => {
     expect(useSpeleoStore.getState().session?.userEmail).toBe(ME);
   });
 
+  it('signed out with unsaved edits: refused credentials drop nothing', async () => {
+    useSpeleoStore.setState({ session: null });
+    useProjectStore.setState({ isDirty: true });
+    replies.speleodb_check_login = () => { throw new Error('Synthetic refusal'); };
+    expect(await start('switch')).toMatchObject({ ok: false, error: { message: 'Synthetic refusal' } });
+    expect(useExitConfirm.getState().request).toBeNull();
+    expect(acts).toEqual([]);
+    expect(useProjectStore.getState().isDirty).toBe(true);
+  });
+
   it('are not checked for a sign-out or a same-account recovery', async () => {
     replies.speleodb_list_projects = () => [];
     expect(await start('logout')).toEqual({ ok: true });
@@ -241,6 +252,41 @@ describe('an account switch checks the new credentials first', () => {
 });
 
 describe('races', () => {
+  it('autosave does not write the edits chosen to be discarded while a lock goes back', async () => {
+    let land!: () => void;
+    replies.speleodb_release_lock = () => new Promise((resolve) => { land = () => resolve(null); });
+    replies.speleodb_list_projects = () => [summary('a')];
+    useProjectStore.setState({ config: { general: { auto_save: true, auto_save_interval_seconds: 1 } } as never });
+    useSpeleoStore.setState({ link: null, remoteProjectId: null });
+    renderHook(() => useAutoSave());
+    const result = start('logout');
+    await screen.findByTestId('speleodb-signout-go');
+    act(() => useProjectStore.setState({ isDirty: true }));
+    await press('speleodb-signout-go');
+    await press('exit-confirm-ok');
+    await waitFor(() => expect(acts).toEqual(['speleodb_release_lock:a']));
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 1500); }); });
+    expect(saveProject).not.toHaveBeenCalled();
+    await act(async () => land());
+    expect(await result).toEqual({ ok: true });
+    expect(acts).toEqual(['speleodb_release_lock:a', 'close', 'reopen', 'speleodb_logout']);
+  });
+
+  it('a project that changed under the approved work is said, never a silent cancel', async () => {
+    let land!: () => void;
+    replies.has_unsaved_changes = () => true;
+    replies.speleodb_release_lock = () => new Promise((resolve) => { land = () => resolve(null); });
+    replies.speleodb_list_projects = () => [summary('a')];
+    const result = start('logout');
+    await press('speleodb-signout-go');
+    await press('exit-confirm-ok');
+    await waitFor(() => expect(land).toBeDefined());
+    act(() => useProjectStore.setState({ project: { file_path: '/synthetic/else.stalx' } as never }));
+    await act(async () => land());
+    expect(await result).toMatchObject({ ok: false, error: { message: expect.stringContaining('account was not changed') } });
+    expect(closeProject).not.toHaveBeenCalled();
+  });
+
   it('a second request while the work runs is refused, and the first one finishes', async () => {
     let land!: () => void;
     replies.speleodb_release_lock = () => new Promise((resolve) => { land = () => resolve(null); });

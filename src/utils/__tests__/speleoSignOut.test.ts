@@ -39,7 +39,7 @@ function serve(listed: SpeleoProjectSummary[], local: Record<string, SpeleoLocal
 
 beforeEach(() => {
   invokeIpcMock.mockReset();
-  useSpeleoSignOut.setState({ request: null, working: false });
+  useSpeleoSignOut.setState({ request: null });
   useProjectStore.setState({ project: null, isDirty: false, recentProjects: [] });
   useSpeleoStore.setState({
     session: { loggedIn: true, userEmail: ME, endpoint: 'https://sdb.example' },

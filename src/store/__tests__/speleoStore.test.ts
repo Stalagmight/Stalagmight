@@ -18,7 +18,7 @@ import i18n from '../../i18n';
 const guardSignOutMock = vi.hoisted(() => vi.fn(
   async (_kind: string, commit: (a: { openAnswered: boolean }) => Promise<boolean>) => commit({ openAnswered: false })));
 vi.mock('../../utils/speleoSignOut', () => ({
-  guardSpeleoSignOut: guardSignOutMock, signOutUnderWay: () => false, reconcileStoppedSignOut: vi.fn(),
+  guardSpeleoSignOut: guardSignOutMock, reconcileStoppedSignOut: vi.fn(),
 }));
 
 const invokeIpcMock = vi.hoisted(() => vi.fn());

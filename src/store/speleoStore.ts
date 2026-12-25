@@ -1,5 +1,7 @@
 import { settleBeforeAccountChange } from '../utils/accountChange';
-import { reconcileStoppedSignOut, signOutUnderWay } from '../utils/speleoSignOut';
+import { accountChangeUnderWay } from '../utils/accountChangeState';
+import { reconcileStoppedSignOut } from '../utils/speleoSignOut';
+import { hasWorkspaceDrafts, type AccountTarget } from '../utils/workspaceDrafts';
 import { create } from 'zustand';
 import type {
   DoneResult,
@@ -801,9 +803,7 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
   applyPendingAuth: async (endpoint, insecureHttp, opts = {}) => {
     const p = get().pendingAuth;
     if (!p) return { ok: true };
-    // The approved work of another sign-out is running: superseding it now would
-    // leave its locks handed back and nobody signed out.
-    if (signOutUnderWay()) return { ok: false, cancelled: true };
+    if (accountChangeUnderWay()) return { ok: false, cancelled: true };
     const request = ++authRequestSeq;
     let generation = get().sessionGeneration;
     const current = () => request === authRequestSeq && get().sessionGeneration === generation;
@@ -822,6 +822,13 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
       token: p.useToken ? p.token.trim() || undefined : undefined,
     } : null;
     const switching = credentials !== null && !recovery && get().session?.loggedIn === true;
+    const account: AccountTarget = p.kind === 'logout'
+      ? { signedOut: true }
+      : { email: p.useToken ? null : p.email.trim(), endpoint: (endpoint ?? '').trim() || previousEndpoint || null };
+    // What a refused login must not cost: the previous account's locks and work, the
+    // open project's unsaved edits, unsent input.
+    const atStake = credentials !== null && (switching ||
+      (!recovery && useProjectStore.getState().project !== null) || hasWorkspaceDrafts(account));
     // Signing out - or switching, which signs the previous account out - must not
     // strand that account's locks or un-uploaded work: resolve them while its
     // token can still upload and release. Every question comes before any of it is
@@ -831,10 +838,8 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
     // written on another server.
     const settled = await settleBeforeAccountChange({
       leaving: recovery ? null : p.kind === 'logout' ? 'signOut' : 'switch',
-      account: p.kind === 'logout'
-        ? { signedOut: true }
-        : { email: p.useToken ? null : p.email.trim(), endpoint: (endpoint ?? '').trim() || previousEndpoint || null },
-      ...(switching ? { checkCredentials: () => invokeIpc<SpeleoLoginResult>('speleodb_check_login', credentials) } : {}),
+      account,
+      ...(atStake ? { checkCredentials: () => invokeIpc<SpeleoLoginResult>('speleodb_check_login', credentials) } : {}),
       beforeApply: opts.beforeApply,
       isCurrent: current,
     });

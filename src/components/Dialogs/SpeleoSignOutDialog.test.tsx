@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const doneMock = vi.hoisted(() => vi.fn());
@@ -69,7 +69,7 @@ beforeEach(() => {
     session: { loggedIn: true, userEmail: ME, endpoint: 'https://sdb.example' },
     link: link(), remoteProjectId: 'open', banner: null,
   });
-  useSpeleoSignOut.setState({ request: null, working: false });
+  useSpeleoSignOut.setState({ request: null });
   useUIStore.setState({ activeDialog: 'settings', dialogData: {} });
 });
 
@@ -533,7 +533,6 @@ describe('SpeleoSignOutDialog', () => {
       const answer = show(full());
       await press();
       nothingDone();
-      expect(useSpeleoSignOut.getState().working).toBe(true);
       expect(screen.getAllByRole('button').filter((b) => screen.getByTestId('speleodb-signout-footer').contains(b))
         .every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
       decide(true);
@@ -554,9 +553,31 @@ describe('SpeleoSignOutDialog', () => {
       await userEvent.click(screen.getByTestId('speleodb-signout-open-keep'));
       expect(await screen.findByTestId('speleodb-signout-error')).toHaveTextContent('Synthetic question failure');
       expect(screen.getByTestId('speleodb-signout-cancel')).toBeEnabled();
-      expect(useSpeleoSignOut.getState().working).toBe(false);
       nothingDone();
     });
+  });
+
+  it('a re-check whose questions throw does not leave the dialog busy for good', async () => {
+    commit.mockRejectedValueOnce(new Error('Synthetic question failure'));
+    void show(null);
+    await userEvent.click(screen.getByTestId('speleodb-signout-retry'));
+    expect(await screen.findByTestId('speleodb-signout-error')).toHaveTextContent('Synthetic question failure');
+    expect(screen.getByTestId('speleodb-signout-cancel')).toBeEnabled();
+  });
+
+  it('a session that ended behind the dialog discards nothing for it', async () => {
+    invokeIpcMock.mockImplementation(async (command: string) => {
+      if (command === 'speleodb_release_lock') throw new Error('Synthetic offline');
+      return null;
+    });
+    const answer = show({ openProject: entry('open'), releasable: [entry('b')], unuploaded: [], heldUnclaimed: [] });
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard'));
+    await userEvent.click(screen.getByTestId('speleodb-signout-open-discard-confirm'));
+    const anyway = await screen.findByTestId('speleodb-signout-anyway');
+    act(() => useSpeleoStore.setState((s) => ({ sessionGeneration: s.sessionGeneration + 1 })));
+    await userEvent.click(anyway);
+    expect(await answer).toBe(false);
+    expect(closeProject).not.toHaveBeenCalled();
   });
 
   // The backend's own unsaved changes (`isDirty` false): Keep handed the lock back

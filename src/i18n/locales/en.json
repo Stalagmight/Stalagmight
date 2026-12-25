@@ -4442,7 +4442,7 @@
       "uploadAndSwitch": "Upload and switch",
       "discardAndSignOut": "Discard and disconnect",
       "discardAndSwitch": "Discard and switch",
-      "keepFailed": "Your changes could not be saved on this computer, so you are still connected and nothing was handed back.",
+      "keepFailed": "Your changes could not be saved on this computer, so you are still connected.",
       "discardBody": "Your changes to \"{{name}}\" will be lost forever:",
       "lostUnsaved": "the changes you have not saved yet",
       "lostUnuploaded": "the changes saved on this computer that are not on SpeleoDB",
@@ -4463,6 +4463,7 @@
       "signOutAnyway": "Disconnect anyway",
       "handedBack": "Already handed back to SpeleoDB: {{names}}. If you stay connected, use Resume editing to edit them again.",
       "stayConnected": "Stay connected",
+      "stoppedHalfway": "The open project changed meanwhile, so the account was not changed. Projects may already have been handed back to SpeleoDB.",
       "unnamed": "Unnamed project"
     }
   },

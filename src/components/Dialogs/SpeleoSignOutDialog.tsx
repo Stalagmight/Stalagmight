@@ -120,8 +120,10 @@ function SignOutPrompt({ kind, initial, initialError, commit, settle }: {
   const others = survey?.unuploaded ?? [];
   // Every lock this run claims but the open project's: the clean ones, and those
   // of the other copies with changes, which stay on this computer.
-  const otherLocks = survey ? signOutLocks(survey) : [];
-  const unclaimed = survey?.heldUnclaimed ?? [];
+  const notYet = (p: SignOutProject) => !handedBack.includes(p);
+  const otherLocks = survey ? signOutLocks(survey).filter(notYet) : [];
+  const unclaimed = (survey?.heldUnclaimed ?? []).filter(notYet);
+  const [sessionAsked] = useState(() => useSpeleoStore.getState().sessionGeneration);
   const [openPath] = useState(() => useProjectStore.getState().project?.file_path ?? null);
   const openCurrent = () => (useProjectStore.getState().project?.file_path ?? null) === openPath;
 
@@ -132,7 +134,7 @@ function SignOutPrompt({ kind, initial, initialError, commit, settle }: {
 
   /** Stop here, with the dialog usable again. */
   const stop = (why: string | null) => {
-    useSpeleoSignOut.setState({ working: false });
+    setPhase((now) => (now === 'checking' ? 'checkFailed' : now));
     setReleasing(false);
     setDoing(null);
     setError(why);
@@ -268,8 +270,12 @@ function SignOutPrompt({ kind, initial, initialError, commit, settle }: {
     setAnswer(chosen);
     setDoing(chosen);
     setError(null);
-    // Not before the last answer: from here on another sign-out cannot replace this one.
-    useSpeleoSignOut.setState({ working: true });
+    // The session this was asked about ended meanwhile (the server rejected its
+    // token): there is no account left to act for.
+    if (useSpeleoStore.getState().sessionGeneration !== sessionAsked) {
+      settle(false);
+      return;
+    }
     try {
       if (await settleQuestions(chosen) && await doWork(chosen, giveUpLocks)) settle(true);
     } catch (e) {

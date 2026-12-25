@@ -14,7 +14,7 @@ const guardSignOutMock = vi.hoisted(() => vi.fn(async (_kind: string, commit: (a
   return commit({ openAnswered: false });
 }));
 vi.mock('../../utils/speleoSignOut', () => ({
-  guardSpeleoSignOut: guardSignOutMock, signOutUnderWay: () => false, reconcileStoppedSignOut: vi.fn(),
+  guardSpeleoSignOut: guardSignOutMock, reconcileStoppedSignOut: vi.fn(),
 }));
 const invokeIpcMock = vi.hoisted(() => vi.fn());
 vi.mock('../../utils/ipc', () => ({
@@ -105,7 +105,7 @@ describe('applyPendingAuth and unsent SpeleoDB input', () => {
     const pending = useSpeleoStore.getState().applyPendingAuth('https://other.example', false);
     await answerDrafts(false);
     expect(await pending).toEqual({ ok: false, cancelled: true });
-    expect(order).toEqual(['drafts question']);
+    expect(order).toEqual(['speleodb_check_login', 'drafts question']);
   });
 
   it.each([

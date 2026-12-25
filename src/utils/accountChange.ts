@@ -2,9 +2,9 @@
  * Everything a sign-out or an account switch does BEFORE the account changes, in
  * the one order that keeps Cancel honest (#840 S5):
  *
- * 1. An account switch checks the new credentials (`speleodb_check_login`). A
- *    mistyped password used to surface only after the previous account's locks
- *    were handed back.
+ * 1. A sign-in that has something to lose checks the new credentials
+ *    (`speleodb_check_login`). A mistyped password used to surface only after the
+ *    previous account's locks were handed back, or the unsaved edits dropped.
  * 2. Every question that offers Cancel: the sign-out dialog collects what to do
  *    with the open project, the locks and any lock to release anyway, then the
  *    one question about unsaved edits and unsent input ({@link askAccountTransition}).
@@ -14,9 +14,12 @@
  *    then the confirmed discard; last, dropping the unsaved edits and the drafts.
  *
  * Cancel anywhere in 1-3 leaves the work, the locks, the drafts and the staged
- * settings as they were. A step of 4 that fails stops there, and the dialog says
- * what was already done; trying again repeats only what is left.
+ * settings as they were (work already saved on this computer stays saved). An
+ * upload, release or discard that fails stops there, and the dialog says what was
+ * already done; trying again repeats only what is left.
  */
+import i18n from '../i18n';
+import { beginAccountChange } from './accountChangeState';
 import { askAccountTransition, type AccountTransitionAnswer } from './protectAccountTransition';
 import { guardSpeleoSignOut, reconcileStoppedSignOut, type CommitSignOut, type SignOutKind } from './speleoSignOut';
 import type { AccountTarget } from './workspaceDrafts';
@@ -39,6 +42,15 @@ export type AccountChangeOutcome = { ok: true } | { ok: false; cancelled: true }
 const CANCELLED: AccountChangeOutcome = { ok: false, cancelled: true };
 
 export async function settleBeforeAccountChange(steps: AccountChangeSteps): Promise<AccountChangeOutcome> {
+  const running: { end: (() => void) | null } = { end: null };
+  try {
+    return await settle(steps, () => { running.end ??= beginAccountChange(); });
+  } finally {
+    running.end?.();
+  }
+}
+
+async function settle(steps: AccountChangeSteps, answeredAll: () => void): Promise<AccountChangeOutcome> {
   const { leaving, isCurrent } = steps;
   if (steps.checkCredentials) {
     try {
@@ -58,6 +70,7 @@ export async function settleBeforeAccountChange(steps: AccountChangeSteps): Prom
       closesProject: closesProject === true,
     });
     if (!transition || !isCurrent()) return false;
+    answeredAll();
     if (!await transition.prepare() || !isCurrent()) return false;
     if (save && (!await save() || !isCurrent())) return false;
     if (steps.beforeApply && !await steps.beforeApply()) return false;
@@ -73,5 +86,5 @@ export async function settleBeforeAccountChange(steps: AccountChangeSteps): Prom
   if (finished.ok) return { ok: true };
   // The locks may be back already, and the account stays: show it as it is.
   reconcileStoppedSignOut();
-  return finished.error ? { ok: false, error: new Error(finished.error) } : CANCELLED;
+  return { ok: false, error: new Error(finished.error ?? i18n.t('speleoExitPrompt.signOut.stoppedHalfway')) };
 }

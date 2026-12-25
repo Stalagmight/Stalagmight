@@ -29,7 +29,7 @@ const KINDS: Readonly<Record<string, SpeleoNetworkKind>> = {
   speleodb_get_revisions: 'read',
   speleodb_project_collaborators: 'read',
   speleodb_project_access_at: 'read',
-  // An account switch checks the new credentials; no session, token or lock changes here.
+  // A POST, but one that changes no session, lock or project, so nothing waits for it.
   speleodb_check_login: 'read',
   speleodb_login: 'exclusive',
   speleodb_logout: 'exclusive',
