@@ -150,7 +150,7 @@ fn flatten_import_paths(file: &Path) {
                 return ts_line.to_owned();
             };
             let spec = &ts_line[path_start..path_start + close];
-            let stem = spec.rsplit('/').next().unwrap_or(spec);
+            let stem = spec.rsplit(['/', '\\']).next().unwrap_or(spec);
             let flat = format!("./{stem}");
             if spec == flat {
                 return ts_line.to_owned();

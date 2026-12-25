@@ -35,7 +35,7 @@ fn generated<T: TS + 'static>() -> String {
                 (true, Some(open)) => {
                     let start = open + from.len();
                     let spec = &line[start..line.len() - 2];
-                    let stem = spec.rsplit('/').next().unwrap_or(spec);
+                    let stem = spec.rsplit(['/', '\\']).next().unwrap_or(spec);
                     format!("{}./{stem}\";", &line[..start])
                 }
                 _ => line.to_owned(),
