@@ -18,6 +18,7 @@ import { getNumberFormatLocale } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useGridLabels } from '../../hooks/useGridLabels';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
+import { useCursorMenuPosition } from '../../hooks/useCursorMenuPosition';
 import { ShotColumnsMenu } from '../common/ShotColumnsMenu';
 import { ANGLE_FAMILY_KEYS, reorderForAngleMode } from '../Dialogs/newLineRows';
 import { useAnchoredFixedMenu } from '../../hooks/useAnchoredFixedMenu';
@@ -636,16 +637,11 @@ function ProjectDataTable({ lines }: DataTableProps) {
   // scope: they are fixed siblings of the grid, so a grid scroll strands them
   // without being an ancestor of anything in their `contains`.
   const panelRef = useRef<HTMLDivElement | null>(null);
-  // Flip the menu above/left of the cursor when it would cross a viewport edge.
-  useLayoutEffect(() => {
-    const el = headerMenuRef.current;
-    if (!el || !headerMenu) return;
-    const r = el.getBoundingClientRect();
-    let { x, y } = headerMenu;
-    if (y + r.height > window.innerHeight) y = Math.max(4, y - r.height);
-    if (x + r.width > window.innerWidth) x = Math.max(4, x - r.width);
-    if (x !== headerMenu.x || y !== headerMenu.y) setHeaderMenu({ ...headerMenu, x, y });
-  }, [headerMenu]);
+  const headerMenuStyle = useCursorMenuPosition(
+    headerMenu ? { x: headerMenu.x, y: headerMenu.y } : null,
+    headerMenuRef,
+    { zIndex: 50, remeasureKey: headerMenu?.colKey ?? '' },
+  );
   // Close on outside mousedown / external scroll / resize (shared hook): the
   // menu is position:fixed at captured cursor coords, so any scroll/resize would
   // otherwise leave it floating at a stale spot. Escape stays separate below.
@@ -1356,15 +1352,17 @@ function ProjectDataTable({ lines }: DataTableProps) {
   // stations as Detail-panel-style links (click selects, hover highlights).
   const [connMenu, setConnMenu] = useState<{ x: number; y: number; station: Station } | null>(null);
   const connMenuRef = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    const el = connMenuRef.current;
-    if (!el || !connMenu) return;
-    const r = el.getBoundingClientRect();
-    let { x, y } = connMenu;
-    if (y + r.height > window.innerHeight) y = Math.max(4, y - r.height);
-    if (x + r.width > window.innerWidth) x = Math.max(4, x - r.width);
-    if (x !== connMenu.x || y !== connMenu.y) setConnMenu({ ...connMenu, x, y });
-  }, [connMenu]);
+  const connMenuStyle = useCursorMenuPosition(
+    connMenu ? { x: connMenu.x, y: connMenu.y } : null,
+    connMenuRef,
+    {
+      zIndex: 50,
+      maxWidth: 448,
+      remeasureKey: connMenu
+        ? `${connMenu.station.station_ref.line_id}:${connMenu.station.station_ref.station_index}:${connMenu.station.merged_with.length}:${connMenu.station.closures_with?.length ?? 0}`
+        : '',
+    },
+  );
   // Close on outside mousedown / external scroll / resize (shared hook): the
   // menu is position:fixed at captured cursor coords, so scroll/resize would
   // otherwise leave it floating at a stale spot. Escape stays separate below.
@@ -1890,8 +1888,8 @@ function ProjectDataTable({ lines }: DataTableProps) {
         <div
           ref={connMenuRef}
           data-dropdown-open
-          className="fixed z-50 min-w-56 max-w-md w-max overflow-hidden rounded border border-border bg-panel p-2 text-xs shadow-lg"
-          style={{ left: connMenu.x, top: connMenu.y }}
+          className="fixed z-50 min-w-56 max-w-md w-max overflow-y-auto rounded border border-border bg-panel p-2 text-xs shadow-lg"
+          style={connMenuStyle}
           onMouseDown={(e) => e.stopPropagation()}
           data-testid="data-table-conn-menu"
         >
@@ -1966,8 +1964,8 @@ function ProjectDataTable({ lines }: DataTableProps) {
       {headerMenu && (
         <div
           ref={headerMenuRef}
-          className="fixed z-50 w-44 rounded border border-border bg-panel p-1 text-xs shadow-lg"
-          style={{ left: headerMenu.x, top: headerMenu.y }}
+          className="fixed z-50 w-44 rounded border border-border bg-panel p-1 text-xs shadow-lg overflow-y-auto"
+          style={headerMenuStyle}
           onMouseDown={(e) => e.stopPropagation()}
           data-dropdown-open
           data-testid="data-table-header-menu"

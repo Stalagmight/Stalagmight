@@ -20,12 +20,14 @@ import { lineDisplayName, shownStationIdOf } from '../../utils/stationIdentity';
 import { findLineById, findStation } from '../../utils/findStation';
 import { setSource, trackContextMenuAction, trackDialogComplete } from '../../utils/telemetry';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
-import { MENU_ROW_HEIGHT_PX, MENU_ROW_HINT_HEIGHT_PX, MenuRow, MenuSeparator } from './MenuRow';
+import { MenuRow, MenuSeparator } from './MenuRow';
 import { ChevronRightIcon } from './icons';
 import { showBlockedNotice } from '../../utils/blockedNotice';
 import { removeClosureAsking } from '../../utils/keptStationActions';
 import { anchorOf, SubmenuFlyout, type SubmenuAnchor } from './ContextSubmenu';
 import { CAVE_SECTION_VIEW_LABEL_KEYS, caveSectionHeaderMenuItems, caveSectionLineMenuItems } from './caveSectionMenuItems';
+import { useCursorMenuPosition } from '../../hooks/useCursorMenuPosition';
+import { useContextMenuKeyboard } from '../../hooks/useContextMenuKeyboard';
 
 /** The widest the menu grows; a hint line wraps within it. */
 const MENU_MAX_WIDTH_PX = 288;
@@ -173,6 +175,7 @@ export default function ContextMenu() {
   );
   // A file made with a newer Stalagmight refuses every edit (plan 6.4).
   const fileReadOnly = (fileReadOnlyReason ?? null) !== null;
+  const geometryReadOnly = geometryMode === 'closureAdjusted' || speleoReadOnly || fileReadOnly;
 
   const planMenuRouteRef = useRef<{
     slots: number;
@@ -260,7 +263,7 @@ export default function ContextMenu() {
   const [submenuPath, setSubmenuPath] = useState<SubmenuAnchor[]>([]);
   const flyoutsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!combineKey) return;
+    if (!combineKey || geometryReadOnly) return;
     let live = true;
     const [kind, x, y] = combineKey.split(':').slice(0, 3);
     const query: Promise<CombineCandidate[]> =
@@ -278,7 +281,7 @@ export default function ContextMenu() {
     return () => {
       live = false;
     };
-  }, [combineKey]);
+  }, [combineKey, geometryReadOnly]);
   const combineCandidates = combineAnswer?.key === combineKey ? combineAnswer.candidates : undefined;
   /**
    * The combine row, always with a hint line (visible under the label, and as
@@ -301,6 +304,9 @@ export default function ContextMenu() {
    */
   const combineItems = (label: string): ContextMenuItem[] => {
     if (!combineKey) return [];
+    if (geometryReadOnly) {
+      return [{ label, action: () => {}, disabled: true }];
+    }
     const disabled = (hint: string): ContextMenuItem[] => [{ label, action: () => {}, disabled: true, hint }];
     if (combineCandidates === undefined) {
       return disabled('Checking which lines meet here...');
@@ -453,17 +459,6 @@ export default function ContextMenu() {
     // A caller that NAMED its scroller, or one that declared it has none.
     survivesUnrelatedScroll: scrollScope !== undefined || survivesScroll,
   });
-  useEffect(() => {
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        closeDialog();
-      }
-    };
-    document.addEventListener('keydown', handleEscape);
-    return () => {
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [closeDialog]);
 
   // Get shot data for toggle reference
   const shot = target?.type === 'shot'
@@ -1044,7 +1039,6 @@ export default function ContextMenu() {
   } else {
     // Survey view: closure-adjusted geometry is read-only - disable mutations (all except
     // read-only navigation like "Zoom to Line"). Edits are made on the measured view.
-    const geometryReadOnly = geometryMode === 'closureAdjusted' || speleoReadOnly || fileReadOnly;
     // What the disabled rows say on hover (demo finding I-10: they read as
     // enabled, and nothing said why). The file wins: leaving the view or
     // taking a lock would not make it editable.
@@ -1056,8 +1050,10 @@ export default function ContextMenu() {
     const READ_ONLY_SAFE_LABELS = new Set(['Zoom to Line', ...CAVE_SECTION_VIEW_LABEL_KEYS.map((k) => t(k))]);
     const gate = (item: ContextMenuItem): ContextMenuItem => {
       const nested = item.submenu ? { ...item, submenu: item.submenu.map(gate) } : item;
+      // Strip any secondary hint when read-only takes over so a disabled row
+      // never shows two competing explanations.
       return geometryReadOnly && !item.separator && !READ_ONLY_SAFE_LABELS.has(item.label)
-        ? { ...nested, disabled: true, reason: readOnlyReason }
+        ? { ...nested, disabled: true, hint: undefined, reason: readOnlyReason }
         : nested;
     };
     items = buildMenuItems().map((item) => {
@@ -1066,31 +1062,51 @@ export default function ContextMenu() {
     });
   }
 
-  if (!target || !position || items.length === 0) {
+  const hasVisibleMenu = Boolean(target && position && items.length > 0);
+  const remeasureKey = items
+    .map((item) => (item.separator ? '-' : `${item.label}|${item.hint ?? ''}`))
+    .join('\n');
+  const menuStyle = useCursorMenuPosition(hasVisibleMenu ? (position ?? null) : null, menuRef, {
+    maxWidth: MENU_MAX_WIDTH_PX,
+    remeasureKey,
+  });
+  const targetKey = target
+    ? target.type === 'station'
+      ? `station:${target.ref.line_id}:${target.ref.station_index}`
+      : target.type === 'shot' || target.type === 'datatable-shot'
+        ? `${target.type}:${target.lineId}:${target.shotId}`
+        : target.type === 'line'
+          ? `line:${target.lineId}`
+          : `section:${target.sectionId}`
+    : '';
+  const resetKey = `${position?.x ?? ''}:${position?.y ?? ''}:${targetKey}`;
+  const { activePath, registerRow, setActiveAt, isHoverSuppressed } = useContextMenuKeyboard({
+    open: hasVisibleMenu,
+    items: hasVisibleMenu ? items : [],
+    submenuPath,
+    setSubmenuPath,
+    closeDialog,
+    menuRef,
+    resetKey,
+  });
+
+  if (!hasVisibleMenu) {
     return null;
   }
-
-  // Adjust position to stay within viewport. A row with a hint is taller (its
-  // hint is a fixed single line, so the height is known before it renders), and
-  // a menu with hints may be as wide as its max width.
-  const menuHeight = items.reduce(
-    (height, item) => height + MENU_ROW_HEIGHT_PX + (item.hint !== undefined ? MENU_ROW_HINT_HEIGHT_PX : 0),
-    0
-  );
-  const menuWidth = items.some((item) => item.hint !== undefined) ? MENU_MAX_WIDTH_PX : 200;
-  const adjustedPosition = {
-    x: Math.min(position.x, window.innerWidth - menuWidth),
-    y: Math.min(position.y, window.innerHeight - menuHeight - 20),
-  };
 
   return (
     <div className="fixed inset-0 z-50">
       <div className="absolute inset-0" onClick={closeDialog} data-testid="context-menu-backdrop" />
       <div
         ref={menuRef}
-        className="absolute bg-panel border border-border rounded-lg shadow-xl py-1 min-w-[180px]"
+        role="menu"
+        tabIndex={-1}
+        className="bg-panel border border-border rounded-lg shadow-xl py-1 min-w-[180px] overflow-y-auto focus:outline-none"
         data-testid="context-menu"
-        style={{ left: adjustedPosition.x, top: adjustedPosition.y, maxWidth: MENU_MAX_WIDTH_PX }}
+        style={menuStyle}
+        onScroll={() => {
+          if (submenuPath.length > 0) setSubmenuPath([]);
+        }}
       >
         {items.map((item, index) => {
           if (item.separator) {
@@ -1099,10 +1115,13 @@ export default function ContextMenu() {
 
           const hasSubmenu = item.submenu !== undefined;
           const expanded = submenuPath[0]?.index === index;
+          const isActive = activePath[0] === index;
+          const rowReason = item.disabled ? item.reason : undefined;
           const openSubmenuFrom = (row: HTMLElement) => setSubmenuPath([anchorOf(row, index)]);
           return (
             <MenuRow
               key={index}
+              ref={(el) => registerRow(0, index, el)}
               data-testid={`context-menu-item-${index}`}
               onClick={(e) => {
                 // A row the read-only gate turned off stays clickable so it can
@@ -1120,6 +1139,21 @@ export default function ContextMenu() {
                 item.action();
               }}
               onMouseEnter={(e) => {
+                if (isHoverSuppressed(e)) return;
+                if (!item.disabled || item.reason !== undefined) {
+                  setActiveAt(0, index);
+                }
+                if (hasSubmenu && !item.disabled) {
+                  if (!expanded) openSubmenuFrom(e.currentTarget);
+                } else if (submenuPath.length > 0) {
+                  setSubmenuPath([]);
+                }
+              }}
+              onMouseMove={(e) => {
+                if (isHoverSuppressed(e)) return;
+                if (!item.disabled || item.reason !== undefined) {
+                  if (!isActive) setActiveAt(0, index);
+                }
                 if (hasSubmenu && !item.disabled) {
                   if (!expanded) openSubmenuFrom(e.currentTarget);
                 } else if (submenuPath.length > 0) {
@@ -1129,15 +1163,17 @@ export default function ContextMenu() {
               aria-haspopup={hasSubmenu ? 'menu' : undefined}
               aria-expanded={hasSubmenu ? expanded : undefined}
               disabled={item.disabled}
-              title={item.hint}
+              title={rowReason === undefined ? item.hint : undefined}
               hint={item.hint}
-              reason={item.disabled ? item.reason : undefined}
+              reason={rowReason}
               label={item.label}
               icon={item.icon}
               showIcons={showIcons}
-              className={`${item.disabled ? 'text-text-secondary cursor-not-allowed' : 'hover:bg-accent-10'} ${
-                expanded ? 'bg-accent-10' : ''
-              } ${item.danger && !item.disabled ? 'text-error hover:bg-error-10' : ''}`}
+              className={`focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent ${
+                item.disabled ? 'text-text-secondary cursor-not-allowed' : 'hover:bg-accent-10'
+              } ${expanded || (isActive && !item.disabled) ? 'bg-accent-10' : ''} ${
+                item.danger && !item.disabled ? 'text-error hover:bg-error-10' : ''
+              }`}
             >
               {hasSubmenu && <ChevronRightIcon size={14} className="text-text-secondary flex-shrink-0" />}
             </MenuRow>
@@ -1151,12 +1187,16 @@ export default function ContextMenu() {
           for (const step of submenuPath.slice(0, level + 1)) list = list?.[step.index]?.submenu;
           return list ? (
             <SubmenuFlyout
-              key={level}
+              key={`${level}:${anchor.index}`}
               level={level + 1}
               anchor={anchor}
               items={list}
               path={submenuPath}
               setPath={setSubmenuPath}
+              activeIndex={activePath[level + 1] ?? null}
+              registerRow={registerRow}
+              onActiveChange={setActiveAt}
+              isHoverSuppressed={isHoverSuppressed}
             />
           ) : null;
         })}

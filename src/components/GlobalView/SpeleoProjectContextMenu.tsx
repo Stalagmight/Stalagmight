@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
+import { useCursorMenuPosition } from '../../hooks/useCursorMenuPosition';
 import type { SpeleoCachedProject, SpeleoProjectSummary } from '../../types/ipc.generated';
 
 /** What a right-click on a SpeleoDB card, row or map marker is about. */
@@ -49,11 +50,15 @@ export function SpeleoProjectContextMenu({
   }, [onClose]);
 
   const { summary, cached, mapPath } = target;
+  const menuStyle = useCursorMenuPosition({ x: target.x, y: target.y }, ref, {
+    zIndex: 50,
+    remeasureKey: `${Boolean(mapPath)}:${Boolean(cached)}`,
+  });
   return (
     <div
       ref={ref}
-      className="fixed z-50 bg-panel border border-border rounded-lg shadow-xl py-1 min-w-[180px]"
-      style={{ left: target.x, top: target.y }}
+      className="fixed z-50 bg-panel border border-border rounded-lg shadow-xl py-1 min-w-[180px] overflow-y-auto"
+      style={menuStyle}
       role="menu"
       aria-label={t('speleodb.cachedCopies.menu.aria')}
       data-testid="speleodb-project-context-menu"

@@ -497,7 +497,7 @@ export default function Toolbar({
                 // forced on when condensed (icon-only) so the button is never empty.
                 icon={showToolbarIcons || importCondensed ? <span style={{ color: 'var(--sh-comment)' }}><DownloadIcon size={18} /></span> : undefined}
                 aria-label={importCondensed ? t('common.actions.import') : undefined}
-                title={importCondensed ? t('common.actions.import') : undefined}
+                title={importCondensed && readOnlyReason === undefined ? t('common.actions.import') : undefined}
                 data-testid="toolbar-import-button"
               >
                 {importCondensed ? null : t('common.actions.import')}

@@ -193,18 +193,45 @@ describe('ContextMenu combine row', () => {
     expect(combineRow()).toHaveAttribute('title', reason);
   });
 
-  it('positions the menu for the taller hinted row', () => {
-    dialogData = {
-      target: { type: 'station', ref: { line_id: 1, station_index: 3 } },
-      position: { x: 10, y: window.innerHeight - 5 },
-      survivesScroll: true,
+  it('measures the rendered menu and clamps it inside a short viewport without clipping the top', () => {
+    const origHeight = window.innerHeight;
+    const origWidth = window.innerWidth;
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+    Object.defineProperty(window, 'innerWidth', { value: 800, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 500, configurable: true });
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this.getAttribute('data-testid') === 'context-menu') {
+        return {
+          left: 0,
+          top: 0,
+          right: 288,
+          bottom: 447,
+          width: 288,
+          height: 447,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return origGetRect.call(this);
     };
-    render(<ContextMenu />);
-    const menu = screen.getByTestId('context-menu');
-    // One child per item (row or separator), 36 px each, plus the hint's one
-    // 16 px line (it used to be two, which left a blank line under a short hint).
-    const height = menu.children.length * 36 + 16;
-    expect(menu.style.top).toBe(`${window.innerHeight - height - 20}px`);
+    try {
+      dialogData = {
+        target: { type: 'station', ref: { line_id: 1, station_index: 3 } },
+        position: { x: 10, y: 495 },
+        survivesScroll: true,
+      };
+      render(<ContextMenu />);
+      const menu = screen.getByTestId('context-menu');
+      const top = parseFloat(menu.style.top);
+      expect(top).toBeGreaterThanOrEqual(8);
+      expect(top + 447).toBeLessThanOrEqual(500 - 8);
+      expect(menu.style.maxHeight).toBe('484px');
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origGetRect;
+      Object.defineProperty(window, 'innerWidth', { value: origWidth, configurable: true });
+      Object.defineProperty(window, 'innerHeight', { value: origHeight, configurable: true });
+    }
   });
 
   it('stays in place with the reason when nothing else ends there', async () => {

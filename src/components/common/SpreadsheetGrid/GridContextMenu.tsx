@@ -8,6 +8,7 @@
  */
 import type { MutableRefObject } from 'react';
 import type { GridLabels } from './gridLabels';
+import { useCursorMenuPosition } from '../../../hooks/useCursorMenuPosition';
 
 export interface GridContextMenuProps {
   /** Viewport position of the click that opened it. */
@@ -59,13 +60,17 @@ export function GridContextMenu({
     onClose();
   };
   const rowCount = toRow - fromRow + 1;
+  const menuStyle = useCursorMenuPosition(pos, menuRef, {
+    zIndex: 60,
+    remeasureKey: `${Boolean(onInsertRows)}:${Boolean(onDeleteRows)}:${extraItems.length}`,
+  });
   return (
     <div
       ref={menuRef}
       data-dropdown-open
-      className="sg-context-menu"
+      className="sg-context-menu overflow-y-auto"
       data-testid={`${testIdPrefix}-context-menu`}
-      style={{ position: 'fixed', top: pos.y, left: pos.x, zIndex: 60 }}
+      style={menuStyle}
       onMouseDown={(e) => e.stopPropagation()}
     >
       <button type="button" data-testid={`${testIdPrefix}-context-copy`} onClick={act(onCopy)}>

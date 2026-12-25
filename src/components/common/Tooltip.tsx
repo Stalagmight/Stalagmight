@@ -61,6 +61,11 @@ export type TooltipPlacement = 'above' | 'below' | 'side';
 const TOOLTIP_GAP_PX = 10;
 /** The bubble keeps this far from the viewport's edges, px. */
 const TOOLTIP_MARGIN_PX = 8;
+/** Default max width of a tooltip bubble (`max-w-96` = 384px). */
+const TOOLTIP_MAX_WIDTH_PX = 384;
+/** Narrowest side corridor (px) in which a side tooltip still wraps beside its
+ *  trigger rather than falling back to viewport-wide clamping. */
+const TOOLTIP_MIN_SIDE_WIDTH_PX = 160;
 
 interface Rect {
   left: number;
@@ -93,11 +98,15 @@ export function tooltipPosition(
       const roomRight = viewport.width - margin - (trigger.right + gap);
       const roomLeft = trigger.left - gap - margin;
       if (bubble.width > roomRight && roomLeft > roomRight) {
-        left = trigger.left - gap;
+        const rawLeft = trigger.left - gap - bubble.width;
+        const clampedLeft = Math.max(margin, Math.min(rawLeft, viewport.width - margin - bubble.width));
+        left = clampedLeft + bubble.width;
         transform = 'translate(-100%, -50%)';
+      } else {
+        left = Math.max(margin, Math.min(trigger.right + gap, viewport.width - margin - bubble.width));
       }
       const half = bubble.height / 2;
-      top = Math.min(Math.max(top, margin + half), viewport.height - margin - half);
+      top = Math.max(margin + half, Math.min(top, viewport.height - margin - half));
     }
     return { left, top, transform };
   }
@@ -110,14 +119,24 @@ export function tooltipPosition(
     if (left - halfWidth < margin) {
       left = margin + halfWidth;
     } else if (left + halfWidth > viewport.width - margin) {
-      left = viewport.width - margin - halfWidth;
+      left = Math.max(margin + halfWidth, viewport.width - margin - halfWidth);
     }
+    const spaceAbove = trigger.top - gap - margin;
+    const spaceBelow = viewport.height - margin - (trigger.bottom + gap);
     if (placement === 'below') {
-      // If there isn't enough room below, place above the trigger.
-      if (below.top + bubble.height > viewport.height - margin) at = above;
-    } else if (above.top - bubble.height < margin) {
-      // If there isn't enough room above, place below the trigger.
+      // If there isn't enough room below, flip above when above has more room.
+      if (bubble.height > spaceBelow && spaceAbove > spaceBelow) at = above;
+    } else if (bubble.height > spaceAbove && spaceBelow > spaceAbove) {
+      // If there isn't enough room above, flip below when below has more room.
       at = below;
+    }
+    // Clamp vertically so neither top nor bottom clips when neither side has full room.
+    if (at === above) {
+      const boxTop = Math.max(margin, Math.min(at.top - bubble.height, viewport.height - margin - bubble.height));
+      at = { top: boxTop + bubble.height, transform: at.transform };
+    } else {
+      const boxTop = Math.max(margin, Math.min(at.top, viewport.height - margin - bubble.height));
+      at = { top: boxTop, transform: at.transform };
     }
   }
   return { left, ...at };
@@ -149,11 +168,12 @@ export function Tooltip({
   const tooltipRef = useRef<HTMLSpanElement>(null);
   const [isHovered, setIsHovered] = useState(false);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [position, setPosition] = useState({
-    left: 0,
-    top: 0,
-    transform: 'translate(-50%, -100%)',
-  });
+  const [position, setPosition] = useState<{
+    left: number;
+    top: number;
+    transform: string;
+    maxWidth: number;
+  } | null>(null);
 
   // A controlled `open` wins outright; otherwise hover decides.
   const isOpen = open ?? isHovered;
@@ -190,33 +210,44 @@ export function Tooltip({
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;
-    if (!trigger) return;
     const tooltipEl = tooltipRef.current;
-    setPosition(
-      tooltipPosition(
-        placement,
-        trigger.getBoundingClientRect(),
-        tooltipEl ? tooltipEl.getBoundingClientRect() : null,
-        { width: window.innerWidth, height: window.innerHeight },
-      ),
-    );
+    if (!trigger || !tooltipEl) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const availWidth = Math.max(0, viewport.width - 2 * TOOLTIP_MARGIN_PX);
+    let maxWidth = Math.min(TOOLTIP_MAX_WIDTH_PX, availWidth);
+    if (placement === 'side') {
+      const roomRight = viewport.width - TOOLTIP_MARGIN_PX - (triggerRect.right + TOOLTIP_GAP_PX);
+      const roomLeft = triggerRect.left - TOOLTIP_GAP_PX - TOOLTIP_MARGIN_PX;
+      const bestSide = Math.max(roomRight, roomLeft);
+      if (bestSide >= TOOLTIP_MIN_SIDE_WIDTH_PX) {
+        maxWidth = Math.min(maxWidth, Math.floor(bestSide));
+      }
+    }
+    // Apply the constrained width before measuring so wrapped height is exact
+    // in a single synchronous layout pass before browser paint.
+    tooltipEl.style.maxWidth = `${maxWidth}px`;
+    const next = tooltipPosition(placement, triggerRect, tooltipEl.getBoundingClientRect(), viewport);
+    setPosition({ ...next, maxWidth });
   }, [placement]);
 
   useLayoutEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setPosition(null);
+      return;
+    }
 
-    const rafId = requestAnimationFrame(updatePosition);
+    updatePosition();
     const reposition = () => updatePosition();
 
     window.addEventListener('resize', reposition);
     window.addEventListener('scroll', reposition, true);
 
     return () => {
-      cancelAnimationFrame(rafId);
       window.removeEventListener('resize', reposition);
       window.removeEventListener('scroll', reposition, true);
     };
-  }, [isOpen, updatePosition]);
+  }, [isOpen, content, updatePosition]);
 
   const tooltip =
     isOpen && typeof document !== 'undefined'
@@ -229,11 +260,22 @@ export function Tooltip({
             // mid-word. Attribution read "the GIS Us / er Community" under
             // `break-all`, and source names have to be legible.
             className={`pointer-events-none fixed z-[10000] max-w-96 rounded border border-border ${opaque ? 'bg-panel' : 'bg-panel-90'} px-3 py-2 text-sm leading-snug text-text-primary shadow-lg whitespace-pre-line break-words ${tooltipClassName}`}
-            style={{
-              left: `${position.left}px`,
-              top: `${position.top}px`,
-              transform: position.transform,
-            }}
+            style={
+              position
+                ? {
+                    left: `${position.left}px`,
+                    top: `${position.top}px`,
+                    transform: position.transform,
+                    maxWidth: `${position.maxWidth}px`,
+                    visibility: 'visible',
+                  }
+                : {
+                    left: '0px',
+                    top: '0px',
+                    maxWidth: `min(${TOOLTIP_MAX_WIDTH_PX}px, calc(100vw - ${TOOLTIP_MARGIN_PX * 2}px))`,
+                    visibility: 'hidden',
+                  }
+            }
             role="tooltip"
             data-testid={tooltipTestId}
           >

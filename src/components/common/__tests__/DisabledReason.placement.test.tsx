@@ -70,6 +70,40 @@ describe('tooltipPosition side placement (V-3)', () => {
     const low = rect(100, 400, 80, 30);
     expect(bubbleBox(tooltipPosition('above', low, bubble, VIEWPORT), bubble).bottom).toBeLessThanOrEqual(low.top);
   });
+
+  it('clamps side tooltips horizontally inside narrow viewports where neither side fits', () => {
+    const narrow = { width: 400, height: 500 };
+    // More room on left (122px) than right (42px), but bubble (240px) exceeds both.
+    const nearRight = bubbleBox(tooltipPosition('side', rect(140, 200, 200, 36), { width: 240, height: 64 }, narrow), {
+      width: 240,
+      height: 64,
+    });
+    expect(nearRight.left).toBeGreaterThanOrEqual(8);
+    expect(nearRight.right).toBeLessThanOrEqual(narrow.width - 8);
+
+    // More room on right (142px) than left (22px), but bubble (240px) exceeds both.
+    const nearLeft = bubbleBox(tooltipPosition('side', rect(40, 200, 200, 36), { width: 240, height: 64 }, narrow), {
+      width: 240,
+      height: 64,
+    });
+    expect(nearLeft.left).toBeGreaterThanOrEqual(8);
+    expect(nearLeft.right).toBeLessThanOrEqual(narrow.width - 8);
+  });
+
+  it('keeps top >= margin even when a side tooltip is taller than the viewport', () => {
+    const tiny = { width: 800, height: 120 };
+    const tall = { width: 240, height: 200 };
+    const box = bubbleBox(tooltipPosition('side', rect(16, 60, 200, 36), tall, tiny), tall);
+    expect(box.top).toBe(8);
+  });
+
+  it('clamps above/below tooltips vertically when neither side has full room', () => {
+    const short = { width: 800, height: 120 };
+    const tallBubble = { width: 200, height: 80 };
+    const box = bubbleBox(tooltipPosition('below', rect(100, 40, 80, 30), tallBubble, short), tallBubble);
+    expect(box.top).toBeGreaterThanOrEqual(8);
+    expect(box.bottom).toBeLessThanOrEqual(short.height - 8);
+  });
 });
 
 describe('DisabledReason', () => {
@@ -77,7 +111,7 @@ describe('DisabledReason', () => {
     vi.useRealTimers();
   });
 
-  it('shows the reason on the opaque surface, at the side, after the delay', () => {
+  it('positions synchronously before paint on the opaque surface, at the side, after the delay', () => {
     vi.useFakeTimers();
     render(
       <DisabledReason reason="Synthetic: open read-only." testId="row-reason">
@@ -92,11 +126,9 @@ describe('DisabledReason', () => {
       vi.advanceTimersByTime(DISABLED_REASON_DELAY_MS);
     });
     const bubble = screen.getByTestId('row-reason');
-    // The position is measured on the next frame.
-    act(() => {
-      vi.advanceTimersByTime(50);
-    });
+    // Positioned synchronously in useLayoutEffect before paint (no rAF needed).
     expect(bubble).toHaveTextContent('Synthetic: open read-only.');
+    expect(bubble.style.visibility).toBe('visible');
     expect(bubble.className).toMatch(/(^|\s)bg-panel(\s|$)/);
     expect(bubble.className).not.toMatch(/bg-panel-90/);
     // The side placement hangs the bubble off the trigger's right edge.
