@@ -311,6 +311,24 @@ export function speleoProjectSessionStillCurrent(
   );
 }
 
+/** An account ON a server: the scope of everything SpeleoDB answered for it. */
+export interface SpeleoAccount {
+  email: string | null;
+  endpoint: string | null;
+}
+
+/** Who `session` is signed in as; `null` when nobody is. */
+export function sessionAccount(session: SpeleoSession | null): SpeleoAccount | null {
+  return session?.loggedIn ? { email: session.userEmail, endpoint: session.endpoint } : null;
+}
+
+/** The same person on the same server, compared as the backend compares them:
+    email in any letter case, server in any spelling (`normalize_endpoint`). An
+    account that is not known matches nothing. */
+export function sameSpeleoAccount(a: SpeleoAccount | null, b: SpeleoAccount | null): boolean {
+  return !!a && !!b && emailsMatch(a.email, b.email) && endpointsMatch(a.endpoint, b.endpoint);
+}
+
 export interface SpeleoLinkSnapshot {
   link: SpeleoLinkState | null;
   projectLinkKind: ProjectLinkKind;
@@ -327,7 +345,8 @@ interface SpeleoStore {
   /**
    * Which session this IS, as a counter bumped on every identity change - a login
    * (`setSessionFromLogin`) or an ending (`clearSession`). Deliberately NOT bumped
-   * by `setSession`/`refreshSession`, which only re-read the session already held.
+   * by `setSession`/`refreshSession` when they only re-read the session already held;
+   * a read that finds ANOTHER account is an identity change like a login, and bumps it.
    *
    * For staleness guards on long IPC calls that outlive the account they were made
    * for. Neither of the two things already on `session` can do that job:
@@ -342,6 +361,13 @@ interface SpeleoStore {
    * itself. Nothing renders it.
    */
   sessionGeneration: number;
+  /**
+   * The account the SpeleoDB state in this store was read for: the signed-in one
+   * or, once signed out, the last one. A sign-in compares itself with it: the same
+   * account carries on, any other starts with nothing inherited (#840 S6). `null`
+   * until an account is known.
+   */
+  lastAccount: SpeleoAccount | null;
   /** The open project's link/edit state, or `null` when it is local / none open. */
   link: SpeleoLinkState | null;
   /**
@@ -715,6 +741,63 @@ export function unhandledHandoffKind(kind: never): Record<string, never> {
   return {};
 }
 
+/**
+ * What a change of account leaves of the store (#840 S6): permission, lock, people,
+ * project listing, held locks and SpeleoDB notices were all answered to somebody
+ * else, so none of it may be shown - or fall through a reply that omits a field
+ * (`seedFromStatus` keeps the last-known permission) - for whoever signs in next.
+ *
+ * What is about the FILE stays: that it is a SpeleoDB project, its un-uploaded edits,
+ * where a history step left it and its undo policy.
+ */
+function withoutAccountState(state: SpeleoStore) {
+  return {
+    link: state.link
+      ? {
+          ...state.link,
+          permission: null,
+          editState: 'read-only' as const,
+          lockHolder: null,
+          lockedByOther: false,
+          remoteState: 'unknown' as const,
+          noAccess: false,
+          serverError: null,
+        }
+      : null,
+    divergence: null,
+    banner: null,
+    replacedRevisions: null,
+    remoteProjectId: null,
+    remoteLocks: {},
+    remoteProjects: {},
+    remoteSummaries: {},
+    heldLocks: null,
+    heldLockPromptOpen: false,
+  };
+}
+
+/**
+ * The state a sign-in as `next` starts from. The backend shuts the edit gate on
+ * every sign-in (a new token must take the lock again), so no sign-in keeps
+ * `'editing'`.
+ */
+function stateForSignIn(state: SpeleoStore, next: SpeleoAccount) {
+  const previous = sessionAccount(state.session) ?? state.lastAccount;
+  if (!sameSpeleoAccount(previous, next)) {
+    return {
+      ...withoutAccountState(state),
+      // The id names a project on ONE server: on the same one it is still which
+      // project is open, on another it would address somebody else's.
+      remoteProjectId: endpointsMatch(previous?.endpoint, next.endpoint) ? state.remoteProjectId : null,
+    };
+  }
+  if (state.link?.editState !== 'editing') return {};
+  const link: SpeleoLinkState = { ...state.link, editState: 'read-only' };
+  // The status read that follows may still find the lock lost, and says so.
+  editDisabledReconciledLinks.set(link, state.link);
+  return { link };
+}
+
 /// Link objects produced by `seedFromStatus`, so `refreshLinkStatus` can tell a
 /// rival refresh's seed apart from a LOCAL mutation of link truth.
 ///
@@ -761,6 +844,7 @@ const disownBusy = (): void => {
 export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
   session: null,
   sessionGeneration: 0,
+  lastAccount: null,
   link: null,
   // Pessimistic until a project open resolves it: an unresolved gate is closed.
   projectLinkKind: 'unknown',
@@ -857,17 +941,29 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
           password: p.useToken ? undefined : p.password || undefined,
           token: p.useToken ? p.token.trim() || undefined : undefined,
         });
-        if (!current()) return { ok: false, cancelled: true };
+        if (request !== authRequestSeq) return { ok: false, cancelled: true };
+        if (current()) {
+          get().setSessionFromLogin(r);
+        } else {
+          // The session moved while the login was out: a late failure of the
+          // previous account ended it here, or a session read saw this login
+          // first. The backend knows whether the login stands.
+          await get().refreshSession();
+          if (request !== authRequestSeq ||
+              !sameSpeleoAccount(sessionAccount(get().session), { email: r.user_email, endpoint: r.endpoint })) {
+            return { ok: false, cancelled: true };
+          }
+        }
         set((state) => ({ pendingAuth: state.pendingAuth === p ? null : state.pendingAuth, authError: null }));
-        get().setSessionFromLogin(r);
-        // The backend saved the connection this login was made over (endpoint and
-        // insecure HTTP) with the token: bring the app's copy of the settings in line.
-        await useProjectStore.getState().loadConfig();
+        // Asked for at once: until these answer, nothing is known for this account.
         // #201: a fresh login is an "on login" scan point - surface any locks this
         // user left held (and prime the recents badges). `prompt: true` so it raises
         // the resume/release prompt even after the app-open scan already ran.
         void get().scanLocksOnOpen({ prompt: true });
         void get().refreshLinkStatus();
+        // The backend saved the connection this login was made over (endpoint and
+        // insecure HTTP) with the token: bring the app's copy of the settings in line.
+        await useProjectStore.getState().loadConfig();
       }
       return { ok: true };
     } catch (error) {
@@ -1025,17 +1121,38 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
     // the very same refresh had just reported dead. Confirm could then only fail, and a
     // revert suspended on the question stayed busy until the user cancelled by hand.
     // An open picker is therefore its own reason to tear down.
-    const wasLoggedIn = get().session?.loggedIn === true;
-    if (!s.logged_in && (wasLoggedIn)) {
+    const before = sessionAccount(get().session);
+    if (!s.logged_in && before) {
       get().clearSession();
     }
-    set({
-      session: {
-        loggedIn: s.logged_in,
-        userEmail: s.user_email ?? null,
-        endpoint: s.endpoint ?? null,
-      },
-    });
+    const session: SpeleoSession = {
+      loggedIn: s.logged_in,
+      userEmail: s.user_email ?? null,
+      endpoint: s.endpoint ?? null,
+    };
+    const next = sessionAccount(session);
+    const known = before ?? get().lastAccount;
+    // Nobody signed in, or the first account this run hears of: whatever is on
+    // screen was read with its token (the backend restores it before the app asks).
+    if (!next || !known) {
+      set({ session, ...(next ? { lastAccount: next } : {}) });
+      return;
+    }
+    // [#840 S6] The backend changed accounts without a login passing through here
+    // (its settings were re-read from disk). As much a change as a login: nothing
+    // is inherited, and what is in flight for the old account is stale.
+    const replaced = !sameSpeleoAccount(known, next);
+    set((state) => ({
+      ...(replaced ? { ...stateForSignIn(state, next), sessionGeneration: state.sessionGeneration + 1 } : {}),
+      session,
+      lastAccount: next,
+    }));
+    // Signed in again, or as somebody else: the state cleared then or now has to be
+    // read again, and no login does it.
+    if (replaced || !before) {
+      void get().refreshLinkStatus();
+      void get().scanLocksOnOpen({ prompt: replaced });
+    }
   },
 
   refreshSession: async () => {
@@ -1126,8 +1243,12 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
   },
 
   releaseLock: async (projectId) => {
+    const issuedAt = speleoSessionIssuedAt();
     // Throws on failure so the dialog keeps itself open and surfaces the error.
     await ownSpeleoRelease(projectId, () => invokeIpc<null>('speleodb_release_lock', { projectId }));
+    // Released for an account that is gone: it says nothing about the locks, or the
+    // edit session, of whoever is signed in now (#840 S6).
+    if (!speleoSessionStillCurrent(issuedAt)) return;
     // The OPEN project's own lock, released here: its edit session is over by this
     // session's hand, not lost (pre-PR review, must-fix 1).
     if (projectId === get().remoteProjectId) markOwnReleaseEnded();
@@ -1151,6 +1272,8 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
 
   setSessionFromLogin: (r) =>
     set((state) => ({
+      ...stateForSignIn(state, { email: r.user_email, endpoint: r.endpoint }),
+      lastAccount: { email: r.user_email, endpoint: r.endpoint },
       session: {
         loggedIn: true,
         userEmail: r.user_email,
@@ -1171,42 +1294,20 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
   // hold the lock and have un-pushed edits). The shell offers Start editing again on
   // re-login, and the next refresh re-seeds. (fix 4)
   clearSession: () => {
-    set((state) => ({
-      session: null,
-      // The session ended, so nothing still in flight for it may act on whatever
-      // signs in next (see `sessionGeneration`).
-      sessionGeneration: state.sessionGeneration + 1,
-      link: state.link
-        ? {
-            ...state.link,
-            editState: 'read-only',
-            lockHolder: null,
-            lockedByOther: false,
-
-            // We can no longer verify the server relationship without a token, so
-            // report Unknown (what a token-less backend refresh returns) rather than
-            // claiming up-to-date; the next refresh re-resolves it.
-            remoteState: 'unknown',
-            noAccess: false,
-            serverError: null,
-          }
-        : null,
-      divergence: null,
-      banner: null,
-      replacedRevisions: null,
-      // The revision-history line fetches per the open remote project id, which it
-      // can no longer read token-lessly; drop it so it hides (rather than error-fetching)
-      // until a re-login re-seeds it from the next status refresh.
-      remoteProjectId: null,
-      // The lock scan was for this now-ended session; drop its badges + prompt.
-      remoteLocks: {},
-      remoteProjects: {},
-      remoteSummaries: {},
-      heldLocks: null,
-      heldLockPromptOpen: false,
-      // Same reasoning: the storage prompt asks where to put a key that no longer
-      // exists once the session has ended.
-    }));
+    set((state) => {
+      const cleared = withoutAccountState(state);
+      return {
+        ...cleared,
+        // The tier is what `lastAccount` was given: it comes back into use only if
+        // the same account signs in again.
+        link: cleared.link && { ...cleared.link, permission: state.link?.permission ?? null },
+        lastAccount: sessionAccount(state.session) ?? state.lastAccount,
+        session: null,
+        // The session ended, so nothing still in flight for it may act on whatever
+        // signs in next (see `sessionGeneration`).
+        sessionGeneration: state.sessionGeneration + 1,
+      };
+    });
   },
 
   seedFromStatus: (s) =>

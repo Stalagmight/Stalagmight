@@ -44,7 +44,12 @@
  */
 import { create } from 'zustand';
 import { useProjectStore } from '../store/projectStore';
-import { markOwnReleaseEnded, useSpeleoStore } from '../store/speleoStore';
+import {
+  markOwnReleaseEnded,
+  speleoSessionIssuedAt,
+  speleoSessionStillCurrent,
+  useSpeleoStore,
+} from '../store/speleoStore';
 import type { SpeleoProjectSummary } from '../types/ipc.generated';
 import { emailsMatch } from './email';
 import { invokeIpc } from './ipc';
@@ -158,6 +163,7 @@ export async function surveySignOut(): Promise<SignOutSurvey> {
  */
 export async function releaseSignOutLocks(projects: SignOutProject[]): Promise<SignOutProject[]> {
   const failed: SignOutProject[] = [];
+  const issuedAt = speleoSessionIssuedAt();
   for (const project of projects) {
     try {
       // The marker sits inside the bound, around the release itself: the bound
@@ -171,7 +177,11 @@ export async function releaseSignOutLocks(projects: SignOutProject[]): Promise<S
           await invokeIpc('speleodb_release_lock', { projectId: id }, {
             purpose: 'hand a lock back before signing out',
           });
-          if (id === useSpeleoStore.getState().remoteProjectId) markOwnReleaseEnded();
+          // It may land after the switch it was made for: the next account's edit
+          // session on the same project is not this one's to end (#840 S6).
+          if (id === useSpeleoStore.getState().remoteProjectId && speleoSessionStillCurrent(issuedAt)) {
+            markOwnReleaseEnded();
+          }
         }),
         'Handing the project back',
       );

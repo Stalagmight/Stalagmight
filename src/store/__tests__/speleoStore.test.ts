@@ -1293,13 +1293,13 @@ describe('refresh progress', () => {
 it('does not apply an old account status after a successful replacement login', async () => {
   reset();
   useSpeleoStore.getState().seedFromStatus(status({ permission: 'READ_AND_WRITE' }));
-  const original = useSpeleoStore.getState().link;
   let finish!: (value: SpeleoLinkStatus) => void;
   invokeIpcMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   const request = useSpeleoStore.getState().refreshLinkStatus();
   useSpeleoStore.getState().setSessionFromLogin({ user_email: 'new@example.com', endpoint: 'https://x/' });
   finish(status({ permission: 'ADMIN', edit_enabled: true }));
   await request;
-  expect(useSpeleoStore.getState().link).toBe(original);
+  // Neither the old account's late answer nor what it had answered before.
+  expect(useSpeleoStore.getState().link).toMatchObject({ permission: null, editState: 'read-only' });
   expect(useSpeleoStore.getState().statusRefreshCount).toBe(0);
 });

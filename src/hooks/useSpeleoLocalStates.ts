@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSpeleoStore } from '../store/speleoStore';
 import {
   fetchSpeleoLocalStates,
   type SpeleoLocalStateMap,
@@ -28,7 +29,9 @@ export interface SpeleoLocalStatesResult {
  *
  * Failure is non-fatal by design: `states` stays empty and `failed` goes true, so a
  * list simply renders without accents instead of breaking. Re-runs only when the id
- * SET changes (order and duplicates are normalised away) or when `reload` is
+ * SET changes (order and duplicates are normalised away), when the SpeleoDB session
+ * changes (`lock_claimed_here` is the signed-in account's claim, so the previous
+ * account's answer must not label the next one's locks), or when `reload` is
  * called, so a re-render with a fresh array literal does not re-issue the call.
  */
 export function useSpeleoLocalStates(projectIds: string[]): SpeleoLocalStatesResult {
@@ -37,6 +40,7 @@ export function useSpeleoLocalStates(projectIds: string[]): SpeleoLocalStatesRes
   const key = useMemo(() => [...new Set(projectIds)].sort().join(','), [projectIds]);
   // Bumped by `reload` to re-run the effect for an unchanged key.
   const [nonce, setNonce] = useState(0);
+  const session = useSpeleoStore((s) => s.sessionGeneration);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   const [result, setResult] = useState<Omit<SpeleoLocalStatesResult, 'reload'>>({
     states: {},
@@ -75,7 +79,7 @@ export function useSpeleoLocalStates(projectIds: string[]): SpeleoLocalStatesRes
     return () => {
       cancelled = true;
     };
-  }, [key, nonce]);
+  }, [key, nonce, session]);
 
   return useMemo(() => ({ ...result, reload }), [result, reload]);
 }

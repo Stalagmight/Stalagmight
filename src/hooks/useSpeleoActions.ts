@@ -296,6 +296,11 @@ export function useSpeleoActions(): SpeleoActions {
         if (!(await applySpeleoTreeReplacement(issuedFor, true))) return 'stale';
         if (!result) return 'released';
         return routed?.editing ? 'editing' : 'discarded_without_lock';
+      } catch (e) {
+        // A failure for an account that is gone (or a project left since) is not
+        // news for the one on screen, as for every other verb here.
+        if (!speleoProjectSessionStillCurrent(issuedFor)) return 'stale';
+        throw e;
       } finally {
         endBusy(busyToken);
       }
@@ -627,6 +632,8 @@ export function useSpeleoActions(): SpeleoActions {
       // account's other session handed it back), the backend shuts the gate
       // before the reload and says why (`editing_stopped`).
       const took = await invokeIpc<TakeRemoteResult>('speleodb_take_remote');
+      // Before anything is applied: the reply may be the previous account's (#840 S6).
+      if (!speleoProjectSessionStillCurrent(issuedFor)) return false;
       stopEditingBeforeReload(took.editing_stopped);
       // Reconcile the view through the shared seam, never `loadProject`: that is
       // a project switch, and its `cancel_loading` moved the backend's session on,
@@ -646,7 +653,10 @@ export function useSpeleoActions(): SpeleoActions {
       }
       return true;
     } catch (e) {
-      handleError(e, 'speleodb.editBar.toasts.takeRemoteFailed');
+      // A late "sign in again" for the previous account must not sign this one out.
+      if (speleoProjectSessionStillCurrent(issuedFor)) {
+        handleError(e, 'speleodb.editBar.toasts.takeRemoteFailed');
+      }
       return false;
     } finally {
       endBusy(busyToken);

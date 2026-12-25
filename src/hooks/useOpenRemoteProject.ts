@@ -77,6 +77,8 @@ function reserveRemoteOpen() {
     dispatch: () => { dispatched = beginProjectMutation(request); return dispatched; },
     current: () => (dispatched ? isProjectMutationCurrent(request) : isProjectRequestCurrent(request)) &&
       useSpeleoStore.getState().sessionGeneration === sessionGeneration,
+    /** The account this open was issued for is still the one signed in. */
+    sameSession: () => useSpeleoStore.getState().sessionGeneration === sessionGeneration,
     /**
      * The backend ended the session as part of THIS open (the server rejected the
      * saved token, and the open fell back to the read-only cached copy). Mirror the
@@ -367,7 +369,7 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
       const sessionExpired = result.read_only === 'session_expired';
       // A new edit during the download invalidates the earlier discard consent.
       if (!ownership.current()) {
-        if (sessionExpired) useSpeleoStore.getState().clearSession();
+        if (sessionExpired && ownership.sameSession()) useSpeleoStore.getState().clearSession();
         return { status: 'cancelled' };
       }
       if (sessionExpired) ownership.endSessionHere();

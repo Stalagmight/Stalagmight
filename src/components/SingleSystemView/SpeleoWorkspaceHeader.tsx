@@ -60,12 +60,23 @@ function offline(link: SpeleoLinkState): boolean {
   return !link.serverError && link.remoteState === 'unknown';
 }
 
+/**
+ * Signed in, and the first answer about this account's access is still on its way:
+ * right after a sign-in, a switch of account or an open. Nothing is known yet, which
+ * is not the same as offline (#840 S6).
+ */
+function awaitingFirstStatus(link: SpeleoLinkState): boolean {
+  return offline(link) && !link.noAccess && link.permission === null;
+}
+
 /** Project name, lock and connection state, and the recovery actions they call for. */
 export function SpeleoWorkspaceHeader({ link }: { link: SpeleoLinkState }) {
   const { t } = useTranslation();
   const projectName = useProjectStore((s) => s.project?.name);
   const session = useSpeleoStore((s) => s.session);
   const lastKnown = useSpeleoStore((s) => (s.remoteProjectId ? s.remoteLocks[s.remoteProjectId] : undefined));
+  const refreshing = useSpeleoStore((s) => s.statusRefreshCount > 0);
+  const checking = session?.loggedIn === true && refreshing && awaitingFirstStatus(link);
   // Demo item 5: the copy is behind SpeleoDB (an open whose download was lost, or
   // another session's upload since) - said for as long as the status knows it,
   // not only in the open's toast. Resume editing downloads the newer revision
@@ -82,8 +93,8 @@ export function SpeleoWorkspaceHeader({ link }: { link: SpeleoLinkState }) {
   return (
     <div className="shrink-0 border-b border-border pb-3 space-y-1" data-testid="speleodb-workspace-project-header">
       <h2 className="font-semibold break-words">{projectName}</h2>
-      <p data-testid="speleodb-workspace-lock-state">{speleoLockStateLabel(link, t, session, lastKnown)}</p>
-      <p className="text-text-secondary">{!session?.loggedIn ? 'Not connected' : link.serverError ? link.serverError.message : offline(link) ? 'Connection unavailable' : 'Connected'}</p>
+      <p data-testid="speleodb-workspace-lock-state">{checking ? t('speleodb.lockState.checking') : speleoLockStateLabel(link, t, session, lastKnown)}</p>
+      <p className="text-text-secondary">{!session?.loggedIn ? 'Not connected' : checking ? 'Connecting to SpeleoDB' : link.serverError ? link.serverError.message : offline(link) ? 'Connection unavailable' : 'Connected'}</p>
       {behind && (
         <p className="text-warning-text" data-testid="speleodb-workspace-newer-on-server">
           {t(behindKey)}

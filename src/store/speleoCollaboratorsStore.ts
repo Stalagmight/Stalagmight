@@ -8,14 +8,15 @@
  * the collaborators when they arrive. A failed fetch is silent (one debug log)
  * and is tried again after {@link RETRY_AFTER_MS} while the project stays
  * open - the suggestions are a convenience, and a dead server already has its
- * own surfaces, so never a tight retry loop. Signing out forgets everything
+ * own surfaces, so never a tight retry loop. Signing out, or signing in as
+ * another account or on another server, forgets everything
  * ({@link CollaboratorsState.reset}), and a reply to a request made before
  * that is dropped instead of filling the cache again. The backend keeps its
  * own short-lived cache; this one only saves the round trip per session.
  */
 import { useEffect } from 'react';
 import { create } from 'zustand';
-import { useSpeleoStore } from './speleoStore';
+import { sameSpeleoAccount, sessionAccount, useSpeleoStore } from './speleoStore';
 import { invokeIpc } from '../utils/ipc';
 import { debugLog } from '../utils/debugLog';
 import { dedupePeople } from '../utils/people';
@@ -40,7 +41,7 @@ interface CollaboratorsState {
    * failed less than {@link RETRY_AFTER_MS} ago.
    */
   ensure: (key: string, projectId: string) => void;
-  /** Forget everything, and every reply still on its way (sign-out, tests). */
+  /** Forget everything, and every reply still on its way (another account, tests). */
   reset: () => void;
 }
 
@@ -94,6 +95,16 @@ export const useSpeleoCollaboratorsStore = create<CollaboratorsState>((set, get)
   reset: () => set((s) => ({ entries: {}, generation: s.generation + 1 })),
 }));
 
+// At the change itself, not in an effect: a sign-out and a sign-in can land in one
+// render, which an effect on "signed in" would never see (#840 S6).
+useSpeleoStore.subscribe((state, previous) => {
+  if (state.session === previous.session) return;
+  const before = sessionAccount(previous.session);
+  if (before && !sameSpeleoAccount(before, sessionAccount(state.session))) {
+    useSpeleoCollaboratorsStore.getState().reset();
+  }
+});
+
 /** The cache key of the open linked project, or null when there is none to ask about. */
 function useLinkedKey(): { key: string; projectId: string } | null {
   const projectId = useSpeleoStore((s) => (s.projectLinkKind === 'remote' ? s.remoteProjectId : null));
@@ -106,23 +117,18 @@ function useLinkedKey(): { key: string; projectId: string } | null {
 
 /**
  * Mount once for the open project: starts the background fetch whenever a
- * linked project is open with a signed-in account, tries a failed one again
- * after {@link RETRY_AFTER_MS}, and forgets every collaborator on sign-out.
+ * linked project is open with a signed-in account, and tries a failed one again
+ * after {@link RETRY_AFTER_MS}.
  */
 export function useCollaboratorsSync(): void {
   const linked = useLinkedKey();
   const ensure = useSpeleoCollaboratorsStore((s) => s.ensure);
-  const reset = useSpeleoCollaboratorsStore((s) => s.reset);
-  const loggedIn = useSpeleoStore((s) => s.session?.loggedIn === true);
   const key = linked?.key ?? null;
   const projectId = linked?.projectId ?? null;
   const failedAt = useSpeleoCollaboratorsStore((s) => {
     const entry = key !== null ? s.entries[key] : undefined;
     return entry?.status === 'failed' ? entry.at : null;
   });
-  useEffect(() => {
-    if (!loggedIn) reset();
-  }, [loggedIn, reset]);
   useEffect(() => {
     if (key === null || projectId === null) return undefined;
     if (failedAt === null) {
