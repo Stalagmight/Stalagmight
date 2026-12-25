@@ -112,6 +112,24 @@ pub async fn speleodb_login(
     .await
 }
 
+/// Whether [`speleodb_login`] with the same arguments would be accepted, changing
+/// nothing: no session, no saved connection. An account switch asks this before it
+/// hands the previous account's locks back (#840 S5). Never holds the app's exit.
+#[tauri::command]
+pub async fn speleodb_check_login(
+    app: AppHandle,
+    endpoint: Option<String>,
+    insecure_http: Option<bool>,
+    email: Option<String>,
+    password: Option<String>,
+    token: Option<String>,
+) -> Result<SpeleoLoginResult, SpeleoErrorDto> {
+    run_blocking(app, move |s| {
+        s.speleodb_check_login(endpoint, insecure_http, email, password, token)
+    })
+    .await
+}
+
 /// List the projects visible to the logged-in user (display summaries).
 #[tauri::command]
 pub async fn speleodb_list_projects(

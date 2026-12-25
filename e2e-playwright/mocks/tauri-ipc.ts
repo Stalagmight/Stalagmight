@@ -2050,7 +2050,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         'close_project', 'save_project', 'speleodb_done', 'speleodb_release_lock',
         // A project switch / quit settles the open project's lock first.
         'speleodb_settle_open_lock',
-        'speleodb_discard_cached_copy', 'speleodb_logout', 'speleodb_login',
+        'speleodb_discard_cached_copy', 'speleodb_logout', 'speleodb_login', 'speleodb_check_login',
         'install_app_update_and_restart',
         // Home's remove-copy prompt and Settings' purge: specs assert the consent
         // flag each one carried.
@@ -8186,6 +8186,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               endpoint: 'https://speleodb.example',
               local_path: '/mock/project.stalx',
             };
+          case 'speleodb_check_login':
           case 'speleodb_login':
             return {
               user_email: 'test@example.com',

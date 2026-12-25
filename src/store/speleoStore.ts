@@ -1,5 +1,7 @@
-import { protectAccountTransition } from '../utils/protectAccountTransition';
-import { guardSpeleoSignOut } from '../utils/speleoSignOut';
+import { settleBeforeAccountChange } from '../utils/accountChange';
+import { accountChangeUnderWay } from '../utils/accountChangeState';
+import { reconcileStoppedSignOut } from '../utils/speleoSignOut';
+import { hasWorkspaceDrafts, type AccountTarget } from '../utils/workspaceDrafts';
 import { create } from 'zustand';
 import type {
   DoneResult,
@@ -527,12 +529,11 @@ interface SpeleoStore {
       (`insecureHttp` omitted = the saved choice; only a development build offers
       one, and only a development build's backend honours it).
 
-      Order: the sign-out flow (when an account is signed out or replaced), then
-      the one question about what the change drops (unsent drafts, unsaved
-      edits), then `opts.beforeApply` (Settings' Connect saves its staged
-      settings there), then the account change itself. A cancelled question, or
-      `beforeApply` answering `false`, changes nothing: `{ ok: false,
-      cancelled: true }`. */
+      Order (`utils/accountChange`): every question first, then
+      `opts.beforeApply` (Settings' Connect saves its staged settings there),
+      then what the sign-out was told to do (upload, hand locks back, discard),
+      then the account change itself. A cancelled question, or `beforeApply`
+      answering `false`, changes nothing: `{ ok: false, cancelled: true }`. */
   applyPendingAuth: (
     endpoint: string | null,
     insecureHttp?: boolean,
@@ -845,6 +846,7 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
   applyPendingAuth: async (endpoint, insecureHttp, opts = {}) => {
     const p = get().pendingAuth;
     if (!p) return { ok: true };
+    if (accountChangeUnderWay()) return { ok: false, cancelled: true };
     const request = ++authRequestSeq;
     let generation = get().sessionGeneration;
     const current = () => request === authRequestSeq && get().sessionGeneration === generation;
@@ -855,29 +857,36 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
     // A pasted token has no known identity until the server resolves it.
     const recovery = p.kind === 'login' && !p.useToken &&
       emailsMatch(p.email, previousEmail) && endpointsMatch(endpoint ?? previousEndpoint, previousEndpoint);
+    const credentials = p.kind === 'login' ? {
+      endpoint: (endpoint ?? '').trim() || undefined,
+      ...(insecureHttp === undefined ? {} : { insecureHttp }),
+      email: p.useToken ? undefined : p.email.trim() || undefined,
+      password: p.useToken ? undefined : p.password || undefined,
+      token: p.useToken ? p.token.trim() || undefined : undefined,
+    } : null;
+    const switching = credentials !== null && !recovery && get().session?.loggedIn === true;
+    const account: AccountTarget = p.kind === 'logout'
+      ? { signedOut: true }
+      : { email: p.useToken ? null : p.email.trim(), endpoint: (endpoint ?? '').trim() || previousEndpoint || null };
+    // What a refused login must not cost: the previous account's locks and work, the
+    // open project's unsaved edits, unsent input.
+    const atStake = credentials !== null && (switching ||
+      (!recovery && useProjectStore.getState().project !== null) || hasWorkspaceDrafts(account));
     // Signing out - or switching, which signs the previous account out - must not
     // strand that account's locks or un-uploaded work: resolve them while its
-    // token can still upload and release (utils/speleoSignOut).
-    if (!recovery && !await guardSpeleoSignOut(p.kind === 'logout' ? 'signOut' : 'switch')) {
-      return { ok: false, cancelled: true };
-    }
-    // ONE question for what the change itself drops: unsaved edits outside a
-    // held lock (not on a recovery), and unsent SpeleoDB input written for
-    // another account (an upload description, the conversion form). A plain
-    // sign-out keeps that input for the next sign-in to decide, and the same
-    // account keeps it - so a recovery asks nothing, unless the input was
+    // token can still upload and release. Every question comes before any of it is
+    // done (utils/accountChange), so a cancelled one leaves everything as it was.
+    // A plain sign-out keeps unsent input for the next sign-in to decide, and the
+    // same account keeps it - so a recovery asks nothing, unless the input was
     // written on another server.
-    if (!await protectAccountTransition({
-      unsaved: !recovery,
-      account: p.kind === 'logout'
-        ? { signedOut: true }
-        : { email: p.useToken ? null : p.email.trim(), endpoint: (endpoint ?? '').trim() || previousEndpoint || null },
-    })) return { ok: false, cancelled: true };
-    if (!current()) return { ok: false, cancelled: true };
-    // Only once every question is answered: a cancelled one must leave the
-    // caller's staged settings unsaved too.
-    if (opts.beforeApply && !await opts.beforeApply()) return { ok: false, cancelled: true };
-    if (!current()) return { ok: false, cancelled: true };
+    const settled = await settleBeforeAccountChange({
+      leaving: recovery ? null : p.kind === 'logout' ? 'signOut' : 'switch',
+      account,
+      ...(atStake ? { checkCredentials: () => invokeIpc<SpeleoLoginResult>('speleodb_check_login', credentials) } : {}),
+      beforeApply: opts.beforeApply,
+      isCurrent: current,
+    });
+    if (!settled.ok) return settled;
     try {
       if (p.kind === 'logout') {
         // Remove the old account listing immediately; stale replies lose ownership.
@@ -893,13 +902,7 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
           }
         }
       } else {
-        const r = await invokeIpc<SpeleoLoginResult>('speleodb_login', {
-          endpoint: (endpoint ?? '').trim() || undefined,
-          ...(insecureHttp === undefined ? {} : { insecureHttp }),
-          email: p.useToken ? undefined : p.email.trim() || undefined,
-          password: p.useToken ? undefined : p.password || undefined,
-          token: p.useToken ? p.token.trim() || undefined : undefined,
-        });
+        const r = await invokeIpc<SpeleoLoginResult>('speleodb_login', credentials ?? {});
         if (!current()) return { ok: false, cancelled: true };
         set((state) => ({ pendingAuth: state.pendingAuth === p ? null : state.pendingAuth, authError: null }));
         get().setSessionFromLogin(r);
@@ -914,7 +917,11 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
       }
       return { ok: true };
     } catch (error) {
-      return current() ? { ok: false, error } : { ok: false, cancelled: true };
+      if (!current()) return { ok: false, cancelled: true };
+      // The switch failed after all (the network went away since the check): the
+      // previous account stays, with its locks already handed back. Show that.
+      if (switching) reconcileStoppedSignOut();
+      return { ok: false, error };
     }
   },
 

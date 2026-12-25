@@ -1,7 +1,7 @@
 /**
  * frontend#10 - an account change asks, in-app, about the unsent SpeleoDB input it
  * would drop (here: an upload description parked while Settings is open for
- * sign-in), in the ONE question it asks after the sign-out guard - together with
+ * sign-in), in the ONE question the sign-out guard's `commit` asks - together with
  * unsaved edits, when there are any (protectAccountTransition). A sign-out, a
  * same-account recovery and a draft not yet tied to an account keep the input, so
  * they ask nothing.
@@ -9,8 +9,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const order = vi.hoisted(() => [] as string[]);
-const guardSignOutMock = vi.hoisted(() => vi.fn(async (_kind: string) => { order.push('sign-out guard'); return true; }));
-vi.mock('../../utils/speleoSignOut', () => ({ guardSpeleoSignOut: guardSignOutMock }));
+const guardSignOutMock = vi.hoisted(() => vi.fn(async (_kind: string, commit: (a: { openAnswered: boolean }) => Promise<boolean>) => {
+  order.push('sign-out guard');
+  return commit({ openAnswered: false });
+}));
+vi.mock('../../utils/speleoSignOut', () => ({
+  guardSpeleoSignOut: guardSignOutMock, reconcileStoppedSignOut: vi.fn(),
+}));
 const invokeIpcMock = vi.hoisted(() => vi.fn());
 vi.mock('../../utils/ipc', () => ({
   invokeIpc: invokeIpcMock,
@@ -74,7 +79,7 @@ describe('applyPendingAuth and unsent SpeleoDB input', () => {
     expect(await pending).toEqual({ ok: false, cancelled: true });
     // The account change asks the backend whether the project holds unsaved
     // changes (it does not here), then the one question.
-    expect(order).toEqual(['sign-out guard', 'has_unsaved_changes', 'drafts question']);
+    expect(order).toEqual(['speleodb_check_login', 'sign-out guard', 'has_unsaved_changes', 'drafts question']);
     expect(getUploadContinuation(PATH)?.message).toBe('Synthetic description');
   });
 
@@ -85,7 +90,7 @@ describe('applyPendingAuth and unsent SpeleoDB input', () => {
     const pending = useSpeleoStore.getState().applyPendingAuth(ENDPOINT, false);
     await answerDrafts(true);
     expect(await pending).toEqual({ ok: true });
-    expect(order.slice(0, 4)).toEqual(['sign-out guard', 'has_unsaved_changes', 'drafts question', 'speleodb_login']);
+    expect(order.slice(0, 5)).toEqual(['speleodb_check_login', 'sign-out guard', 'has_unsaved_changes', 'drafts question', 'speleodb_login']);
     expect(getUploadContinuation(PATH)).toBeNull();
   });
 
@@ -100,7 +105,7 @@ describe('applyPendingAuth and unsent SpeleoDB input', () => {
     const pending = useSpeleoStore.getState().applyPendingAuth('https://other.example', false);
     await answerDrafts(false);
     expect(await pending).toEqual({ ok: false, cancelled: true });
-    expect(order).toEqual(['drafts question']);
+    expect(order).toEqual(['speleodb_check_login', 'drafts question']);
   });
 
   it.each([
@@ -185,7 +190,7 @@ describe('applyPendingAuth beforeApply (Settings saves its staged settings there
     const pending = useSpeleoStore.getState().applyPendingAuth(ENDPOINT, false, { beforeApply: save });
     await answerDrafts(true);
     expect(await pending).toEqual({ ok: true });
-    expect(order.slice(0, 5)).toEqual(['sign-out guard', 'has_unsaved_changes', 'drafts question', 'save', 'speleodb_login']);
+    expect(order.slice(0, 6)).toEqual(['speleodb_check_login', 'sign-out guard', 'has_unsaved_changes', 'drafts question', 'save', 'speleodb_login']);
   });
 
   it('a cancelled question never runs it', async () => {
