@@ -335,21 +335,25 @@ except that pull requests skip the live API job.
 | `vitest` | Unit and component tests |
 | `tooling` | Rust formatting and release script tests |
 | `rust-checks` | Clippy in one job, release-profile compilation and crate packaging in another |
-| `rust-tests` | Full offline Cargo tests on Linux and macOS, focused tests on Windows |
+| `rust-tests` | Full offline Cargo tests on Linux, focused tests on macOS and Windows |
 | `live` | SpeleoDB live API test on pushes only |
 
 Every job uses a GitHub-hosted runner. Each OS tests with telemetry
-enabled and a dummy endpoint and checks the bundled SQLite build. Linux and
-macOS also test both vendored crates. Linux checks generated bindings.
+enabled and a dummy endpoint and checks the bundled SQLite build. Linux
+also runs both vendored suites and checks generated bindings.
 
-On pushes and PRs, Windows runs the library tests selected in
-`scripts/test-rust-ci.sh windows` through `scripts/test.ps1` to delay-load
-Common Controls. The filters cover launch and update behavior, file identity,
-locking, save and restore, path handling, IPC imports and connection timeouts.
-Add new Windows-specific tests to those filters. The script requires a passing
-test in each group and checks the Windows-only cases and file identity by name.
-Release tags and manual release rehearsals run full Windows verification
-before packaging.
+On pushes and PRs, `scripts/test-rust-ci.sh focused` selects library tests
+using the GitHub-hosted runner OS.
+
+- macOS covers configuration and log paths, permissions, file-open URLs,
+  update-on-quit behavior and serial ports.
+- Windows covers launch and update behavior, file identity, locking, save and
+  restore, path handling, IPC imports and connection timeouts. It runs through
+  `scripts/test.ps1` to delay-load Common Controls.
+
+Add new platform tests to the corresponding filters. The script requires
+a passing test in each group and checks critical cases by name. Release tags
+and manual release rehearsals run full macOS and Windows suites before packaging.
 
 #### Comparing test runners
 
@@ -404,11 +408,11 @@ gh run view RUN_ID
 - A `v*` tag triggers publication. Manual dispatch from a branch runs verification
   and builds the installers without publishing. Both paths require approval of
   the `release` environment for the builds.
-- **Jobs**: `verify` and `verify-windows` -> `build` (3-platform matrix) -> `release`
+- **Jobs**: `verify` and `verify-platforms` -> `build` (3-platform matrix) -> `release`
 
 | Job | Runner | Does |
 |-----|--------|------|
-| `verify-windows` | `windows-latest` | Full offline Rust workspace and both vendored test suites, in parallel with Linux verification |
+| `verify-platforms` | `macos-latest`, `windows-latest` | Full offline Rust workspace and both vendored test suites, in parallel with Linux verification |
 | `verify` | `ubuntu-latest` | Classifies the tag with `scripts/release-channel.sh` (its candidate identity becomes the job's outputs), then TypeScript check + Rust tests + a release-profile `cargo check --release`, plus the third-party license bundle gate (leak-scan runs on branch/PR events only, so a tag push would otherwise skip it) - mostly a subset of the CI workflow, not the whole gate. It does not run `cargo fmt --check`, clippy, vitest, the file-size ratchets or the private-leak/em-dash scans; those gate the merge, and a tag is cut from already-merged code |
 | `build` | `ubuntu-latest`, `macos-latest`, `windows-latest` | `pnpm tauri build` (with `STALAGMIGHT_PRERELEASE` and `STALAGMIGHT_CHANNEL` exported for a candidate only), collects that platform's bundles, checksums them, uploads them as a job artifact |
 | `release` | `ubuntu-latest` | Classifies the tag again, preflights the `updater` release, downloads all three artifact sets, re-verifies the checksums, asserts every platform is represented, extracts the changelog section, creates the GitHub release via the `gh` CLI, then publishes the updater manifests (see [Updater manifests](#updater-manifests)) |

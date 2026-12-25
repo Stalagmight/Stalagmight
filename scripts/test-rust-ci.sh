@@ -7,30 +7,56 @@ manifest=src-tauri/Cargo.toml
 args=(-- --skip speleodb::client::tests::live_used_api_calls_with_email_and_token)
 case "${1:-}" in
   cargo|nextest) ;;
-  windows)
-    # libtest ORs these substrings. Cover Windows branches inside shared
-    # tests as well as tests compiled exclusively on Windows.
-    filters=(
-      commands::launch::tests:: commands::app_update::tests::
-      commands::mmap_fault_fuzz_tests::
-      core::state::project_save_tests:: core::state::project_restore_tests::
-      core::state::speleodb_install_sidecar_tests:: core::state::speleodb_sidecars::
-      a_non_regular_or_oversized_source_is_refused
-      a_release_that_got_no_reply_carries_its_cause_not_the_raw_diagnostic
-      persistence::stalx_v2::format_v2_crash_tests:: write_atomic
-      survey::wire::ts_tests:: resolve_path_clamps_traversal_and_honors_absolute
-    )
+  focused)
+    # libtest ORs these substrings. Include shared tests that exercise
+    # native OS behavior alongside platform-only cases.
+    case "${RUNNER_OS:-}" in
+      macOS)
+        command=(cargo test --manifest-path "$manifest" --workspace --features telemetry)
+        filters=(
+          test_open_project_updates_recent_projects_when_config_save_fails_macos
+          test_delete_project_partial_failure_still_prunes_recents
+          test_delete_project_tears_down_before_removing_the_file
+          log_directory_uses_macos_library_path
+          commands::launch::tests::decodes_file_urls
+          commands::launch::tests::rejects_non_file_urls
+          commands::launch::tests::rejects_file_urls_with_a_remote_host
+          commands::launch::tests::urls_are_filtered_and_deduped
+          commands::app_update::tests::the_exit_install_
+          commands::app_update::tests::only_self_replaceable_installs_may_check
+          commands::mnemo::port::tests::
+        )
+        required=(macos_lists_only_the_callout_device_for_each_serial_port)
+        ;;
+      Windows)
+        command=(pwsh -NoProfile -File ./scripts/test.ps1)
+        filters=(
+          commands::launch::tests:: commands::app_update::tests::
+          commands::mmap_fault_fuzz_tests::
+          core::state::project_save_tests:: core::state::project_restore_tests::
+          core::state::speleodb_install_sidecar_tests:: core::state::speleodb_sidecars::
+          a_non_regular_or_oversized_source_is_refused
+          a_release_that_got_no_reply_carries_its_cause_not_the_raw_diagnostic
+          persistence::stalx_v2::format_v2_crash_tests:: write_atomic
+          survey::wire::ts_tests:: resolve_path_clamps_traversal_and_honors_absolute
+        )
+        required=(
+          windows_requires_an_explicit_restart_to_install
+          file_identity_tracks_a_rename_and_distinguishes_the_replacement
+          save_failure_tags_an_over_max_path_destination_as_too_long
+          windows_os_replacement_failure_with_readonly_backup_leaves_no_temp_files
+        )
+        ;;
+      *) echo "Focused tests require a macOS or Windows runner" >&2; exit 2 ;;
+    esac
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
-    pwsh -NoProfile -File ./scripts/test.ps1 --lib "${args[@]}" --color never "${filters[@]}" | tee "$log"
+    "${command[@]}" --lib "${args[@]}" --color never "${filters[@]}" | tee "$log"
     # Cargo succeeds for zero matching tests. Check each group and the named
     # platform cases so renames cannot silently remove coverage.
-    for pattern in "${filters[@]}" windows_requires_an_explicit_restart_to_install \
-      file_identity_tracks_a_rename_and_distinguishes_the_replacement \
-      save_failure_tags_an_over_max_path_destination_as_too_long \
-      windows_os_replacement_failure_with_readonly_backup_leaves_no_temp_files; do
+    for pattern in "${filters[@]}" "${required[@]}"; do
       if ! grep -F "$pattern" "$log" | grep -F ' ... ok' >/dev/null; then
-        echo "No passing Windows test for $pattern" >&2
+        echo "No passing $RUNNER_OS test for $pattern" >&2
         exit 1
       fi
     done
@@ -65,7 +91,7 @@ case "${1:-}" in
     fi
     args=("${exclude[@]}" "${args[@]}")
     ;;
-  *) echo "Usage: $0 cargo|nextest|app|core|windows" >&2; exit 2 ;;
+  *) echo "Usage: $0 cargo|nextest|app|core|focused" >&2; exit 2 ;;
 esac
 
 if [[ "${RUNNER_OS:-}" == Windows ]]; then

@@ -14,7 +14,7 @@ env:
 
 jobs:
   # Gate the release on the checks the tagged commit should already have passed.
-  # The full Windows suite runs alongside Linux before signing is available.
+  # Full macOS and Windows tests run alongside Linux before signing is available.
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -117,8 +117,12 @@ jobs:
           XDG_CONFIG_HOME: ${{ runner.temp }}/config
           TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
 
-  verify-windows:
-    runs-on: windows-latest
+  verify-platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -129,7 +133,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
-      - name: Full offline Windows Rust suite
+      - name: Full offline Rust suite
         shell: bash
         run: ./scripts/test-rust-ci.sh cargo
         env:
@@ -138,7 +142,7 @@ jobs:
       - run: cargo test --locked --manifest-path src-tauri/vendor/igrf/Cargo.toml
 
   build:
-    needs: [verify, verify-windows]
+    needs: [verify, verify-platforms]
     strategy:
       # Build every platform even when one fails, so a single broken target
       # reports alongside the others instead of masking them. The release job

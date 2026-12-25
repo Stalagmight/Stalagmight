@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       rust_runner:
-        description: Offline Rust strategy (focused reproduces PR coverage, others run full Windows)
+        description: Offline Rust strategy (focused reproduces PR coverage, others run full suites)
         type: choice
         default: cargo
         options: [cargo, nextest, split, focused]

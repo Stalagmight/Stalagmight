@@ -117,10 +117,10 @@ workflows, and is not repeated here.
 Three workflows gate `master` and `release/**` branches.
 
 - **`ci.yml` (`check`)** collects the [parallel job results](releasing.md#ci-githubworkflowsciyml).
-  GitHub-hosted Linux and macOS run the offline Rust workspace and both
-  vendored suites. Windows runs focused library tests on pushes and PRs.
+  GitHub-hosted Linux runs the full offline Rust workspace and both vendored
+  suites. macOS and Windows run focused library tests on pushes and PRs.
   All three check bundled SQLite options. Use the manual runner benchmark
-  with `cargo` for full Windows coverage, also required before release packaging.
+  with `cargo` for full macOS and Windows coverage, also required before release packaging.
   Linux also checks the generated `src-tauri/bindings/` tree for modified or
   untracked files. Other jobs run `cargo fmt --check` (root and workspace members),
   deny-level Clippy, release-profile `cargo check`, `cargo package --no-verify`
