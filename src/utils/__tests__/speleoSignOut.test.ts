@@ -179,16 +179,19 @@ describe('guardSpeleoSignOut', () => {
     expect(await answer).toBe(false);
   });
 
-  it('staying signed in re-reads the open session, whose lock the survey may have found gone (#840 S2)', async () => {
+  it.each([
+    ['found gone', null, 1],
+    ['still held', ME, 0],
+  ])('staying signed in re-reads the open session only when its lock was %s (#840 S2)', async (_case, holder, reads) => {
     const refreshLinkStatus = vi.fn(async () => {});
-    useSpeleoStore.setState({ link: link(), refreshLinkStatus });
-    serve([summary('a', ME)], { a: localState({ lock_claimed_here: true }) });
+    useSpeleoStore.setState({ link: link(), remoteProjectId: 'open', refreshLinkStatus });
+    serve([summary('open', holder), summary('a', ME)], { a: localState({ lock_claimed_here: true }) });
     const answer = guardSpeleoSignOut('signOut');
     await vi.waitFor(() => expect(useSpeleoSignOut.getState().request).not.toBeNull());
     expect(refreshLinkStatus, 'not over the dialog').not.toHaveBeenCalled();
     useSpeleoSignOut.getState().request?.settle(false);
     expect(await answer).toBe(false);
-    expect(refreshLinkStatus).toHaveBeenCalledTimes(1);
+    expect(refreshLinkStatus).toHaveBeenCalledTimes(reads);
   });
 
   it('raises the dialog in its "could not check" state when the server cannot be asked', async () => {

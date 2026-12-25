@@ -39,9 +39,7 @@ async function editingUntilTheLockWent(page: Page, holder: string | null): Promi
         has_unpushed_edits: true, unwound: false, remote_state: 'up_to_date', lock_holder: holder,
         access_denied: false, server_error: null, undo_mode: 'full', lock_lost: true,
       },
-      speleodb_push: () => {
-        throw { message: 'the editing lock or your write permission is gone. Resume editing, then try again.' };
-      },
+      speleodb_push: { __throw: 'the editing lock or your write permission is gone. Resume editing, then try again.' },
       speleodb_list_projects: [{
         id, name: 'Synthetic lock loss', permission: 'READ_AND_WRITE', lock_holder: null,
         type_tag: 'STALAGMIGHT', latest_commit_sha: null,
