@@ -1,24 +1,30 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { Tooltip } from '../common/Tooltip';
 import { useTileAttribution } from '../../hooks/useTileAttribution';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
+import { useUIStore } from '../../store/uiStore';
+import { DEFAULT_PROVIDER, type ProviderProblem } from '../../utils/mapProviders';
+import type { AttributionLink } from '../../types/tile';
+import mapboxLogoUrl from '../../assets/mapbox-logo.svg';
 
 /**
- * Below this host width the source names cannot fit on the bottom edge, so the
- * overlay collapses to the `i` affordance. Esri allows exactly this: "Offer an
- * expandable UI when names don't fit on small screens."
+ * Below this host width the credit cannot fit on the bottom edge, so the
+ * overlay collapses to the `i` affordance (the logo stays out).
  *
  * Budgeted against everything sharing that edge, measured at 10px:
- *   335  the Esri World Imagery list (~66 characters) plus the bar's padding
+ *   335  the longest credit (an ArcGIS source list, ~66 characters; Mapbox's
+ *        four links are ~50) plus the bar's padding
+ *  + 80  the Mapbox logo beside it, at 18px high, plus its gap
  *  + 95  right inset: the Data dock's tab box, measured from the map column
  *  + 110 the MapLibre ScaleControl at the other end, plus a gap
- *  = 540.
+ *  = 620.
  *
- * Undershooting here does not merely crowd the bar - it slides the names under
- * the scale bar, which is the obstruction Esri's terms forbid.
+ * Undershooting here does not merely crowd the bar - it slides the credit under
+ * the scale bar, which is the obstruction the providers' terms forbid.
  */
-const COMPACT_BELOW_PX = 540;
+const COMPACT_BELOW_PX = 620;
 
 /** Pointer dwell before the compact panel opens. */
 const HOVER_OPEN_MS = 350;
@@ -61,19 +67,80 @@ const CHIP_TEXT = 'text-[10px] leading-none';
  * Returns '' when nothing can be read, and the chip falls back to the bare `i`
  * rather than inventing a name.
  */
-export function primarySourceName(attribution: string): string {
+export function primarySourceName(attribution: string, links: readonly AttributionLink[] = []): string {
+  // A linked credit names its sources one link each ("© Mapbox", ...).
+  const first = links[0] ? links[0].label : attribution
+    // Both spellings appear across ArcGIS services.
+    .replace(/^\s*sources?\s*:\s*/i, '')
+    .split(',')[0];
   return (
-    attribution
-      // Both spellings appear across ArcGIS services.
-      .replace(/^\s*sources?\s*:\s*/i, '')
-      .split(',')[0]
-      ?.trim() ?? ''
+    first
+      // "by © Mapbox" stutters; the chip reads "by Mapbox".
+      ?.replace(/^\s*(©|\(c\))\s*/i, '')
+      .trim() ?? ''
+  );
+}
+
+/** Open a credit link in the system browser (the webview has no tabs). */
+function openLink(event: MouseEvent<HTMLAnchorElement>, url: string) {
+  event.preventDefault();
+  event.stopPropagation();
+  void openUrl(url).catch((e: unknown) => {
+    console.error('[MapAttribution] could not open the link:', e);
+  });
+}
+
+/** The credit: linked parts when the provider requires links, else the text. */
+function CreditText({ text, links, linkClassName }: { text: string; links: readonly AttributionLink[]; linkClassName?: string }) {
+  if (links.length === 0) return <span data-testid="map-attribution-text">{text}</span>;
+  return (
+    <span data-testid="map-attribution-text" className="flex flex-wrap items-center gap-x-1.5">
+      {links.map((link) => (
+        <a
+          key={link.url}
+          href={link.url}
+          onClick={(e) => openLink(e, link.url)}
+          className={`pointer-events-auto hover:underline ${linkClassName ?? ''}`}
+          data-testid="map-attribution-link"
+        >
+          {link.label}
+        </a>
+      ))}
+    </span>
+  );
+}
+
+/**
+ * A logo the provider requires on its map. Drawn straight onto the imagery, as
+ * the provider designed it (white with a dark halo), not onto the themed chip:
+ * Mapbox does not allow the logo to be restyled, and a white wordmark on a
+ * light-theme chip would not be legible.
+ */
+function ProviderLogo({ logo }: { logo: string | null }) {
+  if (logo !== 'mapbox') return null;
+  return (
+    <a
+      href="https://www.mapbox.com/"
+      onClick={(e) => openLink(e, 'https://www.mapbox.com/')}
+      className="pointer-events-auto mb-0.5 mr-1 shrink-0 self-end"
+      aria-label="Mapbox"
+      data-testid="map-attribution-logo"
+    >
+      <img src={mapboxLogoUrl} alt="Mapbox" className="block h-[18px] w-auto" draggable={false} />
+    </a>
   );
 }
 
 interface MapAttributionProps {
   /** Tile provider whose imagery is on screen. */
   provider?: string;
+  /**
+   * Why the provider cannot draw imagery (no Mapbox token in this build, an
+   * incomplete custom provider), or `null`. The chip then says the imagery is
+   * unavailable, and opens Settings > Map, instead of crediting imagery that is
+   * not there.
+   */
+  unavailable?: ProviderProblem | null;
   /**
    * Whether imagery is currently drawn. Attribution is required exactly as long
    * as the imagery is visible, so this must track the layer, not the map.
@@ -93,19 +160,21 @@ interface MapAttributionProps {
 }
 
 /**
- * The on-map data attribution for satellite imagery.
+ * The on-map attribution for satellite imagery.
  *
- * Esri splits its attribution requirements in two, and only one half belongs
- * here. The *source names* must be "directly on or at the bottom of the map
- * where it is always visible" - that is this component. The "Powered by Esri"
- * notice may live "in a window that is accessible from a menu or button", so it
- * is credited in the About dialog instead and deliberately does NOT appear here;
- * spending scarce map real estate on text the licence does not require it to
- * carry makes the part that IS required harder to read. See
- * https://developers.arcgis.com/documentation/esri-and-data-attribution/interactive-maps/
+ * Mapbox requires its logo and text attribution (© Mapbox, © OpenStreetMap,
+ * Improve this map, © Maxar, as links) on any map showing its tiles:
+ * https://docs.mapbox.com/help/dive-deeper/attribution/. A custom provider is
+ * credited with the text the user gave it. An ArcGIS service (the Esri
+ * template) splits its requirements in two, and only one half belongs here:
+ * the *source names* must be "directly on or at the bottom of the map where it
+ * is always visible" - that is this component - while a "Powered by Esri"
+ * notice may live "in a window that is accessible from a menu or button", so
+ * it is credited in the About dialog instead.
  */
 export function MapAttribution({
-  provider = 'esri',
+  provider = DEFAULT_PROVIDER,
+  unavailable = null,
   visible,
   variant = 'auto',
   className = '',
@@ -115,7 +184,8 @@ export function MapAttribution({
   // Gated on `visible`: this component is mounted unconditionally by every
   // surface and hidden by the prop, so an ungated fetch contacted the imagery
   // provider even for a project opened with satellite off.
-  const { text } = useTileAttribution(provider, visible);
+  const { text, links, logo } = useTileAttribution(provider, visible && !unavailable);
+  const openDialog = useUIStore((s) => s.openDialog);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
   const [pinned, setPinned] = useState(false);
@@ -139,7 +209,7 @@ export function MapAttribution({
     // render has no ref to measure, so without re-running when the live value
     // lands the observer is never installed and the bar stays wide on a host
     // too narrow for it - the obstruction COMPACT_BELOW_PX exists to prevent.
-  }, [visible, variant, text]);
+  }, [visible, variant, text, unavailable]);
 
   // Clicking away closes a pinned panel. Dropping the button's `onBlur` along
   // with its `onFocus` (which was breaking click-to-open) took the only
@@ -170,37 +240,67 @@ export function MapAttribution({
 
   const togglePinned = useCallback(() => setPinned((v) => !v), []);
 
-  if (!visible || !text) return null;
+  if (!visible) return null;
+
+  if (unavailable) {
+    // No imagery is drawn, so nothing is credited; say why, and where to fix it.
+    const reason = t(`map.attribution.unavailable.${unavailable}`, {
+      defaultValue: t('map.attribution.unavailable.generic'),
+    });
+    return (
+      <div ref={wrapperRef} className={className} style={style} data-testid="map-attribution">
+        <Tooltip content={<span data-testid="map-imagery-unavailable-reason">{reason}</span>} openDelayMs={HOVER_OPEN_MS} closeDelayMs={HOVER_CLOSE_MS}>
+          <button
+            type="button"
+            onClick={() => openDialog('settings', { initialCategory: 'map' })}
+            className={`flex h-5 items-center gap-1 rounded-tl border-l border-t px-2 ${CHIP_SURFACE} ${CHIP_TEXT} hover:text-text-primary`}
+            data-testid="map-imagery-unavailable"
+          >
+            {t('map.attribution.unavailable.label')}
+          </button>
+        </Tooltip>
+      </div>
+    );
+  }
+
+  if (!text) return null;
 
   const isCompact = variant === 'compact' || narrow;
-  const primarySource = primarySourceName(text);
+  const primarySource = primarySourceName(text, links);
 
   if (!isCompact) {
     return (
       <div
         ref={wrapperRef}
-        // A bottom-flush bar, not a floating card: `min-h-5` with centred
-        // content rather than a vertical padding, so the names sit on the bar's
-        // centre line instead of riding an edge. The height is the only thing
-        // setting the space above and below - keep it a `min-`, so a text-zoom
-        // that outgrows it pushes the bar taller instead of clipping. Top-left is the only
-        // rounded corner, because it is the only exposed one - the bottom meets
-        // the map's edge and the right butts the Data dock's tab. `border-r` is
-        // dropped for the same reason: the tab brings its own left border, and
-        // two abutting borders read as a double rule.
-        className={`pointer-events-none flex min-h-5 select-none items-center border-l border-t px-2 rounded-tl ${CHIP_SURFACE} ${CHIP_TEXT} ${className}`}
+        className={`pointer-events-none flex items-end ${className}`}
         style={style}
         data-testid="map-attribution"
       >
-        <span data-testid="map-attribution-text">{text}</span>
+        <ProviderLogo logo={logo} />
+        <div
+          // A bottom-flush bar, not a floating card: `min-h-5` with centred
+          // content rather than a vertical padding, so the names sit on the bar's
+          // centre line instead of riding an edge. The height is the only thing
+          // setting the space above and below - keep it a `min-`, so a text-zoom
+          // that outgrows it pushes the bar taller instead of clipping. Top-left is the only
+          // rounded corner, because it is the only exposed one - the bottom meets
+          // the map's edge and the right butts the Data dock's tab. `border-r` is
+          // dropped for the same reason: the tab brings its own left border, and
+          // two abutting borders read as a double rule.
+          className={`flex min-h-5 select-none items-center border-l border-t px-2 rounded-tl ${CHIP_SURFACE} ${CHIP_TEXT}`}
+          data-testid="map-attribution-bar"
+        >
+          <CreditText text={text} links={links} />
+        </div>
       </div>
     );
   }
 
   return (
-    <div ref={wrapperRef} className={className} style={style} data-testid="map-attribution">
+    <div ref={wrapperRef} className={`flex items-end ${className}`} style={style} data-testid="map-attribution">
+      <ProviderLogo logo={logo} />
       <Tooltip
-        content={<span data-testid="map-attribution-text">{text}</span>}
+        content={<CreditText text={text} links={links} linkClassName="underline" />}
         openDelayMs={HOVER_OPEN_MS}
         closeDelayMs={HOVER_CLOSE_MS}
         // Pinning wins over hover, so a click (or a tap, which produces no

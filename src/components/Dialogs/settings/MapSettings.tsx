@@ -1,31 +1,22 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { invokeIpc } from '../../../utils/ipc';
 import { Toggle } from '../../common/Toggle';
-import { Select } from '../../common/Select';
+import { Select, type SelectOption } from '../../common/Select';
 import { SettingsSection } from './SettingsSection';
 import { SettingRow } from './SettingRow';
+import { MapProvidersSection } from './MapProvidersSection';
 import { getPanelId, getTabId } from '../SettingsSidebar';
 import type { SettingsCategoryProps } from './types';
 import { isFieldChanged, createNumericHandler, createToggleHandler, createSelectHandler, parseIntRadix10 } from './types';
-import type { TileProviderInfo } from '../../../types/tile';
 import { defaultConfig } from '../../../types/config';
-
-/** Fallback provider option shown when IPC call fails */
-const FALLBACK_PROVIDER_OPTION = { value: 'esri', label: 'ESRI World Imagery' };
+import { useBuiltinTileProviders } from '../../../hooks/useSatelliteImagery';
+import { customProviderProblem } from '../../../utils/mapProviders';
 
 /**
  * Map settings category content.
  * Maps to config.map: satellite_provider, satellite_enabled, satellite_gps_origin,
- * zoom settings, station, shot, snap, animation configs.
+ * custom_providers, zoom settings, station, shot, snap, animation configs.
  */
-/** Select option type */
-interface ProviderOption {
-  value: string;
-  label: string;
-  disabled?: boolean;
-}
-
 export function MapSettings({
   config,
   onChange,
@@ -37,50 +28,42 @@ export function MapSettings({
   // Validation state
   const hasErrorRef = useRef(false);
 
-  // Provider state - loaded dynamically from backend
-  const [providerOptions, setProviderOptions] = useState<ProviderOption[]>([FALLBACK_PROVIDER_OPTION]);
-  const [providersLoaded, setProvidersLoaded] = useState(false);
-  const mountedRef = useRef(true);
-
-  // Load providers from backend on mount
-  const loadProviders = useCallback(async () => {
-    try {
-      const providers = await invokeIpc<TileProviderInfo[]>('get_tile_providers', undefined, { purpose: 'load tile providers' });
-      if (mountedRef.current) {
-        const options: ProviderOption[] = providers.map((p) => ({
-          value: p.name,
-          label: p.available
-            ? p.display_label
-            : t('settings.map.satellite.providerRequiresKey', { provider: p.display_label }),
-          disabled: !p.available,
-        }));
-        // Sort available providers first
-        options.sort((a, b) => {
-          if (a.disabled && !b.disabled) return 1;
-          if (!a.disabled && b.disabled) return -1;
-          return a.label.localeCompare(b.label);
-        });
-        setProviderOptions(options.length > 0 ? options : [FALLBACK_PROVIDER_OPTION]);
-        setProvidersLoaded(true);
-      }
-    } catch (error) {
-      console.error('[MapSettings] Failed to load tile providers:', error);
-      if (mountedRef.current) {
-        // Fall back to ESRI only
-        setProviderOptions([FALLBACK_PROVIDER_OPTION]);
-        setProvidersLoaded(true);
-      }
+  // The built-in providers come from the backend (whether this build has a
+  // Mapbox token); the user's own come from the draft, so one added a moment
+  // ago can be picked before Save.
+  const builtins = useBuiltinTileProviders();
+  const customProviders = config.map.custom_providers ?? [];
+  const selectedProvider = config.map.satellite_provider;
+  const providerOptions = useMemo<SelectOption[]>(() => {
+    const options: SelectOption[] = (builtins ?? []).map((p) => ({
+      value: p.name,
+      label: p.available ? p.display_label : t('settings.map.satellite.providerUnavailable', { provider: p.display_label }),
+      // The one in use stays pickable-looking even when unavailable, so the
+      // select never shows a blank value.
+      disabled: !p.available && p.name !== selectedProvider,
+    }));
+    for (const p of customProviders) {
+      const problem = customProviderProblem(p);
+      options.push({
+        value: p.id,
+        label: problem ? t('settings.map.satellite.providerUnavailable', { provider: p.name || p.id }) : p.name,
+        disabled: !!problem && p.id !== selectedProvider,
+      });
     }
-  }, [t]);
-
-  // Load providers on mount
-  useEffect(() => {
-    mountedRef.current = true;
-    loadProviders();
-    return () => {
-      mountedRef.current = false;
-    };
-  }, [loadProviders]);
+    return options;
+  }, [builtins, customProviders, selectedProvider, t]);
+  const selectedBuiltin = builtins?.find((p) => p.name === selectedProvider) ?? null;
+  const selectedCustom = customProviders.find((p) => p.id === selectedProvider) ?? null;
+  const selectedProblem = selectedCustom ? customProviderProblem(selectedCustom) : null;
+  const providerHelp =
+    selectedBuiltin && selectedBuiltin.problem === 'no_token'
+      ? t('settings.map.satellite.noToken')
+      : selectedCustom && selectedProblem
+        ? t('settings.map.satellite.providerIncomplete', {
+            provider: selectedCustom.name || selectedCustom.id,
+            reason: t(`settings.map.providers.problems.${selectedProblem}`),
+          })
+        : null;
 
   // Validate on mount and when config changes
   useEffect(() => {
@@ -224,6 +207,7 @@ export function MapSettings({
         <SettingRow
           label={t('settings.map.satellite.provider.label')}
           helpText={t('settings.map.satellite.provider.help')}
+          error={providerHelp ?? undefined}
           isChanged={isFieldChanged(changedFields, 'map.satellite_provider')}
           data-testid="setting-satellite-provider"
           onReset={() => onChange({ map: { ...config.map, satellite_provider: defaultConfig.map.satellite_provider } })}
@@ -233,10 +217,10 @@ export function MapSettings({
             value={config.map.satellite_provider}
             onChange={handleProviderChange}
             options={providerOptions}
-            className="w-40"
+            className="w-48"
             aria-label={t('settings.map.satellite.provider.aria')}
             data-testid="select-satellite-provider"
-            disabled={!providersLoaded}
+            disabled={builtins === null}
           />
         </SettingRow>
 
@@ -298,6 +282,8 @@ export function MapSettings({
           />
         </SettingRow>
       </SettingsSection>
+
+      <MapProvidersSection config={config} onChange={onChange} changedFields={changedFields} builtins={builtins} />
 
       <SettingsSection title={t('settings.map.sections.zoom')} data-testid="section-zoom">
         <SettingRow

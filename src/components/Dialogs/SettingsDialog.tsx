@@ -249,6 +249,7 @@ function mergeConfig(base: Config, updates: Partial<Config>): Config {
     map: {
       ...base.map,
       satellite_gps_origin: { ...base.map.satellite_gps_origin },
+      custom_providers: (base.map.custom_providers ?? []).map((p) => ({ ...p })),
       controls: { ...base.map.controls },
       station: { ...base.map.station },
       shot: { ...base.map.shot },

@@ -1,47 +1,56 @@
+import type { MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { useTileAttribution } from '../../hooks/useTileAttribution';
+import { useSatelliteImagery } from '../../hooks/useSatelliteImagery';
+
+/** Open a link in the system browser; the webview would navigate the app itself. */
+function openExternal(event: MouseEvent<HTMLAnchorElement>, url: string) {
+  event.preventDefault();
+  void openUrl(url).catch((e: unknown) => {
+    console.error('[AboutMapImagery] could not open the link:', e);
+  });
+}
 
 /**
- * The half of the imagery provider's attribution that does NOT have to be on the
- * map.
+ * Where the satellite imagery comes from, in About.
  *
- * Esri asks for two separate things. The source names must stay visible wherever
- * the imagery is drawn - `MapAttribution` handles that. The "Powered by Esri"
- * notice only has to be "clearly displayed on the map, application, or in a
- * window that is accessible from a menu or button", and must be easily
- * discoverable and unobstructed. About, reached from Settings, is that window,
- * which keeps the notice off a map where every pixel is survey data. See
- * https://developers.arcgis.com/documentation/esri-and-data-attribution/interactive-maps/
+ * The on-map credit (`MapAttribution`) carries what a provider requires on the
+ * map. This is the screen someone opens to find out where the imagery comes
+ * from, so it names the provider in use and repeats its credit, and it carries
+ * the part a provider allows off the map: an ArcGIS service's "Powered by Esri"
+ * notice only has to be "in a window that is accessible from a menu or button"
+ * (https://developers.arcgis.com/documentation/esri-and-data-attribution/interactive-maps/),
+ * which keeps it off a map where every pixel is survey data.
  *
- * The source names are repeated here as well. Nothing requires that, but this is
- * the screen someone opens to find out where the imagery comes from, and Esri
- * asks for the list to be discoverable rather than merely present.
+ * `provider` defaults to the one the saved settings select.
  */
-export function AboutMapImagery({ provider = 'esri' }: { provider?: string }) {
+export function AboutMapImagery({ provider }: { provider?: string }) {
   const { t } = useTranslation();
-  const { text, notice, noticeUrl } = useTileAttribution(provider);
+  const imagery = useSatelliteImagery();
+  const providerId = provider ?? imagery.providerId;
+  const { text, links, notice, noticeUrl } = useTileAttribution(providerId);
+  const label = provider === undefined || provider === imagery.providerId ? imagery.label : '';
 
-  // A provider with neither a notice nor source names has nothing to credit.
-  if (!notice && !text) return null;
+  // A provider with neither a notice nor a credit has nothing to credit.
+  if (!notice && !text && links.length === 0) return null;
 
   return (
     <div className="border-t border-border pt-2 space-y-1" data-testid="about-map-imagery">
       <p className="text-sm font-medium">{t('dialogs.about.mapImagery.title')}</p>
+      {label && (
+        <p className="text-sm" data-testid="about-imagery-provider">
+          {label}
+        </p>
+      )}
       {notice && (
         <p>
           {noticeUrl ? (
             <a
               href={noticeUrl}
               data-testid="about-imagery-notice-link"
-              target="_blank"
-              rel="noopener noreferrer"
               className="text-sm text-accent hover:underline"
-              onClick={(e) => {
-                // Same handling as the website link above it: the webview would
-                // otherwise navigate the app window itself.
-                e.preventDefault();
-                window.open(noticeUrl, '_blank');
-              }}
+              onClick={(e) => openExternal(e, noticeUrl)}
             >
               {notice}
             </a>
@@ -50,13 +59,29 @@ export function AboutMapImagery({ provider = 'esri' }: { provider?: string }) {
           )}
         </p>
       )}
-      {text && (
-        // Rendered bare. The provider's own string already opens with "Source:",
-        // so framing it ("Sources shown on the map: Source: Esri, ...") only
-        // stutters, and it is not ours to reword.
-        <p className="text-xs text-text-secondary" data-testid="about-imagery-sources">
-          {text}
+      {links.length > 0 ? (
+        <p className="flex flex-wrap gap-x-2 text-xs text-text-secondary" data-testid="about-imagery-sources">
+          {links.map((link) => (
+            <a
+              key={link.url}
+              href={link.url}
+              className="hover:underline"
+              onClick={(e) => openExternal(e, link.url)}
+              data-testid="about-imagery-source-link"
+            >
+              {link.label}
+            </a>
+          ))}
         </p>
+      ) : (
+        text && (
+          // Rendered bare. An ArcGIS string already opens with "Source:", so
+          // framing it ("Sources shown on the map: Source: Esri, ...") only
+          // stutters, and it is not ours to reword.
+          <p className="text-xs text-text-secondary" data-testid="about-imagery-sources">
+            {text}
+          </p>
+        )
       )}
     </div>
   );
