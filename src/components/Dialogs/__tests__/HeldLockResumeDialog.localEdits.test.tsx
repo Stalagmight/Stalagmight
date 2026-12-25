@@ -170,6 +170,25 @@ describe('HeldLockResumeDialog local-edit join (#270)', () => {
     expect(loadProjectMock).not.toHaveBeenCalled();
   });
 
+  // `isDirty` is only the frontend's edits. Injection: gate on it alone again and
+  // the project is replaced without a word.
+  it('refuses to open over unsaved changes only the backend knows of', async () => {
+    useProjectStore.setState({ project: { file_path: '/other/old.stalx' } as never, isDirty: false });
+    const showToast = vi.fn();
+    useUIStore.setState({ showToast });
+    wireIpc({ [DIRTY]: local({ unpushed: true }), [CLEAN]: local({ unpushed: false }) });
+    const wired = invokeIpcMock.getMockImplementation() as (command: string) => Promise<unknown>;
+    invokeIpcMock.mockImplementation((command: string) =>
+      command === 'has_unsaved_changes' ? Promise.resolve(true) : wired(command));
+    render(<HeldLockResumeDialog />);
+
+    await userEvent.click(await screen.findByTestId(`speleodb-held-lock-continue-${DIRTY}`));
+
+    await waitFor(() => expect(showToast).toHaveBeenCalled());
+    expect(loadProjectMock).not.toHaveBeenCalled();
+    expect(useSpeleoStore.getState().heldLockPromptOpen).toBe(true);
+  });
+
   it('refuses to open over a dirty project instead of dropping its in-memory edits', async () => {
     // This prompt is raised on LOGIN as well as app-open, and login is reachable from
     // Settings with a dirty project open. `loadProject` for a DIFFERENT project closes

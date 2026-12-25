@@ -1293,6 +1293,14 @@
     "unsaved": {
       "title": "Unsaved Changes",
       "message": "You have unsaved changes. What would you like to do?",
+      "opened": {
+        "quit": "Opening this older file changed its survey, and that is not saved yet. Quit anyway?",
+        "newProject": "Opening this older file changed its survey, and that is not saved yet. Create a new project anyway?",
+        "openAnother": "Opening this older file changed its survey, and that is not saved yet. Open another project anyway?",
+        "close": "Opening this older file changed its survey, and that is not saved yet. Close it anyway?",
+        "leaving": "Opening this older file changed its survey, and that is not saved yet. You made no edits: without a save the file stays as it was, and opening it again makes the same change.",
+        "consequence": "You made no edits. Without a save the file stays as it was, and opening it again makes the same change."
+      },
       "note": "Your changes will be lost if you discard them.",
       "discard": "Discard Changes"
     },
@@ -3146,7 +3154,8 @@
     "conversion": {
       "lead": "Converted from the old file format.",
       "upgradedLead": "Upgraded from an earlier version 2 file.",
-      "bringsBack": "Detach Line from Station or Remove Closure brings each one back.",
+      "bringsBack": "Detach Line from Station or Remove Closure brings a station's own name and comment back.",
+      "mergesOpened": "Both sides stay where their own zero datums place them; to join them again, use Remove Closure, then Merge Stations.",
       "notYetSaved": "It is saved in the new format the next time you save; the original file is kept and can be restored from Recent Projects (right-click, Restore an earlier copy).",
       "saved": "Saved in the new format; the original file is kept and can be restored from Recent Projects (right-click, Restore an earlier copy).",
       "savedAsNewFile": "Saved in the new format as a new file; the original file is unchanged.",

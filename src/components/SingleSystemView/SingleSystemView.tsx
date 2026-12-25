@@ -9,6 +9,7 @@ import { useProject } from '../../hooks/useProject';
 import { useAutoSave } from '../../hooks/useAutoSave';
 import { SaveStatus } from './SaveStatus';
 import { useProjectStore } from '../../store/projectStore';
+import { selectProjectModified } from '../../store/projectFileStatusActions';
 import { useGasPlanStore } from '../../store/gasPlanStore';
 import { PANEL_FIELDS, useUIStore, type PanelId, type PanelMode } from '../../store/uiStore';
 import type { LineId } from '../../types/project';
@@ -98,7 +99,7 @@ export default function SingleSystemView() {
     redo,
   } = useProject();
 
-  const isDirty = useProjectStore((s) => s.isDirty);
+  const isModified = useProjectStore(selectProjectModified);
   const autoSave = useAutoSave();
   const saveFailed = autoSave.status === 'error';
   // Red wash in the status bar's bottom-right corner only when a save failed -
@@ -966,7 +967,7 @@ export default function SingleSystemView() {
         <SaveStatus
           status={autoSave.status}
           countdown={autoSave.countdown}
-          isDirty={isDirty}
+          isDirty={isModified}
           retryDisabled={placementModeActive}
           onSave={() => void useProjectStore.getState().saveProject()}
         />
