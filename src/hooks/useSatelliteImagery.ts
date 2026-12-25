@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { invokeIpc } from '../utils/ipc';
 import { useProjectStore } from '../store/projectStore';
-import { getTileConfig, type TileConfig } from '../utils/tileConfig';
+import { getTileConfig, PROVIDER_ATTRIBUTION, tileUrlTemplate, type TileConfig } from '../utils/tileConfig';
 import {
   CUSTOM_PROVIDER_PREFIX,
   DEFAULT_PROVIDER,
@@ -76,7 +76,7 @@ export interface SatelliteImagery {
   /** Why it cannot, when `available` is false. */
   problem: ProviderProblem | null;
   /** The MapLibre source to draw, or `null` when there is nothing to draw
-   *  (still loading, or unavailable). */
+   *  (unavailable, or a provider not known yet). */
   tileConfig: TileConfig | null;
   /** The custom provider's definition, when the selected provider is one. */
   custom: CustomTileProviderConfig | null;
@@ -100,7 +100,7 @@ export function resolveSatelliteImagery(
     const tileConfig = problem
       ? null
       : {
-          tiles: getTileConfig(providerId, undefined, tileRevision(entry)).tiles,
+          tiles: [tileUrlTemplate(providerId, tileRevision(entry))],
           attribution: entry.attribution,
           tileSize: entry.tile_size,
           minZoom: entry.min_zoom,
@@ -111,8 +111,20 @@ export function resolveSatelliteImagery(
 
   const info = builtins?.find((p) => p.name === providerId) ?? null;
   if (!builtins) {
-    // Not answered yet: nothing to draw, but nothing to warn about either.
-    return { providerId, label: '', available: true, problem: null, tileConfig: null, custom: null };
+    // Not answered yet (or the call failed). A compiled-in provider draws
+    // straight away from the compiled-in defaults, so the first paint does not
+    // wait on the IPC and a failed call does not leave the map blank; if this
+    // build turns out to have no token, the backend answers its tile requests
+    // locally with a 401 and the answer, once in, removes the layer.
+    const known = providerId in PROVIDER_ATTRIBUTION;
+    return {
+      providerId,
+      label: '',
+      available: true,
+      problem: null,
+      tileConfig: known ? getTileConfig(providerId) : null,
+      custom: null,
+    };
   }
   if (!info) {
     // The backend normalizes an unknown selection to the default on load, so

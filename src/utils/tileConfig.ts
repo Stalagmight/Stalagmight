@@ -46,7 +46,7 @@ export interface TileConfig {
  * accepts both forms, and ignores the query: `revision` is only there to give
  * an edited custom provider a new URL, so MapLibre drops the tiles it holds.
  */
-function tileUrlTemplate(provider: string, revision?: string): string {
+export function tileUrlTemplate(provider: string, revision?: string): string {
   // `navigator` exists in the WebView at runtime, but this module is also
   // imported by unit tests under a Node environment where `navigator` may be
   // undefined (Node <21 has no global `navigator`). Guard the access so

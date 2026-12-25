@@ -233,29 +233,28 @@ test.describe('Satellite Display', () => {
         return source?.attribution ?? '';
       });
 
-      expect(attributionText).toContain('Esri');
+      expect(attributionText).toContain('© Mapbox');
     });
 
     /**
      * The requirement these cover is display, not data. Every map in the app was
      * built with `attributionControl: false`, so the source string above was
      * present on the raster source and rendered nowhere - imagery drawn with no
-     * attribution at all. Esri requires the source names to be visible for as
-     * long as the imagery is, and permits "Powered by Esri" to live behind a
-     * button instead: https://developers.arcgis.com/documentation/esri-and-data-attribution/interactive-maps/
+     * attribution at all. Mapbox requires its logo and its text credit, as
+     * links, on any map showing its tiles:
+     * https://docs.mapbox.com/help/dive-deeper/attribution/
      */
-    test('shows the imagery source names on the map while satellite is on', async ({ page }) => {
+    test('shows the Mapbox logo and credit on the map while satellite is on', async ({ page }) => {
       await setSatellite(page, true);
       await waitForMapLayer(page, 'satellite-tiles');
 
       await expect(page.getByTestId('map-attribution-text')).toBeVisible({ timeout: 5000 });
       // The mocked backend answers as an offline one would, so this is the
-      // compiled-in fallback - which is exactly the string that has to hold up
-      // in the field.
-      await expect(page.getByTestId('map-attribution-text')).toContainText('Esri');
-      await expect(page.getByTestId('map-attribution-text')).toContainText(
-        'and the GIS User Community',
-      );
+      // compiled-in credit - which is exactly what has to hold up in the field.
+      await expect(page.getByTestId('map-attribution-text')).toContainText('© Mapbox');
+      await expect(page.getByTestId('map-attribution-text')).toContainText('© OpenStreetMap');
+      await expect(page.getByTestId('map-attribution-text')).toContainText('Improve this map');
+      await expect(page.getByTestId('map-attribution-logo')).toBeVisible();
     });
 
     test('removes the attribution when the imagery is switched off', async ({ page }) => {
@@ -268,20 +267,18 @@ test.describe('Satellite Display', () => {
       await expect(page.getByTestId('map-attribution')).toBeHidden();
     });
 
-    test('keeps the "Powered by Esri" notice off the map and in About', async ({ page }) => {
+    test('names the imagery provider and its credit in About', async ({ page }) => {
       await setSatellite(page, true);
       await expect(page.getByTestId('map-attribution')).toBeVisible({ timeout: 5000 });
-      await expect(page.getByTestId('map-attribution')).not.toContainText('Powered by');
 
       await openSettingsFromMenu(page);
       await page.getByTestId('settings-about-button').click();
       await expect(page.getByTestId('about-dialog')).toBeVisible({ timeout: 5000 });
 
-      const notice = page.getByTestId('about-imagery-notice-link');
-      await expect(notice).toBeVisible();
-      await expect(notice).toHaveText('Powered by Esri');
-      await expect(notice).toHaveAttribute('href', 'https://www.esri.com');
-      await expect(page.getByTestId('about-imagery-sources')).toContainText('Esri');
+      await expect(page.getByTestId('about-imagery-provider')).toHaveText('Mapbox Satellite');
+      const links = page.getByTestId('about-imagery-source-link');
+      await expect(links.first()).toHaveText('© Mapbox');
+      await expect(links.first()).toHaveAttribute('href', 'https://www.mapbox.com/about/maps');
     });
 
     test('should render satellite layer below survey data (z-order)', async ({ page }) => {

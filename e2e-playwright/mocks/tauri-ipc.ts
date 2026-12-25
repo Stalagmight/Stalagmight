@@ -746,6 +746,20 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         savedConfig = null;
       };
 
+      // The built-in Mapbox Satellite credit (mirrors tile_providers.rs), and
+      // the tile a provider test answers with: a 1x1 PNG, as the byte array the
+      // real command serializes a Vec<u8> to.
+      const MOCK_MAPBOX_LINKS = [
+        { label: '© Mapbox', url: 'https://www.mapbox.com/about/maps' },
+        { label: '© OpenStreetMap', url: 'https://www.openstreetmap.org/copyright' },
+        { label: 'Improve this map', url: 'https://www.mapbox.com/contribute/' },
+        { label: '© Maxar', url: 'https://www.maxar.com/' },
+      ];
+      const MOCK_TEST_TILE_PNG = Array.from(
+        atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='),
+        (c) => c.charCodeAt(0),
+      );
+
       // Data-table view state persisted via update_data_table_view, merged
       // back into get_config's panels: the frontend re-syncs its in-memory
       // config via loadConfig() after each save, so without the merge a
@@ -5624,7 +5638,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 palette: ['#4ecdc4', '#ff6b6b', '#95e1d3', '#f38181', '#aa96da', '#fcbad3', '#a8d8ea', '#ffcb77'],
               },
               map: {
-                satellite_provider: 'esri',
+                satellite_provider: 'mapbox',
+                custom_providers: [],
                 satellite_enabled: false,
                 satellite_gps_origin: {
                   latitude: 24.55,
@@ -6108,7 +6123,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 palette: ['#4ecdc4', '#ff6b6b', '#95e1d3', '#f38181', '#aa96da', '#fcbad3', '#a8d8ea', '#ffcb77'],
               },
               map: {
-                satellite_provider: 'esri',
+                satellite_provider: 'mapbox',
+                custom_providers: [],
                 satellite_enabled: false,
                 satellite_gps_origin: {
                   latitude: 24.55,
@@ -7895,42 +7911,99 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             console.log('[Mock IPC] get_network_status called');
             return mockNetworkStatus;
 
-          case 'get_tile_providers':
-            // Return TileProviderInfo[] matching Rust struct shape
+          case 'get_tile_providers': {
+            // Return TileProviderInfo[] matching the Rust struct shape: the
+            // built-in Mapbox Satellite, then the saved config's own providers.
             console.log('[Mock IPC] get_tile_providers called');
+            const customProviders =
+              ((savedConfig?.map as Record<string, unknown> | undefined)?.custom_providers as
+                | Array<Record<string, unknown>>
+                | undefined) ?? [];
             return [
               {
-                name: 'esri',
-                display_label: 'ESRI World Imagery',
-                url_template: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-                attribution: 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community',
-                attribution_notice: 'Powered by Esri',
-                attribution_url: 'https://www.esri.com',
-                service_info_url:
-                  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer?f=json',
-                tile_size: 256,
-                min_zoom: 1,
+                name: 'mapbox',
+                display_label: 'Mapbox Satellite',
+                attribution: MOCK_MAPBOX_LINKS.map((l) => l.label).join(' '),
+                attribution_links: MOCK_MAPBOX_LINKS,
+                attribution_logo: 'mapbox',
+                attribution_notice: null,
+                attribution_url: null,
+                tile_size: 512,
+                min_zoom: 0,
                 max_zoom: 22,
                 content_type_hint: 'image/jpeg',
-                api_key_env: null,
-                auth_header: null,
+                custom: false,
                 available: true,
+                problem: null,
               },
+              ...customProviders.map((p) => ({
+                name: p.id,
+                display_label: p.name,
+                attribution: p.attribution,
+                attribution_links: [],
+                attribution_logo: null,
+                attribution_notice: p.attribution_notice ?? null,
+                attribution_url: p.attribution_url ?? null,
+                tile_size: p.tile_size,
+                min_zoom: p.min_zoom,
+                max_zoom: p.max_zoom,
+                content_type_hint: 'image/png',
+                custom: true,
+                available: true,
+                problem: null,
+              })),
             ];
+          }
 
-          case 'get_tile_attribution':
+          case 'get_tile_attribution': {
             // Mirrors the offline path of the real command: specs run with no
-            // network, so the backend would answer with its compiled-in source
-            // names and live: false. Asserting on THAT is the point - the map
-            // must still be attributed when the fetch cannot happen.
+            // network, so the backend would answer with its compiled-in credit
+            // and live: false. Asserting on THAT is the point - the map must
+            // still be attributed when the fetch cannot happen.
             console.log('[Mock IPC] get_tile_attribution called');
+            const provider = (args?.provider as string) ?? 'mapbox';
+            const custom = (
+              ((savedConfig?.map as Record<string, unknown> | undefined)?.custom_providers as
+                | Array<Record<string, unknown>>
+                | undefined) ?? []
+            ).find((p) => p.id === provider);
+            if (custom) {
+              return {
+                provider,
+                text: custom.attribution,
+                notice: custom.attribution_notice ?? null,
+                notice_url: custom.attribution_url ?? null,
+                links: [],
+                logo: null,
+                live: false,
+              };
+            }
             return {
-              provider: (args?.provider as string) ?? 'esri',
-              text: 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community',
-              notice: 'Powered by Esri',
-              notice_url: 'https://www.esri.com',
+              provider,
+              text: MOCK_MAPBOX_LINKS.map((l) => l.label).join(' '),
+              notice: null,
+              notice_url: null,
+              links: MOCK_MAPBOX_LINKS,
+              logo: 'mapbox',
               live: false,
             };
+          }
+
+          case 'test_tile_provider': {
+            // A provider test as the backend answers it for a working service:
+            // the tile at the given point, as image bytes.
+            console.log('[Mock IPC] test_tile_provider called');
+            return {
+              ok: true,
+              code: 'ok',
+              status: 200,
+              z: 15,
+              x: 8940,
+              y: 14077,
+              image: MOCK_TEST_TILE_PNG,
+              content_type: 'image/png',
+            };
+          }
 
           // Plugin: event system handlers for @tauri-apps/api/event
           case 'plugin:event|listen': {

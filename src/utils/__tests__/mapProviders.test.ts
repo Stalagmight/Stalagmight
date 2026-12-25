@@ -1,0 +1,131 @@
+/**
+ * The frontend's copy of the custom-provider rules. The backend is
+ * authoritative (`map_providers.rs`); these pin the mirror, so the Settings
+ * form says what is wrong with the same words the backend would refuse it for.
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  blankCustomProvider,
+  customProviderProblem,
+  isHttpUrl,
+  newCustomProviderId,
+  PROVIDER_TEMPLATES,
+  providerHost,
+  tileRevision,
+} from '../mapProviders';
+import { resolveSatelliteImagery } from '../../hooks/useSatelliteImagery';
+import type { CustomTileProviderConfig, TileProviderInfo } from '../../types/tile';
+
+function entry(patch: Partial<CustomTileProviderConfig> = {}): CustomTileProviderConfig {
+  return {
+    ...blankCustomProvider('custom-0a1b2c3d'),
+    name: 'Agency orthophotos',
+    url_template: 'https://tiles.example.com/{z}/{x}/{y}.jpg',
+    ...patch,
+  };
+}
+
+const MAPBOX_INFO: TileProviderInfo = {
+  name: 'mapbox',
+  display_label: 'Mapbox Satellite',
+  attribution: '© Mapbox © OpenStreetMap Improve this map © Maxar',
+  attribution_links: [],
+  attribution_logo: 'mapbox',
+  attribution_notice: null,
+  attribution_url: null,
+  tile_size: 512,
+  min_zoom: 0,
+  max_zoom: 22,
+  content_type_hint: 'image/jpeg',
+  custom: false,
+  available: true,
+  problem: null,
+};
+
+describe('customProviderProblem', () => {
+  it('accepts a complete entry', () => {
+    expect(customProviderProblem(entry())).toBeNull();
+    expect(customProviderProblem(entry({ url_template: 'http://tms.example.com/{z}/{x}/{-y}.png' }))).toBeNull();
+  });
+
+  it('names the first thing missing', () => {
+    expect(customProviderProblem(entry({ name: '  ' }))).toBe('missing_name');
+    expect(customProviderProblem(entry({ url_template: '' }))).toBe('missing_url');
+    expect(customProviderProblem(entry({ url_template: 'file:///tiles/{z}/{x}/{y}' }))).toBe('bad_scheme');
+    expect(customProviderProblem(entry({ url_template: 'https:///{z}/{x}/{y}' }))).toBe('bad_scheme');
+    expect(customProviderProblem(entry({ url_template: 'https://tiles.example.com/{z}/{x}.jpg' }))).toBe(
+      'missing_placeholders',
+    );
+  });
+
+  it('wants a key only when the URL has a place for one', () => {
+    const keyed = 'https://tiles.example.com/{z}/{x}/{y}.jpg?key={api_key}';
+    expect(customProviderProblem(entry({ url_template: keyed }))).toBe('missing_key');
+    expect(customProviderProblem(entry({ url_template: keyed, api_key: '<your_api_key_here>' }))).toBeNull();
+  });
+});
+
+describe('helpers', () => {
+  it('shows the host, never the path or query (where keys live)', () => {
+    expect(providerHost('https://tiles.example.com/{z}/{x}/{y}?key={api_key}')).toBe('tiles.example.com');
+    expect(providerHost('not a url')).toBe('');
+    expect(isHttpUrl('https://a.example')).toBe(true);
+    expect(isHttpUrl('ftp://a.example')).toBe(false);
+  });
+
+  it('mints ids the backend accepts, and never a taken one', () => {
+    const id = newCustomProviderId([]);
+    expect(id).toMatch(/^custom-[0-9a-f]{8}$/);
+    expect(newCustomProviderId([{ id }])).not.toBe(id);
+  });
+
+  it('changes the revision when the tiles change, not when the credit does', () => {
+    const base = tileRevision(entry());
+    expect(tileRevision(entry({ attribution: '© Someone else' }))).toBe(base);
+    expect(tileRevision(entry({ name: 'Renamed' }))).toBe(base);
+    expect(tileRevision(entry({ url_template: 'https://other.example.com/{z}/{x}/{y}.jpg' }))).not.toBe(base);
+    expect(tileRevision(entry({ max_zoom: 18 }))).not.toBe(base);
+    expect(tileRevision(entry({ api_key: '<your_api_key_here>' }))).not.toBe(base);
+  });
+
+  it('offers the Esri World Imagery template behind a license confirmation', () => {
+    const esri = PROVIDER_TEMPLATES.find((t) => t.id === 'esri-world-imagery');
+    expect(esri?.licensor).toBe('Esri');
+    expect(esri && customProviderProblem({ ...esri.fields, id: 'custom-00000000' })).toBeNull();
+    expect(PROVIDER_TEMPLATES.find((t) => t.id === 'blank')?.licensor).toBeNull();
+  });
+});
+
+describe('resolveSatelliteImagery', () => {
+  it('draws Mapbox from the compiled-in defaults before the backend answers', () => {
+    const imagery = resolveSatelliteImagery('mapbox', [], null);
+    expect(imagery.available).toBe(true);
+    expect(imagery.tileConfig?.tileSize).toBe(512);
+  });
+
+  it('draws nothing, and says why, when this build has no Mapbox token', () => {
+    const imagery = resolveSatelliteImagery('mapbox', [], [{ ...MAPBOX_INFO, available: false, problem: 'no_token' }]);
+    expect(imagery.available).toBe(false);
+    expect(imagery.problem).toBe('no_token');
+    expect(imagery.tileConfig).toBeNull();
+  });
+
+  it('resolves a custom provider from the config, with a revisioned URL', () => {
+    const custom = entry({ tile_size: 256, min_zoom: 3, max_zoom: 19 });
+    const imagery = resolveSatelliteImagery(custom.id, [custom], [MAPBOX_INFO]);
+    expect(imagery.label).toBe('Agency orthophotos');
+    expect(imagery.tileConfig?.tiles[0]).toContain(`${custom.id}/{z}/{y}/{x}?r=${tileRevision(custom)}`);
+    expect(imagery.tileConfig).toMatchObject({ tileSize: 256, minZoom: 3, maxZoom: 19 });
+  });
+
+  it('draws nothing for an incomplete custom provider', () => {
+    const custom = entry({ url_template: 'https://tiles.example.com/{z}/{x}/{y}?k={api_key}' });
+    const imagery = resolveSatelliteImagery(custom.id, [custom], [MAPBOX_INFO]);
+    expect(imagery.problem).toBe('missing_key');
+    expect(imagery.tileConfig).toBeNull();
+  });
+
+  it('falls back to the default for a built-in name that no longer exists', () => {
+    expect(resolveSatelliteImagery('esri', [], [MAPBOX_INFO]).providerId).toBe('mapbox');
+  });
+});
