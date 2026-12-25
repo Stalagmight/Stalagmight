@@ -91,7 +91,9 @@ for the project details.
 ![Placement mode](../images/placement-mode.png)
 
 - The first station (1) follows the pointer. Click to drop the line.
-- Drag, scroll or zoom (3) the map to get to the right spot.
+- Hold `Ctrl` and drag (or drag with the middle mouse button) to pan, and
+  scroll or use zoom (3) to get to the right spot. A plain drag does not pan
+  here because pressing drops the line.
 - Placement does not need to be accurate. The line can be moved later or
   anchored to a [zero datum](../concepts/sections-shots-stations.md).
 - **Esc** (2) goes back to the dialog with what you entered.

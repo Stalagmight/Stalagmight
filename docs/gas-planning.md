@@ -319,7 +319,7 @@ points (`models/dive_plan.rs`). The reach field is never stored - loading a plan
 means "set the inputs and recompute", so a stale overlay cannot be shown.
 
 Storage is a sibling SQLite file beside the `.stalx` (`persistence/plnx.rs`),
-independent of the project database: in-place ACID writes with `synchronous=FULL`,
+independent of the project file: in-place ACID writes with `synchronous=FULL`,
 which suits an incrementally maintained row store (the `.stalx` rewrites
 wholesale, so it uses tmp-then-rename - see [saving.md](saving.md)). The file is
 stamped once with the project's `created_at`, and ownership is probed before the
@@ -393,7 +393,7 @@ scooter park marker), `components/Map/GasLegend.tsx`, `utils/gasReach.ts` (the
 overlay ramp), and `utils/segmentColors.ts` + `utils/dpv.ts` (segment identity
 colors; the rig editor's Rust-mirroring helpers).
 
-Engine semantics are pinned by 112 tests in `gas/tests.rs`. Before changing it,
+Engine semantics are pinned by 116 tests in `gas/tests.rs`. Before changing it,
 read `gas_reach_field_no_waypoints_is_identical_to_the_plain_field`,
 `gas_reach_field_out_of_budget_endpoint_turns_early_on_its_own_branch`,
 `gas_reach_field_override_to_default_station_is_a_no_op` and
@@ -416,6 +416,7 @@ each pins a rule that reads like an implementation detail and is not.
   (noted on `DpvRig`).
   `stressed_rmv_multiplier` and the two `reserve_profile.recalc_hold_*` pressures
   are still carried in the config for later phases; nothing computes with them.
-- `Team` and `PlanMode` (open-circuit vs CCR bailout) exist in `gas/model.rs` so
-  the multi-diver and CCR phases need no migration, but the entry point takes one
-  diver and its cylinders. Everything shipped is single-diver open-circuit.
+- `Team` and `PlanMode` (open-circuit vs CCR bailout) exist in
+  `crates/models/src/gas.rs` so the multi-diver and CCR phases need no
+  migration, but the entry point takes one diver and its cylinders. Everything
+  shipped is single-diver open-circuit.

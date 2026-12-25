@@ -50,9 +50,10 @@ credential bytes (or prior absence) are restored with private permissions. A fai
 rollback is reported explicitly; two files cannot provide crash-atomic updates.
 
 When `speleodb/speleodb.conf` is genuinely absent, the legacy `[speleodb]` table
-supplies endpoint, email, `insecure_http`,
-`poll_interval_seconds` and `undo_mode`. Normalization still applies, including the
-polling floor. Passwords, tokens and obsolete credential-storage options are ignored;
+supplies `endpoint`, `email`, `insecure_http`, and `undo_mode` (a prefilter also
+permits the obsolete `poll_interval_seconds` key so older files still parse,
+but `SpeleoDbConfig` has no polling field or polling floor and ignores it).
+Passwords, tokens and obsolete credential-storage options are ignored;
 sign in again to store a token. The separate file always takes precedence, including
 when damaged or unreadable. Malformed legacy preferences are logged without source
 values and retained on unrelated saves for recovery. A successful two-file save
@@ -281,10 +282,14 @@ data_table_open = true
 data_table_mode = "pin"
 # The data table's column layout is persisted here too:
 # data_table_shot_column_order / data_table_station_column_order (empty = declaration
-# order), data_table_shot_hidden_columns (default ["section_id", "shot_id"]),
-# data_table_station_hidden_columns (default ["_x", "_y", "_lat", "_long"]),
-# data_table_azimuth_mode ("avg" | "inout" | "off", default "avg") and
-# data_table_inclination_mode (same values, default "off").
+# order), data_table_shot_hidden_columns (default ["section_id", "shot_id",
+# "surveyors", "explorers", "survey_date"], with "section_id" translated to/from
+# "line_id" in code), data_table_station_hidden_columns (default ["_x", "_y",
+# "_lat", "_long", "name"]), data_table_shot_columns_seen /
+# data_table_station_columns_seen (tracks newly introduced default-hidden columns
+# so existing configs hide them once on load), data_table_azimuth_mode
+# ("avg" | "inout" | "off", default "avg"), and data_table_inclination_mode
+# (same values, default "off").
 #
 # Column widths are two sub-tables rather than scalars, so in a real file they appear
 # AFTER every key above (TOML writes a table's own values before its child tables):
@@ -308,7 +313,7 @@ default_include_grid = false        # Include the grid overlay
 default_include_labels = true       # Include labels
 
 [logging]
-level = "info"                      # trace, debug, info, warn, error
+level = "info"                      # Stored in config / editable in Settings, but does not drive the active tracing filter (see Logging below)
 max_directory_size_mb = 128         # Log-dir cap; swept once per launch (see below)
 
 [gas]
@@ -330,12 +335,15 @@ recalc_hold_stage2_bar = 100.0      # Back-gas held pressures for the Phase-2 re
 recalc_hold_stage1_bar = 70.0       # recalc (carried now; that path is not implemented yet)
 
 [map_palette]
-# Depth / distance coloring palettes, chosen from the map legend's cog or the
-# Export panel (see docs/color-palettes.md). Ids come from the frontend catalogue;
-# an unknown id loads as-is and draws as "theme". The Levels range is session-only
-# and not stored anywhere.
+# Depth, distance, and Survey Issues coloring palettes, chosen from the map
+# legend's cog or the Export panel (see docs/color-palettes.md). Ids come from
+# the frontend catalogue; an unknown id loads as-is and draws as "theme". The
+# Levels range is session-only and not stored anywhere.
 depth = { id = "theme", reversed = false }
 distance = { id = "theme", reversed = false }
+issues = { id = "theme", reversed = false }
+issues_combine = "worst"            # "worst" or "average"
+issues_hidden = []                  # Error ids excluded from Survey Issues coloring and Errors labels
 pinned = []                         # Palette ids pinned to the top of the picker (at most 64)
 
 [people]
@@ -426,7 +434,7 @@ toggle_data_table = ["Ctrl+3"]
 | | `open_file` | `Ctrl+O` | Open / Import (any supported file) |
 | | `save` | `Ctrl+S` | Save project |
 | | `save_as` | `Ctrl+Shift+S` | Save project as |
-| | `import_dmp` | `Ctrl+I` | Import MNemo `.dmp` into the open project (the unified Open picker when none is open) |
+| | `import_dmp` | `Ctrl+I` | Import MNemo `.dmp` or Stalagmight `.stalx` into the open project (the unified Open picker when none is open) |
 | | `export` | `Ctrl+E` | Export project |
 | | `quit` | `Ctrl+Q` | Quit the application |
 | **Tools** | `select` | `S` | Select tool |
@@ -585,7 +593,12 @@ fallback at init time and the files land here:
 | macOS | `~/Library/Application Support/com.stalagmight.Stalagmight/logs/` |
 | Windows | `%LOCALAPPDATA%\stalagmight\Stalagmight\data\logs\` |
 
-Level and the directory size cap are the `[logging]` settings above.
+Logging initializes before `config.toml` is loaded, so the active tracing filter
+comes from the `RUST_LOG` environment variable or defaults to
+`info,stalagmight=debug`. The `[logging].level` setting is persisted in config
+and editable in Settings, but does not drive the active filter. The directory
+size cap (`[logging].max_directory_size_mb`) is read from config and enforced
+during startup cleanup.
 
 ### Directory size cap
 

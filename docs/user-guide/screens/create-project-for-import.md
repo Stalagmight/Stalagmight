@@ -26,7 +26,8 @@ MNemo file with no project open) first creates a new project to import it into.
 ## Details
 
 - The default path is `Documents/stalagmight/<name>.stalx`, with every
-  character of the name other than letters and digits turned into `_`.
+  character other than `A-Z`, `a-z`, and `0-9` turned into `_` (accented and
+  other non-ASCII characters included).
 - The project file is only written once the import brings data in. Cancelling
   before that leaves no file behind.
 - With a project open, an Ariane, Compass, Walls or GPX file asks first:

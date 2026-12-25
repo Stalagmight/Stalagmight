@@ -28,6 +28,7 @@ pub use import_options::{TmlImportOptions, TmlRootPlacement};
 
 mod azimuth;
 mod decode;
+mod geo_coding;
 mod import_options;
 mod linearize;
 mod people;
@@ -1002,13 +1003,14 @@ const FEET_TO_METERS: f64 = 0.3048;
 
 /// Apply imperial→metric conversion in place if the file uses imperial units.
 ///
+/// On the raw shots, BEFORE they are built into lines (#636): how a line
+/// splits rests on passage lengths, which `downstream_lengths` rounds to whole
+/// micrometres.
 /// Every length the importer carries forward passes through here, not just the
-/// shot measurements: `start_depth` is the parent station's cumulative depth and
-/// rebases the first shot of every branch line whose `DepthIn` is the `-1`
-/// sentinel (see `resolve_tml_depth_in`), and the file-level absolute elevation
-/// is a length too.
+/// shot measurements: a line's `start_depth` is its parent shot's (converted)
+/// depth, and the file-level absolute elevation is a length too.
 fn apply_unit_conversion(
-    lines: &mut [TmlSection],
+    raw_shots: &mut [RawShot],
     first_start_absolute_elevation: &mut f64,
     unit: TmlUnit,
 ) {
@@ -1018,19 +1020,16 @@ fn apply_unit_conversion(
 
     *first_start_absolute_elevation *= FEET_TO_METERS;
 
-    for line in lines.iter_mut() {
-        line.start_depth *= FEET_TO_METERS;
-        for shot in &mut line.shots {
-            shot.length *= FEET_TO_METERS;
-            shot.depth *= FEET_TO_METERS;
-            if shot.depth_in != -1.0 {
-                shot.depth_in *= FEET_TO_METERS;
-            }
-            shot.left *= FEET_TO_METERS;
-            shot.right *= FEET_TO_METERS;
-            shot.up *= FEET_TO_METERS;
-            shot.down *= FEET_TO_METERS;
+    for shot in raw_shots {
+        shot.length *= FEET_TO_METERS;
+        shot.depth *= FEET_TO_METERS;
+        if shot.depth_in != -1.0 {
+            shot.depth_in *= FEET_TO_METERS;
         }
+        shot.left *= FEET_TO_METERS;
+        shot.right *= FEET_TO_METERS;
+        shot.up *= FEET_TO_METERS;
+        shot.down *= FEET_TO_METERS;
     }
 }
 
@@ -1046,7 +1045,7 @@ pub fn parse_tml(path: &Path) -> Result<TmlFile> {
         xml,
         encoding_warning,
     } = decode::load_xml(path)?;
-    let (raw_shots, metadata) = parse_raw_shots(&xml)?;
+    let (mut raw_shots, metadata) = parse_raw_shots(&xml)?;
 
     tracing::debug!(
         shot_count = raw_shots.len(),
@@ -1060,22 +1059,17 @@ pub fn parse_tml(path: &Path) -> Result<TmlFile> {
     let mut anomalies = metadata.anomalies;
     anomalies.duplicate_shot_ids = count_duplicate_shot_ids(&raw_shots);
 
-    let (mut lines, closures) = build_lines(raw_shots);
-
-    // Apply unit conversion before returning
     let mut first_start_absolute_elevation = metadata.first_start_absolute_elevation;
-    apply_unit_conversion(&mut lines, &mut first_start_absolute_elevation, unit);
+    apply_unit_conversion(&mut raw_shots, &mut first_start_absolute_elevation, unit);
 
-    // Extract geo coding from first shot with non-zero lat/lng
-    let geo_coding = lines
-        .iter()
-        .flat_map(|s| &s.shots)
-        .find(|shot| shot.latitude.abs() > f64::EPSILON || shot.longitude.abs() > f64::EPSILON)
-        .map(|shot| TmlGeoCoding {
-            latitude: shot.latitude,
-            longitude: shot.longitude,
-            altitude: first_start_absolute_elevation,
-        });
+    // From the file's own shots, not from the lines built from them (#636).
+    let geo_coding = geo_coding::pick(&raw_shots).map(|(latitude, longitude)| TmlGeoCoding {
+        latitude,
+        longitude,
+        altitude: first_start_absolute_elevation,
+    });
+
+    let (lines, closures) = build_lines(raw_shots);
 
     tracing::info!(
         lines = lines.len(),
@@ -2345,33 +2339,7 @@ mod tests {
             .join("\n"),
         );
 
-        let (raw_shots, metadata) =
-            parse_raw_shots(&xml).unwrap_or_else(|_| (Vec::new(), FileMetadata::default()));
-        let (lines, closures) = build_lines(raw_shots);
-
-        // geo_coding should be populated from propagated GPS
-        let geo_coding = lines
-            .iter()
-            .flat_map(|s| &s.shots)
-            .find(|shot| shot.latitude.abs() > f64::EPSILON || shot.longitude.abs() > f64::EPSILON)
-            .map(|shot| TmlGeoCoding {
-                latitude: shot.latitude,
-                longitude: shot.longitude,
-                altitude: metadata.first_start_absolute_elevation,
-            });
-
-        let tml = TmlFile {
-            cave_name: metadata.cave_name,
-            unit: TmlUnit::Metric,
-            use_magnetic_azimuth: true,
-            first_start_absolute_elevation: 100.0,
-            unrecognized_unit: None,
-            parse_anomalies: None,
-            encoding_warning: None,
-            geo_coding,
-            lines,
-            closures,
-        };
+        let tml = parse_synthetic_tmlu(&xml);
 
         let (configs, _, _) = convert_tml_to_import_configs(&tml, false, false)
             .unwrap_or_else(|_| (Vec::new(), Vec::new(), Vec::new()));
@@ -2388,39 +2356,6 @@ mod tests {
             other => {
                 assert!(false, "Expected ZeroDatum, got {other:?}");
             }
-        }
-    }
-
-    #[test]
-    fn test_geo_coding_extracted_from_propagated_gps() {
-        // TmlFile.geo_coding should be populated from GPS that was on a START shot
-        let xml = wrap_xml(
-            &[
-                tml_shot_xml_gps(0, -1, "START", "Entrance", 20.2, -87.5),
-                tml_shot_xml(1, 0, "REAL", "Entrance"),
-            ]
-            .join("\n"),
-        );
-
-        let (raw_shots, _) =
-            parse_raw_shots(&xml).unwrap_or_else(|_| (Vec::new(), FileMetadata::default()));
-        let (lines, _) = build_lines(raw_shots);
-
-        // geo_coding extraction (same logic as parse_tml)
-        let geo_coding = lines
-            .iter()
-            .flat_map(|s| &s.shots)
-            .find(|shot| shot.latitude.abs() > f64::EPSILON || shot.longitude.abs() > f64::EPSILON)
-            .map(|shot| TmlGeoCoding {
-                latitude: shot.latitude,
-                longitude: shot.longitude,
-                altitude: 100.0,
-            });
-
-        assert!(geo_coding.is_some());
-        if let Some(gc) = &geo_coding {
-            assert!((gc.latitude - 20.2).abs() < f64::EPSILON);
-            assert!((gc.longitude - (-87.5)).abs() < f64::EPSILON);
         }
     }
 
@@ -2528,105 +2463,39 @@ mod tests {
     // Unit conversion
     // -------------------------------------------------------------------
 
+    /// Every length of a shot and the file's elevation: scaled from feet, left
+    /// alone in metres. The `-1` DepthIn marker is not a length.
     #[test]
-    fn test_imperial_conversion() {
-        let mut lines = vec![TmlSection {
-            name: "Test".to_string(),
-            shots: vec![TmlShot {
-                uuid: None,
-                id: 1,
-                from_id: 0,
-                shot_type: TmlShotType::Real,
-                azimuth: 90.0,
-                length: 10.0, // feet
-                depth: 5.0,   // feet
-                depth_in: -1.0,
-                inclination: 0.0,
-                left: 3.0,
-                right: 4.0,
-                up: 2.0,
-                down: 1.0,
-                comment: None,
-                explorer: None,
-                date: None,
-                color: "#000000".to_string(),
-                excluded: false,
-                latitude: 0.0,
-                longitude: 0.0,
-                closure_to_id: -1,
-                line: "Test".to_string(),
-                credit: None,
-            }],
-            surveyor: None,
-            date: None,
-            color: "#000000".to_string(),
-            is_branch_split: false,
-            start_ariane_id: 0,
-            end_ariane_id: 1,
-            start_depth: 12.0,
-        }];
-
-        let mut elevation = 150.0;
-        apply_unit_conversion(&mut lines, &mut elevation, TmlUnit::Imperial);
-
-        let shot = &lines[0].shots[0];
-        assert!((shot.length - 10.0 * FEET_TO_METERS).abs() < 1e-6);
-        assert!((shot.depth - 5.0 * FEET_TO_METERS).abs() < 1e-6);
-        assert!((shot.left - 3.0 * FEET_TO_METERS).abs() < 1e-6);
-        assert!((shot.right - 4.0 * FEET_TO_METERS).abs() < 1e-6);
-        // depth_in == -1.0 should NOT be converted
-        assert!((shot.depth_in - (-1.0)).abs() < f64::EPSILON);
-        // The branch rebase depth and the file elevation are lengths too.
-        assert!((lines[0].start_depth - 12.0 * FEET_TO_METERS).abs() < 1e-6);
-        assert!((elevation - 150.0 * FEET_TO_METERS).abs() < 1e-6);
-    }
-
-    #[test]
-    fn test_metric_unchanged() {
-        let mut lines = vec![TmlSection {
-            name: "Test".to_string(),
-            shots: vec![TmlShot {
-                uuid: None,
-                id: 1,
-                from_id: 0,
-                shot_type: TmlShotType::Real,
-                azimuth: 90.0,
-                length: 10.0,
-                depth: 5.0,
-                depth_in: -1.0,
-                inclination: 0.0,
-                left: 3.0,
-                right: 4.0,
-                up: 2.0,
-                down: 1.0,
-                comment: None,
-                explorer: None,
-                date: None,
-                color: "#000000".to_string(),
-                excluded: false,
-                latitude: 0.0,
-                longitude: 0.0,
-                closure_to_id: -1,
-                line: "Test".to_string(),
-                credit: None,
-            }],
-            surveyor: None,
-            date: None,
-            color: "#000000".to_string(),
-            is_branch_split: false,
-            start_ariane_id: 0,
-            end_ariane_id: 1,
-            start_depth: 12.0,
-        }];
-
-        let mut elevation = 150.0;
-        apply_unit_conversion(&mut lines, &mut elevation, TmlUnit::Metric);
-
-        let shot = &lines[0].shots[0];
-        assert!((shot.length - 10.0).abs() < f64::EPSILON);
-        assert!((shot.depth - 5.0).abs() < f64::EPSILON);
-        assert!((lines[0].start_depth - 12.0).abs() < f64::EPSILON);
-        assert!((elevation - 150.0).abs() < f64::EPSILON);
+    fn every_length_is_converted_from_feet_and_kept_in_metres() {
+        let shots = [
+            tml_shot_xml_depth(0, -1, "START", "Start", 0.0, -1.0),
+            tml_shot_xml_depth(1, 0, "REAL", "Main", 5.0, -1.0)
+                .replace("<Left>0.0", "<Left>3.0")
+                .replace("<Right>0.0", "<Right>4.0")
+                .replace("<Up>0.0", "<Up>2.0")
+                .replace("<Down>0.0", "<Down>1.0"),
+            tml_shot_xml_depth(2, 1, "REAL", "Main", 6.0, 5.5),
+        ]
+        .join("\n");
+        for (unit, scale) in [("ft", FEET_TO_METERS), ("m", 1.0)] {
+            let tml = parse_synthetic_tmlu(&wrap_xml_with(unit, 150.0, &shots));
+            let [first, second] = &tml.lines[0].shots[..] else {
+                panic!("{unit}: {:?}", tml.lines);
+            };
+            for (got, in_file) in [
+                (first.length, 10.0),
+                (first.depth, 5.0),
+                (first.left, 3.0),
+                (first.right, 4.0),
+                (first.up, 2.0),
+                (first.down, 1.0),
+                (second.depth_in, 5.5),
+                (tml.first_start_absolute_elevation, 150.0),
+            ] {
+                assert!((got - in_file * scale).abs() < 1e-9, "{unit}: {in_file}");
+            }
+            assert!((first.depth_in - (-1.0)).abs() < f64::EPSILON, "{unit}");
+        }
     }
 
     /// A branch line's first shot carries the `-1` DepthIn sentinel, so its

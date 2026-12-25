@@ -21,7 +21,8 @@ export interface TmlFileAnchor {
   longitude: number;
   /** `root` - the first imported line's own first shot carries them, which
    *  is what the importer would have used anyway. `elsewhere` - the file has a
-   *  georeference but on some other line, which the importer ignores. */
+   *  georeference at some other station; choosing it moves this line's start
+   *  there. */
   source: 'root' | 'elsewhere';
 }
 

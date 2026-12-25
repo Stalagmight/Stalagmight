@@ -142,7 +142,7 @@ The cog beside the Survey Issues legend (`IssueLegend.tsx` ->
   average that counts it once.
 
 The levels never touch the validator: which shots get a warning, and the
-thresholds in Project Settings, are unchanged (the popover says so). While
+thresholds in Local settings, are unchanged (the popover says so). While
 Survey Issues paints the map, loop-closure lines and their labels use the same
 palette and the closure levels; otherwise they keep their color bands.
 

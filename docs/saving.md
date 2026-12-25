@@ -17,20 +17,29 @@ timer, or by the first import into a new project whose initial save was
 deferred (`finalize_deferred_import` in `src-tauri/src/commands/import.rs`). A
 failed deferred-import save degrades to a successful import carrying a
 warning, never a hard failure, so the imported data stays in memory under the
-close-guard. Some state is saved at once without a save of the survey: the
-SpeleoDB sync state and the display toggles (see
+close-guard. Some state is persisted without saving the survey: SpeleoDB sync
+state is written immediately via local-only saves, while display toggles update
+memory immediately and are coalesced onto a background writer (see
 [Local-only durable saves](#local-only-durable-saves)).
 
 Menu Save, Cmd/Ctrl+S and the SpeleoDB workspace's Save Changes action share
-`dispatchProjectSave`. Local projects use the existing local save flow. Linked
-projects collect a required change description, save locally, then upload only with
-fresh permission and editing-lock verification, and only onto the revision the copy
-came from: when SpeleoDB's latest revision is one this session did not upload
-(another session of the same account holds the same lock, R3) nothing is uploaded
-and the divergence prompt opens (see [SpeleoDB integration](SpeleoDB.md#save-switching-and-exit)).
-Missing locks show an explanation
-and recovery controls; recovery never uploads automatically. A clean linked project
-reports No changes to upload. Offline and uncertain uploads never report success.
+`dispatchProjectSave`. Local projects use the existing local save flow. For a
+linked project that can upload right now (editing with write access while signed
+in), Save opens the upload dialog, collects a required change description, saves
+locally, and uploads only after fresh permission and editing-lock verification,
+and only onto the revision the copy came from: when SpeleoDB's latest revision
+is one this session did not upload (another session of the same account holds
+the same lock, R3) nothing is uploaded and the divergence prompt opens (see
+[SpeleoDB integration](SpeleoDB.md#save-switching-and-exit)). When upload is not
+currently available (not holding the lock, signed out, locked by another user,
+or lacking write access), `dispatchProjectSave` first saves the edits locally so
+work is never left discard-only: if the lock can be acquired, it then opens the
+upload dialog to acquire and upload; otherwise it shows a warning toast
+explaining why the work stayed on this computer, and Save and Close proceeds to
+close. Missing locks show an explanation and recovery controls; recovery never
+uploads automatically. A clean linked project reports No changes to upload
+(unless a legacy copy still has local SpeleoDB bookkeeping awaiting a local
+save). Offline and uncertain uploads never report success.
 Ordinary successful upload retains the editing lock. Save Changes, menu Save and
 Cmd/Ctrl+S share a centered, app-blocking progress indicator during the upload,
 after the required description and successful local save. The indicator expires
@@ -39,15 +48,23 @@ then be closed; the description is retained and duplicate submission stays disab
 while that request is pending. Failure removes the indicator and keeps retry details.
 
 Autosave and failed-autosave retry are always local-only, including while an upload
-dialog is open or cancelled. Save and Close releases and closes only after confirmed
-success with no newer edits, and stops on an upload that replaced a revision another
-session pushed meanwhile, so its banner is read. Cancel, conflict, uncertainty and
-release failure leave
-the project open. Plain Close, project switching and Quit retain automatic lock
-release without upload and Discard changes / Cancel protection for unsaved work,
-including unsent SpeleoDB form drafts (asked first, in-app). Saved unuploaded work
-remains local. See
-[SpeleoDB integration](SpeleoDB.md) for navigation, ownership and offline behavior.
+dialog is open or cancelled. On the upload path, Save and Close releases and
+closes only after confirmed success with no newer edits, and stops on an upload
+that replaced a revision another session pushed meanwhile, so its banner is read
+(when upload is unavailable, the local-fallback save above allows Save and
+Close to proceed to close without uploading). Cancel, conflict, uncertainty and
+release failure leave the project open. For plain Close, project switching, and
+Quit: a clean session hands the lock back automatically (holder-checked); when
+the lock is held over un-uploaded work (unsaved edits or saved un-uploaded
+edits), the in-app exit prompt offers Upload, Keep the lock (saving unsaved
+edits locally), Discard (removing the local copy and releasing the lock), or
+Cancel - the backend never releases the lock over un-uploaded work without a
+confirmed discard. Without the lock, unsaved edits get the unsaved-changes
+dialog (Save on this computer / Discard / Cancel) and saved un-uploaded work
+stays local. Unsent SpeleoDB form drafts (including an active upload
+description, though not one parked with Resolve now) are asked about first,
+in-app. See [SpeleoDB integration](SpeleoDB.md) for navigation, ownership and
+offline behavior.
 
 Switch to Read Only Mode requires a clean local file and no unuploaded work. It
 refuses pending changes with Save Changes guidance and performs no implicit upload
@@ -201,9 +218,17 @@ happen during an open, all of state the file already implies:
    another legacy file) goes through legacy_upgrade::upgrade, which settles
    the original in place, removes its sidecars and keeps it in the backups
    folder, then runs step 7 (see Upgrading a legacy file)
-7. write_atomic: <file>.tmp, sync, guard check, rename, folder sync
-8. Update file_path, the fingerprint, origin (now version 2), clear the dirty
-   and local_pending flags, remember the history just written
+7. write_atomic: unique sibling temp file (<prefix>.<pid>.<seq>.<rand>.tmp),
+   sync, guard check, place (rename, or hard-link + unlink for Guard::Absent on
+   Unix), stale-temp sweep, folder sync. If mode is DetachedCopy (Save a Copy
+   of a SpeleoDB project), note the copy in recents and return
+   unlinked_copy_path here without touching the open project's path, guard, or
+   flags
+8. Update file_path, the fingerprint, origin (now version 2); clear dirty unless
+   newer edits arrived mid-save (dirty_seq moved), clear local_pending_asks, and
+   clear local_pending unless newer display toggles arrived mid-save (in which
+   case a follow-up coalesced display flush is scheduled); remember the history
+   just written
 9. Update recent projects in config
 10. Rewrite a migrated project's 0.6.0 dive-plan pins (never fails the save)
 11. Return CommandResult with saved_path (or unlinked_copy_path), and
@@ -267,36 +292,50 @@ via `CommandResult.saved_path`. When the save produced a detached copy instead
 ## Atomic Save (Temp File + Rename)
 
 Every write of a project file, the local-only ones included, goes through
-`stalx_v2::write_atomic` (`persistence/stalx_v2/atomic.rs`):
+`stalx_v2::write_atomic` / `write_atomic_slices` (`persistence/stalx_v2/atomic.rs`):
 
-1. A leftover `<file>.tmp` from an interrupted save is removed (the name is
-   ours; a symbolic link there is removed, never followed)
-2. Write `<file>.tmp` beside the destination (on Unix with the destination's
-   permissions) and `sync_all` it: one data sync
+1. Serialize in-process writers for the destination (`PathWriteLock`), pre-check
+   destination metadata against the guard, and fail early if a directory blocks
+   the legacy `<file>.tmp` path (preserving recovery/crash-test obstacles)
+2. Create a length-bounded unique sibling temp file beside the destination
+   (`<prefix>.<pid>.<seq>.<rand>.tmp`, at most 255 bytes so long UTF-8 filenames
+   stay within `NAME_MAX`, opened with `create_new(true)` so concurrent writers
+   never clobber each other and symlinks cannot be followed; mode `0600` on Unix
+   before inheriting the destination's permissions), write the payload, and
+   `sync_all` it: one data sync
 3. Check the guard (below)
-4. `rename(<file>.tmp, <file>)` - atomic on POSIX, nearly atomic on Windows; no
-   handle on the destination is open across it. A first save (`Guard::Absent`:
-   nothing may be there) instead hard-links the temp to `<file>` and unlinks
-   the temp on Unix, so a file that appeared after the check in step 3 refuses
-   the save (`Exists`) instead of being replaced. Where the volume has no hard
-   links, and on Windows, it is the checked rename, with that brief window
-   open. An unlink that fails after the link (or a crash between the two)
-   leaves `<file>.tmp` as a second NAME of the saved file, not a copy: step 1
-   of the next save unlinks that name only, and the recovery dialog never
-   offers it as an interrupted save (the backup list skips any file that is
-   the project's own, `same_file_on_disk`)
-5. Sync the folder (Unix; a failure is logged, not returned: the file is
+4. Place the temp onto `<file>`: `rename(<temp>, <file>)` - atomic on POSIX,
+   nearly atomic on Windows; no handle on the destination is open across it. A
+   first save (`Guard::Absent`: nothing may be there) instead hard-links the
+   temp to `<file>` and unlinks the temp on Unix, so a file that appeared after
+   the check in step 3 refuses the save (`Exists`) instead of being replaced.
+   Where the volume has no hard links, and on Windows, it is the checked rename,
+   with that brief window open. An unlink that fails after the link (or a crash
+   between the two) leaves the temp as a second NAME of the saved file, not a
+   copy. While it still shares `<file>`'s inode (before a later save replaces
+   `<file>`), the recovery dialog skips it (`same_file_on_disk`). The
+   post-placement sweep of the next save unlinks that name in the same process
+   or on Linux (via dead-PID detection); on macOS, because the next save
+   replaces `<file>` with a new inode before sweeping and dead-PID detection is
+   Linux-only, a crashed prior-PID link is not swept automatically and can then
+   appear in recovery as an older interrupted save
+5. Sweep superseded temp siblings after successful placement: any leftover
+   legacy `<file>.tmp` (if not a directory), plus stale unique temps from this
+   PID, from dead PIDs on Linux (`/proc/<pid>`), or on Unix any hard link
+   sharing the newly placed `<file>`'s `(dev, ino)`
+6. Sync the folder (Unix; a failure is logged, not returned: the file is
    already in place. The warning is logged once per run, later failures at
    debug level, so a network or removable volume does not repeat it on every
    save)
-6. On any failure before the rename: delete the temp; the destination is
+7. On any failure before placement: delete the temp; the destination is
    untouched
 
 A symbolic link at the project's path is replaced by the saved file, not
 written through. A torn temp never reads as a project: the format's last
 member is `"end":true`, so a truncated file is refused, and the recovery
-dialog never offers one (it offers a complete temp, which restores as the
-interrupted save).
+dialog never offers one (it offers any complete `<file>*.tmp` sibling, including
+both legacy `<file>.tmp` and unique `<file>.<pid>.<seq>.<rand>.tmp` files when
+not truncated for `NAME_MAX`, which restores as the interrupted save).
 
 The crash-timing gate (`src-tauri/crates/core/src/core/state/crash_property_tests.rs`,
 see [Testing Recipes](testing-recipes.md)) holds this promise up: it builds the
@@ -524,7 +563,8 @@ verbatim behind the external-modification guard (`stalx_v2::CachedV2` +
 `stalx_v2::write_atomic_slices`). It rewrites from the pre-indexed slices the
 open or last write kept (`FileState.saved_bytes`, used only while its
 fingerprint matches the guard), streaming the immutable survey body directly to
-`<file>.tmp` in a single pass with zero body copies and zero JSON re-parsing,
+a unique sibling temp file (`<prefix>.<pid>.<seq>.<rand>.tmp`) in a single pass
+with zero body copies and zero JSON re-parsing,
 while the guard stream-hashes the destination with a fixed 16 KiB buffer
 (`Fingerprint::hash_file`). Without kept bytes it reads the file first, checked
 against the guard. Used so these changes are durable without saving the survey:
@@ -541,8 +581,11 @@ against the guard. Used so these changes are durable without saving the survey:
   400 ms max wait) onto a single background writer thread that holds only
   `file_io_lock` during disk I/O (never `project` or `file`), skipping disk I/O
   entirely if rapid toggles return to the already-on-disk state. Pending
-  display toggles are subsumed by a full save (`save_project`) and flushed
-  durably on project close, project switch, new project, and app exit.
+  display toggles are subsumed by a full save (`save_project`), flushed
+  best-effort on project close, project switch, and new project (a flush error
+  is logged and teardown proceeds), and flushed best-effort with a bounded
+  5-second timeout (`EXIT_LOCK_RELEASE_TIMEOUT`) on app exit and update restart
+  so stalled storage cannot hang shutdown.
   External modifications are never overwritten (the guard refuses as usual).
 
 A Recents rename of the open project is durable at once in the same way,
@@ -656,9 +699,13 @@ do not. Those wait for that save too (`local_pending`, through
 `persist_display_state`, `persist_unasked_state_at` and the open's own write)
 but are not unsaved changes: counting them would ask on every exit from a
 0.6.0 file the user only looked at, and arm autosave, which would convert it
-(demo issue I-6). A close without a save drops them. Display toggles and
-SpeleoDB state changes of a version 2 file are durable at once and set
-nothing. A save clears every flag. The frontend keeps its own `isDirty` for
+(demo issue I-6). A close without a save drops them. On a version 2 file,
+SpeleoDB state changes are written synchronously and display toggles are
+coalesced onto the background writer (best-effort flushed on close, switch, and
+bounded exit); neither marks the survey unsaved. A save clears `dirty` unless
+newer edits arrived mid-save, clears `local_pending_asks`, and clears
+`local_pending` unless newer display toggles arrived mid-save (in which case a
+follow-up display flush is scheduled). The frontend keeps its own `isDirty` for
 the indicator and autosave; it asks the backend after an Ignore, and never
 marks the project unsaved for a display toggle. Every way out of a project
 (quit and the window X, close, opening another project, local or from
@@ -734,13 +781,13 @@ Auto-save is handled entirely in the frontend via the `useAutoSave` hook (`src/h
 2. When `isDirty` becomes true (any modifying command), a debounce timer starts
 3. Each subsequent change resets the timer
 4. When the timer fires, `saveProject()` is called
-5. On success, `isDirty` is set to false, which cancels the timer and briefly shows "Saved"
+5. When the save clears `isDirty` to false, the timer is cancelled and "Saved" flashes briefly (if newer edits arrived mid-save or a detached copy was written, `isDirty` stays true and the status returns to `'idle'`)
 
 ### Guards
 
 Auto-save only fires when all of these are true:
 - `config.general.auto_save` is enabled
-- The project has a `file_path` (has been saved at least once)
+- The project has a `file_path` (either saved already or assigned a deferred reserved path)
 - `isDirty` is true
 - No save is already in progress
 - It is not paused: a save refused as `EXTERNALLY_MODIFIED` or `READ_ONLY_FILE`
@@ -763,7 +810,7 @@ The `useAutoSave` hook exposes an `AutoSaveState` with:
 - `countdown`: seconds remaining until auto-save fires
 - `cancelPending()`: cancel the current pending auto-save
 
-A manual Ctrl+S while a timer is pending cancels the auto-save timer (since `isDirty` goes false).
+A manual Ctrl+S while a timer is pending cancels the auto-save timer when it clears `isDirty`.
 
 ## Undo/Redo Persistence
 
@@ -772,13 +819,21 @@ Both stacks ride the file's `history` member
 the canonical text the stack already holds (`UndoEntry`, `core/undo.rs`), so a
 save copies text and re-encodes nothing.
 
-- **What a save keeps** (`AppState::history_to_persist`): the newest
-  `general.undo_persist_limit` (default 20) entries of each stack on a local
-  project or a SpeleoDB project in Disabled mode; both stacks whole in Full
-  mode, where the in-memory depth is the byte budget instead
-  (`UNDO_BYTE_BUDGET_BYTES`, 4 MiB of persisted JSON over both stacks, oldest
-  first). In memory a local project keeps `general.undo_history_limit`
-  (default 100) entries per stack.
+- **What a save keeps** (`AppState::history_to_persist`): in Count mode (a local
+  project or a SpeleoDB project in Disabled mode), up to the newest
+  `general.undo_persist_limit` (default 20) entries of each stack, ALSO bounded
+  by a combined 8 MiB persisted-JSON cap (`COUNT_MODE_PERSIST_BYTE_CAP`) across
+  `undo + redo` - always reserving at least the newest 1 entry of each eligible
+  non-empty stack when the limit is >= 1, and filling older `undo` entries
+  before `redo` with the remaining budget. In Full mode (SpeleoDB), both stacks
+  are persisted whole because their in-memory depth is already bounded by the
+  4 MiB combined byte budget (`UNDO_BYTE_BUDGET_BYTES`, oldest evicted first,
+  likewise always reserving at least the newest 1 entry of each non-empty stack
+  even if a single large entry exceeds the budget).
+  In memory, Count mode keeps at most `general.undo_history_limit` (default 100)
+  entries per stack, ALSO bounded by a combined 32 MiB secondary byte ceiling
+  (`LOCAL_UNDO_BYTE_BUDGET_BYTES`, again reserving at least the newest 1 undo
+  entry and newest 1 redo entry when the limit is >= 1).
 - **On open** every entry is decoded as untrusted input (size, version, strict
   layout, structural rules); one that fails drops the whole history with the
   banner, because an entry is only meaningful on the exact state the one
@@ -817,7 +872,8 @@ A legacy file is read by `crates/legacy` exactly as the 0.6.0 app opened it:
 its schema migration chain, its side tables (station names and Station IDs,
 per-shot credit, Sections, GPS fixes and accuracies) and its load pipeline,
 then converted by `persistence::migrate` ([plan section 7](plans/2026-11-20_station-graph-model.md#7-migration-from-sqlite-legacy)).
-The app never writes SQLite.
+The app never writes a SQLite `.stalx` (SQLite is used only for reading legacy
+`.stalx` files, `.plnx` dive-plan sidecars, and tile caches).
 
 **`.stalx` files written before the first release are test artifacts, and no
 migration path is provided for them.** A pre-release file that the frozen
@@ -873,9 +929,11 @@ allowed. For HTTP, other private ranges, IPv6, localhost aliases/subdomains, pub
 missing schemes and malformed addresses are rejected, without any DNS lookup. An
 endpoint the policy refuses produces an error dialog when connecting, or when saving
 a new server. `insecure_http` lifts only the HTTP rule (never certificate
-verification); it stays in the file so existing configurations load, Settings has
-no control for it, and its development-build-only handling is being finalised by a
-follow-up commit. Certificate verification and redirect restrictions remain.
+verification) and is honored only in development builds (`cfg!(debug_assertions)`,
+`INSECURE_HTTP_HONOURED`): release builds (betas and release candidates
+included) hide the Settings switch and ignore any stored or passed
+`insecure_http = true`, while keeping the field in the config file so existing
+configurations load in every build. Certificate verification and redirect restrictions remain.
 
 ### Confirmed project close
 
@@ -890,6 +948,6 @@ in-app "Couldn't hand back the lock" dialog asks - Retry (the holder-checked
 release again), Close and keep the lock (the lock waits for the next sign-in's
 held-lock prompt) or Cancel (stay, read-only). Project switches and quits ask the
 same question (see [SpeleoDB](SpeleoDB.md#save-switching-and-exit)). Local files
-and saved unpublished changes remain intact. The API has no atomic
+and saved unpublished changes remain intact unless Discard is confirmed. The API has no atomic
 compare-and-release, so a server-side ownership change between the holder check and
 the POST remains a protocol limitation.

@@ -122,7 +122,7 @@ comment.
 |---|---|---|
 | `version` | The major format version: `2`. | refuses a higher value (made with a newer Stalagmight) and any value below 2. |
 | `solver` | The version of the formulas that derive positions (section 9): `1`. | derives positions with its own formulas; a different value alone is informative (below). |
-| `requires` | Names of features a reader must understand to use the file correctly. Sorted, no duplicates. | that meets a name it does not know must not modify the file's survey; Stalagmight opens it read-only. |
+| `requires` | Names of features a reader must understand to use the file correctly. Sorted, no duplicates; each name is at most 256 bytes (longer names are refused as invalid). | that meets a name it does not know must not modify the file's survey; Stalagmight opens it read-only (unless a name exceeds 256 bytes, which is refused). |
 | `conventions` | Units and sign conventions, fixed for version 2 (below). | refuses any other value, a missing key or an extra key. |
 | `generator` | Who wrote the survey, e.g. `"Stalagmight 0.6.0"`. | may show it; nothing depends on it. |
 
@@ -831,8 +831,9 @@ over 256 MiB and files holding more than 2,100,000 stations, archived stations
 (each counted once plus once per line it names), hand moves or datums, 100,000 lines, placements or Sections, 2,000,000 shots,
 ignored warnings, import hashes or credited people, 50,000 closures, 10,000
 preserved unknown keys and members (tier 2, section 7, and `requires` names)
-in all, or an object with more than 10,100 members (known and unknown keys
-together). Unknown keys of survey records (tier 1) are not held, so they count
+in all, any `requires` feature name over 256 bytes (refused as invalid rather
+than opened read-only), or an object with more than 10,100 members (known and
+unknown keys together). Unknown keys of survey records (tier 1) are not held, so they count
 only against their object's 10,100: a newer writer that adds a key to every
 shot gives a file that opens read-only at any size. Up to 10,000 unknown
 `local` keys are kept; more are dropped (tier 3 never refuses). The id and per-line bounds of section 6 (rule 1 and
@@ -847,20 +848,35 @@ caps that fit their own deadlines.
 For context; nothing here changes the format. The app's side is
 [saving.md](saving.md).
 
-- **Opening reads the file once** and keeps it in memory; Stalagmight holds no
-  handle on it while the project is open. Opening never writes: a file is
-  rewritten only by a save or by one of the narrow rewrites below.
+- **Opening loads the file into memory** (after a SpeleoDB link preflight) and
+  holds no handle on it while the project is open. Opening never converts a
+  legacy file on disk (conversion happens in memory until save) or modifies
+  survey data, though three narrow writes can happen during an open
+  ([saving.md, What an open writes](saving.md#what-an-open-writes)): rolling
+  back a hot SQLite `-journal` during the link preflight on a legacy file,
+  persisting a materialized default `speleodb.undo_mode` on a linked version 2
+  file that lacked one, and clearing a stale `local.speleodb.unpushed` mark
+  when the survey matches its BASE digest (the latter two via local-only
+  rewrites that copy all other members and history byte for byte).
 - **A save** validates the survey (section 6) and refuses to write an invalid
-  one, writes `<name>.stalx.tmp` beside the file, flushes it to disk, checks
-  that the file on disk is still the one it last read or wrote (size and
-  SHA-256), renames the temp over it and flushes the folder. The file on disk
-  is always either the old or the new version, and a torn temp never reads as
-  a project. A file that another program changed (or moved or deleted) since
-  Stalagmight read it is not overwritten: the user is asked to keep their
-  version, save under another name, or reload the file's version. Unknown
-  members and keys of tier 2 (section 7) survive a save; a file this build
-  would lose something of (tier 1, an unknown `requires`) opens read-only and
-  is never saved.
+  one, writes a length-bounded unique sibling temp file
+  (`<prefix>.<pid>.<seq>.<rand>.tmp`, at most 255 bytes) beside the file,
+  flushes it to disk, checks that the file on disk is still the one it last
+  read or wrote (size and SHA-256), places the temp over it (atomic rename, or
+  hard-link + unlink on Unix for a first save), sweeps stale temp siblings
+  (including any legacy `<name>.stalx.tmp`), and flushes the folder. The file on
+  disk is always either the old or the new version, and a torn temp never reads
+  as a project. A file that another program changed (or moved or deleted) since
+  Stalagmight read it is not overwritten: for an unmanaged project the user is
+  asked to keep their version (**Save it where it was** when moved or deleted),
+  save under another name, reload the file's version (only when the file still
+  exists and was modified rather than moved, deleted, or newly created at a
+  first-save path), or **Decide later**. A SpeleoDB-managed copy offers **Keep
+  my version** (or **Save it where it was** when missing) and **Decide later**
+  only, because reload belongs to sync. Unknown members and
+  keys of tier 2 (section 7) survive a save; a file this build would lose
+  something of (tier 1, an unknown `requires`) opens read-only and is never
+  saved.
 - **An upload to SpeleoDB** writes the same survey without `local` and without
   `redo`, with `undo` only when the project's undo mode is `full` (never when
   `speleodb.undo_mode` is `"disabled"`): entries at or before
@@ -912,7 +928,9 @@ For context; nothing here changes the format. The app's side is
   removed, so no older build can roll a stale journal into the JSON file, and
   the original is kept in the app's data folder
   (`backups/<stem>.<path key>.<UTC stamp>.pre-v2.stalx`, one self-contained file; the path key is a short hash of the file's full path, so same-named projects in different folders never share an original).
-  Until that save the file is untouched. Its undo history is not converted.
+  Until that save the file is not converted to version 2 (though opening a
+  legacy file with a hot `-journal` may roll that journal back in place during
+  the SpeleoDB link preflight). Its undo history is not converted.
 - **A version 2 file without `archived-stations`** (an earlier build of
   version 2 wrote it) is upgraded in memory when opened, as a legacy file is
   converted: each junction keeps the station on its longest line (its
@@ -926,10 +944,10 @@ For context; nothing here changes the format. The app's side is
   show for two stations (rule 8) takes a letter suffix (`12` -> `12a`) on
   the station shown on fewer lines. A junction slot that shows the kept
   station or a closure-archived end is no reason for a letter. Stalagmight
-  lists what is shown differently. Until the first
-  save the file is untouched but for the local-only rewrites below, which
-  keep it as it is; that save keeps the original in the backups folder as for
-  a legacy file, and the file's undo history is dropped.
+  lists what is shown differently. Until the first save the file is not
+  upgraded on disk, apart from the local-only rewrites above, which keep its
+  survey and history as they are; that save keeps the original in the backups
+  folder as for a legacy file, and the file's undo history is dropped.
 - **Repair** of a damaged version 2 file copies it to `<name>.stalx.backup` (or
   the next free `.backup.N`) first, then writes the salvaged survey in its
   place, without history.

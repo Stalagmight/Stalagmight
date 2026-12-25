@@ -388,6 +388,58 @@ fn test_undo_after_reload_restores_exactly_the_edited_field() {
     assert_eq!(after, expected, "every other field as it was");
 }
 
+/// #636: a shot created with an empty comment keeps `""` through undo and
+/// redo of an edit that writes its comment, in the session and from the file.
+/// (0.5 restored it as no comment, so the saved file differed after an undo.)
+#[test]
+fn undoing_an_edit_of_a_shot_with_an_empty_comment_is_exact() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("empty-comment.stalx");
+    write_v2(&path, &survey("Empty"), &Extras::default());
+    let state = open(&path);
+    let created = state.execute(Command::CreateLine {
+        name: Some("Side".to_string()),
+        surveyor: None,
+        date: None,
+        color: "#123456".to_string(),
+        direction: None,
+        shots: vec![ShotData {
+            comment: Some(String::new()),
+            marker_index: Some(3),
+            ..test_shot_data(4.0)
+        }],
+        cave_section_id: None,
+    });
+    assert!(created.success, "{:?}", created.error);
+    let lines = |state: &AppState| state.get_project_state().unwrap().lines().to_vec();
+    let before = lines(&state);
+    let side = before.last().unwrap();
+    assert_eq!(side.shots[0].comment.as_deref(), Some(""));
+
+    let edited = state.execute(Command::UpdateShot {
+        line_id: side.id,
+        shot_id: side.shots[0].id,
+        updates: ShotUpdates {
+            comment: Some(Some("tight".to_string())),
+            marker_index: Some(None),
+            ..ShotUpdates::default()
+        },
+    });
+    assert!(edited.success, "{:?}", edited.error);
+    let after = lines(&state);
+    assert!(state.undo().success);
+    assert_eq!(lines(&state), before);
+    assert!(state.redo().success);
+    assert_eq!(lines(&state), after);
+
+    assert!(state.execute(Command::SaveProject { path: None }).success);
+    let reopened = open(&path);
+    assert!(reopened.undo().success);
+    assert_eq!(lines(&reopened), before);
+    assert!(reopened.redo().success);
+    assert_eq!(lines(&reopened), after);
+}
+
 /// A count-window project (no SpeleoDB link) reads at most the configured
 /// number of entries; a Full-mode linked project reads its whole history.
 #[test]

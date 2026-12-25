@@ -262,12 +262,17 @@ the station with the id and name it had. The station counter goes to
 
 ### Shot ID display positions
 
-Shot IDs are internal and opaque: `line_id * 100_000 + sequence_order`
-(0-indexed) after a load, plain sequential integers before the first save.
+Shot IDs are internal, session-only handles: when a line is built or loaded
+(`Project::push_line` / `Line::assign_session_shot_ids` in
+`models/src/survey/{build,types}.rs`), each shot receives a line-strided ID
+`line_id * FEATURE_ID_STRIDE + index` (0-indexed, `FEATURE_ID_STRIDE = 100_000`)
+even before the first save, and subsequent shot inserts mint the next available
+ID from `line.mint_shot_id()` in that same line-strided space (so inserts after
+deletes advance past earlier slots rather than staying strictly `0..N`).
 `shot_display_position(shot_id, line_id)` in `models/src/shot.rs` converts
-them to 1-indexed display positions for both forms. User-facing text never
-shows the raw id: labels name shots by their stations (`Update shot Main
-Line: 4 → 5`).
+both strided and plain-offset forms to 1-indexed display positions. User-facing
+text never shows the raw id: labels name shots by their stations (`Update shot
+Main Line: 4 → 5`).
 
 ## Hybrid mode for SpeleoDB projects (#303)
 
@@ -376,28 +381,36 @@ and the watermark in one local-only save (`speleodb_after_swap`).
 ## Lock Ordering
 
 `command_lock` is always outermost for edits, undo, redo and the recipes.
-Below it the order is `project` -> `file` -> `undo_stack` -> `derived` (`file`
-took the place the database handle had; `derived` is a leaf). Where more than
-one is held they are taken in that order and nothing holds a later one across
-an earlier one's `lock()`:
+Below it the order is `project` -> `file_io_lock` -> `file` -> `undo_stack` ->
+`derived` (`file` took the place the database handle had; `file_io_lock`
+serializes open-file disk I/O so `file` can be dropped across I/O; `derived` is
+a leaf). Where more than one is held they are taken in that order and nothing
+holds a later one across an earlier one's `lock()`:
 
 - `run_recorded` holds `project` through the mutation, takes `file` to mark it
   dirty and `undo_stack` to push, then drops `project` before the SpeleoDB
   dirty bit (`mark_remote_forward_edit` makes a local-only save, which takes
   `project` itself);
-- `save_with` holds `project`, then `file`, then `undo_stack` for the window
-  it writes;
+- `save_with` holds `project`, then `file_io_lock`, then `file` and
+  `undo_stack` for the window it captures, dropping `file` across encoding and
+  disk I/O while keeping `file_io_lock`;
 - the local-only durable save runs under the `project` guard (so a toggle
   racing an undo can never write the pre-undo body with the post-undo stacks),
-  then takes `file` and `undo_stack`; a caller that already holds `project`
-  uses `persist_local_state_at` / `speleodb_mutate_link_held` instead, because
-  `std::sync::Mutex` is not reentrant;
+  then takes `file_io_lock`, `file`, and `undo_stack`; a caller that already
+  holds `project` uses `persist_local_state_at` / `speleodb_mutate_link_held`
+  instead, because `std::sync::Mutex` is not reentrant;
+- coalesced display-setting persistence (`core/state/display_persist.rs`) skips
+  `project`, `command_lock`, and `undo_stack` entirely: its background worker
+  holds references only to `file_io_lock`, `file`, and its leaf `coord`
+  mutex/condvar, and holds only `file_io_lock` across disk I/O (leaving
+  `project` and `file` unblocked for edits, queries, and further toggles);
 - the derived-view cache is read and written under `project`, and the
   Computed View is solved on a clone outside every lock;
 - the close teardown `close_open_project_locked` runs under its caller's
   `project` guard, so `delete_project` decides *whether* to close and closes in
-  one acquisition (a concurrent load cannot install a different project
-  between the check and the teardown).
+  one acquisition (a concurrent load cannot install a different project between
+  the check and the teardown). It takes `file_io_lock` before flushing pending
+  display settings and clearing `file`.
 
 A project load does not take `command_lock`: it commits under one `project`
 acquisition (`commit_opened` / `commit_opened_locked`), and the full load keys
@@ -423,17 +436,22 @@ and `project` before its release request. The SpeleoDB session generation
 
 The read-only edit gate that every mutation entry (`guard_mutation`) checks is
 not a stored flag but a function of the lock claim bound to the editing session
-(`core/state/speleodb_edit_gate.rs`): a local project is always editable, a
-SpeleoDB project only while the signed-in account holds a claim on it bound to the
+(`core/state/speleodb_edit_gate.rs`): a local project passes `guard_mutation`
+(though a newer-format read-only file is independently refused with
+`READ_ONLY_FILE` in `commands.rs` and `state/undo.rs`), while a SpeleoDB project
+is editable only while the signed-in account holds a claim on it bound to the
 current session generation. Reading it takes the open-project gate record (the
 innermost lock of all) and then, separately, the SpeleoDB session mutex, under
 which nothing but that record is ever taken - so `edit_enabled()` must never be
 called while holding the session mutex. An in-place reload bumps the generation and carries the binding in one
 acquisition of the session mutex, so a reader never sees the gate of a session
 that kept editing flicker shut. Undo and redo on a SpeleoDB project are therefore
-refused exactly when there is no edit session, including right after Take remote,
-whose reload carries no claim. A Restore that loads a revision's undo history keeps
-its edit session by carrying the claim through the swap; a View carries none.
+refused whenever there is no edit session (for example, a read-only open or
+after a View, which carries no claim). Take remote carries the existing binding
+when the session was editing unless SpeleoDB reports no holder or another
+holder (an unreadable lock check keeps the editing session, and each upload
+checks ownership again), and stays read-only otherwise; a Restore that loads a
+revision's undo history carries the claim through the swap as well.
 
 `core/state/concurrency_tests.rs` drives one `AppState` from several threads
 over all of these paths and checks liveness, no poison, a coherent derived
@@ -446,10 +464,11 @@ section; Unwind/Rewind has no UI (see above). They are separate from the local u
 which closes when its stack becomes empty. Revision editing requires Survey mode
 and the editing lock.
 
-The IPC (`src-tauri/src/commands/history.rs`) is unchanged: `undo`, `redo`,
-`undo_to`, `redo_to`, `can_undo`, `can_redo`, `get_undo_stack`,
+The IPC (`src-tauri/src/commands/history.rs`) exposes `undo`, `redo`,
+`undo_to`, `redo_to`, `can_undo`, `can_redo`, `get_undo_stack`, and
 `get_redo_stack`, each item an `UndoHistoryItem` (`index`, `description`,
-`timestamp`, `commandType`, `previewData`). `get_undo_stack` /
+optional `descriptionParts` for prose pills, `timestamp`, `commandType`,
+`previewData`). `get_undo_stack` /
 `get_redo_stack` build each item from its `HistoryEntry` alone
 (`history_item`): the record-time label and kind, the time, and the preview.
 Never from a `Command` (the entry keeps none) and never from the live project,
@@ -458,14 +477,20 @@ an insert or a reopen.
 
 ### Dropdown (`UndoHistoryDropdown.tsx`)
 
-- Opens on ~300ms hover over the undo/redo toolbar button
-- Shows up to 5 items with icon, truncated description (40 chars), and relative timestamp
+- Opens on ~300ms hover over the undo/redo toolbar button, or immediately by
+  clicking its chevron segment (`HISTORY_TOGGLE_ATTR`) without stepping
+- Fixed 220px viewport showing items with icon, wrapped description (up to 3
+  lines via `line-clamp-3`, rendering station/shot/line names as prose pills
+  from optional `descriptionParts`), and relative/absolute timestamp (number of
+  visible rows varies with wrapping)
 - **Click item**: jumps to that stack position (`undo_to`/`redo_to`) and closes.
   A jump lands exactly where the same number of single steps lands: each step
   is the same changeset step `undo()`/`redo()` takes, and nothing derived is
   re-measured in between (the undo fuzzer's JUMPS oracle pins it)
-- **Click button while open**: performs single undo/redo, refreshes the list, stays open
-- **Keyboard**: Arrow keys navigate, Enter selects, Escape closes
+- **Click main button while open**: performs single undo/redo, refreshes the list, stays open
+- **Keyboard**: Arrow keys navigate, Enter selects (and closes), Escape closes;
+  global undo/redo shortcuts while open execute a step and keep the dropdown
+  open unless the stack empties or becomes unavailable
 - Actions are queued and processed sequentially (`actionQueueRef`)
 
 ### Detail Preview Popup

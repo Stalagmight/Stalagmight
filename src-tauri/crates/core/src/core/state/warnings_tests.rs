@@ -242,6 +242,26 @@ fn only(state: &AppState, code: &str) -> ProjectWarning {
     found.into_iter().next().unwrap()
 }
 
+/// The warning of `code`, when the project has one.
+fn only_or_none(state: &AppState, code: &str) -> Option<ProjectWarning> {
+    of_code(&warnings(state), code).into_iter().next()
+}
+
+/// Set the length of the first shot of `line` (one undo step).
+fn set_first_length(state: &AppState, line: LineId, length: f64) -> bool {
+    let shot_id = project(state).line(line).unwrap().shots[0].id;
+    state
+        .execute(Command::UpdateShot {
+            line_id: line,
+            shot_id,
+            updates: ShotUpdates {
+                length: Some(length),
+                ..ShotUpdates::default()
+            },
+        })
+        .success
+}
+
 /// Ignore `w` the way the resolve IPC does, from the row as the frontend
 /// has it.
 fn ignore(state: &AppState, w: &ProjectWarning) -> Result<(), String> {
@@ -441,6 +461,63 @@ fn an_ignore_on_a_shot_the_history_can_bring_back_survives_a_reopen() {
         side_short.is_resolved,
         "redoing the create brought the warning back"
     );
+}
+
+/// #636: an ignore on a shot no save has written yet, whose shot a redo then
+/// deletes, never moves to the shot that takes its place. 0.5 stored such an
+/// ignore by position, so the next save hid the other shot's real warning.
+#[test]
+fn an_ignore_on_an_unsaved_shot_never_moves_to_the_shot_that_takes_its_place() {
+    let mut p = Project::new("Slots", None);
+    let main = free_line(&mut p, "Main", [0.0, 0.0], north(2, 5.0));
+    let o = open(&p, &Extras::default());
+    let state = &o.state;
+    let append_short = || {
+        let r = state.execute(Command::CreateShot {
+            line_id: main,
+            shot: shot(0.0, 0.2),
+            after_shot_id: None,
+            before_shot_id: None,
+        });
+        assert!(r.success, "{:?}", r.error);
+        only(state, "SHORT_SHOT")
+    };
+
+    // A shot this session made, deleted, and brought back by undo: ignored,
+    // then deleted again by redo.
+    let first = append_short();
+    let deleted = state.execute(Command::DeleteShot {
+        line_id: main,
+        shot_id: first.shot_id,
+    });
+    assert!(deleted.success, "{:?}", deleted.error);
+    assert!(state.undo().success);
+    let back = only(state, "SHORT_SHOT");
+    assert_eq!(back.shot_uuid, first.shot_uuid);
+    ignore(state, &back).unwrap();
+    assert!(state.redo().success);
+    assert!(of_code(&warnings(state), "SHORT_SHOT").is_empty());
+
+    // Another short shot in the same place, in this session...
+    let second = append_short();
+    assert_eq!(second.shot_index, first.shot_index, "setup: the same place");
+    assert_ne!(second.shot_uuid, first.shot_uuid);
+    assert!(!second.is_resolved);
+
+    // ...and through two saves and reopens.
+    save(state);
+    let reopened = open_file(&o.path);
+    assert!(!only(&reopened, "SHORT_SHOT").is_resolved);
+    assert!(set_first_length(&reopened, main, 6.0));
+    save(&reopened);
+    let again = open_file(&o.path);
+    assert!(!only(&again, "SHORT_SHOT").is_resolved);
+
+    // The ignore still belongs to the first shot: undo back to it.
+    while only_or_none(&again, "SHORT_SHOT").is_none_or(|w| w.shot_uuid != first.shot_uuid) {
+        assert!(again.undo().success, "the first shot never came back");
+    }
+    assert!(only(&again, "SHORT_SHOT").is_resolved);
 }
 
 #[test]
