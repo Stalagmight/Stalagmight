@@ -161,6 +161,18 @@ describe('ImageryProviders', () => {
     expect(options[1]).toHaveTextContent('TomTom Satellite (unavailable)');
   });
 
+  it('marks an incomplete entry in the list, and in its panel rather than the trigger', async () => {
+    renderProviders({ custom_providers: [endpoint({ url_template: '' })], satellite_provider: 'custom-0a1b2c3d' });
+    const trigger = screen.getByTestId('select-satellite-provider');
+    expect(trigger).toHaveTextContent('Orthophotos');
+    expect(trigger).not.toHaveTextContent('incomplete');
+    expect(screen.getByTestId('map-provider-panel-custom-0a1b2c3d')).toHaveTextContent('Incomplete');
+    fireEvent.click(trigger);
+    expect(await screen.findByTestId('select-satellite-provider-option-custom-0a1b2c3d')).toHaveTextContent(
+      'Orthophotos (incomplete)',
+    );
+  });
+
   it('offers to add an unavailable built-in with your own key', async () => {
     renderProviders();
     await choose('tomtom');

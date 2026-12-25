@@ -60,7 +60,13 @@ export function ImageryProviders({
       const name = p.name || t('settings.map.providers.panel.unnamed');
       list.push({
         value: p.id,
-        label: customProviderProblem(p) ? t('settings.map.satellite.providerIncompleteOption', { provider: name }) : name,
+        label: name,
+        // In the list only: the selected entry's panel says Incomplete itself.
+        // The leading space is for the text a screen reader reads; the row's
+        // gap spaces it on screen.
+        labelSuffix: customProviderProblem(p) ? (
+          <span className="text-text-secondary">{` ${t('settings.map.satellite.incompleteSuffix')}`}</span>
+        ) : undefined,
         icon: <ProviderIcon kind={providerIconKind(p.preset)} />,
       });
     }

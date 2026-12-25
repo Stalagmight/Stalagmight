@@ -1118,7 +1118,7 @@
           "help": "Default longitude for satellite alignment (-180 to 180)",
           "aria": "GPS origin longitude"
         },
-        "providerIncompleteOption": "{{provider}} (incomplete)"
+        "incompleteSuffix": "(incomplete)"
       },
       "zoom": {
         "default": {
