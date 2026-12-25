@@ -293,7 +293,12 @@ pub struct AppState {
 impl AppState {
     /// Create a new application state
     pub fn new() -> Result<Self> {
-        let mut config = Config::load().unwrap_or_default();
+        let loaded = Config::load();
+        // Only a config read from disk says which imagery providers exist: the
+        // defaults that stand in for an unreadable one list none of the user's,
+        // and must not cost them their cached tiles.
+        let config_is_real = loaded.is_ok();
+        let mut config = loaded.unwrap_or_default();
         // A hand-edited endpoint gets the same cleaning as a settings save (#675).
         config.speleodb.endpoint =
             super::config::clean_endpoint(config.speleodb.endpoint.as_deref());
@@ -303,7 +308,7 @@ impl AppState {
 
         // Initialize tile cache if enabled
         let tile_cache = if config.cache.tile_cache_enabled {
-            match Self::init_tile_cache(&config) {
+            match Self::init_tile_cache(&config, config_is_real) {
                 Ok(cache) => Some(cache),
                 Err(e) => {
                     tracing::warn!(
@@ -371,7 +376,10 @@ impl AppState {
     }
 
     /// Initialize the tile cache based on config
-    pub(super) fn init_tile_cache(config: &Config) -> Result<TileCache> {
+    /// Open the tile cache. `config_is_real` is `false` when `config` is the
+    /// default standing in for a config file that could not be read: then the
+    /// tiles of providers it does not list are kept, as they may be the user's.
+    pub(super) fn init_tile_cache(config: &Config, config_is_real: bool) -> Result<TileCache> {
         let cache_dir = crate::app_dirs::cache_dir()
             .ok_or_else(|| anyhow::anyhow!("Could not determine app cache directory"))?;
         let mut cache = TileCache::open(
@@ -385,7 +393,72 @@ impl AppState {
         if let Err(e) = cache.purge_retired() {
             tracing::warn!(error = %e, "Failed to drop tiles past retention at startup");
         }
+        Self::drop_unreachable_tiles(&mut cache, config, config_is_real);
         Ok(cache)
+    }
+
+    /// Drop the tiles nothing can request again: a provider the user removed,
+    /// or a revision of one they re-pointed, while the cache was off (or in a
+    /// session that ended before the clear ran), or Esri World Imagery from a
+    /// build that shipped it. They would only hold disk space (and third-party
+    /// imagery) until retention ran out. Does nothing when `config_is_real` is
+    /// `false` (see [`Self::init_tile_cache`]). Returns the tiles dropped.
+    pub(super) fn drop_unreachable_tiles(
+        cache: &mut TileCache,
+        config: &Config,
+        config_is_real: bool,
+    ) -> u64 {
+        if !config_is_real {
+            tracing::info!(
+                purpose = "keep imagery while the config is unreadable",
+                "Kept cached tiles: the config could not be read, so its providers are unknown"
+            );
+            return 0;
+        }
+        let known = crate::tile_providers::known_cache_namespaces(&config.map.custom_providers);
+        match cache.retain_providers(&known) {
+            Ok(0) => 0,
+            Ok(dropped) => {
+                tracing::info!(
+                    dropped,
+                    purpose = "drop imagery of removed providers",
+                    "Dropped cached tiles of providers that no longer exist"
+                );
+                dropped
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "Failed to drop tiles of removed providers");
+                0
+            }
+        }
+    }
+
+    /// Drop every stored tile (and tilemap answer) of the cache namespaces in
+    /// `providers` (see `TileProvider::cache_namespace`).
+    pub(super) fn forget_provider_tiles(&self, providers: &[String]) {
+        if let Ok(mut guard) = self.tile_cache.lock() {
+            if let Some(cache) = guard.as_mut() {
+                for provider in providers {
+                    if let Err(e) = cache.clear_provider(provider) {
+                        tracing::warn!(
+                            error = %e,
+                            purpose = "drop imagery of a changed provider",
+                            "Failed to clear a provider's cached tiles"
+                        );
+                    }
+                }
+            }
+        }
+        if let Ok(mut tilemap) = self.tilemap_cache.lock() {
+            for provider in providers {
+                tilemap.clear_provider(provider);
+            }
+        }
+        tracing::info!(
+            count = providers.len(),
+            purpose = "drop imagery of a changed provider",
+            "Cleared cached tiles of removed or re-pointed map providers"
+        );
     }
 
     /// Get a clone of the tile cache Arc for sharing across threads

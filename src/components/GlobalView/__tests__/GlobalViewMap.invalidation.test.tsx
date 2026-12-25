@@ -144,6 +144,16 @@ const mocks = vi.hoisted(() => {
     getSource() {
       return null;
     }
+    getLayer() {
+      return undefined;
+    }
+    getStyle() {
+      return { layers: [] };
+    }
+    addSource() {}
+    addLayer() {}
+    removeLayer() {}
+    removeSource() {}
     triggerRepaint() {}
     remove() {
       mapRemoveCount += 1;

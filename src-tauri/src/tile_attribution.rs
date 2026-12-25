@@ -1,5 +1,11 @@
 //! Live data-source attribution for tile providers.
 //!
+//! The built-in Mapbox Satellite credit is fixed (Mapbox publishes it, with the
+//! logo, as a requirement rather than a live value), so for it this module only
+//! hands the compiled-in links and logo to the frontend. The live part below
+//! exists for ArcGIS services a user adds (the Esri World Imagery template sets
+//! `service_info_url`):
+//!
 //! Esri requires the *names of the sources* behind its imagery to stay visible
 //! wherever that imagery is drawn, and tells integrators to read those names
 //! from the service at runtime rather than hard-coding them, because the list
@@ -28,7 +34,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::tile_providers;
+use crate::tile_providers::{AttributionLink, TileProvider};
 
 /// HTTP request timeout for the service-metadata fetch.
 ///
@@ -85,6 +91,13 @@ pub struct TileAttribution {
     pub notice: Option<String>,
     /// Brand URL for `notice`.
     pub notice_url: Option<String>,
+    /// `text` as linked parts, when the provider requires links (Mapbox). Empty
+    /// for a provider whose credit is plain text.
+    #[serde(default)]
+    pub links: Vec<AttributionLink>,
+    /// A logo the provider requires on the map (`"mapbox"`), if any.
+    #[serde(default)]
+    pub logo: Option<String>,
     /// `true` when `text` came from the provider's live service metadata,
     /// `false` when it is the compiled-in fallback.
     pub live: bool,
@@ -177,35 +190,48 @@ fn parse_copyright_text(body: &[u8]) -> Result<String, String> {
     Ok(text)
 }
 
-/// Resolve the attribution for `provider_name`.
+/// The attribution for an unknown provider: nothing to credit, but a
+/// well-formed answer rather than an error to render around.
+pub fn unknown_provider_attribution(provider_name: &str) -> TileAttribution {
+    TileAttribution {
+        provider: provider_name.to_string(),
+        text: String::new(),
+        notice: None,
+        notice_url: None,
+        links: Vec::new(),
+        logo: None,
+        live: false,
+    }
+}
+
+/// Resolve the attribution for one provider.
 ///
 /// Blocking: run it off the UI thread. Returns the compiled-in fallback for an
-/// unknown provider, an offline machine, or a provider with no metadata
-/// endpoint - never an error.
-pub fn get_attribution(provider_name: &str) -> TileAttribution {
-    let Some(provider) = tile_providers::get_provider(provider_name) else {
-        // Unknown provider: nothing to attribute, but the caller still gets a
-        // well-formed answer rather than an error to render around.
-        return TileAttribution {
-            provider: provider_name.to_string(),
-            text: String::new(),
-            notice: None,
-            notice_url: None,
-            live: false,
-        };
-    };
-
+/// offline machine, or a provider with no metadata endpoint - never an error.
+pub fn get_attribution(provider: &TileProvider) -> TileAttribution {
     let fallback = |live_text: Option<String>| TileAttribution {
         provider: provider.name.clone(),
         live: live_text.is_some(),
+        // A live string replaces the plain text, so the links (which spell the
+        // compiled-in text) only travel with the compiled-in text.
+        links: if live_text.is_some() {
+            Vec::new()
+        } else {
+            provider.attribution_links.clone()
+        },
         text: live_text.unwrap_or_else(|| provider.attribution.clone()),
         notice: provider.attribution_notice.clone(),
         notice_url: provider.attribution_url.clone(),
+        logo: provider.attribution_logo.clone(),
     };
 
     let Some(url) = provider.service_info_url.as_ref() else {
         return fallback(None);
     };
+
+    // Keyed by provider AND endpoint: a custom provider keeps its id while the
+    // user edits it, and the old endpoint's answer must not outlive the edit.
+    let cache_key = format!("{}\n{url}", provider.name);
 
     // Cache hit, or a recent failure we agreed not to retry yet.
     {
@@ -213,7 +239,7 @@ pub fn get_attribution(provider_name: &str) -> TileAttribution {
         // holds nothing that cannot be re-fetched, so treat it as a miss rather
         // than propagating the panic into every future call.
         if let Ok(guard) = cache().lock() {
-            match guard.get(&provider.name) {
+            match guard.get(&cache_key) {
                 Some(CacheEntry::Live { text, fetched_at })
                     if fetched_at.elapsed() < ATTRIBUTION_TTL =>
                 {
@@ -233,7 +259,7 @@ pub fn get_attribution(provider_name: &str) -> TileAttribution {
         Ok(text) => {
             if let Ok(mut guard) = cache().lock() {
                 guard.insert(
-                    provider.name.clone(),
+                    cache_key,
                     CacheEntry::Live {
                         text: text.clone(),
                         fetched_at: Instant::now(),
@@ -246,7 +272,7 @@ pub fn get_attribution(provider_name: &str) -> TileAttribution {
         Err(e) => {
             if let Ok(mut guard) = cache().lock() {
                 guard.insert(
-                    provider.name.clone(),
+                    cache_key,
                     CacheEntry::Failed {
                         failed_at: Instant::now(),
                     },
@@ -303,32 +329,52 @@ mod tests {
 
     #[test]
     fn unknown_provider_yields_empty_attribution_not_an_error() {
-        let attribution = get_attribution("no_such_provider_12345");
+        let attribution = unknown_provider_attribution("no_such_provider_12345");
         assert_eq!(attribution.provider, "no_such_provider_12345");
         assert!(attribution.text.is_empty());
         assert!(attribution.notice.is_none());
         assert!(!attribution.live);
     }
 
-    /// The fallback is the thing that renders offline, so it has to be a real
-    /// attribution on its own - not a placeholder waiting for the network.
+    /// Mapbox's credit is the fixed one it publishes: no network call, the
+    /// four links and the logo, every time.
     #[test]
-    fn esri_fallback_names_the_sources() {
-        let provider = tile_providers::get_provider("esri").unwrap();
-        assert!(provider.attribution.contains("Esri"));
-        assert!(provider.attribution.starts_with("Source:"));
-        assert_eq!(
-            provider.attribution_notice.as_deref(),
-            Some("Powered by Esri")
-        );
-        assert_eq!(
-            provider.attribution_url.as_deref(),
-            Some("https://www.esri.com")
-        );
-        assert!(provider
-            .service_info_url
-            .as_ref()
-            .is_some_and(|u| u.contains("f=json")));
+    fn mapbox_attribution_is_compiled_in_with_links_and_logo() {
+        let provider =
+            crate::tile_providers::builtin(crate::tile_providers::MAPBOX_PROVIDER).unwrap();
+        let attribution = get_attribution(provider);
+        assert!(!attribution.live);
+        assert_eq!(attribution.text, provider.attribution);
+        assert_eq!(attribution.links.len(), 4);
+        assert_eq!(attribution.logo.as_deref(), Some("mapbox"));
+        assert!(attribution.notice.is_none());
+    }
+
+    /// A custom provider with no metadata endpoint is credited with exactly
+    /// what the user typed, as plain text.
+    #[test]
+    fn a_custom_provider_is_credited_with_its_own_text() {
+        let provider =
+            crate::tile_providers::from_custom(&crate::config::CustomTileProviderConfig {
+                id: "custom-a".to_string(),
+                name: "Imagery".to_string(),
+                url_template: "https://t.example.com/{z}/{x}/{y}".to_string(),
+                api_key: String::new(),
+                attribution: "(c) Somebody".to_string(),
+                tile_size: 256,
+                min_zoom: 0,
+                max_zoom: 19,
+                attribution_notice: Some("Powered by Somebody".to_string()),
+                attribution_url: Some("https://somebody.example.com".to_string()),
+                service_info_url: None,
+                tilemap_url_template: None,
+            });
+        let attribution = get_attribution(&provider);
+        assert_eq!(attribution.provider, "custom-a");
+        assert_eq!(attribution.text, "(c) Somebody");
+        assert!(attribution.links.is_empty());
+        assert!(attribution.logo.is_none());
+        assert_eq!(attribution.notice.as_deref(), Some("Powered by Somebody"));
     }
 
     #[test]
@@ -338,6 +384,8 @@ mod tests {
             text: "Source: Esri".to_string(),
             notice: Some("Powered by Esri".to_string()),
             notice_url: Some("https://www.esri.com".to_string()),
+            links: Vec::new(),
+            logo: None,
             live: true,
         };
         let json = serde_json::to_value(&attribution).unwrap();

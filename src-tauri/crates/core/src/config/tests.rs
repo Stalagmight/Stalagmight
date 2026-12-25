@@ -2314,33 +2314,102 @@ theme = "neon"
 // ========================================================================
 
 #[test]
-fn test_map_config_normalize_unknown_provider_to_esri() {
+fn test_map_config_normalize_unknown_provider_to_mapbox() {
     let mut config = MapConfig {
         satellite_provider: "unknown_provider".to_string(),
         ..Default::default()
     };
     config.normalize();
-    assert_eq!(config.satellite_provider, "esri");
+    assert_eq!(config.satellite_provider, "mapbox");
 }
 
 #[test]
 fn test_map_config_normalize_valid_provider_unchanged() {
     let mut config = MapConfig {
-        satellite_provider: "esri".to_string(),
+        satellite_provider: "mapbox".to_string(),
         ..Default::default()
     };
     config.normalize();
-    assert_eq!(config.satellite_provider, "esri");
+    assert_eq!(config.satellite_provider, "mapbox");
 }
 
 #[test]
-fn test_map_config_normalize_empty_provider_to_esri() {
+fn test_map_config_normalize_empty_provider_to_mapbox() {
     let mut config = MapConfig {
         satellite_provider: String::new(),
         ..Default::default()
     };
     config.normalize();
-    assert_eq!(config.satellite_provider, "esri");
+    assert_eq!(config.satellite_provider, "mapbox");
+}
+
+/// A config written by a build that shipped Esri World Imagery as the built-in
+/// provider: Esri is no longer built in, so it moves to Mapbox. Re-adding Esri
+/// is a deliberate act (Settings > Map providers), not something an upgrade
+/// does on the user's behalf.
+#[test]
+fn test_map_config_normalize_moves_a_built_in_esri_selection_to_mapbox() {
+    let mut config = MapConfig {
+        satellite_provider: "esri".to_string(),
+        ..Default::default()
+    };
+    config.normalize();
+    assert_eq!(config.satellite_provider, "mapbox");
+}
+
+#[test]
+fn test_map_config_normalize_keeps_a_selected_custom_provider() {
+    let mut config = MapConfig {
+        satellite_provider: "custom-1a2b".to_string(),
+        custom_providers: vec![CustomTileProviderConfig {
+            id: "custom-1a2b".to_string(),
+            name: "My imagery".to_string(),
+            url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
+            api_key: String::new(),
+            attribution: String::new(),
+            tile_size: 256,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        }],
+        ..Default::default()
+    };
+    config.normalize();
+    assert_eq!(config.satellite_provider, "custom-1a2b");
+    // Removing the provider while it is selected falls back to the default.
+    config.custom_providers.clear();
+    config.normalize();
+    assert_eq!(config.satellite_provider, "mapbox");
+}
+
+/// `[[map.custom_providers]]` survives a save and load through `config.toml`.
+#[test]
+fn test_custom_providers_round_trip_through_config_toml() {
+    let mut config = Config::default();
+    config.map.custom_providers = vec![CustomTileProviderConfig {
+        id: "custom-rt".to_string(),
+        name: "Round trip".to_string(),
+        url_template: "https://imagery.example.invalid/{z}/{x}/{-y}.png?k={api_key}".to_string(),
+        api_key: "<your_api_key_here>".to_string(),
+        attribution: "(c) Example".to_string(),
+        tile_size: 512,
+        min_zoom: 2,
+        max_zoom: 18,
+        attribution_notice: Some("Powered by Example".to_string()),
+        attribution_url: Some("https://example.invalid".to_string()),
+        service_info_url: None,
+        tilemap_url_template: None,
+    }];
+    config.map.satellite_provider = "custom-rt".to_string();
+    let text = toml::to_string_pretty(&config).unwrap();
+    assert!(text.contains("[[map.custom_providers]]"), "{text}");
+    let mut back: Config = toml::from_str(&text).unwrap();
+    back.normalize();
+    assert_eq!(back.map.custom_providers, config.map.custom_providers);
+    assert_eq!(back.map.satellite_provider, "custom-rt");
 }
 
 // ========================================================================
@@ -3623,6 +3692,45 @@ fn test_save_preserves_the_config_files_own_mode() {
                 "the save itself must still land"
             );
         }
+    }
+}
+
+#[test]
+fn test_a_config_holding_a_provider_key_is_saved_owner_only() {
+    // An imagery provider's API key is a credential. A config the user (or an
+    // older build) left 0664 must not keep publishing it to the group once a key
+    // is stored, while a config without one keeps its own mode (the test above).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Config::default().save_to_path(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+
+        let mut config = Config::default();
+        config.map.custom_providers = vec![CustomTileProviderConfig {
+            id: "custom-key".to_string(),
+            name: "Keyed".to_string(),
+            url_template: "https://imagery.example.invalid/{z}/{x}/{y}?k={api_key}".to_string(),
+            api_key: "<your_api_key_here>".to_string(),
+            attribution: String::new(),
+            tile_size: 256,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        }];
+        config.save_to_path(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "got {mode:o}");
+        assert_eq!(
+            Config::load_from_path(&path).unwrap().map.custom_providers[0].api_key,
+            "<your_api_key_here>"
+        );
     }
 }
 

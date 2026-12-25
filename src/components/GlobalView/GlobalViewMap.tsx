@@ -7,7 +7,8 @@ import GlobalSurveyLayer, { type SystemGeometry, generateSystemColor } from './G
 import type { SurveyGeometry } from '../../types/survey';
 import { useGlobalViewStore, type SystemGeometryState } from '../../store/globalViewStore';
 import { ViewModeToggle, useViewMode, type ViewMode } from './ViewModeToggle';
-import { getTileConfig } from '../../utils/tileConfig';
+import { useSatelliteImagery } from '../../hooks/useSatelliteImagery';
+import { syncSatelliteLayer, SATELLITE_SOURCE_ID } from '../Map/satelliteLayer';
 import { attachDragReleaseForwarder } from '../../utils/mapDragRelease';
 import { getMapThemeColors, getThemeColor } from '../../utils/themeColors';
 import { useUIStore } from '../../store/uiStore';
@@ -29,6 +30,14 @@ interface PersistedMapState {
 }
 
 /**
+ * The zoom range of the Global View. Not the imagery provider's: a provider
+ * with fewer zoom levels is overzoomed, and switching providers must not
+ * re-clamp (or re-create) the map.
+ */
+const GLOBAL_VIEW_MIN_ZOOM = 0;
+const GLOBAL_VIEW_MAX_ZOOM = 22;
+
+/**
  * Load persisted map state from local storage.
  * Returns null if no valid state is found.
  * Clamps restored zoom to the tile provider's supported range.
@@ -39,7 +48,6 @@ function loadPersistedMapState(): PersistedMapState | null {
     if (!stored) return null;
 
     const parsed = JSON.parse(stored);
-    const tileConfig = getTileConfig();
     // Validate structure, types, and coordinate ranges
     // MapLibre throws on latitude outside [-90, 90]
     if (
@@ -60,8 +68,8 @@ function loadPersistedMapState(): PersistedMapState | null {
     ) {
       return {
         center: [parsed.center[0], parsed.center[1]],
-        // Clamp zoom to provider's supported range
-        zoom: Math.max(tileConfig.minZoom, Math.min(tileConfig.maxZoom, parsed.zoom)),
+        // Clamp zoom to the map's range
+        zoom: Math.max(GLOBAL_VIEW_MIN_ZOOM, Math.min(GLOBAL_VIEW_MAX_ZOOM, parsed.zoom)),
       };
     }
   } catch {
@@ -361,37 +369,21 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
       : [defaultCenter.lng, defaultCenter.lat];
     const initialZoom = persistedState?.zoom ?? 10;
 
-    // Build map options - only include maxBounds if we have GPS projects
-    const tileConfig = getTileConfig();
+    // Build map options - only include maxBounds if we have GPS projects.
+    // The imagery is this map's base layer, but it is added by the effect
+    // below rather than baked into the style: the provider can change (or its
+    // list can still be loading) after the map exists.
     const mapOptions: maplibregl.MapOptions = {
       container: mapContainer.current,
       style: {
         version: 8,
-        sources: {
-          'satellite-tiles': {
-            type: 'raster',
-            tiles: tileConfig.tiles,
-            tileSize: tileConfig.tileSize,
-            attribution: tileConfig.attribution,
-            minzoom: tileConfig.minZoom,
-            maxzoom: tileConfig.maxZoom,
-          },
-        },
-        layers: [
-          {
-            id: 'satellite-tiles',
-            type: 'raster',
-            source: 'satellite-tiles',
-            paint: {
-              'raster-opacity': 1,
-            },
-          },
-        ],
+        sources: {},
+        layers: [],
       },
       center: initialCenter,
       zoom: initialZoom,
-      minZoom: 0, // Dynamic minZoom set after load based on system bounds
-      maxZoom: tileConfig.maxZoom,
+      minZoom: GLOBAL_VIEW_MIN_ZOOM, // Dynamic minZoom set after load based on system bounds
+      maxZoom: GLOBAL_VIEW_MAX_ZOOM,
       attributionControl: false, // Hide provider badge
     };
 
@@ -615,11 +607,19 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
     };
   }, [hasGpsProjects]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The imagery base layer: added once the map has loaded, and replaced when
+  // the selected provider (Settings > Map) changes.
+  const imagery = useSatelliteImagery();
+  useEffect(() => {
+    if (!map.current || !mapLoaded) return;
+    syncSatelliteLayer(map.current, imagery.tileConfig, { opacity: 1, atBottom: true });
+  }, [imagery.tileConfig, mapLoaded]);
+
   // Reload stale satellite tiles after offline→online recovery
   const tileReloadGeneration = useNetworkStore((s) => s.tileReloadGeneration);
   useEffect(() => {
     if (!map.current || !mapLoaded || tileReloadGeneration === 0) return;
-    const source = map.current.getSource('satellite-tiles');
+    const source = map.current.getSource(SATELLITE_SOURCE_ID);
     if (source && 'clearTiles' in source) {
       (source as any).clearTiles();
       map.current.triggerRepaint();
@@ -1255,9 +1255,14 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
       {/* Imagery source names. Unconditional here: unlike the survey map, the
           satellite layer IS this map's base layer, so the attribution is owed
           for as long as the view exists. Bottom-flush on the right, with the
-          project count lifted above it - Esri requires the names not be
-          obstructed, and the count chip previously owned this corner. */}
-      <MapAttribution visible className="absolute bottom-0 right-0 z-10" />
+          project count lifted above it - providers require their credit not
+          be obstructed, and the count chip previously owned this corner. */}
+      <MapAttribution
+        visible
+        provider={imagery.providerId}
+        unavailable={imagery.available ? null : imagery.problem}
+        className="absolute bottom-0 right-0 z-10"
+      />
 
       {/* Project count indicator */}
       <div className="absolute bottom-8 right-2 bg-panel-90 border border-border rounded px-2 py-1 text-xs">

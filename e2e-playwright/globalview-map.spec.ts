@@ -94,17 +94,18 @@ test.describe('GlobalView Map', () => {
 
     /**
      * Unlike the survey map, imagery is this map's base layer rather than an
-     * optional overlay - there is no toggle that turns it off - so Esri's
-     * requirement that the source names stay visible applies for as long as the
-     * view exists. It had none until now.
+     * optional overlay - there is no toggle that turns it off - so the
+     * provider's requirement that its credit stay visible applies for as long
+     * as the view exists. It had none until now.
      */
     test('attributes the imagery it is drawn on', async ({ page }) => {
       const attribution = page.getByTestId('map-attribution-text');
       await expect(attribution).toBeVisible({ timeout: 5000 });
-      await expect(attribution).toContainText('Esri');
+      await expect(attribution).toContainText('© Mapbox');
+      await expect(page.getByTestId('map-attribution-logo')).toBeVisible();
 
-      // The project-count chip owns the bottom-right corner, and Esri requires
-      // the names not be obstructed by other UI - so they must not share pixels.
+      // The project-count chip owns the bottom-right corner, and the credit must
+      // not be obstructed by other UI - so they must not share pixels.
       const overlapping = await page.evaluate(() => {
         const chip = document.querySelector('[data-testid="map-attribution"]');
         const map = document.querySelector('[data-testid="globalview-map"]');

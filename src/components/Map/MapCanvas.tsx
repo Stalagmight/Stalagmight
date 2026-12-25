@@ -46,7 +46,8 @@ import { computeImmovableStationKeys } from '../../utils/immovableStations';
 import { installMapE2eHooks } from '../../dev/mapE2eHooks';
 import { getBounds, getBoundsFromStationCoords, metersToMapCoords, mapCoordsToMeters } from '../../utils/coordinates';
 import { registerTileProtocol, unregisterTileProtocol } from '../../utils/tileProtocol';
-import { getTileConfig } from '../../utils/tileConfig';
+import { useSatelliteImagery } from '../../hooks/useSatelliteImagery';
+import { syncSatelliteLayer, SATELLITE_SOURCE_ID } from './satelliteLayer';
 import { useMapTools } from '../../hooks/useMapTools';
 import { currentIdentityLabels } from '../../hooks/useIdentityLabels';
 import { useGasPlanPointMarkers } from './useGasPlanPointMarkers';
@@ -3123,81 +3124,44 @@ function MapCanvas() {
     };
   }, [activeTool, zoomStep, zoomMin, placementMode, zoomBox.start]);
 
-  // Get satellite tile URL based on provider config
-  // Uses the custom stalagmight-tiles:// protocol; the backend caches under the
-  // provider's own Cache-Control
-  const getSatelliteTileConfig = useCallback(() => {
-    return getTileConfig();
-  }, []);
+  // The selected imagery provider (Settings > Map). Uses the custom
+  // stalagmight-tiles:// protocol; the backend caches under the provider's own
+  // Cache-Control. `null` while the provider list loads, or when the provider
+  // cannot fetch (the attribution chip says why).
+  const satelliteTileConfig = useSatelliteImagery().tileConfig;
 
-  // Handle satellite toggle
+  // Handle satellite toggle and provider switches
   useEffect(() => {
     if (!map.current || !mapLoaded) return;
-
-    // Store reference for cleanup
     const currentMap = map.current;
-    let errorHandler: ((e: maplibregl.ErrorEvent & { sourceId?: string }) => void) | null = null;
 
-    if (showSatellite) {
-      // Add satellite layer if not already present
-      if (!currentMap.getSource('satellite-tiles')) {
-        const tileConfig = getSatelliteTileConfig();
+    // Satellite draws below the grid and both below the survey; the shared
+    // candidate list owns that ordering. An unresolved anchor would append
+    // the raster over everything, so it must not be the common case.
+    const bottomAnchor = SATELLITE_BOTTOM_CANDIDATES.find((id) => currentMap.getLayer(id));
+    syncSatelliteLayer(currentMap, showSatellite ? satelliteTileConfig : null, {
+      opacity: 0.7,
+      beforeId: bottomAnchor,
+    });
+    if (!showSatellite || !satelliteTileConfig) return;
 
-        currentMap.addSource('satellite-tiles', {
-          type: 'raster',
-          tiles: tileConfig.tiles,
-          tileSize: tileConfig.tileSize,
-          attribution: tileConfig.attribution,
-          minzoom: tileConfig.minZoom,
-          maxzoom: tileConfig.maxZoom,
-        });
-
-        // Satellite draws below the grid and both below the survey; the shared
-        // candidate list owns that ordering. An unresolved anchor would append
-        // the raster over everything, so it must not be the common case.
-        const bottomAnchor = SATELLITE_BOTTOM_CANDIDATES.find((id) => currentMap.getLayer(id));
-        currentMap.addLayer({
-          id: 'satellite-tiles',
-          type: 'raster',
-          source: 'satellite-tiles',
-          paint: {
-            'raster-opacity': 0.7,
-          },
-        }, bottomAnchor);
-
-        // Add error handler for tile fetch failures
-        const sourceId = 'satellite-tiles';
-        errorHandler = (e: maplibregl.ErrorEvent & { sourceId?: string }) => {
-          if (e.sourceId === sourceId) {
-            console.warn('[MapCanvas] Satellite tile load failed - the imagery provider could not be reached');
-            // The map will gracefully show the background color where tiles fail to load
-          }
-        };
-
-        currentMap.on('error', errorHandler);
-      }
-    } else {
-      if (currentMap.getLayer('satellite-tiles')) {
-        currentMap.removeLayer('satellite-tiles');
-      }
-      if (currentMap.getSource('satellite-tiles')) {
-        currentMap.removeSource('satellite-tiles');
-      }
-    }
-
-    // Cleanup function
-    return () => {
-      if (errorHandler) {
-        currentMap.off('error', errorHandler);
+    const errorHandler = (e: maplibregl.ErrorEvent & { sourceId?: string }) => {
+      if (e.sourceId === SATELLITE_SOURCE_ID) {
+        console.warn('[MapCanvas] Satellite tile load failed - the imagery provider could not be reached');
+        // The map will gracefully show the background color where tiles fail to load
       }
     };
-  }, [showSatellite, getSatelliteTileConfig, mapLoaded]);
+    currentMap.on('error', errorHandler);
+    return () => {
+      currentMap.off('error', errorHandler);
+    };
+  }, [showSatellite, satelliteTileConfig, mapLoaded]);
 
   // Reload stale satellite tiles after offline→online recovery
   const tileReloadGeneration = useNetworkStore((s) => s.tileReloadGeneration);
   useEffect(() => {
     if (!map.current || !mapLoaded || !showSatellite || tileReloadGeneration === 0) return;
-    const source = map.current.getSource('satellite-tiles');
+    const source = map.current.getSource(SATELLITE_SOURCE_ID);
     if (source && 'clearTiles' in source) {
       (source as any).clearTiles();
       map.current.triggerRepaint();

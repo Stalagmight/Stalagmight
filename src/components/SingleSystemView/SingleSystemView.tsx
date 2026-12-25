@@ -48,6 +48,7 @@ import { setSource, withTrackingSuppressed, withPersistSuppressed, setProjectAct
 import { useTranslation } from 'react-i18next';
 import { formatFixed, formatNumber } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
+import { useSatelliteImagery } from '../../hooks/useSatelliteImagery';
 
 // #50: after double-click collapses the side panels, the map grows. fitToLine
 // reads the container size at call time, so re-fit once the layout has reflowed
@@ -121,6 +122,7 @@ export default function SingleSystemView() {
   // Drives the imagery attribution overlay below; MapCanvas adds and removes the
   // satellite source off this same flag.
   const showSatellite = useUIStore((s) => s.showSatellite);
+  const imagery = useSatelliteImagery();
   // Right inset (px) putting the imagery attribution bar flush against the left
   // edge of the Data dock's tab.
   //
@@ -827,19 +829,21 @@ export default function SingleSystemView() {
             </ErrorBoundary>
             {/* Offline indicator - positioned in top-right of map area */}
             <OfflineIndicator className="absolute top-2 right-14 z-10" />
-            {/* Esri requires the imagery's source names to stay visible for as
-                long as the imagery is drawn, so this tracks the satellite layer
-                rather than the map. Mounted here rather than inside MapCanvas,
-                which is map chrome's usual home in this view - see the
-                OfflineIndicator above.
+            {/* The imagery provider's credit (and Mapbox's logo) must stay
+                visible for as long as the imagery is drawn, so this tracks the
+                satellite layer rather than the map. Mounted here rather than
+                inside MapCanvas, which is map chrome's usual home in this view -
+                see the OfflineIndicator above.
 
                 Sits on the map's bottom edge, flush against the left edge of the
                 Data dock's tab, so the tab is to its right and neither obstructs
-                the other (Esri's terms forbid covering the names, and the tab
-                drew over them before this inset existed). The ScaleControl holds
-                the other end of the same edge, bottom-left. */}
+                the other (a provider's terms forbid covering the credit, and the
+                tab drew over it before this inset existed). The ScaleControl
+                holds the other end of the same edge, bottom-left. */}
             <MapAttribution
               visible={showSatellite}
+              provider={imagery.providerId}
+              unavailable={imagery.available ? null : imagery.problem}
               className="absolute bottom-0 z-10"
               style={{ right: attributionRight }}
             />
