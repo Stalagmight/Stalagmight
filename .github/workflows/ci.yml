@@ -13,6 +13,10 @@ name: CI
 on:
   # The manual benchmark calls this workflow with no secrets.
   workflow_call:
+    inputs:
+      rust_runner:
+        type: string
+        default: cargo
   push:
     branches: [master, 'release/**']
     paths-ignore: ['**/*.md', 'docs/**', 'e2e-playwright/**']
@@ -118,7 +122,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        suite: [app, core]
+        # Pushes and PRs build the workspace once per OS. The manual
+        # benchmark can compare nextest or two independent Cargo builds.
+        suite: ${{ fromJSON(inputs.rust_runner == 'split' && '["app","core"]' || inputs.rust_runner == 'nextest' && '["nextest"]' || '["cargo"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -127,20 +133,27 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Linux build dependencies
-        if: matrix.suite == 'app' && runner.os == 'Linux'
+        if: matrix.suite != 'core' && runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch @ 2026-06-30
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         with:
           # PR-only caches cannot warm other branches and crowd out the
           # platform caches. Refresh them on pushes and manual benchmarks.
-          key: ${{ matrix.suite }}
+          # Cargo and nextest build the same workspace test binaries.
+          key: ${{ matrix.suite == 'nextest' && 'cargo' || matrix.suite }}
           save-if: ${{ github.event_name != 'pull_request' }}
           workspaces: |
             src-tauri
             src-tauri/vendor/compass_data
             src-tauri/vendor/igrf
 
+      - name: Install nextest for the manual comparison
+        if: matrix.suite == 'nextest'
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-nextest@0.9.138
+          fallback: none
       - name: Offline Rust workspace tests
         shell: bash
         run: ./scripts/test-rust-ci.sh "${{ matrix.suite }}"
@@ -166,7 +179,7 @@ jobs:
       # The flags above only take effect if libsqlite3-sys reads them; this pins
       # the compiled-in options. Ignored in a plain local `cargo test` (#608).
       - name: Bundled SQLite compile options
-        if: matrix.suite == 'app'
+        if: matrix.suite != 'core'
         shell: bash
         run: ./scripts/test-sqlite-build.sh
       # Vendored compass_data is [workspace]-excluded, so `cargo test --workspace`
@@ -177,13 +190,13 @@ jobs:
       # not cover a workspace-excluded package), so assert it instead of letting
       # a semver-compatible crates.io release change what CI tests.
       - name: Vendored compass_data tests
-        if: matrix.suite == 'app'
+        if: matrix.suite != 'core'
         run: cargo test --locked --manifest-path src-tauri/vendor/compass_data/Cargo.toml
       # Vendored igrf (IGRF-14 geomagnetic model, #811): same shape as
       # compass_data - workspace-excluded, own committed Cargo.lock, no
       # fmt/clippy. Its tests pin the model data the build script generates.
       - name: Vendored igrf tests
-        if: matrix.suite == 'app'
+        if: matrix.suite != 'core'
         run: cargo test --locked --manifest-path src-tauri/vendor/igrf/Cargo.toml
 
   rust-checks:

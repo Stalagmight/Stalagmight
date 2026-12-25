@@ -4,6 +4,12 @@ name: Runner benchmark (manual)
 # hosted OS matrix. No live credentials, signing, or publication.
 on:
   workflow_dispatch:
+    inputs:
+      rust_runner:
+        description: Offline Rust test strategy
+        type: choice
+        default: cargo
+        options: [cargo, nextest, split]
 
 permissions:
   contents: read
@@ -11,3 +17,5 @@ permissions:
 jobs:
   benchmark:
     uses: ./.github/workflows/ci.yml
+    with:
+      rust_runner: ${{ inputs.rust_runner }}

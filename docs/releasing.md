@@ -335,29 +335,39 @@ except that pull requests skip the live API job.
 | `vitest` | Unit and component tests |
 | `tooling` | Rust formatting and release script tests |
 | `rust-checks` | Clippy in one job, release-profile compilation and crate packaging in another |
-| `rust-tests` | Two parallel groups on each of Linux, macOS and Windows |
+| `rust-tests` | One offline Cargo workspace run per OS on Linux, macOS and Windows |
 | `live` | SpeleoDB live API test on pushes only |
 
-`scripts/test-rust-ci.sh` divides the offline workspace suite by package.
-The `core` group runs Core and SpeleoDB. The `app` group runs all other
-members, including any new crates, plus the bundled SQLite check and both
-vendored suites. Both groups run with telemetry enabled and a dummy endpoint.
-Windows uses `scripts/test.ps1` to delay-load Common Controls. Both Linux
-groups check generated bindings.
+Every job uses a GitHub-hosted runner. Each OS builds the workspace test
+binaries once with telemetry enabled and a dummy endpoint. Windows runs
+`scripts/test.ps1` to delay-load Common Controls. Each platform also checks
+the bundled SQLite build and both vendored crates. Linux checks generated
+bindings immediately after the workspace tests.
 
-All jobs use GitHub-hosted runners. Rust caches are separate by platform
-and task. Pull requests restore caches. Pushes and manual benchmarks also
-save them.
+#### Comparing test runners
 
-To time the same checks on a branch without publishing or using live
-credentials, dispatch **Runner benchmark (manual)** for that branch.
-Compare the first run with a repeat at the same commit, recording cache
-hits and queue time. The benchmark calls `ci.yml` directly.
+**Runner benchmark (manual)** calls the CI workflow at the chosen ref.
+Like a PR, it skips the live API job and uses no release credentials.
+Choose a strategy using the `rust_runner` input.
+
+| Value | Offline Rust tests |
+|-------|--------------------|
+| `cargo` | The regular push and PR configuration |
+| `nextest` | The same workspace with pinned cargo-nextest and a separate Cargo doctest step |
+| `split` | Two concurrent jobs per OS. Core and SpeleoDB run together, all other crates run with the app. Each job builds its own dependencies. |
 
 ```bash
-gh workflow run runner-bench.yml --ref BRANCH
+gh workflow run runner-bench.yml --ref BRANCH -f rust_runner=cargo
 gh run list -w runner-bench.yml -b BRANCH
+gh run view RUN_ID
 ```
+
+Run one comparison at a time on the same commit. A second dispatch on
+the same branch cancels a running benchmark. Record queueing, cache hits,
+compilation, test execution and total workflow duration. Compare warm runs
+separately from cache misses. Cargo and nextest share the workspace cache.
+The two split jobs have distinct cache keys. Pushes and manual runs can
+populate caches. PRs only restore Rust caches.
 
 #### CI timing baseline
 
