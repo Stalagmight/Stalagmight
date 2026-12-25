@@ -1143,7 +1143,8 @@ fn handle_tile_request(
         }
         result
     };
-    let cache_enabled = cache_config.tile_cache_enabled;
+    // The cache as a whole, and this provider's own setting.
+    let cache_enabled = cache_config.tile_cache_enabled && provider.cache_enabled;
     let response = handle_tile_request_with_fetcher(
         provider,
         z,
@@ -1202,7 +1203,7 @@ pub(crate) fn tile_fetch_impl(
     stats: &Arc<TileFetchStats>,
     cache_config: &config::CacheConfig,
 ) -> Result<(Vec<u8>, TileServeSource), String> {
-    let cache_enabled = cache_config.tile_cache_enabled;
+    let cache_enabled = cache_config.tile_cache_enabled && provider.cache_enabled;
     let stats_ref = Arc::clone(stats);
     // Same provenance recording as the desktop protocol handler. Android does
     // not use that handler at all - MapLibre there calls the `fetch_tile` IPC
@@ -1602,6 +1603,7 @@ pub fn run() {
             commands::cache::get_tile_fetch_stats,
             commands::cache::fetch_tile,
             commands::cache::get_tile_providers,
+            commands::cache::get_imagery_presets,
             commands::cache::get_tile_attribution,
             // Gas planning (#38)
             commands::gas::compute_gas_reach_field,
@@ -2424,6 +2426,9 @@ mod tests {
     /// tilemap host is `.invalid`, so a cold probe fails fast and offline.
     fn arcgis_like() -> tile_providers::TileProvider {
         let mut provider = tile_providers::from_custom(&config::CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: "esri".to_string(),
             name: "ArcGIS-style imagery".to_string(),
             url_template: "https://imagery.example.invalid/tile/{z}/{y}/{x}".to_string(),
@@ -2847,6 +2852,9 @@ mod tests {
     #[test]
     fn a_custom_provider_resolves_from_the_config_list() {
         let custom = vec![config::CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: "custom-a".to_string(),
             name: "Imagery".to_string(),
             url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
@@ -3577,6 +3585,9 @@ mod tests {
         // is never sent - and the answer is a denial, so neither a stored copy
         // nor an overzoomed parent is served over it.
         let provider = tile_providers::from_custom(&config::CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: "custom-a".to_string(),
             name: "Imagery".to_string(),
             url_template: "https://imagery.example.invalid/{z}/{x}/{y}?k={api_key}".to_string(),

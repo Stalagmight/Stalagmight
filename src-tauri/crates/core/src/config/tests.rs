@@ -2362,6 +2362,9 @@ fn test_map_config_normalize_keeps_a_selected_custom_provider() {
     let mut config = MapConfig {
         satellite_provider: "custom-1a2b".to_string(),
         custom_providers: vec![CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: "custom-1a2b".to_string(),
             name: "My imagery".to_string(),
             url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
@@ -2390,6 +2393,9 @@ fn test_map_config_normalize_keeps_a_selected_custom_provider() {
 fn test_custom_providers_round_trip_through_config_toml() {
     let mut config = Config::default();
     config.map.custom_providers = vec![CustomTileProviderConfig {
+        preset: None,
+        cache_enabled: true,
+        cache_ttl_days: None,
         id: "custom-rt".to_string(),
         name: "Round trip".to_string(),
         url_template: "https://imagery.example.invalid/{z}/{x}/{-y}.png?k={api_key}".to_string(),
@@ -3711,6 +3717,9 @@ fn test_a_config_holding_a_provider_key_is_saved_owner_only() {
 
         let mut config = Config::default();
         config.map.custom_providers = vec![CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: "custom-key".to_string(),
             name: "Keyed".to_string(),
             url_template: "https://imagery.example.invalid/{z}/{x}/{y}?k={api_key}".to_string(),

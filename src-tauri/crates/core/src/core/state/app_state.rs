@@ -387,14 +387,38 @@ impl AppState {
             config.cache.tile_cache_max_mb,
             config.cache.tile_ttl_days,
         )?;
-        cache.set_provider_ttls(&config.cache.provider_ttl_days());
-        // After the overrides, never before - see `purge_retired`. A failure
+        Self::set_tile_retention(&mut cache, config);
+        // After the retention, never before - see `purge_retired`. A failure
         // here is housekeeping, not a reason to run without a cache.
         if let Err(e) = cache.purge_retired() {
             tracing::warn!(error = %e, "Failed to drop tiles past retention at startup");
         }
         Self::drop_unreachable_tiles(&mut cache, config, config_is_real);
         Ok(cache)
+    }
+
+    /// Give `cache` every provider's retention (`tile_providers::tile_retention`).
+    pub(super) fn set_tile_retention(cache: &mut TileCache, config: &Config) {
+        let retention =
+            crate::tile_providers::tile_retention(&config.cache, &config.map.custom_providers);
+        cache.set_provider_ttls(&retention.ttl_days);
+        cache.set_header_bound_providers(&retention.header_bound);
+    }
+
+    /// Apply the current config's retention to the open tile cache, and drop
+    /// what it no longer allows to be kept, so a Settings change to a
+    /// provider's caching takes effect at once rather than at the next start.
+    pub(super) fn refresh_tile_retention(&self, config: &Config) {
+        let Ok(mut guard) = self.tile_cache.lock() else {
+            return;
+        };
+        let Some(cache) = guard.as_mut() else {
+            return;
+        };
+        Self::set_tile_retention(cache, config);
+        if let Err(e) = cache.purge_retired() {
+            tracing::warn!(error = %e, "Failed to drop tiles past their new retention");
+        }
     }
 
     /// Drop the tiles nothing can request again: a provider the user removed,

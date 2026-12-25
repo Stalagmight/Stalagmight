@@ -1,24 +1,31 @@
 //! Tile provider registry and URL template expansion.
 //!
-//! One provider is built in: Mapbox Satellite, served by the Mapbox Static
-//! Tiles API from the `mapbox/satellite-v9` style (imagery only, no labels).
-//! Its access token is baked in at BUILD time from `MAPBOX_ACCESS_TOKEN` (see
-//! `docs/map-providers.md`); a build without one still runs, with Mapbox listed
-//! as unavailable. Everything else is a user-defined provider from
+//! Two providers are built in, both imagery only, defined in
+//! [`crate::config::imagery_services`]:
+//! - Mapbox Satellite (the default), whose access token is baked in at BUILD
+//!   time from `MAPBOX_ACCESS_TOKEN`;
+//! - TomTom Satellite, whose API key is baked in from `TOMTOM_API_KEY`.
+//!
+//! A build without one of them still runs, with that provider listed as
+//! unavailable. Everything else is a user-defined provider from
 //! `map.custom_providers` (`crate::config::CustomTileProviderConfig`), so a
 //! lookup always takes that list: [`resolve`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::config::{CustomTileProviderConfig, CUSTOM_PROVIDER_PREFIX};
+use crate::config::imagery_services::{self, CacheLimit, ImageryService, MAX_CACHE_DAYS};
+use crate::config::{CacheConfig, CustomTileProviderConfig, CUSTOM_PROVIDER_PREFIX};
 
 /// Id of the built-in Mapbox Satellite provider.
-pub const MAPBOX_PROVIDER: &str = "mapbox";
+pub const MAPBOX_PROVIDER: &str = imagery_services::MAPBOX.id;
+
+/// Id of the built-in TomTom Satellite provider.
+pub const TOMTOM_PROVIDER: &str = imagery_services::TOMTOM.id;
 
 /// The provider a fresh config uses, and the one an unknown
 /// `map.satellite_provider` falls back to.
@@ -64,6 +71,17 @@ pub fn mapbox_access_token() -> Option<&'static str> {
     MAPBOX_TOKEN_AT_BUILD
         .map(str::trim)
         .filter(|token| !token.is_empty())
+}
+
+/// The TomTom API key this build was compiled with, if any (see
+/// [`MAPBOX_TOKEN_AT_BUILD`] for the empty case).
+const TOMTOM_KEY_AT_BUILD: Option<&str> = option_env!("TOMTOM_API_KEY");
+
+/// The TomTom API key, or `None` when this build has none.
+pub fn tomtom_api_key() -> Option<&'static str> {
+    TOMTOM_KEY_AT_BUILD
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
 }
 
 /// One linked piece of an attribution line ("© Mapbox" -> mapbox.com).
@@ -119,6 +137,13 @@ pub struct TileProvider {
     pub custom: bool,
     /// Why this provider cannot fetch tiles, as a stable code; `None` when it can.
     pub problem: Option<&'static str>,
+    /// The known service behind it: a built-in provider's own, a preset
+    /// entry's, `None` for a custom endpoint.
+    pub service: Option<&'static ImageryService>,
+    /// Whether its tiles may be cached at all (a custom entry's setting).
+    pub cache_enabled: bool,
+    /// A custom entry's retention setting, in days (see [`Self::cache_days`]).
+    pub cache_ttl_days: Option<u32>,
 }
 
 impl std::fmt::Debug for TileProvider {
@@ -131,6 +156,8 @@ impl std::fmt::Debug for TileProvider {
             .field("max_zoom", &self.max_zoom)
             .field("has_key", &self.api_key.is_some())
             .field("problem", &self.problem)
+            .field("service", &self.service.map(|s| s.id))
+            .field("cache_enabled", &self.cache_enabled)
             .finish_non_exhaustive()
     }
 }
@@ -148,6 +175,45 @@ impl TileProvider {
     /// `true` when a tile request can be sent at all.
     pub fn available(&self) -> bool {
         self.problem.is_none()
+    }
+
+    /// The HTTP header the key travels in, when it does not go in the URL.
+    pub fn key_header(&self) -> Option<&'static str> {
+        self.service.and_then(|s| s.key_header)
+    }
+
+    /// The header to send the key in, with the key, when the provider has both.
+    pub fn key_header_value(&self) -> Option<(&'static str, &str)> {
+        self.key_header().zip(self.api_key.as_deref())
+    }
+
+    /// The most its tiles may be cached (see [`CacheLimit`]).
+    pub fn cache_limit(&self) -> CacheLimit {
+        self.service
+            .map_or(CacheLimit::Days(MAX_CACHE_DAYS), |s| s.cache_limit)
+    }
+
+    /// How many days its tiles are kept. A built-in provider keeps them as long
+    /// as its terms allow, so its users spend as little of the app's quota as
+    /// they can; `cache.providers.<id>.ttl_days` can only lower that. A custom
+    /// entry keeps them for its own setting
+    /// ([`CustomTileProviderConfig::cache_days`]).
+    pub fn cache_days(&self, cache: &CacheConfig) -> u32 {
+        let max = self.cache_limit().max_days();
+        if self.custom {
+            let fallback = if self.service.is_some() {
+                max
+            } else {
+                cache.tile_ttl_days
+            };
+            self.cache_ttl_days.unwrap_or(fallback).clamp(1, max)
+        } else {
+            cache
+                .providers
+                .get(&self.name)
+                .and_then(|p| p.ttl_days)
+                .map_or(max, |days| days.clamp(1, max))
+        }
     }
 
     /// The key the tile and tilemap caches store this provider's answers under.
@@ -241,6 +307,19 @@ pub struct TileProviderInfo {
     /// `CustomProviderProblem::code`.
     #[serde(default)]
     pub problem: Option<String>,
+    /// The known service behind it (`mapbox`, `tomtom`, `esri`), `None` for a
+    /// custom endpoint.
+    #[serde(default)]
+    pub service: Option<String>,
+    /// Whether its tiles may be cached at all.
+    #[serde(default)]
+    pub cache_enabled: bool,
+    /// `true` when a tile is kept only while its response's `max-age` lasts.
+    #[serde(default)]
+    pub cache_header_bound: bool,
+    /// The most days its tiles may be kept.
+    #[serde(default)]
+    pub cache_limit_days: u32,
 }
 
 impl From<&TileProvider> for TileProviderInfo {
@@ -260,27 +339,108 @@ impl From<&TileProvider> for TileProviderInfo {
             custom: p.custom,
             available: p.available(),
             problem: p.problem.map(str::to_string),
+            service: p.service.map(|s| s.id.to_string()),
+            cache_enabled: p.cache_enabled,
+            cache_header_bound: p.cache_limit().header_bound(),
+            cache_limit_days: p.cache_limit().max_days(),
         }
     }
 }
 
-/// Mapbox's required credit for Mapbox Satellite: logo plus these links (see
-/// <https://docs.mapbox.com/help/dive-deeper/attribution/>). The same four the
-/// `mapbox.satellite` TileJSON carries; re-verify with
-///   curl -s 'https://api.mapbox.com/v4/mapbox.satellite.json?access_token=...' | jq -r .attribution
-fn mapbox_attribution_links() -> Vec<AttributionLink> {
-    [
-        ("© Mapbox", "https://www.mapbox.com/about/maps"),
-        ("© OpenStreetMap", "https://www.openstreetmap.org/copyright"),
-        ("Improve this map", "https://www.mapbox.com/contribute/"),
-        ("© Maxar", "https://www.maxar.com/"),
-    ]
-    .into_iter()
-    .map(|(label, url)| AttributionLink {
-        label: label.to_string(),
-        url: url.to_string(),
-    })
-    .collect()
+/// A known service as Settings offers it for "bring your own key". Carries no
+/// key: the user brings that.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ImageryPresetInfo {
+    /// The `preset` id a new entry takes.
+    pub id: String,
+    /// The service's name ("TomTom").
+    pub name: String,
+    /// The imagery product's name, the new entry's default name.
+    pub display_label: String,
+    /// `scheme://host` of its tile endpoint.
+    pub endpoint: String,
+    pub tile_size: u32,
+    pub min_zoom: u32,
+    pub max_zoom: u32,
+    /// The credit its imagery is drawn with (the offline fallback, where it is
+    /// read live).
+    pub attribution: String,
+    /// `true` when a tile is kept only while its response's `max-age` lasts.
+    pub cache_header_bound: bool,
+    /// The most days its tiles may be kept.
+    pub cache_limit_days: u32,
+    /// The terms the cache limit comes from.
+    pub terms_url: String,
+    /// Where to get a key.
+    pub key_url: String,
+}
+
+/// Every known service, for the Add provider dialog.
+pub fn imagery_presets() -> Vec<ImageryPresetInfo> {
+    imagery_services::SERVICES
+        .into_iter()
+        .map(|s| ImageryPresetInfo {
+            id: s.id.to_string(),
+            name: s.name.to_string(),
+            display_label: s.display_label.to_string(),
+            endpoint: origin_of(s.url_template).unwrap_or_default(),
+            tile_size: s.tile_size,
+            min_zoom: s.min_zoom,
+            max_zoom: s.max_zoom,
+            attribution: s.attribution.to_string(),
+            cache_header_bound: s.cache_limit.header_bound(),
+            cache_limit_days: s.cache_limit.max_days(),
+            terms_url: s.terms_url.to_string(),
+            key_url: s.key_url.to_string(),
+        })
+        .collect()
+}
+
+/// A service's credit as linked parts.
+fn links_of(service: &ImageryService) -> Vec<AttributionLink> {
+    service
+        .attribution_links
+        .iter()
+        .map(|(label, url)| AttributionLink {
+            label: (*label).to_string(),
+            url: (*url).to_string(),
+        })
+        .collect()
+}
+
+/// A provider served by a known service, under `name` with `key`.
+fn from_service(
+    service: &'static ImageryService,
+    name: &str,
+    display_label: &str,
+    key: Option<&str>,
+) -> TileProvider {
+    TileProvider {
+        name: name.to_string(),
+        display_label: display_label.to_string(),
+        url_template: service.url_template.to_string(),
+        api_key: key.map(str::to_string),
+        attribution: service.attribution.to_string(),
+        attribution_links: links_of(service),
+        attribution_logo: service.attribution_logo.map(str::to_string),
+        attribution_notice: service.attribution_notice.map(str::to_string),
+        attribution_url: service.attribution_url.map(str::to_string),
+        service_info_url: service.service_info_url.map(str::to_string),
+        tile_size: service.tile_size,
+        min_zoom: service.min_zoom,
+        max_zoom: service.max_zoom,
+        content_type_hint: "image/jpeg".to_string(),
+        tilemap_url_template: service.tilemap_url_template.map(str::to_string),
+        custom: false,
+        problem: if key.is_some() {
+            None
+        } else {
+            Some("no_token")
+        },
+        service: Some(service),
+        cache_enabled: true,
+        cache_ttl_days: None,
+    }
 }
 
 /// Static registry of built-in providers, initialised once via `OnceLock`.
@@ -288,48 +448,18 @@ static REGISTRY: OnceLock<HashMap<String, TileProvider>> = OnceLock::new();
 
 /// Build the built-in provider map (called once).
 fn init_registry() -> HashMap<String, TileProvider> {
-    let mut map = HashMap::new();
-    let links = mapbox_attribution_links();
-    let token = mapbox_access_token();
-    map.insert(
-        MAPBOX_PROVIDER.to_string(),
-        TileProvider {
-            name: MAPBOX_PROVIDER.to_string(),
-            display_label: "Mapbox Satellite".to_string(),
-            // The Static Tiles API at its default 512 px: a 512 tile covers the
-            // same ground as a 256 one at the same z/x/y, so MapLibre asks for a
-            // quarter of the requests (Mapbox bills per request and recommends
-            // against 256). The Raster Tiles API (`/v4/mapbox.satellite`) serves
-            // the same imagery but is not enabled on every account.
-            url_template: format!(
-                "https://api.mapbox.com/styles/v1/mapbox/satellite-v9/tiles/512/{{z}}/{{x}}/{{y}}?access_token={API_KEY_PLACEHOLDER}"
-            ),
-            api_key: token.map(str::to_string),
-            attribution: links
-                .iter()
-                .map(|l| l.label.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-            attribution_links: links,
-            attribution_logo: Some("mapbox".to_string()),
-            attribution_notice: None,
-            attribution_url: Some("https://www.mapbox.com/about/maps".to_string()),
-            service_info_url: None,
-            tile_size: 512,
-            min_zoom: 0,
-            // The Static Tiles API answers 422 past z22.
-            max_zoom: 22,
-            content_type_hint: "image/jpeg".to_string(),
-            tilemap_url_template: None,
-            custom: false,
-            problem: if token.is_some() {
-                None
-            } else {
-                Some("no_token")
-            },
-        },
-    );
-    map
+    [
+        (&imagery_services::MAPBOX, mapbox_access_token()),
+        (&imagery_services::TOMTOM, tomtom_api_key()),
+    ]
+    .into_iter()
+    .map(|(service, key)| {
+        (
+            service.id.to_string(),
+            from_service(service, service.id, service.display_label, key),
+        )
+    })
+    .collect()
 }
 
 /// Return a reference to the lazily-initialised built-in registry.
@@ -342,17 +472,23 @@ pub fn builtin(name: &str) -> Option<&'static TileProvider> {
     registry().get(name)
 }
 
-/// The provider definition for one custom config entry.
+/// The provider definition for one custom config entry. A preset entry's
+/// endpoint and credit are its service's ([`normalize_custom_providers`] keeps
+/// the stored copy equal to them), along with the links, logo, key header and
+/// live caption the service asks for.
+///
+/// [`normalize_custom_providers`]: crate::config::normalize_custom_providers
 pub fn from_custom(entry: &CustomTileProviderConfig) -> TileProvider {
     let key = entry.api_key.trim();
+    let service = entry.service();
     TileProvider {
         name: entry.id.clone(),
         display_label: entry.name.clone(),
         url_template: entry.url_template.clone(),
         api_key: (!key.is_empty()).then(|| key.to_string()),
         attribution: entry.attribution.clone(),
-        attribution_links: Vec::new(),
-        attribution_logo: None,
+        attribution_links: service.map(links_of).unwrap_or_default(),
+        attribution_logo: service.and_then(|s| s.attribution_logo.map(str::to_string)),
         attribution_notice: entry.attribution_notice.clone(),
         attribution_url: entry.attribution_url.clone(),
         service_info_url: entry.service_info_url.clone(),
@@ -365,6 +501,9 @@ pub fn from_custom(entry: &CustomTileProviderConfig) -> TileProvider {
         problem: entry
             .problem()
             .map(crate::config::CustomProviderProblem::code),
+        service,
+        cache_enabled: entry.cache_enabled,
+        cache_ttl_days: entry.cache_ttl_days,
     }
 }
 
@@ -394,19 +533,50 @@ pub fn known_names(custom: &[CustomTileProviderConfig]) -> Vec<String> {
 }
 
 /// Every cache namespace a tile request can read: the built-ins' names and each
-/// custom entry's current [`CustomTileProviderConfig::tile_namespace`].
+/// custom entry's current [`CustomTileProviderConfig::tile_namespace`], unless
+/// its caching is off.
 pub fn known_cache_namespaces(custom: &[CustomTileProviderConfig]) -> Vec<String> {
     let mut names: Vec<String> = registry().keys().cloned().collect();
     names.sort();
-    names.extend(custom.iter().map(CustomTileProviderConfig::tile_namespace));
+    names.extend(
+        custom
+            .iter()
+            .filter(|c| c.cache_enabled)
+            .map(CustomTileProviderConfig::tile_namespace),
+    );
     names
 }
 
-/// Info for every provider: built-ins first (sorted), then the custom ones in
-/// the order the user added them.
+/// How long the tile cache keeps each provider's tiles.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TileRetention {
+    /// Retention in days, by provider id (custom entries by id, not by
+    /// namespace: the cache strips the `@revision`).
+    pub ttl_days: HashMap<String, u32>,
+    /// Providers whose tiles go when their `max-age` does.
+    pub header_bound: HashSet<String>,
+}
+
+/// The retention of every provider: each built-in one and each of `custom`.
+pub fn tile_retention(cache: &CacheConfig, custom: &[CustomTileProviderConfig]) -> TileRetention {
+    let mut retention = TileRetention::default();
+    let custom = custom.iter().map(from_custom);
+    for provider in registry().values().cloned().chain(custom) {
+        if provider.cache_limit().header_bound() {
+            retention.header_bound.insert(provider.name.clone());
+        }
+        retention
+            .ttl_days
+            .insert(provider.name.clone(), provider.cache_days(cache));
+    }
+    retention
+}
+
+/// Info for every provider: built-ins first (Mapbox, the default, then the
+/// rest by name), then the custom ones in the order the user added them.
 pub fn get_all_provider_info(custom: &[CustomTileProviderConfig]) -> Vec<TileProviderInfo> {
     let mut builtins: Vec<&TileProvider> = registry().values().collect();
-    builtins.sort_by(|a, b| a.name.cmp(&b.name));
+    builtins.sort_by_key(|p| (p.name != DEFAULT_PROVIDER, p.name.clone()));
     builtins
         .into_iter()
         .map(TileProviderInfo::from)
@@ -495,6 +665,9 @@ mod tests {
 
     fn custom(id: &str, url: &str) -> CustomTileProviderConfig {
         CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: id.to_string(),
             name: "Imagery".to_string(),
             url_template: url.to_string(),
@@ -510,11 +683,21 @@ mod tests {
         }
     }
 
+    fn preset(id: &str, service: &str) -> CustomTileProviderConfig {
+        let mut entries = vec![CustomTileProviderConfig {
+            preset: Some(service.to_string()),
+            url_template: String::new(),
+            ..custom(id, "")
+        }];
+        crate::config::normalize_custom_providers(&mut entries);
+        entries.remove(0)
+    }
+
     #[test]
-    fn mapbox_is_the_only_built_in_and_the_default() {
+    fn mapbox_and_tomtom_are_built_in_and_mapbox_is_the_default() {
         assert_eq!(DEFAULT_PROVIDER, MAPBOX_PROVIDER);
         let names = known_names(&[]);
-        assert_eq!(names, vec!["mapbox".to_string()]);
+        assert_eq!(names, vec!["mapbox".to_string(), "tomtom".to_string()]);
         assert!(builtin("esri").is_none(), "Esri is no longer built in");
         let p = builtin("mapbox").unwrap();
         assert_eq!(p.display_label, "Mapbox Satellite");
@@ -527,6 +710,174 @@ mod tests {
             .url_template
             .contains("/styles/v1/mapbox/satellite-v9/tiles/512/"));
         assert!(p.url_template.contains("access_token={api_key}"));
+    }
+
+    #[test]
+    fn tomtom_satellite_sends_its_key_in_a_header_not_the_url() {
+        let mut p = builtin("tomtom").unwrap().clone();
+        assert_eq!(p.display_label, "TomTom Satellite");
+        assert_eq!((p.tile_size, p.min_zoom, p.max_zoom), (256, 0, 19));
+        assert_eq!(p.telemetry_name(), "tomtom");
+        assert_eq!(p.cache_namespace(), "tomtom");
+        assert!(
+            p.attribution_logo.is_none(),
+            "TomTom's logo needs its approval"
+        );
+        p.api_key = Some("<your_api_key_here>".to_string());
+        p.problem = None;
+        let url = expand_url(&p, 15, 11_200, 8_900);
+        assert_eq!(
+            url,
+            "https://api.tomtom.com/maps/orbis/display/satellite/tile/15/8900/11200?apiVersion=2"
+        );
+        assert_eq!(
+            p.key_header_value(),
+            Some(("TomTom-Api-Key", "<your_api_key_here>"))
+        );
+        assert_eq!(
+            p.endpoint_origin().as_deref(),
+            Some("https://api.tomtom.com")
+        );
+    }
+
+    #[test]
+    fn tomtom_availability_follows_the_build_key() {
+        let p = builtin("tomtom").unwrap();
+        if tomtom_api_key().is_some() {
+            assert!(p.available());
+        } else {
+            assert_eq!(p.problem, Some("no_token"));
+            assert_eq!(p.key_header_value(), None, "no key, no header");
+        }
+    }
+
+    #[test]
+    fn built_ins_cache_as_long_as_their_terms_allow() {
+        let cache = CacheConfig {
+            tile_ttl_days: 7,
+            ..CacheConfig::default()
+        };
+        let retention = tile_retention(&cache, &[]);
+        // Not the global 7 days: a built-in provider keeps the full extent.
+        assert_eq!(retention.ttl_days.get("mapbox"), Some(&30));
+        assert_eq!(retention.ttl_days.get("tomtom"), Some(&MAX_CACHE_DAYS));
+        assert_eq!(
+            retention.header_bound,
+            HashSet::from(["tomtom".to_string()])
+        );
+    }
+
+    #[test]
+    fn a_built_in_override_can_only_lower_the_retention() {
+        let mut cache = CacheConfig::default();
+        for (id, days) in [("mapbox", 365), ("tomtom", 3)] {
+            cache.providers.insert(
+                id.to_string(),
+                crate::config::ProviderCacheConfig {
+                    ttl_days: Some(days),
+                },
+            );
+        }
+        let retention = tile_retention(&cache, &[]);
+        assert_eq!(
+            retention.ttl_days.get("mapbox"),
+            Some(&30),
+            "capped at the terms"
+        );
+        assert_eq!(retention.ttl_days.get("tomtom"), Some(&3));
+    }
+
+    #[test]
+    fn a_custom_entry_keeps_its_own_retention_within_the_limit() {
+        let cache = CacheConfig {
+            tile_ttl_days: 45,
+            ..CacheConfig::default()
+        };
+        let endpoint = custom("custom-a", "https://t.example.com/{z}/{x}/{y}");
+        let mapbox = preset("custom-b", "mapbox");
+        let mut mapbox_short = preset("custom-c", "mapbox");
+        mapbox_short.cache_ttl_days = Some(5);
+        let mut endpoint_long = custom("custom-d", "https://t.example.com/{z}/{x}/{y}");
+        endpoint_long.cache_ttl_days = Some(10_000);
+        let tomtom = preset("custom-e", "tomtom");
+        let retention = tile_retention(
+            &cache,
+            &[endpoint, mapbox, mapbox_short, endpoint_long, tomtom],
+        );
+        let days = |id: &str| retention.ttl_days.get(id).copied();
+        assert_eq!(
+            days("custom-a"),
+            Some(45),
+            "a custom endpoint takes the global days"
+        );
+        assert_eq!(
+            days("custom-b"),
+            Some(30),
+            "a preset takes its service's limit"
+        );
+        assert_eq!(days("custom-c"), Some(5), "lowered by the user");
+        assert_eq!(
+            days("custom-d"),
+            Some(MAX_CACHE_DAYS),
+            "never past the bound"
+        );
+        assert!(retention.header_bound.contains("custom-e"));
+        assert!(!retention.header_bound.contains("custom-b"));
+    }
+
+    #[test]
+    fn a_preset_entry_is_its_service_with_the_users_key() {
+        let mut entry = preset("custom-a", "tomtom");
+        entry.api_key = "<your_api_key_here>".to_string();
+        let p = from_custom(&entry);
+        assert!(p.custom);
+        assert_eq!(p.telemetry_name(), CUSTOM_TELEMETRY_NAME);
+        assert_eq!(p.service.map(|s| s.id), Some("tomtom"));
+        assert_eq!(p.url_template, imagery_services::TOMTOM.url_template);
+        assert_eq!(
+            p.key_header_value(),
+            Some(("TomTom-Api-Key", "<your_api_key_here>"))
+        );
+        assert!(p.available());
+        let info = TileProviderInfo::from(&p);
+        assert_eq!(info.service.as_deref(), Some("tomtom"));
+        assert!(info.cache_header_bound);
+
+        let mapbox = from_custom(&preset("custom-b", "mapbox"));
+        assert_eq!(mapbox.attribution_logo.as_deref(), Some("mapbox"));
+        assert_eq!(mapbox.attribution_links.len(), 4);
+        assert_eq!(mapbox.problem, Some("missing_key"));
+        assert!(
+            from_custom(&custom("custom-c", "https://t.example.com/{z}/{x}/{y}"))
+                .service
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_provider_with_caching_off_has_no_namespace_to_keep() {
+        let mut entry = custom("custom-a", "https://t.example.com/{z}/{x}/{y}");
+        entry.cache_enabled = false;
+        assert!(!from_custom(&entry).cache_enabled);
+        assert!(!TileProviderInfo::from(&from_custom(&entry)).cache_enabled);
+        assert_eq!(
+            known_cache_namespaces(std::slice::from_ref(&entry)),
+            vec!["mapbox".to_string(), "tomtom".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_presets_carry_no_key_and_name_their_hosts() {
+        let presets = imagery_presets();
+        let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["tomtom", "esri", "mapbox"]);
+        let esri = &presets[1];
+        assert_eq!(esri.endpoint, "https://ibasemaps-api.arcgis.com");
+        assert!(esri.cache_header_bound);
+        assert_eq!(presets[2].cache_limit_days, 30);
+        let json = serde_json::to_string(&presets).unwrap();
+        assert!(!json.contains("{api_key}"));
+        assert!(!json.contains("url_template"));
     }
 
     #[test]
@@ -617,7 +968,8 @@ mod tests {
         )];
         let infos = get_all_provider_info(&list);
         assert_eq!(infos[0].name, "mapbox");
-        let info = &infos[1];
+        assert_eq!(infos[1].name, "tomtom");
+        let info = &infos[2];
         assert_eq!(info.name, "custom-a");
         assert!(info.custom);
         assert!(!info.available);
@@ -681,7 +1033,11 @@ mod tests {
         assert_eq!(provider.cache_namespace(), entry.tile_namespace());
         assert_eq!(
             known_cache_namespaces(std::slice::from_ref(&entry)),
-            vec!["mapbox".to_string(), entry.tile_namespace()]
+            vec![
+                "mapbox".to_string(),
+                "tomtom".to_string(),
+                entry.tile_namespace()
+            ]
         );
     }
 

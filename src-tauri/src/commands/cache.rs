@@ -203,6 +203,13 @@ pub fn get_tile_providers(state: State<AppState>) -> Vec<crate::tile_providers::
     crate::tile_providers::get_all_provider_info(&state.get_config().map.custom_providers)
 }
 
+/// The known imagery services a user can add with their own key (Settings >
+/// Map > Add provider). Never carries a key.
+#[tauri::command]
+pub fn get_imagery_presets() -> Vec<crate::tile_providers::ImageryPresetInfo> {
+    crate::tile_providers::imagery_presets()
+}
+
 /// Get the attribution a tile provider's imagery must be displayed with.
 ///
 /// Reads the provider's live `copyrightText` (cached, see
@@ -527,6 +534,9 @@ mod tests {
     #[test]
     fn the_network_probe_asks_the_selected_providers_host_only() {
         let custom = vec![crate::config::CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: "custom-a".to_string(),
             name: "Imagery".to_string(),
             url_template: "https://tiles.example.com/{z}/{x}/{y}?k={api_key}".to_string(),
@@ -580,6 +590,9 @@ mod tests {
 
     fn test_entry(url: &str) -> crate::config::CustomTileProviderConfig {
         crate::config::CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: "custom-t".to_string(),
             name: "Test".to_string(),
             url_template: url.to_string(),

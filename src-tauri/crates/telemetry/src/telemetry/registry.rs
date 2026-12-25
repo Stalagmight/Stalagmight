@@ -96,6 +96,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.get_anchored_line_ids",
     "command.get_cache_stats",
     "command.get_config",
+    "command.get_imagery_presets",
     "command.get_network_status",
     "command.get_project_state",
     "command.get_project_warnings",
@@ -615,6 +616,9 @@ pub const EVENT_NAMES: &[&str] = &[
     "tile.fetch.mapbox",
     "tile.revalidate.mapbox",
     "tile.cache.mapbox",
+    "tile.fetch.tomtom",
+    "tile.revalidate.tomtom",
+    "tile.cache.tomtom",
     "tile.fetch.custom",
     "tile.revalidate.custom",
     "tile.cache.custom",
@@ -1280,7 +1284,11 @@ mod tests {
         //       from an unsaved definition: command.test_tile_provider = 768.
         //   + 1 the clean-up after a conversion to an unmanaged file:
         //     command.speleodb_remove_detached_copy = 769.
-        assert_eq!(EVENT_NAMES.len(), 769);
+        //   + 4 TomTom Satellite as a second built-in provider:
+        //       tile.{fetch,revalidate,cache}.tomtom, and the Add provider
+        //       dialog's list of known services: command.get_imagery_presets
+        //       = 773.
+        assert_eq!(EVENT_NAMES.len(), 773);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

@@ -5278,6 +5278,9 @@ fn test_fetch_tile_cache_hit_returns_data() {
 fn test_fetch_tile_serves_a_custom_provider_from_config() {
     let app = app_with_state();
     let entry = crate::config::CustomTileProviderConfig {
+        preset: None,
+        cache_enabled: true,
+        cache_ttl_days: None,
         id: "custom-a".to_string(),
         name: "Imagery".to_string(),
         url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
@@ -5332,6 +5335,9 @@ fn test_fetch_tile_serves_a_custom_provider_from_config() {
 fn test_saving_a_repointed_provider_drops_its_old_tiles_and_a_rename_keeps_them() {
     let app = app_with_state();
     let entry = |id: &str, url: &str| crate::config::CustomTileProviderConfig {
+        preset: None,
+        cache_enabled: true,
+        cache_ttl_days: None,
         id: id.to_string(),
         name: "Imagery".to_string(),
         url_template: url.to_string(),

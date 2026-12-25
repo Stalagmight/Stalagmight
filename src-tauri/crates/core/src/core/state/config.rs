@@ -329,6 +329,9 @@ impl AppState {
         if !retired_providers.is_empty() {
             self.forget_provider_tiles(&retired_providers);
         }
+        // A provider's retention may have changed (a custom entry's days, a new
+        // preset); a cache that opens below picks it up in `init_tile_cache`.
+        self.refresh_tile_retention(&config);
 
         // Sync tile cache if cache setting changed
         if old_cache_enabled != new_cache_enabled {
@@ -485,6 +488,7 @@ impl AppState {
         if !retired.is_empty() {
             self.forget_provider_tiles(&retired);
         }
+        self.refresh_tile_retention(&new_config);
         Locked::Done(AfterConfigWrite { release })
     }
 }

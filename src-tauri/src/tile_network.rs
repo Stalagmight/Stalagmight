@@ -157,6 +157,10 @@ pub(crate) fn fetch_tile_from_network(
             .new_agent();
 
         let mut request = agent.get(&url);
+        // TomTom takes its key in a header, which keeps it out of the URL.
+        if let Some((header, key)) = tile_provider.key_header_value() {
+            request = request.header(header, key);
+        }
         if let Some(validator) = if_none_match {
             request = request.header("If-None-Match", validator);
         }

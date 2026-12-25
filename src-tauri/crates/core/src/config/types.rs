@@ -318,11 +318,13 @@ pub struct MapDebugConfig {
     pub log_hit_detection: bool,
 }
 
-/// Per-provider cache override
+/// Per-provider cache override, for a built-in provider (a custom one carries
+/// its own `cache_ttl_days`).
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ProviderCacheConfig {
-    /// Retention TTL for this provider's tiles, in days. Falls back to the
-    /// global `tile_ttl_days` when unset.
+    /// Retention TTL for this provider's tiles, in days. A built-in provider
+    /// keeps its tiles as long as its terms allow; this can only lower that
+    /// (see `TileProvider::cache_days`).
     ///
     /// This bounds how long a tile stays on disk. It does NOT extend how long
     /// one may be served as current: that is additionally capped by the
@@ -348,23 +350,14 @@ pub struct CacheConfig {
     /// Maximum cache size in megabytes
     #[serde(default = "default_tile_cache_max_mb")]
     pub tile_cache_max_mb: u32,
-    /// Time-to-live for cached tiles in days
+    /// Retention in days for a custom endpoint's tiles that has no
+    /// `cache_ttl_days` of its own. Built-in providers and presets keep theirs
+    /// as long as their terms allow.
     #[serde(default = "default_tile_ttl_days")]
     pub tile_ttl_days: u32,
-    /// Per-provider cache overrides (providers not listed default to enabled)
+    /// Per-provider cache overrides for built-in providers
     #[serde(default)]
     pub providers: HashMap<String, ProviderCacheConfig>,
-}
-
-impl CacheConfig {
-    /// Per-provider retention TTLs in days, for every provider that overrides
-    /// the global one. Providers absent from the map use `tile_ttl_days`.
-    pub fn provider_ttl_days(&self) -> HashMap<String, u32> {
-        self.providers
-            .iter()
-            .filter_map(|(name, cfg)| cfg.ttl_days.map(|days| (name.clone(), days)))
-            .collect()
-    }
 }
 
 fn default_tile_cache_enabled() -> bool {

@@ -56,6 +56,9 @@ const EXTRA_TOGGLES: &[&str] = &["action.toggle.geometryMode"];
 #[test]
 fn every_tile_provider_has_consumption_events() {
     let custom = vec![crate::config::CustomTileProviderConfig {
+        preset: None,
+        cache_enabled: true,
+        cache_ttl_days: None,
         id: "custom-user-data".to_string(),
         name: "Somebody's imagery".to_string(),
         url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),

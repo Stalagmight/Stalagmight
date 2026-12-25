@@ -26,6 +26,11 @@
 //! The separate "Powered by Esri" notice is carried here too, but only so the
 //! frontend can fetch both in one call - that one is allowed to live behind a
 //! menu or button, and the app credits it in the About dialog.
+//!
+//! TomTom asks the same of its credit (terms cl. 17.3: read it from the
+//! Copyright API), so for TomTom imagery the live text is the caption endpoint's
+//! `copyrightsCaption`, read with the key in its header, plus the imagery
+//! supplier's credit the caption leaves out (`ImageryService::caption_suffix`).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -104,11 +109,14 @@ pub struct TileAttribution {
 }
 
 /// Service-metadata response. ArcGIS returns a large document; the only field
-/// that matters here is the copyright line.
+/// that matters here is the copyright line. A TomTom caption carries it as
+/// `copyrightsCaption`.
 #[derive(Deserialize)]
 struct ServiceInfo {
     #[serde(rename = "copyrightText")]
     copyright_text: Option<String>,
+    #[serde(rename = "copyrightsCaption")]
+    copyrights_caption: Option<String>,
 }
 
 /// What the cache remembers about one provider.
@@ -125,8 +133,9 @@ fn cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Read `copyrightText` from a provider's service-metadata endpoint.
-fn fetch_copyright_text(url: &str) -> Result<String, String> {
+/// Read the credit from a provider's service-metadata or caption endpoint,
+/// sending `key_header` (name, key) with the request when given.
+fn fetch_copyright_text(url: &str, key_header: Option<(&str, &str)>) -> Result<String, String> {
     tracing::debug!(url = %url, "Fetching tile attribution");
 
     let agent = ureq::Agent::config_builder()
@@ -134,8 +143,11 @@ fn fetch_copyright_text(url: &str) -> Result<String, String> {
         .build()
         .new_agent();
 
-    let response = agent
-        .get(url)
+    let mut request = agent.get(url);
+    if let Some((header, key)) = key_header {
+        request = request.header(header, key);
+    }
+    let response = request
         .call()
         .map_err(|e| format!("Attribution network error: {e}"))?;
 
@@ -161,6 +173,7 @@ fn parse_copyright_text(body: &[u8]) -> Result<String, String> {
     // `primarySourceName` then puts on the collapsed chip.
     let cleaned: String = info
         .copyright_text
+        .or(info.copyrights_caption)
         .unwrap_or_default()
         .chars()
         .map(|c| if is_display_hostile(c) { ' ' } else { c })
@@ -225,9 +238,24 @@ pub fn get_attribution(provider: &TileProvider) -> TileAttribution {
         logo: provider.attribution_logo.clone(),
     };
 
-    let Some(url) = provider.service_info_url.as_ref() else {
+    // A provider that cannot draw imagery needs no credit refreshed, and a
+    // keyed caption request without the key would only be refused.
+    if !provider.available() {
+        return fallback(None);
+    }
+    let caption = provider.service.and_then(|s| s.caption_url);
+    let Some(url) = caption.or(provider.service_info_url.as_deref()) else {
         return fallback(None);
     };
+    // The caption is read with the tile key, and only from the tile endpoint's
+    // own origin: a key given for one host is not handed to another.
+    let key_header = provider
+        .key_header_value()
+        .filter(|_| caption.is_some() && same_origin(url, &provider.url_template));
+    let suffix = caption
+        .and(provider.service.and_then(|s| s.caption_suffix))
+        .unwrap_or_default();
+    let fallback = |live_text: Option<String>| fallback(live_text.map(|text| text + suffix));
 
     // Keyed by provider AND endpoint: a custom provider keeps its id while the
     // user edits it, and the old endpoint's answer must not outlive the edit.
@@ -255,7 +283,7 @@ pub fn get_attribution(provider: &TileProvider) -> TileAttribution {
         }
     }
 
-    match fetch_copyright_text(url) {
+    match fetch_copyright_text(url, key_header) {
         Ok(text) => {
             if let Ok(mut guard) = cache().lock() {
                 guard.insert(
@@ -288,10 +316,47 @@ pub fn get_attribution(provider: &TileProvider) -> TileAttribution {
     }
 }
 
+/// `true` when `a` and `b` have the same `scheme://host`.
+fn same_origin(a: &str, b: &str) -> bool {
+    let origin = |url: &str| {
+        let (scheme, rest) = url.split_once("://")?;
+        let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+        Some((scheme.to_ascii_lowercase(), host.to_ascii_lowercase()))
+    };
+    origin(a).is_some() && origin(a) == origin(b)
+}
+
 #[cfg(test)]
 #[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_a_tomtom_caption() {
+        let body =
+            br#"{"formatVersion":"0.0.1","copyrightsCaption":"\u00a9TomTom, \u00a9OpenStreetMap"}"#;
+        assert_eq!(
+            parse_copyright_text(body).unwrap(),
+            "\u{a9}TomTom, \u{a9}OpenStreetMap"
+        );
+    }
+
+    #[test]
+    fn same_origin_compares_scheme_and_host_only() {
+        assert!(same_origin(
+            "https://api.tomtom.com/maps/orbis/copyrights/caption?apiVersion=2",
+            "https://API.tomtom.com/maps/orbis/display/satellite/tile/{z}/{x}/{y}"
+        ));
+        assert!(!same_origin(
+            "https://api.tomtom.com/caption",
+            "http://api.tomtom.com/tile"
+        ));
+        assert!(!same_origin(
+            "https://caption.example.com/",
+            "https://api.tomtom.com/tile"
+        ));
+        assert!(!same_origin("not a url", "not a url"));
+    }
 
     #[test]
     fn parses_copyright_text() {
@@ -356,6 +421,9 @@ mod tests {
     fn a_custom_provider_is_credited_with_its_own_text() {
         let provider =
             crate::tile_providers::from_custom(&crate::config::CustomTileProviderConfig {
+                preset: None,
+                cache_enabled: true,
+                cache_ttl_days: None,
                 id: "custom-a".to_string(),
                 name: "Imagery".to_string(),
                 url_template: "https://t.example.com/{z}/{x}/{y}".to_string(),

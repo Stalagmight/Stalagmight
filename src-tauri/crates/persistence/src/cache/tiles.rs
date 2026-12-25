@@ -832,9 +832,9 @@ impl TileCache {
         // A header-bound provider's tile is kept only for a period the response
         // grants: `no-cache` (and a spent `max-age`) grants none, and with no
         // stale copy ever served there is nothing to keep it for.
-        let grant = policy
-            .granted_seconds()
-            .filter(|&seconds| !self.is_header_bound(provider) || (seconds > 0 && !policy.no_cache));
+        let grant = policy.granted_seconds().filter(|&seconds| {
+            !self.is_header_bound(provider) || (seconds > 0 && !policy.no_cache)
+        });
         let Some(max_age) = grant else {
             let dropped = self.conn.execute(
                 "DELETE FROM tiles WHERE provider = ?1 AND z = ?2 AND y = ?3 AND x = ?4",
@@ -2353,8 +2353,14 @@ mod tests {
             .conn
             .execute("UPDATE tiles SET expires_at = ?1", params![an_hour_ago])
             .unwrap();
-        assert!(cache.get_stale("tomtom", 1, 0, 0).is_none(), "nothing to revalidate from");
-        assert!(!cache.has_stale_tile("tomtom", 1, 0, 0), "nothing to fall back on");
+        assert!(
+            cache.get_stale("tomtom", 1, 0, 0).is_none(),
+            "nothing to revalidate from"
+        );
+        assert!(
+            !cache.has_stale_tile("tomtom", 1, 0, 0),
+            "nothing to fall back on"
+        );
         assert!(cache.get_stale("mapbox", 1, 0, 0).is_some());
 
         cache.purge_retired().unwrap();
@@ -2376,15 +2382,37 @@ mod tests {
         cache.set_header_bound_providers(&HashSet::from(["custom-a".to_string()]));
         let no_cache = parse_cache_control("no-cache");
         cache
-            .put("custom-a@0badf00d", 1, 0, 0, b"a", "image/jpeg", no_cache, None)
+            .put(
+                "custom-a@0badf00d",
+                1,
+                0,
+                0,
+                b"a",
+                "image/jpeg",
+                no_cache,
+                None,
+            )
             .unwrap();
         cache
             .put("other", 1, 0, 0, b"a", "image/jpeg", no_cache, None)
             .unwrap();
-        assert_eq!(cache.get_stats().tile_count, 1, "only the provider that may keep it");
+        assert_eq!(
+            cache.get_stats().tile_count,
+            1,
+            "only the provider that may keep it"
+        );
         let fresh = parse_cache_control("max-age=7776000");
         cache
-            .put("custom-a@0badf00d", 1, 0, 0, b"a", "image/jpeg", fresh, None)
+            .put(
+                "custom-a@0badf00d",
+                1,
+                0,
+                0,
+                b"a",
+                "image/jpeg",
+                fresh,
+                None,
+            )
             .unwrap();
         assert!(cache.get("custom-a@0badf00d", 1, 0, 0).is_some());
     }

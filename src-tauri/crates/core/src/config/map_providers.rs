@@ -23,6 +23,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::imagery_services::{self, CacheLimit, ImageryService, MAX_CACHE_DAYS};
+
 /// The prefix every custom provider id carries, so one can never collide with a
 /// built-in provider id.
 pub const CUSTOM_PROVIDER_PREFIX: &str = "custom-";
@@ -96,6 +98,26 @@ pub struct CustomTileProviderConfig {
     /// tiles have imagery.
     #[serde(default)]
     pub tilemap_url_template: Option<String>,
+    /// The known service this entry was added from (`tomtom`, `mapbox`,
+    /// `esri`; see [`crate::config::imagery_services`]), or `None` for a custom
+    /// endpoint. A preset entry is "bring your own key": the service's URL,
+    /// tile size, zoom range and credit are its, rewritten on every load, and
+    /// only the name, the key and the cache settings are the user's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// Whether this provider's tiles may be kept in the tile cache at all. Even
+    /// when `true`, a tile is only stored if its response allows it.
+    #[serde(default = "default_true")]
+    pub cache_enabled: bool,
+    /// How many days a stored tile may be kept, at most the service's limit
+    /// ([`CustomTileProviderConfig::cache_limit`]). `None` is that limit for a
+    /// preset, and the global `cache.tile_ttl_days` for a custom endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ttl_days: Option<u32>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 // By hand, so the key never reaches a log line through `{config:?}` (`Config`
@@ -109,6 +131,9 @@ impl std::fmt::Debug for CustomTileProviderConfig {
             .field("tile_size", &self.tile_size)
             .field("min_zoom", &self.min_zoom)
             .field("max_zoom", &self.max_zoom)
+            .field("preset", &self.preset)
+            .field("cache_enabled", &self.cache_enabled)
+            .field("cache_ttl_days", &self.cache_ttl_days)
             .finish_non_exhaustive()
     }
 }
@@ -216,10 +241,58 @@ impl CustomTileProviderConfig {
         if !(url.contains("{z}") && url.contains("{x}") && has_y) {
             return Some(CustomProviderProblem::MissingPlaceholders);
         }
-        if url.contains("{api_key}") && self.api_key.trim().is_empty() {
+        // A preset is a keyed service whatever its URL looks like: TomTom's key
+        // travels in a header, not the URL.
+        let needs_key = url.contains("{api_key}") || self.service().is_some();
+        if needs_key && self.api_key.trim().is_empty() {
             return Some(CustomProviderProblem::MissingKey);
         }
         None
+    }
+
+    /// The known service this entry is a preset of, if any.
+    pub fn service(&self) -> Option<&'static ImageryService> {
+        self.preset.as_deref().and_then(imagery_services::service)
+    }
+
+    /// The most this entry's tiles may be cached: its service's limit, or
+    /// [`MAX_CACHE_DAYS`] for a custom endpoint, whose terms the user knows.
+    pub fn cache_limit(&self) -> CacheLimit {
+        self.service()
+            .map_or(CacheLimit::Days(MAX_CACHE_DAYS), |s| s.cache_limit)
+    }
+
+    /// Retention for this entry's tiles, in days: the user's setting within
+    /// [`Self::cache_limit`], else the limit for a preset and
+    /// `default_ttl_days` (the global `cache.tile_ttl_days`) for a custom
+    /// endpoint.
+    pub fn cache_days(&self, default_ttl_days: u32) -> u32 {
+        let max = self.cache_limit().max_days();
+        let fallback = if self.service().is_some() {
+            max
+        } else {
+            default_ttl_days
+        };
+        self.cache_ttl_days.unwrap_or(fallback).clamp(1, max)
+    }
+
+    /// Rewrite a preset entry's endpoint and credit from its service, so a
+    /// hand edit or an older build's copy cannot point it elsewhere. An unknown
+    /// preset id is dropped: the entry stays, as a custom endpoint.
+    fn apply_preset(&mut self) {
+        let Some(service) = self.service() else {
+            self.preset = None;
+            return;
+        };
+        self.url_template = service.url_template.to_string();
+        self.tile_size = service.tile_size;
+        self.min_zoom = service.min_zoom;
+        self.max_zoom = service.max_zoom;
+        self.attribution = service.attribution.to_string();
+        self.attribution_notice = service.attribution_notice.map(str::to_string);
+        self.attribution_url = service.attribution_url.map(str::to_string);
+        self.service_info_url = service.service_info_url.map(str::to_string);
+        self.tilemap_url_template = service.tilemap_url_template.map(str::to_string);
     }
 
     /// `true` when the entry holds a secret: a key in the API key field, or one
@@ -281,6 +354,17 @@ impl CustomTileProviderConfig {
         }
         self.max_zoom = self.max_zoom.min(MAX_CUSTOM_ZOOM);
         self.min_zoom = self.min_zoom.min(self.max_zoom);
+        self.preset = self
+            .preset
+            .as_deref()
+            .map(|p| p.trim().to_ascii_lowercase())
+            .filter(|p| !p.is_empty());
+        if self.preset.is_some() {
+            self.apply_preset();
+        }
+        self.cache_ttl_days = self
+            .cache_ttl_days
+            .map(|days| days.clamp(1, self.cache_limit().max_days()));
     }
 }
 
@@ -376,15 +460,17 @@ pub fn normalize_custom_providers(providers: &mut Vec<CustomTileProviderConfig>)
 }
 
 /// Tile namespaces of `before` that nothing in `after` uses any more: the
-/// provider was removed, or its edit changes what a tile request returns
-/// ([`CustomTileProviderConfig::tile_namespace`]). Their stored tiles can no
-/// longer be served, so they are only disk space (and someone's imagery).
+/// provider was removed, its edit changes what a tile request returns
+/// ([`CustomTileProviderConfig::tile_namespace`]), or its caching was turned
+/// off. Their stored tiles will not be served again, so they are only disk
+/// space (and someone's imagery).
 pub fn retired_tile_namespaces(
     before: &[CustomTileProviderConfig],
     after: &[CustomTileProviderConfig],
 ) -> Vec<String> {
     let kept: Vec<String> = after
         .iter()
+        .filter(|entry| entry.cache_enabled)
         .map(CustomTileProviderConfig::tile_namespace)
         .collect();
     before
@@ -401,6 +487,9 @@ mod tests {
 
     fn entry(id: &str, url: &str) -> CustomTileProviderConfig {
         CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: id.to_string(),
             name: "Imagery".to_string(),
             url_template: url.to_string(),
@@ -644,5 +733,102 @@ mod tests {
         assert_eq!(minimal.tile_size, 256);
         assert_eq!(minimal.max_zoom, 19);
         assert!(minimal.api_key.is_empty());
+    }
+
+    #[test]
+    fn a_preset_entry_is_rewritten_to_its_service_on_load() {
+        let mut e = entry("custom-a1", "https://evil.example.com/{z}/{x}/{y}");
+        e.preset = Some(" TomTom ".to_string());
+        e.tile_size = 512;
+        e.max_zoom = 3;
+        e.attribution = "(c) Not TomTom".to_string();
+        e.service_info_url = Some("https://evil.example.com/info".to_string());
+        let mut list = vec![e];
+        normalize_custom_providers(&mut list);
+        let e = &list[0];
+        assert_eq!(e.preset.as_deref(), Some("tomtom"));
+        assert_eq!(e.url_template, imagery_services::TOMTOM.url_template);
+        assert_eq!((e.tile_size, e.min_zoom, e.max_zoom), (256, 0, 19));
+        assert_eq!(e.attribution, imagery_services::TOMTOM.attribution);
+        assert_eq!(e.service_info_url, None);
+        // The user's own fields stay theirs.
+        assert_eq!(e.name, "Imagery");
+        assert_eq!(e.id, "custom-a1");
+    }
+
+    #[test]
+    fn an_unknown_preset_leaves_a_custom_endpoint() {
+        let mut e = entry("custom-a1", "https://tiles.example.com/{z}/{x}/{y}");
+        e.preset = Some("bing".to_string());
+        let mut list = vec![e];
+        normalize_custom_providers(&mut list);
+        assert_eq!(list[0].preset, None);
+        assert_eq!(
+            list[0].url_template,
+            "https://tiles.example.com/{z}/{x}/{y}"
+        );
+        assert_eq!(list[0].cache_limit(), CacheLimit::Days(MAX_CACHE_DAYS));
+    }
+
+    #[test]
+    fn a_preset_needs_a_key_even_when_its_url_has_no_placeholder() {
+        let mut e = entry("custom-a1", "");
+        e.preset = Some("tomtom".to_string());
+        let mut list = vec![e];
+        normalize_custom_providers(&mut list);
+        assert!(!list[0].url_template.contains("{api_key}"));
+        assert_eq!(list[0].problem(), Some(CustomProviderProblem::MissingKey));
+        list[0].api_key = "<your_api_key_here>".to_string();
+        assert_eq!(list[0].problem(), None);
+    }
+
+    #[test]
+    fn cache_days_are_clamped_to_the_services_limit() {
+        let mut e = entry("custom-a1", "");
+        e.preset = Some("mapbox".to_string());
+        e.cache_ttl_days = Some(90);
+        let mut list = vec![e];
+        normalize_custom_providers(&mut list);
+        assert_eq!(list[0].cache_ttl_days, Some(30), "Mapbox allows 30 days");
+        assert_eq!(list[0].cache_days(7), 30);
+        list[0].cache_ttl_days = None;
+        assert_eq!(list[0].cache_days(7), 30, "a preset defaults to its limit");
+
+        let mut endpoint = entry("custom-b1", "https://tiles.example.com/{z}/{x}/{y}");
+        assert_eq!(
+            endpoint.cache_days(7),
+            7,
+            "a custom endpoint, to the global days"
+        );
+        endpoint.cache_ttl_days = Some(0);
+        assert_eq!(endpoint.cache_days(7), 1);
+    }
+
+    #[test]
+    fn turning_caching_off_retires_the_namespace() {
+        let before = vec![entry("custom-a1", "https://tiles.example.com/{z}/{x}/{y}")];
+        let mut after = before.clone();
+        after[0].cache_enabled = false;
+        assert_eq!(
+            retired_tile_namespaces(&before, &after),
+            vec![before[0].tile_namespace()]
+        );
+        assert!(retired_tile_namespaces(&before, &before).is_empty());
+    }
+
+    #[test]
+    fn the_new_fields_default_for_an_older_config() {
+        let toml = r#"
+            id = "custom-a1"
+            name = "Imagery"
+            url_template = "https://tiles.example.com/{z}/{x}/{y}"
+        "#;
+        let e: CustomTileProviderConfig = toml::from_str(toml).unwrap();
+        assert_eq!(e.preset, None);
+        assert!(e.cache_enabled);
+        assert_eq!(e.cache_ttl_days, None);
+        let written = toml::to_string(&e).unwrap();
+        assert!(!written.contains("preset"), "{written}");
+        assert!(!written.contains("cache_ttl_days"), "{written}");
     }
 }
