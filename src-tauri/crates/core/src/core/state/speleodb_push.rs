@@ -346,10 +346,11 @@ impl AppState {
                 let released = self
                     .speleodb_handle_auth(
                         Endpoint::Release,
+                        (&endpoint, &token),
                         super::speleodb_lock_release::release_if_held_by_us(
                             &super::speleodb_lock_release::LockReleaseParams {
-                                endpoint,
-                                token,
+                                endpoint: endpoint.clone(),
+                                token: token.clone(),
                                 email,
                                 insecure_http,
                                 project_id: link.project_id.clone(),
@@ -732,6 +733,7 @@ impl AppState {
         // No GetRevisions endpoint exists; reuse GetProject for the auth/error map.
         let history = self.speleodb_handle_auth(
             Endpoint::GetProject,
+            (endpoint, token),
             client::get_revisions(endpoint, token, insecure_http, project_id),
         )?;
         let tip = sync::tip_of(&history.commits).map(str::to_owned);
@@ -1039,6 +1041,7 @@ impl AppState {
         );
         let result = self.speleodb_handle_auth(
             Endpoint::UploadStalx,
+            (endpoint, token),
             client::upload_stalx(
                 endpoint,
                 token,

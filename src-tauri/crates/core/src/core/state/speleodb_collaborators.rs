@@ -19,9 +19,18 @@ const CACHE_TTL: Duration = Duration::from_mins(10);
 /// Most listings kept in memory at once (one per project actually asked about).
 const CACHE_CAPACITY: usize = 32;
 
-/// `(endpoint, account email, project id)`: an account switch or another
-/// server never sees a listing it did not fetch.
+/// `(server, account email, project id)`, the first two normalized as the
+/// credential layer compares them: an account switch or another server never
+/// sees a listing it did not fetch, and one account never has two.
 type CacheKey = (String, String, String);
+
+fn cache_key(endpoint: &str, email: &str, project_id: &str) -> CacheKey {
+    (
+        crate::speleodb::auth::normalize_endpoint(endpoint),
+        email.trim().to_lowercase(),
+        project_id.to_owned(),
+    )
+}
 
 /// The fetched listings, with when each was fetched.
 pub(crate) type CollaboratorCache = HashMap<CacheKey, (Instant, Vec<SpeleoCollaborator>)>;
@@ -33,9 +42,26 @@ impl AppState {
         (at.elapsed() < CACHE_TTL).then(|| list.clone())
     }
 
-    fn remember_collaborators(&self, key: CacheKey, list: &[SpeleoCollaborator]) {
+    /// Keep `list` for the account that fetched it, if it is still the one signed
+    /// in; `false` when it is not (signed out, switched, another server) and
+    /// nothing was kept (#840 S6). Checked and stored under the session lock:
+    /// every change of account moves the session first and drops the cache after,
+    /// so a listing stored here is either still the live account's or dropped by
+    /// the change that follows.
+    fn remember_collaborators(&self, key: CacheKey, list: &[SpeleoCollaborator]) -> bool {
+        self.speleodb_ensure_rehydrated();
+        let Ok(session) = self.speleodb_session_lock() else {
+            return false;
+        };
+        let live = match (session.endpoint.as_deref(), session.email.as_deref()) {
+            (Some(endpoint), Some(email)) => cache_key(endpoint, email, &key.2),
+            _ => return false,
+        };
+        if live != key {
+            return false;
+        }
         let Ok(mut guard) = self.speleodb_collaborators.lock() else {
-            return;
+            return true;
         };
         guard.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
         if guard.len() >= CACHE_CAPACITY {
@@ -48,9 +74,20 @@ impl AppState {
             }
         }
         guard.insert(key, (Instant::now(), list.to_vec()));
+        true
     }
 
-    /// Forget every cached listing (sign-out, a dropped token).
+    /// After a sign-in as `(endpoint, email)`: forget what any other account
+    /// fetched. The same account signing in again keeps its listings.
+    pub(super) fn keep_only_collaborators_of(&self, endpoint: &str, email: &str) {
+        let (server, account, _) = cache_key(endpoint, email, "");
+        if let Ok(mut guard) = self.speleodb_collaborators.lock() {
+            guard.retain(|(s, a, _), _| *s == server && *a == account);
+        }
+    }
+
+    /// Forget every cached listing (sign-out, a dropped token, another server or
+    /// credentials read from the settings file).
     pub(super) fn clear_collaborator_cache(&self) {
         if let Ok(mut guard) = self.speleodb_collaborators.lock() {
             guard.clear();
@@ -76,13 +113,14 @@ impl AppState {
     ) -> Result<Vec<SpeleoCollaborator>, SpeleoErrorDto> {
         validate_project_id(&project_id).map_err(local_dto)?;
         let (endpoint, token, me) = self.speleodb_active_account().map_err(local_dto)?;
-        let key = (endpoint.clone(), me.to_lowercase(), project_id.clone());
+        let key = cache_key(&endpoint, &me, &project_id);
         if let Some(list) = self.cached_collaborators(&key) {
             return Ok(list);
         }
         let insecure_http = self.speleodb_insecure_http();
         let listed = self.speleodb_handle_auth(
             Endpoint::GetProject,
+            (&endpoint, &token),
             client::list_project_collaborators(&endpoint, &token, insecure_http, &project_id),
         );
         let rows = match listed {
@@ -105,7 +143,9 @@ impl AppState {
                 level: String::new(),
             });
         }
-        self.remember_collaborators(key, &list);
+        if !self.remember_collaborators(key, &list) {
+            return Err(local_dto(SpeleoDbError::SessionMoved));
+        }
         Ok(list)
     }
 }

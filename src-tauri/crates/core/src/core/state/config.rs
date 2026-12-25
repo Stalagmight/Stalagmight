@@ -315,6 +315,7 @@ impl AppState {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .forget();
+            self.clear_collaborator_cache();
         }
 
         // Sync tile cache if cache setting changed
@@ -441,6 +442,7 @@ impl AppState {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .reload_credentials();
+                self.clear_collaborator_cache();
             }
         }
 

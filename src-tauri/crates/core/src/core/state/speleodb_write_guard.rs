@@ -42,6 +42,7 @@ impl AppState {
         let project = self
             .speleodb_handle_auth(
                 Endpoint::GetProject,
+                (&endpoint, &token),
                 client::get_project(
                     &endpoint,
                     &token,
