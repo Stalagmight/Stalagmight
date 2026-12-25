@@ -102,28 +102,37 @@ pnpm typecheck:agent                                               # agent-harne
 pnpm typecheck:playwright                                          # Playwright specs + IPC mock (a CI gate)
 pnpm test:mock-contract                                            # IPC mock <-> Rust command contract (a CI gate)
 pnpm exec vitest run                                               # vitest unit + component (plain "pnpm test" watches and never exits)
-pnpm test:ui                                                       # Playwright (needs a display)
+pnpm test:ui                                                       # Playwright (needs a display; run relevant specs)
 pnpm lint:e2e-parallel                                             # Playwright parallel-safety (a CI gate)
 pnpm lint:pw-timing:test                                           # Playwright timing-reporter fixtures (a CI gate)
-pnpm lint:rust-file-size                                           # Rust file-size ratchet (a CI gate)
-pnpm lint:ts-file-size                                             # TS file-size ratchet (a CI gate)
+pnpm lint:rust-file-size:test && pnpm lint:rust-file-size          # Rust file-size ratchet + fixtures (a CI gate)
+pnpm lint:ts-file-size:test && pnpm lint:ts-file-size              # TS file-size ratchet + fixtures (a CI gate)
 pnpm lint:test-ids:test && pnpm lint:test-ids                      # interactive UI test-ID contract (a CI gate)
 pnpm lint:readonly-gates:test && pnpm lint:readonly-gates          # read-only gating tripwire (a CI gate)
-pnpm lint:private-leaks                                            # no internal/personal refs in the public tree (a CI gate)
+pnpm lint:private-leaks:test && pnpm lint:private-leaks            # no internal/personal refs in the public tree + fixtures (a CI gate)
 pnpm lint:no-em-dash:test && pnpm lint:no-em-dash                  # ASCII hyphens only, no Unicode dashes (a CI gate)
 pnpm lint:third-party:test && pnpm lint:third-party                # third-party attribution bundle is current (a CI gate)
+pnpm lint:updater-pubkey:test && pnpm lint:updater-pubkey          # updater pubkey/endpoint guard + fixtures (a CI gate)
+pnpm gen:updater-manifest:test                                     # updater manifest generator fixtures (a CI gate)
 cargo fmt --manifest-path src-tauri/Cargo.toml --check             # Rust formatting (root package)
 for m in src-tauri/crates/*/Cargo.toml; do cargo fmt --manifest-path "$m" --check; done   # every workspace member
 TELEMETRY_ENDPOINT=http://localhost/dummy \
   cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --features telemetry --all-targets   # deny-level lints
 TELEMETRY_ENDPOINT=http://localhost/dummy \
   cargo test --manifest-path src-tauri/Cargo.toml --workspace --features telemetry       # Rust tests
+git diff --exit-code src-tauri/bindings && test -z "$(git ls-files --others --exclude-standard src-tauri/bindings)"  # ts-rs bindings stay clean
+for v in compass_data igrf; do cargo test --locked --manifest-path src-tauri/vendor/$v/Cargo.toml; done  # workspace-excluded vendored crates
 ```
 
 (The dummy `TELEMETRY_ENDPOINT` just satisfies `build.rs` under the `telemetry`
 feature - it sends nothing.) `--workspace` is required: without it only the app
 package runs and the member crates under `src-tauri/crates/` are skipped
-entirely. For fast iteration on one crate use `-p`, e.g.
+entirely. Both excluded vendored crates (`compass_data` and `igrf`) have their
+own `Cargo.lock` and must be tested separately with `--locked`. CI also runs
+`./scripts/test-release.sh`, the bundled-SQLite compile-options test, a
+release-profile `cargo check`, and `cargo package --no-verify` for
+`stalx-reader` and its internal crates (see [docs/TESTING.md](docs/TESTING.md)).
+For fast iteration on one crate use `-p`, e.g.
 `cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-core --lib fuzz_undo`.
 On Windows, run the Rust tests via
 `./scripts/test.ps1`. The Pre-Push Checklist in [`AGENTS.md`](AGENTS.md) is the

@@ -162,17 +162,20 @@ So a consumer may key a shot on `<UUID>` alone, within one document and across
 re-exports.
 
 The importer reads the element back (#423): a `<UUID>`/`<UU>` on a `<SurveyData>`
-row becomes that shot's identity verbatim, so an Ariane-authored file that leaves
-and returns keeps the same per-shot ids instead of getting a fresh set. The value
-is not validated or coerced into a canonical v4 - coercing would recreate exactly
-the identity churn the carry exists to prevent - so `Shot::uuid` is no longer
-guaranteed to be a v4 we minted. Two consequences follow: an empty element means
-"no identity" and gets a fresh mint, and a non-v4 value is dropped from the
-SpeleoDB sidecar by `speleodb_uuid`, costing that shot its GeoJSON feature id in
-the server preview (Ariane writes v4s, so this bites only hand-edited or
-third-party files). A file that repeats a `<UUID>` inside one line is
-repaired, not rejected: `Line::new` keeps the FIRST occurrence and mints a
-fresh id for the rest, restoring the in-line uniqueness `resolve_key` needs.
+row becomes that shot's identity verbatim when it passes `claim_uuid` in
+`core/state/import_funnel.rs`, so an Ariane-authored file that leaves and
+returns keeps the same per-shot ids instead of getting a fresh set. The value
+is not coerced into a canonical v4 - coercing would recreate exactly the
+identity churn the carry exists to prevent - so `Shot::uuid` is no longer
+guaranteed to be a v4 we minted. Several bounds and deduplication rules apply:
+an empty element or one longer than `MAX_SHOT_UUID_CHARS` (**128 characters**,
+`models/src/survey/types.rs`) is rejected as unusable and gets a fresh mint; a
+non-v4 value is dropped from the SpeleoDB sidecar by `speleodb_uuid`, costing
+that shot its GeoJSON feature id in the server preview (Ariane writes v4s, so
+this bites only hand-edited or third-party files); a `<UUID>` repeated within
+one line keeps only its FIRST occurrence and mints a fresh id for later repeats;
+and a `<UUID>` already held by another line in the project is re-minted
+(`reminted_shot_uuid_avoiding`) so shot uuids stay project-unique.
 
 Ariane 26.3.0's own Save fills any row missing `<UUID>` with a fresh v4
 (verified 2026-07-31), so the synthesized-shot gaps above do not survive a

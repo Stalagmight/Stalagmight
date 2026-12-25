@@ -262,70 +262,68 @@ lines in the file - is refused where line ids are MINTED (#555), which is
 the only place that can see both the file and what the project has already
 spent:
 
-- **`core/state/command_import.rs` `execute_import_lines_inner`** - the batch
-  door every importer funnels through (Ariane TML/TMLU, Compass, Walls, GPX, the
-  MNemo DMP wizard). Before any mutation it compares the configs it was handed
-  against `Project::next_line_id` and refuses the WHOLE import if the sum
-  crosses the limit, naming the file's line count, the ids already spent and
-  the limit. Nothing is created, so there is no partial import to roll back.
-- **`core/state/command_line.rs` `create_line`** - the per-line door
-  (in-app line creation, and each line of an import). Refuses when
-  `next_line_id` is already past `MAX_LINE_ID`, alongside the existing
-  max-shots-per-line check.
-- **`core/state/project_merge.rs` `merge_projects`** - refuses before appending
-  anything when the sources hold more lines between them than one project can
-  address; no output file is written.
-- **`core/state/command_delete_split.rs`** `execute_delete_shot_and_split` and
-  `execute_delete_shot_range_split` - a delete that splits a line mints
-  line B through `Project::add_line` directly, bypassing `create_line`,
-  so both carry the same refusal with their other pre-checks. It has to sit
-  there and not at the mint: by then line A has been truncated (and, on the
-  range path, connectivity rewritten), so the shots line B is supposed to
-  carry are already gone.
+- **`core/state/import_funnel.rs` (`check_line_budget` and `check_new_line`)** -
+  the batch and per-line import door every importer funnels through (Ariane
+  TML/TMLU, Compass, Walls, GPX, the MNemo DMP wizard). Before any mutation,
+  `check_line_budget` compares the incoming line count against
+  `Project::next_line_id` and refuses the WHOLE import if the sum crosses the
+  limit, naming the file's line count, the ids already spent and the limit.
+  Nothing is created, so there is no partial import to roll back.
+- **`models/src/survey/edit/lines.rs` (`Project::add_line`)** - the graph-level
+  line-creation door (used by in-app line creation). Refuses when
+  `next_line_id` is already past `MAX_LINE_ID`, alongside the max-shots-per-line
+  check.
+- **`core/state/project_merge.rs` (`merge_projects`)** - refuses before
+  appending anything when the sources hold more lines between them than one
+  project can address; no output file is written.
+- **`models/src/survey/edit/ranges.rs` (`split_line_budget_refusal`)** - checked
+  before `split_out_range` when deleting a shot or range splits a line into two
+  (or splitting a line in place), refusing before line A is mutated when no
+  line id remains to mint line B.
 
 What each encode site does past the boundary, for the cases that come off disk
 rather than through those doors:
 
 | Site | Behaviour past 42_949 lines |
 |------|-------------------------------|
-| `legacy/src/models/line.rs` `Line::new` (`next_shot_id`, the frozen 0.6.0 reader) | unchecked multiply - panics in debug, wraps in release. Unreachable from disk since #557: the frozen open refuses first |
-| `core/state/project_io.rs` (uuid index, twice) | unchecked multiply - same |
+| `models/src/survey/validate.rs` (`Project::validate`) | refuses `line.id > MAX_LINE_ID` (`IdOutOfRange`) and `shots.len() > MAX_SHOTS_PER_LINE` (`TooManyShots`) on every edit, load, and save |
+| `models/src/survey/types.rs` (`Line::assign_session_shot_ids` / `mint_shot_id`) | saturating (`saturating_mul` / `saturating_add`) as defense in depth |
+| `legacy/src/models/line.rs` `Line::new` (`next_shot_id`, the frozen pre-v2 SQLite reader) | unchecked multiply - panics in debug, wraps in release. Unreachable from disk since #557: the frozen open refuses first |
 | `legacy/src/persistence/sqlite/read.rs` (shot id, `next_shot_id`) | saturating (#427) - no panic, ids alias. The #557 open-refusal vets `sections` rows only, so an orphan `shots` row (a `section_id` with no `sections` row) still reaches this encode and saturates |
 | `legacy/src/persistence/sqlite/read.rs` `unrecognised_shot_kinds` (`shot_id`) | saturating (#557) - it runs its own query, so a shots row can name a `section_id` the open-refusal never vetted |
 | `models/shot.rs` `shot_display_position` | saturating (#413) - display only |
 | `src/utils/ids.ts` `encodeFeatureId` | JS doubles, exact past 2^32 - no wrap. The SoA typed arrays feeding the renderer were widened from `Int32Array` to `Uint32Array` (#555), so the JS side is exact across the full `u32` range, not just the positive half of `i32` |
 
-The load half of the split is closed (#557): opening a `.stalx` that names a
-line id past `MAX_LINE_ID` is refused outright (an O(1) `MAX(id)`
-precheck plus a per-row backstop), with a message naming the offending id and
-the bound - a pre-#556 file, another tool's output, or a hostile author cannot
-reach the unchecked encodes through the open path. The persisted-undo replay
-is bounded at both of its line-construction points: `restore_line`
-(`CreatedLineSnapshot` entries, persisted under the old tag
-`CreatedSectionSnapshot`) refuses an over-bound id, and
-`restore_snapshot_into` - the chokepoint the
-`ProjectSnapshotPair` arm current builds write goes through, where serde
-rebuilds lines without `Line::new` - refuses the whole snapshot. The
-counter rebuild (`next_line_id`) saturates as defense in depth.
-`resolved_warnings` rows whose `section_id` cell does not coerce to a live id
-are dropped-and-counted on read (post-#517, logged) - correct, because
-suppression is keyed by `(line_id, uuid)`, so such a row can never match a
-live shot.
+The load half of the split is closed (#557): opening a legacy SQLite `.stalx`
+that names a line id past `MAX_LINE_ID` is refused outright (an O(1) `MAX(id)`
+precheck plus a per-row backstop), and opening a version 2 `.stalx` checks the
+same bound in `Project::validate` (`models/src/survey/validate.rs`), so a
+pre-#556 file, another tool's output, or a hostile author cannot reach
+out-of-range ids through the open path. Persisted-undo replay is bounded in the
+changeset shape checker (`models/src/survey/changeset/shape.rs`: `line_rules`,
+`side_rules`, and `order_rules` all reject line ids past `MAX_LINE_ID` and shot
+counts past `MAX_SHOTS_PER_LINE`), plus post-step `Project::validate` on
+file-decoded history entries. In the legacy reader, `resolved_warnings` rows
+whose `section_id` cell does not coerce to a live id are dropped-and-counted on
+read (post-#517, logged).
 
-One accepted consequence: a file that genuinely carries over-bound line
-ids is refused, not salvaged - `repair.rs` recovers a project through
-`load_project`, so the salvage path refuses it too. Such a file can only come
-from a foreign writer or corruption (no shipped build could mint past the
-bound without the encode already misbehaving), so refusal-with-receipt beats
-loading data whose shot ids alias.
+Repair and salvage dispatch live in `core/state/project_salvage.rs`
+(`repair_project_file`, `salvage_v2`). A legacy SQLite file that carries
+over-bound line ids is refused by the frozen reader and is not salvaged by
+SQLite repair. A damaged version 2 file goes through `stalx_v2::decode_salvage`,
+which rebuilds a valid project (dropping invalid/out-of-range records) or
+reports why nothing could be rebuilt.
 
-The suffix can collide with a name the file itself declares (a file with both
-`A` and `A (trip 2)`). That is accepted, not disambiguated: nothing in the
-import resolves a line by name - grouping keys on the file's own `<Section>`
-text before any suffix exists, placement and closures key on Ariane ids, and
-`simplify_lone_branch_names` only rewrites `(branch N)` names - so the result is
-two lines sharing a label, exactly as a file declaring one name twice has
-always produced (`a_declared_name_that_collides_with_a_cut_suffix_is_accepted`).
+In the **parser's** `ImportLineConfig` output, a generated `(trip N)` suffix can
+collide with a name the file itself declares (a file with both `A` and
+`A (trip 2)`). That is accepted at parse time, not disambiguated by the parser:
+nothing in the parser resolves a line by name - grouping keys on the file's own
+`<Section>` text before any suffix exists, placement and closures key on Ariane
+ids, and `simplify_lone_branch_names` only rewrites `(branch N)` names
+(`a_declared_name_that_collides_with_a_cut_suffix_is_accepted`). When those
+configs enter the project through the import funnel (`core/state/import_funnel.rs`,
+`claim_line_name`), line names ARE deduplicated (`name (2)`, `name (3)`, ...), so
+the resulting project never keeps two lines with the exact same name.
 
 Measured on a large real-world survey (14 declared names): 17 configs, median 14
 shots - identical to the pre-cut numbers, because no declared Ariane section in it

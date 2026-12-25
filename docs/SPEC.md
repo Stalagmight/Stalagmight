@@ -2671,7 +2671,7 @@ interface UndoHistoryItem {
 point; the recipes have their own `execute_*` methods alongside it, and
 `undo()`/`redo()`/`undo_to()`/`redo_to()` live in
 `src-tauri/crates/core/src/core/state/undo.rs`. Lock ordering
-(`command_lock`, then `project` -> `file` -> `undo_stack` -> `derived`) and the
+(`command_lock`, then `project` -> `file_io_lock` -> `file` -> `undo_stack` -> `derived`) and the
 batch rollback rules are documented in [undo-redo.md](undo-redo.md).
 
 ### 8.6 Transient Operations

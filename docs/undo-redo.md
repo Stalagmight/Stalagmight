@@ -262,12 +262,17 @@ the station with the id and name it had. The station counter goes to
 
 ### Shot ID display positions
 
-Shot IDs are internal and opaque: `line_id * 100_000 + sequence_order`
-(0-indexed) after a load, plain sequential integers before the first save.
+Shot IDs are internal, session-only handles: when a line is built or loaded
+(`Project::push_line` / `Line::assign_session_shot_ids` in
+`models/src/survey/{build,types}.rs`), each shot receives a line-strided ID
+`line_id * FEATURE_ID_STRIDE + index` (0-indexed, `FEATURE_ID_STRIDE = 100_000`)
+even before the first save, and subsequent shot inserts mint the next available
+ID from `line.mint_shot_id()` in that same line-strided space (so inserts after
+deletes advance past earlier slots rather than staying strictly `0..N`).
 `shot_display_position(shot_id, line_id)` in `models/src/shot.rs` converts
-them to 1-indexed display positions for both forms. User-facing text never
-shows the raw id: labels name shots by their stations (`Update shot Main
-Line: 4 → 5`).
+both strided and plain-offset forms to 1-indexed display positions. User-facing
+text never shows the raw id: labels name shots by their stations (`Update shot
+Main Line: 4 → 5`).
 
 ## Hybrid mode for SpeleoDB projects (#303)
 
@@ -376,28 +381,36 @@ and the watermark in one local-only save (`speleodb_after_swap`).
 ## Lock Ordering
 
 `command_lock` is always outermost for edits, undo, redo and the recipes.
-Below it the order is `project` -> `file` -> `undo_stack` -> `derived` (`file`
-took the place the database handle had; `derived` is a leaf). Where more than
-one is held they are taken in that order and nothing holds a later one across
-an earlier one's `lock()`:
+Below it the order is `project` -> `file_io_lock` -> `file` -> `undo_stack` ->
+`derived` (`file` took the place the database handle had; `file_io_lock`
+serializes open-file disk I/O so `file` can be dropped across I/O; `derived` is
+a leaf). Where more than one is held they are taken in that order and nothing
+holds a later one across an earlier one's `lock()`:
 
 - `run_recorded` holds `project` through the mutation, takes `file` to mark it
   dirty and `undo_stack` to push, then drops `project` before the SpeleoDB
   dirty bit (`mark_remote_forward_edit` makes a local-only save, which takes
   `project` itself);
-- `save_with` holds `project`, then `file`, then `undo_stack` for the window
-  it writes;
+- `save_with` holds `project`, then `file_io_lock`, then `file` and
+  `undo_stack` for the window it captures, dropping `file` across encoding and
+  disk I/O while keeping `file_io_lock`;
 - the local-only durable save runs under the `project` guard (so a toggle
   racing an undo can never write the pre-undo body with the post-undo stacks),
-  then takes `file` and `undo_stack`; a caller that already holds `project`
-  uses `persist_local_state_at` / `speleodb_mutate_link_held` instead, because
-  `std::sync::Mutex` is not reentrant;
+  then takes `file_io_lock`, `file`, and `undo_stack`; a caller that already
+  holds `project` uses `persist_local_state_at` / `speleodb_mutate_link_held`
+  instead, because `std::sync::Mutex` is not reentrant;
+- coalesced display-setting persistence (`core/state/display_persist.rs`) skips
+  `project`, `command_lock`, and `undo_stack` entirely: its background worker
+  holds references only to `file_io_lock`, `file`, and its leaf `coord`
+  mutex/condvar, and holds only `file_io_lock` across disk I/O (leaving
+  `project` and `file` unblocked for edits, queries, and further toggles);
 - the derived-view cache is read and written under `project`, and the
   Computed View is solved on a clone outside every lock;
 - the close teardown `close_open_project_locked` runs under its caller's
-  `project` guard, so `delete_project` decides *whether* to close and closes in
-  one acquisition (a concurrent load cannot install a different project
-  between the check and the teardown).
+  `project` guard and acquires `file_io_lock` before flushing pending display
+  settings and clearing `file`, so `delete_project` decides *whether* to close
+  and closes in one acquisition (a concurrent load cannot install a different
+  project between the check and the teardown).
 
 A project load does not take `command_lock`: it commits under one `project`
 acquisition (`commit_opened` / `commit_opened_locked`), and the full load keys
