@@ -139,9 +139,13 @@ describe('DMP wizard: importing a segment dropped on the map', () => {
   });
 
   it('imports through the store, so the project counts as changed', async () => {
+    const markForwardEdit = vi.fn();
+    useSpeleoStore.setState({ markForwardEdit });
     await placing();
     await act(drop);
     expect(useProjectStore.getState().isDirty).toBe(true);
+    // The linked copy too: it has work SpeleoDB has not seen.
+    expect(markForwardEdit).toHaveBeenCalled();
     expect(imports()[0]![1]).toMatchObject({
       fileHash: 'file-hash',
       lineHashes: ['hash_A', 'hash_B'],

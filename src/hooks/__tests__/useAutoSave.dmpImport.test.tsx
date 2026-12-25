@@ -23,6 +23,9 @@ const edit = () => act(() => {
 });
 const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const openWizard = () => act(() => useUIStore.getState().openDialog('dmp-import-new', {}));
+/** The wizard reopening in the middle of its run. */
+const comeBack = () => act(() =>
+  useUIStore.getState().openDialog('dmp-import-new', { savedManualPlacingState: {} }));
 const closeWizard = () => act(() => useUIStore.getState().closeDialog());
 const handOverToMap = () => act(() => {
   useUIStore.getState().startPlacementMode({} as never, 0, undefined, undefined, undefined, 'dmp-import');
@@ -40,7 +43,7 @@ function saveMock() {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  useUIStore.setState({ activeDialog: null, dialogData: {}, placementMode: null });
+  useUIStore.setState({ activeDialog: null, dialogData: {}, placementMode: null, returningDialogs: [] });
   useProjectStore.setState({
     project: { file_path: '/cave.stalx' },
     config: { general: { auto_save: true, auto_save_interval_seconds: 2 } },
@@ -52,7 +55,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  useUIStore.setState({ activeDialog: null, dialogData: {}, placementMode: null });
+  useUIStore.setState({ activeDialog: null, dialogData: {}, placementMode: null, returningDialogs: [] });
   useProjectStore.setState({ project: null, config: null, isDirty: false } as never);
 });
 
@@ -99,6 +102,56 @@ describe('useAutoSave during a DMP import', () => {
     closeWizard();
     await wait(10_000);
     expect(save).not.toHaveBeenCalled();
+  });
+
+  // The wizard leaves the screen and comes back in the middle of a run. Whatever
+  // the store reads in between, the project then holds half a file.
+  it('saves nothing when the wizard comes back, even over a moment with nothing up', async () => {
+    const save = saveMock();
+    const { result } = renderHook(() => useAutoSave());
+    openWizard();
+    handOverToMap();
+    edit();
+    // The hand-overs in the app leave no such moment; autosave must not rely on it.
+    act(() => useUIStore.getState().cancelPlacementMode());
+    expect(result.current.status).toBe('pending');
+    comeBack();
+    expect(result.current.status).toBe('idle');
+    await wait(10_000);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('saves nothing when a prompt takes the slot before the wizard has handed itself over', async () => {
+    const save = saveMock();
+    renderHook(() => useAutoSave());
+    openWizard();
+    edit();
+    act(() => useUIStore.getState().openDialog('speleodb-divergence'));
+    act(() => useUIStore.getState().openDialog('speleodb-divergence', {
+      returnTo: { dialog: 'dmp-import-new' },
+    }));
+    await wait(10_000);
+    comeBack();
+    await wait(10_000);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('does not leave "Saved" standing over lines that are not', async () => {
+    saveMock();
+    const { result } = renderHook(() => useAutoSave());
+    edit();
+    // A manual save just landed: "Saved" shows for two seconds.
+    act(() => useProjectStore.setState({ isDirty: false }));
+    expect(result.current.status).toBe('saved');
+    openWizard();
+    await wait(2_000);
+    expect(result.current.status).toBe('idle');
+
+    act(() => useProjectStore.setState({ isDirty: true }));
+    act(() => useProjectStore.setState({ isDirty: false }));
+    expect(result.current.status).toBe('saved');
+    edit();
+    expect(result.current.status).toBe('idle');
   });
 
   it('still saves an import that finished while that first save was running', async () => {

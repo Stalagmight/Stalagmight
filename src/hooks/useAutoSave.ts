@@ -1,6 +1,6 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { useProjectStore, type ProjectStore } from '../store/projectStore';
-import { isDmpImportUnderWay, useUIStore } from '../store/uiStore';
+import { isDmpImportStarting, isDmpImportUnderWay, useUIStore } from '../store/uiStore';
 import type { CommandResult } from '../types/commands';
 import { accountChangeUnderWay } from '../utils/accountChangeState';
 import { classifySaveError, type SaveErrorKind } from '../utils/saveErrors';
@@ -201,7 +201,10 @@ export function useAutoSave(): AutoSaveState {
       // Part of the file is in the project, and each `import_lines` marks every
       // selected line as imported: a save now could leave a file that turns the
       // missing ones away as duplicates. The UI subscription below resumes.
-      if (isDmpImportUnderWay(useUIStore.getState())) return;
+      if (isDmpImportUnderWay(useUIStore.getState())) {
+        setStatus((prev) => (prev === 'saved' ? 'idle' : prev));
+        return;
+      }
 
       // Cancel existing debounce timer (reset on every change)
       if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -300,11 +303,15 @@ export function useAutoSave(): AutoSaveState {
       if (!now) {
         const state = useProjectStore.getState();
         if (state.isDirty && !state.loading.isLoading) arm(state);
-      } else if (debounceRef.current && !accountChangeUnderWay()) {
+      } else if (debounceRef.current && isDmpImportStarting(ui) && !accountChangeUnderWay()) {
         // Edits still counting down are not part of the import: save them ahead
-        // of it instead of leaving them unsaved until the wizard is done.
+        // of it instead of leaving them unsaved until the wizard is done. Only for
+        // a new import: one that comes back has lines in the project already.
         clearTimeout(debounceRef.current);
         void fire(true);
+      } else if (debounceRef.current) {
+        // Only a countdown: the same call would strand a "Saved" flash.
+        cancelPending();
       }
     });
 
@@ -313,7 +320,7 @@ export function useAutoSave(): AutoSaveState {
       unsubUi();
       clearAllTimers();
     };
-  }, [clearAllTimers, flash]);
+  }, [clearAllTimers, cancelPending, flash]);
 
   return { status, countdown, cancelPending };
 }

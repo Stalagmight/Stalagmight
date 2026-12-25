@@ -296,6 +296,8 @@ export async function computeImportScreenDigest(
     dialog === 'dmp-import-new' ||
     placementState?.purpose === 'dmp-import' ||
     returnTo?.dialog === 'dmp-import-new' ||
+    dialogData.cancelReturnsTo === 'dmp-import-new' ||
+    ((ui.returningDialogs as string[] | undefined) ?? []).includes('dmp-import-new') ||
     ((dialog === 'gpx-selection' || dialog === 'gpx-placement') && !!dialogData.gpxFile) ||
     (dialog === 'new-project-for-import' &&
       !!(dialogData.dmpFile || dialogData.tmlFile || dialogData.gpxFile || dialogData.compassFile || dialogData.wallsFile));

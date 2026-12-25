@@ -120,11 +120,15 @@ the Raw Data View, and the Display menu keeps the Closures Computed View off
 until it ends. The drop's own click never reaches the active map tool.
 
 `isDmpImportUnderWay` (`uiStore.ts`) answers the wider question, from the wizard
-opening to its end: the wizard, its placements (`purpose: 'dmp-import'`), and the
-SpeleoDB prompt that will return to it. It is derived from what is on screen, so
-no exit can leave it stuck. Autosave ([saving.md](saving.md#auto-save)) and the
-window-close question read it. A wizard dialog or placement added later has to
-stay inside it.
+opening to its end: the wizard, its placements (`purpose: 'dmp-import'`), and a
+SpeleoDB or exit prompt that took its slot and will return to it. It is derived
+from what is up or on its way back, so no exit can leave it stuck. Autosave
+([saving.md](saving.md#auto-save)) and the window-close question read it.
+
+It must not drop out in the middle of a run, however briefly. So a hand-over puts
+the next screen up before it takes the last one down (Escape reopens the wizard,
+then ends the placement), and a return that waits for something holds its dialog
+with `holdDialogReturn` (`leaveDivergencePrompt`).
 
 The run belongs to one open survey (`projectKey` and `openGeneration` on the
 struct). Replacing the survey under it, as a reload from SpeleoDB does, ends the

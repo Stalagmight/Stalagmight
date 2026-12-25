@@ -227,8 +227,8 @@ regions). Read the comment blocks in those two files plus
   background check answers the next edit with `EDIT_REVERIFY_DIVERGED` once; every
   later refusal is a plain `EDIT_DISABLED`, so a surface that drops the first one, or
   opens something in the prompt's place, loses it. Route a refused edit through
-  `surfaceCommandFailure` (or `claimWizardRefusal` for a caller of `import_lines`),
-  never open an error dialog over `isEditRefusalError`, and never print the coded
+  `surfaceCommandFailure` (every store action does; it leaves the DMP wizard to
+  print its own `import_lines` refusals), never open an error dialog over `isEditRefusalError`, and never print the coded
   string (`editRefusalNotice` has the words). The prompt says the change was not
   made. Work the edit was about to add and the project does not hold yet (a typed-in
   line, a DMP import being placed) goes with it through `openDivergencePrompt` and

@@ -854,14 +854,11 @@ function MapCanvas() {
   const handlePlacementCancel = useCallback(() => {
     // A dropped line cannot be called back: its import is already running.
     if (placementMode?.committing) return;
-    // Get the onCancel callback before canceling
-    const onCancel = placementMode?.onCancel;
+    // The callback first: it puts the caller's dialog back up, so the screen is
+    // never free in between, with half an import behind it.
+    placementMode?.onCancel?.();
     cancelPlacementMode();
     setPlacementCursor(null);
-    // Call the cancel callback if provided
-    if (onCancel) {
-      onCancel();
-    }
   }, [placementMode, cancelPlacementMode]);
 
   // Clear snap when tool changes to non-snap tool
@@ -2936,7 +2933,11 @@ function MapCanvas() {
     // on mousedown/mouseup does NOT prevent click from being dispatched. MapLibre listens
     // for 'click' on the canvas, so we must capture it to prevent spurious map clicks.
     const handleClickCapture = (e: MouseEvent) => {
-      if (customPanActiveRef.current || placementPressRef.current) {
+      // A placement's press claims canvas clicks only: Enter on one of the map's
+      // own buttons is a click with no press of its own.
+      const placementClick =
+        placementPressRef.current && map.current?.getCanvas().contains(e.target as Node) === true;
+      if (customPanActiveRef.current || placementClick) {
         e.stopPropagation();
         e.preventDefault();
       }

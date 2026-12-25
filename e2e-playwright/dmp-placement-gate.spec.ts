@@ -263,6 +263,19 @@ test.describe('The project is shut while a DMP import is on the map', () => {
     await expect.poll(() => issued(page, 'save_project'), { timeout: 10000 }).toBe(before + 1);
   });
 
+  test('Escape between two segments does not save half the import @smoke', async ({ page }) => {
+    await setAutoSave(page, 1);
+    await startPlacing(page);
+    await clickMap(page);
+    await expect.poll(() => lineNames(page)).toEqual(['Existing Line', 'First Segment']);
+    const before = await issued(page, 'save_project');
+
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('wizard-manual-placing')).toBeVisible({ timeout: 10000 });
+    await page.waitForTimeout(3000);
+    expect(await issued(page, 'save_project')).toBe(before);
+  });
+
   test('the click that drops a line is not also a click of the active tool', async ({ page }) => {
     await page.evaluate(() => {
       const ui = (window as unknown as GateWindow).__E2E_TEST__.uiStore.getState();
@@ -282,6 +295,15 @@ test.describe('The project is shut while a DMP import is on the map', () => {
     await expect.poll(() => lineNames(page)).toEqual(['Existing Line', 'First Segment']);
     expect(await page.evaluate(() =>
       (window as unknown as GateWindow).__E2E_TEST__.uiStore.getState().mergeStationA)).toBeNull();
+
+    // The map's own buttons are not the canvas: they still answer the keyboard,
+    // whose click has no press before it.
+    const zoom = () => page.evaluate(() =>
+      (window as unknown as { __stalagmight_map__: { getZoom: () => number } }).__stalagmight_map__.getZoom());
+    const zoomBefore = await zoom();
+    await page.locator('.maplibregl-ctrl-zoom-out').focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(zoom).toBeLessThan(zoomBefore);
   });
 
   test('closing the window while placing asks about the import', async ({ page }) => {

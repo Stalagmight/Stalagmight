@@ -703,6 +703,10 @@ export interface UIStore extends SectionsViewSlice {
   openDialog: (dialog: string, data?: Record<string, unknown>) => void;
   closeDialog: () => void;
   setDmpImportWizardPhase: (phase: DmpImportWizardPhase | null) => void;
+  /** Dialogs that are off screen but will be reopened (`holdDialogReturn`). */
+  returningDialogs: readonly string[];
+  /** Count `dialog` as coming back until the returned function is called. */
+  holdDialogReturn: (dialog: string) => () => void;
 
   // Screen-occupancy registry (#445 review): a count of independent top-layer
   // overlays that render OUTSIDE `activeDialog` (TelemetryOptInDialog,
@@ -1022,20 +1026,38 @@ export function isScreenBusy(
   return state.activeDialog !== null || state.placementMode !== null || state.screenOccupants > 0;
 }
 
+const DMP_WIZARD = 'dmp-import-new';
+
 /**
  * Is a DMP import between the wizard's opening and its end?
  *
  * The wizard imports as it goes, so for that whole time the project holds part
- * of a file. It is not always on screen: it closes for each map placement, and
- * for the SpeleoDB prompt that will bring it back. Derived from what is on
- * screen rather than set and cleared, so no exit can leave it stuck on.
+ * of a file. It is not always on screen: it closes for each map placement, and a
+ * SpeleoDB or exit prompt can take its slot and bring it back. Derived from what
+ * is up, or on its way back, so no exit can leave it stuck on.
  */
 export function isDmpImportUnderWay(
-  state: Pick<UIStore, 'activeDialog' | 'dialogData' | 'placementMode'>,
+  state: Pick<UIStore, 'activeDialog' | 'dialogData' | 'placementMode' | 'returningDialogs'>,
 ): boolean {
-  if (state.activeDialog === 'dmp-import-new' || state.placementMode?.purpose === 'dmp-import') return true;
-  const { returnTo } = state.dialogData as { returnTo?: { dialog?: string } };
-  return returnTo?.dialog === 'dmp-import-new';
+  if (state.activeDialog === DMP_WIZARD || state.placementMode?.purpose === 'dmp-import') return true;
+  const { returnTo, cancelReturnsTo } = state.dialogData as {
+    returnTo?: { dialog?: string };
+    cancelReturnsTo?: string;
+  };
+  return returnTo?.dialog === DMP_WIZARD || cancelReturnsTo === DMP_WIZARD
+    || state.returningDialogs.includes(DMP_WIZARD);
+}
+
+/** Whether the wizard on screen is a new import, not one coming back mid-run. */
+export function isDmpImportStarting(state: Pick<UIStore, 'activeDialog' | 'dialogData'>): boolean {
+  return state.activeDialog === DMP_WIZARD && !state.dialogData.savedManualPlacingState;
+}
+
+/** End the placement; the dwell clock moves to what is up now. */
+function endPlacement(): void {
+  const { activeDialog, activeTool } = useUIStore.getState();
+  setDwellState(activeDialog ? `dialog.${activeDialog}` : `tool.${activeTool}`);
+  useUIStore.setState({ placementMode: null });
 }
 
 export const useUIStore = create<UIStore>((set) => ({
@@ -2196,6 +2218,19 @@ export const useUIStore = create<UIStore>((set) => ({
     set({ activeDialog: null, dialogData: {}, dmpImportWizardPhase: null });
   },
   setDmpImportWizardPhase: (dmpImportWizardPhase) => set({ dmpImportWizardPhase }),
+  returningDialogs: [],
+  holdDialogReturn: (dialog) => {
+    set((state) => ({ returningDialogs: [...state.returningDialogs, dialog] }));
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      set((state) => {
+        const at = state.returningDialogs.indexOf(dialog);
+        return at < 0 ? state : { returningDialogs: state.returningDialogs.filter((_, i) => i !== at) };
+      });
+    };
+  },
 
   screenOccupants: 0,
   addScreenOccupant: () => set((state) => ({ screenOccupants: state.screenOccupants + 1 })),
@@ -2277,8 +2312,7 @@ export const useUIStore = create<UIStore>((set) => ({
     ),
   cancelPlacementMode: () => {
     if (useUIStore.getState().placementMode?.committing) return;
-    setDwellState(`tool.${useUIStore.getState().activeTool}`);
-    set({ placementMode: null });
+    endPlacement();
   },
   // `placementMode` stays set until `onComplete` settles. It is what every gate
   // reads (shortcuts, toolbar, side panels, the open/import router), and the
@@ -2295,11 +2329,7 @@ export const useUIStore = create<UIStore>((set) => ({
       });
     } finally {
       // Not when `onComplete` went on to the next placement, or the project went.
-      const { placementMode, activeDialog, activeTool } = useUIStore.getState();
-      if (placementMode === committing) {
-        setDwellState(activeDialog ? `dialog.${activeDialog}` : `tool.${activeTool}`);
-        set({ placementMode: null });
-      }
+      if (useUIStore.getState().placementMode === committing) endPlacement();
     }
   },
 
