@@ -5,6 +5,7 @@ use super::speleodb_lock_loss::{holder_of, LockWatch};
 // [#275] The push half (fence, snapshot, upload, Done/Push/Update) lives in
 // `speleodb_push`; the lock + edit gate here still consults its outcome type and
 // its empty-tip-tolerant head read.
+use super::speleodb_credentials::RejectedToken;
 use super::speleodb_push::head_with_empty_retry;
 use super::AppState;
 use crate::speleodb::auth::{normalize_endpoint, TokenStore};
@@ -814,18 +815,27 @@ impl AppState {
     ///
     /// The login path is deliberately NOT routed here: login's 401 is a
     /// pasted-dead-token, not the drop of an *established* session.
+    ///
+    /// `used` is the `(server, token)` the call was SENT with, and only that token
+    /// is ever dropped (#840 S6). A read is not serialized with sign-in, so
+    /// account A's reply can land after account B signed in: dropping whatever
+    /// token is active then signed B out for A's dead one. Such a reply answers
+    /// [`SpeleoDbError::SessionMoved`], so no caller reads it as "sign in again"
+    /// about B either.
     pub(super) fn speleodb_handle_auth<T>(
         &self,
         endpoint: Endpoint,
+        used: (&str, &str),
         result: Result<T, SpeleoDbError>,
     ) -> Result<T, SpeleoDbError> {
         // Unambiguous dead token (a 401, or a 403 on the whoami `User` endpoint)
         // drops immediately. An ambiguous resource/write 403 (a real read-only /
         // fence grant vs a dead token) is disambiguated with a whoami probe.
-        if auth_error_drops_token(endpoint, &result)
-            || self.speleodb_ambiguous_403_is_dead_token(endpoint, &result)
+        if (auth_error_drops_token(endpoint, &result)
+            || self.speleodb_ambiguous_403_is_dead_token(endpoint, used, &result))
+            && self.speleodb_forget_rejected(used) == RejectedToken::Replaced
         {
-            self.speleodb_forget();
+            return Err(SpeleoDbError::SessionMoved);
         }
         result
     }
@@ -842,6 +852,7 @@ impl AppState {
     fn speleodb_ambiguous_403_is_dead_token<T>(
         &self,
         endpoint: Endpoint,
+        used: (&str, &str),
         result: &Result<T, SpeleoDbError>,
     ) -> bool {
         let Err(SpeleoDbError::Status { status, .. }) = result else {
@@ -855,18 +866,20 @@ impl AppState {
         {
             return false;
         }
-        self.speleodb_token_is_dead()
+        self.speleodb_token_is_dead(used)
     }
 
-    /// One whoami round-trip to test whether the current session token is still
-    /// valid (see [`whoami_indicates_dead_token`]). Taken only on an ambiguous 403.
-    /// Returns `false` when there is no established token (nothing to drop).
-    fn speleodb_token_is_dead(&self) -> bool {
-        let Ok((endpoint, token)) = self.speleodb_active_token() else {
+    /// One whoami round-trip to test whether the token a call was sent with is
+    /// still valid (see [`whoami_indicates_dead_token`]). Taken only on an
+    /// ambiguous 403. Returns `false` when nobody is signed in any more (nothing
+    /// to drop). Asks about `used`, never the token active now: another account's
+    /// says nothing about this reply.
+    fn speleodb_token_is_dead(&self, (endpoint, token): (&str, &str)) -> bool {
+        if self.speleodb_active_token().is_err() {
             return false;
-        };
+        }
         let insecure_http = self.speleodb_insecure_http();
-        whoami_indicates_dead_token(&client::fetch_user_email(&endpoint, &token, insecure_http))
+        whoami_indicates_dead_token(&client::fetch_user_email(endpoint, token, insecure_http))
     }
 
     // `speleodb_logout` lives in `speleodb_logout`: it is three independently
@@ -1159,6 +1172,7 @@ impl AppState {
         // it has no first-class map_status row, so it is handled here (per #194).
         let acquired = self.speleodb_handle_auth(
             Endpoint::Acquire,
+            (&endpoint, &token),
             client::acquire_lock(&endpoint, &token, insecure_http, &link.project_id),
         );
         // A claim left from before now stands for the lock this request asked for
@@ -1601,10 +1615,11 @@ impl AppState {
         let released = self
             .speleodb_handle_auth(
                 Endpoint::Release,
+                (&endpoint, &token),
                 super::speleodb_lock_release::release_if_held_by_us(
                     &super::speleodb_lock_release::LockReleaseParams {
-                        endpoint,
-                        token,
+                        endpoint: endpoint.clone(),
+                        token: token.clone(),
                         email,
                         insecure_http: self.speleodb_insecure_http(),
                         project_id: project_id.clone(),
@@ -1884,10 +1899,12 @@ impl AppState {
         if !reverify_due(link.last_verify_at.as_deref(), now) {
             return;
         }
+        // Before the account: a sign-in landing between the two reads leaves this
+        // probe on a generation that is over, never on the new account's.
+        let generation = self.speleodb_session_generation();
         let Ok((endpoint, token)) = self.speleodb_active_token() else {
             return; // logged out: the close/logout path already drops the gate
         };
-        let generation = self.speleodb_session_generation();
         // Every admission holds `command_lock`, so nothing else starts a probe
         // between this check and the store below.
         if self

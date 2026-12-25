@@ -58,6 +58,7 @@ beforeEach(() => {
   useProjectStore.setState({ loadProject: loadProjectMock });
   useSpeleoStore.setState({
     session: null,
+    lastAccount: null,
     setSession: vi.fn(),
     clearSession: vi.fn(),
     setLinkOnOpen: vi.fn(),
@@ -363,7 +364,7 @@ it.each([
   ['another account', 'other@example.com', null, 'Currently being edited by other@example.com'],
 ] as const)('says whose lock a project has: %s', async (_name, lock_holder, local, words) => {
   mockRoutes({
-    speleodb_session: async () => ({ logged_in: true, user_email: 'me@example.com' }),
+    speleodb_session: async () => ({ logged_in: true, user_email: 'me@example.com', endpoint: 'https://x/' }),
     speleodb_list_projects: async () => [{ ...REMOTE_PROJECT, lock_holder }],
     speleodb_local_project_states: async () => (local && { p1: {
       has_local_copy: false, has_unpushed_edits: false, state_unknown: false, is_open: false, lock_claimed_here: false, ...local,

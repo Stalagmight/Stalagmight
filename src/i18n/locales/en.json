@@ -4153,6 +4153,7 @@
     },
     "lockState": {
       "youAreEditing": "You are editing",
+      "checking": "Checking your access…",
       "beingEditedBy": "Currently being edited by {{email}}",
       "readyForEditing": "Ready for editing",
       "readOnly": "Read-only",

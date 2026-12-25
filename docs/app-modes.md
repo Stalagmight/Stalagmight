@@ -197,7 +197,9 @@ bound - Take remote releases nothing, so an editing session goes on editing the
 server version and a read-only one stays read-only (the frontend reconciles an
 in-place reload without a project switch, which would end the session). Status
 refresh can close a lost session, saying "Editing stopped" and why, but cannot
-resume one. Switch to Read Only Mode requires locally saved and uploaded work.
+resume one. A sign-in shuts it as well, for the same account too, and another account
+starts read-only with no permission or lock carried over until SpeleoDB answers it
+([SpeleoDB.md](SpeleoDB.md)). Switch to Read Only Mode requires locally saved and uploaded work.
 Reload Project preserves the existing mode and does not acquire a lock; pending
 work requires Discard changes / Cancel. Local settings retains validation and
 elevation gates, while linked names remain immutable. Account and connection forms

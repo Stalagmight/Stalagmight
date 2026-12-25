@@ -43,6 +43,21 @@ const status = (o: Partial<SpeleoLinkStatus> = {}): SpeleoLinkStatus => ({
 /** What a status says once the lock is back on SpeleoDB: no holder, editing off. */
 const RELEASED = status({ edit_enabled: false, lock_holder: null });
 
+/** #840 S6: the bound gives up on a slow release, the switch goes on, and the
+    release lands later - for an account that is gone. */
+it('a sign-out release that lands after the switch does not end the next account\'s edit session', async () => {
+  let land!: () => void;
+  routes.speleodb_release_lock = () => new Promise((resolve) => { land = () => resolve(null); });
+  const project = { summary: { id: 'p1' } as never, holdsLock: true, claimedHere: true, lastEditAt: null };
+  const releasing = releaseSignOutLocks([project]);
+  await flush();
+  useSpeleoStore.getState().setSessionFromLogin({ user_email: 'second@example.com', endpoint: 'https://speleodb.example' });
+  useSpeleoStore.setState((s) => ({ remoteProjectId: 'p1', link: { ...s.link!, editState: 'editing' } }));
+  land();
+  await releasing;
+  expect(useSpeleoStore.getState().link?.editState).toBe('editing');
+});
+
 type Routes = Record<string, (args?: Record<string, unknown>) => unknown>;
 let routes: Routes;
 /** The first status refresh waits; whoever calls `answerStatus` replies to it. */

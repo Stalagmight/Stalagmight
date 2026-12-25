@@ -315,6 +315,7 @@ impl AppState {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .forget();
+            self.clear_collaborator_cache();
         }
 
         // Sync tile cache if cache setting changed
@@ -424,8 +425,15 @@ impl AppState {
         };
 
         // Publish the new source before allowing lazy credential restoration.
-        // Keep config locked so a parallel session read cannot restore the old file.
+        // Keep config locked so a parallel session read cannot restore the old file,
+        // and `project` (outside it, as a sign-in takes them) so a late 401 for the
+        // old token cannot check it here and then drop the new one
+        // (`speleodb_forget_rejected`).
         {
+            let _project = self
+                .project
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut cfg = self
                 .config
                 .lock()
@@ -441,6 +449,7 @@ impl AppState {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .reload_credentials();
+                self.clear_collaborator_cache();
             }
         }
 

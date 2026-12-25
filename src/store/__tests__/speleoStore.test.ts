@@ -58,6 +58,7 @@ const reset = () => {
   invokeIpcMock.mockReset();
   useSpeleoStore.setState({
     session: null,
+    lastAccount: null,
     link: null,
     divergence: null,
     banner: null,
@@ -657,14 +658,18 @@ describe('speleoStore', () => {
         expect(holder()).toEqual({ lockHolder: 'me@x', lockedByOther: false, editState: 'read-only' });
       });
 
-      it('is decided again for the account a login names, both ways', () => {
+      it('drops the old holder on each account switch and classifies new refusals', () => {
         signIn('me@x');
         useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: 'b@x' });
         const login = (user_email: string) =>
           useSpeleoStore.getState().setSessionFromLogin({ user_email, endpoint: 'https://example.com' });
         login('b@x');
+        expect(holder().lockHolder).toBeNull();
+        useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: 'b@x' });
         expect(holder().lockedByOther).toBe(false);
         login('me@x');
+        expect(holder().lockHolder).toBeNull();
+        useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: 'b@x' });
         expect(holder().lockedByOther).toBe(true);
       });
 
@@ -1510,13 +1515,13 @@ describe('refresh progress', () => {
 it('does not apply an old account status after a successful replacement login', async () => {
   reset();
   useSpeleoStore.getState().seedFromStatus(status({ permission: 'READ_AND_WRITE' }));
-  const original = useSpeleoStore.getState().link;
   let finish!: (value: SpeleoLinkStatus) => void;
   invokeIpcMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   const request = useSpeleoStore.getState().refreshLinkStatus();
   useSpeleoStore.getState().setSessionFromLogin({ user_email: 'new@example.com', endpoint: 'https://x/' });
   finish(status({ permission: 'ADMIN', edit_enabled: true }));
   await request;
-  expect(useSpeleoStore.getState().link).toBe(original);
+  // Neither the old account's late answer nor what it had answered before.
+  expect(useSpeleoStore.getState().link).toMatchObject({ permission: null, editState: 'read-only' });
   expect(useSpeleoStore.getState().statusRefreshCount).toBe(0);
 });

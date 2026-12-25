@@ -12,12 +12,64 @@ struct Authenticated {
     email: String,
 }
 
+/// What became of a token the server rejected
+/// ([`AppState::speleodb_forget_rejected`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RejectedToken {
+    /// It was the active one (the session is over now), or nobody is signed in.
+    Gone,
+    /// Somebody signed in with another token since the call was sent: their
+    /// session is untouched.
+    Replaced,
+}
+
 impl AppState {
-    pub(super) fn speleodb_forget(&self) {
+    /// End the session of a token the server rejected, if it is still that
+    /// token's session (#840 S6): `(server, token)` is what the rejected call was
+    /// sent with. The check and the drop share one `project` acquisition, which a
+    /// sign-in holds while it publishes, so no sign-in can land between them.
+    pub(super) fn speleodb_forget_rejected(
+        &self,
+        (endpoint, token): (&str, &str),
+    ) -> RejectedToken {
         let _project = self
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Nobody is signed in: the session this reply was for is over already, and
+        // moving the generation on would refuse a sign-in that is on its way.
+        let Ok((live_endpoint, live_token)) = self.speleodb_active_token() else {
+            return RejectedToken::Gone;
+        };
+        if live_token != token
+            || crate::speleodb::auth::normalize_endpoint(&live_endpoint)
+                != crate::speleodb::auth::normalize_endpoint(endpoint)
+        {
+            tracing::info!(
+                purpose = "a late reply never ends another account's session (#840 S6)",
+                "speleodb: a token replaced since the call was sent was rejected; ignored"
+            );
+            return RejectedToken::Replaced;
+        }
+        self.speleodb_rejected_sessions
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.speleodb_forget_locked();
+        RejectedToken::Gone
+    }
+
+    /// What a sign-in must find unchanged when it publishes: every session
+    /// boundary since it was sent, except the drop of a rejected token. That token
+    /// belonged to the session the sign-in replaces, so its end is no reason to
+    /// refuse the new one (#840 S6). The caller holds `project`.
+    fn speleodb_sign_in_epoch(&self) -> u64 {
+        self.speleodb_session_generation().wrapping_sub(
+            self.speleodb_rejected_sessions
+                .load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+
+    /// Forget the live session and its saved token. The caller holds `project`.
+    fn speleodb_forget_locked(&self) {
         // Ends a SpeleoDB edit session by construction (`speleodb_edit_gate`): the
         // bump leaves any claim's binding stale and the forgotten account matches no
         // claim, so the gate of an open linked project shuts - while an open LOCAL
@@ -139,12 +191,12 @@ impl AppState {
         password: Option<String>,
         token: Option<String>,
     ) -> Result<SpeleoLoginResult, SpeleoErrorDto> {
-        let entry_generation = {
+        let entry_epoch = {
             let _project = self
                 .project
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.speleodb_session_generation()
+            self.speleodb_sign_in_epoch()
         };
         let Authenticated {
             endpoint,
@@ -159,7 +211,7 @@ impl AppState {
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.speleodb_session_generation() != entry_generation {
+        if self.speleodb_sign_in_epoch() != entry_epoch {
             return Err(local_dto(SpeleoDbError::SessionMoved));
         }
         // Persist before publishing a successful login. A failed write must be
@@ -189,10 +241,24 @@ impl AppState {
         session.endpoint = Some(endpoint.clone());
         session.email = Some(email.clone());
         session.rehydrate_attempted = true;
+        drop(session);
+        self.keep_only_collaborators_of(&endpoint, &email);
         Ok(SpeleoLoginResult {
             user_email: email,
             endpoint,
         })
+    }
+}
+
+#[cfg(test)]
+impl AppState {
+    /// Drop whatever session is live, whoever's it is.
+    pub(super) fn speleodb_forget(&self) {
+        let _project = self
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.speleodb_forget_locked();
     }
 }
 

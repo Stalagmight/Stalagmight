@@ -188,6 +188,7 @@ impl AppState {
         let projects = self
             .speleodb_handle_auth(
                 Endpoint::ListProjects,
+                (&endpoint, &token),
                 client::list_projects(&endpoint, &token, insecure_http),
             )
             .map_err(|e| dto_for_error(Endpoint::ListProjects, &e))?;
@@ -274,6 +275,7 @@ impl AppState {
 
         let tip = match self.speleodb_handle_auth(
             Endpoint::GetProject,
+            (&endpoint, &token),
             client::get_revisions(&endpoint, &token, insecure_http, &project_id),
         ) {
             Ok(history) => usable_tip(
@@ -291,6 +293,9 @@ impl AppState {
                 }
                 return Err(dto_for_error(Endpoint::GetProject, &e));
             }
+            // Another account signed in meanwhile: this open is over, and its
+            // rejected token is not worth a download.
+            Err(e @ SpeleoDbError::SessionMoved) => return Err(local_dto(e)),
             Err(e) => {
                 tracing::warn!(
                     error = %e,
@@ -323,6 +328,7 @@ impl AppState {
         }
         let download = self.speleodb_handle_auth(
             Endpoint::DownloadStalx,
+            (&endpoint, &token),
             match tip.as_deref() {
                 Some(sha) => client::download_stalx_at_hash(
                     &endpoint,
@@ -455,6 +461,7 @@ impl AppState {
         }
         let native = self.speleodb_handle_auth(
             Endpoint::DownloadStalx,
+            (endpoint, token),
             match pinned.as_deref() {
                 Some(sha) => {
                     client::download_stalx_at_hash(endpoint, token, insecure_http, project_id, sha)

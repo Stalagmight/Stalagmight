@@ -50,7 +50,13 @@
  */
 import { create } from 'zustand';
 import { useProjectStore } from '../store/projectStore';
-import { markOwnReleaseEnded, noteLockHolders, useSpeleoStore } from '../store/speleoStore';
+import {
+  markOwnReleaseEnded,
+  noteLockHolders,
+  speleoSessionIssuedAt,
+  speleoSessionStillCurrent,
+  useSpeleoStore,
+} from '../store/speleoStore';
 import type { SpeleoProjectSummary } from '../types/ipc.generated';
 import { emailsMatch } from './email';
 import { invokeIpc } from './ipc';
@@ -179,7 +185,9 @@ function handBack(id: string): Promise<void> {
         await invokeIpc('speleodb_release_lock', { projectId: id }, {
           purpose: 'hand a lock back before signing out',
         });
-        if (id === useSpeleoStore.getState().remoteProjectId) markOwnReleaseEnded();
+        if (id === useSpeleoStore.getState().remoteProjectId && speleoSessionStillCurrent(sessionGeneration)) {
+          markOwnReleaseEnded();
+        }
       });
     } finally {
       inFlight.delete(id);
@@ -201,7 +209,12 @@ function handBack(id: string): Promise<void> {
  */
 export async function releaseSignOutLocks(projects: SignOutProject[]): Promise<SignOutProject[]> {
   const failed: SignOutProject[] = [];
+  const issuedAt = speleoSessionIssuedAt();
   for (const project of projects) {
+    if (!speleoSessionStillCurrent(issuedAt)) {
+      failed.push(project);
+      continue;
+    }
     releasesAttempted = true;
     try {
       // The marker sits inside the bound, around the release itself: the bound

@@ -446,6 +446,7 @@ impl AppState {
         let native = self
             .speleodb_handle_auth(
                 Endpoint::DownloadStalx,
+                (&endpoint, &token),
                 client::download_stalx_at_hash(
                     &endpoint,
                     &token,
