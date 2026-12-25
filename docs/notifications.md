@@ -40,9 +40,9 @@ against this page first.
 
 | Surface | Use for | Persistence | Examples in the codebase |
 |---|---|---|---|
-| Modal dialog | User must acknowledge/decide before continuing; data at risk | Until dismissed; app inert behind it | `ErrorDialog`, `ImportReceiptDialog` (only when the receipt has a warning, is empty, converted units, or created a zero datum, #411), corruption recovery |
+| Modal dialog | User must acknowledge/decide before continuing; data at risk | Until dismissed; app inert behind it | `ErrorDialog`, `ImportReceiptDialog` (only when the receipt has a warning, has `line_problems`, is empty, converted units, or created a zero datum, #411/#814), corruption recovery |
 | Banner / indicator | Ongoing conditions | Until the condition clears | `SpeleoBanner`, `OfflineIndicator`, read-only badges and the adjustment notice (`MapTopLeftOverlay`; #737: loop closures the Closures Computed View skips because they span a single shot, and parts of the survey it shows measured, with a Show warnings action), `UpdateBanner` (#579, #631: an update is available, downloading, or ready. A background download (from a launch, periodic or track-switch check) shows no banner until it is ready; one started from About or the banner's Download shows progress. A failed check shows nothing and goes quietly to idle, except that About's manual check says so inline in the dialog. A failed Download from the banner, a failed Restart, and a restart the backend refuses because a SpeleoDB transfer started are toasts; a failed background download just drops back to the banner's Download, and a failed install on quit is only logged) |
-| Toast | Transient outcome of an action whose result is off-screen or non-obvious | Auto-dismiss (5-9 s by kind) | save confirmations, blocked-edit notice, export results, warning-free non-converted import receipt (#411) |
+| Toast | Transient outcome of an action whose result is off-screen or non-obvious | Auto-dismiss (5-9 s by kind) | save confirmations, blocked-edit notice, export results, clean non-converted import receipt (no warnings, no `line_problems`, non-empty, no unit conversion, no created zero datum, #411/#814) |
 | Log only | Internal, recoverable, debug | n/a | `console.warn`/`console.error` |
 
 ### Decision tree
@@ -113,10 +113,10 @@ regions). Read the comment blocks in those two files plus
   through `presentImportReceipt` in `saveFeedback.ts` - a receipt producer that
   bypasses it is a policy defect) reports facts the user
   already asked for by importing - counts, not a choice. When it carries no
-  `warnings`, no unit conversion, no created zero datum, and something actually
-  landed, it surfaces as a `success` toast (counts only, dedup key
-  `TOAST_KEYS.IMPORT_RECEIPT`) instead of opening `ImportReceiptDialog`. Five
-  things keep the modal:
+  `warnings`, no `line_problems`, no unit conversion, no created zero datum,
+  and something actually landed, it surfaces as a `success` toast (counts only,
+  dedup key `TOAST_KEYS.IMPORT_RECEIPT`) instead of opening
+  `ImportReceiptDialog`. Five things keep the modal:
   - It carries even one warning: a warning means something was lost or needs
     a look, and #411 exists precisely so that never rides a dismissible toast.
   - It carries even one `line_problems` entry (#814): a line the import
@@ -140,7 +140,7 @@ regions). Read the comment blocks in those two files plus
 
   The toast path emits no dialog telemetry, deliberately (toasts carry no
   events and the registry is untouched) - so from this change on,
-  `dwell.dialog.import-receipt` counts only warning/empty/converted/zero-datum
+  `dwell.dialog.import-receipt` counts only warning/line-problem/empty/converted/zero-datum
   imports, not "imports happened". Read dashboards accordingly.
 - **Warnings are not errors.** Do not dress warning-class content in `ErrorDialog`
   with `hideReportHint` as a costume; if no warning-capable surface fits, that is a

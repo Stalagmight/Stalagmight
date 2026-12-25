@@ -18,7 +18,7 @@ map itself is the same map in all three.
 | Sections tab | shown | hidden | hidden |
 | SpeleoDB workspace | available | on request or already visible | on request or already visible |
 | Right dock | `DetailPanel` | `GasPlanPanel` | `ExportPanel` |
-| Bottom dock | `DataTable` | `PlanTablesPanel` | not rendered |
+| Bottom dock | `DataTable` | `PlanTablesPanel` (shown only after choosing a gas origin) | not rendered |
 | Toolbar tools | `TOOLBAR_ITEMS` | `READ_ONLY_TOOLBAR_ITEMS` | `READ_ONLY_TOOLBAR_ITEMS` |
 | Display menu | full | no Color, no Geometry group | hidden |
 | Map area | - | - | `ExportPreview` overlay for the image export type |
@@ -109,10 +109,14 @@ gate, self-tested by `pnpm lint:readonly-gates:test`) scans tracked non-test
   more files are exempt with a written reason.
 
 Two carve-outs are deliberate and trip neither rule. Undo/redo (toolbar buttons
-and keyboard shortcuts) gate on `appMode` alone, so they stay available in
-Survey's Closures Computed View and the SpeleoDB case is left to the backend
-rejection. `ContextMenu`'s raw `geometryMode` check sits inside a branch already
-scoped to `appMode === 'survey'`, where it is equivalent.
+and keyboard shortcuts) skip the `geometryMode` check so they stay available in
+Survey's Closures Computed View, while still checking `appMode === 'survey'`
+and project-level read-only restrictions (`useProjectEditRestriction()` in
+`Toolbar.tsx` and `projectEditRestrictionNow()` in `useKeyboardShortcuts.ts`,
+which cover both SpeleoDB read-only state and newer-version read-only files in
+the frontend as well as the backend). `ContextMenu`'s raw `geometryMode` check
+sits inside a branch already scoped to `appMode === 'survey'`, where it is
+equivalent.
 
 ## Mode entry and exit
 
@@ -166,12 +170,16 @@ and docks over the freshly loaded ones. `uiStore.planDocks.test.ts` pins it.
 
 ## Left project workspace
 
-Sections remains Survey-only. All projects expose SpeleoDB navigation in every
-mode through the full toolbar button. Plan/Export keep the left dock hidden until
-requested unless SpeleoDB was selected before leaving Survey. Returning restores
-the Survey tab. History, synchronization and Close Project controls and links to application Settings remain accessible in every
-mode; survey and revision editing stay Survey-only. Hidden tab bodies retain their
-state, and tab navigation does not acquire or release a lock.
+Sections remains Survey-only. The SpeleoDB workspace lives in the left dock's
+SpeleoDB tab (there is no dedicated toolbar button or menu item). Plan and
+Export keep the left dock hidden unless SpeleoDB was already selected before
+leaving Survey or opened programmatically (for example from the push-failure
+banner or revision Revert); otherwise returning to Survey is the way to reach
+the tab. Returning to Survey restores the previous Survey tab. History,
+synchronization and Close Project controls and links to application Settings
+remain accessible whenever the tab is open; survey and revision editing stay
+Survey-only. Hidden tab bodies retain their state, and tab navigation does not
+acquire or release a lock.
 
 Only Start Editing can open the remote edit gate, after acquiring the lock and
 verifying live revision history: the gate is the lock claim bound to the editing

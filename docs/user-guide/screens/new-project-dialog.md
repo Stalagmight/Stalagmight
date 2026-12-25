@@ -30,7 +30,8 @@ dialog no longer has it: every new project is saved as described below.
   you choose **Save** (`Ctrl+S`). Importing data into the new project also
   saves it.
 - The file goes to `Documents/stalagmight/<name>.stalx`. Characters other than
-  letters and digits in the name become `_`. If that file already exists,
+  ASCII letters (`A-Z`, `a-z`) and digits (`0-9`) in the name become `_`
+  (including non-ASCII letters and digits). If that file already exists,
   `_1`, `_2`, ... is added.
 - The project is listed under recent projects once it is saved.
 - To save it somewhere else, use **Save As** in the menu.

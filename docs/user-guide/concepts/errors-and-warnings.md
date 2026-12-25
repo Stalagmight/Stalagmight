@@ -20,7 +20,7 @@ length", on `Main Line: 4 → 5`. See
 
 ## Thresholds
 
-When a warning appears is set per project in **Project Settings** (project menu,
+When a warning appears is set per project in **Local settings** (project menu,
 or the **Details** tab). **Settings > Validation** holds the defaults for new
 projects:
 

@@ -57,13 +57,13 @@ How to use Stalagmight. Pages link to each other.
 
 ## Publishing on the website
 
-Every page here except this README is published at
-<https://stalagmight.com/docs/> within six hours of reaching `master`.
-
 > [!NOTE]
-> Publishing is switched off on the website for now (#792), so the app's
-> **Help > Stalagmight Help** opens `index.md` on GitHub instead. Switch the
-> app back when the website publishes the guide again.
+> Website publishing at <https://stalagmight.com/docs/> is switched off for now
+> (#792), so the app's **Help > Stalagmight Help** opens `index.md` on GitHub
+> instead. Switch the app back when the website publishes the guide again.
+
+When website publishing is enabled, every page here except this README publishes
+to <https://stalagmight.com/docs/> within six hours of reaching `master`.
 
 - Start each page with front matter:
 
