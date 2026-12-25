@@ -14,8 +14,7 @@ env:
 
 jobs:
   # Gate the release on the checks the tagged commit should already have passed.
-  # Linux-only, which is what this workflow did before it grew a build matrix.
-  # Regular CI runs the offline Rust suite on all three platforms.
+  # The full Windows suite runs alongside Linux before signing is available.
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -119,8 +118,28 @@ jobs:
           XDG_CONFIG_HOME: ${{ runner.temp }}/config
           TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
 
+  verify-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      SPELEODB_API_TEST_ENABLED: "false"
+      TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - name: Full offline Windows Rust suite
+        shell: bash
+        run: ./scripts/test-rust-ci.sh cargo
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/config
+      - run: cargo test --locked --manifest-path src-tauri/vendor/compass_data/Cargo.toml
+      - run: cargo test --locked --manifest-path src-tauri/vendor/igrf/Cargo.toml
+
   build:
-    needs: verify
+    needs: [verify, verify-windows]
     strategy:
       # Build every platform even when one fails, so a single broken target
       # reports alongside the others instead of masking them. The release job

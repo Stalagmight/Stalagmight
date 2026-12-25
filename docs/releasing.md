@@ -335,14 +335,21 @@ except that pull requests skip the live API job.
 | `vitest` | Unit and component tests |
 | `tooling` | Rust formatting and release script tests |
 | `rust-checks` | Clippy in one job, release-profile compilation and crate packaging in another |
-| `rust-tests` | One offline Cargo workspace run per OS on Linux, macOS and Windows |
+| `rust-tests` | Full offline Cargo tests on Linux and macOS, focused tests on Windows |
 | `live` | SpeleoDB live API test on pushes only |
 
-Every job uses a GitHub-hosted runner. Each OS builds the workspace test
-binaries once with telemetry enabled and a dummy endpoint. Windows runs
-`scripts/test.ps1` to delay-load Common Controls. Each platform also checks
-the bundled SQLite build and both vendored crates. Linux checks generated
-bindings immediately after the workspace tests.
+Every job uses a GitHub-hosted runner. Each OS tests with telemetry
+enabled and a dummy endpoint and checks the bundled SQLite build. Linux and
+macOS also test both vendored crates. Linux checks generated bindings.
+
+On pushes and PRs, Windows runs the library tests selected in
+`scripts/test-rust-ci.sh windows` through `scripts/test.ps1` to delay-load
+Common Controls. The filters cover launch and update behavior, file identity,
+locking, save and restore, path handling, IPC imports and connection timeouts.
+Add new Windows-specific tests to those filters. The script requires a passing
+test in each group and checks both Windows-only save and restore cases by name.
+Release tags and manual release rehearsals run full Windows verification
+before packaging.
 
 #### Comparing test runners
 
@@ -352,7 +359,8 @@ Choose a strategy using the `rust_runner` input.
 
 | Value | Offline Rust tests |
 |-------|--------------------|
-| `cargo` | The regular push and PR configuration |
+| `focused` | The regular push and PR configuration |
+| `cargo` | Full Cargo workspace and vendored tests on all three platforms (manual default) |
 | `nextest` | The same workspace with pinned cargo-nextest and a separate Cargo doctest step |
 | `split` | Two concurrent jobs per OS. Core and SpeleoDB run together, all other crates run with the app. Each job builds its own dependencies. |
 
@@ -396,10 +404,11 @@ gh run view RUN_ID
 - A `v*` tag triggers publication. Manual dispatch from a branch runs verification
   and builds the installers without publishing. Both paths require approval of
   the `release` environment for the builds.
-- **Jobs**: `verify` -> `build` (3-platform matrix) -> `release`
+- **Jobs**: `verify` and `verify-windows` -> `build` (3-platform matrix) -> `release`
 
 | Job | Runner | Does |
 |-----|--------|------|
+| `verify-windows` | `windows-latest` | Full offline Rust workspace and both vendored test suites, in parallel with Linux verification |
 | `verify` | `ubuntu-latest` | Classifies the tag with `scripts/release-channel.sh` (its candidate identity becomes the job's outputs), then TypeScript check + Rust tests + a release-profile `cargo check --release`, plus the third-party license bundle gate (leak-scan runs on branch/PR events only, so a tag push would otherwise skip it) - mostly a subset of the CI workflow, not the whole gate. It does not run `cargo fmt --check`, clippy, vitest, the file-size ratchets or the private-leak/em-dash scans; those gate the merge, and a tag is cut from already-merged code |
 | `build` | `ubuntu-latest`, `macos-latest`, `windows-latest` | `pnpm tauri build` (with `STALAGMIGHT_PRERELEASE` and `STALAGMIGHT_CHANNEL` exported for a candidate only), collects that platform's bundles, checksums them, uploads them as a job artifact |
 | `release` | `ubuntu-latest` | Classifies the tag again, preflights the `updater` release, downloads all three artifact sets, re-verifies the checksums, asserts every platform is represented, extracts the changelog section, creates the GitHub release via the `gh` CLI, then publishes the updater manifests (see [Updater manifests](#updater-manifests)) |
@@ -463,7 +472,7 @@ at no charge. The job timeouts limit delays from stalled builds.
 ### Rehearsing before you tag
 
 The workflow also has a `workflow_dispatch` trigger. A manual run executes
-`verify` and the whole `build` matrix but skips `release` (it is gated on
+both verification jobs and the whole `build` matrix but skips `release` (it is gated on
 `startsWith(github.ref, 'refs/tags/')`), so the per-platform bundle paths and
 globs can be proven without publishing anything:
 

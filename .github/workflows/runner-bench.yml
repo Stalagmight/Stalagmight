@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       rust_runner:
-        description: Offline Rust test strategy
+        description: Offline Rust strategy (focused reproduces PR coverage, others run full Windows)
         type: choice
         default: cargo
-        options: [cargo, nextest, split]
+        options: [cargo, nextest, split, focused]
 
 permissions:
   contents: read

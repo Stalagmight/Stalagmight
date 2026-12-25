@@ -7,6 +7,33 @@ manifest=src-tauri/Cargo.toml
 args=(-- --skip speleodb::client::tests::live_used_api_calls_with_email_and_token)
 case "${1:-}" in
   cargo|nextest) ;;
+  windows)
+    # libtest ORs these substrings. Cover Windows branches inside shared
+    # tests as well as the two tests compiled exclusively on Windows.
+    filters=(
+      commands::launch::tests:: commands::app_update::tests::
+      commands::mmap_fault_fuzz_tests::
+      core::state::project_save_tests:: core::state::project_restore_tests::
+      core::state::speleodb_install_sidecar_tests:: core::state::speleodb_sidecars::
+      a_non_regular_or_oversized_source_is_refused
+      a_release_that_got_no_reply_carries_its_cause_not_the_raw_diagnostic
+      persistence::stalx_v2::format_v2_crash_tests:: write_atomic
+      survey::wire::ts_tests:: resolve_path_clamps_traversal_and_honors_absolute
+    )
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    pwsh -NoProfile -File ./scripts/test.ps1 --lib "${args[@]}" --color never "${filters[@]}" | tee "$log"
+    # Cargo succeeds for zero matching tests. Check each group and both
+    # Windows-only cases so renames cannot silently remove coverage.
+    for pattern in "${filters[@]}" save_failure_tags_an_over_max_path_destination_as_too_long \
+      windows_os_replacement_failure_with_readonly_backup_leaves_no_temp_files; do
+      if ! grep -F "$pattern" "$log" | grep -F ' ... ok' >/dev/null; then
+        echo "No passing Windows test for $pattern" >&2
+        exit 1
+      fi
+    done
+    exit 0
+    ;;
   app|core)
     # The manual split benchmark pairs the slow core tests with SpeleoDB
     # (which supplies the telemetry feature). New members run with the app.
@@ -36,7 +63,7 @@ case "${1:-}" in
     fi
     args=("${exclude[@]}" "${args[@]}")
     ;;
-  *) echo "Usage: $0 cargo|nextest|app|core" >&2; exit 2 ;;
+  *) echo "Usage: $0 cargo|nextest|app|core|windows" >&2; exit 2 ;;
 esac
 
 if [[ "${RUNNER_OS:-}" == Windows ]]; then
