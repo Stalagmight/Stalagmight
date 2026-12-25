@@ -182,9 +182,17 @@ impl TileProvider {
         self.service.and_then(|s| s.key_header)
     }
 
-    /// The header to send the key in, with the key, when the provider has both.
+    /// The header to send the key in, with the key, when the provider has both
+    /// and its tiles come from the service's own endpoint. Normalising a preset
+    /// entry already rewrites its endpoint to the service's; this holds even for
+    /// a provider that skipped that, so a key never goes to a host it was not
+    /// given for.
     pub fn key_header_value(&self) -> Option<(&'static str, &str)> {
-        self.key_header().zip(self.api_key.as_deref())
+        let service = self.service?;
+        if !same_origin(&self.url_template, service.url_template) {
+            return None;
+        }
+        service.key_header.zip(self.api_key.as_deref())
     }
 
     /// The most its tiles may be cached (see [`CacheLimit`]).
@@ -201,12 +209,12 @@ impl TileProvider {
     pub fn cache_days(&self, cache: &CacheConfig) -> u32 {
         let max = self.cache_limit().max_days();
         if self.custom {
-            let fallback = if self.service.is_some() {
-                max
-            } else {
-                cache.tile_ttl_days
-            };
-            self.cache_ttl_days.unwrap_or(fallback).clamp(1, max)
+            crate::config::custom_cache_days(
+                self.cache_limit(),
+                self.service.is_some(),
+                self.cache_ttl_days,
+                cache.tile_ttl_days,
+            )
         } else {
             cache
                 .providers
@@ -562,6 +570,9 @@ pub struct TileRetention {
     pub ttl_days: HashMap<String, u32>,
     /// Providers whose tiles go when their `max-age` does.
     pub header_bound: HashSet<String>,
+    /// Providers whose tiles are not cached at all (a custom entry with
+    /// caching off).
+    pub uncached: HashSet<String>,
 }
 
 /// The retention of every provider: each built-in one and each of `custom`.
@@ -571,6 +582,9 @@ pub fn tile_retention(cache: &CacheConfig, custom: &[CustomTileProviderConfig]) 
     for provider in registry().values().cloned().chain(custom) {
         if provider.cache_limit().header_bound() {
             retention.header_bound.insert(provider.name.clone());
+        }
+        if !provider.cache_enabled {
+            retention.uncached.insert(provider.name.clone());
         }
         retention
             .ttl_days
@@ -612,6 +626,13 @@ fn percent_encode(text: &str) -> String {
 
 /// `scheme://host` of a URL template, or `None` when it has no readable host.
 /// Never carries a path, a query or `user:password@`.
+/// `true` when `a` and `b` have the same `scheme://host`, compared without
+/// case. A URL without a plain host (`{subdomain}.example.com`, no scheme)
+/// matches nothing.
+pub fn same_origin(a: &str, b: &str) -> bool {
+    origin_of(a).is_some_and(|origin| Some(origin) == origin_of(b))
+}
+
 fn origin_of(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next()?;

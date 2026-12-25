@@ -123,8 +123,15 @@ On top of that each service has a limit (`ImageryService::cache_limit`):
 `Headers` is the cache's *header-bound* mode
 (`TileCache::set_header_bound_providers`): such a tile is never revalidated
 from or served stale, a response without a positive `max-age` (including
-`no-cache`) is not stored at all, and the retention sweep deletes the tile as
-soon as it expires.
+`no-cache`) is not stored at all, and once it expires it is never shown again:
+it is deleted the next time it is asked for, or by the retention sweep (at
+most a minute after the next tile stored, at start-up and on every settings
+save), whichever comes first.
+
+A key that travels in a header (TomTom) is sent only to the service's own
+origin, and a request carrying one follows no redirect: ureq forwards every
+header but `Authorization` and `Cookie` to wherever a redirect points, so a
+`3xx` is refused as a failed fetch instead.
 
 - **Built-in providers** always cache to their limit, which keeps requests
   against the app's own Mapbox and TomTom quotas as low as possible. There is
@@ -262,8 +269,10 @@ existing config that selected `esri` switches to Mapbox on upgrade.
 
 ### Licensing notes
 
-- The built-in TomTom key is the app's: whether a free-tier key may ship in a
-  public application is TomTom's call, and is worth confirming before release.
+- The built-in TomTom key is the app's, and like the Mapbox token it can be
+  read out of the binary. TomTom keys are not designed to be public the way a
+  Mapbox `pk.` token is; restrict the key in the TomTom developer portal to the
+  APIs it needs (Map Display) and watch its usage.
 - A Mapbox preset uses the user's own token. Mapbox's terms speak of a
   "Licensed Application" owned by the token's account holder, so the user is
   responsible for their account's terms, as with any custom endpoint.

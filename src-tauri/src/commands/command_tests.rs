@@ -5405,6 +5405,116 @@ fn test_saving_a_repointed_provider_drops_its_old_tiles_and_a_rename_keeps_them(
     assert!(has(&b_ns), "another provider's tiles stay");
 }
 
+fn uncached_test_entry(cache_enabled: bool) -> crate::config::CustomTileProviderConfig {
+    crate::config::CustomTileProviderConfig {
+        preset: None,
+        cache_enabled,
+        cache_ttl_days: None,
+        id: "custom-a".to_string(),
+        name: "Imagery".to_string(),
+        url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
+        api_key: String::new(),
+        attribution: String::new(),
+        tile_size: 256,
+        min_zoom: 0,
+        max_zoom: 19,
+        attribution_notice: None,
+        attribution_url: None,
+        service_info_url: None,
+        tilemap_url_template: None,
+    }
+}
+
+/// Turning a provider's caching off and saving drops its tiles at once, and a
+/// tile that arrives afterwards (a fetch that started before the save) is not
+/// stored: the save applies the provider's new retention to the open cache.
+#[test]
+fn test_saving_caching_off_drops_a_providers_tiles_and_stores_no_more() {
+    let app = app_with_state();
+    let on = uncached_test_entry(true);
+    let namespace = on.tile_namespace();
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![on];
+            Ok(())
+        })
+        .unwrap();
+    let cache = state(&app).tile_cache();
+    {
+        let mut guard = cache.lock().unwrap();
+        *guard = Some(crate::cache::TileCache::in_memory(1, 30).unwrap());
+        guard
+            .as_mut()
+            .unwrap()
+            .put_granted(&namespace, 1, 0, 0, b"a", "image/png")
+            .unwrap();
+    }
+    let held = || {
+        cache
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get_stats()
+            .tile_count
+    };
+    assert_eq!(held(), 1);
+
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![uncached_test_entry(false)];
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(held(), 0, "its tiles go on save");
+    cache
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .put_granted(&namespace, 1, 0, 1, b"late", "image/png")
+        .unwrap();
+    assert_eq!(held(), 0, "and a late tile is not stored");
+}
+
+/// With a provider's caching off, a tile request never answers from the
+/// cache, even when it holds one (stored before the setting changed).
+#[test]
+fn test_fetch_tile_skips_the_cache_for_a_provider_with_caching_off() {
+    let app = app_with_state();
+    let off = uncached_test_entry(false);
+    let namespace = off.tile_namespace();
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![off];
+            Ok(())
+        })
+        .unwrap();
+    {
+        // A cache opened without the retention, so it holds the tile.
+        let cache = state(&app).tile_cache();
+        let mut guard = cache.lock().unwrap();
+        *guard = Some(crate::cache::TileCache::in_memory(1, 30).unwrap());
+        guard
+            .as_mut()
+            .unwrap()
+            .put_granted(&namespace, 1, 2, 3, b"stored", "image/png")
+            .unwrap();
+    }
+    let result = tauri::async_runtime::block_on(cache::fetch_tile_impl(
+        None,
+        state(&app).inner(),
+        "custom-a".to_string(),
+        1,
+        2,
+        3,
+    ));
+    assert!(
+        result.is_err(),
+        "the stored tile is not served; the (unreachable) network is asked"
+    );
+}
+
 #[test]
 fn test_fetch_tile_unknown_provider_errors() {
     let app = app_with_state();

@@ -403,6 +403,7 @@ impl AppState {
             crate::tile_providers::tile_retention(&config.cache, &config.map.custom_providers);
         cache.set_provider_ttls(&retention.ttl_days);
         cache.set_header_bound_providers(&retention.header_bound);
+        cache.set_uncached_providers(&retention.uncached);
     }
 
     /// Apply the current config's retention to the open tile cache, and drop

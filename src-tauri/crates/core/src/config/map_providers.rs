@@ -267,13 +267,12 @@ impl CustomTileProviderConfig {
     /// `default_ttl_days` (the global `cache.tile_ttl_days`) for a custom
     /// endpoint.
     pub fn cache_days(&self, default_ttl_days: u32) -> u32 {
-        let max = self.cache_limit().max_days();
-        let fallback = if self.service().is_some() {
-            max
-        } else {
-            default_ttl_days
-        };
-        self.cache_ttl_days.unwrap_or(fallback).clamp(1, max)
+        custom_cache_days(
+            self.cache_limit(),
+            self.service().is_some(),
+            self.cache_ttl_days,
+            default_ttl_days,
+        )
     }
 
     /// Rewrite a preset entry's endpoint and credit from its service, so a
@@ -478,6 +477,21 @@ pub fn retired_tile_namespaces(
         .map(CustomTileProviderConfig::tile_namespace)
         .filter(|namespace| !kept.contains(namespace))
         .collect()
+}
+
+/// Retention for a custom entry's tiles, in days: `setting` within `limit`,
+/// else the limit for a preset (`is_preset`) and `default_ttl_days` (the global
+/// `cache.tile_ttl_days`) for a custom endpoint. The one rule an entry and the
+/// provider built from it both read.
+pub fn custom_cache_days(
+    limit: CacheLimit,
+    is_preset: bool,
+    setting: Option<u32>,
+    default_ttl_days: u32,
+) -> u32 {
+    let max = limit.max_days();
+    let fallback = if is_preset { max } else { default_ttl_days };
+    setting.unwrap_or(fallback).clamp(1, max)
 }
 
 #[cfg(test)]

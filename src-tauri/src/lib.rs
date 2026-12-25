@@ -34,6 +34,9 @@ pub use stalagmight_telemetry::telemetry;
 // `crate::test_helpers::*` path in the tests keeps resolving.
 #[cfg(test)]
 pub use stalagmight_core::test_helpers;
+#[cfg(test)]
+#[expect(clippy::expect_used)]
+mod test_http;
 pub mod tile_attribution;
 mod tile_network;
 pub use stalagmight_core::tile_providers;

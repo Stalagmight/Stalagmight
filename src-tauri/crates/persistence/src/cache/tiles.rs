@@ -346,6 +346,21 @@ pub struct CacheStats {
 const PROVIDER_ID_SQL: &str =
     "(CASE WHEN instr(provider, '@') > 0 THEN substr(provider, 1, instr(provider, '@') - 1) ELSE provider END)";
 
+/// `tiles.provider` is provider `?1`: its bare id (a built-in) or any of its
+/// `?1@<revision>` namespaces (a custom provider). The same rows as
+/// `PROVIDER_ID_SQL = ?1`, written as an equality OR a range so both halves can
+/// use `idx_tiles_provider_fetched`; the CASE expression cannot, and a scan reads
+/// each row's `fetched_at` past its BLOB. `'@'` and `'A'` are adjacent bytes, so
+/// `[?1@, ?1A)` is exactly the strings that start with `?1@`.
+const PROVIDER_IS_SQL: &str = "(provider = ?1 OR (provider >= ?1 || '@' AND provider < ?1 || 'A'))";
+
+/// How often a write sweeps the cache for tiles past their retention. The sweep
+/// still scans for the providers with no retention of their own, so it does
+/// not run on every tile: retention is counted in days, and a header-bound
+/// tile past its `max-age` is never served in between (`get` checks
+/// `expires_at`, `get_stale` deletes it).
+const PUT_SWEEP_INTERVAL_SECS: i64 = 60;
+
 /// SQLite-based tile cache with LRU eviction
 pub struct TileCache {
     conn: Connection,
@@ -360,6 +375,12 @@ pub struct TileCache {
     /// cache when it expires, so it is never revalidated from, or served when
     /// the network fails. Keyed by provider id, like the TTL overrides.
     header_bound: HashSet<String>,
+    /// Providers whose tiles are not to be cached at all (a custom entry with
+    /// caching turned off). The fetch path does not store for them; this also
+    /// refuses a tile a fetch started before the setting changed brings back.
+    uncached: HashSet<String>,
+    /// When `put` last swept for retired tiles (unix seconds; 0: never).
+    last_put_sweep: i64,
 }
 
 impl TileCache {
@@ -397,6 +418,8 @@ impl TileCache {
             ttl_seconds: i64::from(ttl_days) * 24 * 60 * 60,
             provider_ttl_seconds: HashMap::new(),
             header_bound: HashSet::new(),
+            uncached: HashSet::new(),
+            last_put_sweep: 0,
         };
 
         cache.init_schema()?;
@@ -413,6 +436,8 @@ impl TileCache {
             ttl_seconds: i64::from(ttl_days) * 24 * 60 * 60,
             provider_ttl_seconds: HashMap::new(),
             header_bound: HashSet::new(),
+            uncached: HashSet::new(),
+            last_put_sweep: 0,
         };
         cache.init_schema()?;
         Ok(cache)
@@ -516,6 +541,18 @@ impl TileCache {
         self.header_bound.contains(id)
     }
 
+    /// Replace the set of providers whose tiles are not cached (see the
+    /// `uncached` field).
+    pub fn set_uncached_providers(&mut self, providers: &HashSet<String>) {
+        self.uncached = providers.clone();
+    }
+
+    /// `true` when `provider`'s tiles may not be stored.
+    fn is_uncached(&self, provider: &str) -> bool {
+        let id = provider.split_once('@').map_or(provider, |(id, _)| id);
+        self.uncached.contains(id)
+    }
+
     /// Retention TTL for a provider, in seconds - its override, else the default.
     /// A custom provider's tiles are stored as `<id>@<revision>`, and its
     /// override is keyed by the id alone.
@@ -543,7 +580,7 @@ impl TileCache {
         if freed > 0 {
             tracing::debug!(
                 freed_bytes = freed,
-                "Dropped tiles past their retention TTL at startup"
+                "Dropped tiles past their retention TTL"
             );
         }
         Ok(freed)
@@ -555,8 +592,10 @@ impl TileCache {
     /// One statement per overridden provider plus one for everything else,
     /// rather than a single global cutoff: with per-provider TTLs a single cutoff
     /// would either evict a provider's tiles early or keep another's past its
-    /// configured life. Retention only - `expires_at` is not consulted, so tiles
-    /// past the provider's max-age survive here to serve `get_stale`.
+    /// configured life. For most providers this is retention only - `expires_at`
+    /// is not consulted, so tiles past their max-age survive here to serve
+    /// `get_stale` - but a header-bound provider's tile also goes once its
+    /// `expires_at` passes.
     fn delete_retired(&self, measure: bool) -> Result<u64> {
         let now = Self::now();
         let mut freed_bytes = 0u64;
@@ -571,7 +610,7 @@ impl TileCache {
                 self.conn.query_row(
                     &format!(
                         "SELECT COALESCE(SUM(size_bytes), 0) FROM tiles
-                         WHERE {PROVIDER_ID_SQL} = ?1 AND fetched_at <= ?2"
+                         WHERE {PROVIDER_IS_SQL} AND fetched_at <= ?2"
                     ),
                     params![provider, cutoff],
                     |row| row.get(0),
@@ -580,7 +619,7 @@ impl TileCache {
                 0
             };
             self.conn.execute(
-                &format!("DELETE FROM tiles WHERE {PROVIDER_ID_SQL} = ?1 AND fetched_at <= ?2"),
+                &format!("DELETE FROM tiles WHERE {PROVIDER_IS_SQL} AND fetched_at <= ?2"),
                 params![provider, cutoff],
             )?;
             freed_bytes += bytes as u64;
@@ -632,7 +671,7 @@ impl TileCache {
         // long the retention TTL would keep it.
         for provider in &self.header_bound {
             let predicate =
-                format!("{PROVIDER_ID_SQL} = ?1 AND (expires_at IS NULL OR expires_at <= ?2)");
+                format!("{PROVIDER_IS_SQL} AND (expires_at IS NULL OR expires_at <= ?2)");
             let bytes: i64 = if measure {
                 self.conn.query_row(
                     &format!("SELECT COALESCE(SUM(size_bytes), 0) FROM tiles WHERE {predicate}"),
@@ -746,8 +785,16 @@ impl TileCache {
     /// Returns `None` if the tile is not cached at all (fresh or stale).
     pub fn get_stale(&self, provider: &str, z: u32, y: u32, x: u32) -> Option<TileEntry> {
         // Past its `max-age` a header-bound tile may not be held at all, so
-        // there is no stale copy to revalidate from or fall back on.
+        // there is no stale copy to revalidate from or fall back on - and the
+        // one asked for goes now rather than at the next sweep.
         if self.is_header_bound(provider) {
+            if let Err(e) = self.conn.execute(
+                "DELETE FROM tiles WHERE provider = ?1 AND z = ?2 AND y = ?3 AND x = ?4
+                   AND (expires_at IS NULL OR expires_at <= ?5)",
+                params![provider, z, y, x, Self::now()],
+            ) {
+                tracing::warn!(provider, z, y, x, error = %e, "Failed to drop an expired tile");
+            }
             return None;
         }
         let now = Self::now();
@@ -865,9 +912,20 @@ impl TileCache {
             );
         }
 
-        // First, clear expired tiles to free space before checking existing size
-        // This ensures we don't count an expired tile that's about to be deleted
-        self.delete_retired(false)?;
+        // Not for a provider whose caching is off: a fetch that started before
+        // the setting changed must not store into the namespace it just emptied.
+        if self.is_uncached(provider) {
+            return Ok(());
+        }
+
+        // First, clear expired tiles to free space before checking existing
+        // size, so an expired tile about to be deleted is not counted - at most
+        // once a minute (`PUT_SWEEP_INTERVAL_SECS`). Over the size limit,
+        // `evict_lru` sweeps first regardless.
+        if now - self.last_put_sweep >= PUT_SWEEP_INTERVAL_SECS {
+            self.delete_retired(false)?;
+            self.last_put_sweep = now;
+        }
 
         // Check if we're replacing an existing (non-expired) tile
         let existing_size: i64 = match self.conn.query_row(
@@ -2357,6 +2415,15 @@ mod tests {
             cache.get_stale("tomtom", 1, 0, 0).is_none(),
             "nothing to revalidate from"
         );
+        let held: i64 = cache
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM tiles WHERE provider = 'tomtom'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, 0, "and the expired tile asked for is gone now");
         assert!(
             !cache.has_stale_tile("tomtom", 1, 0, 0),
             "nothing to fall back on"
@@ -2374,6 +2441,58 @@ mod tests {
             .collect::<std::result::Result<_, _>>()
             .unwrap();
         assert_eq!(left, ["mapbox"]);
+    }
+
+    #[test]
+    fn a_provider_with_caching_off_stores_nothing() {
+        let mut cache = TileCache::in_memory(10, 30).unwrap();
+        cache.set_uncached_providers(&HashSet::from(["custom-a".to_string()]));
+        for provider in ["custom-a@0badf00d", "custom-ab@0badf00d"] {
+            cache
+                .put_granted(provider, 1, 0, 0, b"a", "image/jpeg")
+                .unwrap();
+        }
+        assert!(!cache.has_fresh_tile("custom-a@0badf00d", 1, 0, 0));
+        assert!(
+            cache.has_fresh_tile("custom-ab@0badf00d", 1, 0, 0),
+            "an id it merely prefixes is another provider"
+        );
+    }
+
+    #[test]
+    fn a_put_sweeps_at_most_once_a_minute_and_eviction_always() {
+        let mut cache = TileCache::in_memory(10, 30).unwrap();
+        cache.set_provider_ttls(&HashMap::from([("custom-a".to_string(), 1)]));
+        let two_days_ago = TileCache::now() - 2 * 24 * 60 * 60;
+        let age_all = |cache: &TileCache| {
+            cache
+                .conn
+                .execute("UPDATE tiles SET fetched_at = ?1", params![two_days_ago])
+                .unwrap();
+        };
+        let count = |cache: &TileCache| cache.get_stats().tile_count;
+
+        cache
+            .put_granted("custom-a@1", 1, 0, 0, b"a", "image/jpeg")
+            .unwrap();
+        age_all(&cache);
+        // The first put swept (nothing to take then); this one, inside the
+        // minute, does not.
+        cache
+            .put_granted("custom-a@1", 1, 0, 1, b"b", "image/jpeg")
+            .unwrap();
+        assert_eq!(count(&cache), 2);
+        // A sweep the interval allows takes the retired one, and only it.
+        cache.last_put_sweep -= PUT_SWEEP_INTERVAL_SECS;
+        cache
+            .put_granted("custom-a@1", 1, 0, 2, b"c", "image/jpeg")
+            .unwrap();
+        assert_eq!(count(&cache), 2);
+        assert!(!cache.has_fresh_tile("custom-a@1", 1, 0, 0));
+        // `evict_lru` does not wait for it.
+        age_all(&cache);
+        cache.evict_lru().unwrap();
+        assert_eq!(count(&cache), 0);
     }
 
     #[test]

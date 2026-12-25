@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::tile_providers::{AttributionLink, TileProvider};
+use crate::tile_providers::{same_origin, AttributionLink, TileProvider};
 
 /// HTTP request timeout for the service-metadata fetch.
 ///
@@ -138,8 +138,12 @@ fn cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
 fn fetch_copyright_text(url: &str, key_header: Option<(&str, &str)>) -> Result<String, String> {
     tracing::debug!(url = %url, "Fetching tile attribution");
 
+    // A key in a header rides along on a redirect, to whatever host it names
+    // (ureq strips only `Authorization` and `Cookie`), so a keyed request
+    // follows none: the 3xx is refused below instead.
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(ATTRIBUTION_FETCH_TIMEOUT))
+        .max_redirects(if key_header.is_some() { 0 } else { 10 })
         .build()
         .new_agent();
 
@@ -150,6 +154,12 @@ fn fetch_copyright_text(url: &str, key_header: Option<(&str, &str)>) -> Result<S
     let response = request
         .call()
         .map_err(|e| format!("Attribution network error: {e}"))?;
+    if response.status().is_redirection() {
+        return Err(format!(
+            "Attribution endpoint redirected ({}); not following it with the key",
+            response.status().as_u16()
+        ));
+    }
 
     let body = response
         .into_body()
@@ -173,6 +183,7 @@ fn parse_copyright_text(body: &[u8]) -> Result<String, String> {
     // `primarySourceName` then puts on the collapsed chip.
     let cleaned: String = info
         .copyright_text
+        .filter(|text| !text.trim().is_empty())
         .or(info.copyrights_caption)
         .unwrap_or_default()
         .chars()
@@ -259,7 +270,16 @@ pub fn get_attribution(provider: &TileProvider) -> TileAttribution {
 
     // Keyed by provider AND endpoint: a custom provider keeps its id while the
     // user edits it, and the old endpoint's answer must not outlive the edit.
-    let cache_key = format!("{}\n{url}", provider.name);
+    // And by the key a caption is read with, so correcting a wrong one does not
+    // wait out the failure it got (a hash: this map is in memory only, but it
+    // need not hold the key itself).
+    let key_revision = key_header.map_or(0, |(_, key)| {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        hasher.finish()
+    });
+    let cache_key = format!("{}\n{url}\n{key_revision:016x}", provider.name);
 
     // Cache hit, or a recent failure we agreed not to retry yet.
     {
@@ -316,20 +336,41 @@ pub fn get_attribution(provider: &TileProvider) -> TileAttribution {
     }
 }
 
-/// `true` when `a` and `b` have the same `scheme://host`.
-fn same_origin(a: &str, b: &str) -> bool {
-    let origin = |url: &str| {
-        let (scheme, rest) = url.split_once("://")?;
-        let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
-        Some((scheme.to_ascii_lowercase(), host.to_ascii_lowercase()))
-    };
-    origin(a).is_some() && origin(a) == origin(b)
-}
-
 #[cfg(test)]
 #[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keyed_caption_request_does_not_follow_a_redirect() {
+        use crate::test_http::{ok, redirect_to, LoopbackServer};
+        let elsewhere = LoopbackServer::start(ok(
+            "application/json",
+            br#"{"copyrightsCaption":"(c) Elsewhere"}"#,
+        ));
+        let origin = LoopbackServer::start(redirect_to(&format!("{}/caption", elsewhere.url())));
+        let result = fetch_copyright_text(
+            &format!("{}/caption", origin.url()),
+            Some(("TomTom-Api-Key", "<your_api_key_here>")),
+        );
+        assert!(result.unwrap_err().contains("302"));
+        assert!(origin.requests()[0].contains("tomtom-api-key"));
+        assert!(elsewhere.requests().is_empty());
+
+        // Without a key there is nothing to leak, and a redirect is followed.
+        let followed = fetch_copyright_text(&format!("{}/caption", origin.url()), None);
+        assert_eq!(followed.unwrap(), "(c) Elsewhere");
+        assert!(elsewhere
+            .requests()
+            .iter()
+            .all(|head| !head.contains("tomtom-api-key")));
+    }
+
+    #[test]
+    fn an_empty_copyright_text_does_not_hide_a_caption() {
+        let body = br#"{"copyrightText":" ","copyrightsCaption":"(c) TomTom"}"#;
+        assert_eq!(parse_copyright_text(body).unwrap(), "(c) TomTom");
+    }
 
     #[test]
     fn parses_a_tomtom_caption() {
@@ -356,6 +397,11 @@ mod tests {
             "https://api.tomtom.com/tile"
         ));
         assert!(!same_origin("not a url", "not a url"));
+        // The host is what follows any `user@`: that cannot pass for another.
+        assert!(!same_origin(
+            "https://api.tomtom.com@evil.example/caption",
+            "https://api.tomtom.com/tile"
+        ));
     }
 
     #[test]

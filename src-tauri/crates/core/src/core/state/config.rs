@@ -326,12 +326,14 @@ impl AppState {
         // takes its stored imagery with it. The tiles could not be served any
         // more (the namespace moved on); this only frees the disk. A cache that
         // is off is cleaned when it next opens (`init_tile_cache`).
+        // A provider's retention may have changed (a custom entry's days, a new
+        // preset, caching turned off); a cache that opens below picks it up in
+        // `init_tile_cache`. First, so a tile fetch still in flight is refused
+        // for a provider whose caching is now off before its tiles go below.
+        self.refresh_tile_retention(&config);
         if !retired_providers.is_empty() {
             self.forget_provider_tiles(&retired_providers);
         }
-        // A provider's retention may have changed (a custom entry's days, a new
-        // preset); a cache that opens below picks it up in `init_tile_cache`.
-        self.refresh_tile_retention(&config);
 
         // Sync tile cache if cache setting changed
         if old_cache_enabled != new_cache_enabled {
@@ -485,10 +487,10 @@ impl AppState {
             &previous.map.custom_providers,
             &new_config.map.custom_providers,
         );
+        self.refresh_tile_retention(&new_config);
         if !retired.is_empty() {
             self.forget_provider_tiles(&retired);
         }
-        self.refresh_tile_retention(&new_config);
         Locked::Done(AfterConfigWrite { release })
     }
 }
