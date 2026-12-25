@@ -42,9 +42,9 @@ Click a station to begin dragging it. Every slot of the station moves (its `merg
 
 **Drag flow**:
 1. Click on station &rarr; `handleMoveDragStart` (MapCanvas) &rarr; immovable guard check
-2. `beginStationDragPreview()` (SurveyLayer) &rarr; BFS to find co-located stations, create temp layers + dynamic sources for connected shots
-3. Per-mousemove: `updateStationDragPreview(dx, dy)` updates *-translate and rebuilds connected shot geometry. Snap-to-merge detection runs each frame (see [Snap-to-Merge](#snap-to-merge)).
-4. On the release of a press that stayed put (see [The drop is click-gated](#the-drop-is-click-gated)): if snapped, opens merge/closure dialog. Otherwise if movement > 1mm, `commitDragPreview()` + `moveStation()` backend call, ONE per Station ID (`onePerStation` in the identity labels drops the other slots of a junction); several stations of a tie group go as one batch. The backend also moves a station once when a batch names several of its slots (`StationMoves`, plan 9.1)
+2. `beginStationDragPreview()` (SurveyLayer) &rarr; BFS to find co-located stations, capture the moving `DragPreviewSet`, exclude the originals from the bulk layers, and start `DragGhostController` (custom WebGL `SurveyGhostLayer` by default, stock GeoJSON preview as fallback)
+3. Per-mousemove: `updateStationDragPreview(dx, dy)` updates the custom ghost layer's screen-pixel offset uniform (`u_offset_px`) synchronously and triggers a repaint (no worker or GeoJSON rebuild on the default path; per-frame GeoJSON bake is the stock fallback), while rAF-coalescing the interact overlay follow. Snap-to-merge detection runs each frame (see [Snap-to-Merge](#snap-to-merge)).
+4. On the release of a press that stayed put (see [The drop is click-gated](#the-drop-is-click-gated)): if snapped, opens merge/closure dialog. Otherwise if movement > 1mm, `commitDragPreview()` (holding the ghost in place across the IPC + flush window) + `moveStation()` backend call, ONE per Station ID (`onePerStation` in the identity labels drops the other slots of a junction); several stations of a tie group go as one batch. The backend also moves a station once when a batch names several of its slots (`StationMoves`, plan 9.1). When the replacement geometry arrives, `endDragPreview()` swaps in the committed geometry and clears the ghost atomically.
 
 ## Move Shot
 
@@ -66,13 +66,13 @@ Click any station or shot in a line to drag the entire connected branch. Connect
 1. Click on station/shot &rarr; `handleMoveDragStart` &rarr; anchored line guards
 2. Async `getConnectedLineIds(lineId)` IPC call fetches connected lines
 3. Connected lines filtered to exclude anchored ones
-4. `beginDragPreview(connectedSet)` creates temp layers with line inclusion filters
-5. Per-mousemove: `updateDragPreview(dx, dy)` updates *-translate on all temp layers (GPU uniform, no GeoJSON rebuild)
-6. On the release of a press that stayed put (see [The drop is click-gated](#the-drop-is-click-gated)): `commitDragPreview()` + a single `moveSegment()` backend call with the grabbed line id (the backend expands it to the whole rigid connected group)
+4. `beginDragPreview(connectedSet)` captures the segment's `DragPreviewSet`, excludes those lines from the bulk layers, and starts `DragGhostController` (custom WebGL `SurveyGhostLayer` by default, stock GeoJSON preview as fallback)
+5. Per-mousemove: `updateDragPreview(dx, dy)` updates the custom ghost layer's screen-pixel offset uniform (`u_offset_px`) synchronously with `triggerRepaint` (no worker or GeoJSON rebuild on the default path), while rAF-coalescing the interact overlay follow
+6. On the release of a press that stayed put (see [The drop is click-gated](#the-drop-is-click-gated)): `commitDragPreview()` (holding the ghost until replacement geometry arrives) + a single `moveSegment()` backend call with the grabbed line id (the backend expands it to the whole rigid connected group), followed by `endDragPreview()` once the committed geometry lands
 
 ### Anchored Lines
 
-Lines that cannot be moved (e.g., externally constrained). Fetched from backend when Move Segment tool activates via `getAnchoredLineIds()`. Drag is blocked until the fetch completes (`anchoredIdsLoaded` guard). Anchored lines appear dimmed (0.25 opacity via `feature-state: anchored`) and show no pointer cursor on hover.
+Lines that cannot be moved (e.g., externally constrained). Fetched from backend when Move Segment tool activates via `getAnchoredLineIds()`. Drag is blocked until the fetch completes (`anchoredIdsLoaded` guard). Anchored lines appear dimmed (0.25 opacity via `CustomDimState` pushed by `syncCustomDimming()` to the custom WebGL renderer and label controller, with loop closure lines dimmed via `updateClosureAnchoredOpacity()`) and show no pointer cursor on hover.
 
 ### Snap-to-Merge
 
@@ -107,34 +107,32 @@ station is immovable like any datum station, although a fix never places raw geo
   would let the map offer a drag the backend refuses.
 
 Visual feedback:
-- Immovable stations and shots with immovable endpoints are dimmed (0.25 opacity via `feature-state: anchored`)
+- Immovable stations and shots with immovable endpoints are dimmed (0.25 opacity via `CustomDimState` passed through `syncCustomDimming()` to `customRender.setDimming()` and `customLabels.setDimming()`, and gating the interact overlay)
 - Hover does not show pointer cursor
 - Drag start is blocked
 
-The `setImmovableFeatures()` method on SurveyLayer sets per-feature `anchored` state and dims associated labels and closure lines.
+The `setImmovableFeatures()` method on SurveyLayer records the immovable station/shot feature IDs and calls `syncCustomDimming()` to push `CustomDimState` to the custom WebGL renderer (`customRender/controller.ts`) and custom label controller (dimming geometry, associated labels, and interact-overlay highlights).
 
 ---
 
 ## Drag Preview Engine
 
-### Two-Layer Architecture
+### Rendering Paths (`DragGhostController`)
 
-| Approach | Used for | Performance |
-|----------|----------|-------------|
-| Temp layers with `*-translate` paint | Static geometry (segment drag, station/shot circles) | GPU uniform update, zero GeoJSON cost |
-| Dynamic GeoJSON sources | Geometry that must rebuild (connected shots during station drag) | Per-frame GeoJSON rebuild |
+`DragGhostController` (`src/components/Map/surveyLayer/dragGhostController.ts`) drives the moving-geometry preview from a live screen-pixel offset, choosing between two paths per drag:
 
-### Temp Layer Definitions
-
-For each main layer (shots, stations, labels), a corresponding temp drag layer is created with the same paint/layout but an inclusion filter for only the dragged features. The main layers get exclusion filters to hide the originals.
+| Path | Used for | Performance |
+|------|----------|-------------|
+| **Custom WebGL ghost (`SurveyGhostLayer`, default)** | All move drags (station, shot, and segment), uploading captured original vertices plus per-endpoint move masks once at drag start and applying a single `u_offset_px` uniform in the vertex shader | Single shader-uniform write + `triggerRepaint` per pointermove; zero worker round-trip, zero GeoJSON rebuild, zero overshoot even during mid-drag zoom |
+| **Stock GeoJSON ghost (`survey-drag-preview` + `GhostFollow`, fallback)** | Fail-safe only: used if `SurveyGhostLayer` fails to initialize or self-disables mid-drag on a WebGL error | Single-flight GeoJSON re-bake / `line-translate` machine (`dragPreviewLayers.ts`, `dragGhostFollow.ts`) |
 
 ### Flow
 
 ```
-beginDragPreview()    -- save filters, apply exclusions, create temp layers
-updateDragPreview()   -- update *-translate (+ rebuild dynamic sources)
-commitDragPreview()   -- remove temp layers, keep exclusions (prevents blink during React re-render)
-endDragPreview()      -- remove everything, restore original filters
+beginDragPreview()    -- capture DragPreviewSet, start DragGhostController, apply drag-exclusion to bulk layers
+updateDragPreview()   -- write u_offset_px synchronously on the ghost (+ rAF-coalesced interact-overlay follow)
+commitDragPreview()   -- cancel rAF, flush any pending drag-hide, freeze and KEEP the ghost + overlay offset across the IPC window (prevents a blank flash or snap-back before replacement geometry arrives)
+endDragPreview()      -- sequenced via onNextUpdate when replacement geometry arrives: remove ghost, clear drag-exclusion, restore overlay atomically
 ```
 
 ### Why Refs Instead of React State
@@ -280,6 +278,9 @@ Move Station and Move Shot use `default` as their base cursor (with `pointer` on
 | File | Responsibility |
 |------|---------------|
 | `src/components/Map/MapCanvas.tsx` | Drag state management, Ctrl+drag panning, immovable/anchored computation, snap-to-merge detection |
-| `src/components/Map/SurveyLayer.tsx` | Hover detection, visual state (feature-state), drag preview layers, cursor management |
+| `src/components/Map/SurveyLayer.tsx` | Hover detection, dimming handoff (`syncCustomDimming`), drag-preview capture/commit sequencing, cursor management |
+| `src/components/Map/surveyLayer/dragGhostController.ts` | Drag preview controller choosing custom WebGL `SurveyGhostLayer` (default) or stock GeoJSON fallback |
+| `src/components/Map/surveyLayer/customRender/surveyGhostLayer.ts` | Custom WebGL ghost layer driven by a single `u_offset_px` screen-pixel uniform |
+| `src/components/Map/surveyLayer/customRender/controller.ts` | Custom WebGL survey renderer consuming `CustomDimState` for anchored/immovable dimming |
 | `src/hooks/useMapTools.ts` | Per-tool click/hover handlers, immovable guards, drag initiation callbacks |
-| `src/components/Map/surveyLayer/ghostFeatures.ts` | Ghost line preview GeoJSON (`buildGhostFeatures`) |
+| `src/components/Map/surveyLayer/ghostFeatures.ts` | Placement-mode ghost line preview GeoJSON (`buildGhostFeatures`) |
