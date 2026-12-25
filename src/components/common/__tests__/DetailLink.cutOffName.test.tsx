@@ -19,6 +19,7 @@ import type { Project } from '../../../types/project';
 const LONG = 'VeryLongEastEndpoint';
 
 let layOut: () => void = () => {};
+let observed: Element[] = [];
 
 function setNameWidths(pill: HTMLElement, scrollWidth: number, clientWidth: number) {
   const name = pill.querySelector('.sh-lpill-main')!;
@@ -28,13 +29,18 @@ function setNameWidths(pill: HTMLElement, scrollWidth: number, clientWidth: numb
 }
 
 beforeEach(() => {
+  observed = [];
   vi.stubGlobal(
     'ResizeObserver',
     class {
-      constructor(callback: () => void) {
+      constructor(private callback: () => void) {
         layOut = callback;
       }
-      observe() {}
+      // Like the browser's, it reports once as soon as it observes.
+      observe(element: Element) {
+        observed.push(element);
+        this.callback();
+      }
       disconnect() {}
     },
   );
@@ -52,6 +58,7 @@ describe('the tooltip of a cut-off name', () => {
   it('shows the whole name only while the name is cut off', () => {
     render(<DetailLink type="station" target={{ lineId: 1, position: 0 }} displayText={LONG} onSelect={() => {}} />);
     const pill = screen.getByTestId('station-1-0-link');
+    expect(observed).toEqual([pill.querySelector('.sh-lpill-main')]);
     setNameWidths(pill, 150, 150);
     expect(pill.getAttribute('title')).toBeNull();
 
@@ -71,6 +78,20 @@ describe('the tooltip of a cut-off name', () => {
     expect(pill.getAttribute('title')).toBe('Belongs to Main');
     setNameWidths(pill, 150, 90);
     expect(pill.getAttribute('title')).toBe(`${LONG}\nBelongs to Main`);
+  });
+
+  it('measures again when the name changes and its room does not', () => {
+    const link = (name: string) => (
+      <DetailLink type="station" target={{ lineId: 1, position: 0 }} displayText={name} onSelect={() => {}} />
+    );
+    const { rerender } = render(link(LONG));
+    const pill = screen.getByTestId('station-1-0-link');
+    setNameWidths(pill, 150, 90);
+    expect(pill.getAttribute('title')).toBe(LONG);
+    // The new name fits; no resize is reported, only the new observation.
+    Object.defineProperty(pill.querySelector('.sh-lpill-main')!, 'scrollWidth', { configurable: true, value: 90 });
+    rerender(link('B2'));
+    expect(pill.getAttribute('title')).toBeNull();
   });
 
   it('works for a line pill', () => {
