@@ -64,10 +64,8 @@ forever. `session.ts` still warns (advisorily) when the running major differs fr
 exists.
 
 Reproduce with the `Agent Harness (on-demand)` workflow (`workflow_dispatch`). It
-runs on the self-hosted runner, so it consumes no *included* Actions minutes - but
-that runner also serves the merge gate, and `ci.yml`'s picker spills `check` to
-paid hosted runners whenever it is busy, so dispatching this during a merge window
-is not free in practice. The runner image carries webkit's `-dev` packages for
+uses the self-hosted runner. While it is busy, the CI picker routes the
+Linux app tests to GitHub-hosted Ubuntu. The runner image carries webkit's `-dev` packages for
 `cargo test` but not the WebDriver daemon, so the job installs `webkit2gtk-driver`
 and `tauri-driver` (xvfb is usually already there) - about 40s combined.
 

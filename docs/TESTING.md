@@ -114,9 +114,10 @@ The authoritative list of commands to run before pushing is the **Pre-Push
 Checklist in [`CLAUDE.md`](../CLAUDE.md)** - it is kept in sync with the
 workflows, and is not repeated here.
 
-Three workflows gate `master`:
+Three workflows gate `master` and `release/**` branches.
 
-- **`ci.yml` (`check`)** - the Rust and TypeScript gate: `cargo fmt --check`
+- **`ci.yml` (`check`)** collects the [parallel job results](releasing.md#ci-githubworkflowsciyml).
+  The offline Rust tests run on Linux, macOS and Windows. CI checks `cargo fmt --check`
   (root package + every workspace member), `cargo clippy --workspace` at deny
   level, `cargo test --workspace --features telemetry`, `tsc`, the
   agent-harness typecheck, the Vitest suite, and the file-size / read-only-gating

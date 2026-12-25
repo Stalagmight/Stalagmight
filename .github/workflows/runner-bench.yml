@@ -1,7 +1,7 @@
 # Runner benchmark - MANUAL ONLY.
 #
-# Mirrors ci.yml's `check` job step-for-step, but lets you pin it at a specific
-# runner so the same work can be timed on each machine. Nothing here triggers
+# Times a fixed, serial workload on one runner. For the parallel CI workflow,
+# compare actual run durations as described in docs/releasing.md. Nothing here triggers
 # automatically: `workflow_dispatch` only, so it cannot affect merge gating or
 # compete with real CI for the self-hosted runners.
 #

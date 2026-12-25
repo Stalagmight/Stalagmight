@@ -326,14 +326,29 @@ but the tag: no version files, no changelog, no push.
 Pushes and pull requests targeting `master` or `release/**` run CI unless
 all changes fall under the Markdown, `docs/**` or `e2e-playwright/**` exclusions.
 
-- Linux `check` runs formatting, TypeScript checks, lint gates, release tooling
-  tests, Vitest, Rust tests, binding drift checks, Clippy, release-profile
-  compilation and crate packaging checks. The live SpeleoDB test runs only on push.
-- The two `rust-platform` jobs run in parallel with Linux on GitHub-hosted
-  macOS and Windows. All three platforms run the offline workspace suite with
-  telemetry enabled and a dummy endpoint, verify SQLite compile options and test
-  both vendored crates. Windows uses `scripts/test.ps1` for the workspace so
-  the test binaries delay-load Common Controls.
+The `check` job reports the combined result. All of these jobs must pass,
+except that pull requests skip the live API job.
+
+| Job | Work |
+|-----|------|
+| `frontend` | TypeScript, agent harness types and UI, file-size and read-only checks |
+| `vitest` | Unit and component tests |
+| `tooling` | Rust formatting and release script tests |
+| `rust-checks` | Clippy in one job, release-profile compilation and crate packaging in another |
+| `rust-tests` | Two parallel groups on each of Linux, macOS and Windows |
+| `live` | SpeleoDB live API test on pushes only |
+
+`scripts/test-rust-ci.sh` divides the offline workspace suite by package.
+The `core` group runs Core and SpeleoDB. The `app` group runs all other
+members, including any new crates, plus the bundled SQLite check and both
+vendored suites. Both groups run with telemetry enabled and a dummy endpoint.
+Windows uses `scripts/test.ps1` to delay-load Common Controls. Both Linux
+groups check generated bindings.
+
+The runner picker routes only the Linux app group to the self-hosted runner
+when available. Hosted Rust jobs use separate caches by platform and task.
+Pushes populate the caches and pull requests restore them. Expect cold builds
+when a cache key changes or a branch has yet to populate its caches.
 
 #### CI timing baseline
 
@@ -366,7 +381,7 @@ gh run view RUN_ID
 
 | Job | Runner | Does |
 |-----|--------|------|
-| `verify` | `ubuntu-latest` | Classifies the tag with `scripts/release-channel.sh` (its candidate identity becomes the job's outputs), then TypeScript check + Rust tests + a release-profile `cargo check --release`, plus the third-party license bundle gate (leak-scan runs on branch/PR events only, so a tag push would otherwise skip it) - mostly a subset of the CI `check` job, not the whole gate. It does not run `cargo fmt --check`, clippy, vitest, the file-size ratchets or the private-leak/em-dash scans; those gate the merge, and a tag is cut from already-merged code |
+| `verify` | `ubuntu-latest` | Classifies the tag with `scripts/release-channel.sh` (its candidate identity becomes the job's outputs), then TypeScript check + Rust tests + a release-profile `cargo check --release`, plus the third-party license bundle gate (leak-scan runs on branch/PR events only, so a tag push would otherwise skip it) - mostly a subset of the CI workflow, not the whole gate. It does not run `cargo fmt --check`, clippy, vitest, the file-size ratchets or the private-leak/em-dash scans; those gate the merge, and a tag is cut from already-merged code |
 | `build` | `ubuntu-latest`, `macos-latest`, `windows-latest` | `pnpm tauri build` (with `STALAGMIGHT_PRERELEASE` and `STALAGMIGHT_CHANNEL` exported for a candidate only), collects that platform's bundles, checksums them, uploads them as a job artifact |
 | `release` | `ubuntu-latest` | Classifies the tag again, preflights the `updater` release, downloads all three artifact sets, re-verifies the checksums, asserts every platform is represented, extracts the changelog section, creates the GitHub release via the `gh` CLI, then publishes the updater manifests (see [Updater manifests](#updater-manifests)) |
 

@@ -99,4 +99,6 @@ DBSTAT and extension loading (#608) via `LIBSQLITE3_FLAGS`, which every
 Rust-building workflow sets at the top level and the build scripts under
 `scripts/` export. A plain local `cargo test` lacks it, so the pinning test
 `bundled_sqlite_omits_virtual_table_modules_and_extension_loading` is ignored
-locally and CI runs it with `--ignored`.
+by default. CI and release jobs run `scripts/test-sqlite-build.sh`, which
+selects the dedicated `sqlite_build` target with `--ignored` and fails if
+Cargo reports zero passing tests.

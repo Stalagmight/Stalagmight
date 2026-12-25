@@ -8,9 +8,7 @@ name: Agent Harness (on-demand)
 # the next toolchain bump. It was added for the node 22 -> 24 one (#109); that
 # story, and the result, live in docs/agent-harness.md rather than here.
 #
-# NOTE it is free only in included-minutes terms. This runner also serves the merge
-# gate, and ci.yml's picker spills `check` to paid hosted runners while it is busy,
-# so avoid dispatching during a merge window.
+# When this runner is busy, CI routes Linux app tests to hosted Ubuntu.
 
 on:
   workflow_dispatch: {}
@@ -40,7 +38,7 @@ jobs:
     # under the 6h default, which is the actual risk on a self-hosted runner.
     timeout-minutes: 90
     env:
-      # Same reason as ci.yml's check job: sccache cannot cache incremental
+      # Same reason as ci.yml's Rust test jobs: sccache cannot cache incremental
       # compilation, so without this the runner's sccache volume buys nothing.
       CARGO_INCREMENTAL: "0"
     steps:
