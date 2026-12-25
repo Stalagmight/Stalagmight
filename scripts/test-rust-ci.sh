@@ -9,7 +9,7 @@ case "${1:-}" in
   cargo|nextest) ;;
   windows)
     # libtest ORs these substrings. Cover Windows branches inside shared
-    # tests as well as the two tests compiled exclusively on Windows.
+    # tests as well as tests compiled exclusively on Windows.
     filters=(
       commands::launch::tests:: commands::app_update::tests::
       commands::mmap_fault_fuzz_tests::
@@ -23,9 +23,11 @@ case "${1:-}" in
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
     pwsh -NoProfile -File ./scripts/test.ps1 --lib "${args[@]}" --color never "${filters[@]}" | tee "$log"
-    # Cargo succeeds for zero matching tests. Check each group and both
-    # Windows-only cases so renames cannot silently remove coverage.
-    for pattern in "${filters[@]}" save_failure_tags_an_over_max_path_destination_as_too_long \
+    # Cargo succeeds for zero matching tests. Check each group and the named
+    # platform cases so renames cannot silently remove coverage.
+    for pattern in "${filters[@]}" windows_requires_an_explicit_restart_to_install \
+      file_identity_tracks_a_rename_and_distinguishes_the_replacement \
+      save_failure_tags_an_over_max_path_destination_as_too_long \
       windows_os_replacement_failure_with_readonly_backup_leaves_no_temp_files; do
       if ! grep -F "$pattern" "$log" | grep -F ' ... ok' >/dev/null; then
         echo "No passing Windows test for $pattern" >&2

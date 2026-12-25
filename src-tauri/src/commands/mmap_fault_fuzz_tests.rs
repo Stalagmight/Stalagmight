@@ -190,6 +190,19 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
     Some((info.volume_serial_number(), info.file_index()))
 }
 
+#[test]
+fn file_identity_tracks_a_rename_and_distinguishes_the_replacement() {
+    let dir = TempDir::new().expect("temporary directory");
+    let path = dir.path().join("original");
+    let moved = dir.path().join("moved");
+    std::fs::write(&path, b"one").expect("write original");
+    let original = file_id(&path).expect("original identity");
+    std::fs::rename(&path, &moved).expect("rename original");
+    std::fs::write(&path, b"two").expect("write replacement");
+    assert_eq!(file_id(&moved), Some(original));
+    assert_ne!(file_id(&path).expect("replacement identity"), original);
+}
+
 /// Where `restore_from_backup` writes its safety copy of `project`
 /// (`<project>.pre-restore`, preserving the exact filename and extension).
 fn safety_copy_of(project: &Path) -> PathBuf {

@@ -30,9 +30,8 @@ jobs:
       # scripts/release-channel.sh is the one definition of what a tag bakes
       # and publishes; the release job and repoint-updater-manifest.yml read
       # the same script. Classified once here, on Linux, and handed to the
-      # build legs as job outputs: nothing in this workflow runs a repo shell
-      # script on the Windows leg, and this keeps it that way. Only a tag ref
-      # is classified - a dispatch from a branch builds with no candidate
+      # build legs as job outputs. Only a tag ref is classified. A dispatch
+      # from a branch builds with no candidate
       # identity, like a final.
       - name: Classify the release tag
         id: channel

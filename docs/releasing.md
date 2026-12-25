@@ -347,7 +347,7 @@ On pushes and PRs, Windows runs the library tests selected in
 Common Controls. The filters cover launch and update behavior, file identity,
 locking, save and restore, path handling, IPC imports and connection timeouts.
 Add new Windows-specific tests to those filters. The script requires a passing
-test in each group and checks both Windows-only save and restore cases by name.
+test in each group and checks the Windows-only cases and file identity by name.
 Release tags and manual release rehearsals run full Windows verification
 before packaging.
 

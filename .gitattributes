@@ -3,3 +3,4 @@
 *.rs text eol=lf
 src/types/ipc/*.ts text eol=lf
 docs/file-format.md text eol=lf
+*.sh text eol=lf

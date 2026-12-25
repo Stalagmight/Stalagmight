@@ -1195,6 +1195,12 @@ pub fn install_downloaded_update_on_exit(app: &AppHandle) {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_requires_an_explicit_restart_to_install() {
+        assert!(!installs_on_quit());
+    }
+
     #[test]
     fn the_update_restart_releases_the_speleodb_lock_before_installing() {
         // `app.restart()` and the Windows installer's own exit both skip
