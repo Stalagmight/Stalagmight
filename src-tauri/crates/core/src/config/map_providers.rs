@@ -8,10 +8,17 @@
 //! anything sent to SpeleoDB, and their names and URLs never reach telemetry
 //! (every custom provider is counted under one `custom` bucket).
 //!
-//! An entry's `id` is what the tile cache and the `stalagmight-tiles://` URL key
-//! on, so it must stay put while the entry is edited: the Settings form mints it
-//! once (`custom-` plus random hex) and never changes it. It is also the URL
-//! HOST of every tile request, which is why it is restricted to `[a-z0-9-]`.
+//! An entry's `id` is what the `stalagmight-tiles://` URL keys on, so it must
+//! stay put while the entry is edited: the Settings form mints it once
+//! (`custom-` plus random hex) and never changes it. It is also the URL HOST of
+//! every tile request, which is why it is restricted to `[a-z0-9-]`.
+//!
+//! The tile cache keys on [`CustomTileProviderConfig::tile_namespace`] instead:
+//! the id plus a hash of everything that decides what a tile request returns. An
+//! edit that re-points the provider therefore starts an empty namespace, and a
+//! tile stored under the old definition can never be served as the new
+//! service's, whether or not the cache was on when the edit was saved and even
+//! if a request for the old definition was still in flight.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -156,16 +163,19 @@ impl CustomTileProviderConfig {
         None
     }
 
-    /// Whether two definitions fetch the same tiles. Edits that only rename or
-    /// re-credit a provider keep its cached imagery; anything that changes what
-    /// a tile request returns does not.
-    pub fn same_tiles_as(&self, other: &Self) -> bool {
-        self.url_template == other.url_template
-            && self.api_key == other.api_key
-            && self.tile_size == other.tile_size
-            && self.min_zoom == other.min_zoom
-            && self.max_zoom == other.max_zoom
-            && self.tilemap_url_template == other.tilemap_url_template
+    /// The key this entry's tiles are stored under: `<id>@<revision>`, see
+    /// [`tile_namespace`]. Edits that only rename or re-credit a provider keep
+    /// it, and with it the cached imagery; anything that changes what a tile
+    /// request returns gives a new one.
+    pub fn tile_namespace(&self) -> String {
+        tile_namespace(
+            &self.id,
+            &self.url_template,
+            self.tile_size,
+            self.min_zoom,
+            self.max_zoom,
+            self.tilemap_url_template.as_deref(),
+        )
     }
 
     fn sanitize(&mut self) {
@@ -238,6 +248,25 @@ fn fnv1a(text: &str) -> u64 {
     hash
 }
 
+/// `<id>@<8 hex digits>`: the custom provider's id and an FNV-1a hash of what
+/// decides the tiles it serves. The key is left out on purpose: a new key for
+/// the same URL fetches the same imagery, and no hash of it belongs in the
+/// cache database.
+pub fn tile_namespace(
+    id: &str,
+    url_template: &str,
+    tile_size: u32,
+    min_zoom: u32,
+    max_zoom: u32,
+    tilemap_url_template: Option<&str>,
+) -> String {
+    let text = format!(
+        "{url_template}\n{tile_size}\n{min_zoom}\n{max_zoom}\n{}",
+        tilemap_url_template.unwrap_or_default()
+    );
+    format!("{id}@{:08x}", fnv1a(&text) as u32)
+}
+
 /// Sanitize every entry, give each a valid unique id, drop entries with no URL,
 /// and cap the list at [`MAX_CUSTOM_PROVIDERS`].
 pub fn normalize_custom_providers(providers: &mut Vec<CustomTileProviderConfig>) {
@@ -262,7 +291,12 @@ pub fn normalize_custom_providers(providers: &mut Vec<CustomTileProviderConfig>)
         let base = provider.id.clone();
         let mut suffix = 2;
         while kept.iter().any(|p| p.id == provider.id) {
-            provider.id = format!("{base}-{suffix}");
+            // Shorten the base so the suffixed id still fits the id limit; the
+            // prefix is ASCII, so byte slicing stays on a char boundary.
+            let tail = format!("-{suffix}");
+            let room = MAX_ID_CHARS.saturating_sub(tail.len());
+            let stem = base[..base.len().min(room)].trim_end_matches('-');
+            provider.id = format!("{stem}{tail}");
             suffix += 1;
         }
         kept.push(provider);
@@ -270,21 +304,22 @@ pub fn normalize_custom_providers(providers: &mut Vec<CustomTileProviderConfig>)
     *providers = kept;
 }
 
-/// Ids from `before` whose stored tiles no longer belong to anything in
-/// `after`: the provider was removed, or its edit changes what a tile request
-/// returns ([`CustomTileProviderConfig::same_tiles_as`]).
-pub fn retired_custom_providers(
+/// Tile namespaces of `before` that nothing in `after` uses any more: the
+/// provider was removed, or its edit changes what a tile request returns
+/// ([`CustomTileProviderConfig::tile_namespace`]). Their stored tiles can no
+/// longer be served, so they are only disk space (and someone's imagery).
+pub fn retired_tile_namespaces(
     before: &[CustomTileProviderConfig],
     after: &[CustomTileProviderConfig],
 ) -> Vec<String> {
+    let kept: Vec<String> = after
+        .iter()
+        .map(CustomTileProviderConfig::tile_namespace)
+        .collect();
     before
         .iter()
-        .filter(|old| {
-            !after
-                .iter()
-                .any(|new| new.id == old.id && new.same_tiles_as(old))
-        })
-        .map(|old| old.id.clone())
+        .map(CustomTileProviderConfig::tile_namespace)
+        .filter(|namespace| !kept.contains(namespace))
         .collect()
 }
 
@@ -374,6 +409,28 @@ mod tests {
     }
 
     #[test]
+    fn a_deduped_id_stays_within_the_id_limit() {
+        let long = format!(
+            "custom-{}",
+            "a".repeat(MAX_ID_CHARS - CUSTOM_PROVIDER_PREFIX.len())
+        );
+        assert!(is_valid_custom_id(&long));
+        let mut list: Vec<_> = (0..12)
+            .map(|i| entry(&long, &format!("https://{i}.example.com/{{z}}/{{x}}/{{y}}")))
+            .collect();
+        normalize_custom_providers(&mut list);
+        for p in &list {
+            assert!(is_valid_custom_id(&p.id), "{}", p.id);
+        }
+        let unique: std::collections::HashSet<_> = list.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(unique.len(), 12);
+        // Valid on the next load too, so the ids (and the cache) stay put.
+        let mut again = list.clone();
+        normalize_custom_providers(&mut again);
+        assert_eq!(again, list);
+    }
+
+    #[test]
     fn normalize_clamps_sizes_zooms_and_text() {
         let mut e = entry("custom-a", "  https://a.example.com/{z}/{x}/{y}\n");
         e.tile_size = 300;
@@ -410,15 +467,32 @@ mod tests {
     }
 
     #[test]
-    fn only_tile_affecting_edits_count_as_different_tiles() {
+    fn only_tile_affecting_edits_change_the_tile_namespace() {
         let a = entry("custom-a", "https://a.example.com/{z}/{x}/{y}");
+        let namespace = a.tile_namespace();
+        assert!(namespace.starts_with("custom-a@"), "{namespace}");
         let mut renamed = a.clone();
         renamed.name = "Other".to_string();
         renamed.attribution = "(c) Other".to_string();
-        assert!(a.same_tiles_as(&renamed));
+        assert_eq!(renamed.tile_namespace(), namespace);
         let mut rekeyed = a.clone();
         rekeyed.api_key = "k".to_string();
-        assert!(!a.same_tiles_as(&rekeyed));
+        assert_eq!(rekeyed.tile_namespace(), namespace, "the key is not hashed");
+        for edit in [
+            |e: &mut CustomTileProviderConfig| {
+                e.url_template = "https://b.example.com/{z}/{x}/{y}".to_string();
+            },
+            |e: &mut CustomTileProviderConfig| e.tile_size = 512,
+            |e: &mut CustomTileProviderConfig| e.min_zoom = 3,
+            |e: &mut CustomTileProviderConfig| e.max_zoom = 12,
+            |e: &mut CustomTileProviderConfig| {
+                e.tilemap_url_template = Some("https://a.example.com/tm/{z}/{y}/{x}".to_string());
+            },
+        ] {
+            let mut changed = a.clone();
+            edit(&mut changed);
+            assert_ne!(changed.tile_namespace(), namespace, "{changed:?}");
+        }
     }
 
     #[test]
@@ -433,10 +507,10 @@ mod tests {
         let before = vec![a, b, c];
         let after = vec![a_renamed, b_repointed];
         assert_eq!(
-            retired_custom_providers(&before, &after),
-            vec!["custom-b".to_string(), "custom-c".to_string()]
+            retired_tile_namespaces(&before, &after),
+            vec![before[1].tile_namespace(), before[2].tile_namespace()]
         );
-        assert!(retired_custom_providers(&after, &after).is_empty());
+        assert!(retired_tile_namespaces(&after, &after).is_empty());
     }
 
     #[test]

@@ -150,13 +150,18 @@ fn check_tile_availability(
     y: u32,
     x: u32,
 ) -> Option<bool> {
-    // Only check tilemap if provider supports it
+    // Only check tilemap if provider supports it, and can be asked at all (a
+    // custom provider still missing its key would only collect a 401).
     provider.tilemap_url_template.as_ref()?;
+    if provider.problem.is_some() {
+        return None;
+    }
+    let namespace = provider.cache_namespace();
 
     // Check cache first
     {
         let mut cache = tilemap_cache.lock().ok()?;
-        if let Some(available) = cache.is_tile_available(&provider.name, z, y, x) {
+        if let Some(available) = cache.is_tile_available(&namespace, z, y, x) {
             tracing::trace!(
                 provider = %provider.name,
                 z = z,
@@ -177,7 +182,7 @@ fn check_tile_availability(
             // Cache the result
             {
                 if let Ok(mut cache) = tilemap_cache.lock() {
-                    cache.insert(&provider.name, z, base_y, base_x, data.clone());
+                    cache.insert(&namespace, z, base_y, base_x, data.clone());
                 }
             }
 
@@ -823,21 +828,21 @@ fn derive_tile_from_parent(
     // When overzooming 2 levels, 16 child tiles share the same parent - caching
     // the decoded DynamicImage saves ~15 redundant decodes (~5ms each).
     //
-    // Keyed by the URL template as well as the provider id: a custom provider
-    // keeps its id while the user points it at a different service, and a
-    // parent decoded from the old service must not be cropped for the new one.
-    let decode_key = format!("{provider}\n{}", provider_info.url_template);
+    // Keyed by the cache namespace (`provider` here), which changes when a
+    // custom provider is pointed at a different service, so a parent decoded
+    // from the old service is never cropped for the new one.
+    let decode_key = provider;
     let img = {
         let mut cache = DECODED_IMAGE_CACHE
             .lock()
             .map_err(|e| format!("Cache lock poisoned: {e}"))?;
-        if let Some(cached) = cache.get(&decode_key, parent_z, parent_y, parent_x) {
+        if let Some(cached) = cache.get(decode_key, parent_z, parent_y, parent_x) {
             cached
         } else {
             let decoded = image::load_from_memory(&parent_tile.data)
                 .map_err(|e| format!("Failed to decode parent tile: {e}"))?;
             let arc = Arc::new(decoded);
-            cache.put(&decode_key, parent_z, parent_y, parent_x, Arc::clone(&arc));
+            cache.put(decode_key, parent_z, parent_y, parent_x, Arc::clone(&arc));
             arc
         }
     };
@@ -915,7 +920,10 @@ fn fetch_best_available_with_fetcher<F>(
 where
     F: Fn(&str, u32, u32, u32, Option<&str>) -> Result<TileFetchResponse, TileFetchError>,
 {
-    let provider = provider_info.name.as_str();
+    // Every cache read and write keys on the namespace, not the id: a custom
+    // provider's tiles from before an edit that re-points it stay unreachable.
+    let namespace = provider_info.cache_namespace();
+    let provider = namespace.as_str();
     let min_target = provider_info.min_zoom;
 
     let mut current_z = z;

@@ -3696,6 +3696,45 @@ fn test_save_preserves_the_config_files_own_mode() {
 }
 
 #[test]
+fn test_a_config_holding_a_provider_key_is_saved_owner_only() {
+    // An imagery provider's API key is a credential. A config the user (or an
+    // older build) left 0664 must not keep publishing it to the group once a key
+    // is stored, while a config without one keeps its own mode (the test above).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Config::default().save_to_path(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+
+        let mut config = Config::default();
+        config.map.custom_providers = vec![CustomTileProviderConfig {
+            id: "custom-key".to_string(),
+            name: "Keyed".to_string(),
+            url_template: "https://imagery.example.invalid/{z}/{x}/{y}?k={api_key}".to_string(),
+            api_key: "<your_api_key_here>".to_string(),
+            attribution: String::new(),
+            tile_size: 256,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        }];
+        config.save_to_path(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "got {mode:o}");
+        assert_eq!(
+            Config::load_from_path(&path).unwrap().map.custom_providers[0].api_key,
+            "<your_api_key_here>"
+        );
+    }
+}
+
+#[test]
 fn test_first_save_creates_a_private_config_file() {
     // With no destination to inherit from there is no user intent to preserve,
     // so the default is the private one rather than the umask's. Same file,

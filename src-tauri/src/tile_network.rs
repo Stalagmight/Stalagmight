@@ -224,8 +224,9 @@ pub(crate) fn fetch_tile_from_network(
             }
             Err(e) => {
                 if attempt < TILE_FETCH_MAX_RETRIES && is_retryable_error(&e) {
+                    // ureq's error text can echo the request URL, key included.
                     tracing::debug!(
-                        error = %e,
+                        error = %tile_provider.redact(&e.to_string()),
                         attempt = attempt + 1,
                         provider = %provider,
                         "Tile fetch failed, will retry"

@@ -1077,10 +1077,14 @@ impl TileCache {
         Ok(())
     }
 
-    /// Clear tiles from a specific provider.
+    /// Clear tiles from a specific provider, and every stored revision of it
+    /// (`<provider>@<revision>`, the namespace a custom provider caches under).
     pub fn clear_provider(&mut self, provider: &str) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM tiles WHERE provider = ?1", params![provider])?;
+        self.conn.execute(
+            "DELETE FROM tiles WHERE provider = ?1 \
+             OR substr(provider, 1, length(?1) + 1) = ?1 || '@'",
+            params![provider],
+        )?;
         let _ = self.conn.execute("PRAGMA incremental_vacuum(100)", []);
         Ok(())
     }
@@ -1468,6 +1472,29 @@ mod tests {
 
         let stats = cache.get_stats();
         assert_eq!(stats.tile_count, 1);
+    }
+
+    #[test]
+    fn clear_provider_takes_every_revision_of_a_custom_provider() {
+        let mut cache = TileCache::in_memory(100, 30).unwrap();
+        for provider in [
+            "custom-a@00000001",
+            "custom-a@00000002",
+            "custom-a",
+            "custom-ab@00000001",
+        ] {
+            cache
+                .put_granted(provider, 1, 0, 0, b"tile", "image/jpeg")
+                .unwrap();
+        }
+        cache.clear_provider("custom-a").unwrap();
+        assert!(cache.get("custom-a@00000001", 1, 0, 0).is_none());
+        assert!(cache.get("custom-a@00000002", 1, 0, 0).is_none());
+        assert!(cache.get("custom-a", 1, 0, 0).is_none());
+        assert!(
+            cache.get("custom-ab@00000001", 1, 0, 0).is_some(),
+            "a provider whose id merely starts with the same text is kept"
+        );
     }
 
     #[test]

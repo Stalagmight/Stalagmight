@@ -184,9 +184,16 @@ impl TilemapCache {
         self.entries.clear();
     }
 
-    /// Clear the entries of one provider.
+    /// Clear the entries of one provider, and of every revision of it
+    /// (`<provider>@<revision>`, the namespace a custom provider caches under).
     pub fn clear_provider(&mut self, provider: &str) {
-        self.entries.retain(|key, _| key.provider != provider);
+        self.entries.retain(|key, _| {
+            key.provider != provider
+                && !key
+                    .provider
+                    .strip_prefix(provider)
+                    .is_some_and(|rest| rest.starts_with('@'))
+        });
     }
 
     /// Get the base coordinates for a tile (aligned to grid).
@@ -356,6 +363,19 @@ mod tests {
         assert_eq!(cache.len(), 1);
         assert!(cache.is_tile_available("custom-a", 18, 0, 0).is_none());
         assert!(cache.is_tile_available("custom-b", 18, 0, 0).is_some());
+    }
+
+    #[test]
+    fn clear_provider_takes_every_revision_of_a_custom_provider() {
+        let mut cache = TilemapCache::new();
+        cache.insert("custom-a@00000001", 18, 0, 0, vec![true; 16384]);
+        cache.insert("custom-a@00000002", 18, 0, 0, vec![true; 16384]);
+        cache.insert("custom-ab@00000001", 18, 0, 0, vec![true; 16384]);
+        cache.clear_provider("custom-a");
+        assert_eq!(cache.len(), 1);
+        assert!(cache
+            .is_tile_available("custom-ab@00000001", 18, 0, 0)
+            .is_some());
     }
 
     #[test]

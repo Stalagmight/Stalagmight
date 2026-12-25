@@ -385,11 +385,12 @@ impl AppState {
         if let Err(e) = cache.purge_retired() {
             tracing::warn!(error = %e, "Failed to drop tiles past retention at startup");
         }
-        // Tiles of a provider that no longer exists: one the user removed while
-        // the cache was off, or Esri World Imagery from a build that shipped it.
-        // Nothing can request them again, so they would only hold disk space
-        // (and third-party imagery) until retention ran out.
-        let known = crate::tile_providers::known_names(&config.map.custom_providers);
+        // Tiles nothing can request again: a provider the user removed, or a
+        // revision of one they re-pointed, while the cache was off (or in a
+        // session that ended before the clear ran), or Esri World Imagery from a
+        // build that shipped it. They would only hold disk space (and
+        // third-party imagery) until retention ran out.
+        let known = crate::tile_providers::known_cache_namespaces(&config.map.custom_providers);
         match cache.retain_providers(&known) {
             Ok(0) => {}
             Ok(dropped) => tracing::info!(
@@ -402,7 +403,8 @@ impl AppState {
         Ok(cache)
     }
 
-    /// Drop every stored tile (and tilemap answer) of `providers`.
+    /// Drop every stored tile (and tilemap answer) of the cache namespaces in
+    /// `providers` (see `TileProvider::cache_namespace`).
     pub(super) fn forget_provider_tiles(&self, providers: &[String]) {
         if let Ok(mut guard) = self.tile_cache.lock() {
             if let Some(cache) = guard.as_mut() {

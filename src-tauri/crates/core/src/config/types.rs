@@ -1538,7 +1538,14 @@ impl Config {
             contents.push('\n');
             contents.push_str(&section);
         }
-        super::speleodb_file::save_with_general(&self.speleodb, path, &contents)?;
+        // A custom imagery provider's API key is a credential: keep the file
+        // owner-only while one is stored, even if it was created wider.
+        let holds_key = self
+            .map
+            .custom_providers
+            .iter()
+            .any(|p| !p.api_key.trim().is_empty());
+        super::speleodb_file::save_with_general(&self.speleodb, path, &contents, holds_key)?;
         tracing::info!(config_path = ?path, "Saved config to file");
         Ok(())
     }

@@ -140,11 +140,31 @@ impl TileProvider {
         self.problem.is_none()
     }
 
+    /// The key the tile and tilemap caches store this provider's answers under.
+    /// A built-in provider's name; for a custom one its id and a revision of its
+    /// definition ([`crate::config::tile_namespace`]), so tiles fetched before an
+    /// edit that re-points it are never served after.
+    pub fn cache_namespace(&self) -> String {
+        if self.custom {
+            crate::config::tile_namespace(
+                &self.name,
+                &self.url_template,
+                self.tile_size,
+                self.min_zoom,
+                self.max_zoom,
+                self.tilemap_url_template.as_deref(),
+            )
+        } else {
+            self.name.clone()
+        }
+    }
+
     /// `scheme://host` of the tile endpoint, for a reachability probe. Never
-    /// carries a path or query, so it cannot carry a key.
+    /// carries a path, a query or `user:password@`, so it cannot carry a key.
     pub fn endpoint_origin(&self) -> Option<String> {
         let (scheme, rest) = self.url_template.split_once("://")?;
-        let host = rest.split(['/', '?', '#']).next()?;
+        let authority = rest.split(['/', '?', '#']).next()?;
+        let host = authority.rsplit('@').next()?;
         if host.is_empty() || host.contains('{') {
             return None;
         }
@@ -356,6 +376,15 @@ pub fn known_names(custom: &[CustomTileProviderConfig]) -> Vec<String> {
     let mut names: Vec<String> = registry().keys().cloned().collect();
     names.sort();
     names.extend(custom.iter().map(|c| c.id.clone()));
+    names
+}
+
+/// Every cache namespace a tile request can read: the built-ins' names and each
+/// custom entry's current [`CustomTileProviderConfig::tile_namespace`].
+pub fn known_cache_namespaces(custom: &[CustomTileProviderConfig]) -> Vec<String> {
+    let mut names: Vec<String> = registry().keys().cloned().collect();
+    names.sort();
+    names.extend(custom.iter().map(CustomTileProviderConfig::tile_namespace));
     names
 }
 
@@ -597,6 +626,28 @@ mod tests {
         assert_eq!(
             builtin("mapbox").unwrap().endpoint_origin().as_deref(),
             Some("https://api.mapbox.com")
+        );
+        // Credentials in the authority never reach a probe or a log line.
+        let with_userinfo = from_custom(&custom(
+            "custom-a",
+            "https://user:[example_password]@t.example.com/{z}/{x}/{y}",
+        ));
+        assert_eq!(
+            with_userinfo.endpoint_origin().as_deref(),
+            Some("https://t.example.com")
+        );
+        assert_eq!(with_userinfo.endpoint_host(), "t.example.com");
+    }
+
+    #[test]
+    fn cache_namespace_is_the_name_for_built_ins_and_a_revision_for_custom() {
+        assert_eq!(builtin("mapbox").unwrap().cache_namespace(), "mapbox");
+        let entry = custom("custom-a", "https://t.example.com/{z}/{x}/{y}");
+        let provider = from_custom(&entry);
+        assert_eq!(provider.cache_namespace(), entry.tile_namespace());
+        assert_eq!(
+            known_cache_namespaces(std::slice::from_ref(&entry)),
+            vec!["mapbox".to_string(), entry.tile_namespace()]
         );
     }
 

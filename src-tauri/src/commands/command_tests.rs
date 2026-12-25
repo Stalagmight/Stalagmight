@@ -5277,22 +5277,24 @@ fn test_fetch_tile_cache_hit_returns_data() {
 #[test]
 fn test_fetch_tile_serves_a_custom_provider_from_config() {
     let app = app_with_state();
+    let entry = crate::config::CustomTileProviderConfig {
+        id: "custom-a".to_string(),
+        name: "Imagery".to_string(),
+        url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
+        api_key: String::new(),
+        attribution: String::new(),
+        tile_size: 256,
+        min_zoom: 0,
+        max_zoom: 19,
+        attribution_notice: None,
+        attribution_url: None,
+        service_info_url: None,
+        tilemap_url_template: None,
+    };
+    let namespace = entry.tile_namespace();
     state(&app)
         .modify_config(|config| {
-            config.map.custom_providers = vec![crate::config::CustomTileProviderConfig {
-                id: "custom-a".to_string(),
-                name: "Imagery".to_string(),
-                url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
-                api_key: String::new(),
-                attribution: String::new(),
-                tile_size: 256,
-                min_zoom: 0,
-                max_zoom: 19,
-                attribution_notice: None,
-                attribution_url: None,
-                service_info_url: None,
-                tilemap_url_template: None,
-            }];
+            config.map.custom_providers = vec![entry];
             Ok(())
         })
         .unwrap();
@@ -5300,22 +5302,101 @@ fn test_fetch_tile_serves_a_custom_provider_from_config() {
     {
         let mut guard = cache.lock().unwrap();
         *guard = Some(crate::cache::TileCache::in_memory(1, 30).unwrap());
-        guard
-            .as_mut()
-            .unwrap()
-            .put_granted("custom-a", 1, 2, 3, b"custom", "image/png")
+        let tiles = guard.as_mut().unwrap();
+        tiles
+            .put_granted(&namespace, 1, 2, 3, b"custom", "image/png")
+            .unwrap();
+        // A tile stored under a different revision of the same id (the
+        // provider before an edit re-pointed it) is never served.
+        tiles
+            .put_granted("custom-a@00000000", 1, 2, 4, b"old", "image/png")
             .unwrap();
     }
-    let bytes = tauri::async_runtime::block_on(cache::fetch_tile_impl(
-        None,
-        state(&app).inner(),
-        "custom-a".to_string(),
-        1,
-        2,
-        3,
-    ))
-    .unwrap();
-    assert_eq!(bytes, b"custom");
+    let fetch = |x: u32| {
+        tauri::async_runtime::block_on(cache::fetch_tile_impl(
+            None,
+            state(&app).inner(),
+            "custom-a".to_string(),
+            1,
+            2,
+            x,
+        ))
+    };
+    assert_eq!(fetch(3).unwrap(), b"custom");
+    assert!(fetch(4).is_err(), "the old revision's tile is not served");
+}
+
+/// Saving a re-pointed provider frees its old revision's tiles; a rename keeps
+/// them (the namespace did not move), and another provider's are untouched.
+#[test]
+fn test_saving_a_repointed_provider_drops_its_old_tiles_and_a_rename_keeps_them() {
+    let app = app_with_state();
+    let entry = |id: &str, url: &str| crate::config::CustomTileProviderConfig {
+        id: id.to_string(),
+        name: "Imagery".to_string(),
+        url_template: url.to_string(),
+        api_key: String::new(),
+        attribution: String::new(),
+        tile_size: 256,
+        min_zoom: 0,
+        max_zoom: 19,
+        attribution_notice: None,
+        attribution_url: None,
+        service_info_url: None,
+        tilemap_url_template: None,
+    };
+    let a = entry("custom-a", "https://a.example.invalid/{z}/{x}/{y}");
+    let b = entry("custom-b", "https://b.example.invalid/{z}/{x}/{y}");
+    let (a_ns, b_ns) = (a.tile_namespace(), b.tile_namespace());
+    let (a_seed, b_seed) = (a.clone(), b.clone());
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![a_seed, b_seed];
+            Ok(())
+        })
+        .unwrap();
+    let cache = state(&app).tile_cache();
+    {
+        let mut guard = cache.lock().unwrap();
+        *guard = Some(crate::cache::TileCache::in_memory(1, 30).unwrap());
+        let tiles = guard.as_mut().unwrap();
+        tiles
+            .put_granted(&a_ns, 1, 0, 0, b"a", "image/png")
+            .unwrap();
+        tiles
+            .put_granted(&b_ns, 1, 0, 0, b"b", "image/png")
+            .unwrap();
+    }
+    let has = |namespace: &str| {
+        cache
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .has_fresh_tile(namespace, 1, 0, 0)
+    };
+
+    let mut renamed = a.clone();
+    renamed.name = "Renamed".to_string();
+    let b_kept = b.clone();
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![renamed, b_kept];
+            Ok(())
+        })
+        .unwrap();
+    assert!(has(&a_ns), "a rename keeps the cached imagery");
+
+    let mut repointed = a.clone();
+    repointed.url_template = "https://a2.example.invalid/{z}/{x}/{y}".to_string();
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![repointed, b];
+            Ok(())
+        })
+        .unwrap();
+    assert!(!has(&a_ns), "the old revision's tiles are gone");
+    assert!(has(&b_ns), "another provider's tiles stay");
 }
 
 #[test]
