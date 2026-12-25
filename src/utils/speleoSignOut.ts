@@ -230,5 +230,10 @@ export async function guardSpeleoSignOut(kind: SignOutKind): Promise<boolean> {
     error = describeSpeleoError(e);
   }
   if (survey && !signOutHasWork(survey)) return true;
-  return openSignOutDialog(kind, survey, error);
+  if (await openSignOutDialog(kind, survey, error)) return true;
+  // Staying signed in. The survey asked SpeleoDB who holds every lock, and may have
+  // found the open project's gone (#840 S2): say so now that its dialog is closed.
+  const { link, refreshLinkStatus } = useSpeleoStore.getState();
+  if (link?.editState === 'editing') void refreshLinkStatus();
+  return false;
 }

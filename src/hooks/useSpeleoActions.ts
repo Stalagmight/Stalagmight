@@ -162,6 +162,14 @@ export function useSpeleoActions(): SpeleoActions {
     [humanizeError, showToast],
   );
 
+  /** A verb that checks the lock failed. The check may be what failed it: SpeleoDB
+      says the lock is gone, and the backend has ended the edit session with it
+      (#840 S2). Re-read the status, so the shell offers Resume editing and says why
+      instead of still showing "Editing" beside the error. */
+  const recheckEditingAfterFailure = useCallback((): void => {
+    if (useSpeleoStore.getState().link?.editState === 'editing') void refreshLinkStatus();
+  }, [refreshLinkStatus]);
+
   /** The backend ended the edit session before an in-place reload because
       SpeleoDB no longer records this account's lock (`editing_stopped`, farm
       finding P2-take-remote-editable). The session is read-only from here, so the
@@ -353,11 +361,15 @@ export function useSpeleoActions(): SpeleoActions {
           break;
       }
     } catch (e) {
-      if (current()) handleError(e, 'speleodb.editBar.toasts.updateFailed');
+      if (current()) {
+        handleError(e, 'speleodb.editBar.toasts.updateFailed');
+        recheckEditingAfterFailure();
+      }
     } finally {
       endBusy(busyToken);
     }
-  }, [applyUpdate, refreshLinkStatus, showToast, t, handleError, beginBusy, endBusy, stopEditingBeforeReload]);
+  }, [applyUpdate, refreshLinkStatus, showToast, t, handleError, beginBusy, endBusy, stopEditingBeforeReload,
+    recheckEditingAfterFailure]);
 
   const push = useCallback(
     async (
@@ -449,6 +461,7 @@ export function useSpeleoActions(): SpeleoActions {
           origin: 'push',
           pushMessage: message ?? null,
         });
+        recheckEditingAfterFailure();
         return null;
       } finally {
         endBusy(busyToken);
@@ -466,6 +479,7 @@ export function useSpeleoActions(): SpeleoActions {
       raisePushFailedBanner,
       clearPushFailedBanner,
       openDialog,
+      recheckEditingAfterFailure,
     ],
   );
 
@@ -590,6 +604,7 @@ export function useSpeleoActions(): SpeleoActions {
           origin: 'done',
           pushMessage: message ?? null,
         });
+        recheckEditingAfterFailure();
         return null;
       } finally {
         endBusy(busyToken);
@@ -606,6 +621,7 @@ export function useSpeleoActions(): SpeleoActions {
       flushToDiskAfterPush,
       raisePushFailedBanner,
       clearPushFailedBanner,
+      recheckEditingAfterFailure,
     ],
   );
 
@@ -647,11 +663,13 @@ export function useSpeleoActions(): SpeleoActions {
       return true;
     } catch (e) {
       handleError(e, 'speleodb.editBar.toasts.takeRemoteFailed');
+      recheckEditingAfterFailure();
       return false;
     } finally {
       endBusy(busyToken);
     }
-  }, [showToast, t, handleError, beginBusy, endBusy, editingAfterReload, stopEditingBeforeReload]);
+  }, [showToast, t, handleError, beginBusy, endBusy, editingAfterReload, stopEditingBeforeReload,
+    recheckEditingAfterFailure]);
 
   return { busy, startEditing, discardChanges, update, push, done, takeRemote };
 }

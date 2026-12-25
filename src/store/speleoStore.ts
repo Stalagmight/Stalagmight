@@ -95,6 +95,20 @@ export function markOwnReleaseEnded(): void {
     : {}));
 }
 
+/** SpeleoDB just answered who holds these projects' locks, on a read that was not
+    a status refresh (the project listing, the check before a file open). When it
+    says the lock the open project is edited under is gone, the backend has ended
+    the edit session (#840 S2), so the shell reads the status now, and says why
+    editing stopped, instead of showing "Editing" until the next edit is refused. */
+export function noteLockHolders(rows: Pick<SpeleoProjectSummary, 'id' | 'lock_holder'>[]): void {
+  const { link, remoteProjectId, session, refreshLinkStatus } = useSpeleoStore.getState();
+  if (link?.editState !== 'editing' || !session?.userEmail) return;
+  const open = rows.find((row) => row.id === remoteProjectId);
+  if (!open || emailsMatch(open.lock_holder, session.userEmail)) return;
+  lockSeenGoneLinks.add(link);
+  void refreshLinkStatus();
+}
+
 /** The backend refused a mutation with `EDIT_DISABLED`, so the edit gate is
     closed even if the frontend's cached link still read `'editing'`. Drop back
     to `'read-only'` immediately so toolbar controls and open dialogs stop
@@ -733,6 +747,11 @@ const seededLinks = new WeakSet<SpeleoLinkState>();
 /// loss to the user via `speleoLockLostMessage()`.
 const editDisabledReconciledLinks = new WeakMap<SpeleoLinkState, SpeleoLinkState>();
 
+/// Links whose lock an answer outside the status refresh said was gone
+/// (`noteLockHolders`): should the account hold a lock again by the time the status
+/// answers, it is another session's, not this one's.
+const lockSeenGoneLinks = new WeakSet<SpeleoLinkState>();
+
 /// Issue order for `refreshLinkStatus`, so that when replies do overlap the newest
 /// one wins instead of whichever happened to land last.
 let authRequestSeq = 0;
@@ -993,7 +1012,12 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
           (requestedLink && editDisabledReconciledLinks.get(requestedLink)) ?? requestedLink;
         const lost = ownReleaseSince(releaseMark, status.project_id ?? requestedProject)
           ? null
-          : speleoLockLostMessage(effectiveBefore, status, get().session?.userEmail ?? null);
+          : speleoLockLostMessage(
+              effectiveBefore,
+              status,
+              get().session?.userEmail ?? null,
+              effectiveBefore !== null && lockSeenGoneLinks.has(effectiveBefore),
+            );
         get().seedFromStatus(status);
         if (lost) showSpeleoReadOnlyNotice(lost, 'lockLost');
       } catch {
@@ -1081,6 +1105,7 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
             !get().session?.loggedIn || get().session?.userEmail?.toLowerCase() !== me) {
           return;
         }
+        noteLockHolders(projects);
         const remoteLocks: Record<string, string | null> = {};
         const remoteProjects: Record<string, string> = {};
         const remoteSummaries: Record<string, SpeleoProjectSummary> = {};

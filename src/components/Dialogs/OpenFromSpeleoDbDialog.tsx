@@ -2,7 +2,7 @@ import { LoadingSpinner } from '../common/LoadingSpinner';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
-import { useSpeleoStore } from '../../store/speleoStore';
+import { noteLockHolders, useSpeleoStore } from '../../store/speleoStore';
 import { useOpenRemoteProject, type OpenRemoteOutcome } from '../../hooks/useOpenRemoteProject';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { useSpeleoOperationBusy } from '../../hooks/useSpeleoOperationBusy';
@@ -70,6 +70,7 @@ export default function OpenFromSpeleoDbDialog() {
     if (!isCancelled() && useSpeleoStore.getState().sessionGeneration === sessionGeneration) {
       setProjects(list);
       setListFailed(false);
+      noteLockHolders(list);
     }
   };
 

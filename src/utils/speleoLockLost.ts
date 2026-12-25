@@ -20,12 +20,15 @@ import type { SpeleoLinkState } from '../store/speleoStore';
  * refused (`access_denied` has its own surface) says anything, and only when the
  * session was editing before the refresh and the reply ended it. A reply that
  * still names this account as the holder says nothing here: the gate shut for
- * another reason, whose own surface reports it.
+ * another reason, whose own surface reports it. `seenGone` is the exception: an
+ * answer just before this one said the lock was gone, so the one the account holds
+ * now was taken since, by another of its sessions (#840 S2).
  */
 export function speleoLockLostMessage(
   before: SpeleoLinkState | null,
   status: SpeleoLinkStatus,
   myEmail: string | null,
+  seenGone = false,
 ): string | null {
   if (before?.editState !== 'editing' || !status.is_remote || status.edit_enabled) return null;
   if (status.access_denied || status.permission === null) return null;
@@ -36,7 +39,7 @@ export function speleoLockLostMessage(
   if (!emailsMatch(status.lock_holder, myEmail)) {
     return i18n.t('speleodb.readOnlyNotice.lockLostTaken', { email: status.lock_holder });
   }
-  return null;
+  return seenGone ? i18n.t('speleodb.readOnlyNotice.lockLostRetaken') : null;
 }
 
 /**

@@ -5,7 +5,7 @@ import {
   isUnwoundNotEdited,
   speleoProjectSessionIssuedFor,
   speleoProjectSessionStillCurrent,
-  syncEditDisabled,
+  noteLockHolders, syncEditDisabled,
 } from '../speleoStore';
 import { useProjectStore } from '../projectStore';
 import type { SpeleoLinkStatus } from '../../types/ipc.generated';
@@ -346,6 +346,65 @@ describe('speleoStore', () => {
     ] as const)('says nothing for %s', async (_case, reply) => {
       await editingThen(reply);
       expect(useSpeleoReadOnlyNotice.getState().notice).toBeNull();
+    });
+
+    // #840 S2: the project listing and the check before a file open answer who
+    // holds the lock too, and the backend ends the edit session on that answer.
+    describe('when another read than the status finds the lock gone', () => {
+      const row = (lock_holder: string | null) => ({ id: 'open', lock_holder });
+      const editing = () => {
+        useProjectStore.setState({ project: { file_path: '/synthetic.stalx' } as never });
+        loggedInAs('me@example.com');
+        useSpeleoStore.getState().seedFromStatus(
+          status({ edit_enabled: true, lock_holder: 'me@example.com', project_id: 'open' }),
+        );
+        useSpeleoReadOnlyNotice.setState({ notice: null });
+      };
+
+      it.each([
+        ['still free by the time the status answers', null, 'speleodb.readOnlyNotice.lockLostReleased', {}],
+        ['taken by someone else', 'other@example.com', 'speleodb.readOnlyNotice.lockLostTaken', { email: 'other@example.com' }],
+        ['taken by the same account on another computer', 'me@example.com', 'speleodb.readOnlyNotice.lockLostRetaken', {}],
+      ] as const)('stops editing and says why: %s', async (_case, now, key, values) => {
+        editing();
+        invokeIpcMock.mockResolvedValue(status({ lock_holder: now, project_id: 'open' }));
+        noteLockHolders([row(null)]);
+        await vi.waitFor(() => expect(useSpeleoStore.getState().link?.editState).toBe('read-only'));
+        expect(useSpeleoReadOnlyNotice.getState().notice).toMatchObject({
+          kind: 'lockLost', message: i18n.t(key, values),
+        });
+      });
+
+      it('the lock scan is such a read', async () => {
+        editing();
+        invokeIpcMock.mockImplementation((command: string) => Promise.resolve(
+          command === 'speleodb_list_projects'
+            ? [{ ...row(null), name: 'Open', permission: 'READ_AND_WRITE', type_tag: 'STALAGMIGHT', latest_commit_sha: null }]
+            : status({ lock_holder: null, project_id: 'open' }),
+        ));
+        await useSpeleoStore.getState().scanLocksOnOpen();
+        await vi.waitFor(() => expect(useSpeleoStore.getState().link?.editState).toBe('read-only'));
+      });
+
+      it('goes on editing when the backend kept the session (the lock was taken again since)', async () => {
+        editing();
+        invokeIpcMock.mockResolvedValue(
+          status({ edit_enabled: true, lock_holder: 'me@example.com', project_id: 'open' }),
+        );
+        noteLockHolders([row(null)]);
+        await vi.waitFor(() => expect(useSpeleoStore.getState().statusRefreshCount).toBe(0));
+        expect(useSpeleoStore.getState().link?.editState).toBe('editing');
+        expect(useSpeleoReadOnlyNotice.getState().notice).toBeNull();
+      });
+
+      it.each([
+        ['the account still holds it', [row('ME@example.com')]],
+        ['the open project is not in the answer', [{ id: 'elsewhere', lock_holder: null }]],
+      ])('asks nothing when %s', (_case, rows) => {
+        editing();
+        noteLockHolders(rows);
+        expect(invokeIpcMock).not.toHaveBeenCalled();
+      });
     });
 
     it('says nothing when the session was not editing', async () => {
