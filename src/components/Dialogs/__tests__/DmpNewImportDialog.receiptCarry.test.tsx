@@ -12,7 +12,7 @@
  * what the reopened instance COMPLETES with.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import type { DmpFile } from '../../../types/commands';
 import type { ImportReceipt } from '../../../types/ipc/ImportReceipt';
 import type { DmpSelectionConfig } from '../DmpSelectionDialog';
@@ -274,8 +274,22 @@ describe('DMP wizard receipt carry across manual placement', () => {
       }),
       { onComplete, selected: [0] },
     );
-    await waitFor(() => expect(useSpeleoStore.getState().divergence).toBe('reverify'));
+    await waitFor(() => expect(useUIStore.getState().activeDialog).toBe('speleodb-divergence'));
+    expect(useSpeleoStore.getState().divergence).toBe('reverify');
     useSpeleoStore.setState({ divergence: null });
+    // The wizard comes back as it stood, and the reopened one imports the line.
+    const { returnTo } = useUIStore.getState().dialogData as {
+      returnTo: { dialog: string; data: { savedManualPlacingState: SavedManualPlacingState } };
+    };
+    expect(returnTo.dialog).toBe('dmp-import-new');
+    const carried = returnTo.data.savedManualPlacingState;
+    expect(carried.directPlacements).toHaveLength(1);
+    cleanup();
+    invokeIpcMock.mockReset();
+    invokeIpcMock.mockResolvedValue({ success: true, warnings: [], line_ids: [101], import_receipt: SEGMENT_RECEIPT });
+    renderWizard(carried, { onComplete, selected: [0] });
+    await waitFor(() => expect(onComplete).toHaveBeenCalledWith([101], expect.anything()));
+    onComplete.mockClear();
     expect(document.body.textContent).not.toContain('EDIT_REVERIFY_DIVERGED');
     expect(onComplete).not.toHaveBeenCalled();
   });

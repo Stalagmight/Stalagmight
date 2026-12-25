@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useSpeleoActions } from '../../hooks/useSpeleoActions';
-import { pendingDivergenceReturn, returnAfterDivergence } from '../../utils/divergencePrompt';
+import { pendingDivergenceReturn, restoreDivergencePrompt, returnAfterDivergence } from '../../utils/divergencePrompt';
 import { convertToUnmanagedStalx } from '../../utils/projectActions';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
@@ -83,9 +83,11 @@ export default function SpeleoDivergenceDialog() {
   };
 
   const saveCopy = async () => {
+    const returnTo = pendingDivergenceReturn();
     setConverting(true);
     try {
       if (await convertToUnmanagedStalx()) finish();
+      else restoreDivergencePrompt(returnTo);
     } finally {
       setConverting(false);
     }

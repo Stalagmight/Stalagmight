@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { useProjectStore } from '../../store/projectStore';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useUIStore } from '../../store/uiStore';
-import { openDivergencePrompt, pendingDivergenceReturn, returnAfterDivergence } from '../divergencePrompt';
+import { openDivergencePrompt, pendingDivergenceReturn, restoreDivergencePrompt, returnAfterDivergence } from '../divergencePrompt';
 
 const link = (editState: 'editing' | 'read-only') => ({ editState }) as never;
 
@@ -55,15 +55,30 @@ describe('the divergence prompt over refused work', () => {
     useProjectStore.setState({ projectOpenGeneration: 4 });
     returnAfterDivergence(pending);
     expect(useUIStore.getState().activeDialog).toBeNull();
+    expect(useUIStore.getState().toasts.map((t) => t.message)).toEqual([expect.stringContaining('was closed')]);
     returnAfterDivergence(typed);
     expect(useUIStore.getState().activeDialog).toBe('import');
   });
 
-  it('never opens over another dialog or in another project', () => {
+  it('brings the prompt back with the work after an error window took its place', () => {
+    openDivergencePrompt(work);
+    const pending = pendingDivergenceReturn();
+    restoreDivergencePrompt(pending); // still up: nothing to restore
+    useUIStore.getState().openDialog('error', { message: 'disk full' });
+    restoreDivergencePrompt(pending);
+    expect(useUIStore.getState().activeDialog).toBe('error');
+    useUIStore.getState().closeDialog();
+    expect(useUIStore.getState().activeDialog).toBe('speleodb-divergence');
+    expect(pendingDivergenceReturn()).toEqual(pending);
+  });
+
+  it('waits for a dialog that opened meanwhile, and never opens in another project', () => {
     const pending = openedAndClosed({ ...work, survivesReload: true });
     useUIStore.setState({ activeDialog: 'settings' });
     returnAfterDivergence(pending);
     expect(useUIStore.getState().activeDialog).toBe('settings');
+    useUIStore.getState().closeDialog();
+    expect(useUIStore.getState().activeDialog).toBe('import');
     useUIStore.setState({ activeDialog: null });
     useProjectStore.setState({ project: { created_at: 'p2' } as never });
     returnAfterDivergence(pending);

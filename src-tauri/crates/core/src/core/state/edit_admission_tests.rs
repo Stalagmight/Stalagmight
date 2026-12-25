@@ -25,6 +25,7 @@ use crate::models::{
     ClosureStrategy, CombineLinesOptions, CombinePick, ShotData, SplitAt, SplitLineOptions,
     StationRef,
 };
+use crate::persistence::stalx_v2::ReadOnly;
 use crate::persistence::ResolvedWarning;
 use crate::test_helpers::with_isolated_config;
 
@@ -511,7 +512,7 @@ fn calls_line(state: &AppState) -> crate::models::LineId {
 #[test]
 fn a_read_only_file_and_a_local_project_check_nothing() {
     for_every_entry(OFFLINE, |name, state, (_, call)| {
-        state.with_file(|file| file.extras.read_only = Some(Default::default()));
+        state.with_file(|file| file.extras.read_only = Some(ReadOnly::default()));
         call(state);
         assert!(!is_pending(state), "{name}: a read-only file takes no edit");
     });

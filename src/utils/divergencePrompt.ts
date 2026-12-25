@@ -1,6 +1,8 @@
 import { useProjectStore } from '../store/projectStore';
 import { useSpeleoStore } from '../store/speleoStore';
 import { useUIStore } from '../store/uiStore';
+import i18n from '../i18n';
+import { TOAST_KEYS } from './toastKeys';
 
 /**
  * The SpeleoDB divergence prompt over work that is not in the project yet (#840
@@ -45,21 +47,54 @@ export function pendingDivergenceReturn(): IssuedReturn | undefined {
 
 /**
  * Come back to the refused work after the prompt closed. Not when the project it
- * was meant for is gone, nor over a dialog that opened meanwhile. Resuming can
+ * was meant for is gone, and after a dialog that opened meanwhile. Resuming can
  * find SpeleoDB diverged after all: the prompt then takes the work along again.
  */
 export function returnAfterDivergence(returnTo: IssuedReturn | undefined): void {
   if (!returnTo) return;
   const { project, projectOpenGeneration } = useProjectStore.getState();
   if (project === null || (project.created_at ?? null) !== returnTo.createdAt) return;
-  if (projectOpenGeneration !== returnTo.openGeneration && !returnTo.survivesReload) return;
+  if (projectOpenGeneration !== returnTo.openGeneration && !returnTo.survivesReload) {
+    // Said, not silent: the user chose what happens to the project, not to this.
+    useUIStore.getState().showToast(
+      i18n.t('speleodb.divergence.workDropped'), TOAST_KEYS.SPELEODB_WORK_DROPPED, 'warning',
+    );
+    return;
+  }
   const { divergence, link } = useSpeleoStore.getState();
   if (divergence !== null) {
     openWith(returnTo);
     return;
   }
-  const ui = useUIStore.getState();
-  if (ui.activeDialog !== null) return;
+  if (useUIStore.getState().activeDialog !== null) {
+    onceSlotIsFree(() => returnAfterDivergence(returnTo));
+    return;
+  }
   const readOnly = link !== null && link.editState !== 'editing';
-  ui.openDialog(returnTo.dialog, { ...returnTo.data, ...(readOnly ? returnTo.refusal : undefined) });
+  useUIStore.getState().openDialog(returnTo.dialog, {
+    ...returnTo.data,
+    ...(readOnly ? returnTo.refusal : undefined),
+  });
+}
+
+/**
+ * A choice in the prompt failed and its error window took the prompt's place
+ * (Save as an unmanaged file onto a full disk): the prompt, with the work, comes
+ * back when that window closes. A no-op while the prompt is still up.
+ */
+export function restoreDivergencePrompt(returnTo: IssuedReturn | undefined): void {
+  if (!returnTo || useUIStore.getState().activeDialog === 'speleodb-divergence') return;
+  onceSlotIsFree(() => returnAfterDivergence(returnTo));
+}
+
+function onceSlotIsFree(then: () => void): void {
+  if (useUIStore.getState().activeDialog === null) {
+    then();
+    return;
+  }
+  const stop = useUIStore.subscribe((state) => {
+    if (state.activeDialog !== null) return;
+    stop();
+    then();
+  });
 }
