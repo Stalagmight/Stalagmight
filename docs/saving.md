@@ -766,6 +766,9 @@ therefore does not relocate the session; it writes a detached copy
   unset so the frontend cannot re-point itself at the copy.
 - The copy is added to Recent Projects.
 - An explicit destination that IS the managed file is an ordinary save of it.
+- "Save my version as an unmanaged file" is this save followed by an unlink, a load of
+  the copy and the removal of the managed file (see "A local file at the copy's place"
+  in [SpeleoDB.md](SpeleoDB.md)). There the session does move to the copy.
 - Implicit saves (Ctrl+S, auto-save, the pre-push flush) are unaffected: they
   carry the link forward as always.
 
