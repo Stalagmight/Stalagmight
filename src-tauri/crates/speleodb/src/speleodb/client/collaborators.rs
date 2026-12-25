@@ -133,6 +133,7 @@ fn lookup(
     }
     let out_of_time = || SpeleoDbError::Transport {
         cause: TransportCause::Timeout,
+        nothing_sent: false,
         detail: "the collaborator name lookups ran out of time".into(),
     };
     let remaining = deadline

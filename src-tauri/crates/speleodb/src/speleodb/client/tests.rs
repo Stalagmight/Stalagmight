@@ -1253,6 +1253,7 @@ fn a_parse_failure_is_its_own_metrics_outcome() {
     assert_eq!(attempt_outcome(&status), Outcome::ClientError);
     let transport: Result<(), _> = Err(SpeleoDbError::Transport {
         cause: TransportCause::Tls,
+        nothing_sent: false,
         detail: "handshake".into(),
     });
     assert_eq!(attempt_outcome(&transport), Outcome::NetworkError);
@@ -1782,7 +1783,7 @@ fn a_middleware_failure_keeps_no_url() {
     assert!(
         matches!(
             &error,
-            SpeleoDbError::Transport { cause: TransportCause::Unknown, detail }
+            SpeleoDbError::Transport { cause: TransportCause::Unknown, nothing_sent: false, detail }
                 if !detail.contains("https://") && !detail.contains("11111111-1111")
         ),
         "a transport failure with no URL in its detail: {error:?}"

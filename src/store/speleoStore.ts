@@ -1540,7 +1540,14 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
   clearUnpushedMark: () =>
     set((state) =>
       state.link?.hasUnpushedEdits
-        ? { link: { ...state.link, hasUnpushedEdits: false } }
+        ? {
+            link: { ...state.link, hasUnpushedEdits: false },
+            // Nothing is left to upload, so a banner about changes that were not
+            // uploaded is false now (S8: a failed upload whose edit was taken back).
+            ...(state.banner?.kind === 'push_failed' || state.banner?.kind === 'push_unconfirmed'
+              ? { banner: null }
+              : {}),
+          }
         : {},
     ),
 

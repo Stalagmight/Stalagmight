@@ -76,9 +76,18 @@ pub enum SpeleoDbError {
     ///
     /// `cause` classifies the SDK transport error for translated UI messages.
     /// `detail` preserves diagnostics with request URLs removed.
+    ///
+    /// `nothing_sent` is the transport's proof that the request never left this
+    /// computer: the connection it would have gone out on was never made (S8,
+    /// issue #840). Read off the error where it happened
+    /// (`client::network_error`), because the cause cannot say it: a `Timeout`
+    /// or a `Tls` failure happens both while connecting and after a request
+    /// went out. `false` means "may have been sent", never "was sent". Ask
+    /// through [`SpeleoDbError::nothing_sent`].
     #[error("Network error talking to SpeleoDB: {detail}")]
     Transport {
         cause: TransportCause,
+        nothing_sent: bool,
         detail: String,
     },
     /// The server returned a non-2xx status. `status` is the HTTP code; `message`
@@ -190,6 +199,25 @@ pub enum SpeleoDbError {
 }
 
 impl SpeleoDbError {
+    /// Whether the client call that failed this way certainly sent no request:
+    /// the connection was never made ([`Self::Transport`]'s own proof), or the
+    /// call was refused on this computer before one was opened (the endpoint
+    /// policy, the upload size limit, a local file or runtime error).
+    ///
+    /// A WRITE that sent nothing did not happen: it leaves nothing to reconcile,
+    /// look for or hand back (an upload is not one SpeleoDB may still hold, S8;
+    /// an acquire took no lock, demo item 3). Everything else answers `false`,
+    /// which says only that the request may have arrived. About one call's own
+    /// error: a download also reports `Io` for a write to disk after its reply.
+    #[must_use]
+    pub const fn nothing_sent(&self) -> bool {
+        match self {
+            Self::Transport { nothing_sent, .. } => *nothing_sent,
+            Self::InsecureEndpoint { .. } | Self::UploadTooLarge { .. } | Self::Io(_) => true,
+            _ => false,
+        }
+    }
+
     /// The reason for a sentence the backend shows the user: a transport failure
     /// by its cause ([`TransportCause::plain_reason`]), never "Network error
     /// talking to SpeleoDB: <the raw cause>", which is for the log; any other

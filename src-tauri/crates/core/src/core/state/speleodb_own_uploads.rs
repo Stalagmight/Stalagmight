@@ -46,6 +46,13 @@ pub(super) struct OwnUploadsRecord {
     project_id: String,
     generation: u64,
     uploads: OwnUploads,
+    /// The BASE (`Some(None)` = the empty repository) whose un-uploaded work may
+    /// be on SpeleoDB already: an upload of it lost its answer, or that upload was
+    /// found landed and adopted and nothing has confirmed the copy since. `None`
+    /// when no upload can hold any of it. Only for what a push that sent nothing
+    /// may say ([`AppState::speleodb_work_may_have_landed`], S8); what a push may
+    /// adopt is `uploads`.
+    uncertain_base: Option<Option<String>>,
     /// Revisions a landed upload replaced that no push result has reported yet.
     unreported: Vec<SpeleoRevision>,
 }
@@ -94,6 +101,7 @@ impl AppState {
                 project_id: project_id.to_owned(),
                 generation,
                 uploads: OwnUploads::default(),
+                uncertain_base: None,
                 unreported: Vec::new(),
             },
         };
@@ -121,7 +129,9 @@ impl AppState {
     /// an unanswered upload. An earlier one still unanswered stays recorded too:
     /// the retry's HEAD check can read HEAD == BASE while the server has yet to
     /// land the earlier upload, which can then land under the retry, and it is
-    /// still ours (F4R3-locks-push-5). The oldest go past [`UNANSWERED_KEPT`].
+    /// still ours (F4R3-locks-push-5). Nothing is trimmed here: an attempt that
+    /// turns out to have sent nothing is taken back, and must not have pushed out
+    /// one that may have landed (S8, [`Self::speleodb_note_upload_unknown`]).
     pub(super) fn speleodb_note_upload_sent(
         &self,
         generation: u64,
@@ -130,19 +140,69 @@ impl AppState {
         message: &str,
     ) {
         self.speleodb_own_uploads_edit(generation, project_id, |record| {
-            let unanswered = &mut record.uploads.unanswered;
-            unanswered.push(UnansweredUpload {
+            record.uploads.unanswered.push(UnansweredUpload {
                 base,
                 message: message.to_owned(),
             });
+        });
+    }
+
+    /// The upload just sent from `base` may have landed, and nothing will say: it
+    /// stays recorded, and the oldest go past [`UNANSWERED_KEPT`].
+    pub(super) fn speleodb_note_upload_unknown(
+        &self,
+        generation: u64,
+        project_id: &str,
+        base: Option<String>,
+    ) {
+        self.speleodb_own_uploads_edit(generation, project_id, |record| {
+            let unanswered = &mut record.uploads.unanswered;
             let excess = unanswered.len().saturating_sub(UNANSWERED_KEPT);
             unanswered.drain(..excess);
+            record.uncertain_base = Some(base);
         });
+    }
+
+    /// The push adopted its own earlier upload, found landed, as the BASE `tip`:
+    /// SpeleoDB holds un-uploaded work of this copy, how much of it is not known.
+    pub(super) fn speleodb_note_upload_adopted(
+        &self,
+        generation: u64,
+        project_id: &str,
+        tip: Option<String>,
+    ) {
+        self.speleodb_note_upload_answered(generation, project_id, tip.as_deref());
+        self.speleodb_own_uploads_edit(generation, project_id, |record| {
+            record.uncertain_base = Some(tip);
+        });
+    }
+
+    /// SpeleoDB confirmed the copy (a 200 or a 304): what is un-uploaded from here
+    /// on was made after it, and no earlier upload can hold it.
+    pub(super) fn speleodb_note_work_confirmed(&self, generation: u64, project_id: &str) {
+        self.speleodb_own_uploads_edit(generation, project_id, |record| {
+            record.uncertain_base = None;
+        });
+    }
+
+    /// Whether the copy's un-uploaded work on `base` may be on SpeleoDB already,
+    /// so a push that sent nothing must not say it is only on this computer (S8).
+    pub(super) fn speleodb_work_may_have_landed(
+        &self,
+        generation: u64,
+        project_id: &str,
+        base: &Option<String>,
+    ) -> bool {
+        let mut uncertain = false;
+        self.speleodb_own_uploads_edit(generation, project_id, |record| {
+            uncertain = record.uncertain_base.as_ref() == Some(base);
+        });
+        uncertain
     }
 
     /// The outcome of the upload just sent is known: it made `landed` (a 200
     /// that named it, or a revision the push adopted as its landing), or nothing
-    /// (a 304, a refusal). A landing settles every unanswered upload: BASE moves
+    /// (a 304, a refusal, or a request that was never sent: S8). A landing settles every unanswered upload: BASE moves
     /// to it, and whatever an earlier one made is below it now. Nothing landed
     /// settles only the upload just sent (the last one recorded): an earlier
     /// one may still land, or may be what a 304 matched.

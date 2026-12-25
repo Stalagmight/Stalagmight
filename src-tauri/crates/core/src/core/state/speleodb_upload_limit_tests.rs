@@ -256,20 +256,30 @@ fn the_push_fits_the_snapshot_before_uploading() {
         .split("\n#[cfg(test)]")
         .next()
         .unwrap_or_default();
-    let upload = src
-        .split_once("fn speleodb_upload")
-        .map(|(_, rest)| rest)
-        .and_then(|rest| rest.split("\n    fn ").next())
+    // Save, serialize and fit are the staging step the upload runs first.
+    let (stage, upload) = src
+        .split_once("fn speleodb_stage_upload")
+        .and_then(|(_, rest)| rest.split_once("fn speleodb_upload"))
+        .expect("the staging step precedes speleodb_upload");
+    let upload = upload
+        .split("\n    fn ")
+        .next()
         .expect("speleodb_upload body precedes the next method");
-    let save = upload
+    let save = stage
         .find("save_project_at_generation(")
         .expect("the push saves first");
-    let fit = upload
+    let fit = stage
         .find("push_snapshot(")
         .expect("the push serializes and fits the snapshot");
+    let staged = upload
+        .find("self.speleodb_stage_upload(")
+        .expect("the upload runs the staging step");
     let send = upload
         .find("upload_stalx(")
         .expect("the push streams the snapshot");
     assert!(save < fit, "the snapshot is what was saved");
-    assert!(fit < send, "the limit is checked before anything is sent");
+    assert!(
+        staged < send,
+        "the limit is checked before anything is sent"
+    );
 }

@@ -70,15 +70,13 @@ pub enum SpeleoDbAction {
 /// surfacing a bare errno like "Invalid argument". The raw cause is kept in the
 /// error's `detail` (and logged) so bug reports stay actionable.
 ///
-/// What each cause says about the request (F1): after [`Self::Refused`] or
-/// [`Self::Dns`] nothing reached the server; after [`Self::Timeout`],
-/// [`Self::Dropped`], [`Self::Tls`] (a TLS error after the handshake can follow
-/// a request already sent) or [`Self::Unknown`] the request may have reached it.
-/// So
-/// every WRITE (upload, lock acquire and release, publish, project create)
-/// treats every transport failure as an outcome it does not know, whatever the
-/// cause: an upload stays unconfirmed and dirty, an acquire asks the server who
-/// holds the lock. A READ that failed with a cause [`Self::got_no_reply`] names
+/// The cause does not say whether the request was sent (S8): a [`Self::Timeout`]
+/// or a [`Self::Tls`] failure can end the attempt to connect, or follow a request
+/// already sent. A WRITE therefore never decides from the cause. It asks
+/// [`SpeleoDbError::nothing_sent`], the transport's own proof: with it the write
+/// did not happen (an upload is not recorded as possibly delivered, an acquire
+/// took no lock); without it the outcome is unknown (an upload stays unconfirmed
+/// and dirty, an acquire asks the server who holds the lock). A READ that failed with a cause [`Self::got_no_reply`] names
 /// got no complete reply, so it learnt nothing from the server, and an open then
 /// opens the cached copy offline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -119,23 +117,13 @@ impl TransportCause {
     ///
     /// Not [`Self::Tls`]: the peer did not prove it is the server, which the user
     /// has to see and fix. Not [`Self::Unknown`]: an unclassified failure fails
-    /// closed. A write never asks this: its outcome is unknown after every
-    /// transport failure (see the type).
+    /// closed. A write never asks this (see the type).
     #[must_use]
     pub const fn got_no_reply(self) -> bool {
         matches!(
             self,
             Self::Refused | Self::Dropped | Self::Timeout | Self::Dns
         )
-    }
-
-    /// Whether a request that failed this way never left this computer: the
-    /// connection could not be made, or the server's name did not resolve. A
-    /// WRITE that failed this way did not happen, so it leaves nothing to check
-    /// or hand back; after every other cause it may have reached the server.
-    #[must_use]
-    pub const fn nothing_sent(self) -> bool {
-        matches!(self, Self::Refused | Self::Dns)
     }
 
     /// The cause in plain words, for a sentence the backend builds itself (a
@@ -475,21 +463,57 @@ mod tests {
     use super::{dto_for_error, map_status, Endpoint, SpeleoDbAction, SpeleoDbError};
 
     #[test]
-    fn a_transport_failure_reads_in_plain_words_and_only_a_failed_connection_sent_nothing() {
-        // Demo items 3 and 4: the backend's own sentences name a transport failure
-        // by its cause, never "Network error talking to SpeleoDB: <raw>", and only
-        // a connection that could not be made or a name that did not resolve
-        // means the request never left this computer.
+    fn only_proof_that_nothing_was_sent_counts_as_nothing_sent() {
+        // S8: the transport's own proof decides, whatever the cause says, and a
+        // call refused on this computer sent nothing either. A reply (a status, a
+        // body that could not be read) is never "nothing sent".
+        // Injection: deciding from the cause fails the two loops.
+        use super::TransportCause::{Dns, Dropped, Refused, Timeout, Tls, Unknown};
+        for cause in [Refused, Dropped, Timeout, Dns, Tls, Unknown] {
+            for nothing_sent in [true, false] {
+                let error = SpeleoDbError::Transport {
+                    cause,
+                    nothing_sent,
+                    detail: "synthetic".to_owned(),
+                };
+                assert_eq!(error.nothing_sent(), nothing_sent, "{cause:?}");
+            }
+        }
+        for local in [
+            SpeleoDbError::Io("synthetic".to_owned()),
+            SpeleoDbError::UploadTooLarge { size: 2, limit: 1 },
+            SpeleoDbError::InsecureEndpoint {
+                endpoint: "http://synthetic.invalid".to_owned(),
+                refusal: super::EndpointRefusal::PlainHttp,
+            },
+        ] {
+            assert!(local.nothing_sent(), "{local:?}");
+        }
+        for answered in [
+            SpeleoDbError::Parse("synthetic".to_owned()),
+            SpeleoDbError::Status {
+                status: 400,
+                message: "synthetic".to_owned(),
+            },
+            SpeleoDbError::Status {
+                status: 503,
+                message: "synthetic".to_owned(),
+            },
+        ] {
+            assert!(!answered.nothing_sent(), "{answered:?}");
+        }
+    }
+
+    #[test]
+    fn a_transport_failure_reads_in_plain_words() {
+        // Demo item 4: the backend's own sentences name a transport failure by its
+        // cause, never "Network error talking to SpeleoDB: <raw>".
         use super::TransportCause::{Dns, Dropped, Refused, Timeout, Tls, Unknown};
         let mut reasons = Vec::new();
         for cause in [Refused, Dropped, Timeout, Dns, Tls, Unknown] {
-            assert_eq!(
-                cause.nothing_sent(),
-                matches!(cause, Refused | Dns),
-                "{cause:?}"
-            );
             let error = SpeleoDbError::Transport {
                 cause,
+                nothing_sent: false,
                 detail: "error sending request".to_owned(),
             };
             let reason = error.user_reason();
