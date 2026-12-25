@@ -64,10 +64,8 @@ forever. `session.ts` still warns (advisorily) when the running major differs fr
 exists.
 
 Reproduce with the `Agent Harness (on-demand)` workflow (`workflow_dispatch`). It
-uses the self-hosted runner. While it is busy, the CI picker routes the
-Linux app tests to GitHub-hosted Ubuntu. The runner image carries webkit's `-dev` packages for
-`cargo test` but not the WebDriver daemon, so the job installs `webkit2gtk-driver`
-and `tauri-driver` (xvfb is usually already there) - about 40s combined.
+runs on GitHub-hosted Ubuntu 24.04 and installs Tauri build dependencies,
+WebKitWebDriver, Xvfb and the pinned version of tauri-driver.
 
 If `app_start` ever does fail with `UND_ERR_INVALID_ARG`, suspect `HTTP_PROXY` /
 `NO_PROXY` in the environment first - the Node >= 26 shared-dispatcher cause is
