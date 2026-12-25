@@ -4658,6 +4658,7 @@ dependencies = [
  "tracing-subscriber",
  "ts-rs",
  "ureq",
+ "winapi-util",
 ]
 
 [[package]]
