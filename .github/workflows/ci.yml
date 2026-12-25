@@ -47,12 +47,9 @@ jobs:
     # Default-guard the expression: if pick somehow emits no output, fall back
     # to hosted rather than crash the run with a fromJSON("") error.
     runs-on: ${{ fromJSON(needs.pick.outputs.runs_on || '["ubuntu-latest"]') }}
-    # hekatrine ≈ 3m on the manual benchmark (a full pass, cargo test included);
-    # hosted ≈ 3m. The ≈ 7m cold / ≈ 4m warm figures this used to cite were the
-    # NUC's, which no longer takes CI. The release-profile check (#541) adds a
-    # second target profile on top of that: 2m37s cold on an M-series Mac,
-    # near-free once target/release is warm in the cache. Headroom holds.
-    timeout-minutes: 30
+    # Hosted Linux took up to 28 minutes in the December 2026 sample
+    # (docs/releasing.md). Leave room for cold caches and runner variance.
+    timeout-minutes: 45
     env:
       # Required for sccache to cache on the self-hosted runner; harmless on
       # hosted (rust-cache sets it too).
@@ -223,7 +220,7 @@ jobs:
       # #[cfg(any(debug_assertions, test))]-gated type-checks everywhere here
       # (debug_assert! expands to `if cfg!(debug_assertions) { assert!(..) }`)
       # while `pnpm tauri build` cannot compile it - the class that cost rc4
-      # prep nine hours (#530). The hard stop before the paid matrix is the
+      # prep nine hours (#530). The hard stop before the build matrix is the
       # same step in release.yml's verify job (master is unprotected, so this
       # job is advisory); this copy just fails on the PR/push, days earlier.
       # Scope is deliberately narrow, matching the sibling clippy/test steps:
@@ -282,3 +279,42 @@ jobs:
           SPELEODB_PASSWORD: ${{ secrets.SPELEODB_PASSWORD }}
           XDG_CONFIG_HOME: ${{ runner.temp }}/config
           TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
+
+  rust-platform:
+    # Run alongside Linux. Only Linux runs the separate live API test on push.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CARGO_INCREMENTAL: "0"
+      SPELEODB_API_TEST_ENABLED: "false"
+      TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          workspaces: |
+            src-tauri
+            src-tauri/vendor/compass_data
+            src-tauri/vendor/igrf
+      - name: Offline Rust workspace tests (macOS)
+        if: runner.os == 'macOS'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --features telemetry -- --skip speleodb::client::tests::live_used_api_calls_with_email_and_token
+      - name: Offline Rust workspace tests (Windows)
+        if: runner.os == 'Windows'
+        # The wrapper sets STALAGMIGHT_TEST_MANIFEST for comctl32 delay loading.
+        # Pass the separator literally so PowerShell forwards it to cargo.
+        run: ./scripts/test.ps1 '--' '--skip' 'speleodb::client::tests::live_used_api_calls_with_email_and_token'
+      - name: Bundled SQLite compile options
+        run: cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-persistence --lib -- --ignored --exact persistence::sqlite::tests::bundled_sqlite_omits_virtual_table_modules_and_extension_loading
+      # Passing a workspace filter skips the wrapper's vendored tests.
+      - name: Vendored compass_data tests
+        run: cargo test --locked --manifest-path src-tauri/vendor/compass_data/Cargo.toml
+      - name: Vendored igrf tests
+        run: cargo test --locked --manifest-path src-tauri/vendor/igrf/Cargo.toml
