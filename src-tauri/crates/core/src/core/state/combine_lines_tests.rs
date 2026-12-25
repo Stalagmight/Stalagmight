@@ -1347,6 +1347,83 @@ fn a_hand_moved_join_station_keeps_its_branch_through_undo_and_a_reopen() {
     }
 }
 
+/// Through the command, with the hand move as a migrated file carries it:
+/// K's end, shown 0.3 m past where its shots end, side by side with O's
+/// start, which has the zero datum; a loop on O's far side makes the Closures
+/// Computed View solve the survey. Keeping K, the joined station stays on the
+/// datum and K's end moves onto it, as the plan says; every other station
+/// stays in both views, through one undo and redo, a save and a reopen.
+#[test]
+fn a_combine_onto_a_zero_datum_keeps_the_survey_on_its_gps() {
+    let mut p = empty("Datum at the join");
+    let k = line_at(
+        &mut p,
+        "K",
+        [-20.0, 0.0],
+        vec![shot(90.0, 10.0), shot(90.0, 10.0)],
+    );
+    let k_end = st(&p, k, 2);
+    let hand = [0.3, 0.0, 0.0];
+    p.line_mut(k).unwrap().hand_moves.insert(k_end, hand);
+    let o = line_at(
+        &mut p,
+        "O",
+        [0.0, 0.0],
+        vec![shot(0.0, 10.0), shot(0.0, 10.0)],
+    );
+    let (o0, o1) = (st(&p, o, 0), st(&p, o, 1));
+    let l = line_from(
+        &mut p,
+        "L",
+        o1,
+        vec![shot(90.0, 5.0), shot(0.0, 10.4), shot(270.0, 5.0)],
+    );
+    close(&mut p, slot(l, 3), slot(o, 2), ClosureStrategy::Batch);
+    add_datum(&mut p, o0, gps(20.0, -87.0));
+    let opened = open(&p);
+    let state = &opened.state;
+    let datums = project(state).datums.clone();
+    let view = adjusted_by_station(state);
+    let raw = project(state).raw_positions();
+
+    let candidate = state.combine_candidate_for_lines(k, o).unwrap().unwrap();
+    let plan = &candidate.plan_keeping_a;
+    assert_eq!((plan.kept, plan.moving_line), (k, None));
+    assert_eq!(plan.moved_with_joined_station, None);
+    let held = plan.join_offset_held.unwrap();
+    assert_eq!((held.line, held.because), (o, KeptMovesReason::ZeroDatum));
+    let before = snapshot(state);
+    let result = state.execute_combine_lines(k, o, options());
+    assert!(result.success, "{:?}", result.error);
+
+    let check = |what: &str| {
+        let combined = project(state);
+        let joined = st(&combined, k, 2);
+        let now = combined.raw_positions();
+        let now_view = adjusted_by_station(state);
+        assert!(!now_view.contains_key(&o0), "{what}: O's start is K's end");
+        for (&id, &at) in &now_view {
+            // The joined station is where the datum was, not K's end.
+            let was = if id == joined { o0 } else { id };
+            let moved = apart(at, view[&was]);
+            assert!(moved < 1e-6, "{what}: {id} moved {moved} m in the view");
+            let moved = apart(now.xy(id).unwrap(), raw.xy(was).unwrap());
+            assert!(moved < 1e-9, "{what}: {id} moved {moved} m");
+        }
+        assert!(combined.lines().iter().all(|l| l.hand_moves.is_empty()));
+        assert_eq!(combined.datums.len(), 1, "{what}");
+        assert_eq!(combined.datums[0].station, joined, "{what}");
+        assert!(combined.datums[0].same_gps_bits(&datums[0].gps), "{what}");
+        assert_eq!(combined.datums[0].correction, None, "{what}");
+    };
+    check("combine");
+    let after = snapshot(state);
+    assert_undo_redo_exact(state, &before, &after, "onto a datum");
+    check("redo");
+    save_close_reopen(state, &opened.path);
+    check("reopen");
+}
+
 /// Every line's legacy surveyor and every shot's credited surveyors.
 fn credits(state: &AppState) -> Vec<(LineId, Option<String>, Vec<Vec<String>>)> {
     project(state)

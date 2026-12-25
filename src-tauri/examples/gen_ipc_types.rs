@@ -56,22 +56,22 @@ use stalagmight_lib::models::survey::wire::{LineWire, ProjectStateWire, ProjectW
 use stalagmight_lib::models::{
     AdjustmentFailureReport, AdjustmentReport, AlongLineResult, AzimuthReference, ClosurePair,
     ClosurePreview, ClosureRef, ClosureStrategy, CombineCandidate, CombineJoinEnds,
-    CombineJoinKind, CombineJoinedMove, CombineLineRenames, CombineLinesOptions, CombinePick,
-    CombinePlan, CombineRemovedClosure, CombineRemovedKind, CombineRenameReason,
-    CombineReplacedClosure, CombineReplacedKind, CombineStationRename, CombineStationRenames,
-    ConnectivityResult, Coordinates, CorrectionSource, CreditEdit, CreditTargets, CreditedPerson,
-    CylRole, Cylinder, DatumGap, DatumRole, DeleteShotImpact, DeleteShotRangeImpact,
-    DetachLinePreview, DetachLineResult, DistanceField, DivePlan, DivePlanMeta, DivePlanSnapshot,
-    Diver, ExistingShotUpdate, FarGpsFix, FrozenShotRef, GasReachField, GpsBounds, GpsCoordinates,
-    ImportLineConfig, ImportPlacement, KeptMovesReason, LineCreditSummary, LineData, LineEnd,
-    LineRelationships, LineStats, LineUpdates, LoopClosureWire, MarkedPoint, MergeDatumShift,
-    MergeDepthReading, MergeDepths, MergeJunction, MergePreview, NorthReference, PathShot, Person,
-    PlanAnchorSet, PlanMode, PlanSegment, ProjectMetadata, ProjectStats, ProjectWarning,
-    RangeDeleteKind, RouteLeg, RouteProfilePoint, RulerEndpoint, Section, Shot, ShotData, ShotKind,
-    ShotUpdates, SkippedClosure, SpeleoLink, SplitAt, SplitLineOptions, SplitPreview, SplitSide,
-    Station, StationMergeWire, StationPair, StationRef, SurveyCredit, SurveyDirection,
-    TankMaterial, Team, TornTie, TornTieKind, TornTieReason, UnrecognisedShotKind,
-    ZeroDatumPreview, ZeroDatumWire,
+    CombineJoinKind, CombineJoinOffsetHeld, CombineJoinedMove, CombineLineRenames,
+    CombineLinesOptions, CombinePick, CombinePlan, CombineRemovedClosure, CombineRemovedKind,
+    CombineRenameReason, CombineReplacedClosure, CombineReplacedKind, CombineStationRename,
+    CombineStationRenames, ConnectivityResult, Coordinates, CorrectionSource, CreditEdit,
+    CreditTargets, CreditedPerson, CylRole, Cylinder, DatumGap, DatumRole, DeleteShotImpact,
+    DeleteShotRangeImpact, DetachLinePreview, DetachLineResult, DistanceField, DivePlan,
+    DivePlanMeta, DivePlanSnapshot, Diver, ExistingShotUpdate, FarGpsFix, FrozenShotRef,
+    GasReachField, GpsBounds, GpsCoordinates, ImportLineConfig, ImportPlacement, KeptMovesReason,
+    LineCreditSummary, LineData, LineEnd, LineRelationships, LineStats, LineUpdates,
+    LoopClosureWire, MarkedPoint, MergeDatumShift, MergeDepthReading, MergeDepths, MergeJunction,
+    MergePreview, NorthReference, PathShot, Person, PlanAnchorSet, PlanMode, PlanSegment,
+    ProjectMetadata, ProjectStats, ProjectWarning, RangeDeleteKind, RouteLeg, RouteProfilePoint,
+    RulerEndpoint, Section, Shot, ShotData, ShotKind, ShotUpdates, SkippedClosure, SpeleoLink,
+    SplitAt, SplitLineOptions, SplitPreview, SplitSide, Station, StationMergeWire, StationPair,
+    StationRef, SurveyCredit, SurveyDirection, TankMaterial, Team, TornTie, TornTieKind,
+    TornTieReason, UnrecognisedShotKind, ZeroDatumPreview, ZeroDatumWire,
 };
 use stalagmight_lib::models::{
     ArchivedStationWire, ClosureArchive, ClosureEndWire, ClosureKeepPreview, IdentityNotice,
@@ -296,6 +296,7 @@ fn main() {
     export::<CombineLineRenames>(&out_dir);
     export::<CombineStationRename>(&out_dir);
     export::<CombineStationRenames>(&out_dir);
+    export::<CombineJoinOffsetHeld>(&out_dir);
     export::<CombineJoinedMove>(&out_dir);
     export::<CombineRemovedClosure>(&out_dir);
     export::<CombineRemovedKind>(&out_dir);
@@ -671,6 +672,7 @@ fn main() {
         "CombineLineRenames",
         "CombineStationRename",
         "CombineStationRenames",
+        "CombineJoinOffsetHeld",
         "CombineJoinedMove",
         "CombineRemovedClosure",
         "CombineRemovedKind",
