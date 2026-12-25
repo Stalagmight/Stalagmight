@@ -345,10 +345,19 @@ vendored suites. Both groups run with telemetry enabled and a dummy endpoint.
 Windows uses `scripts/test.ps1` to delay-load Common Controls. Both Linux
 groups check generated bindings.
 
-The runner picker routes only the Linux app group to the self-hosted runner
-when available. Hosted Rust jobs use separate caches by platform and task.
-Pushes populate the caches and pull requests restore them. Expect cold builds
-when a cache key changes or a branch has yet to populate its caches.
+All jobs use GitHub-hosted runners. Rust caches are separate by platform
+and task. Pull requests restore caches. Pushes and manual benchmarks also
+save them.
+
+To time the same checks on a branch without publishing or using live
+credentials, dispatch **Runner benchmark (manual)** for that branch.
+Compare the first run with a repeat at the same commit, recording cache
+hits and queue time. The benchmark calls `ci.yml` directly.
+
+```bash
+gh workflow run runner-bench.yml --ref BRANCH
+gh run list -w runner-bench.yml -b BRANCH
+```
 
 #### CI timing baseline
 
