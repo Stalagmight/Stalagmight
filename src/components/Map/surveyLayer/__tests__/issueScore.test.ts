@@ -213,6 +213,135 @@ describe('computeIssueScores: levels, switched-off errors, average', () => {
     // pristine shot 101 - only the datum raise keeps it at 3.
     const s = scores(fixture({ merged: [[0, 4]] }), [datumError], avg);
     expect(s.station[4]).toBe(3);
+    // Sibling slot 0 at the same merged junction gets the same raised score too.
+    expect(s.station[0]).toBe(3);
+  });
+
+  it('average mode propagates junction warnings to every slot regardless of line order (#843 U6)', () => {
+    const avg = issueScaleFrom(T, {}, [], 'average');
+    // Line 1 (shots 101, 102) and Line 2 (shots 201, 202) share a merged
+    // junction at 1:1 == 2:1. Depth-spread warning attaches to Line 1 shot 101
+    // (datumStationIndex 1). Test BOTH line orders so neither draw order can
+    // paint a healthy/diluted sibling over the warning dot.
+    const buildOrdered = (firstId: number, secondId: number) =>
+      buildSurveyData({
+        lines: [
+          { id: firstId, shotIds: [firstId * 100 + 1, firstId * 100 + 2] },
+          { id: secondId, shotIds: [secondId * 100 + 1, secondId * 100 + 2] },
+        ],
+        stations: [
+          { lineId: firstId, stationIndex: 0 },
+          { lineId: firstId, stationIndex: 1 },
+          { lineId: firstId, stationIndex: 2 },
+          { lineId: secondId, stationIndex: 0 },
+          { lineId: secondId, stationIndex: 1 },
+          { lineId: secondId, stationIndex: 2 },
+        ],
+        merged: [[1, 4]],
+      });
+
+    for (const [firstId, secondId] of [[1, 2], [2, 1]] as const) {
+      const data = buildOrdered(firstId, secondId);
+      const depthWarn: ProjectWarning = {
+        ...warn(1, 101, 'warning', { code: 'JUNCTION_DEPTH_SPREAD' }),
+        datumStationIndex: 1,
+      };
+      const s = scores(data, [depthWarn], avg);
+      // Both slots of the merged junction stay at SCORE_WARNING (1), never
+      // diluted to ~0.25 by the 3 pristine shots meeting at the junction.
+      expect(s.station[1]).toBe(1);
+      expect(s.station[4]).toBe(1);
+      // Shot-specific scoring stays intact: Line 2's shots remain 0 (pristine).
+      const line2ShotStart = firstId === 2 ? 0 : 2;
+      expect(s.shot[line2ShotStart]).toBe(0);
+      expect(s.shot[line2ShotStart + 1]).toBe(0);
+      // Independent nearby station (e.g. 2:2) stays 0.
+      const line2End = firstId === 2 ? 2 : 5;
+      expect(s.station[line2End]).toBe(0);
+
+      // Resolving (ignoring) the warning clears BOTH junction slots.
+      const resolved = scores(data, [{ ...depthWarn, isResolved: true }], avg);
+      expect(resolved.station[1]).toBe(0);
+      expect(resolved.station[4]).toBe(0);
+    }
+  });
+
+  it('average mode propagates station warnings across three-way junctions and asymmetric/duplicate merge maps', () => {
+    const avg = issueScaleFrom(T, {}, [], 'average');
+    const data = buildSurveyData({
+      lines: [
+        { id: 1, shotIds: [101] },
+        { id: 2, shotIds: [201] },
+        { id: 3, shotIds: [301] },
+      ],
+      stations: [
+        { lineId: 1, stationIndex: 0 },
+        { lineId: 1, stationIndex: 1 },
+        { lineId: 2, stationIndex: 0 },
+        { lineId: 2, stationIndex: 1 },
+        { lineId: 3, stationIndex: 0 },
+        { lineId: 3, stationIndex: 1 },
+      ],
+      merged: [[1, 3, 5]],
+    });
+    const w: ProjectWarning = {
+      ...warn(1, 101, 'warning', { code: 'JUNCTION_DEPTH_SPREAD' }),
+      datumStationIndex: 1,
+    };
+    const s = scores(data, [w], avg);
+    expect([s.station[1], s.station[3], s.station[5]]).toEqual([1, 1, 1]);
+    // Unmerged endpoints of lines 2 and 3 remain clear (0).
+    expect([s.station[2], s.station[4]]).toEqual([0, 0]);
+
+    // Asymmetric/non-transitive merge map + duplicate self-ref: step (5) must
+    // neither drop slot 5 nor double-count slot 1's shots, and step (6) must
+    // still propagate from 1:1 -> 2:1 -> 3:1.
+    const asym = buildSurveyData({
+      lines: [
+        { id: 1, shotIds: [101] },
+        { id: 2, shotIds: [201] },
+        { id: 3, shotIds: [301] },
+      ],
+      stations: [
+        { lineId: 1, stationIndex: 0 },
+        { lineId: 1, stationIndex: 1 },
+        { lineId: 2, stationIndex: 0 },
+        { lineId: 2, stationIndex: 1 },
+        { lineId: 3, stationIndex: 0 },
+        { lineId: 3, stationIndex: 1 },
+      ],
+      shots: { 0: { azimuthIn: 0, azimuthOut: 60 } }, // score 3 on shot 101
+    });
+    asym.stationMergedWith.set(1, [
+      { line_id: 1, station_index: 1 }, // duplicate self-ref
+      { line_id: 2, station_index: 1 },
+      { line_id: 2, station_index: 1 }, // duplicate peer ref
+    ]);
+    asym.stationMergedWith.set(3, [
+      { line_id: 1, station_index: 1 },
+      { line_id: 3, station_index: 1 },
+    ]);
+    asym.stationMergedWith.set(5, [{ line_id: 2, station_index: 1 }]);
+    // Step (5) average over 3 shots (pos 1, 0, 0 -> mean 1/3 -> score 0.667),
+    // never skewed by duplicate refs and shared to slot 5 across the chain.
+    const sNoWarn = scores(asym, [], avg);
+    expect(sNoWarn.station[1]).toBeCloseTo(0.667, 3);
+    expect(sNoWarn.station[3]).toBeCloseTo(0.667, 3);
+    expect(sNoWarn.station[5]).toBeCloseTo(0.667, 3);
+    // Step (6) station warning on 1:1 still reaches 3:1 across the chain.
+    const sAsym = scores(asym, [w], avg);
+    expect([sAsym.station[1], sAsym.station[3], sAsym.station[5]]).toEqual([1, 1, 1]);
+
+    // Backward/incoming-only asymmetric edge: slot 5 points to slot 3 (2:1),
+    // while slot 3 omits slot 5. Both step (5) and step (6) must still include
+    // slot 5 in the shared merge component.
+    asym.stationMergedWith.set(3, [{ line_id: 1, station_index: 1 }]);
+    const sBackNoWarn = scores(asym, [], avg);
+    expect(sBackNoWarn.station[1]).toBeCloseTo(0.667, 3);
+    expect(sBackNoWarn.station[3]).toBeCloseTo(0.667, 3);
+    expect(sBackNoWarn.station[5]).toBeCloseTo(0.667, 3);
+    const sBackWarn = scores(asym, [w], avg);
+    expect([sBackWarn.station[1], sBackWarn.station[3], sBackWarn.station[5]]).toEqual([1, 1, 1]);
   });
 });
 

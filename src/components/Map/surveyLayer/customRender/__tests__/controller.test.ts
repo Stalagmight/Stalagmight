@@ -748,6 +748,98 @@ describe('SurveyCustomController raised line', () => {
     expect(first.updateCalls).toBe(updates + 1);
     expect({ segments: drawnSegments(), circles: drawnCircles() }).toEqual(RAISED_1);
   });
+
+  it('draws higher-severity stations on top in Survey Issues mode across build, color-only, raise, and overlay transitions (#843 U6)', () => {
+    const { map } = makeFakeMap();
+    const c = new SurveyCustomController(map);
+    const base = params();
+    const baseScores = {
+      shotScore: new Float32Array(base.surveyData.shotCount),
+      // Station 2 (reference-only on line 1) has a warning (1), station 3
+      // (jump on line 2) has an error (3); real stations 0, 1 and lone 5 are 0.
+      stationScore: Float32Array.from([0, 0, 1, 3, 0, 0]),
+    };
+
+    // 1. Start in plain line-color mode -> standard rank order.
+    c.sync(base);
+    expect(drawnCircles()).toEqual(REF_JUMP_REAL.circles);
+    const updates0 = layer().updateCalls;
+
+    // 2. Toggle Survey Issues ON (color-only fast path) -> circle indices
+    //    reorder and upload without a full rebuild; warning (2) and error (3)
+    //    paint last (on top of healthy real stations 0, 1).
+    const issueParams: CustomSyncParams = {
+      ...base,
+      colorCtx: { ...base.colorCtx, showIssueSeverity: true, issueScores: baseScores },
+    };
+    c.sync(issueParams);
+    expect(layer().updateCalls).toBe(updates0); // color-only, not a full rebuild
+    expect(layer().circleIndexUploads).toBe(1);
+    expect(drawnCircles()).toEqual([4, 5, 0, 1, 2, 3]);
+
+    // Parity against a fresh from-scratch build with the same Survey Issues input.
+    const fresh = new SurveyCustomController(makeFakeMap().map);
+    fresh.sync(issueParams);
+    expect(drawnCircles()).toEqual([4, 5, 0, 1, 2, 3]);
+    fresh.destroy();
+    c.destroy();
+
+    const c2 = new SurveyCustomController(makeFakeMap().map);
+    c2.sync(issueParams);
+    expect(drawnCircles()).toEqual([4, 5, 0, 1, 2, 3]);
+    const u2 = layer().updateCalls;
+
+    // 3. Selecting a healthy line (line 3 -> station 5) raises it among equal
+    //    (score 0) stations, but NEVER lets green station 5 paint over warning
+    //    station 2 or error station 3.
+    c2.setRaisedLine(3);
+    expect(drawnCircles()).toEqual([4, 0, 1, 5, 2, 3]);
+    expect(layer().circleIndexUploads).toBe(1);
+
+    // 4. Updating scores (e.g. ignoring the warning on station 2 -> score 0)
+    //    moves station 2 back beneath healthy real/raised stations via color-only.
+    const resolvedScores = {
+      shotScore: new Float32Array(base.surveyData.shotCount),
+      stationScore: Float32Array.from([0, 0, 0, 3, 0, 0]),
+    };
+    const resolvedParams: CustomSyncParams = {
+      ...base,
+      colorCtx: { ...base.colorCtx, showIssueSeverity: true, issueScores: resolvedScores },
+    };
+    c2.sync(resolvedParams);
+    expect(layer().updateCalls).toBe(u2);
+    expect(drawnCircles()).toEqual([2, 4, 0, 1, 5, 3]);
+    expect(layer().circleIndexUploads).toBe(2);
+
+    // 5. Entering Plan idle tint, an analytical overlay, or Move Comment tint
+    //    overrides Survey Issues and restores standard rank + raised draw order;
+    //    exiting each restores severity draw order.
+    c2.sync({ ...resolvedParams, colorCtx: { ...resolvedParams.colorCtx, planIdleTint: true } });
+    expect(drawnCircles()).toEqual([2, 3, 4, 0, 1, 5]);
+    c2.sync(resolvedParams);
+    expect(drawnCircles()).toEqual([2, 4, 0, 1, 5, 3]);
+    c2.sync({
+      ...resolvedParams,
+      colorCtx: {
+        ...resolvedParams.colorCtx,
+        themeColors: { ...resolvedParams.colorCtx.themeColors, grayLine: '#808080' },
+        overlay: { mode: 'distance', shots: new Map(), stations: new Map(), max: 10 },
+      },
+    });
+    expect(drawnCircles()).toEqual([2, 3, 4, 0, 1, 5]);
+    c2.sync(resolvedParams);
+    expect(drawnCircles()).toEqual([2, 4, 0, 1, 5, 3]);
+    c2.sync({ ...resolvedParams, colorCtx: { ...resolvedParams.colorCtx, commentTint: true } });
+    expect(drawnCircles()).toEqual([2, 3, 4, 0, 1, 5]);
+    c2.sync(resolvedParams);
+    expect(drawnCircles()).toEqual([2, 4, 0, 1, 5, 3]);
+
+    // 6. Turning Survey Issues OFF restores normal rank + raised draw order.
+    c2.sync(base);
+    expect(layer().updateCalls).toBe(u2);
+    expect(drawnCircles()).toEqual([2, 3, 4, 0, 1, 5]);
+    c2.destroy();
+  });
 });
 
 /**

@@ -47,6 +47,7 @@ import { closureLineColor } from './surveyLayer/issueColor';
 import { loopClosureFeatures } from './surveyLayer/loopClosureLines';
 import type { IssueScalePreview } from './colorScale/useIssueScale';
 import { SurveyCustomController, buildCustomDimState, type CustomRenderExclusion } from './surveyLayer/customRender/controller';
+import { activeStationSeverity } from './surveyLayer/customRender/tessellate';
 import { SurveyLabelController } from './surveyLayer/customRender/labelController';
 import { overlayInputFrom } from './surveyLayer/customRender/overlayColor';
 import { sameColorScaleInput, type ColorScaleInput } from '../../utils/palettes/scale';
@@ -1383,8 +1384,8 @@ export default class SurveyLayer {
   }
 
   /** Nearest visible station among candidate lines, within maxDistance px;
-   *  on overlapping markers, the one drawn on top - the raised line's, else
-   *  the real-line one (see
+   *  on overlapping markers, the one drawn on top - severity in Survey Issues
+   *  mode, then the raised line's, else the real-line one (see
    *  `SurveyGeometryIndex.nearestStation`). Hover, click, context menu and the
    *  measure snap all resolve here, so they agree. */
   private resolveStationAt(
@@ -1394,10 +1395,21 @@ export default class SurveyLayer {
     maxDistance: number,
   ): ReturnType<SurveyGeometryIndex['nearestStation']> {
     if (lines.size === 0 || !this.geoIndex) return null;
+    const stationSeverity =
+      this.issueInput?.color && this.cachedIssueRender
+        ? activeStationSeverity({
+            showIssueSeverity: true,
+            issueScores: this.cachedIssueRender.scores,
+            overlay: this.distanceMode || this.gasReachMode ? true : null,
+            planIdleTint: this.isPlanIdleActive(),
+            commentTint: this.activeTool === 'move_comment',
+          })
+        : null;
     return this.geoIndex.nearestStation(this.projector(), x, y, lines, maxDistance, {
       visibleKinds: this.visibleKinds(),
       stationDiscPx: this.getStationRadius() + SurveyLayer.STATION_STROKE_PX,
       raisedLineId: this.raisedLineId(),
+      ...(stationSeverity ? { stationSeverity } : {}),
       ...(this.customRender
         ? { stationSizeMul: this.customRender.stationSizeMul.bind(this.customRender) }
         : {}),
@@ -3598,6 +3610,10 @@ export default class SurveyLayer {
       this.cachedIssueRender = resolveIssueRender(this.cachedSurveyData, next, this.cachedLoopClosures);
       // Paint the data the scores index (a pending update() repaints the store's).
       if (this.customRender) this.syncCustomRender(this.cachedSurveyData);
+      if (this.selectedStationId || this.hoveredStationId || this.selectedShotId || this.hoveredShotId) {
+        this.lastInteractKey = null;
+        this.refreshInteractOverlay();
+      }
       this.publishLoopClosures();
     });
   }

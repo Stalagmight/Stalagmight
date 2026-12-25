@@ -15,6 +15,7 @@ import {
   recomputeCircleColors,
   writeCircleDrawOrder,
   writeLineDrawOrder,
+  compactCircleSeverity,
 } from '../tessellate';
 import { planColorOnlyUpdate } from '../incremental';
 import type { DisplayColorContext } from '../../displayColor';
@@ -448,6 +449,48 @@ describe('circle tessellation', () => {
     expect(drawn()).toEqual([2, 3, 1, 0]);
     expect(writeCircleDrawOrder(b)).toBe(true);
     expect(drawn()).toEqual([1, 2, 3, 0]);
+  });
+
+  it('orders stations by ascending severity in Survey Issues mode, preserving rank+raised ties (#843 U6)', () => {
+    const d = makeFixture();
+    const rel = projectStationsRel(d, null, 0, 0);
+    // Station kinds: 0 real, 1 ref, 2 jump, 3 both-virtual (rank jump).
+    const b = buildCircleBuffers(d, rel, fill, stroke, undefined, Float32Array.from([0, 2, 1, 3]));
+    const drawn = () => Array.from({ length: b.stationCount }, (_, k) => b.indices[k * 6]! / 4);
+
+    // Reference station 1 has a warning (1.0) and jump station 2 has an error
+    // (3.0), while real station 0 and station 3 are healthy (0). Higher
+    // severity draws LAST (on top) even over a real-line or raised healthy dot.
+    const sev = Float32Array.from([0, 1, 3, 0]);
+    const raised = new Float32Array(b.vertexCount);
+    raised.fill(1, 0, 4); // raise healthy station 0
+    expect(writeCircleDrawOrder(b, raised, sev)).toBe(true);
+    // Score 0: station 3 (unraised jump) -> station 0 (raised real);
+    // Score 1: station 1 (warning); Score 3: station 2 (error, on top).
+    expect(drawn()).toEqual([3, 0, 1, 2]);
+    // Repeating with the same inputs reports no change.
+    expect(writeCircleDrawOrder(b, raised, sev)).toBe(false);
+
+    // Quantization matches issueColor.ts: non-finite / negative clamp to 0,
+    // > 3 clamps to 3; equal-severity slots tie-break by (raised, kindRank, slot).
+    const edgeSev = Float32Array.from([NaN, -0.5, 5.2, 3.0]);
+    expect(writeCircleDrawOrder(b, raised, edgeSev)).toBe(true);
+    // Score 0: station 1 (unraised ref) -> station 0 (raised real);
+    // Score 3 (clamped): station 2 (jump) -> station 3 (jump, later slot).
+    expect(drawn()).toEqual([1, 0, 2, 3]);
+
+    // Clearing severity restores normal rank + raised draw order.
+    expect(writeCircleDrawOrder(b, raised, null)).toBe(true);
+    expect(drawn()).toEqual([1, 2, 3, 0]);
+  });
+
+  it('compactCircleSeverity returns the input directly without exclusion and compacts with exclusion', () => {
+    const d = makeFixture();
+    const scores = Float32Array.from([0.5, 1.0, 2.0, 3.0]);
+    expect(compactCircleSeverity(d, scores)).toBe(scores);
+    expect(Array.from(compactCircleSeverity(d, scores, { stationGlobalIndices: new Set([1]) }))).toEqual([0.5, 2.0, 3.0]);
+    // makeFixture() has 3 stations on line 1 (globals 0..2) and 1 on line 2 (global 3).
+    expect(Array.from(compactCircleSeverity(d, scores, { lineIds: new Set([1]) }))).toEqual([3.0]);
   });
 
   it('centers are the anchor-relative station positions; colors propagate', () => {

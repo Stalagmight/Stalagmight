@@ -37,6 +37,7 @@ import {
 import { metersToMapCoords } from '../../../utils/coordinates';
 import { encodeFeatureId } from '../../../utils/ids';
 import { sameGpsOrigin } from './customRender/incremental';
+import { severityStep } from './customRender/tessellate';
 import { EMPTY_HIDDEN_LINES } from './customRender/visibilityMask';
 import { distanceToLineSegment, projectParamOnSegment } from './hitTest';
 
@@ -107,12 +108,21 @@ export interface ResolveOptions {
    *  all others in {@link SurveyGeometryIndex.nearestStation} /
    *  {@link SurveyGeometryIndex.nearestShot}, the way they are drawn. */
   raisedLineId?: number | null;
+  /** Active per-station Survey Issues scores (global station index -> score)
+   *  while Survey Issues paints station fills. Mirrors `writeCircleDrawOrder`:
+   *  quantized severity (`severityStep`, 0..300) is the primary pick rank so
+   *  hovering or clicking a topmost warning/error dot picks that flagged
+   *  station instead of a healthy station hidden beneath it. */
+  stationSeverity?: Float32Array | null;
 }
 
 /** Rank shift of a raised line's features: its real (0), jump (1) and
  *  reference (2) rank as -3, -2 and -1, above every other line's, its own
  *  kinds kept in order, as `writeLineDrawOrder` / `writeCircleDrawOrder` draw them. */
 const RAISED_RANK_SHIFT = 3;
+/** Rank shift per quantized severity step: spans all 6 `(raised, kindRank)`
+ *  ranks (`-3..2`), matching `writeCircleDrawOrder`'s `q * 6 + base` buckets. */
+const SEVERITY_RANK_SHIFT = 6;
 
 /** Draw rank of a shot kind: 0 Normal, 1 Jump, 2 Reference (the line draw order
  *  and the shot pick; `stationKindRank` is the station counterpart). */
@@ -405,6 +415,7 @@ export class SurveyGeometryIndex {
     this.ensureBuilt();
     const disc = opts.stationDiscPx ?? 0;
     const sizeMulOf = opts.stationSizeMul ?? ((_sid: number, zeroDatum: boolean) => (zeroDatum ? 2 : 1));
+    const sev = opts.stationSeverity ?? null;
     let best: NearestStationHit | null = null;
     let bestRank = 0;
     // The best-ranked (then nearest) station whose drawn disc is under the cursor.
@@ -424,7 +435,8 @@ export class SurveyGeometryIndex {
         const p = project(lngLat);
         const dist = Math.hypot(p.x - px, p.y - py);
         if (dist > maxDistance) continue;
-        const rank = stationKindRank(mask) - (sid === opts.raisedLineId ? RAISED_RANK_SHIFT : 0);
+        const sevShift = sev ? severityStep(sev[g] ?? 0) * SEVERITY_RANK_SHIFT : 0;
+        const rank = stationKindRank(mask) - (sid === opts.raisedLineId ? RAISED_RANK_SHIFT : 0) - sevShift;
         const nearer = !best || dist < best.distance || (dist === best.distance && rank < bestRank);
         const covers =
           disc > 0 &&

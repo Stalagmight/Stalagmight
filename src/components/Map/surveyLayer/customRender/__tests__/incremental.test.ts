@@ -563,6 +563,47 @@ describe('SurveyCustomController incremental apply', () => {
     for (const x of [c, ref, ref2]) x.destroy();
   });
 
+  it('a kind edit in Survey Issues mode keeps severity draw order byte-identical to a rebuild (#843 U6)', () => {
+    const prev = pinnedSurvey();
+    const issueScores = {
+      shotScore: new Float32Array(prev.shotCount),
+      stationScore: new Float32Array(prev.stationCount),
+    };
+    // Flag line 2 station 0 (global 4) as a warning while other stations stay 0.
+    issueScores.stationScore[4] = 1;
+    const issueCtx = ctx({ showIssueSeverity: true, issueScores });
+    const c = new SurveyCustomController(makeFakeMap());
+    c.sync(params(prev, issueCtx));
+    const fu = h.state.fullUpdates;
+    const iu = h.state.circleIndexUploads;
+
+    // Flip line 2's first shot Normal -> Jump: station (2,0) stays last by
+    // severity (1 > 0) while its neighbor station (2,1) (score 0) drops to jump
+    // rank, triggering a circle index upload that stays byte-identical to a rebuild.
+    const jump = cloneSurvey(prev);
+    jump.shotFlags[3] = shotKindToFlags('Jump');
+    c.sync(params(jump, issueCtx));
+    expect(h.state.fullUpdates).toBe(fu);
+    expect(h.state.circleIndexUploads).toBe(iu + 1);
+
+    // Flip line 1's first shot Normal -> Jump (station 0 has score 0): its rank
+    // moves among the score-0 stations, triggering another upload that still
+    // keeps score-1 station 4 last (byte-identical to a fresh build).
+    const jump2 = cloneSurvey(jump);
+    jump2.shotFlags[0] = shotKindToFlags('Jump');
+    c.sync(params(jump2, issueCtx));
+    expect(h.state.fullUpdates).toBe(fu);
+    expect(h.state.circleIndexUploads).toBe(iu + 2);
+
+    const ref = new SurveyCustomController(makeFakeMap());
+    ref.sync(params(jump2, issueCtx));
+    expectDataEqual(dataOf(c), dataOf(ref));
+    // Verify score-1 station 4 is indeed drawn last (topmost quad).
+    const lastIdx = dataOf(c).circle.indices[(dataOf(c).circle.stationCount - 1) * 6]! / 4;
+    expect(lastIdx).toBe(4);
+    for (const x of [c, ref]) x.destroy();
+  });
+
   it('a structural change falls back to a full rebuild', () => {
     const prev = pinnedSurvey();
     const c = new SurveyCustomController(makeFakeMap());

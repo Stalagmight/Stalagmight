@@ -44,6 +44,8 @@ import {
   recomputeLineAllReference,
   writeCircleDrawOrder,
   writeLineDrawOrder,
+  activeStationSeverity,
+  compactCircleSeverity,
   recomputeLineColors,
   recomputeCircleColors,
   type StationRel,
@@ -674,10 +676,9 @@ export class SurveyCustomController {
     );
 
     const raised = this.raisedFlags(surveyData, lookup, params.exclude);
-    if (raised) {
-      writeLineDrawOrder(lineBufs, raised.line);
-      writeCircleDrawOrder(circle, raised.circle);
-    }
+    const circleSeverity = this.circleSeverityScores(surveyData, colorCtx, params.exclude);
+    if (raised) writeLineDrawOrder(lineBufs, raised.line);
+    if (raised || circleSeverity) writeCircleDrawOrder(circle, raised?.circle, circleSeverity);
 
     const data: CustomRenderData = { anchorX, anchorY, line: lineBufs, circle, ...this.sizeFields(params) };
 
@@ -1063,11 +1064,26 @@ export class SurveyCustomController {
     const { layer, lastData, lastLookup, lastSurveyData } = this;
     if (!this.active || !layer || !lastData || !lastLookup || !lastSurveyData) return;
     const raised = this.raisedFlags(lastSurveyData, lastLookup, this.lastParams?.exclude);
+    const circleSeverity = this.lastParams
+      ? this.circleSeverityScores(lastSurveyData, this.lastParams.colorCtx, this.lastParams.exclude)
+      : null;
     const lineMoved = writeLineDrawOrder(lastData.line, raised?.line);
-    const circleMoved = writeCircleDrawOrder(lastData.circle, raised?.circle);
+    const circleMoved = writeCircleDrawOrder(lastData.circle, raised?.circle, circleSeverity);
     if (lineMoved) layer.uploadLineIndices();
     if (circleMoved) layer.uploadCircleIndices();
     if (lineMoved || circleMoved) this.map.triggerRepaint();
+  }
+
+  /** Active per-station Survey Issues severity scores for circle draw order, or
+   *  null whenever Survey Issues is not painting station fills (line/depth mode
+   *  or an overlay / plan-idle / comment tint overriding it). */
+  private circleSeverityScores(
+    survey: SurveyData,
+    colorCtx: DisplayColorContext,
+    exclude?: CustomRenderExclusion,
+  ): Float32Array | null {
+    const scores = activeStationSeverity(colorCtx);
+    return scores ? compactCircleSeverity(survey, scores, exclude) : null;
   }
 
   /** Per-vertex raised flags for the draw-order writers (the raised line's
@@ -1202,8 +1218,9 @@ export class SurveyCustomController {
       if (this.lastLineBounds) writeLineBounds(this.lastLineBounds, si, inner, rel);
     }
     const raised = anyKindEdited || rankMoved ? this.raisedFlags(next, lookup) : null;
+    const circleSeverity = rankMoved ? this.circleSeverityScores(next, params.colorCtx) : null;
     if (anyKindEdited && writeLineDrawOrder(lineBufs, raised?.line)) layer.uploadLineIndices();
-    if (rankMoved && writeCircleDrawOrder(circle, raised?.circle)) layer.uploadCircleIndices();
+    if (rankMoved && writeCircleDrawOrder(circle, raised?.circle, circleSeverity)) layer.uploadCircleIndices();
 
     // Sub-upload: one contiguous segment range per line; coalesced station runs.
     for (const si of plan.dirtyLineIdxs) {
@@ -1258,6 +1275,14 @@ export class SurveyCustomController {
     );
     recomputeCircleColors(circle, next, res.fillForStation, res.strokeForStation);
     layer.updateColors(lineBufs.colorFrom, lineBufs.colorTo, circle.fill, circle.stroke);
+    const prevSeverity = this.circleSeverityScores(prev, prevParams.colorCtx);
+    const nextSeverity = this.circleSeverityScores(next, params.colorCtx);
+    if (force || prevSeverity !== nextSeverity) {
+      const raised = this.raisedFlags(next, lookup);
+      if (writeCircleDrawOrder(circle, raised?.circle, nextSeverity)) {
+        layer.uploadCircleIndices();
+      }
+    }
 
     // Cache coherence: geometry buffers are untouched; refresh the survey ref +
     // size uniforms (a size-only change rides here with no extra upload).

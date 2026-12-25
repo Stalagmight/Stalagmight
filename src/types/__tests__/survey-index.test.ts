@@ -386,6 +386,76 @@ describe('survey-index: withGpsFixFlags, lines, shots, closures, and frozen shot
     expect(cleared.stationFlags[data.stationCount - 2]).toBe(0);
   });
 
+  it('withGpsFixFlags propagates STATION_FLAG_IS_GPS_FIX across merged junction slots unless a Placement datum occupies the junction (#843 U6)', () => {
+    // 3 lines, 2 stations each -> 6 global stations:
+    //   0: (1,0), 1: (1,1), 2: (2,0), 3: (2,1), 4: (3,0), 5: (3,1)
+    const data = buildSyntheticSurvey(3, 1);
+    // 3-way merged junction at 1:1 == 2:1 == 3:1 (globals 1, 3, 5).
+    data.stationMergedWith.set(1, [
+      { line_id: 2, station_index: 1 },
+      { line_id: 3, station_index: 1 },
+    ]);
+    data.stationMergedWith.set(3, [
+      { line_id: 1, station_index: 1 },
+      { line_id: 3, station_index: 1 },
+    ]);
+    data.stationMergedWith.set(5, [
+      { line_id: 1, station_index: 1 },
+      { line_id: 2, station_index: 1 },
+    ]);
+    // Wire sets is_zero_datum on every slot of a datum junction.
+    data.stationFlags[0] = STATION_FLAG_IS_ZERO_DATUM;
+    data.stationFlags[1] = STATION_FLAG_IS_ZERO_DATUM;
+    data.stationFlags[3] = STATION_FLAG_IS_ZERO_DATUM;
+    data.stationFlags[5] = STATION_FLAG_IS_ZERO_DATUM;
+
+    // GPS fix reported on 1:1 -> all three merged slots get STATION_FLAG_IS_GPS_FIX.
+    const flagged = withGpsFixFlags(data, [
+      { station_ref: { line_id: 1, station_index: 0 }, role: 'Placement' },
+      { station_ref: { line_id: 1, station_index: 1 }, role: 'GpsFix' },
+    ]);
+    expect(flagged.stationFlags[0]).toBe(STATION_FLAG_IS_ZERO_DATUM);
+    expect(flagged.stationFlags[1]).toBe(STATION_FLAG_IS_ZERO_DATUM | STATION_FLAG_IS_GPS_FIX);
+    expect(flagged.stationFlags[3]).toBe(STATION_FLAG_IS_ZERO_DATUM | STATION_FLAG_IS_GPS_FIX);
+    expect(flagged.stationFlags[5]).toBe(STATION_FLAG_IS_ZERO_DATUM | STATION_FLAG_IS_GPS_FIX);
+    // Unmerged slots stay untouched.
+    expect(flagged.stationFlags[2]).toBe(0);
+    expect(flagged.stationFlags[4]).toBe(0);
+
+    // Clearing the GPS fix removes the bit from every merged slot.
+    const cleared = withGpsFixFlags(flagged, [
+      { station_ref: { line_id: 1, station_index: 0 }, role: 'Placement' },
+    ]);
+    expect(cleared.stationFlags[1]).toBe(STATION_FLAG_IS_ZERO_DATUM);
+    expect(cleared.stationFlags[3]).toBe(STATION_FLAG_IS_ZERO_DATUM);
+    expect(cleared.stationFlags[5]).toBe(STATION_FLAG_IS_ZERO_DATUM);
+
+    // If a merged junction holds BOTH a Placement datum (on 2:1) and a GpsFix
+    // datum (on 1:1), the junction stays Placement-styled on every slot.
+    const coLocatedPlacement = withGpsFixFlags(data, [
+      { station_ref: { line_id: 2, station_index: 1 }, role: 'Placement' },
+      { station_ref: { line_id: 1, station_index: 1 }, role: 'GpsFix' },
+    ]);
+    expect(coLocatedPlacement).toBe(data);
+    expect(coLocatedPlacement.stationFlags[1]).toBe(STATION_FLAG_IS_ZERO_DATUM);
+    expect(coLocatedPlacement.stationFlags[3]).toBe(STATION_FLAG_IS_ZERO_DATUM);
+    expect(coLocatedPlacement.stationFlags[5]).toBe(STATION_FLAG_IS_ZERO_DATUM);
+
+    // Defensive: even with an asymmetric merge map (GpsFix 1:1 -> Placement 2:1
+    // without the reverse edge), the Placement datum junction is never overwritten.
+    const asym = buildSyntheticSurvey(2, 1);
+    asym.stationMergedWith.set(1, [{ line_id: 2, station_index: 1 }]);
+    asym.stationFlags[1] = STATION_FLAG_IS_ZERO_DATUM;
+    asym.stationFlags[3] = STATION_FLAG_IS_ZERO_DATUM;
+    const asymResult = withGpsFixFlags(asym, [
+      { station_ref: { line_id: 2, station_index: 1 }, role: 'Placement' },
+      { station_ref: { line_id: 1, station_index: 1 }, role: 'GpsFix' },
+    ]);
+    expect(asymResult).toBe(asym);
+    expect(asymResult.stationFlags[1]).toBe(STATION_FLAG_IS_ZERO_DATUM);
+    expect(asymResult.stationFlags[3]).toBe(STATION_FLAG_IS_ZERO_DATUM);
+  });
+
   it('findLineById, findShotGlobalIndex, findShotIndexInSurvey, and lineNameOf/shotIndexOf handle large counts', () => {
     const data = buildSyntheticSurvey(100, 100);
     expect(findLineById(data.lines, 1)?.name).toBe('Line 1');
