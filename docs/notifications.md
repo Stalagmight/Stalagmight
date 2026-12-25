@@ -205,7 +205,9 @@ regions). Read the comment blocks in those two files plus
   the prompt's words, and the sign-out dialog lists such a lock with "Release
   anyway" per project instead of releasing it behind Disconnect. A promise like
   "you go on editing" is kept or the read-only notice says it was not.
-- **A lost edit session is never silent.** When a status refresh finds that SpeleoDB
+- **A lost edit session is never silent.** When a status refresh, or any other read
+  that says who holds the lock (the project listing, the check before a file open, a
+  failed upload; `noteLockHolders`, #840 S2), finds that SpeleoDB
   no longer gives this account the lock the session was editing under (another
   session of the account handed it back, someone else took it, access changed), the
   read-only notice says "Editing stopped" and why; work at risk behind a read-only
