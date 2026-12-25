@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { testIdPart } from '../../../utils/testId';
 import { Button } from '../../common/Button';
 import { PencilIcon, PlusIcon, TrashIcon } from '../../common/icons';
 import { SettingsSection } from './SettingsSection';
@@ -71,6 +72,20 @@ export function MapProvidersSection({
 
   const changed = isFieldChanged(changedFields, 'map.custom_providers');
 
+  /** Switch the draft to `id`, from its row: the list is where people look. */
+  const use = (id: string) => onChange({ map: { ...config.map, satellite_provider: id } });
+  const useButton = (id: string, name: string) => (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={() => use(id)}
+      aria-label={t('settings.map.providers.useAria', { name })}
+      data-testid={`map-provider-use-${testIdPart(id)}`}
+    >
+      {t('settings.map.providers.use')}
+    </Button>
+  );
+
   return (
     <SettingsSection title={t('settings.map.sections.providers')} data-testid="section-map-providers">
       <p className="text-xs text-text-secondary pb-2">{t('settings.map.providers.intro')}</p>
@@ -91,10 +106,12 @@ export function MapProvidersSection({
                 {t('settings.map.providers.unavailable')}
               </StatusPill>
             )}
-            {selected === p.name && (
+            {selected === p.name ? (
               <StatusPill tone="accent" testId={`map-provider-in-use-${p.name}`}>
                 {t('settings.map.providers.inUse')}
               </StatusPill>
+            ) : (
+              p.available && useButton(p.name, p.display_label)
             )}
           </li>
         ))}
@@ -111,10 +128,12 @@ export function MapProvidersSection({
                   {t('settings.map.providers.incomplete')}
                 </StatusPill>
               )}
-              {selected === p.id && (
+              {selected === p.id ? (
                 <StatusPill tone="accent" testId={`map-provider-in-use-${p.id}`}>
                   {t('settings.map.providers.inUse')}
                 </StatusPill>
+              ) : (
+                !problem && useButton(p.id, p.name)
               )}
               <Button
                 variant="ghost"

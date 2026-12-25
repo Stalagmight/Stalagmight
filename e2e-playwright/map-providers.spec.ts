@@ -105,6 +105,30 @@ test.describe('Imagery providers', () => {
     await expect(page.getByTestId('map-attribution-logo')).toBeVisible();
   });
 
+  test('switches provider from its row in the list, and back', async ({ page }) => {
+    await openMapSettings(page);
+    await page.getByTestId('map-provider-add').click();
+    await page.getByTestId('map-provider-name').fill('Agency orthophotos');
+    await page.getByTestId('map-provider-url').fill('https://tiles.example.com/{z}/{x}/{y}.jpg');
+    await page.getByTestId('map-provider-use-now').uncheck();
+    await page.getByTestId('map-provider-save').click();
+
+    // Mapbox stays in use; the new row offers Use, the in-use row does not.
+    await expect(page.getByTestId('map-provider-in-use-mapbox')).toBeVisible();
+    await expect(page.getByTestId('map-provider-use-mapbox')).toHaveCount(0);
+    const useCustom = page.locator('[data-testid^="map-provider-use-custom-"]');
+    await useCustom.click();
+    await expect(page.locator('[data-testid^="map-provider-in-use-custom-"]')).toBeVisible();
+    await expect(page.getByTestId('map-provider-use-mapbox')).toBeVisible();
+    await page.getByTestId('settings-save-button').click();
+    await expect.poll(() => satelliteTileUrl(page), { timeout: 5000 }).toContain('custom-');
+
+    await openMapSettings(page);
+    await page.getByTestId('map-provider-use-mapbox').click();
+    await page.getByTestId('settings-save-button').click();
+    await expect.poll(() => satelliteTileUrl(page), { timeout: 5000 }).toContain('mapbox/{z}/{y}/{x}');
+  });
+
   test('asks for a license before the Esri World Imagery template can be added', async ({ page }) => {
     await openMapSettings(page);
     await page.getByTestId('map-provider-add').click();

@@ -26,8 +26,9 @@ const PROBLEM_FIELD: Record<Exclude<ProviderProblem, 'no_token'>, 'name' | 'url'
   missing_key: 'key',
 };
 
-const INPUT_CLASS =
-  'w-full px-2 py-1 bg-panel border border-border rounded text-sm placeholder:text-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent';
+const FIELD_CLASS =
+  'px-2 py-1 bg-panel border border-border rounded text-sm placeholder:text-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent';
+const INPUT_CLASS = `w-full ${FIELD_CLASS}`;
 
 /** Where Test asks for a tile, and what that place is. */
 export interface TestOrigin {
@@ -128,7 +129,7 @@ function ZoomInput({
       onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
         if (e.key === 'Enter') commit();
       }}
-      className={`${INPUT_CLASS} w-16 text-right`}
+      className={`${FIELD_CLASS} w-16 text-right`}
       aria-label={ariaLabel}
       data-testid={testId}
     />

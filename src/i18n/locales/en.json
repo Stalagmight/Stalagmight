@@ -979,6 +979,8 @@
         "remove": "Remove",
         "editAria": "Edit {{name}}",
         "removeAria": "Remove {{name}}",
+        "use": "Use",
+        "useAria": "Use {{name}} for satellite imagery",
         "limit": "You can add up to {{count}} providers.",
         "unsaved": "Saved when you click Save.",
         "problems": {
