@@ -1234,6 +1234,15 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
             heldLockPromptOpen: !projectOpen && recoveryLocks.length > 0 && (promptWorthy || state.heldLockPromptOpen),
           };
         });
+        // SpeleoDB answers, yet the open project's own status never got through (its
+        // short probe timed out right after a sign-in): with nothing inherited from
+        // an earlier account, "Resume editing" would stay disabled and the project
+        // "offline" until the user asked again (#840 S6).
+        const { link, statusRefreshCount } = get();
+        if (link && link.permission === null && link.remoteState === 'unknown' &&
+            !link.noAccess && !link.serverError && statusRefreshCount === 0) {
+          void get().refreshLinkStatus();
+        }
       } catch {
         // Best-effort: keep prior badges and never raise a prompt on a failed scan.
       }

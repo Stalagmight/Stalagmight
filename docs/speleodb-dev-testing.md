@@ -143,6 +143,23 @@ TELEMETRY_ENDPOINT=http://localhost/dummy cargo test --manifest-path src-tauri/C
   -p stalagmight-core --lib speleodb_foreign_claim_tests
 ```
 
+### A change of account (#840 S6)
+
+`speleodb_account_switch_tests` signs two accounts in to one loopback server that knows
+them by token and can hold one account's reply until the other has signed in. It pins
+that a late 401 (and a 403 the whoami calls a dead token) for the first account leaves
+the second one's session and saved token alone, that a 401 for the live token still
+ends its session, and that the collaborator cache is dropped by another account, a
+sign-out or a re-read settings file but kept by the same account. The frontend half is
+`speleoStore.accountChange.test.ts` (what each kind of sign-in clears and keeps, late
+status / listing / release replies) and `e2e-playwright/speleodb-account-change.spec.ts`
+(Disconnect then Connect, and a sign-in over a live edit session, with the new
+account's replies held back).
+
+By hand: connect as A, open a project A may edit, disconnect, stop the network, connect
+as B (or hold B's replies in a proxy). The SpeleoDB tab must not offer "Resume editing"
+and Home must not list A's projects.
+
 ### Version 2 uploads and the server prerequisite
 
 The app uploads the project file in format version 2 (canonical JSON,

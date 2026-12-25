@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 vi.mock('../../../utils/ipc', () => ({ invokeIpc: vi.fn(), getErrorMessage: String }));
 import { SpeleoWorkspaceHeader } from '../SpeleoWorkspaceHeader';
 import { useProjectStore } from '../../../store/projectStore';
@@ -61,6 +61,21 @@ describe('SpeleoDB workspace lock-state copy', () => {
 // reads no lock holder. While the connection is unavailable the line says it is
 // offline and what the last sign-in or lock scan saw.
 describe('SpeleoDB workspace lock-state copy, offline', () => {
+  // #840 S6: a new account starts with nothing known. While its first answer is on
+  // its way the tab says it is checking; "offline" is only said once it did not come.
+  it('says it is checking until the first answer for this account', () => {
+    useSpeleoStore.setState({ statusRefreshCount: 1, remoteLocks: {} });
+    const { rerender } = render(<SpeleoWorkspaceHeader link={{ ...LINK, remoteState: 'unknown', permission: null }} />);
+    const header = screen.getByTestId('speleodb-workspace-project-header');
+    expect(header).toHaveTextContent('Checking your access');
+    expect(header).toHaveTextContent('Connecting to SpeleoDB');
+    // A refresh of something already known keeps saying what is known.
+    rerender(<SpeleoWorkspaceHeader link={{ ...LINK, remoteState: 'unknown' }} />);
+    expect(header).toHaveTextContent('Offline - lock state not known');
+    act(() => useSpeleoStore.setState({ statusRefreshCount: 0 }));
+    rerender(<SpeleoWorkspaceHeader link={{ ...LINK, remoteState: 'unknown', permission: null }} />);
+    expect(header).toHaveTextContent('Connection unavailable');
+  });
   it.each([
     [null, 'Offline - the lock was free when last checked'],
     ['editor@example.com', 'Offline - editor@example.com was editing when last checked'],

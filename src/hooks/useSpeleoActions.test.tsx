@@ -1096,6 +1096,49 @@ describe('useSpeleoActions - an in-place reload keeps the edit session (sdbdemo2
     expect(useSpeleoReadOnlyNotice.getState().notice).toBeNull();
   });
 
+  // #840 S6: the reply (or a dead token's 401) belongs to the account that asked.
+  it.each([
+    ['its reply', async () => ({ local_path: '/remote.stalx', editing_stopped: { kind: 'released' } })],
+    ['its "sign in again"', async () => { throw { message: 'Invalid token.', action: 'ReLogin', status: 401 }; }],
+  ])('Take remote: %s landing after another account signed in changes nothing', async (_label, answer) => {
+    backend(true);
+    const clearSession = vi.fn();
+    const showToast = vi.fn();
+    useSpeleoStore.setState({ clearSession });
+    useUIStore.setState({ showToast });
+    invokeIpcMock.mockImplementation(async (cmd) => {
+      if (cmd !== 'speleodb_take_remote') return null;
+      useSpeleoStore.setState((s) => ({ sessionGeneration: s.sessionGeneration + 1 }));
+      return answer();
+    });
+    const { result } = renderHook(() => useSpeleoActions());
+    const link = useSpeleoStore.getState().link;
+
+    let took: boolean | undefined;
+    await act(async () => {
+      took = await result.current.takeRemote();
+    });
+
+    expect(took).toBe(false);
+    expect(useSpeleoStore.getState().link).toBe(link);
+    expect(clearSession).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
+    expect(useSpeleoReadOnlyNotice.getState().notice).toBeNull();
+  });
+
+  it('a discard that fails after another account signed in is stale, not an error', async () => {
+    backend(true);
+    invokeIpcMock.mockImplementation(async (cmd) => {
+      if (cmd !== 'speleodb_discard_changes') return null;
+      useSpeleoStore.setState((s) => ({ sessionGeneration: s.sessionGeneration + 1 }));
+      throw new Error('late');
+    });
+    const { result } = renderHook(() => useSpeleoActions());
+    await act(async () => {
+      expect(await result.current.discardChanges(true)).toBe('stale');
+    });
+  });
+
   it('Take remote from a read-only project stays read-only, with no notice', async () => {
     backend(false);
     invokeIpcMock.mockImplementation(async (cmd) => (cmd === 'speleodb_take_remote' ? { local_path: '/remote.stalx' } : null));

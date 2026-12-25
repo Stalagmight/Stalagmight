@@ -138,6 +138,40 @@ lock badge carries the same words as its tooltip (and accessible description), a
 for a project that could be edited but is not right now, "Read-only - you are not
 editing this project".
 
+### A change of account inherits nothing (#840 S6)
+
+Permission, lock, collaborators, project listing, held locks and the SpeleoDB notices
+are answers to ONE account on ONE server. `speleoStore.lastAccount` is the account they
+were read for, and a sign-in compares itself with it (email in any letter case, server
+in any spelling, `sameSpeleoAccount`):
+
+- **Another account, or another server** - over a live session, after a sign-out, or
+  through a settings file re-read from disk (`setSession`): all of it is cleared before
+  the new session is shown. Nothing may fall through a first reply that leaves a field
+  out (`seedFromStatus` keeps the last-known permission only within one account). What
+  is about the file stays: that it is a SpeleoDB project, its un-uploaded edits, its
+  undo policy. An account that is not known counts as another one.
+- **The same account again** (a dead token, a password change): kept, so the project
+  still says what is known while offline. Only `'editing'` ends, since the backend shuts
+  the edit gate on every sign-in; the status that follows still says "Editing stopped"
+  when the lock went elsewhere meanwhile.
+
+Until the first status answers, the SpeleoDB tab says "Checking your access..." and
+"Connecting to SpeleoDB", and "Resume editing" is off; it says offline only once the
+request has failed. If the project listing then answers, the status is asked for again.
+
+A late reply for the previous account changes nothing of the current one:
+
+| Where | Guard |
+|-------|-------|
+| Store and hooks | `sessionGeneration` captured before the call (`speleoSessionStillCurrent`, `speleoProjectSessionStillCurrent`), checked before the reply or the error is applied. Moves on a login, an ending, and a session read that finds another account |
+| Backend token drop | `speleodb_handle_auth` is given the server and token the call was SENT with and drops only that token (`speleodb_forget_rejected`); the whoami that settles an ambiguous 403 uses the same token. When another token is active the caller gets `SessionMoved`, never "sign in again" |
+| Collaborators | Both caches are keyed by server, account and project, and dropped at every change; a listing that lands after one is neither returned nor kept |
+
+A new call that authenticates must pass its own credentials to `speleodb_handle_auth`,
+and a new frontend handler that calls `clearSession` on "sign in again" must first check
+that the session it was issued under is still the current one.
+
 Collaborator/team management and remote project deletion are absent. Local file
 management, local imports and local exports remain separate application features.
 
