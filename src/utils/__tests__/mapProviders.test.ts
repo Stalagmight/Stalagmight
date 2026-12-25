@@ -158,17 +158,20 @@ describe('provider cache retention', () => {
 
   it("takes a preset's limit, and the global days for a custom endpoint", () => {
     const mapbox = entry({ preset: 'mapbox' });
-    const limit = providerCacheLimit(mapbox, presets);
+    const limit = providerCacheLimit(mapbox, presets)!;
     expect(limit).toEqual({ days: 30, headerBound: false });
     expect(providerCacheDays(mapbox, limit, 7)).toBe(30);
     expect(providerCacheDays({ ...mapbox, cache_ttl_days: 5 }, limit, 7)).toBe(5);
     expect(providerCacheDays({ ...mapbox, cache_ttl_days: 90 }, limit, 7)).toBe(30);
 
     const endpoint = entry();
-    const open = providerCacheLimit(endpoint, presets);
+    const open = providerCacheLimit(endpoint, presets)!;
     expect(open).toEqual({ days: 365, headerBound: false });
     expect(providerCacheDays(endpoint, open, 7)).toBe(7);
-    expect(providerCacheLimit(entry({ preset: 'tomtom' }), presets).headerBound).toBe(true);
+    expect(providerCacheLimit(entry({ preset: 'tomtom' }), presets)?.headerBound).toBe(true);
+    // Unknown until the presets load, so no days are offered on a guess.
+    expect(providerCacheLimit(mapbox, null)).toBeNull();
+    expect(providerCacheLimit(endpoint, null)).toEqual({ days: 365, headerBound: false });
   });
 });
 

@@ -21,7 +21,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { ImageryProviders, ADD_PROVIDER_OPTION } from './ImageryProviders';
 import { heldBy } from './ProviderCache';
 import { resetImageryPresets } from '../../../hooks/useImageryPresets';
-import { defaultConfig, type AppConfig } from '../../../types/config';
+import { defaultConfig, type Config } from '../../../types/config';
 import { blankCustomProvider } from '../../../utils/mapProviders';
 import { esriPresetEntry } from '../../../test/esriPresetEntry';
 import type { CustomTileProviderConfig, ImageryPresetInfo, TileProviderInfo } from '../../../types/tile';
@@ -90,23 +90,30 @@ function mockBackend() {
   });
 }
 
-let latest: AppConfig;
+let latest: Config;
 
-function Harness({ initial, builtins }: { initial: AppConfig; builtins: TileProviderInfo[] | null }) {
+function lastProvider(): CustomTileProviderConfig {
+  const list = latest.map.custom_providers;
+  const last = list[list.length - 1];
+  if (!last) throw new Error('no provider was added');
+  return last;
+}
+
+function Harness({ initial, builtins }: { initial: Config; builtins: TileProviderInfo[] | null }) {
   const [config, setConfig] = useState(initial);
   latest = config;
   return (
     <ImageryProviders
       config={config}
-      onChange={(patch) => setConfig((c) => ({ ...c, ...patch }) as AppConfig)}
+      onChange={(patch) => setConfig((c: Config) => ({ ...c, ...patch }) as Config)}
       changedFields={new Set()}
       builtins={builtins}
     />
   );
 }
 
-function renderProviders(map: Partial<AppConfig['map']> = {}, builtins: TileProviderInfo[] | null = [MAPBOX, TOMTOM_NO_KEY]) {
-  const initial = { ...defaultConfig, map: { ...defaultConfig.map, ...map } } as AppConfig;
+function renderProviders(map: Partial<Config['map']> = {}, builtins: TileProviderInfo[] | null = [MAPBOX, TOMTOM_NO_KEY]) {
+  const initial = { ...defaultConfig, map: { ...defaultConfig.map, ...map } } as Config;
   return render(<Harness initial={initial} builtins={builtins} />);
 }
 
@@ -160,7 +167,7 @@ describe('ImageryProviders', () => {
     const panel = screen.getByTestId('map-provider-panel-tomtom');
     expect(within(panel).getByTestId('map-provider-unavailable')).toHaveTextContent('no TomTom key');
     fireEvent.click(await within(panel).findByTestId('map-provider-add-own-key'));
-    const added = latest.map.custom_providers.at(-1)!;
+    const added = lastProvider();
     expect(added.preset).toBe('tomtom');
     expect(added.id).toMatch(/^custom-[0-9a-f]{8}$/);
     expect(latest.map.satellite_provider).toBe(added.id);
@@ -182,7 +189,7 @@ describe('ImageryProviders', () => {
     expect(screen.getByTestId('map-provider-test')).toBeDisabled();
     fireEvent.change(screen.getByTestId('map-provider-key'), { target: { value: '<your_api_key_here>' } });
     expect(screen.getByTestId('map-provider-test')).toBeEnabled();
-    expect(latest.map.custom_providers.at(-1)!.api_key).toBe('<your_api_key_here>');
+    expect(lastProvider().api_key).toBe('<your_api_key_here>');
     fireEvent.click(screen.getByTestId('map-provider-key-link'));
     expect(openUrl).toHaveBeenCalledWith('https://esri.example.invalid/keys');
   });
@@ -192,7 +199,7 @@ describe('ImageryProviders', () => {
     await choose(ADD_PROVIDER_OPTION);
     fireEvent.click(await screen.findByTestId('map-provider-preset-custom'));
     expect(screen.getByTestId('map-provider-url')).toBeInTheDocument();
-    expect(latest.map.custom_providers.at(-1)!.preset ?? null).toBeNull();
+    expect(lastProvider().preset ?? null).toBeNull();
     fireEvent.change(screen.getByTestId('map-provider-url'), { target: { value: 'https://t.example.invalid/{z}/{x}' } });
     // The first thing missing is the name, which has not been typed yet.
     expect(screen.getByTestId('map-provider-next-step')).toHaveTextContent('Give the provider a name.');
@@ -323,7 +330,7 @@ describe('ImageryProviders', () => {
       ...defaultConfig,
       cache: { ...defaultConfig.cache, tile_cache_enabled: false },
       map: { ...defaultConfig.map, custom_providers: [endpoint()], satellite_provider: 'custom-0a1b2c3d' },
-    } as AppConfig;
+    } as Config;
     render(<Harness initial={initial} builtins={[MAPBOX]} />);
     expect(await screen.findByTestId('map-provider-cache-off')).toBeInTheDocument();
     expect(screen.getByTestId('map-provider-cache-enabled')).toHaveAttribute('aria-disabled', 'true');
