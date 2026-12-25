@@ -5387,7 +5387,7 @@ fn test_saving_a_repointed_provider_drops_its_old_tiles_and_a_rename_keeps_them(
         .unwrap();
     assert!(has(&a_ns), "a rename keeps the cached imagery");
 
-    let mut repointed = a.clone();
+    let mut repointed = a;
     repointed.url_template = "https://a2.example.invalid/{z}/{x}/{y}".to_string();
     state(&app)
         .modify_config(|config| {
