@@ -27,6 +27,11 @@
 //!   planned. `models/project/shots.rs` is release/0.6.0 1f41128eb's
 //!   (`tests/delete_closure_promotion.rs` carries its model tests).
 //!
+//! The load heal also reports what it changed: the frozen
+//! `demote_double_anchoring_merges` and `redrive_offsets_after_load_reporting`
+//! return the merges they turned into loop closures, for
+//! [`LoadReport::demoted_merges`]. What they do is unchanged.
+//!
 //! # Opening a file
 //!
 //! [`open_path`] and [`open_bytes`] copy the input (and, for a path, any

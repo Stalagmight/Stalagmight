@@ -96,8 +96,19 @@ pub struct LoadReport {
     /// Shot uuids the load renamed because several lines held them, as
     /// `(line id, old, new)`.
     pub renamed_shot_uuids: Vec<(LineId, String, String)>,
-    /// Line offsets the re-solve changed (`redrive_offsets_after_load`).
+    /// Merges the file held apart that the re-solve brought together again
+    /// (`redrive_offsets_after_load`).
     pub healed_offsets: usize,
+    /// The two stations of each merge the load turned into a loop closure:
+    /// one torn between two pieces that each hold their own zero datum
+    /// (`demote_double_anchoring_merges`).
+    pub demoted_merges: Vec<(Slot, Slot)>,
+    /// The two stations of each merge the load created from a loop closure
+    /// that was their only connection ([`Self::merges_created`]).
+    pub promoted_closures: Vec<(Slot, Slot)>,
+    /// Lines the load moved from where the file stored them, and how far in
+    /// metres (above `MERGE_ALIGNMENT_TOLERANCE_M` only), in line order.
+    pub moved_lines: Vec<(LineId, f64)>,
     /// Shots whose stored kind 0.6.0 could not read (loaded as Reference).
     pub unrecognised_shot_kinds: Vec<UnrecognisedShotKind>,
     /// Whether the v12->v13 migration's one-shot Jump/Reference
