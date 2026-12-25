@@ -77,6 +77,24 @@ beforeEach(() => {
  * the login prompt. Auth failures still route to logged-out; list failures keep the
  * authenticated list phase with the inline error + Refresh.
  */
+describe('OpenFromSpeleoDbDialog and the open project\'s lock (#840 S2)', () => {
+  it('a listing that finds the lock gone is acted on even after the dialog closed', async () => {
+    const refreshLinkStatus = vi.fn(async () => {});
+    useSpeleoStore.setState({
+      session: { loggedIn: true, userEmail: 'me@example.com', endpoint: 'https://x/' },
+      link: { editState: 'editing' } as never, remoteProjectId: REMOTE_PROJECT.id, refreshLinkStatus,
+    });
+    let reply!: (rows: unknown) => void;
+    mockRoutes({ speleodb_list_projects: () => new Promise((resolve) => { reply = resolve; }) });
+    const { unmount } = render(<OpenFromSpeleoDbDialog />);
+    await waitFor(() => expect(reply).toBeDefined());
+    unmount();
+    reply([REMOTE_PROJECT]);
+    await waitFor(() => expect(refreshLinkStatus).toHaveBeenCalledTimes(1));
+    useSpeleoStore.setState({ link: null, remoteProjectId: null });
+  });
+});
+
 describe('OpenFromSpeleoDbDialog list-failure resilience (#270)', () => {
   const clearSession = () => useSpeleoStore.getState().clearSession as ReturnType<typeof vi.fn>;
 

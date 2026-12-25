@@ -223,6 +223,8 @@ impl AppState {
             session.acquired_by_this_flow = Some(claim.clone());
         }
         session.locks_acquired_here.push(claim);
+        self.speleodb_lock_lost_in
+            .store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
         drop(session);
         // Opening the gate also drops any pending #202 lock re-verify: it was
         // started under an edit session that has ended, and whatever it finds

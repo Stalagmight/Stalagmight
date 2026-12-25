@@ -179,6 +179,18 @@ describe('guardSpeleoSignOut', () => {
     expect(await answer).toBe(false);
   });
 
+  it('staying signed in re-reads the open session, whose lock the survey may have found gone (#840 S2)', async () => {
+    const refreshLinkStatus = vi.fn(async () => {});
+    useSpeleoStore.setState({ link: link(), refreshLinkStatus });
+    serve([summary('a', ME)], { a: localState({ lock_claimed_here: true }) });
+    const answer = guardSpeleoSignOut('signOut');
+    await vi.waitFor(() => expect(useSpeleoSignOut.getState().request).not.toBeNull());
+    expect(refreshLinkStatus, 'not over the dialog').not.toHaveBeenCalled();
+    useSpeleoSignOut.getState().request?.settle(false);
+    expect(await answer).toBe(false);
+    expect(refreshLinkStatus).toHaveBeenCalledTimes(1);
+  });
+
   it('raises the dialog in its "could not check" state when the server cannot be asked', async () => {
     invokeIpcMock.mockRejectedValue({
       message: 'Network error talking to SpeleoDB: error sending request', action: 'Retry', status: null,

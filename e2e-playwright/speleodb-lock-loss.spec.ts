@@ -37,7 +37,7 @@ async function editingUntilTheLockWent(page: Page, holder: string | null): Promi
       speleodb_link_status: {
         is_remote: true, project_id: id, edit_enabled: false, permission: 'READ_AND_WRITE',
         has_unpushed_edits: true, unwound: false, remote_state: 'up_to_date', lock_holder: holder,
-        access_denied: false, server_error: null, undo_mode: 'full',
+        access_denied: false, server_error: null, undo_mode: 'full', lock_lost: true,
       },
       speleodb_push: () => {
         throw { message: 'the editing lock or your write permission is gone. Resume editing, then try again.' };

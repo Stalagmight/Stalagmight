@@ -602,13 +602,18 @@ impl AppState {
     /// never an edit session. A release that failed must not reopen the gate it
     /// was shutting (see `speleodb_edit_gate`).
     pub(super) fn speleodb_restore_lock_claim(&self, claim: Option<LockClaim>) {
-        let Some(mut claim) = claim.filter(|claim| !claim.tag().is_over()) else {
+        let Some(mut claim) = claim else {
             return;
         };
         claim.bind_editing(None);
         let Ok(mut session) = self.speleodb_session_lock() else {
             return;
         };
+        // Asked under the session lock a loss is recorded under, so none can land
+        // between the question and the push.
+        if claim.tag().is_over() {
+            return;
+        }
         if !session
             .locks_acquired_here
             .iter()

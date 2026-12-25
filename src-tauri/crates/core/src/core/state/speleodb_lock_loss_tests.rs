@@ -44,6 +44,8 @@ struct Remote {
     offline: bool,
     /// Answer an acquire with this status, granting nothing.
     acquire_status: Option<u16>,
+    /// Answer a release with this status, releasing nothing.
+    release_status: Option<u16>,
     /// The next read whose path contains the key is held up by the hook.
     in_flight: Option<(&'static str, WhileInFlight)>,
     /// The holder changes to this after so many more project reads.
@@ -72,6 +74,9 @@ fn project_json(remote: &Remote) -> serde_json::Value {
 fn answer(remote: &mut Remote, line: &str) -> (u16, String) {
     let refused = |status: u16| (status, r#"{"detail":"Synthetic."}"#.to_owned());
     if line.contains("/release/") {
+        if let Some(status) = remote.release_status {
+            return refused(status);
+        }
         remote.holder = None;
         return (200, project_json(remote).to_string());
     }
@@ -123,6 +128,7 @@ fn server() -> (String, Shared) {
         read_status: None,
         offline: false,
         acquire_status: None,
+        release_status: None,
         in_flight: None,
         after_reads: None,
         listed_lock: None,
@@ -355,6 +361,11 @@ fn no_exit_releases_the_lock_taken_after_ours_was_confirmed_gone() {
                 read(&state, &path);
                 assert!(!state.edit_enabled(), "{case}: editing stopped");
                 assert!(!state.speleodb_holds_claim(ID), "{case}: the claim is over");
+                // The shell is told so, even by a status that gets no answer.
+                set(&remote, |r| r.offline = true);
+                let told = state.speleodb_link_status().expect("status").lock_lost;
+                set(&remote, |r| r.offline = false);
+                assert_eq!(told, Some(true), "{case}");
 
                 b_takes_the_lock(&remote);
                 exit(&state, &path);
@@ -588,6 +599,8 @@ fn reopening_does_not_take_over_the_session_that_locked_after_ours_was_gone() {
             "{resumed:?}"
         );
         assert!(state.edit_enabled());
+        let status = state.speleodb_link_status().expect("status");
+        assert_eq!(status.lock_lost, None, "a new session has lost nothing");
         assert!(
             !state.speleodb_lock_acquired_here(ID),
             "B took this lock, not this computer"
@@ -740,6 +753,37 @@ fn an_upload_stops_when_the_lock_goes_after_its_ownership_check() {
 }
 
 #[test]
+fn a_failed_switch_to_read_only_does_not_reopen_editing_over_a_lost_lock() {
+    // The release fails, which gives the session its editing back - unless the
+    // listing has said in the meantime that the lock is gone.
+    with_isolated_config(|| {
+        let temp = tempfile::tempdir().expect("temp");
+        let (endpoint, remote) = server();
+        let (state, path) = editing(temp.path(), &endpoint);
+        let context = state
+            .speleodb_project_access_at(path.to_string_lossy().into_owned(), true)
+            .expect("access")
+            .and_then(|access| access.release_context);
+        set(&remote, |r| r.release_status = Some(503));
+        let (a, b) = (Arc::clone(&state), Arc::clone(&remote));
+        // The listing left before the switch; its answer lands during the release.
+        let watches = {
+            let (endpoint, token) = state.speleodb_active_token().expect("token");
+            state.speleodb_watch_account_locks(&endpoint, &token)
+        };
+        hold_up(&remote, "/release/", move || {
+            set(&b, |r| r.holder = Some(ME.to_owned()));
+            for watch in &watches {
+                a.speleodb_settle_lock_watch(watch, None);
+            }
+        });
+        assert!(state.speleodb_release_current_lock(context).is_err());
+        assert!(!state.edit_enabled(), "editing stays off");
+        assert!(!state.speleodb_holds_claim(ID), "and nothing is put back");
+    });
+}
+
+#[test]
 fn taking_the_speleodb_version_holds_the_lock_ops_span() {
     // Its holder read decides whether editing goes on, so no Start Editing may
     // acquire between that read and the reload.
@@ -781,8 +825,9 @@ fn every_read_of_the_lock_settles_the_claim_it_is_about() {
                 reads += 1;
                 let before: Vec<&str> = code[..at].lines().rev().take(14).collect();
                 assert!(
-                    before.iter().any(|line| line.contains("speleodb_watch_")),
-                    "{file}: `{needle}` with no claim watched before it"
+                    before.iter().any(|line| line.contains("speleodb_watch_"))
+                        && code.contains("speleodb_settle_lock_watch("),
+                    "{file}: `{needle}` whose answer settles no claim"
                 );
             }
         }

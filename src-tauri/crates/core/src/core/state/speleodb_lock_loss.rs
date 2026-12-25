@@ -13,9 +13,12 @@
 //! | SpeleoDB's answer | The claim | The edit gate |
 //! | --- | --- | --- |
 //! | a project whose lock is free, or another account's | ends | shuts with it |
-//! | this account's lock, write permission gone | stays: it can still be handed back | shuts |
-//! | 401, 403 | stays: nothing was said about the lock | shuts |
+//! | this account's lock, write permission gone | stays: it can still be handed back | shuts (*) |
+//! | 401, 403 | stays: nothing was said about the lock | shuts (*) |
 //! | no reply, any other status, an unreadable lock field | stays | unchanged |
+//!
+//! (*) On the status refresh and the check before a remote write, the two reads that
+//! ask about the permission; the others leave the gate to them.
 //!
 //! ## Why a claim has a tag
 //!
@@ -85,7 +88,7 @@ pub(super) struct LockWatch {
 
 impl LockWatch {
     pub(super) fn is_about(&self, project_id: &str) -> bool {
-        self.project_id == project_id
+        self.project_id.eq_ignore_ascii_case(project_id)
     }
 
     /// Whether `holder`, from a reply SpeleoDB answered, confirms that the asking
@@ -191,11 +194,17 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         lost.end();
-        let held = session.locks_acquired_here.len();
-        session
-            .locks_acquired_here
-            .retain(|claim| !claim.tag().is(lost));
-        let ended = session.locks_acquired_here.len() < held;
+        let generation = self.speleodb_session_generation();
+        let mut ended = false;
+        session.locks_acquired_here.retain(|claim| {
+            let gone = claim.tag().is(lost);
+            if gone && claim.editing() == Some(generation) {
+                self.speleodb_lock_lost_in
+                    .store(generation, Ordering::SeqCst);
+            }
+            ended |= gone;
+            !gone
+        });
         if session
             .acquired_by_this_flow
             .as_ref()
@@ -212,6 +221,13 @@ impl AppState {
             "speleodb: SpeleoDB says this account's lock is gone; the claim is over"
         );
         true
+    }
+
+    /// Whether the open project's edit session was ended by a confirmed lock loss, and
+    /// none has started since: what the shell says "Editing stopped" from, whichever
+    /// read found out and whatever SpeleoDB answers by the time it asks.
+    pub(super) fn speleodb_session_lost_its_lock(&self) -> bool {
+        self.speleodb_lock_lost_in.load(Ordering::SeqCst) == self.speleodb_session_generation()
     }
 
     /// Give the signed-in account's claim on `project_id`, if it has one, the

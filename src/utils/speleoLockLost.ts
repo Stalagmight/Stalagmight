@@ -16,22 +16,25 @@ import type { SpeleoLinkState } from '../store/speleoStore';
  * refresh is where this session next learns it, and it used to switch to
  * "Ready for editing" and read-only with no word.
  *
- * Only a reply that heard from SpeleoDB (a permission came back) and was not
- * refused (`access_denied` has its own surface) says anything, and only when the
- * session was editing before the refresh and the reply ended it. A reply that
+ * Only a reply that heard from SpeleoDB (a permission came back), or that knows the
+ * lock was confirmed gone (`lock_lost`), says anything, never a refused one
+ * (`access_denied` has its own surface), and only when the session was editing
+ * before the refresh and the reply ended it. A reply that
  * still names this account as the holder says nothing here: the gate shut for
- * another reason, whose own surface reports it. `seenGone` is the exception: an
- * answer just before this one said the lock was gone, so the one the account holds
- * now was taken since, by another of its sessions (#840 S2).
+ * another reason, whose own surface reports it. With `lock_lost` it was not: the
+ * session's own lock is gone, so the one the account holds now was taken since, by
+ * another of its sessions (#840 S2).
  */
 export function speleoLockLostMessage(
   before: SpeleoLinkState | null,
   status: SpeleoLinkStatus,
   myEmail: string | null,
-  seenGone = false,
 ): string | null {
   if (before?.editState !== 'editing' || !status.is_remote || status.edit_enabled) return null;
-  if (status.access_denied || status.permission === null) return null;
+  if (status.access_denied) return null;
+  if (status.permission === null) {
+    return status.lock_lost ? i18n.t('speleodb.readOnlyNotice.lockLostReleased') : null;
+  }
   if (!permissionAtLeast(status.permission, 'READ_AND_WRITE')) {
     return i18n.t('speleodb.readOnlyNotice.lockLostPermission');
   }
@@ -39,7 +42,7 @@ export function speleoLockLostMessage(
   if (!emailsMatch(status.lock_holder, myEmail)) {
     return i18n.t('speleodb.readOnlyNotice.lockLostTaken', { email: status.lock_holder });
   }
-  return seenGone ? i18n.t('speleodb.readOnlyNotice.lockLostRetaken') : null;
+  return status.lock_lost ? i18n.t('speleodb.readOnlyNotice.lockLostRetaken') : null;
 }
 
 /**

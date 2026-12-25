@@ -105,7 +105,6 @@ export function noteLockHolders(rows: Pick<SpeleoProjectSummary, 'id' | 'lock_ho
   if (link?.editState !== 'editing' || !session?.userEmail) return;
   const open = rows.find((row) => row.id === remoteProjectId);
   if (!open || emailsMatch(open.lock_holder, session.userEmail)) return;
-  lockSeenGoneLinks.add(link);
   void refreshLinkStatus();
 }
 
@@ -747,11 +746,6 @@ const seededLinks = new WeakSet<SpeleoLinkState>();
 /// loss to the user via `speleoLockLostMessage()`.
 const editDisabledReconciledLinks = new WeakMap<SpeleoLinkState, SpeleoLinkState>();
 
-/// Links whose lock an answer outside the status refresh said was gone
-/// (`noteLockHolders`): should the account hold a lock again by the time the status
-/// answers, it is another session's, not this one's.
-const lockSeenGoneLinks = new WeakSet<SpeleoLinkState>();
-
 /// Issue order for `refreshLinkStatus`, so that when replies do overlap the newest
 /// one wins instead of whichever happened to land last.
 let authRequestSeq = 0;
@@ -1012,12 +1006,7 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
           (requestedLink && editDisabledReconciledLinks.get(requestedLink)) ?? requestedLink;
         const lost = ownReleaseSince(releaseMark, status.project_id ?? requestedProject)
           ? null
-          : speleoLockLostMessage(
-              effectiveBefore,
-              status,
-              get().session?.userEmail ?? null,
-              effectiveBefore !== null && lockSeenGoneLinks.has(effectiveBefore),
-            );
+          : speleoLockLostMessage(effectiveBefore, status, get().session?.userEmail ?? null);
         get().seedFromStatus(status);
         if (lost) showSpeleoReadOnlyNotice(lost, 'lockLost');
       } catch {

@@ -837,6 +837,21 @@ fn list_only_projection_tolerates_unknown_enums_without_granting_permissions() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].permission, Some(Permission::Admin));
     assert_eq!(rows[1].permission, None);
+    assert!(rows.iter().all(|row| !row.lock_unreadable));
+    s.finish();
+    // "No lock" is a null lock. One left out, or of an unknown shape, says nothing.
+    let mut left_out = future.clone();
+    left_out
+        .as_object_mut()
+        .expect("a project")
+        .remove("active_mutex");
+    let mut unknown_shape = future.clone();
+    unknown_shape["active_mutex"] = json!({"holder": 7});
+    let s = Server::json(json!([left_out, unknown_shape]));
+    let rows = list_projects(&s.base, "t", false).unwrap();
+    assert!(rows
+        .iter()
+        .all(|row| row.active_mutex.is_none() && row.lock_unreadable));
     s.finish();
     for invalid in [
         json!({"not":"an array"}),

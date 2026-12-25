@@ -842,7 +842,7 @@ fn list_projection(value: serde_json::Value) -> Result<Vec<Project>, SpeleoDbErr
             kind: "stalagmight".into(),
             permission,
             lock_unreadable: active_mutex.is_none()
-                && row.get("active_mutex").is_some_and(|v| !v.is_null()),
+                && row.get("active_mutex").is_none_or(|v| !v.is_null()),
             active_mutex,
             latest_commit: nested("latest_commit", "id").map(|id| Commit { id }),
         });

@@ -67,10 +67,12 @@ export default function OpenFromSpeleoDbDialog() {
 
   const refreshProjects = async (isCancelled: () => boolean = () => false) => {
     const list = await invokeIpc<SpeleoProjectSummary[]>('speleodb_list_projects');
-    if (!isCancelled() && useSpeleoStore.getState().sessionGeneration === sessionGeneration) {
+    if (useSpeleoStore.getState().sessionGeneration !== sessionGeneration) return;
+    // Whether or not this picker is still open: the backend has heard the answer.
+    noteLockHolders(list);
+    if (!isCancelled()) {
       setProjects(list);
       setListFailed(false);
-      noteLockHolders(list);
     }
   };
 

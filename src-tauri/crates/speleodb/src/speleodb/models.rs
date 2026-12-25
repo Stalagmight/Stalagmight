@@ -208,8 +208,8 @@ pub struct Project {
     /// Present only while the project is locked.
     #[serde(default)]
     pub active_mutex: Option<ActiveMutex>,
-    /// The project listing carried a lock this build could not read. `active_mutex`
-    /// is `None` then, which must not pass for "unlocked".
+    /// The project listing left the lock out, or carried one this build could not
+    /// read. `active_mutex` is `None` then, which must not pass for "unlocked".
     #[serde(skip)]
     pub lock_unreadable: bool,
     /// Null on an empty (never-committed) repo.
@@ -625,6 +625,14 @@ pub struct SpeleoLinkStatus {
     /// can open the revision-history view for it (the FE otherwise has no way to name
     /// which remote project is open). `None` for a local project / none open.
     pub project_id: Option<String>,
+    /// `Some(true)` when the edit session of the open project was ended because
+    /// SpeleoDB confirmed its lock gone, and none has started since (#840 S2). Said
+    /// from what this process recorded, so it holds even when this very status got no
+    /// answer, or when the account holds a lock again (another session's). Absent
+    /// otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lock_lost: Option<bool>,
 }
 
 /// The local copy's relationship to the server tip (the reconcile verdict,
@@ -871,6 +879,7 @@ mod tests {
             server_error: None,
             undo_mode: crate::models::UndoMode::Full,
             project_id: Some("11111111-1111-1111-1111-111111111111".to_owned()),
+            lock_lost: Some(true),
         })
         .expect("serialize link status");
         let push = serde_json::to_string(&PushResult::PushUnconfirmed {

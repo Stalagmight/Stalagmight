@@ -365,9 +365,13 @@ describe('speleoStore', () => {
         ['still free by the time the status answers', null, 'speleodb.readOnlyNotice.lockLostReleased', {}],
         ['taken by someone else', 'other@example.com', 'speleodb.readOnlyNotice.lockLostTaken', { email: 'other@example.com' }],
         ['taken by the same account on another computer', 'me@example.com', 'speleodb.readOnlyNotice.lockLostRetaken', {}],
+        ['the status itself gets no answer', undefined, 'speleodb.readOnlyNotice.lockLostReleased', {}],
       ] as const)('stops editing and says why: %s', async (_case, now, key, values) => {
         editing();
-        invokeIpcMock.mockResolvedValue(status({ lock_holder: now, project_id: 'open' }));
+        invokeIpcMock.mockResolvedValue(status({
+          lock_holder: now ?? null, project_id: 'open', lock_lost: true,
+          ...(now === undefined ? { permission: null, remote_state: 'unknown' as const } : {}),
+        }));
         noteLockHolders([row(null)]);
         await vi.waitFor(() => expect(useSpeleoStore.getState().link?.editState).toBe('read-only'));
         expect(useSpeleoReadOnlyNotice.getState().notice).toMatchObject({

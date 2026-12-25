@@ -480,6 +480,7 @@ impl AppState {
                     // control - which only renders for a remote project - unbothered.
                     undo_mode: self.undo_mode_status(),
                     project_id: None,
+                    lock_lost: None,
                 });
             }
             Err(e) => return Err(local_dto(e)),
@@ -604,6 +605,7 @@ impl AppState {
         }
         let edit_enabled = self.edit_enabled();
         // Status may close an existing session, but only Start Editing may open one.
+        let lock_lost = (!edit_enabled && self.speleodb_session_lost_its_lock()).then_some(true);
 
         if self.speleodb_session_generation() != status_generation {
             return Err(local_dto(SpeleoDbError::SessionMoved));
@@ -627,6 +629,7 @@ impl AppState {
             // consulted only while initializing a legacy NULL on open.
             undo_mode: self.undo_policy_for(Some(&link)).mode,
             project_id: Some(link.project_id.clone()),
+            lock_lost,
         })
     }
 
@@ -1718,10 +1721,12 @@ impl AppState {
         // claim can be a live pointer to a mutex still held on another project
         // (the janitor's retry after a transient failure). This releases one
         // project's lock, so it may end one project's claim.
-        let claim = self.speleodb_forget_claim_released_by(params);
+        // Asked first: with this release's own lock confirmed gone its claim is too,
+        // so a claim found here would be a later acquisition's.
         if params.lock_is_over() {
             return true;
         }
+        let claim = self.speleodb_forget_claim_released_by(params);
         if let Err(e) = super::speleodb_lock_release::release_if_held_by_us(params) {
             tracing::warn!(
                 error = %e,
