@@ -6,11 +6,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   blankCustomProvider,
+  credentialRevision,
   customProviderProblem,
+  hasInlineCredential,
   isHttpUrl,
   newCustomProviderId,
   PROVIDER_TEMPLATES,
   providerHost,
+  sendsKeyInClear,
   tileRevision,
 } from '../mapProviders';
 import { resolveSatelliteImagery } from '../../hooks/useSatelliteImagery';
@@ -85,7 +88,33 @@ describe('helpers', () => {
     expect(tileRevision(entry({ name: 'Renamed' }))).toBe(base);
     expect(tileRevision(entry({ url_template: 'https://other.example.com/{z}/{x}/{y}.jpg' }))).not.toBe(base);
     expect(tileRevision(entry({ max_zoom: 18 }))).not.toBe(base);
-    expect(tileRevision(entry({ api_key: '<your_api_key_here>' }))).not.toBe(base);
+  });
+
+  it('keeps the key out of the tile URL, and still rebuilds the source on a key change', () => {
+    const keyed = (api_key: string) =>
+      entry({ url_template: 'https://tiles.example.com/{z}/{x}/{y}?k={api_key}', api_key });
+    expect(tileRevision(keyed('<your_api_key_here>'))).toBe(tileRevision(keyed('<your_token_here>')));
+    const a = resolveSatelliteImagery('custom-0a1b2c3d', [{ ...keyed('<your_api_key_here>'), id: 'custom-0a1b2c3d' }], []);
+    const b = resolveSatelliteImagery('custom-0a1b2c3d', [{ ...keyed('<your_token_here>'), id: 'custom-0a1b2c3d' }], []);
+    expect(a.tileConfig?.tiles).toEqual(b.tileConfig?.tiles);
+    expect(JSON.stringify(a.tileConfig?.tiles)).not.toContain('your_api_key_here');
+    expect(a.tileConfig?.credentialKey).not.toBe(b.tileConfig?.credentialKey);
+    expect(credentialRevision(keyed(' <your_api_key_here> '))).toBe(credentialRevision(keyed('<your_api_key_here>')));
+  });
+
+  it('spots a credential typed into the URL the way the backend does', () => {
+    expect(hasInlineCredential('https://t.example.com/{z}/{x}/{y}?Key=<your_api_key_here>&fmt=jpg')).toBe(true);
+    expect(hasInlineCredential('https://user:[example_password]@t.example.com/{z}/{x}/{y}')).toBe(true);
+    expect(hasInlineCredential('https://t.example.com/{z}/{x}/{y}?access_token={api_key}')).toBe(false);
+    expect(hasInlineCredential('https://t.example.com/{z}/{x}/{y}?key=1')).toBe(false);
+    expect(hasInlineCredential('https://t.example.com/{z}/{x}/{y}?style=dark')).toBe(false);
+  });
+
+  it('flags a key sent over http only when there is one to send', () => {
+    const http = 'http://t.example.com/{z}/{x}/{y}?k={api_key}';
+    expect(sendsKeyInClear(entry({ url_template: http, api_key: '<your_api_key_here>' }))).toBe(true);
+    expect(sendsKeyInClear(entry({ url_template: http, api_key: '' }))).toBe(false);
+    expect(sendsKeyInClear(entry({ url_template: http.replace('http:', 'https:'), api_key: '<your_api_key_here>' }))).toBe(false);
   });
 
   it('offers the Esri World Imagery template behind a license confirmation', () => {

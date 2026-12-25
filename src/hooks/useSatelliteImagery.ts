@@ -5,6 +5,7 @@ import { getTileConfig, PROVIDER_ATTRIBUTION, tileUrlTemplate, type TileConfig }
 import {
   CUSTOM_PROVIDER_PREFIX,
   DEFAULT_PROVIDER,
+  credentialRevision,
   customProviderProblem,
   tileRevision,
   type ProviderProblem,
@@ -138,6 +139,7 @@ export function resolveSatelliteImagery(
           tileSize: entry.tile_size,
           minZoom: entry.min_zoom,
           maxZoom: entry.max_zoom,
+          credentialKey: credentialRevision(entry),
         };
     return { providerId, label: entry.name, available: !problem, problem, tileConfig, custom: entry };
   }

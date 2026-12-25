@@ -12,7 +12,8 @@ import { testIdPart } from '../../utils/testId';
 
 /**
  * Below this host width the credit cannot fit on the bottom edge, so the
- * overlay collapses to the `i` affordance (the logo stays out).
+ * overlay collapses to the `i` affordance, with the logo (which Mapbox
+ * requires at every size) still beside it.
  *
  * Budgeted against everything sharing that edge, measured at 10px:
  *   335  the longest credit (an ArcGIS source list, ~66 characters; Mapbox's

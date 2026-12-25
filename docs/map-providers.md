@@ -99,7 +99,12 @@ Rules (enforced on save by `normalize_custom_providers`, mirrored in the form by
 
 - The URL must be `http(s)://` with a host and contain `{z}`, `{x}` and `{y}`
   (or `{-y}` for a TMS service). `{api_key}` is replaced with the
-  percent-encoded key; a URL with `{api_key}` and no key is incomplete.
+  percent-encoded key; a URL with `{api_key}` and no key is incomplete. A
+  tilemap URL gets the key only when it is on the tile URL's own origin
+  (`expand_tilemap_url`), so a key given for one service never reaches another
+  host.
+- A tile request past `max_zoom` is refused without a fetch (MapLibre never
+  sends one; the guard keeps a hand-built URL from spending a billed request).
 - An incomplete entry is kept (so the user can finish it) but never fetched: the
   backend answers its tile requests with a local 401.
 - Ids are unique and stable; a missing or malformed id gets a deterministic
@@ -111,17 +116,25 @@ Rules (enforced on save by `normalize_custom_providers`, mirrored in the form by
 creates that file with mode `0600`, and otherwise keeps the mode an existing
 file has; while any provider holds a key it writes the file `0600` even over a
 wider one (`save_with_general`'s `private_general`), so a config an older build
-left `0664` stops being group-readable at the first save. On Windows the file
+left `0664` stops being group-readable at the first save. A credential typed
+straight into a URL (`user:password@`, or a `key=`, `token=`, `access_token=`
+style parameter of 8 characters or more; `inline_credential`) counts as a key
+here and is redacted like one; the form suggests moving it into the API key
+field, where it is masked, and warns when a key would go over plain `http://`.
+On Windows the file
 inherits the per-user profile directory's ACL. The key is never sent to the
 frontend's map layers: MapLibre only sees
-`stalagmight-tiles://<id>/{z}/{y}/{x}?r=<revision>`, and the backend resolves
+`stalagmight-tiles://<id>/{z}/{y}/{x}?r=<revision>` (the revision never covers
+the key), and the backend resolves
 the URL and key per request. Logs carry the host only, and errors are redacted
 (`TileProvider::redact`, raw and percent-encoded). Telemetry reports every
 custom provider under the one name `custom`, never its id, host or name.
 
 **Editing.** `?r=<revision>` is a hash of the fields that change what tiles a
-provider returns (URL, key, size, zoom range, tilemap), so an edit gives
-MapLibre a new URL and it drops the tiles it holds. The backend's tile and
+provider returns (URL, size, zoom range, tilemap; `tileRevision`), so an edit
+gives MapLibre a new URL and it drops the tiles it holds. A key-only edit keeps
+the URL and rebuilds the map's source instead (`credentialKey`, an in-memory
+hash), so tiles refused with the old key are asked for again. The backend's tile and
 tilemap caches key a custom provider on its *namespace*, `<id>@<revision>`
 (`CustomTileProviderConfig::tile_namespace`; the same fields without the key,
 so no hash of a key is stored), not on its id. A re-pointed provider therefore
@@ -130,7 +143,10 @@ the new one: not when the cache was off at the edit, not for a request still
 in flight, and not after a hand edit and Reload. Old namespaces are only disk
 space; a settings save or reload deletes them right away
 (`retired_tile_namespaces`), and every startup drops every namespace no
-provider uses (`known_cache_namespaces`).
+provider uses (`known_cache_namespaces`), unless `config.toml` could not be
+read: then nothing is dropped, as the defaults standing in for it list none of
+the user's providers. A per-provider TTL override (`[cache.providers.<id>]`)
+applies to every namespace of that id.
 
 **Testing.** The editor's Test button calls `test_tile_provider` with the
 entry as typed. It fetches one tile at zoom 15 (clamped to the entry's range)

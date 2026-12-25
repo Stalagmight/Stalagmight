@@ -64,6 +64,46 @@ export function providerHost(urlTemplate: string): string {
   return authority.slice(authority.lastIndexOf('@') + 1);
 }
 
+/** Query parameter names that usually carry a credential (as `inline_credential`). */
+const CREDENTIAL_PARAMS = new Set([
+  'key',
+  'apikey',
+  'api_key',
+  'api-key',
+  'access_token',
+  'accesstoken',
+  'token',
+  'subscription-key',
+  'auth',
+  'password',
+]);
+
+/**
+ * `true` when a credential is typed straight into the URL (`user:password@`
+ * before the host, or `?key=...`) rather than kept in the API key field behind
+ * `{api_key}`. Mirrors `inline_credential` in Rust, which keeps such a value
+ * out of logs and the settings file owner-only; the form only suggests moving
+ * it, so the key stays masked on screen.
+ */
+export function hasInlineCredential(url: string): boolean {
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(url.trim())?.[1] ?? '';
+  const at = authority.lastIndexOf('@');
+  if (at > 0 && !authority.slice(0, at).includes('{')) return true;
+  const query = url.split('?')[1]?.split('#')[0] ?? '';
+  return query.split('&').some((pair) => {
+    const eq = pair.indexOf('=');
+    if (eq < 0) return false;
+    const value = pair.slice(eq + 1);
+    return CREDENTIAL_PARAMS.has(pair.slice(0, eq).toLowerCase()) && value.length >= 8 && !value.includes('{');
+  });
+}
+
+/** `true` when the key would travel over plain `http://`. */
+export function sendsKeyInClear(entry: CustomTileProviderConfig): boolean {
+  const url = entry.url_template.trim();
+  return /^http:\/\//i.test(url) && url.includes('{api_key}') && entry.api_key.trim() !== '';
+}
+
 /** A fresh, collision-free custom provider id. */
 export function newCustomProviderId(existing: readonly { id: string }[]): string {
   for (;;) {
@@ -153,25 +193,39 @@ const BLANK: ProviderTemplate = {
 
 export const PROVIDER_TEMPLATES: readonly ProviderTemplate[] = [BLANK, ESRI_WORLD_IMAGERY];
 
-/**
- * Short, stable fingerprint of what a custom provider's tile requests return
- * (the fields `same_tiles_as` compares in Rust). Appended to the provider's
- * `stalagmight-tiles://` URL so an edit gives MapLibre a new URL and it drops
- * the tiles it already holds for the old definition.
- */
-export function tileRevision(entry: CustomTileProviderConfig): string {
-  const text = [
-    entry.url_template,
-    entry.api_key,
-    entry.tile_size,
-    entry.min_zoom,
-    entry.max_zoom,
-    entry.tilemap_url_template ?? '',
-  ].join('\n');
+function fnv1a(text: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
     hash ^= text.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193);
   }
   return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Short, stable fingerprint of what a custom provider's tile requests return:
+ * the same fields as `tile_namespace` in Rust, and like it never the key (it
+ * ends up in a URL). Appended to the provider's `stalagmight-tiles://` URL so
+ * an edit gives MapLibre a new URL and it drops the tiles it already holds for
+ * the old definition.
+ */
+export function tileRevision(entry: CustomTileProviderConfig): string {
+  return fnv1a(
+    [
+      entry.url_template,
+      entry.tile_size,
+      entry.min_zoom,
+      entry.max_zoom,
+      entry.tilemap_url_template ?? '',
+    ].join('\n'),
+  );
+}
+
+/**
+ * Fingerprint of a custom provider's key, kept in memory only (never in a URL),
+ * so a key change rebuilds the map's imagery source: tiles refused with the old
+ * key are asked for again with the new one.
+ */
+export function credentialRevision(entry: CustomTileProviderConfig): string {
+  return fnv1a(entry.api_key.trim());
 }

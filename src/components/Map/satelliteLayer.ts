@@ -7,7 +7,13 @@ export const SATELLITE_SOURCE_ID = 'satellite-tiles';
 /** What the current satellite source was built from, to tell an unchanged
  *  config (keep the tiles MapLibre holds) from a changed one (rebuild). */
 function sourceKey(tileConfig: TileConfig): string {
-  return JSON.stringify([tileConfig.tiles, tileConfig.tileSize, tileConfig.minZoom, tileConfig.maxZoom]);
+  return JSON.stringify([
+    tileConfig.tiles,
+    tileConfig.tileSize,
+    tileConfig.minZoom,
+    tileConfig.maxZoom,
+    tileConfig.credentialKey ?? null,
+  ]);
 }
 
 const appliedKeys = new WeakMap<maplibregl.Map, string>();
@@ -16,8 +22,8 @@ const appliedKeys = new WeakMap<maplibregl.Map, string>();
  * Make `map`'s satellite layer draw `tileConfig`, or remove it for `null`.
  *
  * A raster source cannot be re-pointed in place, so a provider switch (or an
- * edit to a custom provider, which changes its URL's revision) removes the
- * layer and source and adds them again. An unchanged config is a no-op, so
+ * edit to a custom provider, which changes its URL's revision or its
+ * `credentialKey`) removes the layer and source and adds them again. An unchanged config is a no-op, so
  * calling this on every render-time effect keeps the loaded tiles.
  *
  * Returns `true` when the layer was (re)added.

@@ -105,4 +105,26 @@ describe('MapProviderEditor', () => {
       'Tested one tile at zoom 15, over 24.5500, -81.7800 (the satellite GPS origin).',
     );
   });
+
+  it('suggests the key field for a key typed into the URL, and warns about http, without blocking Done', () => {
+    const { onSave } = renderEditor({
+      initial: complete({ url_template: 'https://tiles.example.invalid/{z}/{x}/{y}.jpg?token=<your_token_here>' }),
+    });
+    expect(screen.getAllByTestId('map-provider-url-warning').map((w) => w.textContent)).toEqual([
+      expect.stringContaining('Move it to the API key field'),
+    ]);
+    fireEvent.change(screen.getByTestId('map-provider-url'), {
+      target: { value: 'http://tiles.example.invalid/{z}/{x}/{y}.jpg?token={api_key}' },
+    });
+    fireEvent.change(screen.getByTestId('map-provider-key'), { target: { value: '<your_token_here>' } });
+    expect(screen.getAllByTestId('map-provider-url-warning').map((w) => w.textContent)).toEqual([
+      expect.stringContaining('sent unencrypted'),
+    ]);
+    fireEvent.change(screen.getByTestId('map-provider-url'), {
+      target: { value: 'https://tiles.example.invalid/{z}/{x}/{y}.jpg?token={api_key}' },
+    });
+    expect(screen.queryByTestId('map-provider-url-warning')).toBeNull();
+    fireEvent.click(screen.getByTestId('map-provider-save'));
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
 });

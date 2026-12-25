@@ -1012,7 +1012,9 @@
           "url": {
             "label": "Tile URL",
             "placeholder": "e.g. https://tiles.example.com/{z}/{x}/{y}.jpg?key={api_key}",
-            "help": "Use {z}, {x} and {y} for the tile, or {-y} for a TMS service. Put {api_key} where the key goes."
+            "help": "Use {z}, {x} and {y} for the tile, or {-y} for a TMS service. Put {api_key} where the key goes.",
+            "inlineKey": "This URL seems to contain a key or password. Move it to the API key field and write {api_key} in its place, so it stays hidden on screen.",
+            "cleartextKey": "This URL starts with http://, so the key is sent unencrypted. Use https:// if the service offers it."
           },
           "key": {
             "label": "API key",

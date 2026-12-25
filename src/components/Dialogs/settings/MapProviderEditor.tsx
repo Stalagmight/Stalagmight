@@ -8,10 +8,12 @@ import { EyeIcon, EyeOffIcon } from '../../common/icons';
 import { invokeIpc, getErrorMessage } from '../../../utils/ipc';
 import {
   customProviderProblem,
+  hasInlineCredential,
   MAX_CUSTOM_ZOOM,
   PROVIDER_TEMPLATES,
   type ProviderProblem,
   type ProviderTemplate,
+  sendsKeyInClear,
 } from '../../../utils/mapProviders';
 import type { CustomTileProviderConfig, TileProviderTestResult } from '../../../types/tile';
 
@@ -61,12 +63,17 @@ function Field({
   label,
   help,
   error,
+  warnings = [],
+  warningTestId,
   children,
 }: {
   id: string;
   label: string;
   help?: string;
   error?: string | null;
+  /** Advice that does not block saving, shown under the help text. */
+  warnings?: readonly string[];
+  warningTestId?: string;
   children: ReactNode;
 }) {
   return (
@@ -82,6 +89,11 @@ function Field({
       ) : (
         help && <p className="text-xs text-text-secondary">{help}</p>
       )}
+      {warnings.map((warning) => (
+        <p key={warning} className="text-xs text-warning-text" data-testid={warningTestId}>
+          {warning}
+        </p>
+      ))}
     </div>
   );
 }
@@ -170,6 +182,10 @@ export function MapProviderEditor({ initial, isNew, testOrigin, onCancel, onSave
   const problemText = problem ? t(`settings.map.providers.problems.${problem}`) : null;
   const blockedReason = problemText ?? (needsLicense && !licenseConfirmed ? t('settings.map.providers.editor.confirmLicenseFirst') : null);
   const dirty = JSON.stringify(entry) !== JSON.stringify(initial);
+  const urlWarnings = [
+    ...(hasInlineCredential(entry.url_template) ? [t('settings.map.providers.editor.url.inlineKey')] : []),
+    ...(sendsKeyInClear(entry) ? [t('settings.map.providers.editor.url.cleartextKey')] : []),
+  ];
 
   // A preview Blob URL outlives nothing: drop it with the result it belongs to.
   const previewUrl = test.kind === 'done' ? test.previewUrl : null;
@@ -341,6 +357,8 @@ export function MapProviderEditor({ initial, isNew, testOrigin, onCancel, onSave
             label={t('settings.map.providers.editor.url.label')}
             help={t('settings.map.providers.editor.url.help')}
             error={fieldError('url')}
+            warnings={urlWarnings}
+            warningTestId="map-provider-url-warning"
           >
             <input
               id={ids.url}

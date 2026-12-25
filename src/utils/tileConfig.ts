@@ -32,6 +32,11 @@ export interface TileConfig {
   minZoom: number;
   /** Maximum supported zoom level */
   maxZoom: number;
+  /**
+   * Changes when a custom provider's key does (`credentialRevision`). Not in
+   * the tile URL; only tells the map to rebuild its imagery source.
+   */
+  credentialKey?: string;
 }
 
 /**
