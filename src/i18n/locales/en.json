@@ -1902,6 +1902,8 @@
       "rotationZero": "{{other}}'s bearings keep their values and follow {{kept}}'s north reference from now on.",
       "quality": "The combined line keeps {{kept}}'s quality factor ({{keptQuality}}); {{other}}'s was {{otherQuality}}.",
       "offset": "The two join stations were moved by hand by different amounts. The joined station keeps {{fixed}}'s, so {{moving}}'s end moves {{distance}}.",
+      "offsetHeldDatum": "The two join stations were moved by hand by different amounts. The joined station keeps {{fixed}}'s, because a zero datum or GPS fix is set there, so {{moving}}'s end moves {{distance}}.",
+      "offsetHeldAnchor": "The two join stations were moved by hand by different amounts. The joined station keeps {{fixed}}'s, because the Closures Computed View holds the survey there, so {{moving}}'s end moves {{distance}}.",
       "joinedMoves_one": "{{names}} is merged at {{station}} and moves {{distance}} with the joined station, so it stays merged to it.",
       "joinedMoves_other": "{{names}} are merged at {{station}} and move {{distance}} with the joined station, so they stay merged to it.",
       "passingNote_one": "{{names}} passes through the join and stays merged to the joined station, a crossing.",

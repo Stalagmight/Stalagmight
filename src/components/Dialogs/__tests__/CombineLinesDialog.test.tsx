@@ -1142,6 +1142,45 @@ describe('CombineLinesDialog', () => {
     expect(spoken('combine-note-passing')).toHaveTextContent('Main-B passes through the join');
   });
 
+  it('says whose hand move the joined station keeps, and why, when a held join station decides', () => {
+    // Nothing moves. Keeping Main-A, a zero datum on Main-B's join station
+    // keeps that station as shown; keeping Main-B, the station the Closures
+    // Computed View holds the survey at does the same for Main-A's.
+    dialogData = {
+      candidate: candidate({
+        plan_keeping_a: quietPlan(2, {
+          join_offset_change_m: 0.3,
+          join_offset_held: { line: 5, because: 'zero_datum' },
+          torn_ties: [tornTie('snapped_closure', [2, 3], [8, 1], 'joined_station_moves')],
+        }),
+        plan_keeping_b: quietPlan(5, {
+          join_offset_change_m: 0.3,
+          join_offset_held: { line: 2, because: 'adjustment_anchor' },
+        }),
+      }),
+    };
+    render(<CombineLinesDialog />);
+    expect(spoken('combine-note-offset')).toHaveTextContent(
+      "The joined station keeps Main-B's, because a zero datum or GPS fix is set there, so Main-A's end moves 0.30m."
+    );
+    expect(pillsIn('combine-note-offset')).toEqual(['line', 'line']);
+    // The snap at the end that moves names the same line as the one kept.
+    expect(screen.getAllByTestId(/^combine-torn-tie-/).map(tieText)).toEqual([
+      'The snapped closure between [line Main-A] [station 3] and [line Line 8] [station 1] . ' +
+        "The joined station keeps [line Main-B] 's position as shown, so the two stations end up more " +
+        'than 0.01m apart.',
+    ]);
+    // No side moves, so nothing says one does.
+    expect(screen.queryByTestId('combine-note-move')).toBeNull();
+    expect(screen.queryByTestId('combine-note-kept-moves')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('combine-swap-kept'));
+    expect(spoken('combine-note-offset')).toHaveTextContent(
+      "The joined station keeps Main-A's, because the Closures Computed View holds the survey there, " +
+        "so Main-B's end moves 0.30m."
+    );
+  });
+
   it('lists what moves with the joined station right after the hand-move note (#755)', () => {
     lines = [...creditedLines(), { id: 7, name: 'Side', color: '#333333', direction: 'in', shots: shots(1) }];
     const joined = (shift_m: number) => ({
