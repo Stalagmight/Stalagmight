@@ -271,13 +271,11 @@ impl AppState {
         _closure_strategy: ClosureStrategy,
         cave_section_id: Option<SectionId>,
     ) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
-        };
         // Read-only edit gate (#191, D-B6).
-        if let Err(f) = self.guard_mutation("Import line and merge") {
-            return f;
-        }
+        let permit = match self.begin_edit("Import line and merge") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
         tracing::info!(
             purpose = "keep undo atomic for import merge",
             "Executing create_line_and_merge as single undo unit"
@@ -307,6 +305,7 @@ impl AppState {
             landed_warnings: Vec::new(),
         };
         let recorded = self.run_recorded(
+            &permit,
             |_| Record {
                 kind: "batch".to_string(),
                 ..Record::default()
@@ -467,14 +466,12 @@ impl AppState {
         surface_elevation: Option<f64>,
         on_refused: RefusedLine,
     ) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
-        };
         // Read-only edit gate (#191, D-B6), before the empty early return so
         // the chokepoint stays uniform.
-        if let Err(f) = self.guard_mutation("Import lines") {
-            return f;
-        }
+        let permit = match self.begin_edit("Import lines") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
         // Overlap updates come from parsed file content: enforce the same
         // finite, measurement-bound, and positive-length invariants as
         // UpdateShot before any change or empty-lines return.
@@ -509,6 +506,7 @@ impl AppState {
             on_refused,
         };
         let recorded = self.run_recorded(
+            &permit,
             |_| Record {
                 kind: "batch".to_string(),
                 invalid_message: Some(

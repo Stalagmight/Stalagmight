@@ -343,10 +343,10 @@ impl FileState {
             self.extras.local.speleodb = LocalSync::default();
             return;
         };
-        let same_project =
-            self.extras.speleodb.as_ref().is_some_and(|old| {
-                old.endpoint == link.endpoint && old.project_id == link.project_id
-            });
+        let same_project = self.extras.speleodb.as_ref().is_some_and(|old| {
+            old.project_id == link.project_id
+                && crate::speleodb::auth::same_server(&old.endpoint, &link.endpoint)
+        });
         if !same_project {
             // A newer build's sync keys describe the link they were kept
             // with, never another project's.

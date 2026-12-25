@@ -1,5 +1,5 @@
 import { useUIStore } from '../store/uiStore';
-import { syncEditDisabled } from '../store/speleoStore';
+import { syncEditDisabled, useSpeleoStore } from '../store/speleoStore';
 import {
   classifySaveError,
   isFileExistsError,
@@ -15,8 +15,11 @@ import { importReceiptSummaryParts, isEmptyImportReceipt } from './importReceipt
 import { TOAST_KEYS } from './toastKeys';
 import { showReadOnlyFileNotice } from './blockedNotice';
 import {
+  editRefusalNotice,
   isEditDisabledError,
+  isEditRefusalError,
   isReadOnlyFileError,
+  isReverifyDivergedError,
   READ_ONLY_EDIT_NOTICE,
   READ_ONLY_FILE_NOTICE,
 } from './editErrors';
@@ -102,9 +105,13 @@ function closedRenameConflictMessage(error: string): string {
 }
 
 /**
- * Surface a rejected `executeCommand` result that was not claimed by the
- * SpeleoDB divergence prompt (docs/notifications.md: one event, one surface).
+ * Surface a rejected `executeCommand` result (docs/notifications.md: one event,
+ * one surface).
  *
+ * - A lost write lock (`EDIT_REVERIFY_DIVERGED`) raises the SpeleoDB divergence
+ *   prompt. The backend says it once, whichever action asked (#840 S9): every
+ *   later refusal is a plain read-only one, so a caller that drops it loses the
+ *   prompt for good.
  * - Read-only edit / newer-file rejections get their worded warning notice.
  * - External-modification guard refusals (`EXTERNALLY_MODIFIED`, plus
  *   `FILE_MISSING` / `FILE_EXISTS`) open the Save Conflict dialog when the
@@ -125,6 +132,10 @@ export function surfaceCommandFailure(
   },
 ): void {
   const ui = useUIStore.getState();
+  if (isReverifyDivergedError(error)) {
+    if (!context.projectSwitched) useSpeleoStore.getState().notifyReverifyDivergence();
+    return;
+  }
   if (isEditDisabledError(error)) {
     if (!context.projectSwitched) syncEditDisabled();
     ui.showToast(READ_ONLY_EDIT_NOTICE(), TOAST_KEYS.EDIT_DISABLED, 'warning');
@@ -162,6 +173,23 @@ export function surfaceCommandFailure(
   if (ui.activeDialog === null || ui.activeDialog === 'context-menu') {
     ui.showToast(error ?? i18n.t('editGate.commandFailed'), TOAST_KEYS.COMMAND_FAILED, 'error');
   }
+}
+
+/**
+ * A refused `import_lines` of the DMP wizard, which calls the backend itself and
+ * prints failures inline: reconcile the edit state as the store does for its own
+ * commands (a lost lock raises the divergence prompt), and return the line to
+ * print. `null` when `error` is an ordinary failure.
+ */
+export function claimWizardRefusal(
+  error: string | null | undefined,
+  projectSwitched: boolean,
+): string | null {
+  if (!projectSwitched) {
+    if (isReverifyDivergedError(error)) useSpeleoStore.getState().notifyReverifyDivergence();
+    else if (isEditDisabledError(error)) syncEditDisabled();
+  }
+  return editRefusalNotice(error);
 }
 
 /**
@@ -381,7 +409,9 @@ export async function finishImportWithoutOrphanSuggestions(
  *   over, so it closes (with its completion telemetry) before the error dialog.
  *   It does NOT run the rest of the exit sequence: `setView`/fit dropped the
  *   user into the empty project the import had just created, fitted the map to
- *   nothing, and only THEN said why (#411 C2).
+ *   nothing, and only THEN said why (#411 C2). A read-only or lost-lock refusal
+ *   opens no error dialog: the store has said it already, and an error window in
+ *   the one dialog slot would take the place of the divergence prompt (#840 S9).
  * - `empty`: the backend succeeded but imported nothing (e.g. a `.wpj` whose
  *   `.srv` files are missing) - closes the dialog and says why, because a
  *   silent "success" with an empty map reads as breakage.
@@ -452,17 +482,18 @@ export function surfaceImportFailure(
     case 'command':
       // Report BEFORE anything moves: no setView, no fit-to-bounds.
       trackDialogComplete(dialogName);
+      if (isEditRefusalError(failure.error)) {
+        if (useUIStore.getState().activeDialog === dialogName) ui.closeDialog();
+        return;
+      }
       ui.closeDialog();
       // Unlike 'empty', 'command' is NOT a safe class to blanket-hide the
       // report-a-bug hint for (#447 review): execute_tml_import (and its
       // Compass/Walls/GPX siblings) return this same CommandResult::failure
       // shape for a malformed source file (`Failed to parse TML file: ...`)
-      // AND for internal/invariant failures with no file-fixable cause -
-      // `guard_mutation`'s "read-only, acquire the lock to edit" and
-      // `execute_tml_import_sections`'s "Failed to acquire command lock" (a
-      // poisoned mutex) among them (src-tauri/crates/core/src/core/state/
-      // command_import.rs, src-tauri/crates/core/src/core/state/app_state.rs
-      // `guard_mutation`). The backend attaches no error-kind/classification
+      // AND for internal/invariant failures with no file-fixable cause, "Failed
+      // to acquire command lock" (a poisoned mutex) among them (src-tauri/crates/
+      // core/src/core/state/edit_admission.rs). The backend attaches no error-kind/classification
       // to distinguish them, so hiding by phase alone would hide the hint for
       // a genuine bug too. Keep the hint here; the file case is instead
       // caught before it ever reaches this router, at the parse step

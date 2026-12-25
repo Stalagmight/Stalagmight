@@ -354,3 +354,22 @@ it.each(['read-only', 'locked'])('restores the browser after cancelling an unsav
   await userEvent.click(open);
   expect(confirmMock).toHaveBeenCalledTimes(2);
 });
+
+// #840 S3: the list named this account's own address as somebody editing.
+it.each([
+  ['a lock this run took', 'ME@example.com', { lock_claimed_here: true, has_local_copy: true }, 'You are editing'],
+  ['a lock this computer did not take', 'me@example.com', {}, 'Held by this account, not by this computer'],
+  ['a lock over a copy kept here', 'me@example.com', { has_local_copy: true }, 'Held by this account'],
+  ['another account', 'other@example.com', null, 'Currently being edited by other@example.com'],
+] as const)('says whose lock a project has: %s', async (_name, lock_holder, local, words) => {
+  mockRoutes({
+    speleodb_session: async () => ({ logged_in: true, user_email: 'me@example.com' }),
+    speleodb_list_projects: async () => [{ ...REMOTE_PROJECT, lock_holder }],
+    speleodb_local_project_states: async () => (local && { p1: {
+      has_local_copy: false, has_unpushed_edits: false, state_unknown: false, is_open: false, lock_claimed_here: false, ...local,
+    } }),
+  });
+  useSpeleoStore.setState({ setSession: useSpeleoStore.getInitialState().setSession });
+  render(<OpenFromSpeleoDbDialog />);
+  await waitFor(() => expect(screen.getByTestId('open-from-speleodb-lock-p1').textContent).toBe(words));
+});

@@ -33,7 +33,8 @@ The home screen uses the same card or table row for downloaded and undownloaded
 SpeleoDB projects. Selecting one never exposes local Project Details, local open,
 or local deletion actions. Opening while signed in always attempts a fresh download.
 Only a download that got no reply at all allows opening an existing cache, whose
-stored project ID and endpoint must match: the connection could not be made
+stored project ID and server must match (the server, however its address is spelled:
+see "Server identity" below): the connection could not be made
 (refused, or the network or host unreachable), the name did not resolve, the time
 ran out, or the connection was closed or reset before the whole reply arrived (no
 reply, a reply head cut short, or a body shorter than its length). The UI announces
@@ -82,19 +83,22 @@ failures and its body reads. `Refused` means the connection could not be made (t
 connector failed), so nothing was sent; `Dropped` means it was made and then
 closed, reset or reported unreachable before the whole reply, so the request may
 have reached the server; then `Timeout`, `Dns`, `Tls` and `Unknown`. After
-`Timeout`, `Dropped`, `Tls` (a TLS error after the handshake can follow a request
-already sent) or `Unknown` the request may have reached the server. Over TLS a
+`Dropped` or `Unknown` the request may have reached the server; a `Timeout` or a
+`Tls` failure happens both while connecting and after the request went out, so the
+cause alone does not say. Over TLS a
 connection closed before the reply is an early end of file from rustls, not
 hyper's incomplete message; both are `Dropped`. A read that failed with `Refused`, `Dropped`, `Timeout` or `Dns`
 (`TransportCause::got_no_reply`) got nothing from the server, which is what lets an
-open fall back. Writes ignore the cause, with one exception: after any transport
-failure an upload stays unconfirmed and dirty, an acquire asks the server who holds
-the lock, and no mutation is sent twice. The exception is an acquire whose
-connection could not be made or whose server name did not resolve
-(`TransportCause::nothing_sent`): that request never left this computer, so it is a
-plain failure with nothing to look for and nothing to point at (demo item 3: it used
-to leave a claim, and the next Close asked "Couldn't hand back the lock" about a lock
-request SpeleoDB never saw). When an acquire's outcome is unknown and the holder
+open fall back. Writes ignore the cause and ask one thing, `SpeleoDbError::nothing_sent`:
+the transport's own proof that the connection was never made (refused, an unresolved
+name, a timeout or a TLS failure while still connecting), or a refusal on this
+computer before connecting (#840 S8). Without that proof an upload stays unconfirmed
+and dirty and an acquire asks the server who holds the lock; no mutation is ever sent
+twice. With it the write did not happen: a plain failure with nothing to look for and
+nothing to point at. An acquire leaves no claim (demo item 3: it used to, and the next
+Close asked "Couldn't hand back the lock" about a lock request SpeleoDB never saw), and
+an upload is not recorded as possibly delivered (see "Save,
+switching and exit"). When an acquire's outcome is unknown and the holder
 cannot be read either, the app keeps an unbound claim to the lock that may be this
 account's, and the Start Editing refusal says so (`SpeleoErrorDto.lock_may_be_held`,
 set whenever a refused Start Editing leaves such a claim): the read-only notice adds
@@ -419,6 +423,34 @@ for both authentication paths. Saved tokens are managed by the backend and do no
 cross the frontend as profile data. Session generations
 and per-account lock claims continue to guard late responses and account changes.
 
+### Server identity
+
+Two addresses name one SpeleoDB server when `speleodb::auth::same_server` says so;
+no server check should compare or key by an address as text. `no_code_compares_endpoints_as_text`
+catches a direct comparison in the Rust sources; a map key built from an address needs
+`normalize_endpoint`, which no check enforces. The session holds the address typed at the last sign-in,
+while a project's link and a cached copy's owner record hold the one typed at an
+earlier sign-in, so a difference in spelling is ordinary.
+
+- One server: whitespace and invisible characters around the address, trailing
+  slashes, the letter case of the scheme and host, the scheme's default port, a
+  missing `https://`.
+- Another server: a different scheme, host, port or path. The client requests
+  `<address>/api/...`, so `https://host/a` and `https://host/b` are two deployments,
+  and a cloned or restored one can hold the same project id. A path keeps its case.
+
+`src/utils/speleoEndpoint.ts` (`endpointsMatch`, `normalizeEndpoint`) mirrors the
+rule for the UI, and both sides test the same table. The account and the project id
+are always compared as well: a matching server alone never makes a copy or a lock
+this session's. A copy from another server is not listed or opened for this server's
+project of the same id, and Home does not mark that project with the copy's edits
+(`SpeleoLocalProjectState.edits_on_other_server`). The edits still count wherever a
+lock could be released, because two addresses can reach one server (`localhost` and
+`127.0.0.1`), which the rule cannot see. The guard in front of a replace protects the
+copy whatever its server, since both servers' copies of one id share a cache path.
+
+### Transport
+
 HTTPS is required (`speleodb/tls.rs`, `validate_endpoint`). Plain HTTP is allowed
 only to the automatic exceptions, compared as written and without DNS: the exact
 host `localhost` (any letter case), the exact IPv4 address `127.0.0.1`, and IPv4
@@ -673,7 +705,14 @@ stand between the base and the latest is this session's own upload whose answer
 was lost (the #193 recovery), recognised by what this session recorded when it
 sent it (`core/state/speleodb_own_uploads.rs`: the revisions its uploads were
 answered with, and every upload whose answer never came, with its base and
-description, until an answer or an adoption settles it), never by the email. A
+description, until an answer or an adoption settles it), never by the email. An
+upload that certainly landed nothing (never sent, or refused by the server) is taken
+off that record at once and reported as a failed upload (#840 S8): kept, it let the
+next push take another session's revision with the same description, such as the
+default one, for its own and upload over it. While an earlier upload may
+hold the same changes (its answer was lost, or it was just found landed and taken as
+the base), a retry that never connected stays "could not be confirmed", since those
+changes may not be only on this computer. A
 revision with no description counts as that upload only on a server that keeps no
 descriptions at all: the upload always carries one, so where the history shows
 them, an undescribed revision on the base is someone else's. A
@@ -1008,6 +1047,29 @@ here too, and the SpeleoDB tab says "Read-only - your account holds the write lo
 Resume editing, Start editing and the prompt's Continue editing take the lock as
 before; a lock this run claims (taken here, kept by a close) is resumed by the open
 too.
+
+A refused Resume editing can name the account too: whoever held the lock let go and
+the account's other session took it between the refusal and the holder read. Every
+surface compares the holder with the signed-in address the same way
+(`utils/speleoLockHolder` over `emailsMatch`: case and surrounding blanks ignored;
+`lock_held_by_me` in the backend), so the account is never shown as another editor
+(#840 S3). `lockedByOther` in the link state means exactly "somebody else, or a
+refusal that named nobody", and it is what stops Save Changes from asking for the
+lock:
+
+| Refusal names | `lockHolder` | `lockedByOther` | Save Changes |
+| --- | --- | --- | --- |
+| This account | the address | false | saves here, then asks for the lock again |
+| Another account | the address | true | saves here and says who is editing |
+| Nobody | the last known other editor, else none | true, until a status answers | saves here and says someone else is editing |
+
+A matching address opens nothing: the project stays read-only, with no lock claim,
+until an acquire succeeds. When the session's address is learned after the holder,
+the store decides again. After a refusal that named this account or nobody, the app
+reads the status once, so the tab shows what SpeleoDB says now. A status that did not
+hear from SpeleoDB (offline, a server error) is no answer: what was known about the
+holder stands, worded as last known while offline, and a server error never reads as
+"Ready for editing".
 
 ## Edit gate and lock claims
 

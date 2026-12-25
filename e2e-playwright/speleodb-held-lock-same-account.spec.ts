@@ -38,7 +38,7 @@ async function signInWithALockHeldElsewhere(page: Page): Promise<void> {
     speleodb_local_project_states: {
       a: {
         has_local_copy: false, has_unpushed_edits: false, last_edit_at: null, is_open: false,
-        state_unknown: false, lock_claimed_here: false,
+        state_unknown: false, lock_claimed_here: false, edits_on_other_server: false,
       },
     },
   });

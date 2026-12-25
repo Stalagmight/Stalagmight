@@ -904,10 +904,11 @@ fn gated_commands(line: LineId, first: ShotId) -> Vec<(&'static str, Command)> {
 /// code (the undo-mode setting with its own words), and changes nothing.
 ///
 /// When a new state-mutating entry is added, route it through
-/// `guard_mutation`, add its name here and a call to the test below;
+/// `begin_edit` (`edit_admission`), add its name here, a call to the test below
+/// and one to `edit_admission_tests` (which fails without it);
 /// [`every_public_mutation_method_is_enumerated`] fails until the name is
 /// here.
-const MUTATION_ENTRYPOINTS: &[&str] = &[
+pub(super) const MUTATION_ENTRYPOINTS: &[&str] = &[
     // `execute`, one probe per gated command variant (`gated_commands`).
     "execute",
     // History.
@@ -1267,7 +1268,7 @@ fn every_public_mutation_method_is_enumerated() {
         .collect();
     assert!(
         missing.is_empty(),
-        "route these through guard_mutation and add them to MUTATION_ENTRYPOINTS: {missing:?}"
+        "route these through begin_edit and add them to MUTATION_ENTRYPOINTS: {missing:?}"
     );
     let stale: Vec<_> = MUTATION_ENTRYPOINTS
         .iter()
@@ -1276,7 +1277,7 @@ fn every_public_mutation_method_is_enumerated() {
     assert!(stale.is_empty(), "no such public method: {stale:?}");
 }
 
-fn import_config(name: &str) -> crate::models::ImportLineConfig {
+pub(super) fn import_config(name: &str) -> crate::models::ImportLineConfig {
     crate::models::ImportLineConfig {
         cave_section: None,
         reverse: false,

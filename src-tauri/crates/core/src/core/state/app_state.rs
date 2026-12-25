@@ -448,10 +448,12 @@ impl AppState {
     // `edit_enabled()` lives in `speleodb_edit_gate`: it is derived from the lock
     // claim, and there is no setter.
 
-    /// THE mutation chokepoint (#191, D-B6). Every SURVEY-CONTENT mutation entry
-    /// (`execute` and the edit pipeline, `undo`/`redo`/`undo_to`/`redo_to`,
-    /// `set_project_name_for_path`, the ignore verbs) calls this FIRST, after
-    /// taking `command_lock` and before mutating. `Err` aborts the mutation when
+    /// The read-only edit gate (#191, D-B6). No mutation calls it directly: every
+    /// SURVEY-CONTENT entry (`execute` and the edit pipeline,
+    /// `undo`/`redo`/`undo_to`/`redo_to`, `set_project_name_for_path`, the ignore
+    /// verbs) goes through `begin_edit` / `admit_edit` (`edit_admission`), which
+    /// ask it between the two halves of the SpeleoDB lock check. Only a preview,
+    /// which changes nothing, asks it alone. `Err` aborts the mutation when
     /// the open project is a SpeleoDB project with no edit session (no bound lock
     /// claim; see `speleodb_edit_gate`). No-op (`Ok`) for local-only projects, which
     /// are always editable. Display settings stay ungated (per-machine view state,
@@ -465,18 +467,6 @@ impl AppState {
              Acquire the lock to edit.",
             crate::core::command::EDIT_DISABLED_CODE
         )))
-    }
-
-    /// [`Self::guard_mutation`] for a command, named the way the user reads it
-    /// ([`Self::command_label`]); the label is only built for a refusal.
-    pub(super) fn guard_mutation_for(
-        &self,
-        cmd: &crate::core::Command,
-    ) -> Result<(), CommandResult> {
-        if self.edit_enabled() {
-            return Ok(());
-        }
-        self.guard_mutation(&self.command_label(cmd))
     }
 
     /// What `cmd` is called in a message the user reads (a read-only refusal,

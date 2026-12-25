@@ -124,6 +124,7 @@ export const TOAST_KEYS = {
   SPELEODB_UP_TO_DATE: 'speleodb-up-to-date',
   SPELEODB_PUSHED: 'speleodb-pushed',
   SPELEODB_NOT_EDITING: 'speleodb-not-editing',
+  SPELEODB_WORK_DROPPED: 'speleodb-work-dropped',
   SPELEODB_RELEASED: 'speleodb-released',
   SPELEODB_TOOK_REMOTE: 'speleodb-took-remote',
   SPELEODB_LATE_UPLOAD: 'speleodb-late-upload',

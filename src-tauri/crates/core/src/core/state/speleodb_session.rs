@@ -196,13 +196,11 @@ impl LockClaim {
     /// i.e. whether that account's token is the one that can release it.
     ///
     /// Both halves are compared the way the CREDENTIAL layer compares them, and
-    /// that is not a detail: the token this claim needs is stored under
-    /// `auth::account_key`, so any pair that key treats as one account has one
-    /// token, and a claim that refuses to recognise its own token is a lock
-    /// nothing ever hands back. Email case-insensitively (SpeleoDB may normalise
-    /// it), endpoint through [`normalize_endpoint`], which collapses a trailing
-    /// slash, host case and a default port - all three of which a user can
-    /// change simply by retyping the server on the next sign-in.
+    /// that is not a detail: a claim that refuses to recognise its own account's
+    /// token is a lock nothing ever hands back. Email case-insensitively (SpeleoDB
+    /// may normalise it), endpoint through [`normalize_endpoint`], which collapses
+    /// a trailing slash, host case and a default port - all three of which a user
+    /// can change simply by retyping the server on the next sign-in.
     pub(super) fn taken_by(&self, endpoint: Option<&str>, email: Option<&str>) -> bool {
         matches!(
             (endpoint, email),
@@ -1358,9 +1356,9 @@ mod tests {
 
     #[test]
     fn a_claim_survives_a_re_login_that_spells_the_endpoint_differently() {
-        // Round 9 (P2): the credential layer keys tokens by
-        // `auth::account_key`, which collapses a trailing slash, host case and
-        // a default port - so all of these spellings share ONE token. Comparing
+        // Round 9 (P2): the credential layer compares servers through
+        // `auth::normalize_endpoint`, which collapses a trailing slash, host case
+        // and a default port - so all of these spellings share ONE token. Comparing
         // the claim's endpoint exactly meant the janitor could not recognise the
         // very account whose token it was about to release with, and the mutex
         // stayed held for good.

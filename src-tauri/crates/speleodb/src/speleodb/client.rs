@@ -310,6 +310,7 @@ fn io_error(error: std::io::Error) -> SpeleoDbError {
 fn download_too_slow() -> SpeleoDbError {
     SpeleoDbError::Transport {
         cause: TransportCause::Timeout,
+        nothing_sent: false,
         detail: "the download was too slow to finish in time".into(),
     }
 }
@@ -436,9 +437,20 @@ fn cause_of_tree(
         TransportCause::Unknown
     }
 }
+/// `true` when `error` proves the request never left this computer (S8): the
+/// connector failed, so there was no connection to send it on. The connector is
+/// the whole of connecting (the name lookup, the dial, a proxy's tunnel, the TLS
+/// handshake, and the connect timeout over all of them), so this holds for a
+/// `Timeout` or a `Tls` failure while connecting too, which their cause cannot
+/// tell from one after the request went out. Every call builds its own client and
+/// reqwest's retries are off, so no earlier connection carried the request.
+fn never_connected(error: &reqwest::Error) -> bool {
+    error.is_connect() || error.is_dns()
+}
 fn network_error(error: reqwest::Error) -> SpeleoDbError {
     SpeleoDbError::Transport {
         cause: transport_cause(&error),
+        nothing_sent: never_connected(&error),
         detail: error.without_url().to_string(),
     }
 }
@@ -570,10 +582,12 @@ fn api_error<E: std::fmt::Debug>(error: ApiOpError<E>) -> SpeleoDbError {
         // into a middleware's own error (pre-PR review of the X3 round, nit 6).
         ApiOpError::Transport(HttpError::Middleware(_)) => SpeleoDbError::Transport {
             cause: TransportCause::Unknown,
+            nothing_sent: false,
             detail: "a request middleware failed".into(),
         },
         ApiOpError::Transport(HttpError::Timeout) => SpeleoDbError::Transport {
             cause: TransportCause::Timeout,
+            nothing_sent: false,
             detail: "request timed out".into(),
         },
         ApiOpError::Transport(HttpError::ResponseTooLarge { .. }) => {
@@ -597,6 +611,7 @@ fn download_head_error<E: std::fmt::Debug>(error: ApiOpError<E>) -> SpeleoDbErro
     match error {
         ApiOpError::Transport(HttpError::Network(error)) => SpeleoDbError::Transport {
             cause: TransportCause::Unknown,
+            nothing_sent: false,
             detail: format!(
                 "the reply to the download was not a 200 and was cut short: {}",
                 error.without_url()

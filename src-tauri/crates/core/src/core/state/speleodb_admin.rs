@@ -4,6 +4,7 @@ use super::speleodb::validate_project_id;
 use super::speleodb_session::LockClaim;
 use super::AppState;
 use crate::models::survey::Project;
+use crate::speleodb::auth::same_server;
 use crate::speleodb::client;
 use crate::speleodb::contract::{dto_for_error, Endpoint};
 use crate::speleodb::{SpeleoDbError, SpeleoErrorDto};
@@ -73,13 +74,13 @@ impl AppState {
             self.speleodb_session_snapshot()
                 .ok()
                 .and_then(|(generation, open)| {
-                    if open.project_id != link.project_id || open.endpoint != link.endpoint {
+                    if open.project_id != link.project_id
+                        || !same_server(&open.endpoint, &link.endpoint)
+                    {
                         return None;
                     }
                     let (endpoint, _, user_email) = self.speleodb_active_account().ok()?;
-                    if crate::speleodb::auth::normalize_endpoint(&endpoint)
-                        != crate::speleodb::auth::normalize_endpoint(&link.endpoint)
-                    {
+                    if !same_server(&endpoint, &link.endpoint) {
                         return None;
                     }
                     Some(crate::speleodb::SpeleoReleaseContext {

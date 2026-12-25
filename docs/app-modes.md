@@ -183,6 +183,12 @@ remain accessible whenever the tab is open; survey and revision editing stay
 Survey-only. Hidden tab bodies retain their state, and tab navigation does not
 acquire or release a lock.
 
+While editing, every editing action (a command, Split, Combine, an import, undo and
+redo, a rename, ignoring a warning) runs the same check of the write lock
+(`core/state/edit_admission.rs`): at most one request every 20 minutes, in the
+background, with the answer reported by the next edit, whichever it is. A lost lock
+refuses that edit, shuts the gate and opens the divergence prompt.
+
 Only Start Editing can open the remote edit gate, after acquiring the lock and
 verifying live revision history: the gate is the lock claim bound to the editing
 session, so editing without a held lock cannot happen. Releasing or losing the

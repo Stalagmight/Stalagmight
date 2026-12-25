@@ -14,7 +14,7 @@ const summary: SpeleoProjectSummary = {
 function local(claimedHere: boolean, copy = false): SpeleoLocalStateMap {
   return { [summary.id]: {
     has_local_copy: copy, has_unpushed_edits: false, last_edit_at: null, is_open: false,
-    state_unknown: false, lock_claimed_here: claimedHere,
+    state_unknown: false, lock_claimed_here: claimedHere, edits_on_other_server: false,
   } };
 }
 

@@ -85,7 +85,7 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (now_endpoint, now_token) = self.speleodb_active_token().map_err(local_dto)?;
         if self.speleodb_session_generation() != generation
-            || now_endpoint != endpoint
+            || !crate::speleodb::auth::same_server(&now_endpoint, &endpoint)
             || now_token != token
             || (!lock_lost && !self.edit_enabled())
         {

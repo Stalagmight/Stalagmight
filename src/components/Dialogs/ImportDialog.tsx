@@ -49,6 +49,9 @@ import { ShotColumnsMenu } from '../common/ShotColumnsMenu';
 import { getNumberFormatLocale } from '../../i18n/format';
 import { nextShotKind } from '../../utils/shotKind';
 import { trackDialogComplete } from '../../utils/telemetry';
+import { openDivergencePrompt } from '../../utils/divergencePrompt';
+import { editRefusalNotice, isReverifyDivergedError, LOCK_LOST_NOTICE } from '../../utils/editErrors';
+import { useSpeleoStore } from '../../store/speleoStore';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { CreditPeopleFields } from '../common/CreditFields';
 import { OptionalDateInput } from '../common/OptionalDateInput';
@@ -431,8 +434,10 @@ export default function ImportDialog() {
 
   const submit = useMemo(() => summarizeSubmit(drafts), [drafts]);
   const submitAllowed = canSubmit(submit) && !editingBlocked && nameError === null;
+  const refusal = submitError && !isLineNameRefusal(submitError) ? submitError : null;
   const blocker = editingBlocked
-    ? t('newSection.readOnly')
+    // Reopened over a lost write lock: that is why, not the mode.
+    ? refusal ?? t('newSection.readOnly')
     : submit.incompleteRows.length > 0
       ? t('newSection.incomplete', {
           count: submit.incompleteRows.length,
@@ -440,9 +445,7 @@ export default function ImportDialog() {
         })
       : submit.completeCount === 0
         ? t('newSection.empty')
-        : submitError && !isLineNameRefusal(submitError)
-          ? submitError
-          : '';
+        : refusal ?? '';
 
   const handleSubmit = () => {
     if (!submitAllowed) return;
@@ -488,10 +491,20 @@ export default function ImportDialog() {
           ? await createLineAndMerge(lineData, 0, result.snappedToStation, 'Move', section)
           : await createLine(lineData, section);
         if (!cmdResult.success) {
+          // The write lock is gone: SpeleoDB's prompt first, then this form.
+          if (isReverifyDivergedError(cmdResult.error) && useSpeleoStore.getState().divergence !== null) {
+            openDivergencePrompt({
+              dialog: 'import',
+              data: { savedFormState: formState },
+              refusal: { submitError: LOCK_LOST_NOTICE() },
+              survivesReload: true,
+            });
+            return;
+          }
           // Refused (the name was taken meanwhile): back to the form, with why.
           openDialog('import', {
             savedFormState: formState,
-            submitError: cmdResult.error ?? t('editGate.commandFailed'),
+            submitError: editRefusalNotice(cmdResult.error) ?? cmdResult.error ?? t('editGate.commandFailed'),
           });
           return;
         }

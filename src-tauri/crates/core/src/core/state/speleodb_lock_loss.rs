@@ -52,6 +52,7 @@ use std::sync::Arc;
 
 use super::speleodb::lock_held_by_me;
 use super::AppState;
+use crate::speleodb::auth::same_server;
 use crate::speleodb::models::Project;
 
 /// The identity of ONE acquisition, shared by every copy of its claim, and whether
@@ -165,7 +166,9 @@ impl AppState {
     fn speleodb_account_of(&self, endpoint: &str, token: &str) -> Option<String> {
         self.speleodb_active_account()
             .ok()
-            .filter(|(now_endpoint, now_token, _)| now_endpoint == endpoint && now_token == token)
+            .filter(|(now_endpoint, now_token, _)| {
+                same_server(now_endpoint, endpoint) && now_token == token
+            })
             .map(|(_, _, email)| email)
     }
 

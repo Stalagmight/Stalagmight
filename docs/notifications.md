@@ -205,6 +205,11 @@ regions). Read the comment blocks in those two files plus
   the prompt's words, and the sign-out dialog lists such a lock with "Release
   anyway" per project instead of releasing it behind Disconnect. A promise like
   "you go on editing" is kept or the read-only notice says it was not.
+- **The user is never named as the other editor.** SpeleoDB can name the signed-in
+  account as the holder that refused the lock (its session on another computer). Any
+  surface that prints a holder's address compares it with the account first and uses
+  the "your account" words instead; `showLockRefusedNotice` words the read-only
+  notice for both the automatic Start Editing and Resume editing (#840 S3).
 - **A lost edit session is never silent.** When a status refresh, or any other read
   that says who holds the lock (the project listing, the check before a file open, a
   failed upload; `noteLockHolders`, #840 S2), finds that SpeleoDB
@@ -214,6 +219,16 @@ regions). Read the comment blocks in those two files plus
   badge is a modal, not a state change to notice. A release this session made
   itself (Discard and hand back the lock, Done, Switch to Read Only, a close) is
   not a loss and never raises it.
+- **A lost lock found by an edit is the divergence prompt, from every action.** The
+  background check answers the next edit with `EDIT_REVERIFY_DIVERGED` once; every
+  later refusal is a plain `EDIT_DISABLED`, so a surface that drops the first one, or
+  opens something in the prompt's place, loses it. Route a refused edit through
+  `surfaceCommandFailure` (or `claimWizardRefusal` for a caller of `import_lines`),
+  never open an error dialog over `isEditRefusalError`, and never print the coded
+  string (`editRefusalNotice` has the words). The prompt says the change was not
+  made. Work the edit was about to add and the project does not hold yet (a typed-in
+  line, a DMP import being placed) goes with it through `openDivergencePrompt` and
+  comes back when the prompt closes.
 - **An upload that replaced someone's revision is a banner, and stops an exit.**
   When a SpeleoDB upload lands on top of a revision another session uploaded
   between the push's check and the upload (R3), the upload succeeded but that

@@ -73,9 +73,11 @@ pub(super) enum PushOutcome {
     /// A stranger commit sits between our BASE and the server tip - never pushed.
     /// Stay locked + dirty for the user to reconcile (#198).
     Diverged,
-    /// The push outcome was ambiguous (transport drop / retried-then-exhausted
+    /// The push outcome was ambiguous (a transport failure after connecting, or a
     /// 5xx): we don't know whether it landed. Stay locked + dirty; the next
-    /// attempt recovers via ancestry (#193).
+    /// attempt recovers via ancestry (#193). Never an upload that was not sent,
+    /// which is an error like a refused one ([`FailedUpload::LandedNothing`]),
+    /// unless an earlier upload may hold the same changes.
     Unconfirmed,
 }
 
@@ -88,6 +90,45 @@ pub(super) struct PushSnapshot {
     /// without it. A push that keeps only its newest entries is not this (the
     /// cut is logged).
     pub(super) undo_history_omitted: bool,
+}
+
+/// What [`AppState::speleodb_stage_upload`] hands the upload: the bytes, the
+/// file they stream from, and the instant of the open project they describe.
+struct StagedUpload {
+    snapshot: PushSnapshot,
+    file: tempfile::NamedTempFile,
+    revision: u64,
+    dirty_seq: u64,
+    /// The clear-on-push cutoff ([#303]).
+    undo_cutoff: chrono::DateTime<chrono::Utc>,
+}
+
+/// What a failed upload says about SpeleoDB (S8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FailedUpload {
+    /// It made no revision: the request never left this computer, or the server
+    /// refused it. The attempt leaves nothing behind.
+    LandedNothing,
+    /// It may have made one: the request may have arrived and the answer was lost
+    /// (a transport failure after connecting, a 5xx, a reply that cannot be read).
+    /// It stays recorded until an answer or an adoption settles it (#193).
+    Unknown,
+}
+
+/// Which of the two a failed upload is. Anything not proven to have landed
+/// nothing is [`FailedUpload::Unknown`]. A 304 is not a failure and never gets
+/// here.
+pub(super) fn failed_upload(err: &SpeleoDbError) -> FailedUpload {
+    let refused = matches!(
+        err,
+        SpeleoDbError::Status { status, .. }
+            if map_status(Endpoint::UploadStalx, *status) != SpeleoDbAction::StayDirty
+    );
+    if refused || err.nothing_sent() {
+        FailedUpload::LandedNothing
+    } else {
+        FailedUpload::Unknown
+    }
 }
 
 /// Serialize the open project for a push (plan 6.5 mode 2, 10.1): the canonical
@@ -753,7 +794,9 @@ impl AppState {
             let _project = self.speleodb_push_project_guard(generation)?;
         }
         let (verified_endpoint, verified_token) = self.speleodb_require_owned_lock_locked(link)?;
-        if verified_endpoint != endpoint || verified_token != token {
+        if !crate::speleodb::auth::same_server(&verified_endpoint, endpoint)
+            || verified_token != token
+        {
             return Err(local_dto(SpeleoDbError::SessionMoved));
         }
 
@@ -804,7 +847,7 @@ impl AppState {
             // current state on top (a 304 if nothing changed since).
             PushPlan::AdoptThenUpload => {
                 // The unanswered upload is answered now: it made the tip.
-                self.speleodb_note_upload_answered(generation, project_id, tip.as_deref());
+                self.speleodb_note_upload_adopted(generation, project_id, tip.clone());
                 let project = self.speleodb_push_project_guard(generation)?;
                 self.speleodb_mutate_link_held(project.as_ref(), |l| {
                     l.base_commit_sha = tip.clone();
@@ -861,6 +904,84 @@ impl AppState {
         )
     }
 
+    /// The part of [`Self::speleodb_upload`] before anything is sent: save the
+    /// open project, then take the snapshot that goes up and write it to `dir`.
+    /// Every failure here is a failed attempt that sent nothing.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve the shared structured IPC recovery payload"
+    )]
+    fn speleodb_stage_upload(
+        &self,
+        dir: &Path,
+        generation: u64,
+        push_floor: chrono::DateTime<chrono::Utc>,
+    ) -> Result<StagedUpload, SpeleoErrorDto> {
+        // A push first saves (plan 6.5): the local copy and the commit describe the
+        // same survey, and an unsaved survey is never uploaded without being on disk.
+        // The save's own refusal rides the error (review G-speleodb-8): a file open
+        // read-only says READ_ONLY_FILE, a file another program changed says
+        // EXTERNALLY_MODIFIED, so the user is not left with a bare "failed".
+        let saved = self.save_project_at_generation(None, Some(generation));
+        if !saved.success {
+            return Err(local_dto(SpeleoDbError::Io(format!(
+                "failed to flush project before push: {}",
+                saved
+                    .error
+                    .as_deref()
+                    .unwrap_or("the save did not complete")
+            ))));
+        }
+
+        // Then the push serializes from the in-memory project, its file state and its
+        // undo stack, all under ONE `project` acquisition, so the bytes, the undo
+        // policy and the history cutoff describe one instant. The policy is the open
+        // link's (the project's own undo mode, #303); the encoder backs it up with the
+        // link it writes.
+        let (snapshot, snapshot_newest, snapshot_revision, snapshot_dirty_seq) = {
+            let project = self.speleodb_push_project_guard(generation)?;
+            let snapshot_revision = self.current_revision();
+            let (mut extras, snapshot_dirty_seq) =
+                self.with_file(|file| (file.extras.clone(), file.dirty_seq));
+            let keep_undo = self
+                .undo_policy_for(self.speleo_link().as_ref())
+                .pushes_history();
+            let (history, newest) = {
+                let stack = self
+                    .undo_stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (stack.persisted(), stack.newest_stamp())
+            };
+            extras.history = history;
+            let survey = project
+                .as_ref()
+                .ok_or_else(|| local_dto(SpeleoDbError::SessionMoved))?;
+            let snapshot = push_snapshot(
+                survey,
+                &extras,
+                keep_undo,
+                client::SERVER_UPLOAD_LIMIT_BYTES,
+            )
+            .map_err(|e| dto_for_error(Endpoint::UploadStalx, &e))?;
+            (snapshot, newest, snapshot_revision, snapshot_dirty_seq)
+        };
+        // [#303] The clear-on-push cutoff: every undo entry in the stack when the
+        // snapshot was taken is on the server now (or older than what fit), so it is
+        // the later of the stack's newest stamp at that instant and the push floor.
+        // An entry recorded afterwards stamps strictly above both, keeps its history,
+        // and rides the next push.
+        let undo_cutoff = snapshot_newest.map_or(push_floor, |newest| newest.max(push_floor));
+        let file = write_push_snapshot(dir, &snapshot.bytes).map_err(local_dto)?;
+        Ok(StagedUpload {
+            snapshot,
+            file,
+            revision: snapshot_revision,
+            dirty_seq: snapshot_dirty_seq,
+            undo_cutoff,
+        })
+    }
+
     /// Save, build the push snapshot ([`push_snapshot`]) and push it as one
     /// commit, then reconcile the dirty bit, BASE and the history from the result.
     pub(super) fn speleodb_upload(
@@ -881,6 +1002,11 @@ impl AppState {
             .map(|m| m.trim().to_owned())
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| "Updated in Stalagmight".to_owned());
+        // Refused before the attempt starts (S8): the client's own check answers
+        // with the error of an unreadable reply, which reads as "may have landed".
+        crate::speleodb::commit_message::check_commit_message(&commit_message).map_err(|e| {
+            dto_for_error(Endpoint::UploadStalx, &SpeleoDbError::Parse(e.to_string()))
+        })?;
 
         // [#216] Pre-push SDB → `.stalx` metadata fold. The project name is stored on
         // BOTH the server and the embedded `.stalx` (via the Project model), and SDB is
@@ -959,65 +1085,26 @@ impl AppState {
         // and stay on the server. So the digest goes now, in the save just below
         // (a crash during the upload cannot bring it back), and the landing
         // records the new one when the answer names the revision, or a 304 says
-        // BASE holds what went up. Until then the mark is taken at its word, as
-        // on any copy without a digest.
-        {
+        // BASE holds what went up. An attempt that certainly landed nothing puts it
+        // back (S8). Otherwise the mark is taken at its word, as on any copy
+        // without a digest.
+        let base_survey = {
             let _project = self.speleodb_push_project_guard(generation)?;
-            self.with_file(|file| {
-                let sync = &mut file.extras.local.speleodb;
-                sync.base_survey = None;
-                sync.base_survey_edit = None;
-            });
-        }
-
-        // A push first saves (plan 6.5): the local copy and the commit describe the
-        // same survey, and an unsaved survey is never uploaded without being on disk.
-        // The save's own refusal rides the error (review G-speleodb-8): a file open
-        // read-only says READ_ONLY_FILE, a file another program changed says
-        // EXTERNALLY_MODIFIED, so the user is not left with a bare "failed".
-        let saved = self.save_project_at_generation(None, Some(generation));
-        if !saved.success {
-            return Err(local_dto(SpeleoDbError::Io(format!(
-                "failed to flush project before push: {}",
-                saved
-                    .error
-                    .as_deref()
-                    .unwrap_or("the save did not complete")
-            ))));
-        }
-
-        // Then the push serializes from the in-memory project, its file state and its
-        // undo stack, all under ONE `project` acquisition, so the bytes, the undo
-        // policy and the history cutoff describe one instant. The policy is the open
-        // link's (the project's own undo mode, #303); the encoder backs it up with the
-        // link it writes.
-        let (snapshot, snapshot_newest, snapshot_revision, snapshot_dirty_seq) = {
-            let project = self.speleodb_push_project_guard(generation)?;
-            let snapshot_revision = self.current_revision();
-            let (mut extras, snapshot_dirty_seq) =
-                self.with_file(|file| (file.extras.clone(), file.dirty_seq));
-            let keep_undo = self
-                .undo_policy_for(self.speleo_link().as_ref())
-                .pushes_history();
-            let (history, newest) = {
-                let stack = self
-                    .undo_stack
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (stack.persisted(), stack.newest_stamp())
-            };
-            extras.history = history;
-            let survey = project
-                .as_ref()
-                .ok_or_else(|| local_dto(SpeleoDbError::SessionMoved))?;
-            let snapshot = push_snapshot(
-                survey,
-                &extras,
-                keep_undo,
-                client::SERVER_UPLOAD_LIMIT_BYTES,
-            )
-            .map_err(|e| dto_for_error(Endpoint::UploadStalx, &e))?;
-            (snapshot, newest, snapshot_revision, snapshot_dirty_seq)
+            self.speleodb_set_aside_base_survey()
+        };
+        let StagedUpload {
+            snapshot,
+            file: staged,
+            revision: snapshot_revision,
+            dirty_seq: snapshot_dirty_seq,
+            undo_cutoff,
+        } = match self.speleodb_stage_upload(dir, generation, push_floor) {
+            Ok(staged) => staged,
+            Err(refused) => {
+                // Nothing was sent, so nothing of it is on SpeleoDB (S8).
+                self.speleodb_put_back_base_survey(base_survey);
+                return Err(refused);
+            }
         };
         let undo_history_omitted = snapshot.undo_history_omitted;
         // Plan 12.1: only a version 2 body can be refused for being one.
@@ -1025,13 +1112,6 @@ impl AppState {
             crate::persistence::stalx_v2::sniff(&snapshot.bytes),
             crate::persistence::stalx_v2::Format::V2
         );
-        // [#303] The clear-on-push cutoff: every undo entry in the stack when the
-        // snapshot was taken is on the server now (or older than what fit), so it is
-        // the later of the stack's newest stamp at that instant and the push floor.
-        // An entry recorded afterwards stamps strictly above both, keeps its history,
-        // and rides the next push.
-        let undo_cutoff = snapshot_newest.map_or(push_floor, |newest| newest.max(push_floor));
-        let staged = write_push_snapshot(dir, &snapshot.bytes).map_err(local_dto)?;
 
         // R3: the BASE this upload sits on is the open link's NOW (an ancestry
         // adoption just before it moved it), and until the answer says what the
@@ -1079,6 +1159,7 @@ impl AppState {
                     undo_history_omitted,
                 };
                 let new_base = pushed.latest_commit.as_ref().map(|c| c.id.clone());
+                self.speleodb_note_work_confirmed(generation, project_id);
                 // R3: the answer names the revision this upload made, which is ours
                 // from now on (a status refresh that read BASE before this landing
                 // meets it). A 200 that names nothing leaves the upload unanswered,
@@ -1183,6 +1264,7 @@ impl AppState {
                     };
                     // Nothing new landed from this upload.
                     self.speleodb_note_upload_answered(generation, project_id, None);
+                    self.speleodb_note_work_confirmed(generation, project_id);
                     self.speleodb_heal_managed_type(
                         endpoint,
                         token,
@@ -1228,6 +1310,7 @@ impl AppState {
                         message,
                     ) {
                         self.speleodb_note_upload_answered(generation, project_id, None);
+                        self.speleodb_put_back_base_survey(base_survey);
                         tracing::warn!(
                             status,
                             detail = %message,
@@ -1245,34 +1328,51 @@ impl AppState {
                         ));
                     }
                 }
-                // Ambiguous (retried-then-exhausted 5xx, or a transport drop): we
-                // don't know whether it landed - stay dirty, recover via ancestry
-                // on the next attempt.
-                let ambiguous = match &e {
-                    SpeleoDbError::Status { status, .. } => {
-                        map_status(Endpoint::UploadStalx, *status) == SpeleoDbAction::StayDirty
+                match failed_upload(&e) {
+                    // Nothing of this attempt is on SpeleoDB, so nothing of it may
+                    // stay behind (S8): recorded as unanswered, it would let the
+                    // next push adopt another session's revision with the same
+                    // description as its own, and upload over it. Surfaced as the
+                    // plain failure it is; the copy stays dirty and locked.
+                    FailedUpload::LandedNothing => {
+                        self.speleodb_note_upload_answered(generation, project_id, None);
+                        self.speleodb_put_back_base_survey(base_survey);
+                        tracing::warn!(
+                            error = %e,
+                            project_id,
+                            purpose = "an upload that landed nothing leaves nothing to recover (S8)",
+                            "speleodb push: nothing was uploaded; staying dirty"
+                        );
+                        // An earlier upload may hold these changes, so "still only
+                        // on this computer" could be false: they stay unconfirmed
+                        // until SpeleoDB confirms the copy. A refusal is the
+                        // server's own reason and is always shown.
+                        if e.nothing_sent()
+                            && self.speleodb_work_may_have_landed(
+                                generation,
+                                project_id,
+                                &upload_base,
+                            )
+                        {
+                            return Ok(PushOutcome::Unconfirmed);
+                        }
                     }
-                    SpeleoDbError::Transport { .. } => true,
-                    _ => false,
-                };
-                if ambiguous {
-                    tracing::warn!(
-                        error = %e,
-                        purpose = "preserve un-pushed edits after an ambiguous push",
-                        "speleodb push: ambiguous result; staying dirty for ancestry recovery"
-                    );
-                    return Ok(PushOutcome::Unconfirmed);
-                }
-                // A hard rejection (403 fence, 4xx, parse): surface it. A status the
-                // server answered with (or a file refused before sending) landed
-                // nothing; anything else - a 200 whose body could not be read - may
-                // have, so the upload stays the unanswered one the next push may
-                // recover (R3).
-                if matches!(
-                    e,
-                    SpeleoDbError::Status { .. } | SpeleoDbError::UploadTooLarge { .. }
-                ) {
-                    self.speleodb_note_upload_answered(generation, project_id, None);
+                    // We don't know whether it landed - stay dirty, recover via
+                    // ancestry on the next attempt (#193). A 200 whose body could
+                    // not be read is one too, but is surfaced as the contract
+                    // mismatch it is.
+                    FailedUpload::Unknown => {
+                        self.speleodb_note_upload_unknown(generation, project_id, upload_base);
+                        tracing::warn!(
+                            error = %e,
+                            project_id,
+                            purpose = "preserve un-pushed edits after an ambiguous push",
+                            "speleodb push: ambiguous result; staying dirty for ancestry recovery"
+                        );
+                        if !matches!(e, SpeleoDbError::Parse(_)) {
+                            return Ok(PushOutcome::Unconfirmed);
+                        }
+                    }
                 }
                 Err(dto_for_error(Endpoint::UploadStalx, &e))
             }
