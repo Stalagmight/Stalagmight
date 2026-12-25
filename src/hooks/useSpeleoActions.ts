@@ -20,6 +20,7 @@ import {
 import { invokeIpc } from '../utils/ipc';
 import { openExitPrompt, type PendingExit } from '../utils/quit';
 import { speleoErrorAction, humanizeSpeleoError } from '../utils/speleoError';
+import { reportedHolder } from '../utils/speleoLockHolder';
 import { replacedRevisionsOf } from '../utils/speleoReplacedRevisions';
 import { applySpeleoTreeReplacement } from '../utils/speleoTreeReplacement';
 import { editingStoppedMessage, ownSpeleoRelease } from '../utils/speleoLockLost';
@@ -171,7 +172,11 @@ export function useSpeleoActions(): SpeleoActions {
   const stopEditingBeforeReload = useCallback((stopped: EditingStopped | undefined): void => {
     if (!stopped) return;
     useSpeleoStore.setState((state) => (state.link?.editState === 'editing'
-      ? { link: { ...state.link, editState: 'read-only' } }
+      ? { link: {
+        ...state.link,
+        editState: 'read-only',
+        ...reportedHolder(stopped.kind === 'held_by' ? stopped.email : null, state.session?.userEmail),
+      } }
       : {}));
   }, []);
 

@@ -1021,7 +1021,10 @@ lock:
 A matching address opens nothing: the project stays read-only, with no lock claim,
 until an acquire succeeds. When the session's address is learned after the holder,
 the store decides again. After a refusal that named this account or nobody, the app
-reads the status once, so the tab shows what SpeleoDB says now.
+reads the status once, so the tab shows what SpeleoDB says now. A status that did not
+hear from SpeleoDB (offline, a server error) is no answer: what was known about the
+holder stands, worded as last known while offline, and a server error never reads as
+"Ready for editing".
 
 ## Edit gate and lock claims
 

@@ -617,6 +617,57 @@ describe('speleoStore', () => {
       });
     });
 
+    // Pre-PR review: the status read right after a refusal fails as easily as the
+    // refusal's own holder read did, and an unread lock is not a free one.
+    describe('a status that did not hear from SpeleoDB', () => {
+      const unheard = (o: Partial<SpeleoLinkStatus> = {}) =>
+        status({ permission: null, lock_holder: null, remote_state: 'unknown', ...o });
+
+      it.each([
+        ['nobody was named', null, { lockHolder: null, lockedByOther: true }],
+        ['another account was', 'a@b', { lockHolder: 'a@b', lockedByOther: true }],
+        ['our own account was', 'me@x', { lockHolder: 'me@x', lockedByOther: false }],
+      ] as const)('keeps what a refusal said: %s', (_name, email, holder) => {
+        useSpeleoStore.setState({ session: { loggedIn: true, userEmail: 'me@x', endpoint: 'https://example.com' } });
+        useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email });
+        for (const reply of [unheard(), unheard({ server_error: { message: 'Synthetic 503' } as never })]) {
+          useSpeleoStore.getState().seedFromStatus(reply);
+          expect(useSpeleoStore.getState().link).toMatchObject({ ...holder, editState: 'read-only' });
+        }
+        // One that did hear says who holds it now.
+        useSpeleoStore.getState().seedFromStatus(status({ lock_holder: null }));
+        expect(useSpeleoStore.getState().link).toMatchObject({ lockHolder: null, lockedByOther: false });
+      });
+
+      it('claims no lock for a session it finds no longer editing', () => {
+        useSpeleoStore.setState({ session: { loggedIn: true, userEmail: 'me@x', endpoint: 'https://example.com' } });
+        useSpeleoStore.getState().applyStartEditing({ kind: 'editing' });
+        useSpeleoStore.getState().seedFromStatus(unheard());
+        expect(useSpeleoStore.getState().link).toMatchObject({ editState: 'read-only', lockHolder: null, lockedByOther: false });
+      });
+    });
+
+    it('a re-decided holder does not let through a status older than the refusal', async () => {
+      useSpeleoStore.getState().setSession({ logged_in: true, user_email: null, endpoint: 'https://example.com' } as never);
+      useProjectStore.setState({ project: { file_path: '/s3.stalx' } as never });
+      let answer!: (value: SpeleoLinkStatus) => void;
+      invokeIpcMock.mockReturnValueOnce(new Promise<SpeleoLinkStatus>((resolve) => { answer = resolve; }));
+      const refresh = useSpeleoStore.getState().refreshLinkStatus();
+      useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: 'me@x' });
+      useSpeleoStore.getState().setSession({ logged_in: true, user_email: 'me@x', endpoint: 'https://example.com' } as never);
+      answer(status({ edit_enabled: false, lock_holder: null }));
+      await refresh;
+      useProjectStore.setState({ project: null });
+      expect(useSpeleoStore.getState().link).toMatchObject({ lockHolder: 'me@x', lockedByOther: false });
+    });
+
+    it('a re-check that found the lock gone leaves no holder of ours behind', () => {
+      useSpeleoStore.setState({ session: { loggedIn: true, userEmail: 'me@x', endpoint: 'https://example.com' } });
+      useSpeleoStore.getState().applyStartEditing({ kind: 'editing' });
+      useSpeleoStore.getState().notifyReverifyDivergence();
+      expect(useSpeleoStore.getState().link).toMatchObject({ editState: 'read-only', lockHolder: null, lockedByOther: false });
+    });
+
     it('editing names this account as the holder, whoever was named before', () => {
       useSpeleoStore.setState({ session: { loggedIn: true, userEmail: 'me@x', endpoint: 'https://example.com' } });
       useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: 'a@b' });

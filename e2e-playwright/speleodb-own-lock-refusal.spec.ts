@@ -4,7 +4,8 @@
  * SpeleoDB's write lock is the account's, so a refusal can name the user's own
  * address. The read-only notice and the SpeleoDB tab must not present the user as
  * another editor, the project stays read-only, and Save Changes still asks for the
- * lock. Another account, or a refusal that names nobody, keeps Save local.
+ * lock. Another account keeps Save local, and so does a refusal that names nobody
+ * while no status could be read.
  *
  * Parallel-safe: all state is per-page (mocked IPC + `window.__E2E_TEST__` stores).
  */

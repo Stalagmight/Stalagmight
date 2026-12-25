@@ -125,15 +125,16 @@ export function syncEditDisabled(): void {
 
 /** The session's address is known only now (a status can answer before the first
     `speleodb_session` does): whose lock the link shows is decided again (#840 S3).
-    The re-decided link counts as a seed, not a local mutation, so a status reply
-    already on its way still lands. */
+    The re-decided link stands for the one it replaces, so a status reply already on
+    its way is judged as it would have been. */
 function holderForAccount(
   link: SpeleoLinkState | null,
   userEmail: string | null,
 ): { link?: SpeleoLinkState } {
   const next = link && withHolderFor(link, userEmail);
   if (!next || next === link) return {};
-  seededLinks.add(next);
+  redecidedLinks.set(next, link);
+  if (seededLinks.has(link)) seededLinks.add(next);
   return { link: next };
 }
 
@@ -746,6 +747,17 @@ export function unhandledHandoffKind(kind: never): Record<string, never> {
 /// mutator would have to remember to bump, and without retaining dead objects.
 const seededLinks = new WeakSet<SpeleoLinkState>();
 
+/** A link whose holder was decided again for a new session address -> the link it
+    replaced (`holderForAccount`). */
+const redecidedLinks = new WeakMap<SpeleoLinkState, SpeleoLinkState>();
+
+/** `current` is `requested`, or only re-decides whose lock it shows. */
+function standsFor(current: SpeleoLinkState | null, requested: SpeleoLinkState | null): boolean {
+  let link = current;
+  while (link && link !== requested) link = redecidedLinks.get(link) ?? null;
+  return link === requested && (link !== null || current === null);
+}
+
 /// Maps a link object synthesized by `syncEditDisabled()` back to the prior
 /// `'editing'` link so the follow-up `refreshLinkStatus()` still attributes lock
 /// loss to the user via `speleoLockLostMessage()`.
@@ -994,7 +1006,7 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
         if (get().sessionGeneration !== requestedGeneration) return;
         if ((useProjectStore.getState().project?.file_path ?? null) !== requestedPath) return;
         const current = get().link;
-        if (current !== requestedLink && !(current && seededLinks.has(current))) return;
+        if (!standsFor(current, requestedLink) && !(current && seededLinks.has(current))) return;
         // Issue order, not arrival order: an older reply must never overwrite a
         // newer one that already landed.
         if (seq < linkStatusApplied) return;
@@ -1250,8 +1262,12 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
         // last-known permission rather than blanking the gate on a transient miss.
         permission: s.permission ?? state.link?.permission ?? null,
         // Ownership is independent of edit readiness: our lock may still need
-        // reconciliation, or our permission may have changed.
-        ...reportedHolder(s.lock_holder, state.session?.userEmail),
+        // reconciliation, or our permission may have changed. A status that did not
+        // hear from SpeleoDB (no permission came back, and no refusal) says nothing
+        // about the lock: what a refusal or an earlier status said stands (#840 S3).
+        ...(s.permission === null && !s.access_denied && state.link?.editState === 'read-only'
+          ? { lockHolder: state.link.lockHolder, lockedByOther: state.link.lockedByOther }
+          : reportedHolder(s.lock_holder, state.session?.userEmail)),
         ...(editState === 'editing' ? { lockedByOther: false } : {}),
         hasUnpushedEdits: s.has_unpushed_edits,
         unwound: s.unwound,
@@ -1548,7 +1564,8 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
     set((state) => ({
       divergence: 'reverify',
       link: state.link
-        ? { ...state.link, editState: 'read-only', remoteState: 'conflict' }
+        // The re-check found the lock is not this account's.
+        ? { ...state.link, editState: 'read-only', ...NO_LOCK_HOLDER, remoteState: 'conflict' }
         : state.link,
     })),
 

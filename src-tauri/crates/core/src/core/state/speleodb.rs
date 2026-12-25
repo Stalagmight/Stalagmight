@@ -156,7 +156,7 @@ fn reverify_due(last_verify_at: Option<&str>, now: chrono::DateTime<chrono::Utc>
 pub(super) fn lock_held_by_me(holder: Option<&str>, me: Option<&str>) -> bool {
     let named = |email: &str| !email.trim().is_empty();
     matches!((holder, me), (Some(h), Some(m))
-        if named(h) && h.trim().eq_ignore_ascii_case(m.trim()))
+        if named(h) && h.trim().to_lowercase() == m.trim().to_lowercase())
 }
 
 /// Is this failure the local-edits refusal - i.e. does it say there is un-pushed

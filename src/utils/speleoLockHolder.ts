@@ -6,8 +6,9 @@ import type { SpeleoLinkState } from '../store/speleoStore';
  *
  * SpeleoDB's lock belongs to the account, and a refused Start Editing can name the
  * signed-in account itself: the lock another session of the account took, or one a
- * crashed session left. Every writer of `lockHolder` / `lockedByOther` goes through
- * here, so no path can store the user's own address as a competing editor. That
+ * crashed session left. Every holder SpeleoDB names is stored through here (the
+ * other writers only clear it, or store this account's own acquired lock), so no
+ * path can store the user's own address as a competing editor. That
  * flag closes the routes that would take the lock again (Save Changes), and the
  * SpeleoDB tab reads it as "Currently being edited by <you>".
  *

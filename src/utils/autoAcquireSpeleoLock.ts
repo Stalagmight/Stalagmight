@@ -119,6 +119,11 @@ export async function autoAcquireSpeleoLock(path: string, current: () => boolean
       }, true);
       if (!reconciled) return;
     }
+    // A cold start can get here before the session's address is known, and the
+    // notice's words depend on it.
+    if (result.kind === 'locked_by' && !useSpeleoStore.getState().session) {
+      await useSpeleoStore.getState().refreshSession();
+    }
     if (!stillCurrent()) return;
     useSpeleoStore.getState().applyStartEditing(result);
     if (result.kind === 'editing' || result.kind === 'fast_forwarded') {

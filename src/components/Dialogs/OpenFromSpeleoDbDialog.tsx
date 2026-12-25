@@ -76,7 +76,7 @@ export default function OpenFromSpeleoDbDialog() {
     () => projects.filter((p) => emailsMatch(p.lock_holder, session?.userEmail)).map((p) => p.id),
     [projects, session?.userEmail],
   );
-  const { states: localStates } = useSpeleoLocalStates(ownLockIds);
+  const { states: localStates, reload: reloadLocalStates } = useSpeleoLocalStates(ownLockIds);
   const lockOf = (p: SpeleoProjectSummary) => resolveSpeleoLock(
     { is_remote: true, speleodb_project_id: p.id },
     { [p.id]: p.lock_holder },
@@ -164,6 +164,7 @@ export default function OpenFromSpeleoDbDialog() {
   }, [projects, filter]);
 
   const handleRefresh = async () => {
+    reloadLocalStates();
     const issued = ++request.current;
     const current = () => issued === request.current && useSpeleoStore.getState().sessionGeneration === sessionGeneration;
     setBusy(true);
