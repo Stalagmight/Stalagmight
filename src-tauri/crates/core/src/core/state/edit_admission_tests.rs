@@ -365,7 +365,10 @@ fn every_entry_starts_one_check_per_interval() {
         // More edits, while the check is out and after it answered.
         call(state);
         state.undo();
-        wait_for_reverify(state);
+        // A quick answer was collected by one of those already.
+        if is_pending(state) {
+            wait_for_reverify(state);
+        }
         let refusal = call(state);
         assert!(
             !code_is(refusal.as_ref(), EDIT_REVERIFY_DIVERGED_CODE)
