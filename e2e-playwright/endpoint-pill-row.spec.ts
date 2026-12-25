@@ -81,10 +81,8 @@ test('a long name never makes an endpoint pill two lines high', async ({ page })
   };
   await checkRow(`station-${lineId}-2-link`);
 
-  // Only the cut-off name is in a tooltip.
-  await last.hover();
+  // Only the cut-off name is in a tooltip, and before any hover (WebKitGTK reads it as the pointer enters).
   await expect(last).toHaveAttribute('title', LONG);
-  await first.hover();
   await expect(first).not.toHaveAttribute('title');
 
   // Shot details: End station and the line row, the same layout.
@@ -92,7 +90,6 @@ test('a long name never makes an endpoint pill two lines high', async ({ page })
   await expect(last).toBeVisible();
   await checkRow(`station-${lineId}-2-link`);
   await checkRow(`line-${lineId}-link`);
-  await panel.getByTestId(`line-${lineId}-link`).hover();
   await expect(panel.getByTestId(`line-${lineId}-link`)).toHaveAttribute('title', LONG_LINE);
 
   // Below Full highlighting the link is plain text: it stays inside the panel.

@@ -14,7 +14,7 @@
  *   when user moves mouse away but keeps element focused).
  */
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import i18n from '../../i18n';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { useUIStore } from '../../store/uiStore';
@@ -187,8 +187,8 @@ export function DetailLink({
 }: DetailLinkProps) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const mouseDownRef = useRef(false);
-  // Whether the pill's name is cut off with an ellipsis, measured on hover:
-  // the tooltip then starts with the whole name.
+  // Whether the pill's name is cut off with an ellipsis: the tooltip then
+  // starts with the whole name.
   const [nameCutOff, setNameCutOff] = useState(false);
   const computedTestId = testId ?? generateTestId(type, target);
 
@@ -239,8 +239,6 @@ export function DetailLink({
   }, [spokenText, onSelect, onAnnounce, isMissing, onHoverEnd]);
 
   const handleMouseEnter = useCallback(() => {
-    const name = buttonRef.current?.querySelector('.sh-lpill-main');
-    setNameCutOff(name ? name.scrollWidth > name.clientWidth : false);
     if (isMissing || !onHoverStart) return;
     onHoverStart();
   }, [isMissing, onHoverStart]);
@@ -271,6 +269,18 @@ export function DetailLink({
     if (isMissing || !onHoverEnd) return;
     onHoverEnd();
   }, [isMissing, onHoverEnd]);
+
+  // Measured whenever the name or its room changes, not on hover: WebKitGTK
+  // reads the tooltip as the pointer enters, before a hover handler's update.
+  const mainText = pillLabel ?? displayText;
+  const measuresName = showPill && type !== 'shot' && !isMissing;
+  useEffect(() => {
+    const name = measuresName ? buttonRef.current?.querySelector('.sh-lpill-main') : null;
+    if (!name || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => setNameCutOff(name.scrollWidth > name.clientWidth));
+    observer.observe(name);
+    return () => observer.disconnect();
+  }, [measuresName, mainText]);
 
   // Build class list conditionally to avoid conflicting Tailwind utilities
   const focusClasses = 'focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset';
@@ -324,10 +334,9 @@ export function DetailLink({
   // The station pill's context names the line the station belongs to.
   const context = type === 'line' ? null : pillContext && ownerName !== null && type === 'station' ? ownerName : pillContext;
 
-  const mainText = pillLabel ?? displayText;
   const pillTitle =
     [
-      nameCutOff && type !== 'shot' ? mainText : undefined,
+      nameCutOff && measuresName ? mainText : undefined,
       endTitleOf(ownerName !== null ? { line: ownerName } : null, loopEnd),
     ]
       .filter(Boolean)
