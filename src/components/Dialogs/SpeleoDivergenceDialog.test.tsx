@@ -21,6 +21,8 @@ vi.mock('../../utils/ipc', () => ({
 import SpeleoDivergenceDialog from './SpeleoDivergenceDialog';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useUIStore } from '../../store/uiStore';
+import { useProjectStore } from '../../store/projectStore';
+import { openDivergencePrompt } from '../../utils/divergencePrompt';
 
 beforeEach(() => {
   invokeIpcMock.mockReset();
@@ -68,6 +70,24 @@ describe('SpeleoDivergenceDialog', () => {
     const lock = screen.getByTestId('speleodb-take-remote-lock');
     expect(lock).toHaveTextContent('write lock is left as it is');
     expect(lock).toHaveTextContent('read-only');
+  });
+
+  // #840 S9: any editing action can now be the one that hears of the lost lock.
+  it('says the lock is gone and the change was not made after a refused edit', () => {
+    useSpeleoStore.setState({ divergence: 'reverify' });
+    render(<SpeleoDivergenceDialog />);
+    const said = screen.getByTestId('speleodb-divergence-description');
+    expect(said).toHaveTextContent('write lock on this project is no longer yours');
+    expect(said).toHaveTextContent('your last change was not made');
+  });
+
+  it('gives the refused work back when the prompt is closed', async () => {
+    useSpeleoStore.setState({ divergence: 'reverify' });
+    useProjectStore.setState({ project: { created_at: 'p1' } as never });
+    openDivergencePrompt({ dialog: 'import', data: { typed: 1 } });
+    render(<SpeleoDivergenceDialog />);
+    await userEvent.click(screen.getByTestId('speleodb-divergence-cancel'));
+    expect(useUIStore.getState()).toMatchObject({ activeDialog: 'import', dialogData: { typed: 1 } });
   });
 
   it('still routes an editing session to the upload dialog', async () => {

@@ -67,6 +67,9 @@ import {
 } from '../../utils/segmentContext';
 import { lineColorPalette } from '../../utils/colors';
 import { debugLog } from '../../utils/debugLog';
+import { openDivergencePrompt } from '../../utils/divergencePrompt';
+import { editRefusalNotice } from '../../utils/editErrors';
+import { claimWizardRefusal } from '../../utils/saveFeedback';
 import { useUIStore, type PlacementResult } from '../../store/uiStore';
 import { setSource, trackDialogComplete } from '../../utils/telemetry';
 import {
@@ -1104,6 +1107,13 @@ export default function DmpNewImportDialog({
   const importProjectKeyRef = useRef<string | null>(
     saved?.projectKey ?? useProjectStore.getState().project?.created_at ?? null
   );
+  /** A failed `import_lines` in words, a lost write lock or read-only project
+      settled with the stores on the way (these calls bypass `executeCommand`). */
+  const importRefusalLine = useCallback((error: string | null | undefined): string | null =>
+    claimWizardRefusal(
+      error,
+      projectSwitched(importProjectKeyRef.current, useProjectStore.getState().project?.created_at ?? null),
+    ) ?? error ?? null, []);
   // Accumulate the import_receipt from each import_lines call (early/segment/
   // late/pending) into one #391 summary for the whole wizard run, keyed by
   // constant file-level provenance (source label/name/total lines) spread
@@ -2033,7 +2043,7 @@ export default function DmpNewImportDialog({
           }, { purpose: 'import reachable lines (early import)' });
 
           if (!result.success) {
-            setError(result.error ?? 'Import failed');
+            setError(importRefusalLine(result.error) ?? 'Import failed');
             return;
           }
 
@@ -2137,7 +2147,7 @@ export default function DmpNewImportDialog({
         }
 
         if (!result.success) {
-          setError(result.error ?? 'Failed to import zero datum line');
+          setError(editRefusalNotice(result.error) ?? result.error ?? 'Failed to import zero datum line');
           return;
         }
 
@@ -2387,7 +2397,7 @@ export default function DmpNewImportDialog({
           }, { purpose: 'import remaining lines (late import)' });
 
           if (!result.success) {
-            setError(result.error ?? 'Late import failed');
+            setError(importRefusalLine(result.error) ?? 'Late import failed');
             return;
           }
 
@@ -3233,7 +3243,7 @@ export default function DmpNewImportDialog({
       }, { purpose: 'import placed segment lines' });
 
       if (!result.success) {
-        setError(result.error ?? 'Segment import failed');
+        setError(importRefusalLine(result.error) ?? 'Segment import failed');
         return false;
       }
 
@@ -3321,17 +3331,19 @@ export default function DmpNewImportDialog({
       projectKey: importProjectKeyRef.current,
     });
 
+    const placementDialogData = (...state: Parameters<typeof buildSavedState>) => ({
+      ...reopenData,
+      autoStartManualPlacement: false,
+      savedManualPlacingState: buildSavedState(...state),
+    });
+
     const openPlacementDialog = (
       queue: number[][],
       anchor: { lineIndex: number; stationIndex: number },
       directPlacements: DirectPlacement[],
     ) => {
       setSource('dialog');
-      openDialog('dmp-import-new', {
-        ...reopenData,
-        autoStartManualPlacement: false,
-        savedManualPlacingState: buildSavedState(queue, anchor, directPlacements),
-      });
+      openDialog('dmp-import-new', placementDialogData(queue, anchor, directPlacements));
     };
 
     const startSegmentPlacement = (
@@ -3394,6 +3406,11 @@ export default function DmpNewImportDialog({
               setIsImporting(false);
             }
             if (!segmentImported) {
+              if (useSpeleoStore.getState().divergence === 'reverify') {
+                // The write lock is gone: SpeleoDB's prompt first, then this step.
+                openDivergencePrompt({ dialog: 'dmp-import-new', data: placementDialogData(queue, anchor, directPlacements) });
+                return;
+              }
               openPlacementDialog(queue, anchor, directPlacements);
               return;
             }
@@ -3600,7 +3617,7 @@ export default function DmpNewImportDialog({
             : []),
         ]);
         if (!result.success) {
-          setError(result.error ?? t('dialogs.dmpNewImport.removeImportedFailed'));
+          setError(editRefusalNotice(result.error) ?? result.error ?? t('dialogs.dmpNewImport.removeImportedFailed'));
           return false;
         }
 
