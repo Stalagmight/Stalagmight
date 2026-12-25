@@ -31,7 +31,13 @@ fi
 echo "Testing $1 packages: ${selected[*]}"
 
 # The live test runs separately with credentials on pushes only.
-args=("${exclude[@]}" -- --skip speleodb::client::tests::live_used_api_calls_with_email_and_token)
+args=("${exclude[@]}")
+if [[ "$1" == core ]]; then
+  # The app normally enables this dev-dependency feature. Without it
+  # rustdoc skips the ConfigHandoff example in the core-only run.
+  args+=(--features stalagmight-core/test-support)
+fi
+args+=(-- --skip speleodb::client::tests::live_used_api_calls_with_email_and_token)
 if [[ "${RUNNER_OS:-}" == Windows ]]; then
   exec pwsh -NoProfile -File ./scripts/test.ps1 "${args[@]}"
 fi
