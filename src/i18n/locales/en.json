@@ -4086,7 +4086,7 @@
       "invalidAddress": "{{endpoint}} is not a server address Stalagmight can use. Enter the full address, starting with https:// (or http:// for a server on your own network)."
     },
     "banner": {
-      "pushUnconfirmed": "The upload could not be confirmed. Your changes are kept - click Done again to retry.",
+      "pushUnconfirmed": "The upload could not be confirmed, so it may or may not have reached SpeleoDB. Your changes are kept on this computer. Use Save Changes to try again.",
       "pushFailed": "Your changes were NOT uploaded and are still only on this computer. {{message}}",
       "retryPush": "Retry upload",
       "startEditingToRetry": "Start editing to upload",

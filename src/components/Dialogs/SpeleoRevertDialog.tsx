@@ -209,7 +209,7 @@ export default function SpeleoRevertDialog() {
         // bit on that arm expressly so a retry can recover by ancestry - a landed
         // commit is then adopted, a lost one re-uploaded. Re-issuing the upload is
         // therefore the whole recovery, and it is what every other surface offers for
-        // this state ("click Done again to retry"). The composite is never the right
+        // this state ("Use Save Changes to try again"). The composite is never the right
         // answer here: it would replace a tree that is already correct, and take the
         // one route - the acquire's reconcile - with no way to recognise our own
         // landed commit.
