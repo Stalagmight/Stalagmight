@@ -17,6 +17,7 @@ import {
   providerHost,
   sendsKeyInClear,
   tileRevision,
+  uniqueProviderName,
 } from '../mapProviders';
 import { resolveSatelliteImagery } from '../../hooks/useSatelliteImagery';
 import type { CustomTileProviderConfig, ImageryPresetInfo, TileProviderInfo } from '../../types/tile';
@@ -90,6 +91,16 @@ describe('customProviderProblem', () => {
 });
 
 describe('helpers', () => {
+  it('names a provider apart from the ones already in the dropdown', () => {
+    expect(uniqueProviderName('TomTom Satellite (your key)', ['TomTom Satellite'])).toBe('TomTom Satellite (your key)');
+    expect(uniqueProviderName('TomTom Satellite (your key)', ['tomtom satellite (YOUR KEY) '])).toBe(
+      'TomTom Satellite (your key) 2',
+    );
+    expect(
+      uniqueProviderName('Esri World Imagery (your key)', ['Esri World Imagery (your key)', 'Esri World Imagery (your key) 2']),
+    ).toBe('Esri World Imagery (your key) 3');
+  });
+
   it('shows the host, never the path or query (where keys live)', () => {
     expect(providerHost('https://tiles.example.com/{z}/{x}/{y}?key={api_key}')).toBe('tiles.example.com');
     expect(providerHost('not a url')).toBe('');

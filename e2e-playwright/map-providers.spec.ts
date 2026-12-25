@@ -70,11 +70,13 @@ test.describe('Imagery providers', () => {
     await selectDropdownOption(page, 'select-satellite-provider', 'tomtom');
     const builtin = page.getByTestId('map-provider-panel-tomtom');
     await expect(builtin.getByTestId('map-provider-unavailable')).toContainText('no TomTom key');
-    await expect(builtin.getByTestId('map-provider-cache-policy')).toContainText("only for as long as each tile's response says");
+    await expect(builtin.getByTestId('map-provider-cache-policy')).toContainText("until each tile's response says it expires");
     await builtin.getByTestId('map-provider-add-own-key').click();
 
     const panel = page.locator('[data-testid^="map-provider-panel-custom-"]');
     await expect(panel.getByTestId('map-provider-panel-kind')).toHaveText('TomTom, with your own key');
+    // Named apart from the built-in TomTom Satellite, which stays in the dropdown.
+    await expect(page.getByTestId('select-satellite-provider')).toContainText('TomTom Satellite (your key)');
     await expect(panel.getByTestId('map-provider-preset-endpoint')).toContainText('api.tomtom.com');
     await expect(panel.getByTestId('map-provider-url')).toHaveCount(0);
     await expect(panel.getByTestId('map-provider-test')).toBeDisabled();

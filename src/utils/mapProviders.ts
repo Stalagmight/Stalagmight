@@ -154,6 +154,20 @@ export function presetProvider(preset: ImageryPresetInfo, id: string): CustomTil
 }
 
 /**
+ * `base`, or `base 2`, `base 3`, ... when a provider in the dropdown already
+ * goes by it: two rows reading "TomTom Satellite" give no way to tell which
+ * one is selected.
+ */
+export function uniqueProviderName(base: string, taken: Iterable<string>): string {
+  const names = new Set(Array.from(taken, (name) => name.trim().toLowerCase()));
+  if (!names.has(base.trim().toLowerCase())) return base;
+  for (let n = 2; ; n++) {
+    const name = `${base} ${n}`;
+    if (!names.has(name.toLowerCase())) return name;
+  }
+}
+
+/**
  * The most days `entry`'s tiles may be kept, and whether they go as soon as
  * their response's `max-age` does. Mirrors `CustomTileProviderConfig::cache_limit`.
  * `null` for a preset while the presets are not known yet: guessing the

@@ -17,6 +17,7 @@ import {
   MAX_CUSTOM_PROVIDERS,
   newCustomProviderId,
   presetProvider,
+  uniqueProviderName,
 } from '../../../utils/mapProviders';
 import type { CustomTileProviderConfig, ImageryPresetInfo, TileProviderInfo } from '../../../types/tile';
 
@@ -78,7 +79,14 @@ export function ImageryProviders({
     setMap({ custom_providers: [...custom, entry], satellite_provider: entry.id });
     setAdding(false);
   };
-  const addPreset = (preset: ImageryPresetInfo) => add(presetProvider(preset, newCustomProviderId(custom)));
+  // Named apart from the built-in it shares a service with, and from the
+  // user's other entries, so the closed dropdown says which one is in use.
+  const addPreset = (preset: ImageryPresetInfo) => {
+    const entry = presetProvider(preset, newCustomProviderId(custom));
+    const taken = [...(builtins ?? []).map((p) => p.display_label), ...custom.map((p) => p.name)];
+    const name = t('settings.map.providers.addDialog.entryName', { name: entry.name });
+    add({ ...entry, name: uniqueProviderName(name, taken) });
+  };
   const pick = (choice: ProviderChoice) =>
     choice.kind === 'preset' ? addPreset(choice.preset) : add(blankCustomProvider(newCustomProviderId(custom)));
 

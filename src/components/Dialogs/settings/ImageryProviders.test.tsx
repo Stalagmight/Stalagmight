@@ -169,6 +169,8 @@ describe('ImageryProviders', () => {
     fireEvent.click(await within(panel).findByTestId('map-provider-add-own-key'));
     const added = lastProvider();
     expect(added.preset).toBe('tomtom');
+    // Not "TomTom Satellite", which the built-in above it in the dropdown is called.
+    expect(added.name).toBe('TomTom Satellite (your key)');
     expect(added.id).toMatch(/^custom-[0-9a-f]{8}$/);
     expect(latest.map.satellite_provider).toBe(added.id);
     expect(screen.getByTestId(`map-provider-panel-${added.id}`)).toHaveTextContent('TomTom, with your own key');
@@ -192,6 +194,18 @@ describe('ImageryProviders', () => {
     expect(lastProvider().api_key).toBe('<your_api_key_here>');
     fireEvent.click(screen.getByTestId('map-provider-key-link'));
     expect(openUrl).toHaveBeenCalledWith('https://esri.example.invalid/keys');
+  });
+
+  it('names a second entry for the same service apart from the first', async () => {
+    renderProviders();
+    for (let i = 0; i < 2; i++) {
+      await choose(ADD_PROVIDER_OPTION);
+      fireEvent.click(await screen.findByTestId('map-provider-preset-esri'));
+    }
+    expect(latest.map.custom_providers.map((p) => p.name)).toEqual([
+      'Esri Satellite (your key)',
+      'Esri Satellite (your key) 2',
+    ]);
   });
 
   it('adds a custom endpoint with the full form', async () => {

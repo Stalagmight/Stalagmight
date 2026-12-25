@@ -994,13 +994,13 @@
           "globalOff": "The tile cache is off for every provider (Settings > Cache).",
           "disabled": "Tiles from this provider are not cached: each one is downloaded every time it is shown.",
           "builtinDays": "Tiles are kept for up to {{days}} days, the longest {{service}} allows, so the imagery is downloaded as rarely as possible.",
-          "builtinHeaders": "Tiles are kept as long as {{service}} allows, which is only for as long as each tile's response says, so the imagery is downloaded as rarely as possible.",
+          "builtinHeaders": "Tiles are kept as long as {{service}} allows: until each tile's response says it expires, so the imagery is downloaded as rarely as possible.",
           "presetDays": "{{service}} allows tiles to be kept for up to {{days}} days. You can keep them for less.",
-          "presetHeaders": "{{service}} allows a tile to be kept only for as long as its response says, so tiles are dropped then even if this is longer. You can keep them for less.",
+          "presetHeaders": "{{service}} allows a tile to be kept only until its response says it expires, so a tile can go sooner than the days below. You can keep tiles for less.",
           "endpoint": "Keep tiles for no longer than the provider's terms allow. A tile is also only stored if its response allows it, and never for longer than it says.",
           "terms": "{{service}} terms",
           "days": {
-            "label": "Keep tiles for",
+            "label": "Keep tiles for at most",
             "aria": "Days to keep tiles",
             "unit": "days (1 to {{max}})"
           },
@@ -1015,7 +1015,8 @@
           "intro": "Use a service you have an account with, with your own key, or any XYZ tile service you are allowed to use.",
           "presetHelp": "With your own {{service}} key",
           "custom": "Custom endpoint",
-          "customHelp": "Any XYZ tile URL, such as imagery your organisation licenses"
+          "customHelp": "Any XYZ tile URL, such as imagery your organisation licenses",
+          "entryName": "{{name}} (your key)"
         },
         "editor": {
           "name": {
