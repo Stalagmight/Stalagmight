@@ -909,9 +909,10 @@ export default function DmpNewImportDialog({
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [showBackConfirm, setShowBackConfirm] = useState(false);
   // Reopened after a refused import: why, which no instance on screen could say.
-  const [error, setError] = useState<string | null>(
+  const [refusedBefore] = useState(
     () => (useUIStore.getState().dialogData as { refusalNotice?: string }).refusalNotice ?? null,
   );
+  const [error, setError] = useState<string | null>(refusedBefore);
   // F8: registers this dialog's footer height with the toast stack for as long
   // as the footer is mounted, so a lingering toast (e.g. the manual-placement
   // hint, which fires just before this dialog closes and can still be on
@@ -3863,6 +3864,11 @@ export default function DmpNewImportDialog({
               · {t('dialogs.dmpNewImport.skipped', { count: skippedCount })}
             </span>
           )}
+          {/* Up here, not with the errors at the end of the scrolled form: the
+              user did nothing in this instance that would send them looking. */}
+          {refusedBefore && error === refusedBefore && (
+            <p className="mt-1 text-error" data-testid="wizard-refused-before">{refusedBefore}</p>
+          )}
         </div>
 
         {/* Body: side-by-side when showing suggestion, centered otherwise */}
@@ -3999,7 +4005,7 @@ export default function DmpNewImportDialog({
               </div>
 
               {/* Error */}
-              {error && (
+              {error && error !== refusedBefore && (
                 <div className="text-sm text-error" data-testid="wizard-error">
                   {error}
                 </div>
@@ -4191,7 +4197,7 @@ export default function DmpNewImportDialog({
               )}
 
               {/* Error */}
-              {error && (
+              {error && error !== refusedBefore && (
                 <div className="text-sm text-error" data-testid="wizard-error">
                   {error}
                 </div>

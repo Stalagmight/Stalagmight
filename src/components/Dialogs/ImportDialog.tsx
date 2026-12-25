@@ -434,8 +434,10 @@ export default function ImportDialog() {
 
   const submit = useMemo(() => summarizeSubmit(drafts), [drafts]);
   const submitAllowed = canSubmit(submit) && !editingBlocked && nameError === null;
+  const refusal = submitError && !isLineNameRefusal(submitError) ? submitError : null;
   const blocker = editingBlocked
-    ? t('newSection.readOnly')
+    // Reopened over a lost write lock: that is why, not the mode.
+    ? refusal ?? t('newSection.readOnly')
     : submit.incompleteRows.length > 0
       ? t('newSection.incomplete', {
           count: submit.incompleteRows.length,
@@ -443,9 +445,7 @@ export default function ImportDialog() {
         })
       : submit.completeCount === 0
         ? t('newSection.empty')
-        : submitError && !isLineNameRefusal(submitError)
-          ? submitError
-          : '';
+        : refusal ?? '';
 
   const handleSubmit = () => {
     if (!submitAllowed) return;

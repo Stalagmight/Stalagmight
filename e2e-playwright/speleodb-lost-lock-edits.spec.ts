@@ -126,4 +126,5 @@ test('a typed line survives cancelling the prompt, saying why it was not created
   await page.getByTestId('speleodb-divergence-cancel').click();
   await expect(page.locator('input[value="Typed passage"]')).toBeVisible();
   await expect(page.getByTestId('import-line-create')).toBeDisabled();
+  await expect(page.getByTestId('import-line-blocker')).toContainText('no longer yours on SpeleoDB');
 });
