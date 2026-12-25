@@ -1048,6 +1048,9 @@ fn an_original_restored_and_saved_again_is_kept_once() {
 /// kept beside the first: only a copy with the same bytes is skipped.
 #[test]
 fn a_different_original_is_kept_beside_the_first() {
+    // This test writes its own legacy files, bypassing Original::build's
+    // setup of the backup directory. It must also pass in a fresh process.
+    crate::app_dirs::init_for_test();
     let _config = isolated_config();
     let dir = TempDir::new().unwrap();
     let stem = unique_stem("different-again");
