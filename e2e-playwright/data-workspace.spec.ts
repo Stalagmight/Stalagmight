@@ -240,6 +240,16 @@ test('Data gutter Delete confirms a zero-length shot and Cancel preserves its fi
     shots: [shot(45, 0, 0, 0, { comment: 'Check zero' }), shot(45, 0.001, 0, 0)],
   }]);
   const [main] = await lineIds(page);
+  // The generic preview demonstrates a junction and a closure. This line has neither.
+  await page.evaluate((lineId) => {
+    const win = window as unknown as { __MOCK_IPC_OVERRIDES__?: Record<string, unknown> };
+    const overrides = (win.__MOCK_IPC_OVERRIDES__ ??= {});
+    overrides.preview_delete_shot = {
+      removed_station: { line_id: lineId, station_index: 0 },
+      removed_merges: [], removed_closures: [], closure_to_merge: [],
+      shift_blocked: false, shift_blocked_reasons: [], split_closure_to_merge: [], split_max_move_m: 0,
+    };
+  }, main);
   await enterData(page);
   const row = page.getByTestId(`data-row-sh-${main}-1`);
   const dialog = page.getByTestId('confirm-dialog');
