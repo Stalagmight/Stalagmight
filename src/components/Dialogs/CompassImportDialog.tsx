@@ -342,6 +342,7 @@ export default function CompassImportDialog({ compassFile, filePath }: CompassIm
             type="checkbox"
             checked={applyCorrections}
             onChange={(e) => setApplyCorrections(e.target.checked)}
+            disabled={isImporting}
             data-testid="compass-apply-corrections"
           />
           {t('dialogs.compassImport.options.applyCorrections')}
@@ -351,6 +352,7 @@ export default function CompassImportDialog({ compassFile, filePath }: CompassIm
             type="checkbox"
             checked={commentsOnStations}
             onChange={(e) => setCommentsOnStations(e.target.checked)}
+            disabled={isImporting}
             data-testid="compass-comments-on-stations"
           />
           {t('dialogs.compassImport.options.commentsOnStations')}
@@ -360,6 +362,7 @@ export default function CompassImportDialog({ compassFile, filePath }: CompassIm
             type="checkbox"
             checked={includeExcluded}
             onChange={(e) => setIncludeExcluded(e.target.checked)}
+            disabled={isImporting}
             data-testid="compass-include-excluded"
           />
           {t('dialogs.compassImport.options.includeExcluded')}

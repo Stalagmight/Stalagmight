@@ -342,6 +342,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
                       type="checkbox"
                       checked={allSelected}
                       onChange={toggleAll}
+                      disabled={isImporting}
                       aria-label={t('dialogs.wallsImport.selectAllLabel')}
                       data-testid="walls-select-all"
                     />
@@ -361,6 +362,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
                           type="checkbox"
                           checked={selectedSurveys.has(i)}
                           onChange={() => toggleSurvey(i)}
+                          disabled={isImporting}
                           aria-label={t('dialogs.wallsImport.importSurveyLabel', {
                             name: survey.title || survey.name,
                           })}
@@ -401,6 +403,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
             type="checkbox"
             checked={commentsOnStations}
             onChange={(e) => setCommentsOnStations(e.target.checked)}
+            disabled={isImporting}
             data-testid="walls-comments-on-stations"
           />
           {t('dialogs.wallsImport.options.commentsOnStations')}
@@ -410,6 +413,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
             type="checkbox"
             checked={includeSplays}
             onChange={(e) => setIncludeSplays(e.target.checked)}
+            disabled={isImporting}
             data-testid="walls-include-splays"
           />
           {t('dialogs.wallsImport.options.includeSplays')}
