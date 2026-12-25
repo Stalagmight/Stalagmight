@@ -266,15 +266,18 @@ describe('a release this session starts is never "Editing stopped"', () => {
       // Counted as failed at the bound: the dialog offers Try again.
       expect((await pending).map((p) => p.summary.id)).toEqual(['p1']);
       // A refresh while the release is still running...
+      const replies: Array<(status: SpeleoLinkStatus) => void> = [];
       routes.speleodb_link_status = () => {
         statusCalls += 1;
-        return new Promise<SpeleoLinkStatus>((resolve) => { answerStatus = resolve; });
+        return new Promise<SpeleoLinkStatus>((resolve) => { replies.push(resolve); });
       };
       const during = useSpeleoStore.getState().refreshLinkStatus();
-      // ...and the release lands late; the refresh's reply comes after it.
+      // ...and the release lands late; the refresh's reply comes after it. With no
+      // sign-out left to show it, the landing reads the link again itself.
       land();
       await vi.advanceTimersByTimeAsync(0);
-      answerStatus?.(RELEASED);
+      expect(replies).toHaveLength(2);
+      for (const reply of replies) reply(RELEASED);
       await during;
       expect(notice()).toBeNull();
       // And a refresh after it has no edit session to lose.

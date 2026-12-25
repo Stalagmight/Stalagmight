@@ -8,8 +8,14 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ confirm: nativeConfirm }));
 
 import ExitConfirmDialog from './ExitConfirmDialog';
 import { askExitChoice, askExitConfirm, useExitConfirm } from '../../utils/exitConfirm';
-import { protectAccountTransition } from '../../utils/protectAccountTransition';
+import { askAccountTransition } from '../../utils/protectAccountTransition';
 import { useProjectStore } from '../../store/projectStore';
+
+/** The question, then both halves of its answer, as an account change runs them. */
+const protectAccountTransition = async (): Promise<boolean> => {
+  const answer = await askAccountTransition();
+  return !!answer && await answer.prepare() && (await answer.finish()).ok;
+};
 
 const ask = () => askExitConfirm({
   title: 'Close Stalagmight?', message: 'Import is in progress.', confirmLabel: 'Discard and close', cancelLabel: 'Cancel',
@@ -48,7 +54,7 @@ describe('ExitConfirmDialog', () => {
   });
 });
 
-describe('protectAccountTransition', () => {
+describe('askAccountTransition', () => {
   it('asks the in-app question, never the native one', async () => {
     // A project with unsaved edits and no file of its own (so no Save choice).
     useProjectStore.setState({ project: { name: 'Synthetic cave', file_path: null } as never, isDirty: true });

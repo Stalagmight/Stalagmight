@@ -22,7 +22,8 @@
  *     be the lock Stalagmight on another computer with this account is editing
  *     under, or one a session that did not exit cleanly left (sdbdemo2 issue 5).
  *     The dialog says so in the held-lock prompt's words and offers "Release
- *     anyway" per project; Disconnect leaves it held. A lock this computer can
+ *     anyway" per project, carried out with the rest once the sign-out goes ahead;
+ *     otherwise Disconnect leaves it held. A lock this computer can
  *     positively not have taken (`lockNotTakenHere`: no claim, no copy, no recent
  *     file) strands nothing of this computer's and is left alone without a word
  *     (demo item 1).
@@ -37,10 +38,15 @@
  * has not moved, and a divergence offers "Open my local copy".
  *
  * There is deliberately no "keep the lock" here: a lock kept across a sign-out is
- * exactly a stranded lock. Nothing to do -> sign out directly, as before. The
- * releases run last, off the main thread and time-bounded; if any fails the user
- * is told and chooses "Try again" or "Disconnect anyway" (the locks then stay
- * held until they sign in again and release them).
+ * exactly a stranded lock. Nothing to do -> sign out directly, as before.
+ *
+ * The dialog COLLECTS the answer; nothing is uploaded, released or discarded until
+ * the last question that offers Cancel has been answered (#840 S5). The caller's
+ * {@link CommitSignOut} asks what is left, and only its `true` starts the work.
+ * The releases run off the main thread and time-bounded; if any fails the user is
+ * told what was already handed back, and chooses "Try again" (only what is left),
+ * "Disconnect anyway" (the locks then stay held until they sign in again and
+ * release them) or to stay connected.
  */
 import { create } from 'zustand';
 import { useProjectStore } from '../store/projectStore';
@@ -119,7 +125,10 @@ export async function surveySignOut(): Promise<SignOutSurvey> {
   const { project, isDirty, recentProjects } = useProjectStore.getState();
   const { link, remoteProjectId } = useSpeleoStore.getState();
   const openId = project ? remoteProjectId : null;
-  const openNeedsAnswer = openId !== null && needsSpeleoExitPrompt(link, isDirty);
+  // Under our lock, work the backend knows of counts even where the frontend's
+  // mirror does not show it yet: the copy's own state is asked right here.
+  const openNeedsAnswer = openId !== null && (needsSpeleoExitPrompt(link, isDirty) ||
+    (link?.editState === 'editing' && local[openId]?.has_unpushed_edits === true));
 
   const survey: SignOutSurvey = { openProject: null, releasable: [], unuploaded: [], heldUnclaimed: [] };
   for (const summary of listed) {
@@ -151,6 +160,38 @@ export async function surveySignOut(): Promise<SignOutSurvey> {
   return survey;
 }
 
+/** Releases sent and not settled yet, by project: a "Try again" joins the one in
+    flight instead of sending a second (the bound gives up on the reply, not on the
+    release). */
+const inFlight = new Map<string, Promise<void>>();
+/** A release was attempted since the request opened (see `reconcileStoppedSignOut`). */
+let releasesAttempted = false;
+
+function handBack(id: string): Promise<void> {
+  const running = inFlight.get(id);
+  if (running) return running;
+  const { sessionGeneration } = useSpeleoStore.getState();
+  const release = (async () => {
+    try {
+      await ownSpeleoRelease(id, async () => {
+        await invokeIpc('speleodb_release_lock', { projectId: id }, {
+          purpose: 'hand a lock back before signing out',
+        });
+        if (id === useSpeleoStore.getState().remoteProjectId) markOwnReleaseEnded();
+      });
+    } finally {
+      inFlight.delete(id);
+      // Settled after the user chose to stay connected: show what it came to.
+      if (!useSpeleoSignOut.getState().request &&
+        useSpeleoStore.getState().sessionGeneration === sessionGeneration) {
+        void useSpeleoStore.getState().refreshLinkStatus();
+      }
+    }
+  })();
+  inFlight.set(id, release);
+  return release;
+}
+
 /**
  * Hand back every lock in `projects`, each bounded and off the main thread
  * (`speleodb_release_lock` runs on a blocking worker). Returns the ones that
@@ -159,28 +200,44 @@ export async function surveySignOut(): Promise<SignOutSurvey> {
 export async function releaseSignOutLocks(projects: SignOutProject[]): Promise<SignOutProject[]> {
   const failed: SignOutProject[] = [];
   for (const project of projects) {
+    releasesAttempted = true;
     try {
       // The marker sits inside the bound, around the release itself: the bound
       // gives up on the reply, not on the release, which may still land (delta
       // review of X4, nit 2). So the marker lasts until the IPC settles, and the
       // open project's session is marked as ended by this session's hand when the
       // release lands, bound or no bound: no "Editing stopped" for it.
-      const id = project.summary.id;
-      await bounded(
-        ownSpeleoRelease(id, async () => {
-          await invokeIpc('speleodb_release_lock', { projectId: id }, {
-            purpose: 'hand a lock back before signing out',
-          });
-          if (id === useSpeleoStore.getState().remoteProjectId) markOwnReleaseEnded();
-        }),
-        'Handing the project back',
-      );
+      await bounded(handBack(project.summary.id), 'Handing the project back');
     } catch {
       failed.push(project);
     }
   }
   return failed;
 }
+
+/**
+ * The account stays signed in although its sign-out had started: show the locks as
+ * they are now. The open project's editing gate shut with its release, so it must
+ * not go on looking editable, and the lock badges are read again.
+ */
+export function reconcileStoppedSignOut(): void {
+  void useSpeleoStore.getState().refreshLinkStatus();
+  void useSpeleoStore.getState().scanLocksOnOpen();
+}
+
+/**
+ * Called once by the dialog, after its answer and before the first upload, release
+ * or discard: asks what is still to be asked and runs the last steps that can stop
+ * the sign-out (`utils/accountChange`). `openAnswered`: the dialog's answer covers
+ * the open project's unsaved changes. `closesProject`: it also closes the project,
+ * which drops every unsent draft. `save` runs after the questions; `false`
+ * stops. `false` back = do nothing, the sign-out is off.
+ */
+export type CommitSignOut = (answer: {
+  openAnswered: boolean;
+  closesProject?: boolean;
+  save?: () => Promise<boolean>;
+}) => Promise<boolean>;
 
 interface SignOutRequest {
   id: number;
@@ -190,36 +247,58 @@ interface SignOutRequest {
   /** Why the first survey failed, worded by cause (sdbdemo2 P3, screenshot 26:
       the cause used to appear only after Try again). */
   error?: string | null;
+  commit: CommitSignOut;
   /** Finish: `true` = go ahead and sign out, `false` = the sign-out is cancelled. */
   settle: (proceed: boolean) => void;
 }
 
-export const useSpeleoSignOut = create<{ request: SignOutRequest | null }>(() => ({ request: null }));
+interface SignOutState {
+  request: SignOutRequest | null;
+  /** An answer is being carried out (from the last questions on): it is past being
+      replaced by another sign-out, as the exit prompt's `working` is. */
+  working: boolean;
+}
+
+export const useSpeleoSignOut = create<SignOutState>(() => ({ request: null, working: false }));
+
+export function signOutUnderWay(): boolean {
+  const { request, working } = useSpeleoSignOut.getState();
+  return request !== null && working;
+}
 
 let nextId = 0;
 
-function openSignOutDialog(kind: SignOutKind, survey: SignOutSurvey | null, error: string | null = null): Promise<boolean> {
+function openSignOutDialog(
+  kind: SignOutKind, survey: SignOutSurvey | null, commit: CommitSignOut, error: string | null = null,
+): Promise<boolean> {
   useSpeleoSignOut.getState().request?.settle(false);
+  releasesAttempted = false;
   return new Promise<boolean>((resolve) => {
     const id = ++nextId;
     let settled = false;
     const settle = (proceed: boolean) => {
       if (settled) return;
       settled = true;
-      if (useSpeleoSignOut.getState().request?.id === id) useSpeleoSignOut.setState({ request: null });
+      if (useSpeleoSignOut.getState().request?.id === id) useSpeleoSignOut.setState({ request: null, working: false });
+      if (!proceed && releasesAttempted) reconcileStoppedSignOut();
       resolve(proceed);
     };
-    useSpeleoSignOut.setState({ request: { id, kind, survey, error, settle } });
+    useSpeleoSignOut.setState({ request: { id, kind, survey, error, commit, settle }, working: false });
   });
 }
 
 /**
  * Run before the token is dropped. Resolves `true` when the sign-out may go
- * ahead (nothing held, or everything answered and released - or the user chose
- * "Disconnect anyway"), `false` when it was cancelled.
+ * ahead (nothing held, or everything answered and carried out - or the user chose
+ * "Disconnect anyway"), `false` when it was cancelled. Either way `commit` has run
+ * before anything was uploaded, released or discarded.
  */
-export async function guardSpeleoSignOut(kind: SignOutKind): Promise<boolean> {
-  if (useSpeleoStore.getState().session?.loggedIn !== true) return true;
+export async function guardSpeleoSignOut(
+  kind: SignOutKind,
+  commit: CommitSignOut,
+  isCurrent: () => boolean = () => true,
+): Promise<boolean> {
+  if (useSpeleoStore.getState().session?.loggedIn !== true) return commit({ openAnswered: false });
   let survey: SignOutSurvey | null;
   let error: string | null = null;
   try {
@@ -229,6 +308,8 @@ export async function guardSpeleoSignOut(kind: SignOutKind): Promise<boolean> {
     survey = null;
     error = describeSpeleoError(e);
   }
-  if (survey && !signOutHasWork(survey)) return true;
-  return openSignOutDialog(kind, survey, error);
+  // A newer request took over while SpeleoDB was asked: its dialog is not ours to replace.
+  if (!isCurrent()) return false;
+  if (survey && !signOutHasWork(survey)) return commit({ openAnswered: false });
+  return openSignOutDialog(kind, survey, commit, error);
 }

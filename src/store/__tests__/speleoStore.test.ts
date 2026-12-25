@@ -15,8 +15,11 @@ import i18n from '../../i18n';
 // The sign-out guard (uploads / discards / hands back locks before a sign-out) has
 // its own suite; here it only has to say "go ahead", or "cancelled" where a case
 // asks it to.
-const guardSignOutMock = vi.hoisted(() => vi.fn(async (_kind: string) => true));
-vi.mock('../../utils/speleoSignOut', () => ({ guardSpeleoSignOut: guardSignOutMock }));
+const guardSignOutMock = vi.hoisted(() => vi.fn(
+  async (_kind: string, commit: (a: { openAnswered: boolean }) => Promise<boolean>) => commit({ openAnswered: false })));
+vi.mock('../../utils/speleoSignOut', () => ({
+  guardSpeleoSignOut: guardSignOutMock, signOutUnderWay: () => false, reconcileStoppedSignOut: vi.fn(),
+}));
 
 const invokeIpcMock = vi.hoisted(() => vi.fn());
 vi.mock('../../utils/ipc', () => ({
@@ -204,7 +207,7 @@ describe('speleoStore', () => {
       invokeIpcMock.mockReset();
       guardSignOutMock.mockResolvedValueOnce(false);
       expect(await useSpeleoStore.getState().applyPendingAuth('https://x/')).toEqual({ ok: false, cancelled: true });
-      expect(guardSignOutMock).toHaveBeenCalledWith('signOut');
+      expect(guardSignOutMock).toHaveBeenCalledWith('signOut', expect.any(Function), expect.any(Function));
       expect(invokeIpcMock).not.toHaveBeenCalledWith('speleodb_logout');
       expect(useSpeleoStore.getState().session?.userEmail).toBe('u@x');
     });
@@ -214,7 +217,7 @@ describe('speleoStore', () => {
       useSpeleoStore.getState().setPendingAuth({ kind: 'login', email: 'other@x', password: 'pw', token: '', useToken: false } as never);
       guardSignOutMock.mockResolvedValueOnce(false);
       expect(await useSpeleoStore.getState().applyPendingAuth('https://x/')).toEqual({ ok: false, cancelled: true });
-      expect(guardSignOutMock).toHaveBeenCalledWith('switch');
+      expect(guardSignOutMock).toHaveBeenCalledWith('switch', expect.any(Function), expect.any(Function));
       expect(invokeIpcMock.mock.calls.map((c) => c[0])).not.toContain('speleodb_login');
     });
 
