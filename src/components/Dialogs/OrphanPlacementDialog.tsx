@@ -302,6 +302,7 @@ export default function OrphanPlacementDialog({ suggestions, receipt }: OrphanPl
   const finish = useCallback(async () => {
     if (finishingRef.current) return;
     finishingRef.current = true;
+    setProcessing(true);
     await refreshProjectState();
     // Persist after orphan placement (#92): import + orphan-merge changes are
     // otherwise held in memory only. On a failed save an error/permission dialog
@@ -309,6 +310,7 @@ export default function OrphanPlacementDialog({ suggestions, receipt }: OrphanPl
     // let the X or Skip All try again.
     if (!(await useProjectStore.getState().saveAfterImport())) {
       finishingRef.current = false;
+      setProcessing(false);
       return;
     }
     // The import flow ends here on this branch (it never reaches
@@ -496,8 +498,13 @@ export default function OrphanPlacementDialog({ suggestions, receipt }: OrphanPl
       </div>
 
       {isFinished ? null : (
-        /* Side-by-side layout */
-        <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        /* Side-by-side layout. Locked while a placement or the last save is
+           written: the merge station and the per-shot choices are read by then. */
+        <div
+          className="flex-1 flex min-h-0 overflow-hidden relative"
+          data-testid="orphan-placement-body"
+          {...(processing ? { inert: '' } : {})}
+        >
           {/* Left column: LinePreview. 40% of the dialog, not a fixed 380 px,
               so the details column keeps room for the repeat table at the
               800 px window minimum (#681). */}

@@ -1607,7 +1607,8 @@
       "skip": "Skip",
       "noSuggestions": "No more automatic connections found.",
       "handoffMessage": "{{count}} lines will be configured manually.",
-      "placing": "Placing {{count}} lines...",
+      "placing_one": "Placing {{count}} line...",
+      "placing_other": "Placing {{count}} lines...",
       "allPlaced": "All lines placed!",
       "confidence": {
         "high": "High confidence",
