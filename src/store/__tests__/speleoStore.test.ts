@@ -668,6 +668,23 @@ describe('speleoStore', () => {
       expect(s.link?.remoteState).toBe('conflict');
     });
 
+    it.each([
+      { kind: 'push_failed' as const, message: 'Could not connect', origin: 'push' as const, pushMessage: 'Edit' },
+      { kind: 'push_unconfirmed' as const },
+    ])('a save that finds nothing left to upload drops the $kind banner', (banner) => {
+      // #840 S8: the upload failed, the edit was taken back, and the save read the copy
+      // as exactly SpeleoDB's revision again. "Your changes were NOT uploaded" is false.
+      const link = useSpeleoStore.getState().link!;
+      useSpeleoStore.setState({ banner, link: { ...link, hasUnpushedEdits: true } });
+      useSpeleoStore.getState().clearUnpushedMark();
+      expect(useSpeleoStore.getState().link?.hasUnpushedEdits).toBe(false);
+      expect(useSpeleoStore.getState().banner).toBeNull();
+      // Any other banner is not about un-uploaded changes and stays.
+      useSpeleoStore.setState({ banner: { kind: 'no_anchor' }, link: { ...link, hasUnpushedEdits: true } });
+      useSpeleoStore.getState().clearUnpushedMark();
+      expect(useSpeleoStore.getState().banner).toEqual({ kind: 'no_anchor' });
+    });
+
     it('push_unconfirmed → raises the banner, stays editing', () => {
       useSpeleoStore.getState().applyPush({ kind: 'push_unconfirmed' });
       const s = useSpeleoStore.getState();
