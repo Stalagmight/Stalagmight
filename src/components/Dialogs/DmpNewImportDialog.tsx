@@ -9,6 +9,7 @@ import type { DmpSelectionConfig } from './DmpSelectionDialog';
 import type { DistanceField, Project, Station, ShotData } from '../../types/project';
 import type { Person } from '../../types/ipc.generated';
 import type { ImportLineConfig as BackendImportLineConfig, ImportPlacement } from '../../types/commands';
+import type { ExistingShotUpdate } from '../../types/ipc/ExistingShotUpdate';
 import type { ZeroDatumConfigResult } from './ZeroDatumConfigDialog';
 import type { DmpSection } from '../../types/commands';
 import type { OverlapMode } from '../../types/config';
@@ -32,9 +33,11 @@ import {
   stationNamesForEmittedShots,
 } from '../../utils/importLineConfig';
 import { ShotTableEditor, type EditableShot } from '../common/ShotTableEditor';
-import { useProjectStore, projectSwitched } from '../../store/projectStore';
+import { emptyCommandResult, useProjectStore } from '../../store/projectStore';
+import { sessionChanged } from '../../store/projectSession';
 import { findLineById } from '../../utils/findStation';
 import { useSpeleoStore } from '../../store/speleoStore';
+import { editingBlockedNoticeNow, editingBlockedReasonNow } from '../../hooks/useEditingBlocked';
 import { convertToEditableShots } from '../../hooks/useImportState';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { useProse } from '../../hooks/useProse';
@@ -69,7 +72,6 @@ import { lineColorPalette } from '../../utils/colors';
 import { debugLog } from '../../utils/debugLog';
 import { openDivergencePrompt } from '../../utils/divergencePrompt';
 import { editRefusalNotice, isEditRefusalError, LOCK_LOST_NOTICE } from '../../utils/editErrors';
-import { claimWizardRefusal } from '../../utils/saveFeedback';
 import { useUIStore, type PlacementResult } from '../../store/uiStore';
 import { setSource, trackDialogComplete } from '../../utils/telemetry';
 import {
@@ -126,15 +128,6 @@ interface DmpNewImportDialogProps {
   savedManualPlacingState?: SavedManualPlacingState | undefined;
   /** If true, immediately start map placement when the dialog opens in manual placing phase. */
   autoStartManualPlacement?: boolean;
-}
-
-/** Mirror both frontend stores after a direct `import_lines` mutation. */
-export function markSuccessfulDmpImportDirty(
-  markProjectDirty = useProjectStore.getState().markDirty,
-  markForwardEdit = useSpeleoStore.getState().markForwardEdit,
-): void {
-  markProjectDirty();
-  markForwardEdit();
 }
 
 // LineEditState and ConfirmedOverlapInfo imported from batchImportHelpers
@@ -233,6 +226,9 @@ export interface SavedManualPlacingState {
    * older build has none, and absent means "unknown", which never refuses.
    */
   projectKey?: string | null;
+  /** `projectStore.projectOpenGeneration` of the run: moves when a SpeleoDB
+      reload replaces the survey under the same `projectKey`. */
+  openGeneration?: number;
   /** Set when the early import was refused over a lost write lock, so nothing it
       would have done is done: the suggestions it anchors lines with. */
   refusedEarlyImport?: { fullPool: CrossLineSuggestion[] };
@@ -878,7 +874,6 @@ export default function DmpNewImportDialog({
   // Store selectors
   const importLines = useProjectStore((s) => s.importLines);
   const executeBatch = useProjectStore((s) => s.executeBatch);
-  const refreshProjectState = useProjectStore((s) => s.refreshProjectState);
   const config = useProjectStore((s) => s.config);
   const updateConfig = useProjectStore((s) => s.updateConfig);
   const resolvedTheme = useUIStore((s) => s.resolvedTheme);
@@ -1125,13 +1120,17 @@ export default function DmpNewImportDialog({
   const importProjectKeyRef = useRef<string | null>(
     saved?.projectKey ?? useProjectStore.getState().project?.created_at ?? null
   );
-  /** A failed `import_lines` in words, a lost write lock or read-only project
-      settled with the stores on the way (these calls bypass `executeCommand`). */
+  // `created_at` alone misses a survey replaced under the same project (a reload
+  // from SpeleoDB), whose line ids are not the ones this run holds either.
+  const openGenerationRef = useRef(saved?.openGeneration ?? useProjectStore.getState().projectOpenGeneration);
+  const runSessionLost = useCallback((): boolean => sessionChanged(
+    { projectKey: importProjectKeyRef.current, openPath: null, openGeneration: openGenerationRef.current },
+    useProjectStore.getState(),
+  ), []);
+  /** A failed `import_lines` in words. The store has settled a lost write lock or
+      a read-only project already (`surfaceCommandFailure`). */
   const importRefusalLine = useCallback((error: string | null | undefined): string | null => {
-    lastRefusalRef.current = claimWizardRefusal(
-      error,
-      projectSwitched(importProjectKeyRef.current, useProjectStore.getState().project?.created_at ?? null),
-    ) ?? error ?? null;
+    lastRefusalRef.current = editRefusalNotice(error) ?? error ?? null;
     return lastRefusalRef.current;
   }, []);
   /** The last failure in words: a map placement reports it after this instance closed. */
@@ -1154,6 +1153,37 @@ export default function DmpNewImportDialog({
     sourceFileName: extractFilename(dmpFilePath ?? ''),
     linesFound: dmpFile.lines.length,
   };
+
+  /**
+   * Every `import_lines` of this run after the anchor's. It goes through the
+   * store, so it queues with every other edit, and it banks what it created in
+   * one place: later imports connect to those lines and both exits withdraw them.
+   */
+  const commitLines = useCallback(async (
+    configs: BackendImportLineConfig[],
+    dmpIndices: number[],
+    shotUpdates: ExistingShotUpdate[],
+  ): Promise<CommandResult> => {
+    if (runSessionLost()) return emptyCommandResult(false, t('speleodb.divergence.workDropped'));
+    const result = await importLines(
+      configs, selectionConfig.fileHash, selectionConfig.lineHashes, 'AllReferences', dmpProvenance,
+      shotUpdates.length > 0 ? shotUpdates : null,
+    );
+    if (!result.success) return result;
+    importedLineIdsRef.current.push(...result.line_ids);
+    if (result.import_receipt) importedReceiptsRef.current.push(result.import_receipt);
+    // The reply lists the new lines in the order the configs were sent.
+    dmpIndices.forEach((dmpIndex, i) => {
+      const lineId = result.line_ids[i];
+      if (lineId != null) earlyImportedRef.current.set(dmpIndex, lineId);
+    });
+    existingShotUpdatesRef.current = removeExistingShotUpdatesForLines(
+      existingShotUpdatesRef.current,
+      new Set(dmpIndices),
+    );
+    return result;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- dmpProvenance describes the file, which never changes
+  }, [importLines, runSessionLost, selectionConfig, t]);
 
   // Refs to avoid stale closures
   const connectionsRef = useRef(connections);
@@ -2024,6 +2054,7 @@ export default function DmpNewImportDialog({
     importedLineIds: [...importedLineIdsRef.current],
     // Which project they mean. Ids alone are ambiguous across a switch.
     projectKey: importProjectKeyRef.current,
+    openGeneration: openGenerationRef.current,
   }), []);
 
   /**
@@ -2147,14 +2178,7 @@ export default function DmpNewImportDialog({
             existingShotUpdatesRef.current,
             emittedSet,
           );
-          const result = await invokeIpc<CommandResult>('import_lines', {
-            lines: configs,
-            fileHash: selectionConfig.fileHash ?? null,
-            lineHashes: selectionConfig.lineHashes ?? null,
-            existingShotUpdates: earlyExistingShotUpdates.length > 0 ? earlyExistingShotUpdates : null,
-            virtualShotMode: 'AllReferences',
-            ...dmpProvenance,
-          }, { purpose: 'import reachable lines (early import)' });
+          const result = await commitLines(configs, emittedDmpIndices, earlyExistingShotUpdates);
 
           if (!result.success) {
             setError(importRefusalLine(result.error) ?? 'Import failed');
@@ -2162,30 +2186,6 @@ export default function DmpNewImportDialog({
             reopenSuggestion();
             return;
           }
-
-          if (result.line_ids.length > 0) {
-            importedLineIdsRef.current.push(...result.line_ids);
-          }
-          if (result.import_receipt) importedReceiptsRef.current.push(result.import_receipt);
-
-          await refreshProjectState();
-          // Imports bypass executeCommand, so mark dirty ourselves - the lines
-          // then register as unsaved (autosave + the project-close guard);
-          // window-close is guarded separately by isImportInProgress (App.tsx) (#110).
-          markSuccessfulDmpImportDirty();
-
-          // Build DMP index -> line_id mapping for late import.
-          // Use backend response ordering directly; it matches submitted configs.
-          for (let i = 0; i < emittedDmpIndices.length; i++) {
-            const lineId = result.line_ids[i];
-            if (lineId != null) {
-              earlyImportedRef.current.set(emittedDmpIndices[i]!, lineId);
-            }
-          }
-          existingShotUpdatesRef.current = removeExistingShotUpdatesForLines(
-            existingShotUpdatesRef.current,
-            emittedSet,
-          );
         }
       } catch (e) {
         console.error('[earlyImport] Error during early import:', e);
@@ -2225,7 +2225,7 @@ export default function DmpNewImportDialog({
       transitionToPlacingInFlightRef.current = false;
       suggestionActionInFlightRef.current = false;
     }
-  }, [zeroDatumConfig, dmpFile, selectionConfig, overlapMode, onComplete, refreshProjectState, reportEmptyLines, resolvedTheme]);
+  }, [zeroDatumConfig, dmpFile, selectionConfig, overlapMode, onComplete, commitLines, reportEmptyLines, resolvedTheme]);
 
   // On mount: import zero datum line and fire suggest_all_import_placements
   useEffect(() => {
@@ -2412,35 +2412,9 @@ export default function DmpNewImportDialog({
             existingShotUpdatesRef.current,
             pendingSet,
           );
-          const result = await invokeIpc<CommandResult>('import_lines', {
-            lines: segmentConfigs,
-            fileHash: selectionConfig.fileHash ?? null,
-            lineHashes: selectionConfig.lineHashes ?? null,
-            existingShotUpdates: pendingExistingShotUpdates.length > 0 ? pendingExistingShotUpdates : null,
-            virtualShotMode: 'AllReferences',
-            ...dmpProvenance,
-          }, { purpose: 'import segment lines' });
+          const result = await commitLines(segmentConfigs, segmentDmpIndices, pendingExistingShotUpdates);
 
-          if (result.success) {
-            if (result.line_ids.length > 0) {
-              importedLineIdsRef.current.push(...result.line_ids);
-            }
-            if (result.import_receipt) importedReceiptsRef.current.push(result.import_receipt);
-
-            await refreshProjectState();
-            markSuccessfulDmpImportDirty();
-
-            for (let i = 0; i < segmentDmpIndices.length; i++) {
-              const lineId = result.line_ids[i];
-              if (lineId != null) {
-                earlyImportedRef.current.set(segmentDmpIndices[i]!, lineId);
-              }
-            }
-            existingShotUpdatesRef.current = removeExistingShotUpdatesForLines(
-              existingShotUpdatesRef.current,
-              pendingSet,
-            );
-          } else if (isEditRefusalError(result.error)) {
+          if (!result.success && isEditRefusalError(result.error)) {
             // No later import would do better: say so rather than complete.
             setError(importRefusalLine(result.error));
             carryAcrossLostLock('late');
@@ -2510,33 +2484,14 @@ export default function DmpNewImportDialog({
             existingShotUpdatesRef.current,
             emittedSet,
           );
-          const result = await invokeIpc<CommandResult>('import_lines', {
-            lines: configs,
-            fileHash: selectionConfig.fileHash ?? null,
-            lineHashes: selectionConfig.lineHashes ?? null,
-            existingShotUpdates: lateExistingShotUpdates.length > 0 ? lateExistingShotUpdates : null,
-            virtualShotMode: 'AllReferences',
-            ...dmpProvenance,
-          }, { purpose: 'import remaining lines (late import)' });
+          const result = await commitLines(configs, emittedDmpIndices, lateExistingShotUpdates);
 
           if (!result.success) {
             setError(importRefusalLine(result.error) ?? 'Late import failed');
             carryAcrossLostLock(refusedEarlyImportRef.current ? 'early' : 'late');
             return;
           }
-
-          if (result.line_ids.length > 0) {
-            importedLineIdsRef.current.push(...result.line_ids);
-          }
-          if (result.import_receipt) importedReceiptsRef.current.push(result.import_receipt);
-
           refusedEarlyImportRef.current = false;
-          await refreshProjectState();
-          markSuccessfulDmpImportDirty();
-          existingShotUpdatesRef.current = removeExistingShotUpdatesForLines(
-            existingShotUpdatesRef.current,
-            emittedSet,
-          );
         }
       } catch (e) {
         console.error('[lateImport] Error:', e);
@@ -3367,46 +3322,16 @@ export default function DmpNewImportDialog({
         existingShotUpdatesRef.current,
         pendingSetForUpdates,
       );
-      const result = await invokeIpc<CommandResult>('import_lines', {
-        lines: segmentConfigs,
-        fileHash: selectionConfig.fileHash ?? null,
-        lineHashes: selectionConfig.lineHashes ?? null,
-        existingShotUpdates: segmentExistingShotUpdates.length > 0 ? segmentExistingShotUpdates : null,
-        virtualShotMode: 'AllReferences',
-        ...dmpProvenance,
-      }, { purpose: 'import placed segment lines' });
+      const result = await commitLines(segmentConfigs, segmentDmpIndices, segmentExistingShotUpdates);
 
       if (!result.success) {
         setError(importRefusalLine(result.error) ?? 'Segment import failed');
         return false;
       }
 
-      if (result.line_ids.length > 0) {
-        importedLineIdsRef.current.push(...result.line_ids);
-      }
-      // Banked BEFORE the refresh below deliberately: if that throws, the catch
-      // in the placement callback reopens with the same queue and the retry
-      // banks a second receipt - which is the honest count, because the backend
-      // did import twice. Moving this after the await would under-report.
-      if (result.import_receipt) importedReceiptsRef.current.push(result.import_receipt);
-
-      await refreshProjectState();
-      markSuccessfulDmpImportDirty();
-
-      for (let i = 0; i < segmentDmpIndices.length; i++) {
-        const lineId = result.line_ids[i];
-        if (lineId != null) {
-          earlyImportedRef.current.set(segmentDmpIndices[i]!, lineId);
-        }
-      }
-      existingShotUpdatesRef.current = removeExistingShotUpdatesForLines(
-        existingShotUpdatesRef.current,
-        pendingSetForUpdates,
-      );
-
       return true;
     },
-    [dmpFile, refreshProjectState, reportEmptyLines, selectionConfig, zeroDatumConfig?.lineIndex, resolvedTheme],
+    [commitLines, dmpFile, reportEmptyLines, selectionConfig, zeroDatumConfig?.lineIndex, resolvedTheme],
   );
 
   /**
@@ -3505,12 +3430,19 @@ export default function DmpNewImportDialog({
             lastRefusalRef.current = null;
             setIsImporting(true);
             try {
-              segmentImported = await importPlacedSegmentNow(segment, nextDirectPlacements);
+              // The drop was read off the map, and a read-only view does not
+              // show the measured survey it would be stored in.
+              if (editingBlockedReasonNow() === 'view') lastRefusalRef.current = editingBlockedNoticeNow();
+              else segmentImported = await importPlacedSegmentNow(segment, nextDirectPlacements);
             } catch (e) {
               console.error('[manualPlacement] Immediate segment import failed:', e);
               lastRefusalRef.current = importErrorMessage(e);
             } finally {
               setIsImporting(false);
+            }
+            if (runSessionLost()) {
+              showToast(t('speleodb.divergence.workDropped'), TOAST_KEYS.SPELEODB_WORK_DROPPED, 'warning');
+              return;
             }
             if (!segmentImported) {
               if (useSpeleoStore.getState().divergence === 'reverify') {
@@ -3542,12 +3474,13 @@ export default function DmpNewImportDialog({
             openPlacementDialog([], anchor, nextDirectPlacements);
           };
 
-          void handlePlacementComplete();
+          return handlePlacementComplete();
         },
         () => {
           openPlacementDialog(queue, anchor, directPlacements);
         },
         payload.additionalLines.length > 0 ? payload.additionalLines : undefined,
+        'dmp-import',
       );
 
       showToast(
@@ -3693,8 +3626,7 @@ export default function DmpNewImportDialog({
     // fails safe. Nothing clears `dialogData` on a project switch
     // (`resetToolTransientsForProjectSwitch` leaves the dialog slot alone), so
     // a saved state really can outlive its project. This is the refusal.
-    const openProjectKey = useProjectStore.getState().project?.created_at ?? null;
-    if (projectSwitched(importProjectKeyRef.current, openProjectKey)) {
+    if (runSessionLost()) {
       setError(t('dialogs.dmpNewImport.removeImportedWrongProject'));
       return false;
     }

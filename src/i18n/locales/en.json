@@ -2527,7 +2527,8 @@
       "closureAdjusted": "Closures Computed View",
       "measuredDescription": "Raw measured survey positions.",
       "closureAdjustedDescription": "Loop-closure-corrected positions - read-only.",
-      "noClosures": "No loop closures or GPS fixes to adjust"
+      "noClosures": "No loop closures or GPS fixes to adjust",
+      "placing": "Place or cancel the line on the map first"
     },
     "spacing": {
       "label": "Grid spacing"
@@ -2972,6 +2973,7 @@
     "placement": {
       "title": "Placement",
       "instructions": "Click to place line. Esc for more placement options and metadata changes.",
+      "committing": "Adding to the project...",
       "snapped": "Snapped to station"
     },
     "merge": {

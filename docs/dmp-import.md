@@ -131,6 +131,42 @@ empty list there aggregates to `undefined`, which App.tsx reads as "no receipt
 to show". A new per-run accumulator has to be added to the struct in the same
 change that introduces it.
 
+#### The project is shut while the wizard is away
+
+The wizard has no dialog up while a segment is on the map, so `placementMode`
+holds the screen instead. It is set by `startPlacementMode` and lasts until the
+placement's `onComplete` has **settled**, not until the click:
+`confirmPlacement` marks it `committing`, awaits the import, and only then ends
+it (unless the callback has already started the next segment). Everything that
+reads `placementMode` as a gate therefore covers the `import_lines` too: the
+shortcuts (undo among them), the toolbar, the open/import router, the side
+panels and the SpeleoDB banner (`inert`, so the keyboard is out as well). While
+`committing`, a second click, Escape and a right-click do nothing.
+
+A placement also settles what its drop point depends on: it switches the map to
+the Raw Data View, and the Display menu keeps the Closures Computed View off
+until it ends. The drop's own click never reaches the active map tool.
+
+`isDmpImportUnderWay` (`uiStore.ts`) answers the wider question, from the wizard
+opening to its end: the wizard, its placements (`purpose: 'dmp-import'`), and a
+SpeleoDB or exit prompt that took its slot and will return to it. It is derived
+from what is up or on its way back, so no exit can leave it stuck. Autosave
+([saving.md](saving.md#auto-save)) and the window-close question read it.
+
+It must not drop out in the middle of a run, however briefly. So a hand-over puts
+the next screen up before it takes the last one down (Escape reopens the wizard,
+then ends the placement), and a return that waits for something holds its dialog
+with `holdDialogReturn` (`leaveDivergencePrompt`).
+
+The run belongs to one open survey (`projectKey` and `openGeneration` on the
+struct). Replacing the survey under it, as a reload from SpeleoDB does, ends the
+placement with a notice, and an import or withdrawal that still arrives is
+refused: its line ids would name other lines.
+
+After the anchor, every `import_lines` goes through `commitLines`, which calls
+the store's `importLines` (so it queues with every other edit) and banks the new
+ids, the receipt and the used-up overlap updates in one place.
+
 Three live completion sites pass that aggregate to `onComplete`: early import,
 late import, and the `done` phase. A fourth, the pending-segment import, is
 dormant: it fires on `SavedManualPlacingState.pendingSegmentImport`, which

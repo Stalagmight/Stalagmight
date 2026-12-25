@@ -399,9 +399,8 @@
  *
  * IT IS NOT REPORTED AS A FINDING, because the input is one this scenario
  * fabricated rather than one a user can make: `createLine` builds a chain
- * that no import or draw flow produces in that state, and the same argument
- * `importDialogFuzz.ts` makes for `uiStore.confirmPlacement()` applies - a bug
- * found by driving a store into a state no UI can reach is a fabricated bug.
+ * that no import or draw flow produces in that state, and a bug found by
+ * driving a store into a state no UI can reach is a fabricated bug.
  * X5/X6 therefore reload the pristine fixture first and ask their question of
  * the SURVEY, and X7 keeps the hostile comments where its claim is grounded:
  * at the file level, a .tmlu write followed by a `parse_tml` read.

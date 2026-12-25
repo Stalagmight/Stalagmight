@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { useGasPlanStore } from '../store/gasPlanStore';
 import { nextProjectOpenGeneration, useProjectStore } from '../store/projectStore';
 import {
@@ -40,6 +41,10 @@ export async function applySpeleoTreeReplacement(
     if (issuedFor && !speleoProjectSessionStillCurrent(issuedFor)) return false;
 
     const ui = useUIStore.getState();
+    // The reset below ends a placement: say so, or the line just vanishes.
+    if (ui.placementMode !== null) {
+      ui.showToast(i18n.t('speleodb.divergence.workDropped'), TOAST_KEYS.SPELEODB_WORK_DROPPED, 'warning');
+    }
     ui.clearSelection();
     ui.resetToolTransientsForProjectSwitch();
     ui.setDistanceGradientOrigin(null);

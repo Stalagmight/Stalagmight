@@ -185,9 +185,8 @@ export const newProjectFromDmp: Journey = {
         await ctx.checkpoint('receipt');
       }
       if (digest.screen === 'map-placement') {
-        // Place at the live map centre, through MapCanvas - the only route
-        // that runs the wizard's completion handler (a direct
-        // `confirmPlacement()` abandons the flow; see importDialogGenerators).
+        // Place at the live map centre, through MapCanvas, as a user does
+        // (see importDialogGenerators).
         const centre = await ctx.eval<[number, number] | null>(`
           const map = window.__stalagmight_map__;
           if (!map || !map.getCenter) return null;
@@ -224,9 +223,8 @@ export const newProjectFromDmp: Journey = {
     ctx.expect('flow returned to idle within the step budget', digest.screen === 'idle',
       `ended on "${digest.screen}" after path: ${visited.join(' -> ')}`);
 
-    // MapCanvas clears placementMode BEFORE the wizard's async completion
-    // callback imports/saves and tears down importContext, so the first
-    // post-click idle can be a transient. Give completion a bounded settle;
+    // Completion saves and tears down importContext around the wizard's close,
+    // so the first idle can be a transient. Give it a bounded settle;
     // the assertions below still run (and still fail) if it never settles,
     // so the #477 residue check keeps its teeth.
     for (let i = 0; i < 20 && (digest.ctx !== null || digest.importInProgress); i++) {

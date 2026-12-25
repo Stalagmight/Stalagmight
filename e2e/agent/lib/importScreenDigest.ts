@@ -289,9 +289,15 @@ export async function computeImportScreenDigest(
 
   // App.tsx's `isImportInProgress`, clause for clause. It is a component-local
   // useMemo with no store field behind it, so there is nothing to read instead.
+  const placementState = ui.placementMode as { purpose?: string } | null | undefined;
+  const returnTo = dialogData.returnTo as { dialog?: string } | undefined;
   const importInProgress =
     (dialog === 'dmp-selection' && !!dialogData.dmpFile) ||
-    (dialog === 'dmp-import-new' && !!dialogData.dmpFile) ||
+    dialog === 'dmp-import-new' ||
+    placementState?.purpose === 'dmp-import' ||
+    returnTo?.dialog === 'dmp-import-new' ||
+    dialogData.cancelReturnsTo === 'dmp-import-new' ||
+    ((ui.returningDialogs as string[] | undefined) ?? []).includes('dmp-import-new') ||
     ((dialog === 'gpx-selection' || dialog === 'gpx-placement') && !!dialogData.gpxFile) ||
     (dialog === 'new-project-for-import' &&
       !!(dialogData.dmpFile || dialogData.tmlFile || dialogData.gpxFile || dialogData.compassFile || dialogData.wallsFile));

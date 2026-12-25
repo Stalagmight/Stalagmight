@@ -218,13 +218,19 @@ export interface PlacementModeState {
   cursorPosition: Coordinates | null;
   /** Snapped station reference (if cursor is near an existing station) */
   snappedToStation: StationRef | null;
-  /** Callback when placement is confirmed */
-  onComplete?: (result: PlacementResult) => void;
+  /** Callback when placement is confirmed; the placement ends when it settles. */
+  onComplete?: (result: PlacementResult) => void | Promise<void>;
   /** Callback when placement is canceled */
   onCancel?: () => void;
   /** Additional lines to render alongside primary (for segment placement) */
   additionalLines?: AdditionalPlacementLine[];
+  /** The line is dropped and `onComplete` is still adding it to the project. */
+  committing?: true;
+  /** Set for a placement that is one step of a longer run (`isDmpImportUnderWay`). */
+  purpose?: PlacementPurpose;
 }
+
+export type PlacementPurpose = 'dmp-import';
 
 export interface Selection {
   type: 'station' | 'shot' | 'line';
@@ -697,6 +703,10 @@ export interface UIStore extends SectionsViewSlice {
   openDialog: (dialog: string, data?: Record<string, unknown>) => void;
   closeDialog: () => void;
   setDmpImportWizardPhase: (phase: DmpImportWizardPhase | null) => void;
+  /** Dialogs that are off screen but will be reopened (`holdDialogReturn`). */
+  returningDialogs: readonly string[];
+  /** Count `dialog` as coming back until the returned function is called. */
+  holdDialogReturn: (dialog: string) => () => void;
 
   // Screen-occupancy registry (#445 review): a count of independent top-layer
   // overlays that render OUTSIDE `activeDialog` (TelemetryOptInDialog,
@@ -724,14 +734,17 @@ export interface UIStore extends SectionsViewSlice {
   startPlacementMode: (
     lineData: LineData,
     alignStationIndex: number,
-    onComplete?: (result: PlacementResult) => void,
+    onComplete?: (result: PlacementResult) => void | Promise<void>,
     onCancel?: () => void,
     additionalLines?: AdditionalPlacementLine[],
+    purpose?: PlacementPurpose,
   ) => void;
   updatePlacementCursor: (position: Coordinates | null) => void;
   updatePlacementSnap: (stationRef: StationRef | null) => void;
+  /** End the placement without its line. No effect once the line is dropped. */
   cancelPlacementMode: () => void;
-  confirmPlacement: () => PlacementModeState | null;
+  /** Drop the line at the cursor. Resolves when `onComplete` has added it. */
+  confirmPlacement: () => Promise<void>;
 
   // Map viewport center in project coordinates (x, y in meters)
   // Used for "Place at center of screen" in import dialog
@@ -1013,6 +1026,40 @@ export function isScreenBusy(
   return state.activeDialog !== null || state.placementMode !== null || state.screenOccupants > 0;
 }
 
+const DMP_WIZARD = 'dmp-import-new';
+
+/**
+ * Is a DMP import between the wizard's opening and its end?
+ *
+ * The wizard imports as it goes, so for that whole time the project holds part
+ * of a file. It is not always on screen: it closes for each map placement, and a
+ * SpeleoDB or exit prompt can take its slot and bring it back. Derived from what
+ * is up, or on its way back, so no exit can leave it stuck on.
+ */
+export function isDmpImportUnderWay(
+  state: Pick<UIStore, 'activeDialog' | 'dialogData' | 'placementMode' | 'returningDialogs'>,
+): boolean {
+  if (state.activeDialog === DMP_WIZARD || state.placementMode?.purpose === 'dmp-import') return true;
+  const { returnTo, cancelReturnsTo } = state.dialogData as {
+    returnTo?: { dialog?: string };
+    cancelReturnsTo?: string;
+  };
+  return returnTo?.dialog === DMP_WIZARD || cancelReturnsTo === DMP_WIZARD
+    || state.returningDialogs.includes(DMP_WIZARD);
+}
+
+/** Whether the wizard on screen is a new import, not one coming back mid-run. */
+export function isDmpImportStarting(state: Pick<UIStore, 'activeDialog' | 'dialogData'>): boolean {
+  return state.activeDialog === DMP_WIZARD && !state.dialogData.savedManualPlacingState;
+}
+
+/** End the placement; the dwell clock moves to what is up now. */
+function endPlacement(): void {
+  const { activeDialog, activeTool } = useUIStore.getState();
+  setDwellState(activeDialog ? `dialog.${activeDialog}` : `tool.${activeTool}`);
+  useUIStore.setState({ placementMode: null });
+}
+
 export const useUIStore = create<UIStore>((set) => ({
   // Sections panel view state (#327): hidden / collapsed Sections
   ...createSectionsViewSlice(set),
@@ -1113,9 +1160,11 @@ export const useUIStore = create<UIStore>((set) => ({
   // owns MEASURE_CLEARED itself instead of relying on the setView() call that
   // happens to follow it (MapCanvas's projectSwitchKey effect also clears
   // measure state - a second, independent belt).
+  // A placement goes too: its callback holds ids of the survey that was replaced.
   resetToolTransientsForProjectSwitch: () =>
     set({
       activeTool: 'select',
+      placementMode: null,
       moveCommentSource: null,
       mergeStationA: null,
       mergeStationB: null,
@@ -2169,6 +2218,19 @@ export const useUIStore = create<UIStore>((set) => ({
     set({ activeDialog: null, dialogData: {}, dmpImportWizardPhase: null });
   },
   setDmpImportWizardPhase: (dmpImportWizardPhase) => set({ dmpImportWizardPhase }),
+  returningDialogs: [],
+  holdDialogReturn: (dialog) => {
+    set((state) => ({ returningDialogs: [...state.returningDialogs, dialog] }));
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      set((state) => {
+        const at = state.returningDialogs.indexOf(dialog);
+        return at < 0 ? state : { returningDialogs: state.returningDialogs.filter((_, i) => i !== at) };
+      });
+    };
+  },
 
   screenOccupants: 0,
   addScreenOccupant: () => set((state) => ({ screenOccupants: state.screenOccupants + 1 })),
@@ -2185,7 +2247,7 @@ export const useUIStore = create<UIStore>((set) => ({
 
   // Placement mode state
   placementMode: null,
-  startPlacementMode: (lineData, alignStationIndex, onComplete, onCancel, additionalLines) => {
+  startPlacementMode: (lineData, alignStationIndex, onComplete, onCancel, additionalLines, purpose) => {
     // Placement mode bypasses the setView() cleanup funnel, so leave the gas sub-mode
     // (#38) here too - its overlay/panel must not outlive entry into placement
     // (idempotent no-op when gas is off).
@@ -2209,6 +2271,9 @@ export const useUIStore = create<UIStore>((set) => ({
       // `set` writes session state only, where `toggleDisplay` would also call
       // `saveDisplaySetting` and silently rewrite the project's saved config.
       showStations: true,
+      // The drop is stored as measured coordinates, so the map has to show them.
+      // The Display menu keeps the switch off until the placement ends.
+      geometryMode: 'measured',
       placementMode: {
         lineData,
         alignStationIndex,
@@ -2217,6 +2282,7 @@ export const useUIStore = create<UIStore>((set) => ({
         ...(onComplete !== undefined && { onComplete }),
         ...(onCancel !== undefined && { onCancel }),
         ...(additionalLines !== undefined && { additionalLines }),
+        ...(purpose !== undefined && { purpose }),
       },
       // Placement and the ruler readout both occupy top-center (#26 reset).
       ...MEASURE_CLEARED,
@@ -2224,7 +2290,7 @@ export const useUIStore = create<UIStore>((set) => ({
   },
   updatePlacementCursor: (position) =>
     set((state) =>
-      state.placementMode
+      state.placementMode && !state.placementMode.committing
         ? {
             placementMode: {
               ...state.placementMode,
@@ -2235,7 +2301,7 @@ export const useUIStore = create<UIStore>((set) => ({
     ),
   updatePlacementSnap: (stationRef) =>
     set((state) =>
-      state.placementMode
+      state.placementMode && !state.placementMode.committing
         ? {
             placementMode: {
               ...state.placementMode,
@@ -2245,15 +2311,26 @@ export const useUIStore = create<UIStore>((set) => ({
         : state
     ),
   cancelPlacementMode: () => {
-    setDwellState(`tool.${useUIStore.getState().activeTool}`);
-    set({ placementMode: null });
+    if (useUIStore.getState().placementMode?.committing) return;
+    endPlacement();
   },
-  confirmPlacement: (): PlacementModeState | null => {
-    const currentPlacement = useUIStore.getState().placementMode;
-    // Clear placement mode and return the state for the caller to use
-    setDwellState(`tool.${useUIStore.getState().activeTool}`);
-    set({ placementMode: null });
-    return currentPlacement;
+  // `placementMode` stays set until `onComplete` settles. It is what every gate
+  // reads (shortcuts, toolbar, side panels, the open/import router), and the
+  // project is at its most fragile while the dropped line is being added.
+  confirmPlacement: async () => {
+    const placement = useUIStore.getState().placementMode;
+    if (!placement || placement.committing || !placement.cursorPosition) return;
+    const committing: PlacementModeState = { ...placement, committing: true };
+    set({ placementMode: committing });
+    try {
+      await placement.onComplete?.({
+        position: placement.cursorPosition,
+        snappedToStation: placement.snappedToStation,
+      });
+    } finally {
+      // Not when `onComplete` went on to the next placement, or the project went.
+      if (useUIStore.getState().placementMode === committing) endPlacement();
+    }
   },
 
   // Map viewport center in project coordinates

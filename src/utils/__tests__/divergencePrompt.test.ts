@@ -1,8 +1,15 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useProjectStore } from '../../store/projectStore';
 import { useSpeleoStore } from '../../store/speleoStore';
-import { useUIStore } from '../../store/uiStore';
-import { openDivergencePrompt, pendingDivergenceReturn, restoreDivergencePrompt, returnAfterDivergence } from '../divergencePrompt';
+import { isDmpImportUnderWay, useUIStore } from '../../store/uiStore';
+import {
+  leaveDivergencePrompt,
+  openDivergencePrompt,
+  pendingDivergenceReturn,
+  restoreDivergencePrompt,
+  returnAfterDivergence,
+} from '../divergencePrompt';
+import { openExitPrompt } from '../quit';
 
 const link = (editState: 'editing' | 'read-only') => ({ editState }) as never;
 
@@ -85,5 +92,73 @@ describe('the divergence prompt over refused work', () => {
     useProjectStore.setState({ project: null });
     returnAfterDivergence(pending);
     expect(useUIStore.getState().activeDialog).toBeNull();
+  });
+});
+
+/**
+ * Autosave is held while the project has part of a DMP file in it. A prompt over
+ * the wizard is still that import, up to the moment the wizard is back.
+ */
+describe('a DMP import stays under way behind a prompt', () => {
+  const wizard = { dialog: 'dmp-import-new', data: { savedManualPlacingState: {} } };
+  /** Run `act`, and return what was up each time the import read as over. */
+  const gapsDuring = async (act: () => unknown): Promise<string[]> => {
+    const gaps: string[] = [];
+    const stop = useUIStore.subscribe((s) => {
+      if (!isDmpImportUnderWay(s)) gaps.push(String(s.activeDialog));
+    });
+    await act();
+    stop();
+    return gaps;
+  };
+
+  beforeEach(() => {
+    useProjectStore.setState({ project: { created_at: 'p1' } as never, projectOpenGeneration: 3 });
+    useSpeleoStore.setState({ divergence: null, link: link('editing') });
+    useUIStore.setState({ activeDialog: null, dialogData: {}, placementMode: null, returningDialogs: [] });
+  });
+
+  it('when the prompt is closed', async () => {
+    openDivergencePrompt(wizard);
+    expect(await gapsDuring(() => leaveDivergencePrompt())).toEqual([]);
+    expect(useUIStore.getState()).toMatchObject({ activeDialog: 'dmp-import-new', returningDialogs: [] });
+  });
+
+  it('while SpeleoDB is asked for the lock again', async () => {
+    openDivergencePrompt(wizard);
+    const gaps = await gapsDuring(() => leaveDivergencePrompt(async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      expect(useUIStore.getState().activeDialog).toBeNull();
+      expect(isDmpImportUnderWay(useUIStore.getState())).toBe(true);
+    }));
+    expect(gaps).toEqual([]);
+    expect(useUIStore.getState()).toMatchObject({ activeDialog: 'dmp-import-new', returningDialogs: [] });
+  });
+
+  it('while it waits for another window to close', async () => {
+    openDivergencePrompt(wizard);
+    const gaps = await gapsDuring(async () => {
+      await leaveDivergencePrompt(async () => { useUIStore.getState().openDialog('error'); });
+      expect(useUIStore.getState().activeDialog).toBe('error');
+      useUIStore.getState().closeDialog();
+    });
+    expect(gaps).toEqual([]);
+    expect(useUIStore.getState()).toMatchObject({ activeDialog: 'dmp-import-new', returningDialogs: [] });
+  });
+
+  it('while an exit prompt has the slot and can still be cancelled', () => {
+    useUIStore.getState().openDialog('dmp-import-new', {});
+    openExitPrompt('unsaved-changes', { pendingQuit: true });
+    expect(isDmpImportUnderWay(useUIStore.getState())).toBe(true);
+  });
+
+  it('and is over once its survey was replaced, or the wait failed', async () => {
+    openDivergencePrompt(wizard);
+    await leaveDivergencePrompt(async () => { useProjectStore.setState({ projectOpenGeneration: 4 }); });
+    expect(isDmpImportUnderWay(useUIStore.getState())).toBe(false);
+
+    openDivergencePrompt(wizard);
+    await expect(leaveDivergencePrompt(async () => { throw new Error('offline'); })).rejects.toThrow('offline');
+    expect(isDmpImportUnderWay(useUIStore.getState())).toBe(false);
   });
 });

@@ -49,6 +49,8 @@ import { ShotColumnsMenu } from '../common/ShotColumnsMenu';
 import { getNumberFormatLocale } from '../../i18n/format';
 import { nextShotKind } from '../../utils/shotKind';
 import { trackDialogComplete } from '../../utils/telemetry';
+import { getErrorMessage } from '../../utils/ipc';
+import type { CommandResult } from '../../types/commands';
 import { openDivergencePrompt } from '../../utils/divergencePrompt';
 import { editRefusalNotice, isReverifyDivergedError, LOCK_LOST_NOTICE } from '../../utils/editErrors';
 import { useSpeleoStore } from '../../store/speleoStore';
@@ -487,9 +489,16 @@ export default function ImportDialog() {
         // The Section as it stands now: it may have gone while placing.
         const section = liveSectionId(caveSectionId);
         // One undo step either way, the Section included.
-        const cmdResult = result.snappedToStation
-          ? await createLineAndMerge(lineData, 0, result.snappedToStation, 'Move', section)
-          : await createLine(lineData, section);
+        let cmdResult: CommandResult;
+        try {
+          cmdResult = result.snappedToStation
+            ? await createLineAndMerge(lineData, 0, result.snappedToStation, 'Move', section)
+            : await createLine(lineData, section);
+        } catch (e) {
+          // The form left the screen for the placement: what was typed comes back.
+          openDialog('import', { savedFormState: formState, submitError: getErrorMessage(e, t('editGate.commandFailed')) });
+          return;
+        }
         if (!cmdResult.success) {
           // The write lock is gone: SpeleoDB's prompt first, then this form.
           if (isReverifyDivergedError(cmdResult.error) && useSpeleoStore.getState().divergence !== null) {

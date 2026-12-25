@@ -260,6 +260,9 @@ export default function DisplayMenu({
   // GPS fix (#741); otherwise the option is disabled (identical geometry).
   const hasClosures = useProjectStore((s) => (s.project ? hasAdjustmentInputs(s.project) : false));
   const hasNames = useProjectStore((s) => hasStationNames(s.surveyData));
+  // A drop is stored as measured coordinates, so the map keeps showing those
+  // until the placement ends (`startPlacementMode` switches to them).
+  const placing = useUIStore((s) => s.placementMode !== null);
 
   const selectColorMode = (mode: ColorMode) => {
     if (mode === colorMode) return;
@@ -479,8 +482,8 @@ export default function DisplayMenu({
                 <Pill
                   label={t('displayMenu.geometry.closureAdjusted')}
                   active={geometryMode === 'closureAdjusted'}
-                  disabled={!hasClosures}
-                  title={!hasClosures ? t('displayMenu.geometry.noClosures') : ''}
+                  disabled={placing || !hasClosures}
+                  title={placing ? t('displayMenu.geometry.placing') : !hasClosures ? t('displayMenu.geometry.noClosures') : ''}
                   onClick={() => setGeometryMode('closureAdjusted', 'display-menu')}
                   testId="geometry-mode-closureAdjusted"
                   icon={showIcons ? <LockIcon size={14} /> : undefined}

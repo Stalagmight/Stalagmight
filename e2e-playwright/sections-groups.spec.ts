@@ -583,8 +583,8 @@ test.describe('Sections (groups of lines)', () => {
     await expect(dialog).toBeHidden();
     await page.evaluate(async () => {
       const ui = (window as unknown as E2EWindow).__E2E_TEST__.uiStore.getState();
-      const placement = ui.confirmPlacement() as { onComplete?: (r: unknown) => Promise<void> } | null;
-      await placement?.onComplete?.({ position: { x: 0, y: 0, z: 0 }, snappedToStation: null });
+      ui.updatePlacementCursor({ x: 0, y: 0, z: 0 } as never);
+      await ui.confirmPlacement();
     });
     await expect.poll(async () => (await lineIds(page)).Fresh).toBeDefined();
     const fresh = (await lineIds(page)).Fresh!;

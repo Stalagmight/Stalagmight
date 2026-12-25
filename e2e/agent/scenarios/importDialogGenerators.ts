@@ -1710,16 +1710,9 @@ const PLACEMENT: Generator[] = [
   },
   // There is deliberately NO generator for `uiStore.confirmPlacement()`.
   //
-  // It reads like the map's confirm button and is not one: it clears
-  // `placementMode` and RETURNS the state, leaving the caller to run
-  // `onComplete`. `MapCanvas.handlePlacementConfirm` is its only caller and
-  // bails when there is no `cursorPosition`, so calling it directly ABANDONS
-  // the placement - wizard already closed, early-imported lines committed,
-  // completion handler never run. That is a state no user can reach, and the
-  // flow oracles then fairly report residue for a flow that was neither
-  // completed nor cancelled. A placement is driven the way a user drives it:
-  // `map:click` (which goes through MapCanvas and does call `onComplete`) or
-  // Escape.
+  // It drops the line wherever the cursor last was, and does nothing before the
+  // cursor has been on the map. A placement is driven the way a user drives it:
+  // `map:click`, which goes through MapCanvas and its snapping, or Escape.
   {
     name: 'map:escape',
     weight: 3,
@@ -2019,9 +2012,7 @@ export function drawAuxInterjection(rng: Rng): AuxInterjection {
  *
  * THREE OF THE FOUR ARE `idle`-ONLY, and the reason is the same for each: they
  * would otherwise reach a state no user can reach, and a bug found in one of
- * those is a fabricated bug. This file already makes that argument once, for
- * `uiStore.confirmPlacement()`; these are the same argument applied to the
- * shell's other privileged handles.
+ * those is a fabricated bug.
  *
  *   `mode`   - the mode carousel lives in the toolbar, and every import screen
  *              is a modal whose backdrop covers it. This bridge dispatches
