@@ -232,6 +232,17 @@ describe('a late answer for the previous account', () => {
   });
 });
 
+it('a release that fails after the switch is not the new account\'s error', async () => {
+  firstIsEditing();
+  const release = deferred<unknown>();
+  invokeIpcMock.mockImplementation((command: string) =>
+    (command === 'speleodb_release_lock' ? release.promise : Promise.resolve(null)));
+  const pending = store().releaseLock('p-1');
+  store().setSessionFromLogin(SECOND);
+  release.reject(new Error('late'));
+  await expect(pending).resolves.toBeUndefined();
+});
+
 describe('a login whose session moved while it was out', () => {
   const stage = () => store().setPendingAuth({
     kind: 'login', email: SECOND.user_email, password: '[password]', token: '', useToken: false,
@@ -284,6 +295,35 @@ describe('a listing that answers while the project status never did', () => {
     await vi.waitFor(() => expect(store().link?.permission).toBe('READ_ONLY'));
     expect(statusReads()).toBe(1);
     await store().scanLocksOnOpen();
+    expect(statusReads()).toBe(1);
+  });
+
+  it('asks again too when the listing came first and the status then failed', async () => {
+    firstIsEditing();
+    store().setSessionFromLogin(SECOND);
+    const first = deferred<unknown>();
+    let reads = 0;
+    invokeIpcMock.mockImplementation((command: string) => {
+      if (command === 'speleodb_list_projects') return Promise.resolve([summary('p-1', null)]);
+      if (command === 'speleodb_link_status') return ++reads === 1 ? first.promise : Promise.resolve(status());
+      return Promise.resolve(null);
+    });
+    const pending = store().refreshLinkStatus();
+    await store().scanLocksOnOpen();
+    expect(reads).toBe(1);
+    first.resolve(status({ permission: null, remote_state: 'unknown' }));
+    await pending;
+    await vi.waitFor(() => expect(store().link?.permission).toBe('READ_ONLY'));
+    expect(reads).toBe(2);
+  });
+
+  it('does not keep asking a server that never answers the status', async () => {
+    firstIsEditing();
+    store().setSessionFromLogin(SECOND);
+    invokeIpcMock.mockImplementation(async (command: string) => (command === 'speleodb_list_projects'
+      ? [summary('p-1', null)] : status({ permission: null, remote_state: 'unknown' })));
+    await store().scanLocksOnOpen();
+    await vi.waitFor(() => expect(store().statusRefreshCount).toBe(0));
     expect(statusReads()).toBe(1);
   });
 

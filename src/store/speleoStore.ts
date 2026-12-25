@@ -821,6 +821,9 @@ const editDisabledReconciledLinks = new WeakMap<SpeleoLinkState, SpeleoLinkState
 let authRequestSeq = 0;
 let linkStatusSeq = 0;
 let linkStatusApplied = 0;
+/// A project listing answered: SpeleoDB is reachable, so a status that did not get
+/// through is worth one more try, whichever of the two settles last.
+let statusRetryOwed = false;
 
 /// [#270] Ownership of the shared `busy` flag: the token of the claim that owns it
 /// (0 = nobody). Module-scoped for the same reason `linkStatusSeq` is - it is
@@ -833,6 +836,21 @@ let linkStatusApplied = 0;
 /// to something else. See `SpeleoStore.beginBusy` for why that matters.
 let busySeq = 0;
 let busyOwner = 0;
+
+/**
+ * SpeleoDB answered a listing, yet the open project's own status never got through
+ * (its short probe timed out right after a sign-in): with nothing inherited from an
+ * earlier account, "Resume editing" would stay disabled and the project "offline"
+ * until the user asked again (#840 S6). Once per listing.
+ */
+function retryUnansweredStatus(): void {
+  const { link, statusRefreshCount, refreshLinkStatus } = useSpeleoStore.getState();
+  if (!statusRetryOwed || statusRefreshCount > 0) return;
+  statusRetryOwed = false;
+  if (link && link.permission === null && link.remoteState === 'unknown' && !link.noAccess && !link.serverError) {
+    void refreshLinkStatus();
+  }
+}
 
 /// Drop any current claim on `busy`, so a still-running verb's release cannot
 /// clear the flag for whatever comes next. Callers pair this with `busy: false`
@@ -1098,6 +1116,7 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
       }
     } finally {
       set((state) => ({ statusRefreshCount: state.statusRefreshCount - 1 }));
+      retryUnansweredStatus();
     }
   },
 
@@ -1234,15 +1253,8 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
             heldLockPromptOpen: !projectOpen && recoveryLocks.length > 0 && (promptWorthy || state.heldLockPromptOpen),
           };
         });
-        // SpeleoDB answers, yet the open project's own status never got through (its
-        // short probe timed out right after a sign-in): with nothing inherited from
-        // an earlier account, "Resume editing" would stay disabled and the project
-        // "offline" until the user asked again (#840 S6).
-        const { link, statusRefreshCount } = get();
-        if (link && link.permission === null && link.remoteState === 'unknown' &&
-            !link.noAccess && !link.serverError && statusRefreshCount === 0) {
-          void get().refreshLinkStatus();
-        }
+        statusRetryOwed = true;
+        retryUnansweredStatus();
       } catch {
         // Best-effort: keep prior badges and never raise a prompt on a failed scan.
       }
@@ -1254,7 +1266,12 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
   releaseLock: async (projectId) => {
     const issuedAt = speleoSessionIssuedAt();
     // Throws on failure so the dialog keeps itself open and surfaces the error.
-    await ownSpeleoRelease(projectId, () => invokeIpc<null>('speleodb_release_lock', { projectId }));
+    try {
+      await ownSpeleoRelease(projectId, () => invokeIpc<null>('speleodb_release_lock', { projectId }));
+    } catch (e) {
+      if (speleoSessionStillCurrent(issuedAt)) throw e;
+      return;
+    }
     // Released for an account that is gone: it says nothing about the locks, or the
     // edit session, of whoever is signed in now (#840 S6).
     if (!speleoSessionStillCurrent(issuedAt)) return;

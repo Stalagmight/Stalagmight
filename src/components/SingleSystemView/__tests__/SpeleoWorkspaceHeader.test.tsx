@@ -69,9 +69,14 @@ describe('SpeleoDB workspace lock-state copy, offline', () => {
     const header = screen.getByTestId('speleodb-workspace-project-header');
     expect(header).toHaveTextContent('Checking your access');
     expect(header).toHaveTextContent('Connecting to SpeleoDB');
-    // A refresh of something already known keeps saying what is known.
+    // The same account back again: its access is remembered, its lock is not.
     rerender(<SpeleoWorkspaceHeader link={{ ...LINK, remoteState: 'unknown' }} />);
-    expect(header).toHaveTextContent('Offline - lock state not known');
+    expect(header).toHaveTextContent('Checking your access');
+    // What is known keeps its own words.
+    rerender(<SpeleoWorkspaceHeader link={{ ...LINK, remoteState: 'unknown', editState: 'editing' }} />);
+    expect(header).toHaveTextContent('You are editing');
+    rerender(<SpeleoWorkspaceHeader link={{ ...LINK, remoteState: 'unknown', permission: 'READ_ONLY' }} />);
+    expect(header).toHaveTextContent('your SpeleoDB access does not allow editing');
     act(() => useSpeleoStore.setState({ statusRefreshCount: 0 }));
     rerender(<SpeleoWorkspaceHeader link={{ ...LINK, remoteState: 'unknown', permission: null }} />);
     expect(header).toHaveTextContent('Connection unavailable');

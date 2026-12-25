@@ -277,6 +277,9 @@ impl AppState {
                 }
                 return Err(dto_for_error(Endpoint::GetProject, &e));
             }
+            // Another account signed in meanwhile: this open is over, and its
+            // rejected token is not worth a download.
+            Err(e @ SpeleoDbError::SessionMoved) => return Err(local_dto(e)),
             Err(e) => {
                 tracing::warn!(
                     error = %e,

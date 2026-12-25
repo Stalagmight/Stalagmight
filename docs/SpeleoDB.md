@@ -158,14 +158,15 @@ in any spelling, `sameSpeleoAccount`):
 
 Until the first status answers, the SpeleoDB tab says "Checking your access..." and
 "Connecting to SpeleoDB", and "Resume editing" is off; it says offline only once the
-request has failed. If the project listing then answers, the status is asked for again.
+request has failed. If the project listing answers and the status did not, the status is
+asked for once more.
 
 A late reply for the previous account changes nothing of the current one:
 
 | Where | Guard |
 |-------|-------|
 | Store and hooks | `sessionGeneration` captured before the call (`speleoSessionStillCurrent`, `speleoProjectSessionStillCurrent`), checked before the reply or the error is applied. Moves on a login, an ending, and a session read that finds another account |
-| Backend token drop | `speleodb_handle_auth` is given the server and token the call was SENT with and drops only that token (`speleodb_forget_rejected`); the whoami that settles an ambiguous 403 uses the same token. When another token is active the caller gets `SessionMoved`, never "sign in again" |
+| Backend token drop | `speleodb_handle_auth` is given the server and token the call was SENT with and drops only that token (`speleodb_forget_rejected`); the whoami that settles an ambiguous 403 uses the same token. When another token is active the caller gets `SessionMoved`, never "sign in again". A drop that lands while a sign-in is on the network does not refuse that sign-in (`speleodb_sign_in_epoch`) |
 | Collaborators | Both caches are keyed by server, account and project, and dropped at every change; a listing that lands after one is neither returned nor kept |
 
 A new call that authenticates must pass its own credentials to `speleodb_handle_auth`,

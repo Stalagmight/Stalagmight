@@ -28,20 +28,36 @@ impl AppState {
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Ok((live_endpoint, live_token)) = self.speleodb_active_token() {
-            if live_token != token
-                || crate::speleodb::auth::normalize_endpoint(&live_endpoint)
-                    != crate::speleodb::auth::normalize_endpoint(endpoint)
-            {
-                tracing::info!(
-                    purpose = "a late reply never ends another account's session (#840 S6)",
-                    "speleodb: a token replaced since the call was sent was rejected; ignored"
-                );
-                return RejectedToken::Replaced;
-            }
+        // Nobody is signed in: the session this reply was for is over already, and
+        // moving the generation on would refuse a sign-in that is on its way.
+        let Ok((live_endpoint, live_token)) = self.speleodb_active_token() else {
+            return RejectedToken::Gone;
+        };
+        if live_token != token
+            || crate::speleodb::auth::normalize_endpoint(&live_endpoint)
+                != crate::speleodb::auth::normalize_endpoint(endpoint)
+        {
+            tracing::info!(
+                purpose = "a late reply never ends another account's session (#840 S6)",
+                "speleodb: a token replaced since the call was sent was rejected; ignored"
+            );
+            return RejectedToken::Replaced;
         }
+        self.speleodb_rejected_sessions
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.speleodb_forget_locked();
         RejectedToken::Gone
+    }
+
+    /// What a sign-in must find unchanged when it publishes: every session
+    /// boundary since it was sent, except the drop of a rejected token. That token
+    /// belonged to the session the sign-in replaces, so its end is no reason to
+    /// refuse the new one (#840 S6). The caller holds `project`.
+    fn speleodb_sign_in_epoch(&self) -> u64 {
+        self.speleodb_session_generation().wrapping_sub(
+            self.speleodb_rejected_sessions
+                .load(std::sync::atomic::Ordering::SeqCst),
+        )
     }
 
     /// Forget the live session and its saved token. The caller holds `project`.
@@ -84,12 +100,12 @@ impl AppState {
         password: Option<String>,
         token: Option<String>,
     ) -> Result<SpeleoLoginResult, SpeleoErrorDto> {
-        let entry_generation = {
+        let entry_epoch = {
             let _project = self
                 .project
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.speleodb_session_generation()
+            self.speleodb_sign_in_epoch()
         };
         let endpoint = self
             .speleodb_resolve_endpoint(override_endpoint.as_deref())
@@ -137,7 +153,7 @@ impl AppState {
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.speleodb_session_generation() != entry_generation {
+        if self.speleodb_sign_in_epoch() != entry_epoch {
             return Err(local_dto(SpeleoDbError::SessionMoved));
         }
         // Persist before publishing a successful login. A failed write must be

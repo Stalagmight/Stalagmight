@@ -244,7 +244,7 @@ fn a_late_401_for_the_previous_account_does_not_sign_the_new_one_out() {
         let state = AppState::new().expect("state");
         let answer: Result<_, SpeleoErrorDto> =
             while_first_waits(&server, &state, AppState::speleodb_list_projects, |state| {
-                sign_in(state, &server.url, TOKEN_SECOND)
+                sign_in(state, &server.url, TOKEN_SECOND);
             });
         let error = answer.expect_err("the first account's list was refused");
         assert_ne!(
@@ -274,7 +274,9 @@ fn an_ambiguous_403_is_asked_about_with_the_token_it_was_sent_with() {
             &server,
             &state,
             |state| state.speleodb_project_collaborators(PROJECT.to_owned()),
-            |state| sign_in(state, &server.url, TOKEN_SECOND),
+            |state| {
+                sign_in(state, &server.url, TOKEN_SECOND);
+            },
         );
         assert!(answer.is_err(), "nothing of the first account: {answer:?}");
         // One whoami per sign-in, then the one that settles the 403.
@@ -307,7 +309,7 @@ fn a_late_401_for_a_replaced_token_keeps_the_same_accounts_new_session() {
         let state = AppState::new().expect("state");
         let answer =
             while_first_waits(&server, &state, AppState::speleodb_list_projects, |state| {
-                sign_in(state, &server.url, TOKEN_FIRST_RENEWED)
+                sign_in(state, &server.url, TOKEN_FIRST_RENEWED);
             });
         assert!(answer.is_err());
         assert_eq!(session_email(&state).as_deref(), Some(FIRST));
@@ -341,7 +343,9 @@ fn a_late_collaborator_listing_is_neither_returned_nor_kept() {
     // first account's people must not outlive its session.
     type Change = fn(&AppState, &str);
     let changes: [(&str, Change); 2] = [
-        ("switch", |state, url| sign_in(state, url, TOKEN_SECOND)),
+        ("switch", |state, url| {
+            sign_in(state, url, TOKEN_SECOND);
+        }),
         ("sign-out", |state, _| {
             state.speleodb_logout().expect("sign out");
         }),
@@ -417,5 +421,78 @@ fn credentials_replaced_from_the_settings_file_drop_the_cached_collaborators() {
         assert!(auth_changed);
         assert_eq!(cached_listings(&state), 0);
         assert_eq!(session_email(&state).as_deref(), Some(SECOND));
+    });
+}
+
+/// The late 401 lands while the second account's sign-in is still on the network:
+/// whether the first account signed out before it (nobody is signed in then) or is
+/// the one being replaced, the sign-in it has nothing to do with goes through.
+#[test]
+fn a_late_401_during_a_sign_in_does_not_refuse_it() {
+    for signed_out_first in [true, false] {
+        with_isolated_config(|| {
+            let whoami = Server::start(
+                Some(Held {
+                    path: "/user/ ",
+                    token: TOKEN_SECOND,
+                    status: 200,
+                    body: r#"{"email":"second@example.com"}"#,
+                }),
+                &[],
+            );
+            let state = AppState::new().expect("state");
+            sign_in(&state, &whoami.url, TOKEN_FIRST);
+            if signed_out_first {
+                state.speleodb_logout().expect("sign out");
+            }
+            let config = ConfigHandoff::capture();
+            std::thread::scope(|scope| {
+                let (state, url) = (&state, whoami.url.as_str());
+                let signing_in = scope.spawn(move || {
+                    let _config = config.adopt();
+                    sign_in(state, url, TOKEN_SECOND);
+                });
+                whoami.wait_until_held();
+                state.speleodb_forget_rejected((url, TOKEN_FIRST));
+                assert_eq!(session_email(state), None);
+                whoami.let_it_answer();
+                signing_in.join().expect("the second account signs in");
+            });
+            assert_second_is_untouched(&state);
+        });
+    }
+}
+
+#[test]
+fn a_sign_out_during_a_sign_in_still_refuses_it() {
+    with_isolated_config(|| {
+        let server = Server::start(
+            Some(Held {
+                path: "/user/ ",
+                token: TOKEN_SECOND,
+                status: 200,
+                body: r#"{"email":"second@example.com"}"#,
+            }),
+            &[],
+        );
+        let state = AppState::new().expect("state");
+        let answer = while_first_waits(
+            &server,
+            &state,
+            |state| {
+                state.speleodb_login(
+                    Some(server.url.clone()),
+                    None,
+                    None,
+                    None,
+                    Some(TOKEN_SECOND.to_owned()),
+                )
+            },
+            |state| {
+                state.speleodb_logout().expect("sign out");
+            },
+        );
+        assert!(answer.is_err());
+        assert_eq!(session_email(&state), None);
     });
 }

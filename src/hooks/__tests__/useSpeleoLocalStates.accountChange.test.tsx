@@ -21,6 +21,6 @@ it('asks again for the same projects when another account signs in', async () =>
   const { result } = renderHook(() => useSpeleoLocalStates(['p-1']));
   await waitFor(() => expect(result.current.states['p-1']?.lock_claimed_here).toBe(true));
   act(() => useSpeleoStore.getState().setSessionFromLogin({ user_email: 'second@example.com', endpoint: 'https://speleodb.example' }));
-  expect(result.current.loaded).toBe(false);
+  expect(result.current).toMatchObject({ loaded: false, states: {} });
   await waitFor(() => expect(result.current.states['p-1']?.lock_claimed_here).toBe(false));
 });

@@ -61,12 +61,13 @@ function offline(link: SpeleoLinkState): boolean {
 }
 
 /**
- * Signed in, and the first answer about this account's access is still on its way:
- * right after a sign-in, a switch of account or an open. Nothing is known yet, which
- * is not the same as offline (#840 S6).
+ * Nothing on screen says how this account stands with the project, so an answer on
+ * its way (right after a sign-in or an open) is what to say, not "offline" (#840 S6).
+ * An edit session and a known lasting reason keep their own words.
  */
-function awaitingFirstStatus(link: SpeleoLinkState): boolean {
-  return offline(link) && !link.noAccess && link.permission === null;
+function unansweredFor(link: SpeleoLinkState, session: { loggedIn: boolean } | null): boolean {
+  return offline(link) && !link.noAccess && link.editState !== 'editing' &&
+    speleoReadOnlyReason(link, session) === null;
 }
 
 /** Project name, lock and connection state, and the recovery actions they call for. */
@@ -76,7 +77,7 @@ export function SpeleoWorkspaceHeader({ link }: { link: SpeleoLinkState }) {
   const session = useSpeleoStore((s) => s.session);
   const lastKnown = useSpeleoStore((s) => (s.remoteProjectId ? s.remoteLocks[s.remoteProjectId] : undefined));
   const refreshing = useSpeleoStore((s) => s.statusRefreshCount > 0);
-  const checking = session?.loggedIn === true && refreshing && awaitingFirstStatus(link);
+  const checking = refreshing && unansweredFor(link, session);
   // Demo item 5: the copy is behind SpeleoDB (an open whose download was lost, or
   // another session's upload since) - said for as long as the status knows it,
   // not only in the open's toast. Resume editing downloads the newer revision
