@@ -249,11 +249,15 @@ fn acquire(state: &AppState) {
     assert!(state.edit_enabled(), "fixture: an edit session");
 }
 
-/// The background re-verify, from the edit that starts it to the verdict collected.
-fn reverify(state: &AppState) -> Result<(), crate::core::CommandResult> {
+/// The background re-verify, from the edit that starts it to the verdict collected:
+/// the refusal the next edit gets, if any.
+fn reverify(state: &AppState) -> Option<String> {
     start_reverify(state);
     wait_for_reverify(state);
-    state.speleodb_collect_reverify()
+    state
+        .speleodb_collect_reverify()
+        .err()
+        .map(|refused| refused.error.unwrap_or_default())
 }
 
 fn start_reverify(state: &AppState) {
@@ -439,7 +443,7 @@ fn an_old_answer_never_ends_a_lock_acquired_while_it_was_on_its_way() {
             let _ = state.speleodb_project_access_at(path.to_string_lossy().into_owned(), false);
         }),
         ("background re-verify", ID, |state, _| {
-            assert!(reverify(state).is_ok(), "the edit in hand is not refused");
+            assert_eq!(reverify(state), None, "the edit in hand is not refused");
         }),
     ];
     for (case, held_up, read) in slow_reads {
@@ -677,13 +681,10 @@ fn the_reverify_verdict_refuses_the_edit_and_ends_the_claim() {
         let (endpoint, remote) = server();
         let (state, _path) = editing(temp.path(), &endpoint);
         set(&remote, |r| r.holder = Some(OTHER.to_owned()));
-        let refused = reverify(&state).expect_err("the edit in hand is refused");
+        let refused = reverify(&state).expect("the edit in hand is refused");
         assert!(
-            refused
-                .error
-                .as_deref()
-                .is_some_and(|e| e.starts_with(EDIT_REVERIFY_DIVERGED_CODE)),
-            "{refused:?}"
+            refused.starts_with(EDIT_REVERIFY_DIVERGED_CODE),
+            "{refused}"
         );
         assert!(!state.edit_enabled() && !state.speleodb_holds_claim(ID));
     });
