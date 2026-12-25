@@ -2,6 +2,7 @@ import { useEffect, useRef, useCallback, useState } from 'react';
 import { useProjectStore } from '../store/projectStore';
 import { useUIStore } from '../store/uiStore';
 import type { CommandResult } from '../types/commands';
+import { accountChangeUnderWay } from '../utils/accountChangeState';
 import { classifySaveError, type SaveErrorKind } from '../utils/saveErrors';
 
 export type AutoSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
@@ -178,7 +179,13 @@ export function useAutoSave(): AutoSaveState {
         }, 1000);
 
         // Debounce timer - fires the actual save
-        debounceRef.current = setTimeout(async () => {
+        const fire = async () => {
+          // An answered sign-out may be about to discard these very edits: wait
+          // for it, and save if they are still here afterwards.
+          if (accountChangeUnderWay()) {
+            debounceRef.current = setTimeout(() => void fire(), 1000);
+            return;
+          }
           debounceRef.current = null;
           if (countdownRef.current) {
             clearInterval(countdownRef.current);
@@ -267,7 +274,8 @@ export function useAutoSave(): AutoSaveState {
           // Save menu item red with nothing to save, for as long as the
           // project stays clean.
           setStatus(after.isDirty ? 'error' : 'idle');
-        }, seconds * 1000);
+        };
+        debounceRef.current = setTimeout(() => void fire(), seconds * 1000);
       }
     });
 

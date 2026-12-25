@@ -1,13 +1,13 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useProjectStore } from '../../store/projectStore';
 import { selectPushFailure, useSpeleoStore } from '../../store/speleoStore';
 import { useUIStore } from '../../store/uiStore';
 import { useScreenOccupant } from '../../hooks/useScreenOccupant';
 import { describeSpeleoError } from '../../utils/speleoError';
-import { closeDiscardingLocal } from '../../utils/speleoExit';
+import { closeDiscardingLocal, saveBeforeLeaving, type ExitSaveOutcome } from '../../utils/speleoExit';
+import { discardWorkspaceDrafts } from '../../utils/workspaceDrafts';
 import { commitMessageTooLong } from '../../utils/commitMessage';
-import { saveOpenProjectLocally } from '../../utils/saveOpenProjectLocally';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import {
   releaseSignOutLocks,
@@ -15,6 +15,7 @@ import {
   signOutLocks,
   surveySignOut,
   useSpeleoSignOut,
+  type CommitSignOut,
   type SignOutKind,
   type SignOutProject,
   type SignOutSurvey,
@@ -26,8 +27,8 @@ import { SpeleoExitUploadFields, SpeleoExitUploadProgress, useSpeleoExitUpload }
 type Phase = 'checking' | 'checkFailed' | 'review' | 'releaseFailed';
 /** The open project's changes: choosing, describing the upload, or confirming the discard. */
 type Step = 'choose' | 'upload' | 'discard';
-/** The answer being carried out, so the button that started it can say so. */
-type Answer = 'go' | 'keep' | 'upload' | 'discard' | 'retry';
+/** The user's answer. `go`: nothing to answer for the open project. */
+type Answer = 'go' | 'keep' | 'upload' | 'discard';
 
 /**
  * What signing out would leave behind, and the user's one answer for it (see
@@ -37,8 +38,7 @@ type Answer = 'go' | 'keep' | 'upload' | 'discard' | 'retry';
  *
  * - The OPEN project, when it has changes SpeleoDB does not have: Discard (after
  *   a "lost forever" step), Keep on this computer, or Upload and disconnect
- *   (through the description step). Each one then hands the locks back and
- *   disconnects.
+ *   (through the description step).
  * - Other cached copies with changes are always kept on this computer, their
  *   un-uploaded mark intact; the body names them and says they can be opened
  *   and uploaded after connecting again. Nothing here ever discards another
@@ -46,24 +46,30 @@ type Answer = 'go' | 'keep' | 'upload' | 'discard' | 'retry';
  * - A lock of the account this run never claimed, over a copy or a recent file
  *   here (sdbdemo2 issue 5): it may be the lock Stalagmight on another computer
  *   with this account is editing under, so it is treated as the held-lock prompt
- *   treats it - said in the prompt's words, "Release anyway" per project, and left
- *   held by Disconnect. Cancel keeps the initial focus, so Enter releases nothing.
+ *   treats it - said in the prompt's words, a "Release anyway" box per project, and left
+ *   held by Disconnect unless ticked. Cancel keeps the initial focus, so Enter
+ *   releases nothing.
  * - Nothing to answer: Cancel or Disconnect.
  *
- * A failed hand-back is reported with "Try again" / "Disconnect anyway" instead
- * of a silent sign-out.
+ * Every control here only COLLECTS (#840 S5): the final button first runs the
+ * caller's `commit` (the questions still to ask), and only then `carryOut` does the
+ * work - upload, locks, then the confirmed discard, the one step that cannot be
+ * taken back. So until then Cancel leaves everything as it was. A step that fails
+ * stops there with "Try again" / "Disconnect anyway"; what was already handed back
+ * is named, never repeated, and Cancel then reads "Stay connected".
  */
 export default function SpeleoSignOutDialog() {
   const request = useSpeleoSignOut((s) => s.request);
   if (!request) return null;
   return <SignOutPrompt key={request.id} kind={request.kind} initial={request.survey}
-    initialError={request.error ?? null} settle={request.settle} />;
+    initialError={request.error ?? null} commit={request.commit} settle={request.settle} />;
 }
 
-function SignOutPrompt({ kind, initial, initialError, settle }: {
+function SignOutPrompt({ kind, initial, initialError, commit, settle }: {
   kind: SignOutKind;
   initial: SignOutSurvey | null;
   initialError: string | null;
+  commit: CommitSignOut;
   settle: (proceed: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -78,14 +84,21 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
   const [phase, setPhase] = useState<Phase>(initial ? 'review' : 'checkFailed');
   const [step, setStep] = useState<Step>('choose');
   const [doing, setDoing] = useState<Answer | null>(null);
+  // The last questions are on screen: nothing is being done yet, so nothing says so.
+  const [asking, setAsking] = useState(false);
   const [releasing, setReleasing] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState<string | null>(initialError);
   const [failed, setFailed] = useState<SignOutProject[]>([]);
-  // (d) rows released anyway, and the one being released now.
-  const [releasedAnyway, setReleasedAnyway] = useState<ReadonlySet<string>>(new Set());
-  const [releasingAnyway, setReleasingAnyway] = useState<string | null>(null);
-  const busy = phase === 'checking' || doing !== null || uploading || releasingAnyway !== null;
+  // (d) rows to release anyway, once the sign-out goes ahead.
+  const [releaseAnyway, setReleaseAnyway] = useState<ReadonlySet<string>>(new Set());
+  // What is done and stays done, however often the rest is tried again. The
+  // questions are asked again only for an answer that drops more than they covered.
+  const committed = useRef<'no' | 'open' | 'closing'>('no');
+  const [handedBack, setHandedBack] = useState<SignOutProject[]>([]);
+  const handedBackIds = useRef(new Set<string>());
+  const [answer, setAnswer] = useState<Answer>('go');
+  const busy = phase === 'checking' || doing !== null || uploading;
 
   const recheck = async () => {
     setPhase('checking');
@@ -93,7 +106,7 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
     try {
       const fresh = await surveySignOut();
       if (!signOutHasWork(fresh)) {
-        settle(true);
+        await carryOut('go');
         return;
       }
       setSurvey(fresh);
@@ -109,90 +122,96 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
   const others = survey?.unuploaded ?? [];
   // Every lock this run claims but the open project's: the clean ones, and those
   // of the other copies with changes, which stay on this computer.
-  const otherLocks = survey ? signOutLocks(survey) : [];
-  const unclaimed = (survey?.heldUnclaimed ?? []).filter((p) => !releasedAnyway.has(p.summary.id));
-
-  /** (d) Release anyway: this one lock, now, as the held-lock prompt does. */
-  const releaseAnyway = async (project: SignOutProject) => {
-    setReleasingAnyway(project.summary.id);
-    setError(null);
-    const left = await releaseSignOutLocks([project]);
-    setReleasingAnyway(null);
-    if (left.length === 0) {
-      setReleasedAnyway((done) => new Set(done).add(project.summary.id));
-    } else {
-      setError(t('speleodb.heldLocks.releaseFailed'));
-    }
-  };
+  const notYet = (p: SignOutProject) => !handedBack.includes(p);
+  const otherLocks = survey ? signOutLocks(survey).filter(notYet) : [];
+  const unclaimed = (survey?.heldUnclaimed ?? []).filter(notYet);
+  const [sessionAsked] = useState(() => useSpeleoStore.getState().sessionGeneration);
   const [openPath] = useState(() => useProjectStore.getState().project?.file_path ?? null);
   const openCurrent = () => (useProjectStore.getState().project?.file_path ?? null) === openPath;
 
-  /** Hand back `projects`, then sign out; a failure gets Try again / Disconnect anyway. */
-  const release = async (projects: SignOutProject[], answer: Answer) => {
-    setDoing(answer);
-    setReleasing(true);
-    setError(null);
-    const left = await releaseSignOutLocks(projects);
-    if (left.length === 0) {
-      settle(true);
-      return;
-    }
-    setFailed(left);
-    setReleasing(false);
-    setDoing(null);
-    setPhase('releaseFailed');
+  const noteHandedBack = (projects: SignOutProject[]) => {
+    for (const p of projects) handedBackIds.current.add(p.summary.id);
+    setHandedBack((done) => [...done, ...projects]);
   };
 
-  /** Upload and disconnect: the normal upload (it hands the open project back), then the rest. */
-  const uploadOpen = async () => {
-    if (!open || !message.trim() || commitMessageTooLong(message)) return;
-    setDoing('upload');
-    setError(null);
+  /** Stop here, with the dialog usable again. */
+  const stop = (why: string | null) => {
+    setPhase((now) => (now === 'checking' ? 'checkFailed' : now));
+    setReleasing(false);
+    setDoing(null);
+    setError(why);
+  };
+
+  /** Keep on this computer: the save. A dialog it raised (a file another program
+      changed) takes over, so the sign-out steps aside for it. */
+  const saveOpen = async (): Promise<ExitSaveOutcome> => {
+    const saved = openCurrent()
+      ? await saveBeforeLeaving()
+      : { ok: false as const, error: t('speleoExitPrompt.errors.projectChanged') };
+    if (!saved.ok || !useProjectStore.getState().isDirty) return saved;
+    return { ok: false, error: t('speleoExitPrompt.errors.saveFailed') };
+  };
+
+  /** `false`: the sign-out stopped, was cancelled, or handed over to another dialog. */
+  const settleQuestions = async (chosen: Answer): Promise<boolean> => {
+    const saving: { outcome: ExitSaveOutcome | null } = { outcome: null };
+    const save = async () => {
+      saving.outcome = await saveOpen();
+      return saving.outcome.ok;
+    };
+    let go: boolean;
+    if (committed.current === 'closing' || (committed.current === 'open' && chosen !== 'discard')) {
+      go = chosen !== 'keep' || await save();
+    } else {
+      setAsking(true);
+      go = await commit({
+        openAnswered: chosen !== 'go',
+        closesProject: chosen === 'discard',
+        ...(chosen === 'keep' ? { save } : {}),
+      }).finally(() => setAsking(false));
+      if (go) committed.current = chosen === 'discard' ? 'closing' : 'open';
+    }
+    if (go) return true;
+    const { outcome } = saving;
+    if (outcome && !outcome.ok && !outcome.handedOff) {
+      stop(`${t('speleoExitPrompt.signOut.keepFailed')} ${outcome.error}`);
+    } else {
+      settle(false);
+    }
+    return false;
+  };
+
+  /** Upload and disconnect: the normal upload, which hands the open project back. */
+  const uploadOpen = async (project: SignOutProject): Promise<boolean> => {
     const result = await upload(message.trim(), openCurrent);
     if (result === 'released') {
-      await release(otherLocks, 'upload');
-      return;
+      noteHandedBack([project]);
+      return true;
     }
-    setDoing(null);
     if (result === 'diverged' || result === 'replaced') {
       // SpeleoDB moved on: the divergence dialog is the way through, so the
       // sign-out stops here and the user resolves it first. An upload that
       // landed on top of revisions another session pushed meanwhile (R3) stops
       // it too: the project's banner names them, and is read before signing out.
       settle(false);
-    } else if (result === 'newer') {
-      setError(t('speleoExitPrompt.errors.newerChanges'));
+      return false;
     }
-  };
-
-  // Keep on this computer (decision 10: never discard-only). The open project's
-  // unsaved edits are saved first; the copy keeps its edits, its un-uploaded mark
-  // and its recents row, and its lock is handed back with the others - the user's
-  // explicit choice standing in for the consent a silent release never has.
-  const keepOpen = async () => {
-    if (!open) return;
-    setDoing('keep');
-    setError(null);
-    if (useProjectStore.getState().isDirty) {
-      const saved = await saveOpenProjectLocally();
-      if (!saved?.success || useProjectStore.getState().isDirty) {
-        setDoing(null);
-        setError(t('speleoExitPrompt.signOut.keepFailed'));
-        return;
-      }
+    if (result === 'newer') {
+      // It landed and the lock is back, so what was drawn meanwhile can only be
+      // kept or discarded now.
+      noteHandedBack([project]);
+      setStep('choose');
     }
-    await release([...otherLocks, open], 'keep');
+    stop(result === 'newer' ? t('speleoExitPrompt.errors.newerChanges') : null);
+    return false;
   };
 
   /** Discard, confirmed: the open project only. The discarding close also hands its lock back. */
-  const discardOpen = async () => {
-    if (!open) return;
-    setDoing('discard');
-    setError(null);
-    let outcome: { ok: boolean; error?: string | undefined; warning?: string | undefined };
-    if (!openCurrent()) {
-      outcome = { ok: false };
-    } else {
+  const discardOpen = async (project: SignOutProject): Promise<boolean> => {
+    let outcome: { ok: boolean; error?: string | undefined; warning?: string | undefined } = { ok: false };
+    if (openCurrent()) {
+      // Answered with the questions; the close would ask about them again.
+      discardWorkspaceDrafts();
       try {
         const closed = await closeDiscardingLocal();
         outcome = closed.ok ? { ok: true, warning: closed.warning } : { ok: false, error: closed.error };
@@ -201,9 +220,10 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
       }
     }
     if (!outcome.ok) {
-      setDoing(null);
-      setError(outcome.error || t('speleoExitPrompt.signOut.discardFailed', { name: open.summary.name }));
-      return;
+      setPhase('review');
+      setStep('discard');
+      stop(outcome.error || t('speleoExitPrompt.signOut.discardFailed', { name: project.summary.name }));
+      return false;
     }
     // A close that happened but left something behind (the lock could not be
     // handed back, or the copy could not be removed and stays reserved) is said,
@@ -213,7 +233,58 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
       useUIStore.getState().showToast(outcome.warning, TOAST_KEYS.SPELEODB_LOCK, 'warning');
     }
     void useProjectStore.getState().loadRecentProjects();
-    await release(otherLocks, 'discard');
+    return true;
+  };
+
+  /** The one-way work, in the order that loses least when a step fails: the upload,
+      the locks, and the discard last. `false`: a step failed and says so. */
+  const doWork = async (chosen: Answer, giveUpLocks: boolean): Promise<boolean> => {
+    // Keep on this computer (decision 10: never discard-only): the copy keeps its
+    // edits, its un-uploaded mark and its recents row, and its lock is handed back
+    // with the others - the user's explicit choice standing in for the consent a
+    // silent release never has.
+    const handed = (p: SignOutProject) => handedBackIds.current.has(p.summary.id);
+    if (chosen === 'upload' && open && !handed(open) && !await uploadOpen(open)) return false;
+    const locks = [
+      ...otherLocks,
+      ...unclaimed.filter((p) => releaseAnyway.has(p.summary.id)),
+      ...(chosen === 'keep' && open ? [open] : []),
+    ].filter((p) => !handed(p));
+    if (!giveUpLocks && locks.length > 0) {
+      setReleasing(true);
+      const left = await releaseSignOutLocks(locks);
+      noteHandedBack(locks.filter((p) => !left.includes(p)));
+      if (left.length > 0) {
+        setFailed(left);
+        setPhase('releaseFailed');
+        stop(null);
+        return false;
+      }
+      setReleasing(false);
+    }
+    return chosen !== 'discard' || !open || discardOpen(open);
+  };
+
+  /**
+   * Do what was answered, then sign out. `giveUpLocks`: "Disconnect anyway", the
+   * locks not handed back yet stay held.
+   */
+  const carryOut = async (chosen: Answer, { giveUpLocks = false } = {}) => {
+    setAnswer(chosen);
+    setDoing(chosen);
+    setError(null);
+    // The session this was asked about ended meanwhile (the server rejected its
+    // token): there is no account left to act for.
+    if (useSpeleoStore.getState().sessionGeneration !== sessionAsked) {
+      settle(false);
+      return;
+    }
+    try {
+      if (await settleQuestions(chosen) && await doWork(chosen, giveUpLocks)) settle(true);
+    } catch (e) {
+      // Never a dialog left busy for good.
+      stop(describeSpeleoError(e));
+    }
   };
 
   const switching = kind === 'switch';
@@ -221,11 +292,12 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
   const name = (p: SignOutProject) => p.summary.name || t('speleoExitPrompt.signOut.unnamed');
   const names = (projects: SignOutProject[]) => projects.map(name).join(', ');
   /** A button's label, or what it is doing while its answer is carried out. */
-  const label = (answer: Answer, idle: string) => doing !== answer ? idle
+  const label = (of: Answer, idle: string) => doing !== of || asking ? idle
     : releasing ? t('speleoExitPrompt.signOut.releasingShort')
-    : answer === 'upload' ? t('speleoExitPrompt.uploading')
+    : of === 'upload' ? t('speleoExitPrompt.uploading')
     : t('speleoExitPrompt.working');
   const back = () => { setError(null); setStep('choose'); };
+  const cancelLabel = handedBack.length > 0 ? t('speleoExitPrompt.signOut.stayConnected') : t('common.actions.cancel');
   const choosing = phase === 'review' && step === 'choose';
 
   const title = phase === 'review' && step === 'discard'
@@ -296,11 +368,19 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
                       <li key={p.summary.id} className="flex items-center justify-between gap-3 text-sm text-text-primary"
                         data-testid={`speleodb-signout-unclaimed-${p.summary.id}`}>
                         <span className="min-w-0 break-words">{name(p)}</span>
-                        <Button size="sm" onClick={() => void releaseAnyway(p)} disabled={busy}
-                          aria-label={t('speleodb.heldLocks.releaseOneAria', { name: name(p) })}
-                          data-testid={`speleodb-signout-release-anyway-${p.summary.id}`}>
-                          {releasingAnyway === p.summary.id ? t('speleodb.heldLocks.releasing') : t('speleodb.heldLocks.release')}
-                        </Button>
+                        <label className="flex shrink-0 items-center gap-2">
+                          <input type="checkbox" className="rounded" disabled={busy}
+                            checked={releaseAnyway.has(p.summary.id)}
+                            onChange={(e) => {
+                              const next = new Set(releaseAnyway);
+                              if (e.target.checked) next.add(p.summary.id);
+                              else next.delete(p.summary.id);
+                              setReleaseAnyway(next);
+                            }}
+                            aria-label={t('speleodb.heldLocks.releaseOneAria', { name: name(p) })}
+                            data-testid={`speleodb-signout-release-anyway-${p.summary.id}`} />
+                          {t('speleodb.heldLocks.release')}
+                        </label>
                       </li>
                     ))}
                   </ul>
@@ -336,6 +416,12 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
             </div>
           )}
 
+          {handedBack.length > 0 && !busy && (
+            <p className="text-sm text-text-secondary" data-testid="speleodb-signout-handed-back">
+              {t('speleoExitPrompt.signOut.handedBack', { names: names(handedBack) })}
+            </p>
+          )}
+
           {releasing && (
             <p role="status" className="text-sm text-text-secondary" data-testid="speleodb-signout-releasing">
               {t('speleoExitPrompt.signOut.releasing')}
@@ -350,16 +436,16 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
             {phase !== 'review' && (
               <>
                 <Button onClick={() => settle(false)} disabled={busy} data-testid="speleodb-signout-cancel">
-                  {t('common.actions.cancel')}
+                  {cancelLabel}
                 </Button>
                 {(phase === 'checkFailed' || phase === 'releaseFailed') && (
                   <>
-                    <Button onClick={() => settle(true)} disabled={busy} data-testid="speleodb-signout-anyway">
+                    <Button onClick={() => void carryOut(answer, { giveUpLocks: true })} disabled={busy} data-testid="speleodb-signout-anyway">
                       {t('speleoExitPrompt.signOut.signOutAnyway')}
                     </Button>
                     <Button variant="primary" disabled={busy} data-testid="speleodb-signout-retry"
-                      onClick={() => void (phase === 'checkFailed' ? recheck() : release(failed, 'retry'))}>
-                      {label('retry', t('speleoExitPrompt.signOut.retry'))}
+                      onClick={() => void (phase === 'checkFailed' ? recheck() : carryOut(answer))}>
+                      {label(answer, t('speleoExitPrompt.signOut.retry'))}
                     </Button>
                   </>
                 )}
@@ -369,7 +455,7 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
               <>
                 {/* The initial focus: never a row's Release anyway (sdbdemo2 issue 5). */}
                 <Button onClick={() => settle(false)} disabled={busy} data-testid="speleodb-signout-cancel" data-autofocus>
-                  {t('common.actions.cancel')}
+                  {cancelLabel}
                 </Button>
                 {open ? (
                   <>
@@ -377,7 +463,7 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
                       data-testid="speleodb-signout-open-discard">
                       {t('speleoExitPrompt.signOut.discard')}
                     </Button>
-                    <Button onClick={() => void keepOpen()} disabled={busy} data-testid="speleodb-signout-open-keep">
+                    <Button onClick={() => void carryOut('keep')} disabled={busy} data-testid="speleodb-signout-open-keep">
                       {label('keep', t('speleoExitPrompt.signOut.keepOpen'))}
                     </Button>
                     {canUpload && (
@@ -388,7 +474,7 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
                     )}
                   </>
                 ) : (
-                  <Button variant="primary" onClick={() => void release(otherLocks, 'go')} disabled={busy}
+                  <Button variant="primary" onClick={() => void carryOut('go')} disabled={busy}
                     data-testid="speleodb-signout-go">
                     {label('go', goLabel)}
                   </Button>
@@ -400,7 +486,7 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
                 <Button onClick={back} disabled={busy} data-testid="speleodb-signout-open-back">
                   {t('speleoExitPrompt.back')}
                 </Button>
-                <Button variant="primary" onClick={() => void uploadOpen()}
+                <Button variant="primary" onClick={() => void carryOut('upload')}
                   disabled={busy || !message.trim() || commitMessageTooLong(message)}
                   data-testid="speleodb-signout-open-upload-confirm">
                   {label('upload', switching ? t('speleoExitPrompt.signOut.uploadAndSwitch') : t('speleoExitPrompt.signOut.uploadAndSignOut'))}
@@ -412,7 +498,7 @@ function SignOutPrompt({ kind, initial, initialError, settle }: {
                 <Button onClick={back} disabled={busy} data-testid="speleodb-signout-open-discard-back">
                   {t('speleoExitPrompt.back')}
                 </Button>
-                <Button variant="danger" onClick={() => void discardOpen()} disabled={busy}
+                <Button variant="danger" onClick={() => void carryOut('discard')} disabled={busy}
                   data-testid="speleodb-signout-open-discard-confirm">
                   {label('discard', switching ? t('speleoExitPrompt.signOut.discardAndSwitch') : t('speleoExitPrompt.signOut.discardAndSignOut'))}
                 </Button>

@@ -237,6 +237,8 @@ export function ProjectSettingsDialog() {
     // guard_mutation rejects it (EDIT_DISABLED), fall into the same failure
     // path as a rejected name/validation save: dialog stays open, the single
     // store refusal notice is shown, and the user's staged draft is untouched.
+    // (A write lock found gone is the exception: SpeleoDB's prompt takes this
+    // dialog's place, saying the change was not made.)
     if (elevationDraftChanged) {
       const elevationMeters =
         elevationParsed === null ? null : convertLengthToMeters(elevationParsed, elevationUnit);

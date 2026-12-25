@@ -4,6 +4,14 @@ use super::AppState;
 use crate::speleodb::contract::{dto_for_error, Endpoint};
 use crate::speleodb::{client, SpeleoDbError, SpeleoErrorDto, SpeleoLoginResult};
 
+/// Credentials the server accepted, and the connection they were sent over.
+struct Authenticated {
+    endpoint: String,
+    insecure_http: bool,
+    token: String,
+    email: String,
+}
+
 /// What became of a token the server rejected
 /// ([`AppState::speleodb_forget_rejected`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,33 +88,18 @@ impl AppState {
         }
     }
 
-    /// Log in: exchange email+password for a token (or accept a pasted `token`),
-    /// store it backend-side, and record the session. The token never crosses
-    /// back to the webview - only the account email and instance.
-    ///
-    /// `insecure_http` is the caller's own choice for this login - Settings'
-    /// Connect in a development build passes the box on screen, which may differ
-    /// from the saved one - and `None` means the saved value. It is what the
-    /// credentials are sent under, so a public `http://` endpoint is refused unless
-    /// THIS choice allows it (and only a development build lets it: the transport
-    /// policy ignores it in a release build). On success it is persisted together
-    /// with the endpoint and token: the session and the connection it was opened
-    /// over are applied as one. A failed login persists nothing.
-    pub fn speleodb_login(
+    /// Resolve and authenticate one set of credentials against the server, changing
+    /// nothing here: no session, no saved connection, no edit gate. Shared by
+    /// [`Self::speleodb_login`] and [`Self::speleodb_check_login`] so that what the
+    /// check accepts is what the login accepts.
+    fn speleodb_authenticate(
         &self,
         override_endpoint: Option<String>,
         insecure_http: Option<bool>,
         email: Option<String>,
         password: Option<String>,
         token: Option<String>,
-    ) -> Result<SpeleoLoginResult, SpeleoErrorDto> {
-        let entry_epoch = {
-            let _project = self
-                .project
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.speleodb_sign_in_epoch()
-        };
+    ) -> Result<Authenticated, SpeleoErrorDto> {
         let endpoint = self
             .speleodb_resolve_endpoint(override_endpoint.as_deref())
             .ok_or(SpeleoDbError::NoEndpoint)
@@ -146,6 +139,71 @@ impl AppState {
                     .map_err(|e| dto_for_error(Endpoint::Login, &e))?;
                 (token, email)
             };
+        Ok(Authenticated {
+            endpoint,
+            insecure_http,
+            token,
+            email,
+        })
+    }
+
+    /// Whether these credentials would log in, without logging in (#840 S5).
+    ///
+    /// Switching accounts hands the previous account's locks back, and may upload
+    /// or discard its work, while that account's token still works - so before the
+    /// login. A login refused only then (a mistyped password, another server while
+    /// connected) left the previous account signed in with its locks already gone.
+    /// The frontend asks this first and stops there on a refusal.
+    ///
+    /// Returns the identity the login would publish, never the token.
+    pub fn speleodb_check_login(
+        &self,
+        override_endpoint: Option<String>,
+        insecure_http: Option<bool>,
+        email: Option<String>,
+        password: Option<String>,
+        token: Option<String>,
+    ) -> Result<SpeleoLoginResult, SpeleoErrorDto> {
+        self.speleodb_authenticate(override_endpoint, insecure_http, email, password, token)
+            .map(|ok| SpeleoLoginResult {
+                user_email: ok.email,
+                endpoint: ok.endpoint,
+            })
+    }
+
+    /// Log in: exchange email+password for a token (or accept a pasted `token`),
+    /// store it backend-side, and record the session. The token never crosses
+    /// back to the webview - only the account email and instance.
+    ///
+    /// `insecure_http` is the caller's own choice for this login - Settings'
+    /// Connect in a development build passes the box on screen, which may differ
+    /// from the saved one - and `None` means the saved value. It is what the
+    /// credentials are sent under, so a public `http://` endpoint is refused unless
+    /// THIS choice allows it (and only a development build lets it: the transport
+    /// policy ignores it in a release build). On success it is persisted together
+    /// with the endpoint and token: the session and the connection it was opened
+    /// over are applied as one. A failed login persists nothing.
+    pub fn speleodb_login(
+        &self,
+        override_endpoint: Option<String>,
+        insecure_http: Option<bool>,
+        email: Option<String>,
+        password: Option<String>,
+        token: Option<String>,
+    ) -> Result<SpeleoLoginResult, SpeleoErrorDto> {
+        let entry_epoch = {
+            let _project = self
+                .project
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.speleodb_sign_in_epoch()
+        };
+        let Authenticated {
+            endpoint,
+            insecure_http,
+            token,
+            email,
+        } = self.speleodb_authenticate(override_endpoint, insecure_http, email, password, token)?;
 
         let _lock_ops = self.speleodb_lock_ops_guard();
         // Match cache-install lock ordering; never acquire project under config.
@@ -260,6 +318,70 @@ mod tests {
             )
             .err()
             .map(|error| error.message)
+    }
+
+    /// #840 S5: an account switch checks the new credentials before it hands the
+    /// previous account's locks back, so the check itself must change nothing.
+    #[test]
+    fn checking_a_login_leaves_the_session_the_lock_and_the_config_alone() {
+        const PID: &str = "22222222-2222-2222-2222-222222222222";
+        let base = answering_stub(r#"{"email":"other@example.com"}"#);
+        crate::test_helpers::with_isolated_config(|| {
+            let state = AppState::new().expect("state");
+            state
+                .speleodb_login(
+                    Some(base.clone()),
+                    Some(false),
+                    None,
+                    None,
+                    Some("<your_token_here>".to_owned()),
+                )
+                .expect("sign in");
+            state.speleodb_note_lock_acquired(Some(PID));
+            let saved = || {
+                let config = state.config.lock().expect("config");
+                (
+                    config.speleodb.endpoint.clone(),
+                    config.speleodb.email.clone(),
+                    config.speleodb.token.0.clone(),
+                    config.speleodb.insecure_http,
+                )
+            };
+            let (before, generation) = (saved(), state.speleodb_session_generation());
+            let account = state.speleodb_active_account().expect("account");
+
+            let checked = state
+                .speleodb_check_login(
+                    Some(base.clone()),
+                    Some(true),
+                    None,
+                    None,
+                    Some("<your_api_key_here>".to_owned()),
+                )
+                .expect("accepted");
+            assert_eq!(checked.user_email, "other@example.com");
+            // Refused like the login would be: another server while connected, and
+            // blank credentials.
+            for (endpoint, email) in [
+                ("https://other.example.com", Some("other@example.com")),
+                (base.as_str(), None),
+            ] {
+                assert!(state
+                    .speleodb_check_login(
+                        Some(endpoint.to_owned()),
+                        None,
+                        email.map(str::to_owned),
+                        None,
+                        None,
+                    )
+                    .is_err());
+            }
+
+            assert_eq!(saved(), before);
+            assert_eq!(state.speleodb_session_generation(), generation);
+            assert_eq!(state.speleodb_active_account().expect("account"), account);
+            assert!(state.speleodb_lock_acquired_here(PID));
+        });
     }
 
     #[test]

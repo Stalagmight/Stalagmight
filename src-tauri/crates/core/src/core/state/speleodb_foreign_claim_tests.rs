@@ -442,6 +442,7 @@ fn collaborators_release(base: &str, email: &str) -> LockReleaseParams {
         email: email.to_owned(),
         insecure_http: false,
         project_id: ID.to_owned(),
+        claim: None,
     }
 }
 

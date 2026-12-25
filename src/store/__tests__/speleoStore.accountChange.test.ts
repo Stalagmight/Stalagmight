@@ -8,7 +8,8 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../utils/speleoSignOut', () => ({ guardSpeleoSignOut: vi.fn(async () => true) }));
+vi.mock('../../utils/speleoSignOut', () => ({ guardSpeleoSignOut: vi.fn(
+  async (_kind: string, commit: (a: { openAnswered: boolean }) => Promise<boolean>) => commit({ openAnswered: false })) }));
 const invokeIpcMock = vi.hoisted(() => vi.fn());
 vi.mock('../../utils/ipc', () => ({
   invokeIpc: invokeIpcMock,

@@ -21,7 +21,7 @@ const summary = (id: string, lockHolder: string | null = null): SpeleoProjectSum
 });
 const localState = (o: Partial<SpeleoLocalProjectState> = {}): SpeleoLocalProjectState => ({
   has_local_copy: true, has_unpushed_edits: false, last_edit_at: null, is_open: false, state_unknown: false,
-  lock_claimed_here: false, ...o,
+  lock_claimed_here: false, edits_on_other_server: false, ...o,
 });
 const link = (o: Partial<SpeleoLinkState> = {}): SpeleoLinkState => ({
   permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: ME, lockedByOther: false,
@@ -158,19 +158,21 @@ describe('surveySignOut', () => {
 describe('guardSpeleoSignOut', () => {
   it('signs out directly when there is nothing to do', async () => {
     serve([summary('a')], { a: localState() });
-    expect(await guardSpeleoSignOut('signOut')).toBe(true);
+    const commit = vi.fn(async () => true);
+    expect(await guardSpeleoSignOut('signOut', commit)).toBe(true);
+    expect(commit).toHaveBeenCalledWith({ openAnswered: false });
     expect(useSpeleoSignOut.getState().request).toBeNull();
   });
 
   it('asks nothing when no one is signed in', async () => {
     useSpeleoStore.setState({ session: null });
-    expect(await guardSpeleoSignOut('signOut')).toBe(true);
+    expect(await guardSpeleoSignOut('signOut', async () => true)).toBe(true);
     expect(invokeIpcMock).not.toHaveBeenCalled();
   });
 
   it('raises the dialog with the survey when something is held, and waits for it', async () => {
     serve([summary('a', ME)], { a: localState({ lock_claimed_here: true }) });
-    const answer = guardSpeleoSignOut('switch');
+    const answer = guardSpeleoSignOut('switch', async () => true);
     await vi.waitFor(() => expect(useSpeleoSignOut.getState().request).not.toBeNull());
     const request = useSpeleoSignOut.getState().request;
     expect(request?.kind).toBe('switch');
@@ -179,12 +181,27 @@ describe('guardSpeleoSignOut', () => {
     expect(await answer).toBe(false);
   });
 
+  it.each([
+    ['found gone', null, 1],
+    ['still held', ME, 0],
+  ])('staying signed in re-reads the open session only when its lock was %s (#840 S2)', async (_case, holder, reads) => {
+    const refreshLinkStatus = vi.fn(async () => {});
+    useSpeleoStore.setState({ link: link(), remoteProjectId: 'open', refreshLinkStatus });
+    serve([summary('open', holder), summary('a', ME)], { a: localState({ lock_claimed_here: true }) });
+    const answer = guardSpeleoSignOut('signOut', async () => true);
+    await vi.waitFor(() => expect(useSpeleoSignOut.getState().request).not.toBeNull());
+    expect(refreshLinkStatus, 'not over the dialog').not.toHaveBeenCalled();
+    useSpeleoSignOut.getState().request?.settle(false);
+    expect(await answer).toBe(false);
+    expect(refreshLinkStatus).toHaveBeenCalledTimes(reads);
+  });
+
   it('raises the dialog in its "could not check" state when the server cannot be asked', async () => {
     invokeIpcMock.mockRejectedValue({
       message: 'Network error talking to SpeleoDB: error sending request', action: 'Retry', status: null,
       transport: 'Refused',
     });
-    const answer = guardSpeleoSignOut('signOut');
+    const answer = guardSpeleoSignOut('signOut', async () => true);
     await vi.waitFor(() => expect(useSpeleoSignOut.getState().request).not.toBeNull());
     expect(useSpeleoSignOut.getState().request?.survey).toBeNull();
     // sdbdemo2 P3 (screenshot 26): with its cause in plain words, from the start.
@@ -218,4 +235,25 @@ describe('releaseSignOutLocks', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('Try again joins a release still in flight instead of sending a second one (#840 S5)', async () => {
+  vi.useFakeTimers();
+  try {
+    let land!: () => void;
+    invokeIpcMock.mockImplementation((command: string) => command === 'speleodb_release_lock'
+      ? new Promise((resolve) => { land = () => resolve(null); })
+      : Promise.resolve(null));
+    const project = { summary: summary('slow', ME), holdsLock: true, claimedHere: true, lastEditAt: null };
+    const first = releaseSignOutLocks([project]);
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(await first).toEqual([project]);
+    const again = releaseSignOutLocks([project]);
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await again).toEqual([]);
+    expect(invokeIpcMock.mock.calls.filter((c) => c[0] === 'speleodb_release_lock')).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

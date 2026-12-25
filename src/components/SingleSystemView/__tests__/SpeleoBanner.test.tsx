@@ -250,7 +250,7 @@ describe('SpeleoBanner push failure (#260)', () => {
       return () => resetSpeleoExitPromptForTests();
     }],
     ['the sign-out prompt', () => {
-      useSpeleoSignOut.setState({ request: { id: 1, kind: 'signOut', survey: null, settle: () => {} } });
+      useSpeleoSignOut.setState({ request: { id: 1, kind: 'signOut', survey: null, commit: async () => true, settle: () => {} } });
       return () => useSpeleoSignOut.setState({ request: null });
     }],
   ])('hides itself while %s is open, and comes back once it is gone', (_label, open) => {

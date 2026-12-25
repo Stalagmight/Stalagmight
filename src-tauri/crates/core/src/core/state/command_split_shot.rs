@@ -48,13 +48,11 @@ impl AppState {
         shot_id: ShotId,
         distance: f64,
     ) -> CommandResult {
-        let Ok(_cmd_guard) = self.command_lock.lock() else {
-            return CommandResult::failure("Failed to acquire command lock".to_string());
-        };
         // Read-only edit gate (#191, D-B6): gated on a read-only remote project.
-        if let Err(f) = self.guard_mutation("Insert station (split shot)") {
-            return f;
-        }
+        let permit = match self.begin_edit("Insert station (split shot)") {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
         if !distance.is_finite() {
             return CommandResult::failure("Distance must be finite".to_string());
         }
@@ -66,6 +64,7 @@ impl AppState {
             "Executing split_shot_at_distance as single undo unit"
         );
         let result = self.run_recorded(
+            &permit,
             |project| {
                 // A placeholder: the label is worded after the split.
                 recipe_record(

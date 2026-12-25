@@ -70,6 +70,32 @@ pub(super) struct LockReleaseParams {
     pub(super) insecure_http: bool,
     /// The project whose write lock is being released.
     pub(super) project_id: String,
+    /// The claim that decided this release, if one did. A release can wait: for
+    /// its thread, or for its turn behind a status read. When SpeleoDB confirms in
+    /// the meantime that THAT lock is gone (`speleodb_lock_loss`), nothing is sent:
+    /// a lock the account holds by then was taken by another of its sessions. `None`
+    /// for a release aimed at whatever lock the account holds now (the explicit
+    /// Release, Done, the unwind of an acquire that has just run).
+    pub(super) claim: Option<super::speleodb_lock_loss::ClaimTag>,
+}
+
+impl LockReleaseParams {
+    /// Whether SpeleoDB has confirmed since that the lock this release is about is
+    /// already gone, so there is nothing to hand back.
+    pub(super) fn lock_is_over(&self) -> bool {
+        let over = self
+            .claim
+            .as_ref()
+            .is_some_and(super::speleodb_lock_loss::ClaimTag::is_over);
+        if over {
+            tracing::info!(
+                project_id = %self.project_id,
+                purpose = "never release a lock taken after ours was lost (#840 S2)",
+                "speleodb: not releasing; SpeleoDB has already confirmed this lock gone"
+            );
+        }
+        over
+    }
 }
 
 /// Whether a release may proceed over un-pushed local edits.
@@ -262,8 +288,8 @@ impl AppState {
         // Same reasoning for the claim: an unreadable (poisoned) session cannot say
         // whether this account holds the lock, which is not the same as "it does
         // not".
-        let kept = match self.speleodb_open_claim_kept(&link.project_id) {
-            Ok(Some(kept)) => kept,
+        let (kept, claim) = match self.speleodb_open_claim(&link.project_id) {
+            Ok(Some(claim)) => (claim.is_kept(), claim.tag().clone()),
             Ok(None) => return Ok(None),
             Err(e) => {
                 tracing::warn!(
@@ -341,18 +367,26 @@ impl AppState {
             email,
             insecure_http: self.speleodb_insecure_http(),
             project_id: link.project_id,
+            claim: Some(claim),
         }))
     }
 
-    /// Whether the signed-in account holds a claim on `project_id` (`None` when it
-    /// does not) and whether that claim is kept - or an `Err` when the session
-    /// cannot be read at all, which the two predicates read as "no claim".
-    fn speleodb_open_claim_kept(&self, project_id: &str) -> Result<Option<bool>, SpeleoDbError> {
-        drop(self.speleodb_session_lock()?);
-        if !self.speleodb_holds_claim(project_id) {
-            return Ok(None);
-        }
-        Ok(Some(self.speleodb_claim_is_kept(project_id)))
+    /// The signed-in account's claim on `project_id` (`None` when it has none) - or
+    /// an `Err` when the session cannot be read at all, which
+    /// [`Self::speleodb_holds_claim`] reads as "no claim".
+    fn speleodb_open_claim(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<super::speleodb_session::LockClaim>, SpeleoDbError> {
+        let session = self.speleodb_session_lock()?;
+        Ok(session
+            .locks_acquired_here
+            .iter()
+            .find(|claim| {
+                claim.project_id == project_id
+                    && claim.taken_by(session.endpoint.as_deref(), session.email.as_deref())
+            })
+            .cloned())
     }
 
     /// Whether a close of the open project now would try to hand its lock back:
@@ -361,10 +395,8 @@ impl AppState {
     /// the lock" when SpeleoDB cannot answer.
     pub(super) fn speleodb_close_would_hand_back(&self) -> bool {
         self.speleodb_open_link().is_ok_and(|link| {
-            matches!(
-                self.speleodb_open_claim_kept(&link.project_id),
-                Ok(Some(false))
-            )
+            self.speleodb_open_claim(&link.project_id)
+                .is_ok_and(|claim| claim.is_some_and(|claim| !claim.is_kept()))
         })
     }
 

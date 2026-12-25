@@ -79,6 +79,12 @@ export function workspaceDraftNotice(account?: AccountTarget): string | null {
   return pending.length ? i18n.t('speleoExitPrompt.drafts.alsoLost', { items: draftItems(pending) }) : null;
 }
 
+/** As {@link workspaceDraftNotice}, for a question where only the discarding answer drops the input. */
+export function workspaceDraftDiscardNotice(): string | null {
+  const pending = pendingDrafts();
+  return pending.length ? i18n.t('speleoExitPrompt.drafts.lostWithDiscard', { items: draftItems(pending) }) : null;
+}
+
 /**
  * Ask, in-app, whether to discard the unsent SpeleoDB input this way out would
  * drop. `true` = nothing to lose, or the user discarded it; `false` = cancelled

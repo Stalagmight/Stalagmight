@@ -267,6 +267,25 @@ mod tests {
     }
 
     #[test]
+    fn one_server_spelled_two_ways_shares_a_listing() {
+        crate::test_helpers::with_isolated_config(|| {
+            let (url, seen) = server((200, r#"{"permissions":[],"project":{}}"#), names);
+            let by_name = url.replace("127.0.0.1", "localhost");
+            let state = AppState::new().expect("state");
+            sign_in(&state, &by_name);
+            let got = state.speleodb_project_collaborators(PROJECT.to_owned());
+            let calls = seen.lock().expect("log").len();
+            sign_in(
+                &state,
+                &format!("{}/", by_name.replace("localhost", "LOCALHOST")),
+            );
+            let again = state.speleodb_project_collaborators(PROJECT.to_owned());
+            assert_eq!(again.unwrap(), got.unwrap());
+            assert_eq!(seen.lock().expect("log").len(), calls, "served from memory");
+        });
+    }
+
+    #[test]
     fn a_403_on_the_list_still_suggests_me() {
         crate::test_helpers::with_isolated_config(|| {
             let (url, _) = server((403, r#"{"detail":"denied"}"#), names);

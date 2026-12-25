@@ -69,6 +69,26 @@ it('without the lock but able to take it: saves locally first, then opens Save C
   expect(order).toEqual(['save', 'dialog']);
   expect(useUIStore.getState().openDialog).toHaveBeenCalledWith('speleodb-done', { mode: 'push', closeAfterSave: true, acquire: true });
 });
+// #840 S3: the flag a refusal leaves decides what Save does next. Our own address
+// used to close the route that takes the lock again.
+it.each([
+  ['our own account', 'ME@example.com', true],
+  ['another account', 'other@example.com', false],
+  ['nobody it could name', null, false],
+] as const)('after Resume editing was refused by %s, Save asks for the lock again: %s -> %s', async (_name, email, acquires) => {
+  useSpeleoStore.setState({ link: { ...link, editState: 'read-only' } });
+  useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email });
+  await dispatchProjectSave();
+  expect(useProjectStore.getState().saveProject).toHaveBeenCalledOnce();
+  if (acquires) {
+    expect(useUIStore.getState().openDialog).toHaveBeenCalledWith('speleodb-done', { mode: 'push', closeAfterSave: false, acquire: true });
+    expect(useUIStore.getState().showToast).not.toHaveBeenCalled();
+  } else {
+    expect(useUIStore.getState().openDialog).not.toHaveBeenCalled();
+    expect(useUIStore.getState().showToast).toHaveBeenCalledWith(
+      expect.stringContaining(`${email ?? 'someone else'} is editing this project`), 'speleodb-saved-locally', 'warning');
+  }
+});
 it.each([
   ['signed out', { session: null }, 'Connect to SpeleoDB'],
   ['locked by someone else', { link: { ...link, editState: 'read-only', lockedByOther: true, lockHolder: 'other@example.com' } }, 'other@example.com'],

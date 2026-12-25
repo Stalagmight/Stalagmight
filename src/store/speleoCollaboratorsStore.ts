@@ -20,6 +20,7 @@ import { sameSpeleoAccount, sessionAccount, useSpeleoStore } from './speleoStore
 import { invokeIpc } from '../utils/ipc';
 import { debugLog } from '../utils/debugLog';
 import { dedupePeople } from '../utils/people';
+import { normalizeEndpoint } from '../utils/speleoEndpoint';
 import type { Person, SpeleoCollaborator } from '../types/ipc.generated';
 
 type Entry =
@@ -47,9 +48,9 @@ interface CollaboratorsState {
 
 const EMPTY: readonly Person[] = Object.freeze([]) as readonly Person[];
 
-/** One cache slot per server, account and project. */
+/** One cache slot per server (however it is spelled), account and project. */
 export function collaboratorsKey(endpoint: string | null, email: string | null, projectId: string): string {
-  return `${endpoint ?? ''}\u0000${(email ?? '').toLowerCase()}\u0000${projectId}`;
+  return `${endpoint ? normalizeEndpoint(endpoint) : ''}\u0000${(email ?? '').toLowerCase()}\u0000${projectId}`;
 }
 
 /**

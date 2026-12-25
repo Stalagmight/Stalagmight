@@ -7,9 +7,11 @@
 use super::speleodb::{local_dto, validate_project_id};
 use super::speleodb_cache::{read_cache_file, CacheFile, InheritedUndo, LocalEditsPolicy};
 use super::speleodb_cached::copy_recorded_for_other_account;
+use super::speleodb_lock_loss::holder_of;
 use super::speleodb_revisions::validate_hexsha;
 use super::AppState;
 use crate::persistence::stalx_v2::DecodeOptions;
+use crate::speleodb::auth::same_server;
 use crate::speleodb::contract::{dto_for_error, Endpoint};
 use crate::speleodb::models::SpeleoProjectSummary;
 use crate::speleodb::{
@@ -72,6 +74,8 @@ impl DownloadOptions {
 /// open says what it knows (`newer_on_server`) instead of calling SpeleoDB
 /// unreachable: whether the copy holds that revision or is behind it
 /// (F1-transport-5).
+///
+/// The copy must be this project's, from the server the session is on.
 fn offline_open_result(
     dest: &std::path::Path,
     endpoint: &str,
@@ -91,7 +95,7 @@ fn offline_open_result(
     else {
         return None;
     };
-    if link.project_id != project_id || link.endpoint != endpoint {
+    if link.project_id != project_id || !same_server(&link.endpoint, endpoint) {
         return None;
     }
     let newer_on_server = tip.map(|tip| {
@@ -180,6 +184,7 @@ impl AppState {
     pub fn speleodb_list_projects(&self) -> Result<Vec<SpeleoProjectSummary>, SpeleoErrorDto> {
         let (endpoint, token) = self.speleodb_active_token().map_err(local_dto)?;
         let insecure_http = self.speleodb_insecure_http();
+        let watches = self.speleodb_watch_account_locks(&endpoint, &token);
         let projects = self
             .speleodb_handle_auth(
                 Endpoint::ListProjects,
@@ -187,6 +192,17 @@ impl AppState {
                 client::list_projects(&endpoint, &token, insecure_http),
             )
             .map_err(|e| dto_for_error(Endpoint::ListProjects, &e))?;
+        // The listing says who holds each project's lock, closed ones included, so it
+        // settles this run's claims too (`speleodb_lock_loss`). A project it leaves
+        // out, or whose lock it could not read, says nothing.
+        for watch in &watches {
+            if let Some(project) = projects
+                .iter()
+                .find(|project| watch.is_about(&project.id) && !project.lock_unreadable)
+            {
+                self.speleodb_settle_lock_watch(watch, holder_of(project));
+            }
+        }
         Ok(projects
             .into_iter()
             .map(SpeleoProjectSummary::from_project)
@@ -808,6 +824,7 @@ mod tests {
         ] {
             let error = SpeleoDbError::Transport {
                 cause,
+                nothing_sent: false,
                 detail: "offline".into(),
             };
             let result = offline_open_result(
@@ -866,10 +883,12 @@ mod tests {
             SpeleoDbError::Io("unreadable".into()),
             SpeleoDbError::Transport {
                 cause: TransportCause::Tls,
+                nothing_sent: false,
                 detail: "certificate".into(),
             },
             SpeleoDbError::Transport {
                 cause: TransportCause::Unknown,
+                nothing_sent: false,
                 detail: "unknown".into(),
             },
         ];
@@ -894,6 +913,7 @@ mod tests {
             &cached_link.project_id,
             &SpeleoDbError::Transport {
                 cause: TransportCause::Refused,
+                nothing_sent: true,
                 detail: "offline".into()
             },
             None

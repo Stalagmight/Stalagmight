@@ -265,7 +265,12 @@ describe('Settings Disconnect runs the sign-out flow first', () => {
 
   it('once the flow lets it go ahead, signs out and stays on the SpeleoDB tab', async () => {
     await disconnect();
-    await act(async () => useSpeleoSignOut.getState().request?.settle(true));
+    // As the dialog does: the last questions (none here), then the go-ahead.
+    await act(async () => {
+      const request = useSpeleoSignOut.getState().request;
+      expect(await request?.commit({ openAnswered: false })).toBe(true);
+      request?.settle(true);
+    });
     await waitFor(() => expect(called('speleodb_logout')).toBe(true));
     expect(await screen.findByTestId('speleodb-account-login-form')).toBeVisible();
     // The whole Disconnect has settled (its form is no longer busy).

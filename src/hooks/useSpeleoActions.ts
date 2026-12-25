@@ -1,5 +1,6 @@
 import {
   forgetLastKnownLockIfMayBeHeld,
+  showLockRefusedNotice,
   showSpeleoReadOnlyNotice,
   startEditingFailureNotice,
 } from '../utils/autoAcquireSpeleoLock';
@@ -19,6 +20,7 @@ import {
 import { invokeIpc } from '../utils/ipc';
 import { openExitPrompt, type PendingExit } from '../utils/quit';
 import { speleoErrorAction, humanizeSpeleoError } from '../utils/speleoError';
+import { reportedHolder } from '../utils/speleoLockHolder';
 import { replacedRevisionsOf } from '../utils/speleoReplacedRevisions';
 import { applySpeleoTreeReplacement } from '../utils/speleoTreeReplacement';
 import { editingStoppedMessage, ownSpeleoRelease } from '../utils/speleoLockLost';
@@ -162,6 +164,14 @@ export function useSpeleoActions(): SpeleoActions {
     [humanizeError, showToast],
   );
 
+  /** A verb that checks the lock failed. The check may be what failed it: SpeleoDB
+      says the lock is gone, and the backend has ended the edit session with it
+      (#840 S2). Re-read the status, so the shell offers Resume editing and says why
+      instead of still showing "Editing" beside the error. */
+  const recheckEditingAfterFailure = useCallback((): void => {
+    if (useSpeleoStore.getState().link?.editState === 'editing') void refreshLinkStatus();
+  }, [refreshLinkStatus]);
+
   /** The backend ended the edit session before an in-place reload because
       SpeleoDB no longer records this account's lock (`editing_stopped`, farm
       finding P2-take-remote-editable). The session is read-only from here, so the
@@ -170,7 +180,11 @@ export function useSpeleoActions(): SpeleoActions {
   const stopEditingBeforeReload = useCallback((stopped: EditingStopped | undefined): void => {
     if (!stopped) return;
     useSpeleoStore.setState((state) => (state.link?.editState === 'editing'
-      ? { link: { ...state.link, editState: 'read-only' } }
+      ? { link: {
+        ...state.link,
+        editState: 'read-only',
+        ...reportedHolder(stopped.kind === 'held_by' ? stopped.email : null, state.session?.userEmail),
+      } }
       : {}));
   }, []);
 
@@ -216,7 +230,11 @@ export function useSpeleoActions(): SpeleoActions {
           // downloaded and took the lock, and the project stayed read-only).
           return { editing: true, treeReplaced: true, landed: true };
         case 'locked_by':
-          showSpeleoReadOnlyNotice(t(result.email ? 'speleodb.readOnlyNotice.lockedBy' : 'speleodb.readOnlyNotice.unavailable', { email: result.email }), 'stillReadOnly');
+          showLockRefusedNotice(result.email, 'stillReadOnly');
+          // Nobody else is named: our own account, or no name at all. Ask who holds
+          // the lock now, as the automatic Start Editing does, so the tab does not
+          // go on showing a guess.
+          if (!useSpeleoStore.getState().link?.lockedByOther || !result.email) void refreshLinkStatus();
           return { editing: false, treeReplaced: false, landed: true };
         case 'divergence_needed':
           return { editing: false, treeReplaced: false, landed: true };
@@ -228,7 +246,7 @@ export function useSpeleoActions(): SpeleoActions {
         }
       }
     },
-    [applyStartEditing, showToast, t],
+    [applyStartEditing, refreshLinkStatus, showToast, t],
   );
 
   const startEditing = useCallback(async (): Promise<boolean> => {
@@ -358,11 +376,15 @@ export function useSpeleoActions(): SpeleoActions {
           break;
       }
     } catch (e) {
-      if (current()) handleError(e, 'speleodb.editBar.toasts.updateFailed');
+      if (current()) {
+        handleError(e, 'speleodb.editBar.toasts.updateFailed');
+        recheckEditingAfterFailure();
+      }
     } finally {
       endBusy(busyToken);
     }
-  }, [applyUpdate, refreshLinkStatus, showToast, t, handleError, beginBusy, endBusy, stopEditingBeforeReload]);
+  }, [applyUpdate, refreshLinkStatus, showToast, t, handleError, beginBusy, endBusy, stopEditingBeforeReload,
+    recheckEditingAfterFailure]);
 
   const push = useCallback(
     async (
@@ -454,6 +476,7 @@ export function useSpeleoActions(): SpeleoActions {
           origin: 'push',
           pushMessage: message ?? null,
         });
+        recheckEditingAfterFailure();
         return null;
       } finally {
         endBusy(busyToken);
@@ -471,6 +494,7 @@ export function useSpeleoActions(): SpeleoActions {
       raisePushFailedBanner,
       clearPushFailedBanner,
       openDialog,
+      recheckEditingAfterFailure,
     ],
   );
 
@@ -595,6 +619,7 @@ export function useSpeleoActions(): SpeleoActions {
           origin: 'done',
           pushMessage: message ?? null,
         });
+        recheckEditingAfterFailure();
         return null;
       } finally {
         endBusy(busyToken);
@@ -611,6 +636,7 @@ export function useSpeleoActions(): SpeleoActions {
       flushToDiskAfterPush,
       raisePushFailedBanner,
       clearPushFailedBanner,
+      recheckEditingAfterFailure,
     ],
   );
 
@@ -656,12 +682,14 @@ export function useSpeleoActions(): SpeleoActions {
       // A late "sign in again" for the previous account must not sign this one out.
       if (speleoProjectSessionStillCurrent(issuedFor)) {
         handleError(e, 'speleodb.editBar.toasts.takeRemoteFailed');
+        recheckEditingAfterFailure();
       }
       return false;
     } finally {
       endBusy(busyToken);
     }
-  }, [showToast, t, handleError, beginBusy, endBusy, editingAfterReload, stopEditingBeforeReload]);
+  }, [showToast, t, handleError, beginBusy, endBusy, editingAfterReload, stopEditingBeforeReload,
+    recheckEditingAfterFailure]);
 
   return { busy, startEditing, discardChanges, update, push, done, takeRemote };
 }

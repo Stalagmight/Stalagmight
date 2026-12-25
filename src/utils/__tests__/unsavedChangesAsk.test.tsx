@@ -33,7 +33,7 @@ import { guardQuit, resetQuitConfirmationForTests } from '../quit';
 import { routeOpenedFile } from '../openOrImport';
 import { newProjectGuarded } from '../projectActions';
 import { closeKeepingLock, resetSpeleoExitPromptForTests } from '../speleoExit';
-import { protectAccountTransition } from '../protectAccountTransition';
+import { askAccountTransition } from '../protectAccountTransition';
 import { forceQuitNow, resetQuitWaitForTests, useQuitWait } from '../quitAfterWork';
 import { UNSAVED_ASK_BOUND_MS } from '../unsavedChanges';
 import { useProjectStore } from '../../store/projectStore';
@@ -194,7 +194,7 @@ describe('a project that moved during the ask', () => {
   });
 
   it('an account change protects the project open now, not the one that left', async () => {
-    expect(await swappedDuringTheAsk(() => protectAccountTransition())).toBe(true);
+    expect(await swappedDuringTheAsk(async () => (await askAccountTransition())?.prepare())).toBe(true);
     expect(asks).toBe(2);
     expect(saveProject).not.toHaveBeenCalled();
     expect(closeProject).not.toHaveBeenCalled();

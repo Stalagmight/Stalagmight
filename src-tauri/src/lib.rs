@@ -1858,6 +1858,7 @@ pub fn run() {
             commands::project::cancel_loading,
             // SpeleoDB commands (read-only spike, #183)
             commands::speleodb::speleodb_login,
+            commands::speleodb::speleodb_check_login,
             commands::speleodb::speleodb_list_projects,
             commands::speleodb::speleodb_open_project,
             commands::speleodb::speleodb_open_project_discarding_local,

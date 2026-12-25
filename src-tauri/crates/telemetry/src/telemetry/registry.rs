@@ -167,6 +167,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.set_station_comment",
     "command.set_station_name",
     "command.set_zero_datum",
+    "command.speleodb_check_login",
     "command.speleodb_done",
     // Retained for telemetry-ID stability; the command was removed (#670). See REMOVED_COMMANDS.
     "command.speleodb_get_project_metadata",
@@ -1264,7 +1265,9 @@ mod tests {
         //       command.get_project_state_binary,
         //       command.get_adjusted_stations_binary = 762.
         //   + 1 atomic recovery export: command.save_salvaged_data = 763.
-        assert_eq!(EVENT_NAMES.len(), 763);
+        //   + 1 the credential check before an account switch (#840 S5):
+        //     command.speleodb_check_login = 764.
+        assert_eq!(EVENT_NAMES.len(), 764);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

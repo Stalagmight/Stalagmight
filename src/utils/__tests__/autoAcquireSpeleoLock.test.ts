@@ -195,3 +195,14 @@ it('a lock request that may have landed forgets the scan\'s "free"', async () =>
   await autoAcquireSpeleoLock('/remote.stalx', () => true);
   expect(useSpeleoStore.getState().remoteLocks).toEqual({ other: null });
 });
+
+// #840 S3: on a cold start the lock can answer before the session does. The notice's
+// words are fixed when it opens, so the address is read first.
+it('reads the session first when a refusal arrives before the address is known', async () => {
+  ipc.mockImplementation(async (command: string) => (command === 'speleodb_session'
+    ? { logged_in: true, user_email: 'diver@example.com', endpoint: 'https://synthetic.example' }
+    : { kind: 'locked_by', email: 'Diver@example.com' }));
+  await autoAcquireSpeleoLock('/remote.stalx', () => true);
+  expect(useSpeleoReadOnlyNotice.getState().notice?.message).toBe(i18n.t('speleodb.readOnlyNotice.heldByYourAccount'));
+  expect(useSpeleoStore.getState().link).toMatchObject({ editState: 'read-only', lockedByOther: false });
+});

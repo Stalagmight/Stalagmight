@@ -1568,7 +1568,11 @@ the generic `execute()` must call `guard_mutation(..)` and be added there, or
 the read-only edit-gate test will not cover it. The recorded hash-tracking
 edits (`track_imported_file`, `track_line_hashes`) are such entry points.
 `speleodb_edit_gate_tests.rs` and `speleodb_session.rs` carry the sibling
-tripwires (every gate site, the slot commits, the BASE advances).
+tripwires (every gate site, the slot commits, the BASE advances), and
+`speleodb_lock_loss_tests.rs` the one for reads of a SpeleoDB lock: each must
+settle the claim it is about (see "A confirmed lock loss ends the claim" in
+[SpeleoDB.md](SpeleoDB.md)). Its loopback server can hold one answer back while
+the world changes, for races between an old reply and a newer lock.
 
 ### Telemetry registry
 
