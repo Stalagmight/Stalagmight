@@ -797,6 +797,31 @@ fn written_by_legacy(anchor: &StoredAnchor) -> bool {
     }
 }
 
+/// Copy the dive plans saved beside `from` to beside `to`, two files of `project`.
+/// Nothing to do when there are none, or the `.plnx` is another project's. Refused
+/// when a `.plnx` is beside `to` already: its plans are never overwritten.
+pub(super) fn copy_dive_plans(from: &Path, to: &Path, project: &Project) -> Result<(), String> {
+    let source = PlnxContext::beside(from, project);
+    if !source.path.exists() || probe_ownership(&source)? != Ownership::Owned {
+        return Ok(());
+    }
+    let store =
+        PlnxStore::open(&source.path).map_err(|e| format!("Could not open dive plans: {e}"))?;
+    let plans = store
+        .list()
+        .map_err(|e| format!("Could not read dive plans: {e}"))?;
+    if plans.is_empty() {
+        return Ok(());
+    }
+    let target = PlnxContext::beside(to, project).path;
+    if target.try_exists().unwrap_or(true) {
+        return Err(format!("{} already holds dive plans", target.display()));
+    }
+    store
+        .copy_to(&target)
+        .map_err(|e| format!("Could not copy dive plans: {e}"))
+}
+
 /// Rewrite the 0.6.0 anchors of the `.plnx` beside a legacy file that is upgraded to
 /// version 2 while it is CLOSED (a Recents rename, a SpeleoDB link strip): the
 /// [`AppState::upgrade_dive_plan_anchors`] of the upgrading save, against the project

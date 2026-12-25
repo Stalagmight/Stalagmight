@@ -8238,6 +8238,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           // run; specs that need copies (owner-classified) override the listing.
           case 'speleodb_cached_projects':
             return [];
+          // The cache copy a conversion to an unmanaged file leaves behind: removed.
+          case 'speleodb_remove_detached_copy':
+            return true;
           case 'speleodb_remove_cached_copy':
             return { success: true, warnings: [], error: null, line_ids: [] };
           case 'speleodb_purge_cached_copies':

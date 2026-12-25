@@ -40,6 +40,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::open_file::FileState;
+use super::speleodb_local_state::{read_cached_link, CachedLink};
 use super::AppState;
 use crate::models::survey::Project;
 use crate::models::SpeleoLink;
@@ -156,6 +157,12 @@ pub(super) struct OpenProjectToken {
 }
 
 impl OpenProjectToken {
+    /// Whether both describe the same edits, whatever session holds them: a
+    /// download reserves a session of its own over the project it may replace.
+    pub(super) fn same_edits(self, other: Self) -> bool {
+        self.revision == other.revision && self.dirty_seq == other.dirty_seq
+    }
+
     /// The edit half, as the frontend carries it (opaque there).
     pub(super) fn edits(self) -> String {
         format!("{}.{}", self.revision, self.dirty_seq)
@@ -222,9 +229,20 @@ pub(super) enum LocalEditsPolicy {
     /// Refuse the replace when the destination holds un-pushed edits. The default
     /// for every path the user did not explicitly point at their own work.
     Protect,
+    /// [`Self::Protect`] for what the destination has SAVED. The user agreed to
+    /// lose the open project's unsaved changes, exactly the ones this token saw,
+    /// so they protect nothing: the file alone decides.
+    ProtectSaved(OpenProjectToken),
     /// Discard them: the user confirmed it (take-remote's destroy-confirmation, or
     /// the "take remote and discard local" branch of the open-project prompt).
     Discard,
+}
+
+impl LocalEditsPolicy {
+    /// Whether saved un-uploaded work refuses the replace.
+    pub(super) fn protects(self) -> bool {
+        !matches!(self, Self::Discard)
+    }
 }
 
 /// [#303] What to do with the undo history riding IN the downloaded `.stalx`.
@@ -263,18 +281,49 @@ impl AppState {
     ///
     /// Shared with the pull's early check, so known local edits can refuse the
     /// download before any network work starts.
+    ///
+    /// A file with no SpeleoDB link is refused too, whoever has it open. It is the
+    /// user's own project now (`CachedLink::Unlinked`): nothing in it says whether
+    /// it was edited since it was unlinked, so the user is asked.
     pub(super) fn guard_local_edits(
         &self,
         project_id: &str,
         dest: &Path,
     ) -> Result<(), SpeleoDbError> {
+        self.guard_replace(project_id, dest, LocalEditsPolicy::Protect)
+    }
+
+    /// [`Self::guard_local_edits`] as `policy` reads it.
+    pub(super) fn guard_replace(
+        &self,
+        project_id: &str,
+        dest: &Path,
+        policy: LocalEditsPolicy,
+    ) -> Result<(), SpeleoDbError> {
+        if !policy.protects() {
+            return Ok(());
+        }
+        if matches!(read_cached_link(dest), CachedLink::Unlinked) {
+            tracing::info!(
+                project_id = %project_id,
+                path = %dest.display(),
+                purpose = "never replace the user's own file without asking",
+                "speleodb: refusing to replace an unlinked project at the cached copy's path"
+            );
+            return Err(unlinked_refusal(project_id, dest));
+        }
         // `None` = the file is there but unreadable, so we CANNOT rule out un-pushed
         // edits. A guard that stands in front of an overwrite has to fail closed on
         // that: for a legacy copy the likeliest cause is a hot journal after a kill or
         // power loss, and for any copy a file that is damaged or cannot be opened.
         // Refusing is recoverable in a way overwriting is not: the frontend's prompt
         // offers cancel (nothing is touched) or an explicit take-remote.
-        let Some(local) = self.local_copy_state(project_id, dest) else {
+        let local = if policy == LocalEditsPolicy::Protect {
+            self.local_copy_state(project_id, dest)
+        } else {
+            Self::saved_copy_state(dest)
+        };
+        let Some(local) = local else {
             tracing::warn!(
                 project_id = %project_id,
                 path = %dest.display(),
@@ -285,6 +334,7 @@ impl AppState {
                 project_id: project_id.to_owned(),
                 local_path: dest.to_string_lossy().into_owned(),
                 last_edit_at: None,
+                unlinked: false,
             });
         };
         if !local.has_unpushed_edits {
@@ -297,11 +347,33 @@ impl AppState {
             purpose = "avoid silently destroying un-pushed local work on a re-pull",
             "speleodb: refusing to replace a local copy that has un-pushed edits"
         );
+        // The latest edit the copy or its open session knows, whichever the policy
+        // reads: a discard agreed to next is checked against it.
+        let last_edit_at = self
+            .local_copy_state(project_id, dest)
+            .and_then(|known| known.last_edit_at)
+            .or(local.last_edit_at);
         Err(SpeleoDbError::WouldDiscardLocalEdits {
             project_id: project_id.to_owned(),
             local_path: dest.to_string_lossy().into_owned(),
-            last_edit_at: local.last_edit_at,
+            last_edit_at,
+            unlinked: false,
         })
+    }
+}
+
+/// The refusal over a project with no SpeleoDB link at `dest`. Its time is the
+/// file's own: a file saved again after the user was shown it is asked about again.
+pub(super) fn unlinked_refusal(project_id: &str, dest: &Path) -> SpeleoDbError {
+    let saved_at = std::fs::metadata(dest)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .map(|at| chrono::DateTime::<chrono::Utc>::from(at).to_rfc3339());
+    SpeleoDbError::WouldDiscardLocalEdits {
+        project_id: project_id.to_owned(),
+        local_path: dest.to_string_lossy().into_owned(),
+        last_edit_at: saved_at,
+        unlinked: true,
     }
 }
 

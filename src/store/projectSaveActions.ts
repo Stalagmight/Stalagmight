@@ -22,6 +22,12 @@ export const AUTOSAVE_FAILURE_CLEARED = {
   autosaveFailureKind: null,
 } as const;
 
+/** How a save is meant, where the result alone does not say. */
+export interface SaveProjectOptions {
+  /** The caller goes on to open the unlinked copy it writes, and reports it itself. */
+  leavingForCopy?: boolean;
+}
+
 /**
  * Local-save completion belongs to the project and edits that issued it.
  *
@@ -34,7 +40,7 @@ export function createSaveProjectAction(
   get: () => ProjectStore,
   command: 'save_project' | 'save_project_overwriting' = 'save_project',
 ): ProjectStore['saveProject'] {
-  return async (path?: string, isAutosave?: boolean) => {
+  return async (path?: string, isAutosave?: boolean, opts?: SaveProjectOptions) => {
     // The `.stalx` v2 save never heals: it writes the survey as it is (every
     // edit validated it), so the frontend's mirror stays current and a save
     // needs no refresh of the project.
@@ -57,6 +63,7 @@ export function createSaveProjectAction(
       // A detached copy was written; the OPEN project was not saved. Do not
       // re-point file_path and do not clear isDirty (see CommandResult).
       if (result.unlinked_copy_path) {
+        if (opts?.leavingForCopy) return result;
         useUIStore
           .getState()
           .showToast(

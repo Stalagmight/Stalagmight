@@ -1,6 +1,6 @@
 import { confirmWorkspaceDrafts } from '../utils/workspaceDrafts';
 import { autoAcquireSpeleoLock, useSpeleoReadOnlyNotice } from '../utils/autoAcquireSpeleoLock';
-import { AUTOSAVE_FAILURE_CLEARED, createSaveProjectAction } from './projectSaveActions';
+import { AUTOSAVE_FAILURE_CLEARED, createSaveProjectAction, type SaveProjectOptions } from './projectSaveActions';
 import { runDeduplicatedProjectLoad } from '../utils/projectLoadRequests';
 import { create } from 'zustand';
 import i18n from '../i18n';
@@ -368,7 +368,7 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
    * both pass `true`; anything the user explicitly asked for (Ctrl+S, Save As,
    * save-after-import) must not.
    */
-  saveProject: (path?: string, isAutosave?: boolean) => Promise<CommandResult>;
+  saveProject: (path?: string, isAutosave?: boolean, opts?: SaveProjectOptions) => Promise<CommandResult>;
   /** The save prompt's Overwrite answer to a save refused because another program changed the file (`EXTERNALLY_MODIFIED`). */
   saveProjectOverwriting: () => Promise<CommandResult>;
   /**
@@ -398,6 +398,8 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
    * caller shows the error.
    */
   closeProject:(opts?: { releaseLock?: boolean; discardLocal?: DiscardAnswer; request?: number; isCurrent?: () => boolean }) => Promise<CommandResult>;
+  /** The backend closed the open project on its own: show none open. */
+  projectClosedByBackend: () => void;
   refreshProjectState: () => Promise<void>;
   /**
    * Mark the project dirty (unsaved changes) without running a command. The DMP
@@ -1430,6 +1432,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
       }
     }, request);
   },
+
+  projectClosedByBackend: () => clearOpenProjectState(set),
 
   isShotFrozen: (lineId: number, shotIndex: number) => {
     return isFrozenShotInList(get().frozenShots, lineId, shotIndex);

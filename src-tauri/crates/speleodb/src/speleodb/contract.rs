@@ -370,6 +370,7 @@ pub fn dto_for_error(endpoint: Endpoint, err: &SpeleoDbError) -> SpeleoErrorDto 
             project_id,
             local_path,
             last_edit_at,
+            unlinked,
         } => Some(UnpushedLocalEdits {
             project_id: project_id.clone(),
             local_path: local_path.clone(),
@@ -377,6 +378,7 @@ pub fn dto_for_error(endpoint: Endpoint, err: &SpeleoDbError) -> SpeleoErrorDto 
             // Whose work it is needs the cache's owner record, which only the core
             // can read; it fills this in where it knows (the online open).
             other_owner: None,
+            unlinked: unlinked.then_some(true),
         }),
         _ => None,
     };

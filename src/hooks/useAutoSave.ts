@@ -4,6 +4,7 @@ import { useUIStore } from '../store/uiStore';
 import type { CommandResult } from '../types/commands';
 import { accountChangeUnderWay } from '../utils/accountChangeState';
 import { classifySaveError, type SaveErrorKind } from '../utils/saveErrors';
+import { unsavedDiscardUnderWay } from '../utils/unsavedDiscard';
 
 export type AutoSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
@@ -180,9 +181,9 @@ export function useAutoSave(): AutoSaveState {
 
         // Debounce timer - fires the actual save
         const fire = async () => {
-          // An answered sign-out may be about to discard these very edits: wait
-          // for it, and save if they are still here afterwards.
-          if (accountChangeUnderWay()) {
+          // An answered sign-out, or an open from SpeleoDB, may be about to discard
+          // these very edits: wait for it, and save if they are still here afterwards.
+          if (accountChangeUnderWay() || unsavedDiscardUnderWay()) {
             debounceRef.current = setTimeout(() => void fire(), 1000);
             return;
           }

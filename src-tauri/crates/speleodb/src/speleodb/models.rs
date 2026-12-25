@@ -838,6 +838,12 @@ pub struct UnpushedLocalEdits {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub other_owner: Option<String>,
+    /// `true`: the file has no SpeleoDB link. It is an ordinary project of the user's
+    /// at the copy's path, `last_edit_at` is when it was last saved, and the prompt
+    /// opens it as a local project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unlinked: Option<bool>,
 }
 
 #[cfg(test)]
