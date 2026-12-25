@@ -765,6 +765,23 @@ fn an_upload_that_was_never_sent_keeps_an_earlier_one_that_may_have_landed() {
 }
 
 #[test]
+fn an_upload_that_was_never_sent_is_not_unconfirmed_for_one_from_an_older_base() {
+    // S8, found in the running app: Publish's first upload lost its answer, and
+    // Publish then took SpeleoDB's latest revision as BASE. That upload has
+    // nothing to say about the changes made since, so a later one that never
+    // connected is a plain failure, not "could not be confirmed".
+    // Injection: asking whether ANY upload is unanswered.
+    let temp = tempfile::tempdir().expect("temp");
+    let (endpoint, remote) = server();
+    let b = Session::start(&temp.path().join("b"), &endpoint);
+    b.run(|state| {
+        let generation = state.speleodb_session_generation();
+        state.speleodb_note_upload_sent(generation, ID, None, "Project Creation");
+    });
+    push_into_an_outage(&b, &remote, "From B");
+}
+
+#[test]
 fn only_an_upload_proven_to_have_landed_nothing_is_taken_back() {
     // S8, each way an upload can fail. A connection that was never made and a
     // refusal landed nothing; a failure after connecting, a server error and an

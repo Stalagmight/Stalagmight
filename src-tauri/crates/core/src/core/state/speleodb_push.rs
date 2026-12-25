@@ -77,7 +77,7 @@ pub(super) enum PushOutcome {
     /// 5xx): we don't know whether it landed. Stay locked + dirty; the next
     /// attempt recovers via ancestry (#193). Never an upload that was not sent,
     /// which is an error like a refused one ([`FailedUpload::LandedNothing`]),
-    /// unless an earlier upload's answer is still outstanding.
+    /// unless an earlier upload from the same BASE is still unanswered.
     Unconfirmed,
 }
 
@@ -1329,13 +1329,18 @@ impl AppState {
                             purpose = "an upload that landed nothing leaves nothing to recover (S8)",
                             "speleodb push: nothing was uploaded; staying dirty"
                         );
-                        // An earlier upload may still have landed, so "your changes
-                        // are only on this computer" could be false: its outcome
-                        // stays the answer until a push reaches SpeleoDB. A
-                        // refusal is the server's own reason and is always shown.
-                        if e.nothing_sent()
-                            && !self.speleodb_own_uploads(project_id).unanswered.is_empty()
-                        {
+                        // An earlier upload from this BASE may still have landed, so
+                        // "your changes are only on this computer" could be false:
+                        // its outcome stays the answer until a push reaches
+                        // SpeleoDB. One from an older BASE is settled (the copy was
+                        // rebased past it). A refusal is the server's own reason and
+                        // is always shown.
+                        let earlier_may_have_landed = self
+                            .speleodb_own_uploads(project_id)
+                            .unanswered
+                            .iter()
+                            .any(|upload| upload.base == upload_base);
+                        if e.nothing_sent() && earlier_may_have_landed {
                             return Ok(PushOutcome::Unconfirmed);
                         }
                     }
