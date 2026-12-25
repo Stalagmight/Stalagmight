@@ -3,6 +3,7 @@ import {
   useSpeleoStore,
   PUSH_FAILURE_DIALOGS,
   isUnwoundNotEdited,
+  markOwnReleaseEnded,
   speleoProjectSessionIssuedFor,
   speleoProjectSessionStillCurrent,
   syncEditDisabled,
@@ -550,6 +551,88 @@ describe('speleoStore', () => {
     it('locked_by with a null email still marks lockedByOther (not free/unlocked)', () => {
       useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: null });
       expect(useSpeleoStore.getState().link?.lockedByOther).toBe(true);
+    });
+
+    // #840 S3: a refusal can name the signed-in account (its other session, or one
+    // that crashed). That is no competing editor, and no lock taken here either.
+    describe('a refusal that names this account', () => {
+      const signIn = (userEmail: string | null) => useSpeleoStore.getState().setSession(
+        { logged_in: true, user_email: userEmail, endpoint: 'https://example.com' } as never);
+      const holder = () => {
+        const { lockHolder, lockedByOther, editState } = useSpeleoStore.getState().link!;
+        return { lockHolder, lockedByOther, editState };
+      };
+
+      it.each(['me@x', 'ME@X', ' me@x '])('%j: not another editor, and still read-only', (email) => {
+        signIn('me@x');
+        useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email });
+        expect(holder()).toEqual({ lockHolder: email, lockedByOther: false, editState: 'read-only' });
+      });
+
+      it('replaces an editor an earlier refusal named', () => {
+        signIn('me@x');
+        useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: 'a@b' });
+        useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: 'me@x' });
+        expect(holder().lockedByOther).toBe(false);
+      });
+
+      it('a refusal that names nobody never shows our own last-known address as the editor', () => {
+        signIn('me@x');
+        useSpeleoStore.getState().seedFromStatus(status({ edit_enabled: false, lock_holder: 'me@x' }));
+        useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: null });
+        expect(holder()).toEqual({ lockHolder: null, lockedByOther: true, editState: 'read-only' });
+      });
+
+      it('is decided again when the session answers after the lock did', () => {
+        signIn(null);
+        useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: 'me@x' });
+        expect(holder().lockedByOther).toBe(true);
+        signIn('ME@x');
+        expect(holder()).toEqual({ lockHolder: 'me@x', lockedByOther: false, editState: 'read-only' });
+      });
+
+      it('is decided again for the account a login names, both ways', () => {
+        signIn('me@x');
+        useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: 'b@x' });
+        const login = (user_email: string) =>
+          useSpeleoStore.getState().setSessionFromLogin({ user_email, endpoint: 'https://example.com' });
+        login('b@x');
+        expect(holder().lockedByOther).toBe(false);
+        login('me@x');
+        expect(holder().lockedByOther).toBe(true);
+      });
+
+      it('a status already on its way still lands after the session re-decided the holder', async () => {
+        signIn(null);
+        useProjectStore.setState({ project: { file_path: '/s3.stalx' } as never });
+        useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: 'me@x' });
+        let answer!: (value: SpeleoLinkStatus) => void;
+        invokeIpcMock.mockReturnValueOnce(new Promise<SpeleoLinkStatus>((resolve) => { answer = resolve; }));
+        const refresh = useSpeleoStore.getState().refreshLinkStatus();
+        signIn('me@x');
+        answer(status({ edit_enabled: false, lock_holder: null }));
+        await refresh;
+        useProjectStore.setState({ project: null });
+        expect(holder()).toEqual({ lockHolder: null, lockedByOther: false, editState: 'read-only' });
+      });
+    });
+
+    it('editing names this account as the holder, whoever was named before', () => {
+      useSpeleoStore.setState({ session: { loggedIn: true, userEmail: 'me@x', endpoint: 'https://example.com' } });
+      useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: 'a@b' });
+      useSpeleoStore.getState().applyStartEditing({ kind: 'editing' });
+      expect(useSpeleoStore.getState().link).toMatchObject({ editState: 'editing', lockHolder: 'me@x', lockedByOther: false });
+      // Handed back by this session: nobody's, even before (or without) a status.
+      markOwnReleaseEnded();
+      expect(useSpeleoStore.getState().link).toMatchObject({ editState: 'read-only', lockHolder: null, lockedByOther: false });
+    });
+
+    it('a divergence, found only once the lock was taken, drops the editor an earlier refusal named', () => {
+      useSpeleoStore.getState().applyStartEditing({ kind: 'locked_by', email: 'a@b' });
+      useSpeleoStore.getState().applyStartEditing({ kind: 'divergence_needed' });
+      expect(useSpeleoStore.getState().link).toMatchObject({
+        editState: 'read-only', lockHolder: null, lockedByOther: false, remoteState: 'conflict',
+      });
     });
 
     it('divergence_needed → divergence origin start', () => {

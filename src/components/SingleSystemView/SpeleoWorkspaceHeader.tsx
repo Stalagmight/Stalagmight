@@ -29,8 +29,9 @@ export function speleoLockStateLabel(
   // when the caller knows the session.
   const reason = session === undefined ? null : speleoReadOnlyReason(link, session);
   if (reason) return t(speleoReadOnlyReasonKey(reason));
-  if (link.lockHolder && link.lockedByOther) {
-    return t('speleodb.lockState.beingEditedBy', { email: link.lockHolder });
+  // A refusal that named nobody is still a refusal: never "Ready for editing".
+  if (link.lockedByOther) {
+    return t('speleodb.lockState.beingEditedBy', { email: link.lockHolder ?? t('speleodb.editBar.someone') });
   }
   // This account holds the lock and this session is not editing under it: it
   // may be another computer's edit session (sdbdemo2 issue 3), and "Read-only"

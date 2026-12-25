@@ -6,9 +6,13 @@ import { useSpeleoStore } from '../../store/speleoStore';
 import { useOpenRemoteProject, type OpenRemoteOutcome } from '../../hooks/useOpenRemoteProject';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { useSpeleoOperationBusy } from '../../hooks/useSpeleoOperationBusy';
+import { useSpeleoLocalStates } from '../../hooks/useSpeleoLocalStates';
+import { useProjectStore } from '../../store/projectStore';
+import { emailsMatch } from '../../utils/email';
 import { invokeIpc } from '../../utils/ipc';
 import { speleoErrorAction, humanizeSpeleoError } from '../../utils/speleoError';
 import { Button } from '../common/Button';
+import { ownLockText, resolveSpeleoLock } from '../GlobalView/SpeleoLockBadge';
 import { DialogWrapper } from './DialogWrapper';
 import type {
   SpeleoProjectSummary,
@@ -64,6 +68,24 @@ export default function OpenFromSpeleoDbDialog() {
   // mount effect, which resets the surface; this carries the message across it so
   // the reason for the sign-out stays on screen.
   const carriedError = useRef<string | null>(null);
+
+  // Whose lock a row shows, in the home screen's words (#840 S3): this account's own
+  // lock is never "being edited by" its own address.
+  const recentProjects = useProjectStore((s) => s.recentProjects);
+  const ownLockIds = useMemo(
+    () => projects.filter((p) => emailsMatch(p.lock_holder, session?.userEmail)).map((p) => p.id),
+    [projects, session?.userEmail],
+  );
+  const { states: localStates } = useSpeleoLocalStates(ownLockIds);
+  const lockOf = (p: SpeleoProjectSummary) => resolveSpeleoLock(
+    { is_remote: true, speleodb_project_id: p.id },
+    { [p.id]: p.lock_holder },
+    session?.userEmail ?? null,
+    {},
+    localStates,
+    {},
+    recentProjects.some((r) => r.speleodb_project_id === p.id),
+  );
 
   const refreshProjects = async (isCancelled: () => boolean = () => false) => {
     const list = await invokeIpc<SpeleoProjectSummary[]>('speleodb_list_projects');
@@ -275,8 +297,15 @@ export default function OpenFromSpeleoDbDialog() {
                           {p.type_tag}
                         </span>
                         {p.lock_holder && (
-                          <span className="px-1.5 py-0.5 rounded text-xs bg-warning-20 text-warning">
-                            {t('speleodb.browser.lockedBy', { email: p.lock_holder })}
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-xs ${
+                              lockOf(p).lockedByMe ? 'bg-accent-10 text-accent' : 'bg-warning-20 text-warning'
+                            }`}
+                            data-testid={`open-from-speleodb-lock-${p.id}`}
+                          >
+                            {lockOf(p).lockedByMe
+                              ? ownLockText(t, lockOf(p).lockOrigin, 'speleodb.projectListing.lockedByYou')
+                              : t('speleodb.browser.lockedBy', { email: p.lock_holder })}
                           </span>
                         )}
                       </div>

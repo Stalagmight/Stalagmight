@@ -1,5 +1,6 @@
 import {
   forgetLastKnownLockIfMayBeHeld,
+  showLockRefusedNotice,
   showSpeleoReadOnlyNotice,
   startEditingFailureNotice,
 } from '../utils/autoAcquireSpeleoLock';
@@ -216,7 +217,11 @@ export function useSpeleoActions(): SpeleoActions {
           // downloaded and took the lock, and the project stayed read-only).
           return { editing: true, treeReplaced: true, landed: true };
         case 'locked_by':
-          showSpeleoReadOnlyNotice(t(result.email ? 'speleodb.readOnlyNotice.lockedBy' : 'speleodb.readOnlyNotice.unavailable', { email: result.email }), 'stillReadOnly');
+          showLockRefusedNotice(result.email, 'stillReadOnly');
+          // Nobody else is named: our own account, or no name at all. Ask who holds
+          // the lock now, as the automatic Start Editing does, so the tab does not
+          // go on showing a guess.
+          if (!useSpeleoStore.getState().link?.lockedByOther || !result.email) void refreshLinkStatus();
           return { editing: false, treeReplaced: false, landed: true };
         case 'divergence_needed':
           return { editing: false, treeReplaced: false, landed: true };
@@ -228,7 +233,7 @@ export function useSpeleoActions(): SpeleoActions {
         }
       }
     },
-    [applyStartEditing, showToast, t],
+    [applyStartEditing, refreshLinkStatus, showToast, t],
   );
 
   const startEditing = useCallback(async (): Promise<boolean> => {

@@ -33,6 +33,9 @@ describe('SpeleoDB workspace lock-state copy', () => {
     expect(lockLine({ lockHolder: 'ME@example.com' }))
       .toHaveTextContent(/^Read-only - your account holds the write lock$/);
   });
+  it('never says "Ready for editing" after a refusal that named nobody (#840 S3)', () => {
+    expect(lockLine({ lockedByOther: true })).toHaveTextContent(/^Currently being edited by someone else$/);
+  });
   it('says "Ready for editing" when the lock is free and we may take it', () => {
     expect(lockLine({})).toHaveTextContent(/^Ready for editing$/);
   });
