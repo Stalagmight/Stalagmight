@@ -40,8 +40,7 @@ mod tests {
     use crate::parsers::tml::test_helpers::{parse_synthetic_tmlu, wrap_xml_with};
     use crate::parsers::tml::{convert_tml_to_import_configs, TmlFile};
 
-    /// One row of a synthetic file. Lengths are metres; [`file`] writes them
-    /// in the unit asked for.
+    /// One row of a synthetic file, its length in metres.
     #[derive(Clone, Copy)]
     struct Row {
         id: i64,
@@ -76,7 +75,17 @@ mod tests {
 
     const NONE: (f64, f64) = (0.0, 0.0);
 
+    /// The file of `rows` with its lengths in `unit`, to full precision.
     fn file(unit: &str, rows: &[Row]) -> TmlFile {
+        written(unit, |length| length.to_string(), rows)
+    }
+
+    /// The file of `rows` in feet with two decimals, as Ariane writes it.
+    fn ariane_feet(rows: &[Row]) -> TmlFile {
+        written("ft", |length| format!("{length:.2}"), rows)
+    }
+
+    fn written(unit: &str, text: impl Fn(f64) -> String, rows: &[Row]) -> TmlFile {
         let metres_per_unit = if unit == "ft" { 0.3048 } else { 1.0 };
         let xml: Vec<String> = rows
             .iter()
@@ -95,7 +104,7 @@ mod tests {
                     r.from,
                     r.kind,
                     r.azimuth,
-                    r.length / metres_per_unit,
+                    text(r.length / metres_per_unit),
                     r.gps.0,
                     r.gps.1,
                 )
@@ -105,7 +114,9 @@ mod tests {
     }
 
     fn picked(rows: &[Row]) -> Option<(f64, f64)> {
-        file("m", rows).geo_coding.map(|g| (g.latitude, g.longitude))
+        file("m", rows)
+            .geo_coding
+            .map(|g| (g.latitude, g.longitude))
     }
 
     /// The shot ids of each line, in line order.
@@ -137,7 +148,11 @@ mod tests {
         let (metres, feet) = (file("m", &rows), file("ft", &rows));
 
         assert_eq!(split(&metres), vec![vec![1, 3, 4, 5, 6], vec![2]]);
-        assert_eq!(split(&feet), split(&metres), "the lines the file splits into");
+        assert_eq!(
+            split(&feet),
+            split(&metres),
+            "the lines the file splits into"
+        );
         let gps = |f: &TmlFile| f.geo_coding.map(|g| (g.latitude, g.longitude));
         assert_eq!(gps(&metres), Some((21.0, -88.0)), "shot 2, the lowest id");
         assert_eq!(gps(&feet), gps(&metres), "the georeference");
@@ -153,8 +168,40 @@ mod tests {
         assert_eq!(references(&feet), references(&metres));
     }
 
-    /// The slack covers rounding only: a passage measurably under 80% is still
-    /// out, straight ahead or not.
+    /// Two decimals of a foot put this junction truly under the limit, so the
+    /// file splits differently - and still has the same georeference.
+    #[test]
+    fn the_georeference_does_not_follow_how_the_file_splits() {
+        let rows = junction_at_the_limit();
+        let (metres, feet) = (file("m", &rows), ariane_feet(&rows));
+        assert_ne!(split(&feet), split(&metres), "setup");
+        for tml in [metres, feet] {
+            let gps = tml.geo_coding.map(|g| (g.latitude, g.longitude));
+            assert_eq!(gps, Some((21.0, -88.0)));
+        }
+    }
+
+    /// The chain that keeps the line's own name is the longest one; two of the
+    /// same length keep the file's order, not whichever sum rounds higher.
+    #[test]
+    fn two_entrances_of_the_same_length_keep_the_files_order_in_either_unit() {
+        // Ten 0.8 m shots, then one of 8.0 m: as metres the ten sum to a hair less.
+        let mut rows = vec![start(0, NONE)];
+        rows.extend((1..=10).map(|id| real(id, id - 1, 0.0, 0.8, NONE)));
+        rows.extend([start(11, NONE), real(12, 11, 0.0, 8.0, NONE)]);
+        for unit in ["m", "ft"] {
+            let tml = file(unit, &rows);
+            assert_eq!(
+                split(&tml),
+                vec![(1..=10).collect::<Vec<_>>(), vec![12]],
+                "{unit}"
+            );
+            assert_eq!(tml.lines[0].name, "Main", "{unit}");
+        }
+    }
+
+    /// Only a passage AT 80% was decided by rounding: one measurably under it
+    /// is out as before, straight ahead or not.
     #[test]
     fn a_passage_a_millimetre_under_the_limit_does_not_continue_the_line() {
         let mut rows = junction_at_the_limit();

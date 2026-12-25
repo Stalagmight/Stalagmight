@@ -20,7 +20,7 @@ Both formats use the same XML schema. TML files use long element names (`Azimut`
 - Measurement unit (metric / imperial)
 - Magnetic azimuth flag (parsed, unused)
 - Entrance elevation (parsed, used - see [Limitations](#limitations))
-- GPS reference (latitude, longitude, altitude) - extracted from the first shot with non-zero coordinates
+- GPS reference (latitude, longitude, altitude) - the reading of the START with the lowest ID, or of the lowest-ID shot that has one when no START does (`tml/geo_coding.rs`). Picked from the file's shots, not from the lines built from them, so it is the same however the file splits (#636). An impossible position counts only when the file has no other
 
 ### Per-line
 
@@ -467,7 +467,7 @@ Parsed but dropped:
 
 Structural:
 
-- **The mainline fragments at branch points.** Which branch continues the line is decided by file order, not by which branch is the mainline, so a long trunk can arrive split into "(branch N)" lines ([#412](https://github.com/Stalagmight/Stalagmight/issues/412)).
+- **A junction close to the 80% limit can split differently in a feet copy.** At a junction the passages with at least 80% of the longest one's length are candidates, and the straightest continues the line (`choose_continuation`, #412). Lengths are compared exactly, to the micrometre (#636), but Ariane writes two decimals, so the feet copy of a metric cave holds lengths up to 1.5 mm off per shot and can land on the other side of the limit. Only the lines and their "(branch N)" names differ, never the shots or the georeference.
 - Ariane's shape/cross-section geometry (`Shape`/`SH` elements) is not imported.
 - The `Inclination` field is parsed and normalised to Stalagmight's positive-down pitch on import (`parsers::tml::inclination_to_pitch`), but station coordinates stay depth-based, so pitch never feeds the geometry - see [docs/inclination.md](inclination.md), which is canonical for the sign convention.
-- Only the first GPS coordinate found in the file is used as the project origin.
+- Only one GPS position is used as the project origin: the first imported line's own, or else the file's GPS reference when the user picks it (see [Placement](#placement-425)). Any other reading is not imported.
