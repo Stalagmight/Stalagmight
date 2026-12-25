@@ -93,10 +93,8 @@ impl AppState {
         editing: bool,
         unwound_to: Option<&str>,
     ) -> Result<(), SpeleoErrorDto> {
-        if policy == LocalEditsPolicy::Protect {
-            self.guard_local_edits(&link.project_id, dest)
-                .map_err(local_dto)?;
-        }
+        self.guard_replace(&link.project_id, dest, policy)
+            .map_err(local_dto)?;
         let project_id = link.project_id.clone();
         // The download is read and checked in memory (a legacy SQLite revision
         // migrated), then installed and opened in one commit, which also carries

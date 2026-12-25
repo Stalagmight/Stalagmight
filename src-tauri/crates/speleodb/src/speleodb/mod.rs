@@ -204,6 +204,9 @@ pub enum SpeleoDbError {
         project_id: String,
         local_path: String,
         last_edit_at: Option<String>,
+        /// The file at `local_path` has no SpeleoDB link: it is the user's own project
+        /// at the copy's path, and `last_edit_at` is when it was last saved.
+        unlinked: bool,
     },
 }
 

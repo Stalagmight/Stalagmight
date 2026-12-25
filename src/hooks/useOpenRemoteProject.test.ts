@@ -34,6 +34,7 @@ import { guardQuit } from '../utils/quit';
 import { resetSpeleoExitPromptForTests, useSpeleoExitPrompt } from '../utils/speleoExit';
 import { useExitConfirm } from '../utils/exitConfirm';
 import { registerWorkspaceDraft } from '../utils/workspaceDrafts';
+import { unsavedDiscardUnderWay } from '../utils/unsavedDiscard';
 import type { SpeleoProjectSummary, UnpushedLocalEdits } from '../types/ipc.generated';
 
 // The genuine store action, captured before `beforeEach` swaps in the spy - so one
@@ -862,4 +863,146 @@ it('discarding a cached copy names the changes shown, and asks again about newer
     summary: SUMMARY, unpushedLocal: newer, changed: true, cancelReturnsTo: 'open-from-speleodb',
   });
   expect(loadProjectMock).not.toHaveBeenCalled();
+});
+
+/**
+ * Reopening the project on screen over its own unsaved edits: the backend holds them,
+ * so the user's discard has to reach it, bound to what the question was about. Without
+ * it the open was refused over the very edits just given up.
+ */
+describe('reopening the open project over its unsaved edits', () => {
+  const CONSENT = { project_id: 'p1', project_edits: '7.7', session_generation: '3' };
+  let answer: (cmd: string) => unknown;
+  const openArgs = () => invokeIpcMock.mock.calls.find((c) => c[0] === 'speleodb_open_project')?.[1];
+
+  beforeEach(() => {
+    answer = () => ({ local_path: '/cache/p1.stalx' });
+    invokeIpcMock.mockImplementation(async (cmd: string) =>
+      cmd === 'speleodb_project_access_at' ? { release_context: CONSENT } : answer(cmd));
+    useProjectStore.setState({
+      project: { file_path: '/cache/p1.stalx' } as never, isDirty: true, refreshProjectState: vi.fn(async () => {}),
+    });
+    useSpeleoStore.setState({ link: openLink(), remoteProjectId: 'p1' });
+    confirmMock.mockResolvedValue(true);
+  });
+
+  it('sends what the question was about, read when it was asked', async () => {
+    confirmMock.mockImplementation(async () => {
+      expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_project_access_at', { path: '/cache/p1.stalx', localOnly: true });
+      return true;
+    });
+    expect((await hook().openRemote(SUMMARY)).status).not.toBe('error');
+    expect(openArgs()).toMatchObject({ projectId: 'p1', discardUnsaved: CONSENT });
+  });
+
+  it('sends none when the edits were saved instead', async () => {
+    confirmMock.mockResolvedValue('save');
+    useProjectStore.setState({ saveProject: vi.fn(async () => {
+      useProjectStore.setState({ isDirty: false });
+      return { success: true };
+    }) as never });
+    await hook().openRemote(SUMMARY);
+    expect(openArgs()).not.toHaveProperty('discardUnsaved');
+  });
+
+  it("sends none for another project's unsaved edits", async () => {
+    useSpeleoStore.setState({ remoteProjectId: 'p9' });
+    useProjectStore.setState({ project: { file_path: '/cache/p9.stalx' } as never });
+    await hook().openRemote(SUMMARY);
+    expect(openArgs()).not.toHaveProperty('discardUnsaved');
+    expect(invokeIpcMock.mock.calls.map((c) => c[0])).not.toContain('speleodb_project_access_at');
+  });
+
+  it('opens nothing when what the discard was about could not be read', async () => {
+    invokeIpcMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'speleodb_project_access_at') throw new Error('unreadable');
+      return answer(cmd);
+    });
+    const discardDraft = vi.fn();
+    const unregister = registerWorkspaceDraft({ label: () => 'the synthetic form', dirty: () => true, discard: discardDraft });
+    expect(await hook().openRemote(SUMMARY)).toEqual({
+      status: 'error', reLogin: false, message: expect.stringContaining('could not check which changes'),
+    });
+    expect(openArgs()).toBeUndefined();
+    expect(useProjectStore.getState().isDirty).toBe(true);
+    expect(discardDraft).not.toHaveBeenCalled();
+    unregister();
+  });
+
+  it('keeps autosave off from the question until the open has settled', async () => {
+    const seen: boolean[] = [];
+    confirmMock.mockImplementation(async () => { seen.push(unsavedDiscardUnderWay()); return true; });
+    answer = (cmd) => {
+      if (cmd === 'speleodb_open_project') seen.push(unsavedDiscardUnderWay());
+      return { local_path: '/cache/p1.stalx' };
+    };
+    await hook().openRemote(SUMMARY);
+    expect(seen).toEqual([true, true]);
+    expect(unsavedDiscardUnderWay()).toBe(false);
+  });
+
+  it('does not hold autosave for an open of another project', async () => {
+    useSpeleoStore.setState({ remoteProjectId: 'p9' });
+    useProjectStore.setState({ project: { file_path: '/cache/p9.stalx' } as never });
+    let held: boolean | null = null;
+    answer = (cmd) => {
+      if (cmd === 'speleodb_open_project') held = unsavedDiscardUnderWay();
+      return { local_path: '/cache/p1.stalx' };
+    };
+    await hook().openRemote(SUMMARY);
+    expect(held).toBe(false);
+  });
+
+  it('a copy that does not load after its session was closed leaves nothing open', async () => {
+    loadProjectMock.mockResolvedValue({ success: false });
+    expect(await hook().openRemote(SUMMARY)).toEqual({ status: 'load_failed', localPath: '/cache/p1.stalx' });
+    expect(useProjectStore.getState()).toMatchObject({ project: null, isDirty: false });
+    expect(useSpeleoStore.getState().link).toBeNull();
+    expect(useUIStore.getState().view).toBe('global');
+  });
+
+  // The backend closed the session to drop the edits, so its edit state is not the
+  // reopened copy's: offline, only the seed says so until SpeleoDB answers.
+  it('an offline reopen shows a clean read-only copy, not the session it ended', async () => {
+    useSpeleoStore.setState({
+      setLinkOnOpen: realSetLinkOnOpen, linkPath: '/cache/p1.stalx',
+      link: openLink({ editState: 'editing', hasUnpushedEdits: true }),
+    });
+    answer = () => ({ local_path: '/cache/p1.stalx', offline: true, has_unpushed_edits: false });
+    expect(await hook().openRemote(SUMMARY)).toEqual({ status: 'opened' });
+    expect(useSpeleoStore.getState().link).toMatchObject({ editState: 'read-only', hasUnpushedEdits: false });
+  });
+
+  it('says so when the project was edited after the question, with nothing opened', async () => {
+    answer = () => { throw { message: 'moved', action: 'Retry', status: null, project_changed: true }; };
+    expect(await hook().openRemote(SUMMARY)).toEqual({
+      status: 'error', reLogin: false, message: expect.stringContaining('nothing was discarded'),
+    });
+    expect(loadProjectMock).not.toHaveBeenCalled();
+  });
+});
+
+it('"Open my local copy" of the project on screen asks nothing about its unsaved edits, and keeps them', async () => {
+  useProjectStore.setState({ project: { file_path: SHOWN.local_path } as never, isDirty: true });
+  useSpeleoStore.setState({ link: openLink(), remoteProjectId: 'p1' });
+  expect(await hook().openLocalCopy(SUMMARY, SHOWN)).toEqual({ status: 'opened' });
+  expect(confirmMock).not.toHaveBeenCalled();
+  expect(useProjectStore.getState().isDirty).toBe(true);
+});
+
+describe("an unlinked file at the copy's path", () => {
+  const UNLINKED: UnpushedLocalEdits = {
+    project_id: 'p1', local_path: '/cache/p1/project.stalx', last_edit_at: '2026-12-01T10:00:00+00:00', unlinked: true,
+  };
+
+  it('opens as the local project it is, with no SpeleoDB link seeded over it', async () => {
+    expect(await hook().openLocalCopy(SUMMARY, UNLINKED)).toEqual({ status: 'opened' });
+    expect(loadProjectMock).toHaveBeenCalledWith(UNLINKED.local_path, { accessConfirmed: true, request: expect.any(Number) });
+    expect(setLinkOnOpenMock).not.toHaveBeenCalled();
+  });
+
+  it('reports a file that does not open', async () => {
+    loadProjectMock.mockResolvedValue({ success: false });
+    expect(await hook().openLocalCopy(SUMMARY, UNLINKED)).toEqual({ status: 'load_failed', localPath: UNLINKED.local_path });
+  });
 });

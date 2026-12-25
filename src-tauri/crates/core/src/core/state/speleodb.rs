@@ -1437,15 +1437,18 @@ impl AppState {
     /// drop its `speleo_link` row so it is no longer tied to SpeleoDB, then open the
     /// edit gate. Two callers reach this: (10) a project the server refused us access
     /// to (`access_denied`), and (11) keeping locally-edited work after a divergence
-    /// by saving it elsewhere. Nothing is pushed - the SpeleoDB copy is abandoned (a
-    /// fresh Open-from-SpeleoDB re-pulls the server tip), so the managed side stays
-    /// clean. No-op-safe: a `None` delete over an absent row is fine.
+    /// by saving it elsewhere. Nothing is pushed - the SpeleoDB copy is abandoned.
+    /// No-op-safe: a `None` delete over an absent row is fine.
     ///
     /// A held write lock IS released first (best-effort, mirroring logout - the lock
     /// needs the token, so before we drop the link): abandoning the project while
     /// still holding its server mutex would strand it locked for every other editor.
     /// Unlike logout the token is kept - the user stays signed in, they just walk
     /// away from this one project.
+    ///
+    /// What stays at the cache path is a plain project holding whatever the copy had
+    /// saved. The conversion opens the file it saved first and then removes this one
+    /// (`speleodb_remove_detached_copy`).
     pub fn speleodb_unlink(&self) -> Result<(), SpeleoErrorDto> {
         self.speleodb_release_held_lock_abandoning();
         self.with_file(|file| file.set_speleo_link(None));
@@ -2425,7 +2428,7 @@ mod tests {
         let open_path = temp.path().join("open.stalx");
         let other = temp.path().join("other.stalx");
         seed_stalx(&open_path, "Open");
-        seed_stalx(&other, "Other");
+        seed_linked_stalx(&other, GUARD_ID, false);
         let native = server_stalx();
 
         let state = AppState::new().expect("state");
@@ -2655,6 +2658,7 @@ mod tests {
                 project_id,
                 local_path,
                 last_edit_at,
+                unlinked: false,
             } => Some((project_id, local_path, last_edit_at)),
             _ => None,
         };
@@ -2682,6 +2686,7 @@ mod tests {
             project_id: GUARD_ID.to_owned(),
             local_path: "/cache/speleodb/p/project.stalx".to_owned(),
             last_edit_at: Some("2026-07-26T09:00:00Z".to_owned()),
+            unlinked: false,
         });
         assert_eq!(
             dto.action,
@@ -2701,9 +2706,8 @@ mod tests {
 
     #[test]
     fn guard_allows_a_clean_or_absent_local_copy() {
-        // No behaviour change when there is nothing to lose: a clean cached copy,
-        // an unmanaged `.stalx` with no link, and a first pull into an empty cache
-        // all replace exactly as before.
+        // Nothing to lose: a clean cached copy, an empty file, and a first pull into
+        // an empty cache.
         let temp = TempDir::new().expect("temp dir");
         let state = AppState::new().expect("state");
 
@@ -2711,9 +2715,9 @@ mod tests {
         seed_linked_stalx(&clean, GUARD_ID, false);
         assert!(state.guard_local_edits(GUARD_ID, &clean).is_ok());
 
-        let unlinked = temp.path().join("unlinked.stalx");
-        seed_stalx(&unlinked, "Unlinked");
-        assert!(state.guard_local_edits(GUARD_ID, &unlinked).is_ok());
+        let empty = temp.path().join("empty.stalx");
+        std::fs::write(&empty, b"").expect("write an empty file");
+        assert!(state.guard_local_edits(GUARD_ID, &empty).is_ok());
 
         let missing = temp.path().join("not-pulled-yet.stalx");
         assert!(

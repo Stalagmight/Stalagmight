@@ -1655,6 +1655,7 @@ pub fn run() {
             commands::speleodb::speleodb_link_status,
             commands::speleodb::speleodb_unlink,
             commands::speleodb::speleodb_remove_link_at,
+            commands::speleodb::speleodb_remove_detached_copy,
             // SpeleoDB single-writer hand-off (#194/#197)
             commands::speleodb::speleodb_start_editing,
             commands::speleodb::speleodb_done,

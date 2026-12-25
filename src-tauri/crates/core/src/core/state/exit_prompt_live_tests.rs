@@ -140,7 +140,7 @@ fn holder(live: &Live, token: &str, id: &str) -> Option<String> {
 
 fn open_remote(state: &AppState, id: &str) -> SpeleoOpenResult {
     state
-        .speleodb_open_project(id.to_owned(), "Synthetic".to_owned(), None)
+        .speleodb_open_project(id.to_owned(), "Synthetic".to_owned(), None, None)
         .unwrap_or_else(|e| {
             std::panic::panic_any(format!(
                 "open {id} was refused: {} ({:?})",

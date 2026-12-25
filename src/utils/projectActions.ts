@@ -32,6 +32,7 @@ import {
 } from './fileDialogs';
 import { extractFilename } from './path';
 import { askOpenProjectUnsaved } from './unsavedChanges';
+import { TOAST_KEYS } from './toastKeys';
 import type { CommandResult } from '../types/commands';
 
 /**
@@ -152,26 +153,29 @@ export async function saveProjectAs(opts?: {
  *    UNLINKED copy (`unlinked_copy_path`; the session stays on the managed
  *    file). The copy carries the survey data, settings and undo history - the
  *    user's work is durable at `finalPath` before anything is given up. If the
- *    dialog is cancelled or the save fails, NOTHING has changed.
+ *    dialog is cancelled or the save fails, nothing is given up. Unsaved edits
+ *    go into the managed copy too, so step 4 can tell the two files agree.
  * 2. Only then `speleodb_unlink`: the ABANDONING lock release + gate reset for
- *    the open (managed) project. Its link-row delete lands on the cache copy,
- *    which is the right end state - an abandoned cache file is plain debris the
- *    next pull replaces, instead of a linked-and-dirty leftover that nags the
- *    next Open-from-SpeleoDB.
+ *    the open (managed) project. Its link-row delete lands on the cache copy.
  * 3. Load the copy, so the session actually lands on the file the user chose
  *    (the save no longer relocates it there).
+ * 4. Remove the cache copy, a second local project from here on, in the one place
+ *    the next open from SpeleoDB writes to. The backend removes it only while the
+ *    file just opened holds the same survey; one it keeps is asked about before
+ *    it is ever replaced, so nothing here needs the user.
  *
  * Returns true once converted; the caller keys only on the boolean.
  */
 export async function convertToUnmanagedStalx(): Promise<boolean> {
   const { openDialog } = useUIStore.getState();
+  const managedPath = useProjectStore.getState().project?.file_path ?? null;
   let finalPath: string;
   let wroteDetachedCopy: boolean;
   try {
     const selected = await saveDialog({ filters: projectSaveFilters() });
     if (!selected) return false;
     finalPath = ensureExtension(selected, PROJECT_EXTENSION);
-    const result = await useProjectStore.getState().saveProject(finalPath);
+    const result = await useProjectStore.getState().saveProject(finalPath, false, { leavingForCopy: true });
     if (!result || !result.success) {
       surfaceSaveFailure(result?.error ?? null, openDialog);
       return false;
@@ -189,6 +193,9 @@ export async function convertToUnmanagedStalx(): Promise<boolean> {
     await useSpeleoStore.getState().refreshLinkStatus();
     return true;
   }
+
+  // Best effort, and quiet: the edits are safe in the copy already.
+  if (useProjectStore.getState().isDirty) await useProjectStore.getState().saveProject(undefined, true).catch(() => null);
 
   // The copy is safe on disk - now drop the SpeleoDB link and re-seed the shell as
   // a plain local project (link_status returns is_remote:false → link cleared). The
@@ -209,6 +216,21 @@ export async function convertToUnmanagedStalx(): Promise<boolean> {
   // Land the session on the file the user chose. A failed load surfaces its own
   // error through loadProject; the conversion itself already happened, so still
   // report success (the copy exists and the project is detached).
-  await useProjectStore.getState().loadProject(finalPath);
+  const loaded = await useProjectStore.getState().loadProject(finalPath);
+  useUIStore.getState().showToast(
+    i18n.t(loaded.success ? 'speleodb.managedFile.converted' : 'speleodb.managedFile.copyWritten', { path: finalPath }),
+    TOAST_KEYS.SPELEODB_UNLINKED_COPY, loaded.success ? 'success' : 'warning');
+  if (loaded.success && managedPath) await removeDetachedCopy(managedPath);
   return true;
+}
+
+/** Step 4 of {@link convertToUnmanagedStalx}. */
+async function removeDetachedCopy(path: string): Promise<void> {
+  try {
+    if (await invokeIpc<boolean>('speleodb_remove_detached_copy', { path })) {
+      await useProjectStore.getState().loadRecentProjects();
+    }
+  } catch (e) {
+    console.warn('The cached copy of a converted project was kept:', getErrorMessage(e));
+  }
 }

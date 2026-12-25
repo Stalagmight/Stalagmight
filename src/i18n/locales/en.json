@@ -4052,6 +4052,7 @@
       "discardFailedMessage": "The local copy was left as it was."
     },
     "discardConsent": {
+      "unreadable": "Stalagmight could not check which changes would be discarded, so nothing was discarded or opened. Try again.",
       "changed": "The project changed after you were asked, so nothing was discarded. Check your changes, then choose again.",
       "noSingleVersion": "SpeleoDB does not name a single latest version of this project, so there is no version to go back to. Nothing was discarded."
     },
@@ -4188,7 +4189,9 @@
       "removeFailed": "Could not remove the SpeleoDB link",
       "notOnAccount": "\"{{name}}\" is not available on your SpeleoDB account.",
       "endpointMismatch": "This file is linked to {{endpoint}}, which is not the server you are connected to.",
-      "copySaved": "Saved an unlinked copy to {{path}}. You are still working on the SpeleoDB-managed project."
+      "copySaved": "Saved an unlinked copy to {{path}}. You are still working on the SpeleoDB-managed project.",
+      "converted": "Saved to {{path}} and opened it. It is not linked to SpeleoDB.",
+      "copyWritten": "Saved an unlinked copy to {{path}}."
     },
     "unpushedLocal": {
       "choices": "\"Open my local copy\" opens the copy on this computer as it is, without downloading anything. You can then upload your changes, and Stalagmight will tell you if SpeleoDB has a newer version. \"Discard my changes\" deletes them and opens the version on SpeleoDB instead. Cancel leaves them as they are.",
@@ -4202,7 +4205,19 @@
       "messageOtherAccount": "\"{{name}}\" has already been opened on this computer by {{owner}}, and that local copy holds changes {{owner}} made that SpeleoDB has never seen. They are {{owner}}'s work, not yours, so they have been left intact.",
       "choicesOtherAccount": "\"Open it read-only\" opens the copy on this computer as it is, without downloading anything and without taking the editing lock. You can look at {{owner}}'s changes and save a copy of the project, but only {{owner}} can edit and upload them. \"Discard their changes\" deletes them and opens the version on SpeleoDB instead. Cancel leaves them as they are.",
       "takeRemoteOtherAccount": "Discard their changes",
-      "takeRemoteConfirmOtherAccount": "Yes, discard their changes"
+      "takeRemoteConfirmOtherAccount": "Yes, discard their changes",
+      "unlinked": {
+        "title": "A local file is in the way",
+        "message": "Stalagmight downloads \"{{name}}\" to a place that already holds a local file of it, one that is no longer linked to SpeleoDB. Anything saved in that file since then exists only on this computer, so it has been left intact.",
+        "lastSaved": "Local file last saved: {{when}}",
+        "lastSavedUnknown": "We could not tell when the local file was last saved.",
+        "choices": "\"Open the local file\" opens it as an ordinary project on this computer, where you can save it somewhere else. \"Replace the file\" deletes it and opens the version on SpeleoDB instead. Cancel leaves it as it is.",
+        "changed": "The file was saved again after you were asked, so it was not replaced. Check it, then choose again.",
+        "replace": "Replace the file",
+        "replaceConfirm": "Yes, replace the file",
+        "replaceWarning": "Replacing permanently deletes the local file of \"{{name}}\" and everything saved in it. This cannot be undone.",
+        "open": "Open the local file"
+      }
     },
     "transport": {
       "refused": "Could not connect to SpeleoDB at {{endpoint}}. Check your network connection, the server address, and whether the server is running.",

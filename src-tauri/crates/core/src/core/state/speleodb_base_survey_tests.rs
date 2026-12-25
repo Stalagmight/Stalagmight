@@ -33,33 +33,37 @@ use crate::persistence::stalx_v2::{self, Mode, PushOptions};
 use crate::speleodb::auth::TokenStore;
 use crate::speleodb::{PushResult, SpeleoDbAction, StartEditingResult};
 
-const ID: &str = "11111111-1111-1111-1111-111111111111";
-const ME: &str = "diver@example.com";
+pub(super) const ID: &str = "11111111-1111-1111-1111-111111111111";
+pub(super) const ME: &str = "diver@example.com";
 /// The revision the copy is downloaded at.
-const BASE: &str = "abc1234";
+pub(super) const BASE: &str = "abc1234";
 /// Another session's push on top of it.
-const NEWER: &str = "bcd2345";
+pub(super) const NEWER: &str = "bcd2345";
 /// What this machine's upload lands as.
 const PUSHED: &str = "cde3456";
 /// The name on the server and in every survey here: the pre-push name fold
 /// (#216) then never renames the copy.
-const NAME: &str = "Remote";
+pub(super) const NAME: &str = "Remote";
 
 /// The loopback server's history and files.
 #[derive(Default)]
-struct Repo {
+pub(super) struct Repo {
     /// Newest first: (id, parent).
     commits: Vec<(String, Option<String>)>,
     files: HashMap<String, Vec<u8>>,
-    lines: Vec<String>,
+    pub(super) lines: Vec<String>,
     uploads: usize,
     /// Answer uploads with 304 (the server already holds what went up), landing
     /// nothing.
     upload_304: bool,
+    /// Close every read of a project without an answer.
+    pub(super) lose_reads: bool,
+    /// Run once, before a download is answered.
+    pub(super) during_download: Option<DuringUpload>,
 }
 
 impl Repo {
-    fn push(&mut self, id: &str, bytes: Vec<u8>) {
+    pub(super) fn push(&mut self, id: &str, bytes: Vec<u8>) {
         let parent = self.commits.first().map(|(c, _)| c.clone());
         self.commits.insert(0, (id.to_owned(), parent));
         self.files.insert(id.to_owned(), bytes);
@@ -68,7 +72,7 @@ impl Repo {
 
 /// Run while the server holds an upload, before it answers (an edit made while
 /// the upload is in flight).
-type DuringUpload = Box<dyn Fn() + Send>;
+pub(super) type DuringUpload = Box<dyn Fn() + Send>;
 
 /// A loopback SpeleoDB whose lock [`ME`] holds: the history and the files are
 /// `repo`'s, a download answers the revision its request names (else the tip),
@@ -83,6 +87,10 @@ fn server(repo: Arc<Mutex<Repo>>, during_upload: Option<DuringUpload>) -> String
             let project = super::tests_support::sdk_fixture(&format!(
                 r#"{{"id":"{ID}","name":"{NAME}","permission":"READ_AND_WRITE","active_mutex":{{"user":"{ME}"}}}}"#
             ));
+            if line.starts_with("GET /api/v2/projects/") && repo.lock().expect("repo").lose_reads {
+                repo.lock().expect("repo").lines.push(line);
+                continue;
+            }
             let json = |body: String| (200, "application/json", body.into_bytes());
             let (status, kind, body) = if line.contains("/user/") {
                 json(super::tests_support::sdk_fixture(&format!(
@@ -106,6 +114,10 @@ fn server(repo: Arc<Mutex<Repo>>, during_upload: Option<DuringUpload>) -> String
                     commits.join(",")
                 )))
             } else if line.contains("/download/") {
+                let during = repo.lock().expect("repo").during_download.take();
+                if let Some(during) = during {
+                    during();
+                }
                 let repo = repo.lock().expect("repo");
                 let named = repo
                     .files
@@ -203,7 +215,7 @@ fn server_link(endpoint: &str) -> SpeleoLink {
 
 /// A revision as an upload carries it: [`line_survey`], its entrance elevation
 /// `elevation`.
-fn revision(endpoint: &str, elevation: Option<f64>) -> Vec<u8> {
+pub(super) fn revision(endpoint: &str, elevation: Option<f64>) -> Vec<u8> {
     let mut survey = line_survey(NAME);
     survey.settings.surface_elevation = elevation;
     stalx_v2::encode(
@@ -216,7 +228,10 @@ fn revision(endpoint: &str, elevation: Option<f64>) -> Vec<u8> {
 
 /// A server holding [`BASE`] and a cache root; returns the endpoint, the repo
 /// and the copy's path.
-fn setup(root: &Path, during_upload: Option<DuringUpload>) -> (String, Arc<Mutex<Repo>>, PathBuf) {
+pub(super) fn setup(
+    root: &Path,
+    during_upload: Option<DuringUpload>,
+) -> (String, Arc<Mutex<Repo>>, PathBuf) {
     let repo = Arc::new(Mutex::new(Repo::default()));
     let endpoint = server(Arc::clone(&repo), during_upload);
     repo.lock()
@@ -226,7 +241,7 @@ fn setup(root: &Path, during_upload: Option<DuringUpload>) -> (String, Arc<Mutex
 }
 
 /// A state signed in as [`ME`] on `endpoint`.
-fn signed_in(endpoint: &str) -> AppState {
+pub(super) fn signed_in(endpoint: &str) -> AppState {
     let state = AppState::new().expect("state");
     let mut session = state.speleodb.lock().expect("session");
     session.endpoint = Some(endpoint.to_owned());
@@ -258,7 +273,7 @@ fn pull(
 
 /// Download the copy, open it and hold the lock, as Open then Start editing
 /// leave it.
-fn open_for_editing(endpoint: &str, dest: &Path) -> AppState {
+pub(super) fn open_for_editing(endpoint: &str, dest: &Path) -> AppState {
     let state = signed_in(endpoint);
     pull(&state, dest).expect("the first pull downloads");
     assert!(
@@ -270,18 +285,18 @@ fn open_for_editing(endpoint: &str, dest: &Path) -> AppState {
     state
 }
 
-fn set_elevation(state: &AppState, elevation: Option<f64>) {
+pub(super) fn set_elevation(state: &AppState, elevation: Option<f64>) {
     let edited = state.set_surface_elevation(elevation);
     assert!(edited.success, "edit: {:?}", edited.error);
 }
 
-fn save(state: &AppState) -> crate::core::CommandResult {
+pub(super) fn save(state: &AppState) -> crate::core::CommandResult {
     let saved = state.execute(Command::SaveProject { path: None });
     assert!(saved.success, "save: {:?}", saved.error);
     saved
 }
 
-fn open_link(state: &AppState) -> SpeleoLink {
+pub(super) fn open_link(state: &AppState) -> SpeleoLink {
     state
         .speleodb_open_link()
         .expect("an open SpeleoDB project")
@@ -289,7 +304,7 @@ fn open_link(state: &AppState) -> SpeleoLink {
 
 /// The mark as the file at `path` holds it, read raw (every link reader reads
 /// it through the content rule).
-fn raw_mark(path: &Path) -> bool {
+pub(super) fn raw_mark(path: &Path) -> bool {
     stalx_v2::probe_path(path)
         .expect("probe")
         .local
@@ -306,14 +321,14 @@ fn listed_unpushed(state: &AppState) -> bool {
 
 /// The survey the copy holds, with the edit time left out (an edit and its
 /// edit back change it and nothing else).
-fn survey_at(path: &Path) -> crate::models::survey::Project {
+pub(super) fn survey_at(path: &Path) -> crate::models::survey::Project {
     let mut project = decoded(path).project;
     project.modified_at = project.created_at;
     project
 }
 
 /// The survey of the revision `sha` on the server, the edit time left out.
-fn downloaded_survey(sha: &str, repo: &Mutex<Repo>) -> crate::models::survey::Project {
+pub(super) fn downloaded_survey(sha: &str, repo: &Mutex<Repo>) -> crate::models::survey::Project {
     let bytes = repo.lock().expect("repo").files[sha].clone();
     let mut project = stalx_v2::decode(&bytes, &stalx_v2::DecodeOptions::default())
         .expect("a revision")

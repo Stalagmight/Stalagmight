@@ -1,11 +1,58 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { useUIStore } from '../../store/uiStore';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useOpenRemoteProject } from '../../hooks/useOpenRemoteProject';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
 import type { SpeleoProjectSummary, UnpushedLocalEdits } from '../../types/ipc.generated';
+
+/** What the prompt says: about an unlinked file, another account's work, or the user's own changes. */
+function promptText(t: TFunction, about: {
+  name: string; owner: string | null; unlinked: boolean; when: string | null; discardArmed: boolean;
+}) {
+  const { name, owner, unlinked, when, discardArmed } = about;
+  if (unlinked) {
+    return {
+      title: t('speleodb.unpushedLocal.unlinked.title'),
+      message: t('speleodb.unpushedLocal.unlinked.message', { name }),
+      lastEdited: when
+        ? t('speleodb.unpushedLocal.unlinked.lastSaved', { when })
+        : t('speleodb.unpushedLocal.unlinked.lastSavedUnknown'),
+      choices: t('speleodb.unpushedLocal.unlinked.choices'),
+      changed: t('speleodb.unpushedLocal.unlinked.changed'),
+      discardWarning: t('speleodb.unpushedLocal.unlinked.replaceWarning', { name }),
+      takeRemote: t(discardArmed ? 'speleodb.unpushedLocal.unlinked.replaceConfirm' : 'speleodb.unpushedLocal.unlinked.replace'),
+      open: t('speleodb.unpushedLocal.unlinked.open'),
+    };
+  }
+  const shared = {
+    title: t('speleodb.unpushedLocal.title'),
+    lastEdited: when
+      ? t('speleodb.unpushedLocal.lastEdited', { when })
+      : t('speleodb.unpushedLocal.lastEditedUnknown'),
+    changed: t('speleodb.discardConsent.changed'),
+    discardWarning: t('speleodb.unpushedLocal.discardWarning', { name }),
+  };
+  return owner
+    ? {
+        ...shared,
+        message: t('speleodb.unpushedLocal.messageOtherAccount', { name, owner }),
+        choices: t('speleodb.unpushedLocal.choicesOtherAccount', { owner }),
+        takeRemote: t(discardArmed
+          ? 'speleodb.unpushedLocal.takeRemoteConfirmOtherAccount'
+          : 'speleodb.unpushedLocal.takeRemoteOtherAccount'),
+        open: t('speleoExitPrompt.unpushedLocal.openReadOnly'),
+      }
+    : {
+        ...shared,
+        message: t('speleodb.unpushedLocal.message', { name }),
+        choices: t('speleodb.unpushedLocal.choices'),
+        takeRemote: t(discardArmed ? 'speleodb.unpushedLocal.takeRemoteConfirm' : 'speleodb.unpushedLocal.takeRemote'),
+        open: t('speleoExitPrompt.unpushedLocal.openLocal'),
+      };
+}
 
 /**
  * Refuse to overwrite unsynced work. Raised when the server has moved past the
@@ -21,6 +68,10 @@ import type { SpeleoProjectSummary, UnpushedLocalEdits } from '../../types/ipc.g
  * the non-destructive answer becomes "Open it read-only" - no lock is taken, and
  * the backend refuses Start Editing on it, so the work can be looked at and saved
  * as a copy but never edited or uploaded as this account's.
+ *
+ * A file at the copy's path with no SpeleoDB link (`unlinked`) is the user's own
+ * project, not a copy with changes: the prompt says that, and its non-destructive
+ * answer opens it as a local project.
  */
 export default function SpeleoUnpushedLocalDialog() {
   const { t } = useTranslation();
@@ -75,10 +126,8 @@ export default function SpeleoUnpushedLocalDialog() {
 
   const lastEditAt = unpushedLocal.last_edit_at;
   const parsed = lastEditAt ? new Date(lastEditAt) : null;
-  const lastEditedLine =
-    parsed && !Number.isNaN(parsed.getTime())
-      ? t('speleodb.unpushedLocal.lastEdited', { when: parsed.toLocaleString() })
-      : t('speleodb.unpushedLocal.lastEditedUnknown');
+  const when = parsed && !Number.isNaN(parsed.getTime()) ? parsed.toLocaleString() : null;
+  const text = promptText(t, { name: summary.name, owner, unlinked: unpushedLocal.unlinked === true, when, discardArmed });
 
   // Both branches keep this prompt open with the reason on screen when they fail:
   // closing it would leave the user with nothing opened and no explanation.
@@ -113,7 +162,7 @@ export default function SpeleoUnpushedLocalDialog() {
 
   return (
     <DialogWrapper
-      title={t('speleodb.unpushedLocal.title')}
+      title={text.title}
       // Not dismissable while a branch is in flight - the same hardening
       // SpeleoQuitDialog / SpeleoCloseDialog carry. DialogWrapper routes BOTH
       // Escape and a backdrop click here, so an Escape while
@@ -127,23 +176,19 @@ export default function SpeleoUnpushedLocalDialog() {
     >
       <div className="space-y-4">
         <p className="text-sm text-text-secondary" data-testid="speleodb-unpushed-local-message">
-          {owner
-            ? t('speleodb.unpushedLocal.messageOtherAccount', { name: summary.name, owner })
-            : t('speleodb.unpushedLocal.message', { name: summary.name })}
+          {text.message}
         </p>
         <p className="text-sm text-text-primary" data-testid="speleodb-unpushed-local-last-edited">
-          {lastEditedLine}
+          {text.lastEdited}
         </p>
         {/* What each answer does, said once in the body (the app's dialog layout). */}
         <p className="text-sm text-text-secondary" data-testid="speleodb-unpushed-local-open-hint">
-          {owner
-            ? t('speleodb.unpushedLocal.choicesOtherAccount', { owner })
-            : t('speleodb.unpushedLocal.choices')}
+          {text.choices}
         </p>
 
         {dialogData.changed === true && !discardArmed && (
           <p role="alert" className="text-sm text-error" data-testid="speleodb-unpushed-local-changed">
-            {t('speleodb.discardConsent.changed')}
+            {text.changed}
           </p>
         )}
 
@@ -153,7 +198,7 @@ export default function SpeleoUnpushedLocalDialog() {
             role="alert"
             data-testid="speleodb-unpushed-local-discard-warning"
           >
-            {t('speleodb.unpushedLocal.discardWarning', { name: summary.name })}
+            {text.discardWarning}
           </div>
         )}
 
@@ -183,15 +228,11 @@ export default function SpeleoUnpushedLocalDialog() {
             disabled={busy}
             data-testid="speleodb-unpushed-local-take-remote"
           >
-            {owner
-              ? t(discardArmed
-                ? 'speleodb.unpushedLocal.takeRemoteConfirmOtherAccount'
-                : 'speleodb.unpushedLocal.takeRemoteOtherAccount')
-              : t(discardArmed ? 'speleodb.unpushedLocal.takeRemoteConfirm' : 'speleodb.unpushedLocal.takeRemote')}
+            {text.takeRemote}
           </Button>
           <Button variant="primary" data-primary-action="" onClick={() => void handleOpenLocal()} disabled={busy}
             data-testid="speleodb-unpushed-local-open-local">
-            {owner ? t('speleoExitPrompt.unpushedLocal.openReadOnly') : t('speleoExitPrompt.unpushedLocal.openLocal')}
+            {text.open}
           </Button>
         </div>
       </div>
