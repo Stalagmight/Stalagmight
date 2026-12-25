@@ -332,7 +332,7 @@ test.describe('Export depth Levels visibility', () => {
       return { shallowSec: s1.cave_section_id!, deepSec: s2.cave_section_id! };
     });
 
-    await page.locator('[data-testid="mode-export"]').click();
+    await enterExportWorkspace(page);
     await expect(page.locator('[data-testid="export-mode-preview"]')).toBeVisible();
     await page.getByTestId('export-labels-options-toggle').click();
     await page.getByTestId('export-color-mode').click();
