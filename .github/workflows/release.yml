@@ -15,8 +15,7 @@ env:
 jobs:
   # Gate the release on the checks the tagged commit should already have passed.
   # Linux-only, which is what this workflow did before it grew a build matrix.
-  # Running the suite on macOS and Windows too is tracked separately (#325);
-  # note Windows needs STALAGMIGHT_TEST_MANIFEST=1 (see scripts/test.ps1).
+  # Regular CI runs the offline Rust suite on all three platforms.
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -71,7 +70,7 @@ jobs:
       # Same rationale as the license gate above: the leak-scan workflow that
       # normally runs this gate covers branch/PR events only, and the pubkey
       # is the update trust root baked into every released client - a direct
-      # tag push from a commit that skipped leak-scan must not reach the paid
+      # tag push from a commit that skipped leak-scan must not reach the
       # build matrix with a placeholder or malformed key.
       - name: Updater pubkey gate
         run: |
@@ -81,7 +80,7 @@ jobs:
       # (it runs against release artifacts that only exist later in this same
       # workflow), so unlike the pubkey gate above there is only a fixture
       # test to run here - but it has to run here regardless: a tag push must
-      # not reach the paid build matrix carrying a broken generator, only to
+      # not reach the build matrix carrying a broken generator, only to
       # fail once the `release` job finally invokes it after every platform
       # has already built.
       - name: Updater manifest generator - fixture test
@@ -99,7 +98,7 @@ jobs:
       # Release-profile compile check (#541): the debug-profile test run above
       # cannot see a call whose only target is cfg(debug_assertions)-gated
       # (debug_assert! arguments still type-check in release), and this job is
-      # the last thing standing between a tag/dispatch and the paid
+      # the last thing standing between a tag/dispatch and the
       # three-platform matrix. Type resolution only - codegen, LTO and link
       # failures still surface in `build`.
       - name: Release-profile compile check
@@ -149,9 +148,7 @@ jobs:
     environment: release
     env:
       BUNDLE_DIR: src-tauri/target/release/bundle
-    # macOS and Windows runners bill at a multiple of the Linux rate, and the
-    # DMG bundler has a known way to hang (see the build step). Without a ceiling
-    # the default is 6 hours on the most expensive runner in the matrix.
+    # Bound a stuck DMG build instead of waiting for the six-hour default.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -395,10 +392,7 @@ jobs:
           fi
         env:
           UPDATER_ON: ${{ steps.updater.outputs.on }}
-      # Nothing is notarized (macOS is only ad-hoc signed, Windows not at all),
-      # and the release notes tell recipients how to click past the OS warning,
-      # so give them something to check the download against. Computed on the
-      # runner that built the bytes.
+      # Compute checksums on the runner that built the artifacts.
       - name: Checksum this platform's artifacts
         shell: bash
         working-directory: release-artifacts

@@ -122,7 +122,7 @@ candidate and a `## [X.Y.Z] - date` older than today - both legitimate, both
 otherwise invisible.
 
 It stops at a **local** tag and prints the push command. Pushing is the
-irreversible step: it starts a paid three-platform build and, for a bare
+irreversible step: it starts a three-platform build and, for a bare
 `vX.Y.Z`, publishes as **Latest**. `--dry-run` does everything except create the
 tag, which is the cheapest way to read the body you are about to publish.
 
@@ -323,13 +323,45 @@ but the tag: no version files, no changelog, no push.
 
 ### CI (`.github/workflows/ci.yml`)
 
-- **Trigger**: push to master, pull requests to master
-- **Steps**: cargo fmt --check, TypeScript checks (`pnpm tsc --noEmit` + `pnpm typecheck:agent`), test-ID / file-size / read-only lint gates, release-tooling tests, vitest, Rust tests, ts-rs bindings drift check, clippy, release-profile `cargo check --release`
-- Installs: system libs, Rust toolchain, Node 24 (from `.nvmrc`), pnpm 11 (from `packageManager`)
+Pushes and pull requests targeting `master` or `release/**` run CI unless
+all changes fall under the Markdown, `docs/**` or `e2e-playwright/**` exclusions.
+
+- Linux `check` runs formatting, TypeScript checks, lint gates, release tooling
+  tests, Vitest, Rust tests, binding drift checks, Clippy, release-profile
+  compilation and crate packaging checks. The live SpeleoDB test runs only on push.
+- The two `rust-platform` jobs run in parallel with Linux on GitHub-hosted
+  macOS and Windows. All three platforms run the offline workspace suite with
+  telemetry enabled and a dummy endpoint, verify SQLite compile options and test
+  both vendored crates. Windows uses `scripts/test.ps1` for the workspace so
+  the test binaries delay-load Common Controls.
+
+#### CI timing baseline
+
+On 2026-12-25, before adding the macOS and Windows jobs, the last ten successful
+runs per event used hosted Ubuntu. These are elapsed times from workflow creation
+to completion, including queueing. Failed and cancelled runs are excluded.
+
+| CI event | Median | Range |
+|----------|--------|-------|
+| Pull request | 19m 40s | 16m 48s to 24m 16s |
+| Push to `release/0.6.0` | 22m 33s | 18m 45s to 28m 02s |
+
+On pushes the longest median steps were offline Rust tests (7m 22s) and
+Vitest (4m 29s). The live API step took another 2m 23s. To refresh the sample,
+run each command below and compare the parallel jobs on the run pages.
+The last job to finish determines the elapsed time.
+
+```bash
+gh run list -w ci.yml -e pull_request -s success -L 10
+gh run list -w ci.yml -e push -b release/0.6.0 -s success -L 10
+gh run view RUN_ID
+```
 
 ### Release (`.github/workflows/release.yml`)
 
-- **Trigger**: push of `v*` tags
+- A `v*` tag triggers publication. Manual dispatch from a branch runs verification
+  and builds the installers without publishing. Both paths require approval of
+  the `release` environment for the builds.
 - **Jobs**: `verify` -> `build` (3-platform matrix) -> `release`
 
 | Job | Runner | Does |
@@ -352,26 +384,14 @@ but the tag: no version files, no changelog, no push.
   the easy one to miss.
 - `fail-fast` is off so every platform reports its own failure, but `release`
   depends on all three builds, so a partial artifact set is never published.
-- **The macOS app is ad-hoc signed; nothing is notarized, and Windows is
-  unsigned.** Tauri signs the app itself, from `bundle.macOS.signingIdentity` in
-  `tauri.conf.json`, which happens before the DMG is built. Do not move signing
-  after the build: v0.5.0-rc1 shipped with no identity set, so Tauri skipped
-  codesign and the bundle carried only the Rust linker's ad-hoc signature on the
-  inner binary. That combination is *invalid* rather than merely unsigned, and
-  macOS reports it as "damaged and can't be opened" with no way for the user to
-  click past it, unlike the ordinary unnotarized warning
-  ([#350](https://github.com/Stalagmight/Stalagmight/issues/350)). The `build`
-  job re-checks the app *inside* the DMG via `scripts/verify-macos-signature.sh`,
-  since that is the artifact people download, and `scripts/mac-build.sh` runs the
-  same script for the same reason. Real Developer ID signing plus notarization
-  needs a paid Apple Developer account and is an open decision on
-  [#226](https://github.com/Stalagmight/Stalagmight/issues/226).
-- **What the signature does and does not buy.** `codesign --verify --deep --strict`
-  proves the bundle is internally consistent, which is what makes it launchable at
-  all. It proves nothing about *who* built it: an ad-hoc signature has no
-  certificate and no Team ID, and anyone able to influence the bundle can re-sign
-  it ad-hoc with no key. Integrity against build breakage, not authenticity. Read
-  "signature verified" in a release log accordingly.
+- When `APPLE_SIGNING_IDENTITY` is configured, Tauri signs and notarizes the
+  macOS app with Developer ID. The workflow separately notarizes and staples
+  the DMG. Without that identity, Tauri uses the checked-in ad-hoc signature.
+  Windows installers are unsigned. See [Secrets](#secrets).
+- The build checks the app inside the DMG with `scripts/verify-macos-signature.sh`.
+  This catches invalid bundles like v0.5.0-rc1, which macOS reported as damaged
+  ([#350](https://github.com/Stalagmight/Stalagmight/issues/350)). An ad-hoc
+  signature checks bundle integrity but cannot identify the publisher.
 - **Signing also turns on the hardened runtime, with no entitlements.** Tauri's
   `hardenedRuntime` defaults to `true`, so giving it a `signingIdentity` opts the
   shipped app into a restricted runtime it never had before (the signature reports
@@ -382,34 +402,29 @@ but the tag: no version files, no changelog, no push.
   to reject. If a future dependency needs JIT, a loadable plugin, or a spawned
   helper, that assumption has to be revisited - either add entitlements or set
   `"hardenedRuntime": false` explicitly rather than discovering it in a crash.
-- The release notes get an "Installing" footer telling recipients how to get past
-  Gatekeeper and SmartScreen. Because those steps talk people through overriding
-  a security warning, the release also ships a `SHA256SUMS` generated on the
-  runner that built the binaries, and the footer points at it.
-- `verify` runs the test suite on Linux only. Per-platform test runs are tracked
-  in [#325](https://github.com/Stalagmight/Stalagmight/issues/325); note Windows
-  needs `STALAGMIGHT_TEST_MANIFEST=1` (see `scripts/test.ps1`).
+- The release notes include installation instructions and point to
+  `SHA256SUMS`. Each runner computes checksums for its own artifacts.
+- Release verification runs the full workspace suite on Linux. Each build
+  also checks its own bundled SQLite compile options.
 
-**Runner cost**: macOS and Windows runners bill at a multiple of the Linux rate,
-so a tag is materially more expensive than it used to be. Every job carries a
-`timeout-minutes` for the same reason - the platform default is six hours, which
-on the macOS runner is a large bill for a hung build.
+#### Release timing
 
-Measured on a cold rehearsal run, 2026-07-29 (all three legs run in parallel, so
-wall-clock for the whole release is roughly `verify` + the slowest leg):
+The [v0.5.6 release](https://github.com/Stalagmight/Stalagmight/actions/runs/44905626013)
+on 2026-11-21 took **34m 59s** end to end, including an 8m 29s gap between
+verification and the first build. This measures a tagged release, separate
+from the CI sample above.
 
-| Job | Wall clock | Billing multiplier | Included minutes |
-|-----|-----------|--------------------|------------------|
-| `verify` (Linux, cached) | 4m03s | 1x | 4 |
-| `build` linux | 17m11s | 1x | 17 |
-| `build` macos | 10m16s | 10x | 103 |
-| `build` windows | 27m47s | 2x | 56 |
-| `release` | ~1m | 1x | 1 |
-| **Total** | **~33m elapsed** | | **~181** |
+| Job | Elapsed |
+|-----|---------|
+| Linux verification | 11m 33s |
+| Linux build | 12m 47s |
+| macOS build | 12m 37s |
+| Windows build | 14m 28s |
+| Publication | 23s |
 
-macOS dominates the bill despite being the fastest leg. Re-measure rather than
-trusting this table if the build changes shape; confirm the multipliers and
-per-minute rates against GitHub's billing docs, which move.
+The three builds run concurrently. GitHub provides
+[standard hosted runners for public repositories](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+at no charge. The job timeouts limit delays from stalled builds.
 
 ### Rehearsing before you tag
 
@@ -432,7 +447,7 @@ unproven until a real tag: `actions/download-artifact` and the publish step
 itself. A rehearsal also bakes no candidate identity: only a tag ref is
 classified, so a dispatch from a branch builds like a final.
 
-The cheap real tag is a candidate. It runs the whole `release` job, publishes
+Use a candidate tag to exercise publication. It runs the whole `release` job, publishes
 `latest-beta.json` and the weekly mirror, and reaches Beta installs directly,
 while `latest-stable.json` is untouched until the final. So after any change to
 the pipeline, cut a candidate first and watch its `release` job rather than
@@ -442,8 +457,8 @@ assuming.
 
 `codesign --verify` proves the signature is well-formed. It does **not** predict
 what Gatekeeper shows a user, because that is a separate assessment of a
-*quarantined* download, and an unnotarized app is rejected either way - `spctl
---assess` returns `rejected` for our DMG by design. So the difference between the
+*quarantined* download, and an ad-hoc build can trigger a warning even with
+a valid signature. So the difference between the
 dismissible "Apple could not verify" prompt and the terminal "damaged and can't be
 opened" cannot be read off any CI log.
 
@@ -458,11 +473,10 @@ open Stalagmight_<version>_aarch64.dmg
 
 Building the app locally makes this test lie: the launching Mac has already run
 that exact code, and Gatekeeper caches its verdict per cdhash, so the app opens
-where a stranger's Mac might not. If the dialog offers a way through (System
-Settings ▸ Privacy & Security ▸ **Open Anyway**), the install instructions are
-accurate. If it says "damaged", signing is not sufficient and the release needs
-notarization ([#226](https://github.com/Stalagmight/Stalagmight/issues/226))
-before it can be handed to anyone.
+where a stranger's Mac might not. A notarized release should open without
+an unidentified-developer warning. For an ad-hoc build, check that the
+documented Open Anyway path works. Investigate any "damaged" warning before
+distribution.
 
 ## Update artifacts and signing
 
@@ -751,7 +765,7 @@ publish - is actually readable. Run its fixture tests with
 `node scripts/gen-updater-manifest.test.mjs` (also `pnpm
 gen:updater-manifest:test`, gated in both the leak-scan workflow, alongside
 the pubkey tripwire, and the release workflow's `verify` job - a tag push
-must not reach the paid build matrix with a broken generator either).
+must not reach the build matrix with a broken generator either).
 
 ### Rollback / repoint runbook
 
@@ -868,9 +882,9 @@ nothing at all. Beta replaces it:
   nothing. Its weekly-supersession note (a final whose base is below some
   `v*-weekly.*` tag's) is still there, but it cannot fire while no weekly tag
   exists.
-- Scheduled weekly or nightly builds are out of scope: each release build costs
-  about 181 billed minutes and a manual approval, and a candidate cut on demand
-  serves the same purpose.
+- Packaging runs on demand. Use a manual branch rehearsal to check installers
+  or cut a candidate to test publication. The nightly Playwright regression
+  runs independently and produces no installers.
 
 ### Rehearsing an update from a candidate
 
