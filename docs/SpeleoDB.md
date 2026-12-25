@@ -17,9 +17,11 @@ edit protection, lock ownership, revision ancestry and undo policy.
 The frontend lists only `STALAGMIGHT` projects. It displays project name, SpeleoDB
 identity, permission and lock owner. A lock held by the signed-in account is labeled
 as yours, independently of whether editing is enabled yet, and opening requires no
-additional same-account session check or warning. A read-only SQLite metadata
-preflight checks access before replacing the open project, including cold recents,
-file-picker, drag/drop and OS file opens. Opening automatically attempts to acquire
+additional same-account session check or warning. A lightweight metadata
+preflight checks the file's SpeleoDB link before replacing the open project,
+including cold recents, file-picker, drag/drop and OS file opens (reading the
+JSON header of a version 2 file, or probing a legacy SQLite file read-only first
+and escalating only to roll back a hot journal). Opening automatically attempts to acquire
 the server mutex and reconcile the local base. Only successful
 acquisition/reconciliation enables editing. A lock held by another account keeps
 the project read-only and the contention dialog identifies its current editor. Offline opening
@@ -232,7 +234,7 @@ removal, the purge and sign-out's Discard all refuse it, whatever the consent. A
 project folder in the cache that is a symlink is never followed by a removal (it
 would reach whatever it points at). Removal sends the `.stalx` to the OS trash where there is
 one, drops its recents row, and deletes the rest of its directory (owner record and
-SQLite sidecars). The file goes to the trash under the project's name (for example
+any legacy SQLite sidecars). The file goes to the trash under the project's name (for example
 `Synthetic Cave.stalx`, made a safe file name on every OS, with invisible Unicode
 format characters such as a right-to-left override replaced) rather than as one more
 `project.stalx`, so a user can tell which copy to restore; it is renamed in place
@@ -285,7 +287,7 @@ All paths below are relative to `/api/v2/`.
 | GET | `projects/{id}/revisions/` | Revision history and ancestry checks |
 | POST | `projects/{id}/acquire/` | Acquire the write lock |
 | POST | `projects/{id}/release/` | Release the individual project lock |
-| PUT | `projects/{id}/upload/stalagmight/` | Upload one native SQLite project |
+| PUT | `projects/{id}/upload/stalagmight/` | Upload one native `.stalx` project (canonical JSON v2) |
 | GET | `projects/{id}/download/stalagmight/` | Download the native project at HEAD |
 | GET | `projects/{id}/download/stalagmight/{hexsha}/` | Download a pinned native revision |
 
@@ -309,17 +311,23 @@ SDK attribution remains in `THIRD-PARTY-LICENSES.md`; neither project is relicen
 
 ## Native file transfer
 
-`project.stalx` is a SQLite database. Upload sends one multipart `artifact` with
-that filename and `application/vnd.sqlite3`, plus a `message`. Download returns
-the raw SQLite file. There is no archive extraction, candidate selection, companion
-Ariane upload, or remote Ariane conversion. The server may use a different stored
+Native `project.stalx` saves and uploads use canonical JSON v2
+([file-format.md](file-format.md)). Upload sends one multipart `artifact` with
+that filename and `application/json` (or `application/vnd.sqlite3` if raw bytes
+begin with the SQLite header), plus a `message`. Download returns the raw
+`.stalx` file, which may be canonical JSON v2 or a legacy SQLite revision (the
+cache installer accepts both and converts legacy revisions to version 2 on
+install). There is no archive extraction, candidate selection, companion Ariane
+upload, or remote Ariane conversion. The server may use a different stored
 filename; callers identify the artifact through the dedicated format endpoint.
 
-Before uploading, core saves the live database, creates its existing consistent
-snapshot, and sanitizes local state according to the project's undo policy. The
-snapshot remains independent of subsequent local edits. The authoritative upload
-result is its top-level `hexsha`; an HTTP 304 remains the existing no-change outcome.
-An uncertain upload does not clear dirty state or automatically release the lock.
+Before uploading, core saves the live project file, builds the push snapshot
+from the in-memory project and extras (`Mode::ForPush`), and strips `local` and
+`redo` while keeping undo history only according to the project's undo policy.
+The snapshot remains independent of subsequent local edits. The authoritative
+upload result is its top-level `hexsha`; an HTTP 304 remains the existing
+no-change outcome. An uncertain upload does not clear dirty state or
+automatically release the lock.
 
 The server accepts at most 5 MiB (5,242,880 bytes, inclusive) per uploaded file
 and 7 MiB per commit (SpeleoDB e094fd501), and refuses a larger file only after
@@ -328,23 +336,26 @@ lives in one constant, `client::SERVER_UPLOAD_LIMIT_BYTES`. An older server
 accepted up to 24,657,920 bytes (`client::LARGEST_STORED_BYTES`: its check
 multiplied the maximum file COUNT by `1024 * 1204`, a typo for `1024`). Uploads
 are held to the newer limit there too, so a project between the two limits that
-such a server would have taken now leaves out its undo history, or is refused
-when it is still over 5 MiB without it. The sanitized snapshot is measured
-before anything is sent:
+such a server would have taken now trims or omits its undo history, or is refused
+when it is still over 5 MiB without it. The push snapshot is encoded against
+that byte cap before anything is sent:
 
-- within the limit, it uploads unchanged;
-- over it with the undo history included (Full mode), the copy is re-sanitized on
-  the upload-without-history path the other undo modes take. If that fits, the
-  survey data uploads in full and the success toast becomes a warning that the
-  revision was uploaded without undo history (`undo_history_omitted` on the
-  `released` / `pushed` result, and on the publish result for the first upload,
-  where the note rides the publish outcome's own toast or stands alone as a
-  warning). Only the copy changes; after the landed push the
-  local undo stack follows the same per-push rule as in every mode;
-- still over, the push is refused before any request with a clear "too large"
-  error naming both sizes. Nothing is uploaded, and the project stays dirty and
-  locked. `upload_stalx` itself refuses an over-limit file the same way, so no
-  caller can send one.
+- within the limit, it uploads with the eligible undo history intact;
+- over it in Full mode, the encoder drops entries at or before the inherited
+  watermark (`local.speleodb.inherited_through`) and then trims the oldest undo
+  entries until the file fits under the 5 MiB limit (keeping as many newest
+  entries as fit, and logging the cut). Only when no undo entry survives under
+  the budget (`cut.size_cut > 0 && cut.undo_kept == 0`) does the success toast
+  become a warning that the revision was uploaded without undo history
+  (`undo_history_omitted` on the `released` / `pushed` result, and on the
+  publish result for the first upload, where the note rides the publish
+  outcome's own toast or stands alone as a warning). Only the uploaded snapshot
+  changes; after the landed push the local undo stack follows the same per-push
+  rule as in every mode;
+- still over even with zero undo entries, the push is refused before any request
+  with a clear "too large" error naming both sizes. Nothing is uploaded, and the
+  project stays dirty and locked. `upload_stalx` itself refuses an over-limit
+  file the same way, so no caller can send one.
 
 Downloads stream to an owned temporary file, with a 512 MiB limit. The cache
 installer reads a download of at most 64 MiB: a version 2 file through the
@@ -367,9 +378,9 @@ refuse to overwrite unuploaded edits unless the user explicitly confirms discard
 When a revision is known, the download is pinned to that SHA; an undated HEAD
 download cannot be stamped with a stale project-list hint.
 
-SQLite finds a database's `-journal`, `-wal` and `-shm` by name only, so a sidecar
-left beside the cache copy by a kill mid-save would replay the old file's pages into
-whatever is installed under that name. Every install therefore moves the outgoing
+For a legacy SQLite copy, SQLite finds a database's `-journal`, `-wal` and
+`-shm` by name only, so a sidecar left beside the cache copy by a kill mid-save
+would replay the old file's pages into whatever is installed under that name. Every install therefore moves the outgoing
 file's sidecars aside (durably, with no connection left on the file) before the
 rename, deletes them after it, and puts them back if the install fails. A hot
 rollback journal is part of the copy's committed state, so a copy that has one reads
@@ -640,7 +651,7 @@ never shown twice; it comes back if that surface closes with the failure
 unresolved.
 Offline, failed or uncertain uploads never report success; the
 message and local work remain available for retry. Autosave and failed-autosave
-retry write only to the local SQLite file.
+retry write only to the local project file.
 
 Every upload checks, right before it is sent, that SpeleoDB's latest revision is
 still the copy's base (fuzzer finding R3, same-account overwrite). The lock is the

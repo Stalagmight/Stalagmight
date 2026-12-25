@@ -108,21 +108,23 @@ stamp means they are never re-examined.
 
 ### What else the migration has to discard
 
-The migration rewrites the `shots` table. Two other stores keep pitch, or a
-verdict derived from it, and neither is versioned, so a stale copy would
-outlive the migration with no second pass to catch it. When at least one line
-is flipped, `invalidate_pre_pitch_flip_state` drops both:
+In the SQLite schema v12 migration (which now runs inside the frozen 0.6.0
+reader, `crates/legacy`, on a private copy), rewriting the `shots` table also
+affected two unversioned stores that hold pitch or a verdict derived from it.
+When at least one line is flipped, `invalidate_pre_pitch_flip_state` drops both:
 
-- **Persisted undo/redo.** Payloads carry absolute pitch and whole-project
-  snapshots, so one undo of a pre-upgrade edit would write the +up value back
-  into a file already stamped v12. `UNDO_FORMAT_SAFE_VERSION` is 7, so a v11
-  file keeps its stacks by default.
+- **Persisted SQLite undo/redo.** In pre-v2 SQLite builds, payloads carried
+  absolute pitch and whole-project snapshots, so undoing a pre-upgrade edit
+  would write a `+up` value back into a file already stamped v12 (whereas a v11
+  file with no flipped lines kept its SQLite stacks). In the current version 2
+  conversion pipeline (`project_load.rs`), **all** legacy SQLite undo/redo
+  history is discarded on open regardless of whether any pitch was flipped.
 - **Dismissed inclination warnings.** `resolved_warnings` is keyed by
   `(section_id, shot_id, warning_code)` (`section_id` is the line id's SQL name)
-with no value component, so a mismatch
-  dismissed under the old convention would keep suppressing the check.
-
-A project where nothing was flipped keeps its undo history.
+  with no value component, so a mismatch dismissed under the old convention
+  would keep suppressing the check. For lines that are flipped, those
+  `INCLINATION_DEPTH_MISMATCH` dismissals are cleared; for lines that are not
+  flipped, dismissals survive conversion into version 2.
 
 ## TML is always read and written as Ariane
 

@@ -489,9 +489,11 @@ allowed. For HTTP, other private ranges, IPv6, localhost aliases/subdomains, pub
 missing schemes and malformed addresses are rejected, without any DNS lookup. An
 endpoint the policy refuses produces an error dialog when connecting, or when saving
 a new server. `insecure_http` lifts only the HTTP rule (never certificate
-verification); it stays in the file so existing configurations load, Settings has
-no control for it, and its development-build-only handling is being finalised by a
-follow-up commit. Certificate verification and redirect restrictions remain.
+verification) and is honored only in development builds (`cfg!(debug_assertions)`,
+`INSECURE_HTTP_HONOURED`): release builds (betas and release candidates
+included) hide the Settings switch and ignore any stored or passed
+`insecure_http = true`, while keeping the field in the config file so existing
+configurations load in every build. Certificate verification and redirect restrictions remain.
 
 The verification notes below record PR #668 as reviewed on its own branch. On
 the reconciliation with the review-fixes branch its close-release retry context,

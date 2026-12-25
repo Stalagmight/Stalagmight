@@ -9,7 +9,7 @@
 | Frontend | React 18 + TypeScript (strict mode) |
 | State | Zustand |
 | Map | MapLibre GL JS |
-| Database | SQLite (rusqlite) |
+| Storage | Canonical JSON v2 (`.stalx`); SQLite (`rusqlite`) for legacy `.stalx` reads, `.plnx` dive plans, and tile caches |
 | Styling | Tailwind CSS |
 | Logging | tracing + tracing-appender |
 | E2E Testing | Playwright (mocked IPC, the CI tier), the `e2e/agent` harness (full app, via the webdriverio library) |
@@ -30,16 +30,20 @@ stalagmight/
 │   │   └── webkit_memory.rs      # Linux WebKit memory-pressure env setup
 │   ├── examples/                 # gen_ipc_types (dev-only, feature-gated)
 │   ├── tests/                    # App-crate integration tests
-│   ├── crates/                   # The 7 workspace member crates
+│   ├── crates/                   # The 9 workspace member crates
 │   │   ├── models/               # Data structures (Project, Line, Shot, geo, app_dirs)
 │   │   ├── telemetry/            # Anonymous counters + event registry, logging/ (tracing setup)
 │   │   ├── parsers/              # Import parsers: dmp (MNemo, versions 2-5),
 │   │   │                         #   tml (Ariane), compass, gpx, walls/
-│   │   ├── persistence/          # SQLite operations (.stalx, .plnx), tile caches
+│   │   ├── legacy/               # Frozen 0.6.0 model and SQLite .stalx reader (migration input)
+│   │   ├── persistence/          # Canonical JSON v2 .stalx codec, legacy migration,
+│   │   │                         #   .plnx SQLite store, tile caches
 │   │   ├── export/               # CSV, JSON, image, TML export
 │   │   ├── speleodb/             # SpeleoDB integration (auth, native files, sync)
-│   │   └── core/                 # Business logic (AppState, command executors, undo,
-│   │                             #   config/ I/O, tile_providers)
+│   │   ├── core/                 # Business logic (AppState, command executors, undo,
+│   │   │                         #   config/ I/O, tile_providers)
+│   │   └── stalx-reader/         # Standalone read-only .stalx reader (v2 JSON + legacy SQLite)
+│   ├── vendor/                   # Workspace-excluded vendored crates (compass_data, igrf)
 │   ├── capabilities/             # Tauri 2.x permissions
 │   └── icons/                    # App icons
 │
@@ -112,7 +116,8 @@ stalagmight/
 
 `src-tauri/Cargo.toml` is the workspace root - a hybrid one: it is both the
 `stalagmight` app package's manifest and the `[workspace]` declaration for the
-eight members under `src-tauri/crates/`. The lockfile (`Cargo.lock`), the wry
+nine members under `src-tauri/crates/` (with `vendor/compass_data` and
+`vendor/igrf` excluded from the workspace). The lockfile (`Cargo.lock`), the wry
 `[patch.crates-io]`, the build profiles, `[workspace.dependencies]` and the
 `[workspace.lints]` policy all live there; each member inherits the lints via
 `[lints] workspace = true`. See the workspace-layout table in
@@ -120,7 +125,7 @@ eight members under `src-tauri/crates/`. The lockfile (`Cargo.lock`), the wry
 
 ## Shared UI primitives
 
-`src/components/common/` holds the shared primitives - about 28 of them, among
+`src/components/common/` holds the shared UI primitives, among
 which: `Button` / `IconButton`, `Panel` / `ResizablePanel`, `Select`, `Toggle`,
 `DatePicker`, `Tooltip` / `HelpTooltip`, `ToastStack`, `ElidedPath`,
 `ContextMenu`, the icon set in `icons.tsx`, and `SpreadsheetGrid` - the in-house,

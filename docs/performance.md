@@ -388,8 +388,10 @@ run post-step validation on every step. Reproducible benchmark:
 (`core/state/perf_bench_tests.rs`, ignored) time the `AppState` entry points the
 IPC commands call, on the size gate's surveys, median of
 `STALAGMIGHT_PERF_RUNS` runs; `STALAGMIGHT_PERF_REPORT` appends the rows to a
-file. The 0.6.0 side is the same file dropped into a release/0.6.0 checkout (it
-builds the survey with 0.6.0's own model and saves it with 0.6.0's save) and
+file. The pre-v2 SQLite baseline ("0.6.0" in the table below) is the same file
+dropped into a pre-v2 `release/0.6.0` checkout (specifically `745946507`, the
+pre-station-graph / SQLite revision captured in `crates/legacy`, since current
+`release/0.6.0` already uses the station-graph model and JSON v2 writer) and
 pointed at the same `STALAGMIGHT_PERF_LEGACY_DIR`, so both open one legacy
 file:
 
@@ -823,7 +825,8 @@ sources of redundant work were eliminated:
    stream-hashes the destination via `Fingerprint::hash_file` using a fixed
    16 KiB stack buffer instead of allocating a full-file `Vec<u8>`.
    `write_atomic_slices` also pre-checks destination metadata before staging
-   `<file>.tmp` and computes the output SHA-256 in the same write pass.
+   a unique sibling temp file (`<prefix>.<pid>.<seq>.<rand>.tmp`) and computes
+   the output SHA-256 in the same write pass.
    Bytes-only readers that discard the fingerprint use `read_capped`.
 2. **Single-buffer encoding, single-pass validation, and O(ignores) heap reachability (`encode.rs`, `ignores.rs`, `project_io.rs`):**
    - `ValidatedProject::validate` proves invariants once so `save_with` and
@@ -853,8 +856,10 @@ sources of redundant work were eliminated:
      `AppState::project` or `file`). All other open-file writers serialize on
      `file_io_lock` and drop `file` across CPU encoding and disk I/O.
      Toggles that return to the already-on-disk values before flush do zero
-     disk I/O; full saves subsume pending display changes; project close,
-     project switch, and app exit flush durably before teardown.
+     disk I/O; full saves subsume pending display changes; project close and
+     project switch flush best-effort (logging any failure without blocking
+     teardown), and app exit runs a bounded 5-second best-effort flush
+     (`EXIT_LOCK_RELEASE_TIMEOUT`) so stalled storage cannot hang shutdown.
 
 Regression tests in `crates/persistence/tests/p2_perf_bench.rs` (with a
 counting `GlobalAlloc`) pin bounded heap allocations for `check_unchanged`,
