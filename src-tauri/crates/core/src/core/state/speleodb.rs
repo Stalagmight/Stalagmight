@@ -149,9 +149,14 @@ fn reverify_due(last_verify_at: Option<&str>, now: chrono::DateTime<chrono::Utc>
 /// #202: does `holder` (the project's `active_mutex.user`, if any) match our
 /// authenticated email? Case-insensitive, mirroring the ancestry-recovery email
 /// comparison in `sync.rs` (SpeleoDB may normalise case). A missing holder (lock
-/// cleared) or a missing self-email never matches - i.e. the lock is not ours.
+/// cleared) or a missing self-email never matches - i.e. the lock is not ours. A
+/// blank address is a missing one, and surrounding blanks are ignored, as the
+/// frontend's `emailsMatch` does (#840 S3): the two sides must never disagree on
+/// whose lock it is.
 pub(super) fn lock_held_by_me(holder: Option<&str>, me: Option<&str>) -> bool {
-    matches!((holder, me), (Some(h), Some(m)) if h.eq_ignore_ascii_case(m))
+    let named = |email: &str| !email.trim().is_empty();
+    matches!((holder, me), (Some(h), Some(m))
+        if named(h) && h.trim().to_lowercase() == m.trim().to_lowercase())
 }
 
 /// Is this failure the local-edits refusal - i.e. does it say there is un-pushed
@@ -171,14 +176,15 @@ pub(super) fn is_local_edits_refusal(err: &SpeleoDbError) -> bool {
 /// failure, a 5xx or an unreadable reply can all arrive after the server committed
 /// the mutex to us - a proxy giving up on a slow reply, a reset after the write, a
 /// body the SDK's strict schema refuses. A 4xx is the server's own verdict about
-/// the request and is never ambiguous, and neither is a connection that could not
-/// be made or a name that did not resolve (`TransportCause::nothing_sent`): the
+/// the request and is never ambiguous, and neither is a connection that was never
+/// made ([`SpeleoDbError::nothing_sent`]: refused, a name that did not resolve, a
+/// timeout or a TLS failure while still connecting): the
 /// request never left this computer, so there is no lock to look for and none to
 /// point at (demo item 3: it used to leave a claim, and the next Close asked
 /// "Couldn't hand back the lock" about a request SpeleoDB never saw).
 fn acquire_outcome_unknown(err: &SpeleoDbError) -> bool {
     match err {
-        SpeleoDbError::Transport { cause, .. } => !cause.nothing_sent(),
+        SpeleoDbError::Transport { .. } => !err.nothing_sent(),
         SpeleoDbError::Parse(_)
         | SpeleoDbError::Status {
             status: 500..=599, ..
@@ -650,7 +656,7 @@ impl AppState {
         let my_email = self.speleodb_my_email().unwrap_or_default();
         let we_hold_the_lock = self.speleodb_lock_acquired_here(&link.project_id)
             && self.edit_enabled()
-            && lock_holder.is_some_and(|holder| holder.eq_ignore_ascii_case(&my_email));
+            && lock_held_by_me(lock_holder, Some(&my_email));
         match head_with_empty_retry(link.base_commit_sha.as_deref(), || {
             self.speleodb_server_head(endpoint, token, insecure_http, &link.project_id)
         }) {
@@ -2199,6 +2205,20 @@ mod tests {
     }
 
     #[test]
+    fn lock_held_by_me_never_matches_a_blank_address() {
+        // #840 S3: two missing addresses are not the same account. The releases
+        // pass an empty email when none is known, and must then match no holder.
+        assert!(!lock_held_by_me(Some(""), Some("")));
+        assert!(!lock_held_by_me(Some("  "), Some("")));
+        assert!(!lock_held_by_me(Some("me@example.com"), Some(" ")));
+        // Blanks around an address are not part of it (the frontend trims too).
+        assert!(lock_held_by_me(
+            Some(" me@example.com "),
+            Some("ME@example.com")
+        ));
+    }
+
+    #[test]
     fn the_push_snapshot_carries_no_dirty_bit_or_machine_state() {
         // #197: the live copy is dirty (that's why we're pushing), but the copy sent to
         // the server must not carry the dirty bit, the edit time, the view or any other
@@ -2994,17 +3014,24 @@ mod tests {
         // observed without a client seam, so pin it structurally (like the
         // BASE-advance tripwire); the live round-trips prove the behaviour itself.
         let src = push_prod_source();
-        let upload = src
-            .split_once("fn speleodb_upload")
-            .map(|(_, rest)| rest)
-            .and_then(|rest| rest.split("\n    fn ").next())
+        // The save and the snapshot are the staging step the upload runs first.
+        let (stage, upload) = src
+            .split_once("fn speleodb_stage_upload")
+            .and_then(|(_, rest)| rest.split_once("fn speleodb_upload"))
+            .expect("the staging step precedes speleodb_upload");
+        let upload = upload
+            .split("\n    fn ")
+            .next()
             .expect("speleodb_upload body precedes the next method");
-        let save = upload
+        let save = stage
             .find(".save_project_at_generation(")
             .expect("push flushes via save_project");
-        let snapshot = upload
+        let snapshot = stage
             .find("push_snapshot(")
             .expect("push serializes via push_snapshot");
+        let staged = upload
+            .find("self.speleodb_stage_upload(")
+            .expect("the upload runs the staging step");
         let upload_call = upload
             .find("upload_stalx(")
             .expect("push streams via upload_stalx");
@@ -3013,7 +3040,7 @@ mod tests {
             "the save must precede the push snapshot - the push carries what is on disk (#195)"
         );
         assert!(
-            snapshot < upload_call,
+            staged < upload_call,
             "the snapshot must be taken (and fitted to the limit) before upload_stalx streams it (#195, sdk#3)"
         );
     }
@@ -3141,10 +3168,11 @@ mod tests {
 
     #[test]
     fn an_acquire_that_never_left_this_computer_is_no_unknown_outcome() {
-        // Demo item 3: a refused connection or an unresolved name sent nothing, so
-        // the acquire cannot have landed and there is no lock to look for or point
-        // at; every other transport failure, a 5xx and an unreadable reply may
-        // follow a landed acquire. A 4xx is the server's verdict.
+        // Demo item 3: an acquire whose connection was never made sent nothing, so
+        // it cannot have landed and there is no lock to look for or point at,
+        // whatever the cause (S8: a timeout while connecting used to count as
+        // unknown); every other transport failure, a 5xx and an unreadable reply
+        // may follow a landed acquire. A 4xx is the server's verdict.
         for cause in [
             TransportCause::Refused,
             TransportCause::Dropped,
@@ -3153,15 +3181,18 @@ mod tests {
             TransportCause::Tls,
             TransportCause::Unknown,
         ] {
-            let error = SpeleoDbError::Transport {
-                cause,
-                detail: "synthetic".to_owned(),
-            };
-            assert_eq!(
-                super::acquire_outcome_unknown(&error),
-                !matches!(cause, TransportCause::Refused | TransportCause::Dns),
-                "{cause:?}"
-            );
+            for nothing_sent in [true, false] {
+                let error = SpeleoDbError::Transport {
+                    cause,
+                    nothing_sent,
+                    detail: "synthetic".to_owned(),
+                };
+                assert_eq!(
+                    super::acquire_outcome_unknown(&error),
+                    !nothing_sent,
+                    "{cause:?}"
+                );
+            }
         }
         assert!(super::acquire_outcome_unknown(&SpeleoDbError::Status {
             status: 502,
@@ -5500,6 +5531,7 @@ mod tests {
         assert!(!whoami_indicates_dead_token(&Err(
             SpeleoDbError::Transport {
                 cause: TransportCause::Timeout,
+                nothing_sent: false,
                 detail: "timed out".to_owned(),
             }
         )));
@@ -5558,6 +5590,7 @@ mod tests {
         let mut session = authed_session();
         let result: Result<(), SpeleoDbError> = Err(SpeleoDbError::Transport {
             cause: TransportCause::Timeout,
+            nothing_sent: false,
             detail: "timed out".to_owned(),
         });
         assert!(!auth_error_drops_token(Endpoint::ListProjects, &result));
@@ -5731,7 +5764,7 @@ mod tests {
     #[test]
     fn resolve_endpoint_precedence_and_trimming() {
         // Override wins over env and config (trailing slash is left intact -
-        // normalization is account_key's job, not the resolver's).
+        // normalization is normalize_endpoint's job, not the resolver's).
         assert_eq!(
             resolve_endpoint(
                 Some("https://override/"),

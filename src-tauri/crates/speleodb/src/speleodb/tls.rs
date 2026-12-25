@@ -219,6 +219,7 @@ fn resolve_addrs(host: &str, port: u16) -> std::io::Result<Vec<IpAddr>> {
 fn unresolved(detail: impl std::fmt::Display) -> SpeleoDbError {
     SpeleoDbError::Transport {
         cause: TransportCause::Dns,
+        nothing_sent: true,
         detail: format!("could not resolve the SpeleoDB host: {detail}"),
     }
 }

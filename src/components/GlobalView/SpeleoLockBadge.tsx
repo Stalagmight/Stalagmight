@@ -69,7 +69,10 @@ export function resolveSpeleoLock(
     lockedByMe,
     ...(lockedByMe ? { lockOrigin: speleoLockOrigin(localStates, pid, linkedHere) } : {}),
     speleoName,
-    hasLocalEdits: hasUnpushedEdits(localStates, pid),
+    // A project this server lists does not own the edits of a copy from another
+    // server that holds the same id. A file linked to that other server does.
+    hasLocalEdits: hasUnpushedEdits(localStates, pid) &&
+      !(pid !== undefined && pid in summaries && localStates[pid]?.edits_on_other_server === true),
   };
 }
 

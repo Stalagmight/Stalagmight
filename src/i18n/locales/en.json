@@ -4089,7 +4089,7 @@
       "invalidAddress": "{{endpoint}} is not a server address Stalagmight can use. Enter the full address, starting with https:// (or http:// for a server on your own network)."
     },
     "banner": {
-      "pushUnconfirmed": "The upload could not be confirmed. Your changes are kept - click Done again to retry.",
+      "pushUnconfirmed": "SpeleoDB has not confirmed all of your changes. They are kept on this computer. Use Save Changes to upload them again.",
       "pushFailed": "Your changes were NOT uploaded and are still only on this computer. {{message}}",
       "retryPush": "Retry upload",
       "startEditingToRetry": "Start editing to upload",
@@ -4332,6 +4332,7 @@
       "failed": "The editing lock could not be acquired. This project is open read-only.",
       "reloadedNotEditing": "The SpeleoDB version is open, but editing did not start. Resume editing tries again.",
       "heldByYourAccount": "Your account already holds this project's write lock. It may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so the project opened read-only. Resume editing edits it here too.",
+      "heldByYourAccountRetry": "SpeleoDB says your own account holds this project's write lock, but editing did not start here. The lock may belong to Stalagmight open on another computer with this account. Resume editing tries again.",
       "heldByYourAccountKeepsChanges": "Your account already holds this project's write lock. It may belong to Stalagmight open on another computer with this account, or to a session that did not exit cleanly, so the project opened read-only. Your changes are kept on this computer, and Resume editing edits it here too.",
       "continue": "Continue read-only"
     },

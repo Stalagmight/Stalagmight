@@ -76,6 +76,34 @@ struct Remote {
     files: std::collections::HashMap<String, String>,
     /// Drop every project read (the holder read) without a reply.
     drop_project_reads: bool,
+    /// Go away between the push's last read and its upload: the server stops
+    /// listening, so the upload's connection is refused and nothing of it is
+    /// sent (S8). It listens again on the same port once this is `Back`.
+    outage: Outage,
+}
+
+/// [`Remote::outage`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Outage {
+    #[default]
+    None,
+    /// Set by the test: start one at the next push.
+    BeforeTheNextUpload,
+    /// Not listening.
+    Away,
+}
+
+/// End the outage and wait until the server listens again.
+fn reconnect(remote: &Shared, endpoint: &str) {
+    remote.lock().expect("remote").outage = Outage::None;
+    let address = endpoint.trim_start_matches("http://");
+    for _ in 0..500 {
+        if std::net::TcpStream::connect(address).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the server did not come back");
 }
 
 impl Remote {
@@ -155,12 +183,37 @@ fn server() -> (String, Shared) {
     }));
     let shared = Arc::clone(&remote);
     std::thread::spawn(move || {
-        while let Ok((mut stream, _)) = listener.accept() {
+        let mut listening = Some(listener);
+        loop {
+            // Away: wait for the test to end the outage, then listen again.
+            let Some(listener) = listening.as_ref() else {
+                if shared.lock().is_ok_and(|r| r.outage == Outage::None) {
+                    listening = std::net::TcpListener::bind(("127.0.0.1", port)).ok();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            };
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
             let request = read_request(&mut stream);
             let line = request.lines().next().unwrap_or_default().to_owned();
             let Ok(mut remote) = shared.lock() else {
                 return;
             };
+            // The project read right after the history read is the push's last
+            // request before the upload (the name fold). Stop listening before
+            // answering it, so the upload cannot connect.
+            let last_read = line.starts_with("GET")
+                && !line.contains("/revisions/")
+                && remote
+                    .lines
+                    .last()
+                    .is_some_and(|l| l.contains("/revisions/"));
+            if remote.outage == Outage::BeforeTheNextUpload && last_read {
+                remote.outage = Outage::Away;
+                listening = None;
+            }
             remote.lines.push(line.clone());
             let mutex = remote
                 .holder
@@ -532,6 +585,332 @@ fn an_unanswered_upload_is_no_licence_to_adopt_another_sessions_revision() {
     assert_eq!(remote.tip(), a_head);
     drop(remote);
     assert_eq!(b.link_on_disk().base_commit_sha.as_deref(), Some(BASE));
+}
+
+/// B's push whose upload could not connect: nothing of it was sent.
+fn push_into_an_outage(b: &Session, remote: &Shared, message: &'static str) {
+    remote.lock().expect("remote").outage = Outage::BeforeTheNextUpload;
+    let refused = b.run(move |state| {
+        edit(state);
+        state.speleodb_push_only(Some(message.to_owned()))
+    });
+    let error = refused.expect_err("an upload that was never sent is a plain failure");
+    assert_eq!(
+        error.transport,
+        Some(crate::speleodb::TransportCause::Refused),
+        "{error:?}"
+    );
+    assert_eq!(
+        remote.lock().expect("remote").outage,
+        Outage::Away,
+        "the push got as far as its upload"
+    );
+}
+
+#[test]
+fn an_upload_that_was_never_sent_is_no_licence_to_adopt_an_identical_looking_revision() {
+    // S8 (#840). B's upload could not connect, so nothing of it reached
+    // SpeleoDB. A then pushed with the SAME description (the default one, say):
+    // on B's BASE, by B's account, in B's words - all an unanswered upload is
+    // recognised by. Recorded as unanswered, B's attempt made the retry adopt A's
+    // revision and upload over it, and the status call it B's own.
+    // Injection: not settling the attempt in the `LandedNothing` arm of
+    // `speleodb_upload` makes the retry upload (A's work is no longer HEAD).
+    let temp = tempfile::tempdir().expect("temp");
+    let (endpoint, remote) = server();
+    let a = Session::start(&temp.path().join("a"), &endpoint);
+    let b = Session::start(&temp.path().join("b"), &endpoint);
+
+    push_into_an_outage(&b, &remote, "Updated in Stalagmight");
+    let (own, editing, can_undo) = b.run(|state| {
+        (
+            state.speleodb_own_uploads(ID),
+            state.edit_enabled(),
+            state.can_undo(),
+        )
+    });
+    assert_eq!(own, crate::speleodb::sync::OwnUploads::default());
+    assert!(editing && can_undo, "B keeps its lock and its history");
+    let on_disk = b.link_on_disk();
+    assert!(on_disk.has_unpushed_edits, "B's work is still un-uploaded");
+    assert_eq!(on_disk.base_commit_sha.as_deref(), Some(BASE));
+
+    reconnect(&remote, &endpoint);
+    let pushed = a.run(push("Updated in Stalagmight"));
+    assert!(matches!(pushed, PushResult::Pushed { .. }), "{pushed:?}");
+    let a_head = remote.lock().expect("remote").tip();
+
+    let status = b.run(|state| state.speleodb_link_status().expect("status"));
+    assert_eq!(
+        status.remote_state,
+        crate::speleodb::RemoteState::Conflict,
+        "{status:?}"
+    );
+    let retried = b.run(|state| {
+        state
+            .speleodb_push_only(Some("Updated in Stalagmight".to_owned()))
+            .expect("the retry answers")
+    });
+    assert!(
+        matches!(retried, PushResult::DivergenceNeeded),
+        "A's revision is not B's: {retried:?}"
+    );
+    let done = b.run(|state| {
+        state
+            .speleodb_done(Some("Updated in Stalagmight".to_owned()))
+            .expect("Done answers")
+    });
+    assert!(matches!(done, DoneResult::DivergenceNeeded), "{done:?}");
+    let remote = remote.lock().expect("remote");
+    assert_eq!(remote.uploads.len(), 1, "only A's upload was ever sent");
+    assert_eq!(remote.tip(), a_head, "A's revision is still HEAD");
+}
+
+#[test]
+fn a_retry_after_an_upload_that_was_never_sent_just_uploads() {
+    // S8, nobody else pushed: the retry sends the one upload there is, for Save
+    // Changes and for Done (which hands the lock back only then).
+    let temp = tempfile::tempdir().expect("temp");
+    let (endpoint, remote) = server();
+    let b = Session::start(&temp.path().join("b"), &endpoint);
+
+    push_into_an_outage(&b, &remote, "From B");
+    reconnect(&remote, &endpoint);
+    let retried = b.run(|state| {
+        state
+            .speleodb_push_only(Some("From B".to_owned()))
+            .expect("the retry answers")
+    });
+    assert!(
+        matches!(
+            retried,
+            PushResult::Pushed {
+                replaced_revisions: None,
+                ..
+            }
+        ),
+        "{retried:?}"
+    );
+
+    remote.lock().expect("remote").outage = Outage::BeforeTheNextUpload;
+    let refused = b.run(|state| {
+        edit(state);
+        state.speleodb_done(Some("Finished".to_owned()))
+    });
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(b.run(|state| state.edit_enabled()), "still editing");
+    reconnect(&remote, &endpoint);
+    {
+        let remote = remote.lock().expect("remote");
+        assert_eq!(remote.holder.as_deref(), Some(ME), "the lock was kept");
+        assert_eq!(remote.uploads.len(), 1);
+    }
+    let done = b.run(|state| {
+        state
+            .speleodb_done(Some("Finished".to_owned()))
+            .expect("Done answers")
+    });
+    assert!(matches!(done, DoneResult::Released { .. }), "{done:?}");
+    let remote = remote.lock().expect("remote");
+    assert_eq!(remote.uploads.len(), 2);
+    assert!(remote.holder.is_none());
+}
+
+#[test]
+fn an_upload_that_was_never_sent_keeps_an_earlier_one_that_may_have_landed() {
+    // S8: only the attempt that proved it sent nothing is taken back. U1 landed
+    // with its answer lost; the retry U2 could not connect, and U2's push had not
+    // adopted U1 yet (SpeleoDB still showed BASE to it: U1 lands late). U1 is
+    // still ours to adopt.
+    // Injection: settling every unanswered upload when one was never sent turns
+    // the last push into DivergenceNeeded.
+    let temp = tempfile::tempdir().expect("temp");
+    let (endpoint, remote) = server();
+    let b = Session::start(&temp.path().join("b"), &endpoint);
+
+    remote.lock().expect("remote").next = Next::DropUnlanded;
+    let lost = b.run(push("U1"));
+    assert!(
+        matches!(lost, PushResult::PushUnconfirmed { .. }),
+        "{lost:?}"
+    );
+    remote.lock().expect("remote").outage = Outage::BeforeTheNextUpload;
+    let offline = b.run(push("U2"));
+    assert_eq!(remote.lock().expect("remote").outage, Outage::Away);
+    assert!(
+        matches!(offline, PushResult::PushUnconfirmed { .. }),
+        "U1 may be on SpeleoDB, so the answer is still unknown: {offline:?}"
+    );
+    let left = b.run(|state| state.speleodb_own_uploads(ID).unanswered);
+    assert_eq!(
+        left.iter().map(|u| u.message.as_str()).collect::<Vec<_>>(),
+        ["U1"]
+    );
+    let first = {
+        let mut remote = remote.lock().expect("remote");
+        remote.land("U1")
+    };
+    reconnect(&remote, &endpoint);
+
+    let retried = b.run(|state| {
+        state
+            .speleodb_push_only(Some("U3".to_owned()))
+            .expect("the retry answers")
+    });
+    assert!(matches!(retried, PushResult::Pushed { .. }), "{retried:?}");
+    let remote = remote.lock().expect("remote");
+    let top = remote.history.last().expect("history");
+    assert_eq!(top.message, "U3");
+    assert_eq!(top.parent.as_deref(), Some(first.as_str()));
+}
+
+#[test]
+fn an_upload_that_was_never_sent_is_not_unconfirmed_for_one_from_an_older_base() {
+    // S8, found in the running app: Publish's first upload lost its answer, and
+    // Publish then took SpeleoDB's latest revision as BASE. That upload has
+    // nothing to say about the changes made since, so a later one that never
+    // connected is a plain failure, not "could not be confirmed".
+    // Injection: not comparing the BASE.
+    let temp = tempfile::tempdir().expect("temp");
+    let (endpoint, remote) = server();
+    let b = Session::start(&temp.path().join("b"), &endpoint);
+    b.run(|state| {
+        let generation = state.speleodb_session_generation();
+        state.speleodb_note_upload_sent(generation, ID, None, "Project Creation");
+        state.speleodb_note_upload_unknown(generation, ID, None);
+    });
+    push_into_an_outage(&b, &remote, "From B");
+}
+
+#[test]
+fn a_retry_that_was_never_sent_stays_unconfirmed_while_our_upload_may_hold_the_work() {
+    // S8. U1 landed with its answer lost; the retry finds it, takes it as BASE,
+    // and its own upload cannot connect. SpeleoDB holds the changes, so "still
+    // only on this computer" would be false, on that retry and on the next one.
+    // Once SpeleoDB confirms the copy (here a 304), an upload of newer changes
+    // that never connects is a plain failure again.
+    // Injections: not carrying the doubt over the adoption fails the first two
+    // assertions; not ending it at the confirmation fails the last push.
+    let temp = tempfile::tempdir().expect("temp");
+    let (endpoint, remote) = server();
+    let b = Session::start(&temp.path().join("b"), &endpoint);
+    let retry = |state: &AppState| state.speleodb_push_only(Some("U1".to_owned()));
+
+    remote.lock().expect("remote").next = Next::LandSilently;
+    let lost = b.run(push("U1"));
+    assert!(
+        matches!(lost, PushResult::PushUnconfirmed { .. }),
+        "{lost:?}"
+    );
+    for attempt in ["adopts U1", "its BASE is U1"] {
+        remote.lock().expect("remote").outage = Outage::BeforeTheNextUpload;
+        let offline = b.run(retry);
+        assert_eq!(
+            remote.lock().expect("remote").outage,
+            Outage::Away,
+            "{attempt}"
+        );
+        assert!(
+            matches!(offline, Ok(PushResult::PushUnconfirmed { .. })),
+            "{attempt}: {offline:?}"
+        );
+        reconnect(&remote, &endpoint);
+    }
+    assert_eq!(
+        b.link_on_disk().base_commit_sha,
+        remote.lock().expect("remote").tip()
+    );
+
+    remote.lock().expect("remote").next = Next::NotModified;
+    let confirmed = b.run(retry);
+    assert!(
+        matches!(confirmed, Ok(PushResult::Pushed { .. })),
+        "{confirmed:?}"
+    );
+    push_into_an_outage(&b, &remote, "Newer changes");
+}
+
+#[test]
+fn only_an_upload_proven_to_have_landed_nothing_is_taken_back() {
+    // S8, each way an upload can fail. A connection that was never made and a
+    // refusal landed nothing; a failure after connecting, a server error and an
+    // unreadable reply may have.
+    use super::speleodb_push::{failed_upload, FailedUpload};
+    use crate::speleodb::{SpeleoDbError, TransportCause};
+    for cause in [
+        TransportCause::Refused,
+        TransportCause::Dropped,
+        TransportCause::Timeout,
+        TransportCause::Dns,
+        TransportCause::Tls,
+        TransportCause::Unknown,
+    ] {
+        for (nothing_sent, expected) in [
+            (true, FailedUpload::LandedNothing),
+            (false, FailedUpload::Unknown),
+        ] {
+            let error = SpeleoDbError::Transport {
+                cause,
+                nothing_sent,
+                detail: "synthetic".to_owned(),
+            };
+            assert_eq!(failed_upload(&error), expected, "{error:?}");
+        }
+    }
+    let status = |status| SpeleoDbError::Status {
+        status,
+        message: "synthetic".to_owned(),
+    };
+    for refused in [400, 401, 403, 404, 409, 413, 422, 423, 429] {
+        assert_eq!(
+            failed_upload(&status(refused)),
+            FailedUpload::LandedNothing,
+            "{refused}"
+        );
+    }
+    for lost in [500, 502, 503, 504] {
+        assert_eq!(
+            failed_upload(&status(lost)),
+            FailedUpload::Unknown,
+            "{lost}"
+        );
+    }
+    for local in [
+        SpeleoDbError::Io("synthetic".to_owned()),
+        SpeleoDbError::UploadTooLarge { size: 2, limit: 1 },
+    ] {
+        assert_eq!(failed_upload(&local), FailedUpload::LandedNothing);
+    }
+    assert_eq!(
+        failed_upload(&SpeleoDbError::Parse("synthetic".to_owned())),
+        FailedUpload::Unknown
+    );
+}
+
+#[test]
+fn attempts_that_sent_nothing_never_push_out_one_that_may_have_landed() {
+    // S8: the record holds a bounded number of unanswered uploads. With it full,
+    // each attempt while offline used to evict the oldest before it was taken
+    // back itself, so repeated retries forgot uploads that may have landed.
+    // Injection: trimming the record when an upload is sent, before or after it.
+    let temp = tempfile::tempdir().expect("temp");
+    let (endpoint, _remote) = server();
+    let b = Session::start(&temp.path().join("b"), &endpoint);
+    let (before, after) = b.run(|state| {
+        let generation = state.speleodb_session_generation();
+        for n in 0..12 {
+            state.speleodb_note_upload_sent(generation, ID, None, &format!("U{n}"));
+            state.speleodb_note_upload_unknown(generation, ID, None);
+        }
+        let before = state.speleodb_own_uploads(ID);
+        for _ in 0..20 {
+            state.speleodb_note_upload_sent(generation, ID, None, "offline");
+            state.speleodb_note_upload_answered(generation, ID, None);
+        }
+        (before, state.speleodb_own_uploads(ID))
+    });
+    assert_eq!(before.unanswered.len(), 8);
+    assert_eq!(after, before);
 }
 
 #[test]

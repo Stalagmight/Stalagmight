@@ -30,9 +30,12 @@
 //! The digest holds only while the server holds nothing of this copy past
 //! BASE. An upload may land with its answer lost (#193), and then SpeleoDB's
 //! latest revision may be ours, past BASE: a survey taken back to BASE's is a
-//! change to upload, not a clean copy. So every upload drops the digest in the
-//! save it starts with (`speleodb_upload`), and only a confirmed landing (or a
-//! new install) records one again.
+//! change to upload, not a clean copy. So every upload sets the digest aside in
+//! the save it starts with (`speleodb_set_aside_base_survey`), and a confirmed
+//! landing (or a new install) records one again. An upload that certainly landed
+//! nothing (never sent, or refused) puts back the one it set aside
+//! (`speleodb_put_back_base_survey`, S8): SpeleoDB holds exactly what it did
+//! before the attempt.
 //!
 //! What it never does: count a copy as clean whose survey differs from BASE's,
 //! or whose BASE digest is not known (a 0.6.0 copy, a version 2 copy installed
@@ -297,7 +300,84 @@ pub(super) fn clear_stale_mark(bytes: &[u8], extras: &mut Extras) -> Option<Vec<
     }
 }
 
+/// BASE's survey digest, taken off the copy while an upload is under way.
+#[derive(Debug)]
+#[must_use = "an upload that landed nothing puts it back"]
+pub(super) struct BaseSurveySetAside {
+    /// The deployment, project and BASE the digest belongs to.
+    copy: Option<(String, String, Option<String>)>,
+    /// `None` when the copy had no digest that still spoke for it: an earlier
+    /// upload may have landed (its digest went and never came back), or an edit
+    /// no digest vouches for. Then there is nothing to put back.
+    digest: Option<String>,
+}
+
+/// Which copy `file` is: its deployment, project and BASE.
+fn copy_of(file: &FileState) -> Option<(String, String, Option<String>)> {
+    file.speleo_link()
+        .map(|link| (link.endpoint, link.project_id, link.base_commit_sha))
+}
+
 impl AppState {
+    /// Take BASE's survey digest off the copy: an upload is about to be sent, and
+    /// until its outcome is known SpeleoDB may hold this copy past BASE. The save
+    /// the upload starts with makes it durable, so a crash cannot bring it back.
+    /// The caller holds `project`.
+    pub(super) fn speleodb_set_aside_base_survey(&self) -> BaseSurveySetAside {
+        self.with_file(|file| {
+            let copy = copy_of(file);
+            let sync = &mut file.extras.local.speleodb;
+            let vouched = sync.base_survey_edit.take() == sync.last_edit_at;
+            BaseSurveySetAside {
+                copy,
+                digest: sync.base_survey.take().filter(|_| vouched),
+            }
+        })
+    }
+
+    /// The upload `aside` was taken for landed nothing: put the digest back, so
+    /// the attempt leaves the copy as it was. An edit recorded meanwhile was this
+    /// session's, so the digest vouches for it too. Nothing happens when another
+    /// project or BASE is open by now, or a newer digest was recorded. The login is
+    /// not asked about: a refusal that ends it (a 401) says as much about what
+    /// SpeleoDB holds as any other. A save that fails is
+    /// logged: without the digest on disk the mark is only taken at its word.
+    pub(super) fn speleodb_put_back_base_survey(&self, aside: BaseSurveySetAside) {
+        let Some(digest) = aside.digest else {
+            return;
+        };
+        let project = self
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(open) = project.as_ref() else {
+            return;
+        };
+        let restored = self.with_file(|file| {
+            if copy_of(file) != aside.copy {
+                return false;
+            }
+            let sync = &mut file.extras.local.speleodb;
+            if sync.base_survey.is_some() {
+                return false;
+            }
+            sync.base_survey = Some(digest);
+            sync.base_survey_edit = sync.last_edit_at;
+            true
+        });
+        if !restored {
+            return;
+        }
+        if let Err(e) = self.persist_local_state_at(open.file_path.clone()) {
+            tracing::warn!(
+                error = %e,
+                purpose = "keep BASE's survey digest over an upload that landed nothing (S8)",
+                "speleodb push: could not save the digest put back after a failed upload; \
+                 it is kept in memory and the next save writes it"
+            );
+        }
+    }
+
     /// `speleodb_mutate_link_held` for a confirmed upload: `record` changes the
     /// link, and when `pushed` (the bytes that went up) is BASE now, its survey
     /// digest is recorded for that BASE in the same durable save. The caller

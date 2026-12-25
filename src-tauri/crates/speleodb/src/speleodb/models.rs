@@ -184,6 +184,12 @@ pub struct SpeleoLocalProjectState {
     /// it too, and only a row with neither a claim nor a copy here is one this
     /// computer cannot have taken (demo item 1).
     pub lock_claimed_here: bool,
+    /// Every edit [`Self::has_unpushed_edits`] reports is in a copy linked to
+    /// another server than the session's: a cloned or restored server can hold the
+    /// same project id. A card of this server's project does not show such edits as
+    /// its own. They still count as edits wherever a lock could be released or a
+    /// file replaced, since two addresses can reach one server.
+    pub edits_on_other_server: bool,
 }
 
 /// The active lock ("mutex") on a project, when one is held.
