@@ -26,8 +26,6 @@ pub(crate) const TILE_FETCH_MAX_RETRIES: u32 = 2;
 pub(crate) const TILE_FETCH_RETRY_DELAYS: [Duration; 2] =
     [Duration::from_millis(200), Duration::from_millis(500)];
 
-/// Returns true if the error is a transient transport error worth retrying.
-/// HTTP 4xx/5xx are NOT retried since the server understood the request.
 /// Read EVERY `Cache-Control` field line, joined the way RFC 9110 5.3 defines
 /// repeated fields: sending them on separate lines means exactly the same thing
 /// as one comma-joined value.
@@ -84,6 +82,8 @@ pub(crate) fn classify_fetch_error(
     }
 }
 
+/// Returns true if the error is a transient transport error worth retrying.
+/// HTTP 4xx/5xx are NOT retried since the server understood the request.
 pub(crate) fn is_retryable_error(err: &ureq::Error) -> bool {
     match err {
         ureq::Error::StatusCode(_) => false, // Server responded - don't retry

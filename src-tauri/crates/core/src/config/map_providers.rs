@@ -58,7 +58,7 @@ fn default_custom_max_zoom() -> u32 {
 /// The ArcGIS-only fields (`service_info_url`, `tilemap_url_template`) exist so
 /// the Esri World Imagery template keeps the live source names and the "no
 /// imagery here" map that Esri's service offers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct CustomTileProviderConfig {
     /// Stable id (`custom-...`): the tile cache key and the tile URL host.
     pub id: String,
@@ -96,6 +96,65 @@ pub struct CustomTileProviderConfig {
     /// tiles have imagery.
     #[serde(default)]
     pub tilemap_url_template: Option<String>,
+}
+
+// By hand, so the key never reaches a log line through `{config:?}` (`Config`
+// and `MapConfig` derive `Debug` and hold these).
+impl std::fmt::Debug for CustomTileProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomTileProviderConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("has_key", &!self.api_key.is_empty())
+            .field("tile_size", &self.tile_size)
+            .field("min_zoom", &self.min_zoom)
+            .field("max_zoom", &self.max_zoom)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Query parameter names that usually carry a credential.
+const CREDENTIAL_PARAMS: &[&str] = &[
+    "key",
+    "apikey",
+    "api_key",
+    "api-key",
+    "access_token",
+    "accesstoken",
+    "token",
+    "subscription-key",
+    "auth",
+    "password",
+];
+
+/// Shortest value [`inline_credential`] takes for a credential, so `key=1` in
+/// some service's URL does not have every `1` in a log line redacted.
+const MIN_INLINE_CREDENTIAL_CHARS: usize = 8;
+
+/// A credential typed straight into a URL instead of kept in the API key field
+/// behind `{api_key}`: the `user:password` before the host, or the value of a
+/// credential-looking query parameter (`...?key=abc...`). Such a value is still
+/// a secret: it is redacted from errors and keeps the settings file owner-only,
+/// like a key in the field. The frontend mirror is `inlineCredential`.
+pub fn inline_credential(url: &str) -> Option<&str> {
+    if let Some((_, rest)) = url.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if let Some((userinfo, _)) = authority.rsplit_once('@') {
+            if !userinfo.is_empty() && !userinfo.contains('{') {
+                return Some(userinfo);
+            }
+        }
+    }
+    let (_, query) = url.split_once('?')?;
+    let query = query.split('#').next().unwrap_or(query);
+    query.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        let named = CREDENTIAL_PARAMS
+            .iter()
+            .any(|param| name.eq_ignore_ascii_case(param));
+        (named && value.len() >= MIN_INLINE_CREDENTIAL_CHARS && !value.contains('{'))
+            .then_some(value)
+    })
 }
 
 /// Why a custom provider cannot fetch tiles. The string form is what the
@@ -161,6 +220,18 @@ impl CustomTileProviderConfig {
             return Some(CustomProviderProblem::MissingKey);
         }
         None
+    }
+
+    /// `true` when the entry holds a secret: a key in the API key field, or one
+    /// typed into its tile or tilemap URL ([`inline_credential`]).
+    pub fn holds_credential(&self) -> bool {
+        !self.api_key.trim().is_empty()
+            || inline_credential(&self.url_template).is_some()
+            || self
+                .tilemap_url_template
+                .as_deref()
+                .and_then(inline_credential)
+                .is_some()
     }
 
     /// The key this entry's tiles are stored under: `<id>@<revision>`, see
@@ -406,6 +477,51 @@ mod tests {
         normalize_custom_providers(&mut list);
         let ids: Vec<_> = list.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["custom-x", "custom-x-2", "custom-x-3"]);
+    }
+
+    #[test]
+    fn debug_output_names_whether_there_is_a_key_but_never_prints_it() {
+        let mut e = entry("custom-a", "https://a.example.com/{z}/{x}/{y}?k={api_key}");
+        e.api_key = "<your_api_key_here>".to_string();
+        let text = format!("{e:?}");
+        assert!(!text.contains("your_api_key_here"), "{text}");
+        assert!(text.contains("has_key: true"), "{text}");
+    }
+
+    #[test]
+    fn a_credential_typed_into_the_url_counts_as_a_secret() {
+        assert_eq!(
+            inline_credential(
+                "https://t.example.com/{z}/{x}/{y}.png?Key=<your_api_key_here>&fmt=jpg"
+            ),
+            Some("<your_api_key_here>")
+        );
+        assert_eq!(
+            inline_credential("https://t.example.com/{z}/{x}/{y}?access_token={api_key}"),
+            None,
+            "a placeholder is not a credential"
+        );
+        assert_eq!(
+            inline_credential("https://t.example.com/{z}/{x}/{y}?key=1"),
+            None
+        );
+        assert_eq!(
+            inline_credential("https://user:[example_password]@t.example.com/{z}/{x}/{y}"),
+            Some("user:[example_password]")
+        );
+        assert_eq!(
+            inline_credential("https://t.example.com/{z}/{x}/{y}?style=dark"),
+            None
+        );
+        let mut e = entry(
+            "custom-a",
+            "https://t.example.com/{z}/{x}/{y}?token=<your_token_here>",
+        );
+        assert!(e.holds_credential());
+        e.url_template = "https://t.example.com/{z}/{x}/{y}".to_string();
+        assert!(!e.holds_credential());
+        e.api_key = "<your_api_key_here>".to_string();
+        assert!(e.holds_credential());
     }
 
     #[test]

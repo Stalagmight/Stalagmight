@@ -1544,7 +1544,7 @@ impl Config {
             .map
             .custom_providers
             .iter()
-            .any(|p| !p.api_key.trim().is_empty());
+            .any(super::CustomTileProviderConfig::holds_credential);
         super::speleodb_file::save_with_general(&self.speleodb, path, &contents, holds_key)?;
         tracing::info!(config_path = ?path, "Saved config to file");
         Ok(())

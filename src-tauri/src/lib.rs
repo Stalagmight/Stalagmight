@@ -925,6 +925,14 @@ where
     let namespace = provider_info.cache_namespace();
     let provider = namespace.as_str();
     let min_target = provider_info.min_zoom;
+    // MapLibre never asks past the source's maxzoom; a request that does (a
+    // hand-built URL) would only spend a billed request on an error.
+    if z > provider_info.max_zoom {
+        return Err(format!(
+            "Zoom {z} is past this provider's maximum ({})",
+            provider_info.max_zoom
+        ));
+    }
 
     let mut current_z = z;
     let mut current_x = x;
@@ -3872,6 +3880,38 @@ mod tests {
         .unwrap();
         assert_eq!(result.data, b"recovered");
         assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    /// MapLibre never asks past the source's maxzoom, so a request that does
+    /// is refused before it reaches the network (a billed request for an error).
+    #[test]
+    fn a_request_past_the_providers_max_zoom_is_refused_without_a_fetch() {
+        let cache = make_test_cache();
+        let tilemap_cache = make_test_tilemap_cache();
+        let calls = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&calls);
+        let mock = move |_: &str,
+                         _: u32,
+                         _: u32,
+                         _: u32,
+                         _: Option<&str>|
+              -> Result<TileFetchResponse, TileFetchError> {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Err(TileFetchError::transport("unreachable".to_string()))
+        };
+        let provider = arcgis_like();
+        let result = fetch_best_available_with_fetcher(
+            &provider,
+            provider.max_zoom + 1,
+            0,
+            0,
+            &cache,
+            &tilemap_cache,
+            &mock,
+            true,
+        );
+        assert!(result.is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
     }
 
     // === get_tile_providers IPC tests ===

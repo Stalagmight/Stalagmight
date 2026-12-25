@@ -335,7 +335,8 @@ impl AppState {
             if let Ok(mut cache_guard) = self.tile_cache.lock() {
                 if new_cache_enabled {
                     // Enable cache - create new cache
-                    match Self::init_tile_cache(&config) {
+                    // `config` is the one just saved, so it is real.
+                    match Self::init_tile_cache(&config, true) {
                         Ok(cache) => {
                             tracing::info!(purpose = "enable offline tiles", "Tile cache enabled");
                             *cache_guard = Some(cache);
@@ -951,5 +952,43 @@ mod tests {
                 Some("https://sdb.example.com")
             );
         });
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "synthetic tile cache setup")]
+mod tile_cleanup_tests {
+    use super::*;
+    use crate::cache::TileCache;
+
+    /// A config that could not be read stands in as the defaults, which list
+    /// none of the user's providers: their tiles must survive that start.
+    #[test]
+    fn an_unreadable_config_keeps_custom_provider_tiles_and_a_real_one_drops_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = TileCache::open(dir.path(), 100, 30).unwrap();
+        for provider in ["mapbox", "esri", "custom-a@0badf00d"] {
+            let policy = crate::cache::tiles::CachePolicy {
+                max_age_seconds: Some(86_400),
+                ..crate::cache::tiles::CachePolicy::default()
+            };
+            cache
+                .put(provider, 1, 0, 0, b"tile", "image/jpeg", policy, None)
+                .unwrap();
+        }
+        let defaults = Config::default();
+        assert_eq!(
+            AppState::drop_unreachable_tiles(&mut cache, &defaults, false),
+            0
+        );
+        assert!(cache.get("custom-a@0badf00d", 1, 0, 0).is_some());
+        assert!(cache.get("esri", 1, 0, 0).is_some());
+        assert_eq!(
+            AppState::drop_unreachable_tiles(&mut cache, &defaults, true),
+            2
+        );
+        assert!(cache.get("custom-a@0badf00d", 1, 0, 0).is_none());
+        assert!(cache.get("esri", 1, 0, 0).is_none());
+        assert!(cache.get("mapbox", 1, 0, 0).is_some());
     }
 }

@@ -281,7 +281,10 @@ pub(crate) fn get_tile_fetch_stats_impl(state: &AppState) -> TileFetchStatsRespo
 #[tauri::command]
 pub async fn get_network_status(state: State<'_, AppState>) -> Result<bool, String> {
     let map = state.get_config().map;
-    let origin = network_probe_origin(&map.satellite_provider, &map.custom_providers);
+    let origin = match network_probe_origin(&map.satellite_provider, &map.custom_providers) {
+        Ok(origin) => origin,
+        Err(answer) => return Ok(answer),
+    };
     // Run blocking HTTP check off the main thread
     Ok(
         tauri::async_runtime::spawn_blocking(move || get_network_status_impl(&origin))
@@ -291,20 +294,30 @@ pub async fn get_network_status(state: State<'_, AppState>) -> Result<bool, Stri
 }
 
 /// The host the connectivity check asks: the selected provider's, so the
-/// indicator says whether THAT imagery can load, or Mapbox's when the selected
-/// provider's host cannot be read off its template. Only `scheme://host`, so
-/// no key ever travels with the probe.
+/// indicator says whether THAT imagery can load. Only `scheme://host`, so no
+/// key ever travels with the probe. An id that does not resolve stands for the
+/// default provider, as loading the config makes it (`MapConfig::normalize`).
+///
+/// `Err` is the answer to give without asking anyone, as no other host stands
+/// in for the selected one:
+/// - `Err(true)` when the provider cannot fetch tiles at all (no Mapbox token
+///   in this build, a missing key): there is nothing to wait for, and no tile
+///   request will fail to put the app back offline.
+/// - `Err(false)` when its host cannot be read off the template: its tiles
+///   fail, so the app stays offline until one loads.
 pub(crate) fn network_probe_origin(
     selected: &str,
     custom: &[crate::config::CustomTileProviderConfig],
-) -> String {
-    crate::tile_providers::resolve(selected, custom)
-        .and_then(|p| p.endpoint_origin())
+) -> Result<String, bool> {
+    let provider = crate::tile_providers::resolve(selected, custom)
         .or_else(|| {
-            crate::tile_providers::builtin(crate::tile_providers::MAPBOX_PROVIDER)
-                .and_then(crate::tile_providers::TileProvider::endpoint_origin)
+            crate::tile_providers::builtin(crate::tile_providers::DEFAULT_PROVIDER).cloned()
         })
-        .unwrap_or_else(|| "https://api.mapbox.com".to_string())
+        .ok_or(true)?;
+    if !provider.available() {
+        return Err(true);
+    }
+    provider.endpoint_origin().ok_or(false)
 }
 
 pub(crate) fn get_network_status_impl(check_url: &str) -> bool {
@@ -529,14 +542,30 @@ mod tests {
         }];
         assert_eq!(
             network_probe_origin("custom-a", &custom),
-            "https://tiles.example.com"
+            Ok("https://tiles.example.com".to_string())
         );
+        // Mapbox is asked only by a build that can fetch from it: a build
+        // without a token sends nothing there.
+        let mapbox = if crate::tile_providers::mapbox_access_token().is_some() {
+            Ok("https://api.mapbox.com".to_string())
+        } else {
+            Err(true)
+        };
+        assert_eq!(network_probe_origin("mapbox", &custom), mapbox);
+        // An id that does not resolve stands for the default, as on load.
+        assert_eq!(network_probe_origin("esri", &[]), mapbox);
+        assert_eq!(network_probe_origin("custom-gone", &[]), mapbox);
+
+        let mut needs_key = custom.clone();
+        needs_key[0].api_key = String::new();
+        assert_eq!(network_probe_origin("custom-a", &needs_key), Err(true));
+        let mut templated_host = custom;
+        templated_host[0].url_template =
+            "https://{s}.tiles.example.com/{z}/{x}/{y}?k={api_key}".to_string();
         assert_eq!(
-            network_probe_origin("mapbox", &custom),
-            "https://api.mapbox.com"
+            network_probe_origin("custom-a", &templated_host),
+            Err(false)
         );
-        // Unknown falls back to Mapbox rather than probing nothing.
-        assert_eq!(network_probe_origin("esri", &[]), "https://api.mapbox.com");
     }
 
     #[test]

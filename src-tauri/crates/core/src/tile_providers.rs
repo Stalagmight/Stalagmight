@@ -38,16 +38,26 @@ const MAPBOX_TOKEN_AT_BUILD: Option<&str> = option_env!("MAPBOX_ACCESS_TOKEN");
 
 // A secret (`sk.`) token baked into a shipped binary can be read out of it by
 // anyone, and grants write access to the account. Only a public (`pk.`) token
-// belongs in a client, so refuse to build with anything else.
+// belongs in a client, so refuse to build with anything else. Leading
+// whitespace is skipped as [`mapbox_access_token`] trims it.
 const _: () = {
     if let Some(token) = MAPBOX_TOKEN_AT_BUILD {
-        let b = token.as_bytes();
         assert!(
-            !(b.len() >= 3 && b[0] == b's' && b[1] == b'k' && b[2] == b'.'),
+            !is_secret_mapbox_token(token),
             "MAPBOX_ACCESS_TOKEN is a secret (sk.) token; use a public (pk.) token"
         );
     }
 };
+
+/// `true` for a Mapbox secret token (`sk.`), ignoring leading whitespace.
+const fn is_secret_mapbox_token(token: &str) -> bool {
+    let b = token.as_bytes();
+    let mut i = 0;
+    while i < b.len() && b[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    b.len() >= i + 3 && b[i] == b's' && b[i + 1] == b'k' && b[i + 2] == b'.'
+}
 
 /// The Mapbox access token, or `None` when this build has none.
 pub fn mapbox_access_token() -> Option<&'static str> {
@@ -162,13 +172,7 @@ impl TileProvider {
     /// `scheme://host` of the tile endpoint, for a reachability probe. Never
     /// carries a path, a query or `user:password@`, so it cannot carry a key.
     pub fn endpoint_origin(&self) -> Option<String> {
-        let (scheme, rest) = self.url_template.split_once("://")?;
-        let authority = rest.split(['/', '?', '#']).next()?;
-        let host = authority.rsplit('@').next()?;
-        if host.is_empty() || host.contains('{') {
-            return None;
-        }
-        Some(format!("{}://{host}", scheme.to_ascii_lowercase()))
+        origin_of(&self.url_template)
     }
 
     /// The tile endpoint's host, for log lines (see [`Self::endpoint_origin`]).
@@ -179,14 +183,24 @@ impl TileProvider {
     }
 
     /// Replace every occurrence of the key in `text` (an error message that may
-    /// echo the URL) with a marker.
+    /// echo the URL) with a marker, and the same for a credential typed straight
+    /// into the tile or tilemap URL ([`crate::config::inline_credential`]).
     pub fn redact(&self, text: &str) -> String {
-        match self.api_key.as_deref() {
-            Some(key) if !key.is_empty() => text
-                .replace(key, "<key>")
-                .replace(&percent_encode(key), "<key>"),
-            _ => text.to_string(),
+        let inline = [
+            Some(self.url_template.as_str()),
+            self.tilemap_url_template.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(crate::config::inline_credential);
+        let secrets = self.api_key.as_deref().into_iter().chain(inline);
+        let mut out = text.to_string();
+        for secret in secrets.filter(|s| !s.is_empty()) {
+            out = out
+                .replace(secret, "<key>")
+                .replace(&percent_encode(secret), "<key>");
         }
+        out
     }
 }
 
@@ -419,10 +433,27 @@ fn percent_encode(text: &str) -> String {
     out
 }
 
+/// `scheme://host` of a URL template, or `None` when it has no readable host.
+/// Never carries a path, a query or `user:password@`.
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    if host.is_empty() || host.contains('{') {
+        return None;
+    }
+    Some(format!(
+        "{}://{}",
+        scheme.to_ascii_lowercase(),
+        host.to_ascii_lowercase()
+    ))
+}
+
 /// Expand the coordinate and key placeholders of a URL template.
 ///
-/// `{-y}` is the TMS row (counted from the south): `2^z - 1 - y`.
-fn expand_template(template: &str, provider: &TileProvider, z: u32, y: u32, x: u32) -> String {
+/// `{-y}` is the TMS row (counted from the south): `2^z - 1 - y`. `key` fills
+/// `{api_key}`; `None` leaves it empty.
+fn expand_template(template: &str, key: Option<&str>, z: u32, y: u32, x: u32) -> String {
     let mut url = template
         .replace("{z}", &z.to_string())
         .replace("{y}", &y.to_string())
@@ -433,7 +464,7 @@ fn expand_template(template: &str, provider: &TileProvider, z: u32, y: u32, x: u
         url = url.replace("{-y}", &flipped.to_string());
     }
     if url.contains(API_KEY_PLACEHOLDER) {
-        let key = provider.api_key.as_deref().map(percent_encode);
+        let key = key.map(percent_encode);
         url = url.replace(API_KEY_PLACEHOLDER, key.as_deref().unwrap_or(""));
     }
     url
@@ -442,16 +473,19 @@ fn expand_template(template: &str, provider: &TileProvider, z: u32, y: u32, x: u
 /// Expand a provider's tile URL template for one tile. The result may carry the
 /// key: never log it (log [`TileProvider::endpoint_host`] instead).
 pub fn expand_url(provider: &TileProvider, z: u32, y: u32, x: u32) -> String {
-    expand_template(&provider.url_template, provider, z, y, x)
+    expand_template(&provider.url_template, provider.api_key.as_deref(), z, y, x)
 }
 
 /// Expand `{z}`, `{y}`, `{x}` placeholders in a provider's tilemap URL template.
 /// Returns None if the provider has no tilemap URL configured.
+///
+/// The key fills `{api_key}` only when the tilemap URL is on the tile URL's
+/// own origin: a key given for one service is not handed to another host.
 pub fn expand_tilemap_url(provider: &TileProvider, z: u32, y: u32, x: u32) -> Option<String> {
-    provider
-        .tilemap_url_template
-        .as_deref()
-        .map(|template| expand_template(template, provider, z, y, x))
+    let template = provider.tilemap_url_template.as_deref()?;
+    let same_origin = origin_of(template).is_some_and(|o| Some(o) == provider.endpoint_origin());
+    let key = provider.api_key.as_deref().filter(|_| same_origin);
+    Some(expand_template(template, key, z, y, x))
 }
 
 #[cfg(test)]
@@ -661,5 +695,47 @@ mod tests {
             expand_tilemap_url(&from_custom(&entry), 3, 4, 5).unwrap(),
             "https://t.example.com/tilemap/3/4/5/128/128"
         );
+    }
+
+    #[test]
+    fn the_key_reaches_a_tilemap_url_on_the_tile_hosts_origin_only() {
+        let mut entry = custom("custom-a", "https://t.example.com/{z}/{y}/{x}?k={api_key}");
+        entry.api_key = "<your_api_key_here>".to_string();
+        entry.tilemap_url_template =
+            Some("https://T.example.com/tilemap/{z}/{y}/{x}?k={api_key}".to_string());
+        let same = expand_tilemap_url(&from_custom(&entry), 3, 4, 5).unwrap();
+        assert!(same.ends_with("?k=%3Cyour_api_key_here%3E"), "{same}");
+        entry.tilemap_url_template =
+            Some("https://other.example.net/tilemap/{z}/{y}/{x}?k={api_key}".to_string());
+        assert_eq!(
+            expand_tilemap_url(&from_custom(&entry), 3, 4, 5).unwrap(),
+            "https://other.example.net/tilemap/3/4/5?k="
+        );
+    }
+
+    #[test]
+    fn redact_also_hides_a_credential_typed_into_the_url() {
+        let mut entry = custom(
+            "custom-a",
+            "https://t.example.com/{z}/{y}/{x}?token=<your_token_here>",
+        );
+        entry.tilemap_url_template =
+            Some("https://t.example.com/map?key=<your_api_key_here>".to_string());
+        let p = from_custom(&entry);
+        let text = p.redact(
+            "GET https://t.example.com/1/2/3?token=<your_token_here> failed; tilemap ?key=%3Cyour_api_key_here%3E",
+        );
+        assert!(!text.contains("your_token_here"), "{text}");
+        assert!(!text.contains("your_api_key_here"), "{text}");
+    }
+
+    #[test]
+    fn a_secret_mapbox_token_is_recognised_past_leading_whitespace() {
+        assert!(is_secret_mapbox_token("sk.abc"));
+        assert!(is_secret_mapbox_token(" \n\tsk.abc"));
+        assert!(!is_secret_mapbox_token("pk.abc"));
+        assert!(!is_secret_mapbox_token("  pk.sk."));
+        assert!(!is_secret_mapbox_token("sk"));
+        assert!(!is_secret_mapbox_token(""));
     }
 }

@@ -340,6 +340,12 @@ pub struct CacheStats {
     pub provider_count: u64,
 }
 
+/// The provider id of a `tiles.provider` value: the part before `@`, which a
+/// custom provider's stored revision (`<id>@<revision>`) carries and a built-in
+/// name does not. What a per-provider TTL override is keyed by.
+const PROVIDER_ID_SQL: &str =
+    "(CASE WHEN instr(provider, '@') > 0 THEN substr(provider, 1, instr(provider, '@') - 1) ELSE provider END)";
+
 /// SQLite-based tile cache with LRU eviction
 pub struct TileCache {
     conn: Connection,
@@ -492,9 +498,12 @@ impl TileCache {
     }
 
     /// Retention TTL for a provider, in seconds - its override, else the default.
+    /// A custom provider's tiles are stored as `<id>@<revision>`, and its
+    /// override is keyed by the id alone.
     fn ttl_for(&self, provider: &str) -> i64 {
+        let id = provider.split_once('@').map_or(provider, |(id, _)| id);
         self.provider_ttl_seconds
-            .get(provider)
+            .get(id)
             .copied()
             .unwrap_or(self.ttl_seconds)
     }
@@ -541,8 +550,10 @@ impl TileCache {
             // there was a scan for nobody.
             let bytes: i64 = if measure {
                 self.conn.query_row(
-                    "SELECT COALESCE(SUM(size_bytes), 0) FROM tiles
-                     WHERE provider = ?1 AND fetched_at <= ?2",
+                    &format!(
+                        "SELECT COALESCE(SUM(size_bytes), 0) FROM tiles
+                         WHERE {PROVIDER_ID_SQL} = ?1 AND fetched_at <= ?2"
+                    ),
                     params![provider, cutoff],
                     |row| row.get(0),
                 )?
@@ -550,7 +561,7 @@ impl TileCache {
                 0
             };
             self.conn.execute(
-                "DELETE FROM tiles WHERE provider = ?1 AND fetched_at <= ?2",
+                &format!("DELETE FROM tiles WHERE {PROVIDER_ID_SQL} = ?1 AND fetched_at <= ?2"),
                 params![provider, cutoff],
             )?;
             freed_bytes += bytes as u64;
@@ -575,7 +586,8 @@ impl TileCache {
             freed_bytes += bytes as u64;
         } else {
             let placeholders = vec!["?"; overridden.len()].join(",");
-            let where_clause = format!("fetched_at <= ?1 AND provider NOT IN ({placeholders})");
+            let where_clause =
+                format!("fetched_at <= ?1 AND {PROVIDER_ID_SQL} NOT IN ({placeholders})");
             let mut args: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(overridden.len() + 1);
             args.push(&cutoff);
             for provider in &overridden {
@@ -2234,6 +2246,42 @@ mod tests {
         // A single global cutoff would have taken both, or neither.
         assert!(!cache.has_stale_tile("esri", 1, 0, 0));
         assert!(cache.get("other", 1, 0, 0).is_some());
+    }
+
+    #[test]
+    fn a_custom_providers_override_covers_every_stored_revision_of_it() {
+        let mut cache = TileCache::in_memory(10, 30).unwrap();
+        cache.set_provider_ttls(&HashMap::from([("custom-a".to_string(), 1u32)]));
+        for provider in ["custom-a@0badf00d", "custom-ab@0badf00d", "other"] {
+            cache
+                .put_granted(provider, 1, 0, 0, b"a", "image/jpeg")
+                .unwrap();
+        }
+        let two_days_ago = TileCache::now() - 2 * 24 * 60 * 60;
+        cache
+            .conn
+            .execute("UPDATE tiles SET fetched_at = ?1", params![two_days_ago])
+            .unwrap();
+        assert!(
+            cache.get("custom-a@0badf00d", 1, 0, 0).is_none(),
+            "past its id's TTL"
+        );
+        assert!(
+            cache.get("custom-ab@0badf00d", 1, 0, 0).is_some(),
+            "another id"
+        );
+
+        cache.evict_lru().unwrap();
+        let mut stmt = cache
+            .conn
+            .prepare("SELECT provider FROM tiles ORDER BY provider")
+            .unwrap();
+        let left: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, ["custom-ab@0badf00d", "other"]);
     }
 
     #[test]
