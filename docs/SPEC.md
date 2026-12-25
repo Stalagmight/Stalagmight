@@ -2068,6 +2068,12 @@ pairs regardless of the dialog. See [closures.md](closures.md#create-loop-closur
 └──────────────────────────────────────────────────────────────────┘
 ```
 
+The dialog and Export mode both start from Settings > Export (format, PNG
+resolution, penetration-distance labels). The dialog starts over each time it
+opens. Export mode keeps its options until another project is opened: a default
+changed meanwhile applies there too, except to an option already changed for
+this project.
+
 When the file is written the dialog closes and a success toast names it
 ("Exported to demo-cave.tml"); a failed export shows an error toast and keeps
 the dialog open; a cancelled save picker shows nothing (demo finding I-13).
@@ -2774,7 +2780,7 @@ The sidebar displays 12 settings categories, with a visual separator before the 
 | Display | Grid/font colors, grid spacing, font size, measure-path color, line color palette |
 | Map | Satellite provider/toggle/GPS origin, zoom settings, pan/zoom controls, station/shot appearance, snap settings, animation settings |
 | Validation | Shot length min/max warnings, depth change warnings, azimuth deviation warnings, in/out difference thresholds |
-| Export | Default image format (PNG/SVG/PDF), default DPI, default layer includes (satellite, grid, labels) |
+| Export | What a map image export starts with: format (PNG/SVG/PDF), PNG resolution, penetration-distance labels |
 | Shortcuts | Searchable shortcut editor with categories (File - 7 actions: New, Open, Save, Save As, Import, Export, Quit; Tools; Edit; View; Panels), primary/secondary binding slots, conflict detection, reserved shortcuts display |
 | Cache | Tile cache statistics, clear cache button, cache enable toggle, max size, TTL days |
 | SpeleoDB | Account Connect / Disconnect, API endpoint, token authentication, automatic transport policy, startup and manual refresh, "Purge all cached files" (keeps copies with un-uploaded changes unless their deletion is confirmed twice) |

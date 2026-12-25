@@ -560,11 +560,11 @@
       "title": "Export",
       "sections": {
         "imageFormat": "Image Format",
-        "layers": "Default Layers"
+        "labels": "Default Labels"
       },
       "format": {
         "label": "Default format",
-        "help": "File format for exported images",
+        "help": "The format a map image export starts with",
         "aria": "Default image format",
         "options": {
           "png": "PNG",
@@ -573,31 +573,22 @@
         }
       },
       "dpi": {
-        "label": "Default DPI",
-        "help": "Resolution for exported images",
-        "aria": "Default DPI",
+        "label": "Default resolution",
+        "help": "The resolution a PNG export starts with",
+        "aria": "Default resolution",
         "options": {
-          "screen": "72 DPI (Screen)",
-          "lowPrint": "150 DPI (Low Print)",
-          "standardPrint": "300 DPI (Standard Print)",
-          "highQuality": "600 DPI (High Quality)"
+          "low": "Low (72 DPI)",
+          "medium": "Medium (150 DPI)",
+          "high": "High (300 DPI)",
+          "print": "Print (600 DPI)",
+          "custom": "Custom ({{dpi}} DPI)"
         }
       },
-      "layers": {
-        "satellite": {
-          "label": "Include satellite",
-          "help": "Include satellite imagery layer by default",
-          "aria": "Include satellite imagery"
-        },
-        "grid": {
-          "label": "Include grid",
-          "help": "Include grid overlay by default",
-          "aria": "Include grid overlay"
-        },
-        "labels": {
-          "label": "Include labels",
-          "help": "Include station/shot labels by default",
-          "aria": "Include labels"
+      "labels": {
+        "penetration": {
+          "label": "Penetration-distance labels",
+          "help": "Distance from the entrance, at the far end of each thick passage",
+          "aria": "Penetration-distance labels"
         }
       },
       "validation": {

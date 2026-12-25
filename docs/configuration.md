@@ -318,11 +318,12 @@ data_table_mode = "pin"
 # no longer exists. At most 256 entries per table, keys up to 128 bytes.
 
 [export]
-default_image_format = "png"        # Default image format for exports
-default_dpi = 300                   # Default raster export DPI
-default_include_satellite = true    # Include satellite imagery
-default_include_grid = false        # Include the grid overlay
-default_include_labels = true       # Include labels
+# What a map image export starts with, in Export mode and in the Export dialog.
+default_image_format = "png"        # "png", "svg" or "pdf"; anything else loads as "png"
+default_dpi = 300                   # PNG resolution: a whole number, clamped to 72-1200
+default_include_labels = true       # Penetration-distance labels
+# default_include_satellite and default_include_grid are also written, with fixed
+# values. Nothing reads them; 0.5.x refuses a file without them.
 
 [logging]
 level = "info"                      # Stored in config / editable in Settings, but does not drive the active tracing filter (see Logging below)
