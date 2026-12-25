@@ -16,6 +16,7 @@ use crate::models::{LineId, StationId, MAX_LINE_ID, MAX_SECTION_ID};
 use super::super::kept::{self, Before, Comments, IdentityChanges};
 use super::super::stalx_v2::normalized_date;
 use super::convert::{self, Credits};
+use super::load_changes::LoadChanges;
 use super::merges::{self, Fate};
 use super::slots::{resolve_map, Slots};
 use super::stations;
@@ -37,6 +38,8 @@ pub(super) struct Built {
     pub(super) final_uuid: HashMap<(LineId, String), String>,
     /// What lines show differently than 0.6.0 showed (`MigratedExtras::changes`).
     pub(super) changes: IdentityChanges,
+    /// What the legacy load changed in the survey (`MigratedExtras::load_changes`).
+    pub(super) load_changes: LoadChanges,
 }
 
 /// What a migrated `Tie` closure was in the legacy file (plan 7.2.1, 7.2.4).
@@ -207,6 +210,8 @@ pub(super) fn build(
     report.shown_as_other = settled.changes.shown_as_other();
     report.comments_hidden = settled.changes.comments_hidden.len();
 
+    let load_changes = LoadChanges::of(legacy, &slots, &of_slot, &before, &project);
+
     report.held_gauges_dropped = lp.held_gauges.len();
     report.gauge_pairs_dropped = lp
         .lines
@@ -221,6 +226,7 @@ pub(super) fn build(
         tie_origins,
         final_uuid,
         changes: settled.changes,
+        load_changes,
     })
 }
 

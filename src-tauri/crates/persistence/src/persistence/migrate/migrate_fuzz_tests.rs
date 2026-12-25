@@ -159,7 +159,7 @@ impl Tally {
     }
 
     fn report(&mut self, r: &MigrationReport) {
-        let fields: [(&str, usize); 20] = [
+        let fields: [(&str, usize); 23] = [
             ("report.merges_collapsed", r.merges_collapsed),
             ("report.merges_demoted_cycle", r.merges_demoted_cycle),
             (
@@ -191,6 +191,9 @@ impl Tally {
                 r.entrance_overrides_written,
             ),
             ("report.legacy_healed_offsets", r.legacy_healed_offsets),
+            ("report.legacy_merges_created", r.legacy_merges_created),
+            ("report.legacy_merges_opened", r.legacy_merges_opened),
+            ("report.legacy_lines_moved", r.legacy_lines_moved),
             (
                 "report.history_rows_dropped",
                 r.history_rows_dropped as usize,
