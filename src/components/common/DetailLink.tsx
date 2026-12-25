@@ -14,7 +14,7 @@
  *   when user moves mouse away but keeps element focused).
  */
 
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import i18n from '../../i18n';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { useUIStore } from '../../store/uiStore';
@@ -187,6 +187,9 @@ export function DetailLink({
 }: DetailLinkProps) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const mouseDownRef = useRef(false);
+  // Whether the pill's name is cut off with an ellipsis, measured on hover:
+  // the tooltip then starts with the whole name.
+  const [nameCutOff, setNameCutOff] = useState(false);
   const computedTestId = testId ?? generateTestId(type, target);
 
   // Full highlighting: the link is a pill in its line's colour; below Full it
@@ -236,6 +239,8 @@ export function DetailLink({
   }, [spokenText, onSelect, onAnnounce, isMissing, onHoverEnd]);
 
   const handleMouseEnter = useCallback(() => {
+    const name = buttonRef.current?.querySelector('.sh-lpill-main');
+    setNameCutOff(name ? name.scrollWidth > name.clientWidth : false);
     if (isMissing || !onHoverStart) return;
     onHoverStart();
   }, [isMissing, onHoverStart]);
@@ -319,6 +324,15 @@ export function DetailLink({
   // The station pill's context names the line the station belongs to.
   const context = type === 'line' ? null : pillContext && ownerName !== null && type === 'station' ? ownerName : pillContext;
 
+  const mainText = pillLabel ?? displayText;
+  const pillTitle =
+    [
+      nameCutOff && type !== 'shot' ? mainText : undefined,
+      endTitleOf(ownerName !== null ? { line: ownerName } : null, loopEnd),
+    ]
+      .filter(Boolean)
+      .join('\n') || undefined;
+
   return (
     <button
       ref={buttonRef}
@@ -339,7 +353,7 @@ export function DetailLink({
         isMissing
           ? `${type} not found`
           : showPill
-            ? endTitleOf(ownerName !== null ? { line: ownerName } : null, loopEnd)
+            ? pillTitle
             : undefined
       }
     >
@@ -347,7 +361,7 @@ export function DetailLink({
         <PillParts
           testId={computedTestId}
           context={context}
-          main={pillLabel ?? displayText}
+          main={mainText}
           shotEnds={shotEnds}
           tone={tone}
           loopEnd={loopEnd}
