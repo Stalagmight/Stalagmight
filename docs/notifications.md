@@ -107,16 +107,15 @@ regions). Read the comment blocks in those two files plus
   before continuing. Reporting a success that needs no decision is a receipt-style
   dialog only when there are multiple facts to review (import receipt); otherwise
   it is a toast.
-- **A receipt with no warnings has no decision in it, and is not a modal
-  (#411/#420).** The import receipt (TML/Compass/Walls/GPX/DMP and the SpeleoDB
-  adoption pull, all routed
-  through `presentImportReceipt` in `saveFeedback.ts` - a receipt producer that
-  bypasses it is a policy defect) reports facts the user
-  already asked for by importing - counts, not a choice. When it carries no
-  `warnings`, no `line_problems`, no unit conversion, no created zero datum,
-  and something actually landed, it surfaces as a `success` toast (counts only,
-  dedup key `TOAST_KEYS.IMPORT_RECEIPT`) instead of opening
-  `ImportReceiptDialog`. Five things keep the modal:
+- **Only a clean, counts-only import receipt uses a toast (#411/#420/#814).**
+  The import receipt (TML/Compass/Walls/GPX/DMP and the SpeleoDB adoption pull,
+  all routed through `presentImportReceipt` in `saveFeedback.ts` - a receipt
+  producer that bypasses it is a policy defect) reports facts the user already
+  asked for by importing - counts, not a choice. When it carries no `warnings`,
+  no `line_problems`, no unit conversion, no created zero datum, and something
+  actually landed, it surfaces as a `success` toast (counts only, dedup key
+  `TOAST_KEYS.IMPORT_RECEIPT`) instead of opening `ImportReceiptDialog`. Five
+  things keep the modal:
   - It carries even one warning: a warning means something was lost or needs
     a look, and #411 exists precisely so that never rides a dismissible toast.
   - It carries even one `line_problems` entry (#814): a line the import

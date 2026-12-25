@@ -43,7 +43,7 @@ Click a station to begin dragging it. Every slot of the station moves (its `merg
 **Drag flow**:
 1. Click on station &rarr; `handleMoveDragStart` (MapCanvas) &rarr; immovable guard check
 2. `beginStationDragPreview()` (SurveyLayer) &rarr; BFS to find co-located stations, capture the moving `DragPreviewSet`, exclude the originals from the bulk layers, and start `DragGhostController` (custom WebGL `SurveyGhostLayer` by default, stock GeoJSON preview as fallback)
-3. Per-mousemove: `updateStationDragPreview(dx, dy)` updates the custom ghost layer's screen-pixel offset uniform (`u_offset_px`) synchronously and triggers a repaint (no worker or GeoJSON rebuild on the default path; per-frame GeoJSON bake is the stock fallback), while rAF-coalescing the interact overlay follow. Snap-to-merge detection runs each frame (see [Snap-to-Merge](#snap-to-merge)).
+3. Per-mousemove: `updateStationDragPreview(dx, dy)` stores the live screen-pixel offset synchronously on `SurveyGhostLayer` and calls `triggerRepaint()` so the next draw writes the `u_offset_px` uniform in the vertex shader (no worker or GeoJSON rebuild on the default path; per-frame GeoJSON bake is the stock fallback), while rAF-coalescing the interact overlay follow. Snap-to-merge detection runs each frame (see [Snap-to-Merge](#snap-to-merge)).
 4. On the release of a press that stayed put (see [The drop is click-gated](#the-drop-is-click-gated)): if snapped, opens merge/closure dialog. Otherwise if movement > 1mm, `commitDragPreview()` (holding the ghost in place across the IPC + flush window) + `moveStation()` backend call, ONE per Station ID (`onePerStation` in the identity labels drops the other slots of a junction); several stations of a tie group go as one batch. The backend also moves a station once when a batch names several of its slots (`StationMoves`, plan 9.1). When the replacement geometry arrives, `endDragPreview()` swaps in the committed geometry and clears the ghost atomically.
 
 ## Move Shot
@@ -67,7 +67,7 @@ Click any station or shot in a line to drag the entire connected branch. Connect
 2. Async `getConnectedLineIds(lineId)` IPC call fetches connected lines
 3. Connected lines filtered to exclude anchored ones
 4. `beginDragPreview(connectedSet)` captures the segment's `DragPreviewSet`, excludes those lines from the bulk layers, and starts `DragGhostController` (custom WebGL `SurveyGhostLayer` by default, stock GeoJSON preview as fallback)
-5. Per-mousemove: `updateDragPreview(dx, dy)` updates the custom ghost layer's screen-pixel offset uniform (`u_offset_px`) synchronously with `triggerRepaint` (no worker or GeoJSON rebuild on the default path), while rAF-coalescing the interact overlay follow
+5. Per-mousemove: `updateDragPreview(dx, dy)` stores the live screen-pixel offset synchronously on `SurveyGhostLayer` and triggers a repaint so the next draw writes `u_offset_px` (no worker or GeoJSON rebuild on the default path), while rAF-coalescing the interact overlay follow
 6. On the release of a press that stayed put (see [The drop is click-gated](#the-drop-is-click-gated)): `commitDragPreview()` (holding the ghost until replacement geometry arrives) + a single `moveSegment()` backend call with the grabbed line id (the backend expands it to the whole rigid connected group), followed by `endDragPreview()` once the committed geometry lands
 
 ### Anchored Lines
@@ -111,7 +111,7 @@ Visual feedback:
 - Hover does not show pointer cursor
 - Drag start is blocked
 
-The `setImmovableFeatures()` method on SurveyLayer records the immovable station/shot feature IDs and calls `syncCustomDimming()` to push `CustomDimState` to the custom WebGL renderer (`customRender/controller.ts`) and custom label controller (dimming geometry, associated labels, and interact-overlay highlights).
+The `setImmovableFeatures()` method on SurveyLayer records the immovable station/shot feature IDs, calls `syncCustomDimming()` to push `CustomDimState` to the custom WebGL renderer (`customRender/controller.ts`) and custom label controller (dimming geometry and associated labels), and updates the interact-overlay highlights separately via `applyDimChangeToOverlay()`.
 
 ---
 
@@ -123,14 +123,14 @@ The `setImmovableFeatures()` method on SurveyLayer records the immovable station
 
 | Path | Used for | Performance |
 |------|----------|-------------|
-| **Custom WebGL ghost (`SurveyGhostLayer`, default)** | All move drags (station, shot, and segment), uploading captured original vertices plus per-endpoint move masks once at drag start and applying a single `u_offset_px` uniform in the vertex shader | Single shader-uniform write + `triggerRepaint` per pointermove; zero worker round-trip, zero GeoJSON rebuild, zero overshoot even during mid-drag zoom |
+| **Custom WebGL ghost (`SurveyGhostLayer`, default)** | All move drags (station, shot, and segment), uploading captured original vertices plus per-endpoint move masks once at drag start and applying a single `u_offset_px` uniform in the vertex shader | Pointermove stores the live offset synchronously and triggers a repaint; the draw pass writes `u_offset_px` once per frame (zero worker round-trip, zero GeoJSON rebuild, zero overshoot even during mid-drag zoom) |
 | **Stock GeoJSON ghost (`survey-drag-preview` + `GhostFollow`, fallback)** | Fail-safe only: used if `SurveyGhostLayer` fails to initialize or self-disables mid-drag on a WebGL error | Single-flight GeoJSON re-bake / `line-translate` machine (`dragPreviewLayers.ts`, `dragGhostFollow.ts`) |
 
 ### Flow
 
 ```
 beginDragPreview()    -- capture DragPreviewSet, start DragGhostController, apply drag-exclusion to bulk layers
-updateDragPreview()   -- write u_offset_px synchronously on the ghost (+ rAF-coalesced interact-overlay follow)
+updateDragPreview()   -- store live offset on the ghost and triggerRepaint (+ rAF-coalesced interact-overlay follow)
 commitDragPreview()   -- cancel rAF, flush any pending drag-hide, freeze and KEEP the ghost + overlay offset across the IPC window (prevents a blank flash or snap-back before replacement geometry arrives)
 endDragPreview()      -- sequenced via onNextUpdate when replacement geometry arrives: remove ghost, clear drag-exclusion, restore overlay atomically
 ```
@@ -143,8 +143,8 @@ Drag tracking uses refs (`moveDragLngLatRef`, `lastCursorClientRef`, etc.) inste
 
 ## The drop is click-gated
 
-A plain left-drag pans the map under the move tools like it does under every
-other tool (#409): MapLibre's own `dragPan` is enabled for them, and it stays
+A plain left-drag pans the map under the move tools like it does under most
+other tools (all except Zoom and placement mode, #409): MapLibre's own `dragPan` is enabled for them, and it stays
 enabled while a ghost is in flight - `mapGestureMode`
 (`src/utils/mapGestures.ts`) cannot even see the ghost. What distinguishes a
 drop from a pan is not who owns the button but how far the press travelled:

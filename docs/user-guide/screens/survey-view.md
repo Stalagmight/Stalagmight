@@ -98,8 +98,8 @@ SpeleoDB project**.
   and `from → to`.
 - Hover over **Undo** or **Redo**, or click its small arrow, to list recent
   steps; click one to undo or redo back to it.
-- The map pans when you drag it and zooms with the scroll wheel under most
-  tools. Two modes use drag differently: **Zoom** draws a zoom box, and
+- The scroll wheel zooms the map under every tool. Dragging pans the map under
+  most tools, except in two modes: **Zoom** draws a zoom box, and
   [placement mode](placement-mode.md) drops the line on press (hold `Ctrl` and
   drag, or drag with the middle mouse button, to pan while placing). **Pan** and
   **Zoom** tools can be added to the toolbar with **Show navigation tools** in
@@ -108,16 +108,16 @@ SpeleoDB project**.
   the editing tools and **Import** are disabled.
 - An unpinned panel slides out when you hover its edge. `Ctrl+1`, `Ctrl+2` and
   `Ctrl+3` show or hide the left panel, **Details** and **Data**.
-- Status bar: number of lines and shots, total length, save state. It reads
-  **Old format: converted when you save** for a project from an earlier
-  version that has not been saved yet, and **Read-only** for a version 2
-  project carrying features or fields from a newer version of Stalagmight,
-  which this version opens to view, measure and export only: **Save**, **Save
-  As**, **Save and Close**, **Import** and **Import from MNemo...** are off,
-  and say why when you point at them or click them (**Save and Close**: use
-  **Close Project**). The toolbar's **Import**, **Undo** and **Redo** say why
-  the same way. A project saved in a higher major format version cannot be
-  opened and requires updating Stalagmight.
+- Status bar: number of lines and shots, total length, and save state. It reads
+  **Old format: converted when you save** for a project from an earlier version
+  that has not been saved yet, and **Read-only** for a project that uses
+  features from a newer version of Stalagmight.
+- Projects opened **Read-only** can be viewed, measured, and exported, but not
+  edited or saved: **Save**, **Save As**, **Save and Close**, **Import**, and
+  **Import from MNemo...** are off and say why when you point at or click them
+  (**Save and Close**: use **Close Project**). The toolbar's **Import**,
+  **Undo**, and **Redo** say why the same way. Some projects from a newer
+  version cannot be opened at all until you update Stalagmight.
 - A project without data opens the map on the default location from Settings.
 - Satellite imagery by Esri.
 - Shortcuts can be changed in Settings. On macOS, use `Cmd` for `Ctrl`.

@@ -112,7 +112,9 @@ sibling `<stem>.plnx` file.
 | Field | What |
 |---|---|
 | `project: Mutex<Option<survey::Project>>` | the survey in memory, the authority |
-| `file: Mutex<FileState>` | everything else the file holds (`core/state/open_file.rs`) |
+| `file_io_lock: Arc<Mutex<()>>` | serializes open-file disk writes without holding `project` or `file` across fsync |
+| `file: Arc<Mutex<FileState>>` | everything else the file holds (`core/state/open_file.rs`) |
+| `display_persist: DisplayPersistHandle` | coalesced background persistence for display-setting toggles (`core/state/display_persist.rs`) |
 | `revision: AtomicU64` | bumped on every change of the project slot (session-consent tokens, SpeleoDB `OpenProjectToken`) |
 | `raw_revision`, `adjusted_revision`, `gas_revision: AtomicU64` | granular derived-view revisions bumped only when `Changeset::derived_impact()` proves that view can change |
 | `derived: Mutex<Option<DerivedCache>>` | memoised raw layout, Closures Computed View, gas reach field, and lock-free snapshot, each keyed by its own revision |
@@ -133,9 +135,11 @@ legacy record parity the dive-plan resolver reads. It reaches the disk two
 ways: a normal save writes everything, and the **local-only durable save**
 (`AppState::persist_local_state`, `persist_local_state_at` for a caller holding
 the `project` guard) rewrites `speleodb`, `local` and `history` and copies
-every other member of the file verbatim. SpeleoDB state changes and display
-toggles use it, so they are durable at once. [Saving](saving.md) has the
-whole save side.
+every other member of the file verbatim. SpeleoDB state changes use it
+synchronously so they are durable at once; display toggles update memory
+immediately and coalesce onto the background writer (`display_persist.rs`,
+120 ms debounce / 400 ms max wait) using the same indexed slice rewrite without
+taking `project`. [Saving](saving.md) has the whole save side.
 
 **The pipeline** (`core/state/commands.rs`). `AppState::execute` takes
 `command_lock`, handles the lifecycle commands itself (create, open, save,

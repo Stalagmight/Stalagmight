@@ -848,9 +848,10 @@ caps that fit their own deadlines.
 For context; nothing here changes the format. The app's side is
 [saving.md](saving.md).
 
-- **Opening reads the file once** and keeps it in memory; Stalagmight holds no
-  handle on it while the project is open. Opening never converts a legacy file
-  or modifies survey data, though three narrow writes can happen during an open
+- **Opening loads the file into memory** (after a SpeleoDB link preflight) and
+  holds no handle on it while the project is open. Opening never converts a
+  legacy file on disk (conversion happens in memory until save) or modifies
+  survey data, though three narrow writes can happen during an open
   ([saving.md, What an open writes](saving.md#what-an-open-writes)): rolling
   back a hot SQLite `-journal` during the link preflight on a legacy file,
   persisting a materialized default `speleodb.undo_mode` on a linked version 2
@@ -867,10 +868,12 @@ For context; nothing here changes the format. The app's side is
   disk is always either the old or the new version, and a torn temp never reads
   as a project. A file that another program changed (or moved or deleted) since
   Stalagmight read it is not overwritten: for an unmanaged project the user is
-  asked to keep their version, save under another name, or - when the file
-  still exists and was modified rather than moved, deleted, or newly created at
-  a first-save path - reload the file's version (a SpeleoDB-managed copy offers
-  only Keep my version, because reload belongs to sync). Unknown members and
+  asked to keep their version (**Save it where it was** when moved or deleted),
+  save under another name, reload the file's version (only when the file still
+  exists and was modified rather than moved, deleted, or newly created at a
+  first-save path), or **Decide later**. A SpeleoDB-managed copy offers **Keep
+  my version** (or **Save it where it was** when missing) and **Decide later**
+  only, because reload belongs to sync. Unknown members and
   keys of tier 2 (section 7) survive a save; a file this build would lose
   something of (tier 1, an unknown `requires`) opens read-only and is never
   saved.
@@ -941,10 +944,10 @@ For context; nothing here changes the format. The app's side is
   show for two stations (rule 8) takes a letter suffix (`12` -> `12a`) on
   the station shown on fewer lines. A junction slot that shows the kept
   station or a closure-archived end is no reason for a letter. Stalagmight
-  lists what is shown differently. Until the first
-  save the file is untouched but for the local-only rewrites below, which
-  keep it as it is; that save keeps the original in the backups folder as for
-  a legacy file, and the file's undo history is dropped.
+  lists what is shown differently. Until the first save the file is not
+  upgraded on disk, apart from the local-only rewrites above, which keep its
+  survey and history as they are; that save keeps the original in the backups
+  folder as for a legacy file, and the file's undo history is dropped.
 - **Repair** of a damaged version 2 file copies it to `<name>.stalx.backup` (or
   the next free `.backup.N`) first, then writes the salvaged survey in its
   place, without history.

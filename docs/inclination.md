@@ -108,8 +108,8 @@ stamp means they are never re-examined.
 
 ### What else the migration has to discard
 
-In the SQLite schema v12 migration (which now runs inside the frozen 0.6.0
-reader, `crates/legacy`, on a private copy), rewriting the `shots` table also
+In the SQLite schema v12 migration (which now runs inside the frozen pre-v2
+SQLite 0.6.0 reader, `crates/legacy`, on a private copy), rewriting the `shots` table also
 affected two unversioned stores that hold pitch or a verdict derived from it.
 When at least one line is flipped, `invalidate_pre_pitch_flip_state` drops both:
 

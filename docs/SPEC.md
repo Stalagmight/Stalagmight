@@ -39,10 +39,12 @@ file rather than restating it, because a copy here rots silently.
 
 ## SpeleoDB project workspace
 
-All project editors expose a full logo + SpeleoDB toolbar button in every mode.
-Survey opens on Sections and offers Sections | SpeleoDB tabs in one left dock.
-Plan and Export reveal SpeleoDB only on request unless it was already selected;
-returning to Survey restores its tab. Tab navigation preserves map, selection,
+The SpeleoDB workspace lives in the left dock's **SpeleoDB** tab (there is no
+dedicated toolbar button or menu item). Survey opens on Sections and offers
+Sections | SpeleoDB tabs in one left dock. Plan and Export keep the left dock
+hidden unless the SpeleoDB tab was already selected and visible before leaving
+Survey, or opened programmatically (for example from the push-failure banner or
+revision Revert); returning to Survey restores its previous tab. Tab navigation preserves map, selection,
 section expansion, scroll and unfinished drafts, without changing lock ownership.
 A local project's SpeleoDB tab contains a centered explanation of version history
 and team collaboration and one Convert to a SpeleoDB project action. It opens the
@@ -55,9 +57,10 @@ After that limit the indicator expires, a timeout explanation appears, and the
 dialog can be closed while the original request finishes; duplicate submission
 remains disabled.
 
-The dock retains resize/pin/hover behavior, uses a 320px SpeleoDB minimum within the
-400px maximum, and floats at constrained widths. Programmatic opening focuses the
-selected tab and exits fullscreen table mode while preserving table state.
+The dock retains resize/pin/hover behavior, reuses Sections' saved width with a
+230px minimum (`LEFT_WORKSPACE_MIN_WIDTH`) within the 400px maximum, and floats
+at constrained widths. Programmatic opening focuses the selected tab and exits
+fullscreen table mode while preserving table state.
 
 The persistent project header and everyday Save Changes, Switch to Read Only Mode/Resume editing, Reload Project
 and web controls sit above an expandable Revision History section. Close Project sits below Reload Project and returns
@@ -91,8 +94,13 @@ loss, permission loss or sign-out closes the editing gate. Backend direct mutati
 and upload calls enforce the same ownership requirements.
 
 Explicit Save, its shortcut and Save Changes share a dispatcher: local Save for
-local projects, upload confirmation for linked ones, and a blocked explanation
-without the lock. Upload needs a description, local save and fresh server ownership
+local projects; for linked projects that can upload right now (editing with
+write access while signed in), the upload dialog; and when upload is unavailable
+(not holding the lock, signed out, locked by another user, or lacking write
+access), a local save first so work is never left discard-only - followed by
+the upload dialog to acquire and upload if the lock can be taken, or a warning
+toast explaining why the work stayed on this computer (in which case Save and
+Close proceeds to close). Upload needs a description, local save and fresh server ownership
 verification; ordinary upload keeps the lock. Clean projects do not upload empty
 revisions. Unuploaded changes are decided by content: a copy holding exactly the
 survey of the revision it is based on has none, whatever its mark says (an edit lost
@@ -124,10 +132,17 @@ An upload that landed on top of a revision pushed between that check and the upl
 names it on a banner of its own that stays until dismissed (it stays in the
 Revision History), and every close that ran the upload (the exit and sign-out
 prompts, Save and Close, the older-version confirmation) stops so the banner is
-read. Autosave and autosave retry remain local-only. Save and Close continues
-only after confirmed upload and release, with no newer unuploaded changes. Other
-exits automatically release without upload, protecting unsaved survey and form
-drafts with Discard changes / Cancel. A release that fails or is uncertain never
+read. Autosave and autosave retry remain local-only. On the upload path, Save
+and Close closes only after confirmed upload and release, with no newer
+unuploaded changes (when upload is unavailable, the local-fallback save above
+allows Save and Close to close without uploading). For plain Close, project
+switches, and Quit: a clean session hands the lock back automatically
+(holder-checked); when the lock is held over un-uploaded work (unsaved edits or
+saved un-uploaded edits), the in-app exit prompt offers Upload, Keep the lock
+(saving unsaved edits locally), Discard (removing the local copy and releasing
+the lock), or Cancel; without the lock, unsaved survey edits get the
+unsaved-changes prompt (Save on this computer / Discard / Cancel) and unsent
+SpeleoDB form drafts are asked about first, in-app. A release that fails or is uncertain never
 leaves silently: Close, project switches and Quit stay put and ask "Couldn't hand
 back the lock" (Retry / Close and keep the lock / Cancel), saying what went wrong in
 the words of its cause, never the raw network diagnostic. Dirtiness is independent of validity.
@@ -1159,7 +1174,7 @@ Primary view for survey work.
 
 | Panel | Default State | Behavior |
 |-------|---------------|----------|
-| Left workspace | Sections open, 250px | Resizable, collapsible; linked projects also offer SpeleoDB (320px minimum, 400px maximum, overlay when constrained) |
+| Left workspace | Sections open, 250px | Resizable, collapsible; offers Sections and SpeleoDB tabs (230px minimum `LEFT_WORKSPACE_MIN_WIDTH`, 400px maximum, overlay when constrained) |
 | Detail Panel | Open, 300px | Resizable, collapsible |
 | Data Table | Collapsed | Resizable (height), collapsible |
 
@@ -1524,8 +1539,7 @@ Hovering an item shows a preview popup with diff information (where available):
 
 #### Scrolling
 
-- Fixed height: 5 items visible (~220px)
-- Uses `height` (not `maxHeight`) to maintain consistent container size regardless of item count
+- Fixed viewport height of 220px (uses `height`, not `maxHeight`, to maintain consistent container size regardless of item count; the number of visible rows varies because descriptions wrap up to 3 lines)
 - Auto-hide scrollbar (appears on hover)
 - Smooth scroll behavior
 
@@ -3114,15 +3128,16 @@ responses without a directive are served without writing to disk):
 
 - **Freshness** (`get`): a fresh cached hit is served immediately without
   contacting the provider, bounded by **both** the provider's `Cache-Control:
-  max-age` (`expires_at`) and the configured retention TTL (`tile_ttl_days`),
-  whichever expires first (entries marked `no-cache` are never served without
-  revalidation).
+  max-age` (`expires_at`) and the effective retention TTL (`tile_ttl_days`, or
+  `[cache.providers.<id>].ttl_days` when set), whichever expires first (entries
+  marked `no-cache` are never served without revalidation).
 - **Retention** (`get_stale`, eviction): a stored tile can remain on disk up to
-  `tile_ttl_days` even after its provider `max-age` freshness window has passed.
-  Past `max-age`, requests go to the network and revalidate with the stored
-  `etag`; the stored copy is served as a last resort (`stale-if-error`, RFC
-  5861) only when the provider cannot be reached (and never for `no-cache`
-  entries on a failed revalidation):
+  its effective retention TTL even after its provider `max-age` freshness window
+  has passed. Past `max-age`, requests go to the network and revalidate with the
+  stored `etag`; the stored copy is served as a last resort (`stale-if-error`,
+  RFC 5861) only when the provider fails with a transport error or HTTP 5xx
+  (never on 4xx refusals, and never for `no-cache` entries on a failed
+  revalidation):
 
 ```
 ~/.cache/com.stalagmight.desktop/tile_cache.db
@@ -3166,7 +3181,7 @@ CREATE TABLE tiles (
 **Configuration** (in `[cache]` section):
 - `tile_cache_enabled`: Enable/disable caching (default: true)
 - `tile_cache_max_mb`: Maximum cache size (default: 500 MB)
-- `tile_ttl_days`: Maximum local retention days (default: 30; freshness is still bounded by the provider's `Cache-Control: max-age`, whichever expires first)
+- `tile_ttl_days`: Default maximum local retention days (default: 30; freshness is still bounded by the provider's `Cache-Control: max-age`, whichever expires first). Per-provider retention overrides live at `[cache.providers.<id>].ttl_days`
 
 **IPC Commands:**
 - `get_cache_stats`: Returns tile count, size, per-provider breakdown
@@ -3243,7 +3258,8 @@ kind (`BackupInfo.kind`):
   `.backup` ("Backup": `cave.stalx.backup`, `cave.stalx.backup.1`, the copy
   Attempt Repair keeps) or ends in `.tmp` ("Copy from a save that was
   interrupted": both the legacy `cave.stalx.tmp` and unique sibling temp files
-  `<prefix>.<pid>.<seq>.<rand>.tmp` written by the current atomic writer);
+  `<file>.<pid>.<seq>.<rand>.tmp` written by the current atomic writer, when
+  not truncated for `NAME_MAX`);
 - the copy the last restore kept, `<project>.stalx.pre-restore` ("The file as
   it was before the last restore"), so a restore can be undone;
 - the SQLite original a project's first version 2 save kept in the app-data
@@ -3433,8 +3449,8 @@ All dialogs must have:
   defaults to `info,stalagmight=debug`. The `[logging].level` setting is stored
   in config and editable in Settings, but does not drive the active tracing
   filter.
-- **Size cap**: `[logging].max_size_mb` is read from config and enforced during
-  log cleanup.
+- **Size cap**: `[logging].max_directory_size_mb` is read from config and
+  enforced during startup log cleanup.
 
 ### 16.3 Log Format
 
@@ -3518,8 +3534,10 @@ so an interrupted save never leaves a half-written project - see
 - `summary` is a non-authoritative header (name, counts, length, bounds,
   SpeleoDB id) that Recents and Global View read without parsing the body.
 - `speleodb` (the link, rides uploads) and `local` (per-machine state: display
-  toggles, the SpeleoDB sync state) are rewritten at once by the local-only
-  durable save; `history` holds the undo and redo entries.
+  toggles, the SpeleoDB sync state) persist without rewriting the survey:
+  SpeleoDB sync state is written synchronously by the local-only save, while
+  display toggles update memory immediately and coalesce onto the background
+  writer (`display_persist.rs`); `history` holds the undo and redo entries.
 - The SpeleoDB server and its Python reader must accept version 2 before a
   managed project's upload can land (the rollout prerequisite of
   [plan 12.1](plans/2026-11-20_station-graph-model.md#121-rollout-prerequisites-outside-this-repository-called-out-in-the-pr));
@@ -3792,7 +3810,7 @@ not live co-editing), and floating/dockable panels.
 
 **Note**: Import (Ctrl+I) and Export (Ctrl+E) shortcuts are user-configurable via the Settings dialog. Open (Ctrl+O) offers every supported file and routes it to the right open/import flow by extension (#407). Import (Ctrl+I) follows what "import" means at the time (#508, #674): with a project open it offers `.dmp` and `.stalx` (`inProjectImportFilters`: `.dmp` adds lines via the DMP wizard, and `.stalx` asks whether to open it as a project or add its data to the open project in one undoable step); with no project open it is the same unified picker as Open. The defaults shown above can be reassigned to any available key combination.
 
-**Note**: P and Z act only when `map.controls.show_navigation_tools` is on (Settings -> Map -> Controls). The Pan and Zoom tools are hidden by default, and while they are hidden both keys behave like unbound keys. The map still pans on a plain drag and zooms on the wheel under most tools, except **Zoom** (dragging draws a zoom box) and **placement mode** (pressing drops the line; hold `Ctrl` and drag, or middle-drag, to pan while placing).
+**Note**: P and Z act only when `map.controls.show_navigation_tools` is on (Settings -> Map -> Controls). The Pan and Zoom tools are hidden by default, and while they are hidden both keys behave like unbound keys. The scroll wheel zooms the map under every tool, and a plain drag pans under most tools except **Zoom** (dragging draws a zoom box) and **placement mode** (pressing drops the line; hold `Ctrl` and drag, or middle-drag, to pan while placing).
 
 **Note**: When Pan (P) or Zoom (Z) tools are active, selection-related shortcuts (Ctrl+A, Delete/Backspace) are disabled to prevent accidental modifications while navigating the map. Hover effects and click selection are also disabled.
 

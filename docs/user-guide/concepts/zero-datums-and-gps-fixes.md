@@ -104,9 +104,8 @@ Roles follow the survey, so they can change when you edit it.
   A fix part-way along a line gets a START of its own at its GPS, tied in
   to the fix station. Ariane holds every START exactly, whatever its
   accuracy. See [Exporting](../workflows/exporting.md).
-- **Older versions of Stalagmight**: version 2 `.stalx` files cannot be opened
-  by older SQLite-based versions of Stalagmight, so an older build cannot resave
-  a version 2 project or drop its GPS fixes and accuracies.
+- **Older versions of Stalagmight** cannot open a project saved by this
+  version, so they cannot resave it or drop its GPS fixes and accuracies.
 - **Files from older versions**: where a merge joined two pieces each placed
   by its own zero datum and the merged stations sit apart, opening the file
   turns that merge into a loop closure, and each piece keeps its own

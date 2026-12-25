@@ -18,10 +18,10 @@ What the map shows. Opened by **Display** in the top right of the
      zero datums marked
      [Entrance](../concepts/zero-datums-and-gps-fixes.md#entrance). Click a
      station to measure from there instead.
-   - **Survey Issues**: each shot by how far its readings disagree: green
-     where they agree, yellow at a warning threshold, red at three times it or
-     for an error. A legend shows the scale, and the cog beside it changes the
-     palette, the levels of each error and which errors count. See
+   - **Survey Issues**: each shot by how far its readings disagree: by default
+     green where they agree, yellow at the warning level, and red at the maximum
+     level or for an error. A legend shows the scale, and the cog beside it
+     changes the palette, the levels of each error and which errors count. See
      [Errors and warnings](../concepts/errors-and-warnings.md).
 2. **Overlays**: **Grid** and **Satellite** imagery.
 3. **Map elements**: **Stations**, **Shots**, **Jumps**, **References** and
@@ -52,9 +52,9 @@ What the map shows. Opened by **Display** in the top right of the
   [Names and Station IDs](../concepts/sections-shots-stations.md#names-and-station-ids).
 - **Closures Computed View** is unavailable when there are no loop closures
   and no GPS fixes to adjust. Edit in the **Raw Data View**.
-- **Distance** measures from entrances by default, so with no zero datum
-  nothing is colored initially; click any station with **Select** to set it as
-  the origin and color everything reachable from it.
+- **Distance** measures from entrances by default. With no zero datum marked
+  **Entrance**, nothing is colored until you click a station with **Select** to
+  measure from it.
 - **Errors** labels: a value that rounds to zero is left out, and so is one
   whose warning you ignored. ΔL appears only on shots steeper than 15°; on a
   flatter shot a small inclination error would change it by metres. Where labels

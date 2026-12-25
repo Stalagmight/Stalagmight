@@ -122,11 +122,13 @@ Three workflows gate `master` (and `release/**`):
   ratchets and read-only-gating tripwire (each running its own `:test` fixture
   first), the Vitest suite, `cargo test --workspace --features telemetry`, a
   cleanliness check that `src-tauri/bindings/` matches the generated `ts-rs`
-  output (no modified or untracked files), the bundled-SQLite compile-options
-  test, `--locked` tests for both excluded vendored crates (`compass_data` and
-  `igrf`), `cargo clippy --workspace` at deny level, a release-profile
-  `cargo check`, and `cargo package --no-verify` for `stalx-reader` and its
-  internal crates.
+  output (no modified or untracked files), `--locked` tests for both excluded
+  vendored crates (`compass_data` and `igrf`), `cargo clippy --workspace` at
+  deny level, a release-profile `cargo check`, and `cargo package --no-verify`
+  for `stalx-reader` and its internal crates. (Note: `ci.yml` still contains a
+  `Bundled SQLite compile options` step targeting the removed
+  `persistence::sqlite` module, so that exact filter currently matches 0 tests
+  until the test is restored, #889.)
 - **`e2e-smoke.yml` (`smoke`)** - in order: `pnpm lint:e2e-parallel` (the
   Playwright parallel-safety scanner), `pnpm typecheck:playwright`,
   `pnpm test:mock-contract`, `pnpm lint:pw-timing:test`, then the `@smoke`

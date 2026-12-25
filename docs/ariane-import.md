@@ -95,12 +95,14 @@ a line holds once, so it is the line's **trip** for cutting runs into lines - se
 - Comment
 - Shot type (Real, Virtual, Start, Closure) - Ariane's "Virtual" type maps to a virtual `ShotKind`
 - Excluded flag
-- `UUID` / `UU` - Ariane 26+'s stable per-row id, kept verbatim as the shot's
-  identity so a file that leaves Ariane and comes back is not re-identified
-  (#423). Absent or empty means "no identity" and gets a fresh v4. The value is
-  never validated or coerced; see
-  [Ariane export](ariane-export.md) for the uniqueness scope and the SpeleoDB
-  sidecar consequence.
+- `UUID` / `UU` - Ariane 26+'s stable per-row id, adopted verbatim after
+  trimming surrounding whitespace so a file that leaves Ariane and comes back
+  is not re-identified (#423). Absent or empty values, values over 128 UTF-8
+  bytes (or 128 characters in the import funnel), and values containing control
+  or XML-invalid characters are rejected and get a fresh v4; duplicate ids
+  within a line or already held by the project are re-minted. See
+  [Ariane export](ariane-export.md#shot-uuids) for the uniqueness scope and
+  compatibility-profile details.
 
 ### Loop closures
 CLOSURE-type shots in Ariane encode loop closure metadata. During import these are resolved into Stalagmight loop closures linking two stations across lines.
@@ -120,7 +122,7 @@ that a closure now shows as another.
 
 The Ariane import is a single dialog (not the DMP wizard's multi-step flow), but since #425 it reuses the wizard's pieces: the same resizable map column (`WizardMapPanel`, whose width is shared with the DMP wizard and persisted - see [#404 / `panels.wizard_map_panel_width`](configuration.md)), per-line toggles, and a placement step. It always creates a NEW project - importing a `.tml` into an open project is not supported (the unified router offers to close the current project first).
 
-1. **Pick the file** - the unified-picker entry points (the hamburger's Open / Import row, Ctrl+O, drag-drop, and Ctrl+I with no project open) route through `routeOpenedFile`, which parses the file (`parse_tml`) and marks the flow as a new-project import. The in-project Import affordances (toolbar button, hamburger Import row, Ctrl+I) offer `.dmp` only, since a `.tml` cannot be imported into an open project (#508) - drag-drop still accepts one and offers to close the project first.
+1. **Pick the file** - the unified-picker entry points (the hamburger's Open / Import row, Ctrl+O, drag-drop, and Ctrl+I with no project open) route through `routeOpenedFile`, which parses the file (`parse_tml`) and marks the flow as a new-project import. The in-project Import affordances (toolbar button, hamburger Import row, Ctrl+I) offer `.dmp` and `.stalx` (`inProjectImportFilters`), since a `.tml` cannot be imported into an open project (#508, #674) - drag-drop still accepts one and offers to close the project first.
 2. **Name the project** - `NewProjectForImportDialog` creates the project BEFORE the import is confirmed. For a project created without an explicit save path the initial save is deferred, so nothing is on disk yet.
 3. **Confirm the import** - `TmlImportDialog` shows the file's cave name, a map preview of the file laid out as the import will build it, the table of lines (`TmlSectionTable`) with a checkbox per line, and the counts that will actually import under the current selection and toggles (excluded shots, comment placement, virtual-shot classification). It then runs `execute_tml_import`.
 4. **Receipt** - a successful import opens the import receipt (lines, shots, loops, unit conversion, any converter warnings).
@@ -244,11 +246,13 @@ Three rules bound it, the first two mirroring the join:
 
 #### Why lines are budgeted at all
 
-A shot id is `line_id * FEATURE_ID_STRIDE + sequence_order` with a stride of
-100_000, in `u32`. The last shot of line `id` encodes as `id * 100_000 +
-99_999`, so the encode holds up to **42_949 lines** (ids `0..=42_948`); past
-that a site either panics (debug) or saturates, and saturating ALIASES distinct
-shots onto one id, which silently moves the station cross-references anchored on
+A shot id is `line_id * FEATURE_ID_STRIDE + offset` with a stride of 100_000 in
+`u32`. A full line holds up to `MAX_SHOTS_PER_LINE = 99_999` shots (initial
+indices `0..=99_998`, leaving `id * 100_000 + 99_999` as the stride ceiling;
+subsequent inserts mint the next available id in that line's space). The 32-bit
+encode therefore holds up to **42_949 lines** (ids `0..=42_948`); past that a
+site either panics (debug) or saturates, and saturating ALIASES distinct shots
+onto one id, which silently moves the station cross-references anchored on
 them. The cut's budget is therefore also clamped to `42_949 - (runs the file
 already has)`, so importing a file can never use the CUT to cross that line.
 
@@ -269,10 +273,10 @@ spent:
   `Project::next_line_id` and refuses the WHOLE import if the sum crosses the
   limit, naming the file's line count, the ids already spent and the limit.
   Nothing is created, so there is no partial import to roll back.
-- **`models/src/survey/edit/lines.rs` (`Project::add_line`)** - the graph-level
-  line-creation door (used by in-app line creation). Refuses when
+- **`models/src/survey/edit/lines.rs` (`Project::create_line`)** - the
+  graph-level line-creation door (used by in-app line creation). Refuses when
   `next_line_id` is already past `MAX_LINE_ID`, alongside the max-shots-per-line
-  check.
+  check (delegating to `Project::add_line` in `models/src/survey/build.rs`).
 - **`core/state/project_merge.rs` (`merge_projects`)** - refuses before
   appending anything when the sources hold more lines between them than one
   project can address; no output file is written.
@@ -299,11 +303,11 @@ that names a line id past `MAX_LINE_ID` is refused outright (an O(1) `MAX(id)`
 precheck plus a per-row backstop), and opening a version 2 `.stalx` checks the
 same bound in `Project::validate` (`models/src/survey/validate.rs`), so a
 pre-#556 file, another tool's output, or a hostile author cannot reach
-out-of-range ids through the open path. Persisted-undo replay is bounded in the
-changeset shape checker (`models/src/survey/changeset/shape.rs`: `line_rules`,
-`side_rules`, and `order_rules` all reject line ids past `MAX_LINE_ID` and shot
-counts past `MAX_SHOTS_PER_LINE`), plus post-step `Project::validate` on
-file-decoded history entries. In the legacy reader, `resolved_warnings` rows
+out-of-range ids through the open path. Persisted-undo replay is bounded in the changeset shape checker
+(`models/src/survey/changeset/shape.rs`: `line_rules` and `order_rules` reject
+line ids past `MAX_LINE_ID`, while `side_rules` rejects shot counts past
+`MAX_SHOTS_PER_LINE` and out-of-range run source line ids), plus post-step
+`Project::validate` on file-decoded history entries. In the legacy reader, `resolved_warnings` rows
 whose `section_id` cell does not coerce to a live id are dropped-and-counted on
 read (post-#517, logged).
 
@@ -380,32 +384,32 @@ angle, typically well under a degree.
 
 **Entrance elevation round-trips, subject to the zero-is-absent convention above.** `firstStartAbsoluteElevation` is imported into `Project::surface_elevation` (+up from mean sea level, project-level rather than per-entrance) and read back by TML export; it does not feed the geometry - the zero datum's `depth_reference` (+down from the surface) is what positions stations ([#431](https://github.com/Stalagmight/Stalagmight/issues/431)).
 
-Parsed but dropped:
+Round-trip caveats and sentinel collisions:
 
-- **Ariane shot UUIDs are PRESERVED**, and have been since [#423](https://github.com/Stalagmight/Stalagmight/issues/423)
-  - this entry used to say the opposite and was stale. `foreign_shot_uuid`
-  (`parsers/tml/mod.rs:541`) validates the SHAPE of a `UUID`/`UU` element (non-empty, at most 128
-  characters, no XML-unexportable character) and never coerces the value; `Shot::with_uuid`
-  (`models/shot.rs:628`) lets the file's value win over the caller's fresh mint. So re-importing
-  a file this app exported round-trips by ID. Importing the SAME file twice would hand two shots
-  the same foreign uuid, so the import renames the repeats in its new lines: the copy already
-  in the project keeps the file's ids, the new one gets derived ids (`reminted_shot_uuid`; see
-  [Shot UUIDs](ariane-export.md#shot-uuids)). A uuid whose shape is rejected costs THAT SHOT its
-  foreign identity and nothing else.
-- **A `0.0` LRUD field is read as UNMEASURED, per field.** `lrud_opt`
-  (`parsers/tml/mod.rs:1902-1908`) maps any of `Left`/`Right`/`Up`/`Down` whose
-  `abs()` is under `f64::EPSILON` to `None`, independently of the other three - so
-  `left=0, right=3` imports as `null/3`. This is the read half of an INTENDED
+- **Ariane shot UUIDs**: preserved since [#423](https://github.com/Stalagmight/Stalagmight/issues/423)
+  through two stages. In the parser, `foreign_shot_uuid` (`parsers/tml/mod.rs`)
+  trims surrounding whitespace and rejects empty strings, values over 128 UTF-8
+  bytes, and values with control or XML-invalid characters without coercing the
+  value. In the import funnel, `claim_uuid` (`core/state/import_funnel.rs`,
+  feeding `Shot::from_data`) rejects values over 128 characters, keeps the first
+  occurrence of an intra-line duplicate while minting fresh ids for repeats, and
+  re-mints ids already held by another line in the project
+  (`reminted_shot_uuid_avoiding`; see [Shot UUIDs](ariane-export.md#shot-uuids)).
+  A rejected uuid costs only that shot its foreign identity.
+- **A `0.0` LRUD field is read as unmeasured, per field.** `lrud_opt`
+  (`parsers/tml/mod.rs`) maps any of `Left`/`Right`/`Up`/`Down` whose `abs()` is
+  under `f64::EPSILON` to `None`, independently of the other three - so
+  `left=0, right=3` imports as `null/3`. This is the read half of an intended
   sentinel collision, not a loss of information the file had: the export writes
   `unwrap_or(0.0)` because Ariane's format has no null, so an unmeasured dimension
-  and one measured as zero arrive identical. The consequence is that a MEASURED
+  and one measured as zero arrive identical. The consequence is that a measured
   zero does not survive a round trip through this app's own `.tml`/`.tmlu`; an
   unmeasured one does. The full argument, and the measured scale of it, is in
   [ariane-export.md](ariane-export.md#the-lrud-zeronull-collision).
 
 - **The Inclination zero/null collision.** `Inclination`/`INC` has the same
   format-forced ambiguity as LRUD (above): Ariane has no null, so
-  `pitch_to_inclination` (`export/tml.rs:153-158`) writes both `None` (never
+  `pitch_to_inclination` (`export/tml.rs`) writes both `None` (never
   sighted) and `Some(0.0)` (genuinely level) as the same wire `0.0`. Unlike
   LRUD, though, a plain "0.0 means absent" read would fabricate data:
   `Validator::validate_shot`'s inclination/depth cross-check treats an absent

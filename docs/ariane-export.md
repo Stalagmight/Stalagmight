@@ -161,21 +161,23 @@ could have named directly.
 So a consumer may key a shot on `<UUID>` alone, within one document and across
 re-exports.
 
-The importer reads the element back (#423): a `<UUID>`/`<UU>` on a `<SurveyData>`
-row becomes that shot's identity verbatim when it passes `claim_uuid` in
-`core/state/import_funnel.rs`, so an Ariane-authored file that leaves and
-returns keeps the same per-shot ids instead of getting a fresh set. The value
-is not coerced into a canonical v4 - coercing would recreate exactly the
-identity churn the carry exists to prevent - so `Shot::uuid` is no longer
-guaranteed to be a v4 we minted. Several bounds and deduplication rules apply:
-an empty element or one longer than `MAX_SHOT_UUID_CHARS` (**128 characters**,
-`models/src/survey/types.rs`) is rejected as unusable and gets a fresh mint; a
-non-v4 value is dropped from the SpeleoDB sidecar by `speleodb_uuid`, costing
-that shot its GeoJSON feature id in the server preview (Ariane writes v4s, so
-this bites only hand-edited or third-party files); a `<UUID>` repeated within
-one line keeps only its FIRST occurrence and mints a fresh id for later repeats;
-and a `<UUID>` already held by another line in the project is re-minted
-(`reminted_shot_uuid_avoiding`) so shot uuids stay project-unique.
+The importer reads the element back (#423) in two stages so an Ariane-authored
+file that leaves and returns keeps its per-shot ids instead of getting a fresh
+set. First, `foreign_shot_uuid` (`parsers/tml/mod.rs`) trims surrounding
+whitespace and rejects empty strings, values over **128 UTF-8 bytes**, and
+values containing control or XML-invalid characters without coercing the value
+into a canonical v4 (coercing would recreate the identity churn the carry exists
+to prevent). Second, `claim_uuid` (`core/state/import_funnel.rs`, feeding
+`Shot::from_data`) enforces `MAX_SHOT_UUID_CHARS` (**128 characters**,
+`models/src/survey/types.rs`), keeps only the FIRST occurrence of a `<UUID>`
+repeated within one line (minting a fresh id for later repeats), and re-mints
+any `<UUID>` already held by another line in the project
+(`reminted_shot_uuid_avoiding`) so shot uuids stay project-unique. Because
+valid non-v4 strings are adopted verbatim, `Shot::uuid` is not guaranteed to be
+a v4 we minted; under the inactive SpeleoDB sidecar compatibility profile (see
+[The SpeleoDB sidecar profile](#the-speleodb-sidecar-profile)), `speleodb_uuid`
+drops non-v4 values (Ariane itself writes v4s, so this affects only hand-edited
+or third-party files).
 
 Ariane 26.3.0's own Save fills any row missing `<UUID>` with a fresh v4
 (verified 2026-07-31), so the synthesized-shot gaps above do not survive a

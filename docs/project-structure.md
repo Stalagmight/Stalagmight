@@ -35,7 +35,7 @@ stalagmight/
 │   │   ├── telemetry/            # Anonymous counters + event registry, logging/ (tracing setup)
 │   │   ├── parsers/              # Import parsers: dmp (MNemo, versions 2-5),
 │   │   │                         #   tml (Ariane), compass, gpx, walls/
-│   │   ├── legacy/               # Frozen 0.6.0 model and SQLite .stalx reader (migration input)
+│   │   ├── legacy/               # Frozen pre-v2 SQLite 0.6.0 model and reader (migration input)
 │   │   ├── persistence/          # Canonical JSON v2 .stalx codec, legacy migration,
 │   │   │                         #   .plnx SQLite store, tile caches
 │   │   ├── export/               # CSV, JSON, image, TML export

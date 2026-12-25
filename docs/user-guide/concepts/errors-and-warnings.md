@@ -6,14 +6,17 @@ order: 2
 
 # Errors and warnings
 
-- **Error** (red): the data is impossible, for example a shot shorter than its
-  depth change. Always fix errors.
-- **Warning** (yellow): values that should be close are far apart, for example
-  azimuth in and out more than a few degrees apart. The shot may need to be
-  retaken more carefully.
+In the [Warnings panel](../screens/warnings-panel.md), issues are split into
+two severities:
+
+- **Error** (red badge): the data is impossible, for example a shot shorter
+  than its depth change. Always fix errors.
+- **Warning** (yellow badge): values that should be close are far apart, for
+  example azimuth in and out more than a few degrees apart. The shot may need
+  to be retaken more carefully.
 
 Stalagmight still draws the survey as well as it can while errors are open.
-Both are listed in the [Warnings panel](../screens/warnings-panel.md), with
+Both are listed in the Warnings panel, with
 the shot named by its two stations and its line: "Shot 4 → 5 has zero
 length", on `Main Line: 4 → 5`. See
 [Names and Station IDs](sections-shots-stations.md#names-and-station-ids).
@@ -52,9 +55,11 @@ projects:
 
 **Survey Issues** coloring and the **Errors** labels in the
 [Display menu](../screens/display-menu.md) show how far over a threshold a shot
-is, not just whether it is. A shot is green when its readings agree, yellow at
-the threshold, and red at three times the threshold. An error is always red.
-Ignoring a warning takes that difference out of the shot's color and label.
-The cog beside the Survey Issues legend can move those levels, change the
-palette or leave an error out of the colors; that only changes the map, never
-which shots get a warning.
+is, not just whether it is. By default, a shot is green when its readings agree,
+yellow at the warning level, and red at the maximum level (three times the
+warning threshold for angle checks, 1 m / 3 m for length vs depth, and 1% / 5%
+for loop closures). An error is always red, so red on the map can mean either an
+error or a large disagreement between readings. Ignoring a warning takes that
+difference out of the shot's color and label. The cog beside the Survey Issues
+legend can move those levels, change the palette or leave an error out of the
+colors; that only changes the map, never which shots get a warning.

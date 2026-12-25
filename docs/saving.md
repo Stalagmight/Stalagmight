@@ -48,9 +48,11 @@ then be closed; the description is retained and duplicate submission stays disab
 while that request is pending. Failure removes the indicator and keeps retry details.
 
 Autosave and failed-autosave retry are always local-only, including while an upload
-dialog is open or cancelled. Save and Close releases and closes only after confirmed
-success with no newer edits, and stops on an upload that replaced a revision another
-session pushed meanwhile, so its banner is read. Cancel, conflict, uncertainty and
+dialog is open or cancelled. On the upload path, Save and Close releases and
+closes only after confirmed success with no newer edits, and stops on an upload
+that replaced a revision another session pushed meanwhile, so its banner is read
+(when upload is unavailable, the local-fallback save above allows Save and
+Close to proceed to close without uploading). Cancel, conflict, uncertainty and
 release failure leave the project open. For plain Close, project switching, and
 Quit: a clean session hands the lock back automatically (holder-checked); when
 the lock is held over un-uploaded work (unsaved edits or saved un-uploaded
@@ -216,7 +218,10 @@ happen during an open, all of state the file already implies:
    folder, then runs step 7 (see Upgrading a legacy file)
 7. write_atomic: unique sibling temp file (<prefix>.<pid>.<seq>.<rand>.tmp),
    sync, guard check, place (rename, or hard-link + unlink for Guard::Absent on
-   Unix), stale-temp sweep, folder sync
+   Unix), stale-temp sweep, folder sync. If mode is DetachedCopy (Save a Copy
+   of a SpeleoDB project), note the copy in recents and return
+   unlinked_copy_path here without touching the open project's path, guard, or
+   flags
 8. Update file_path, the fingerprint, origin (now version 2); clear dirty unless
    newer edits arrived mid-save (dirty_seq moved), clear local_pending_asks, and
    clear local_pending unless newer display toggles arrived mid-save (in which
@@ -770,13 +775,13 @@ Auto-save is handled entirely in the frontend via the `useAutoSave` hook (`src/h
 2. When `isDirty` becomes true (any modifying command), a debounce timer starts
 3. Each subsequent change resets the timer
 4. When the timer fires, `saveProject()` is called
-5. On success, `isDirty` is set to false, which cancels the timer and briefly shows "Saved"
+5. When the save clears `isDirty` to false, the timer is cancelled and "Saved" flashes briefly (if newer edits arrived mid-save or a detached copy was written, `isDirty` stays true and the status returns to `'idle'`)
 
 ### Guards
 
 Auto-save only fires when all of these are true:
 - `config.general.auto_save` is enabled
-- The project has a `file_path` (has been saved at least once)
+- The project has a `file_path` (either saved already or assigned a deferred reserved path)
 - `isDirty` is true
 - No save is already in progress
 - It is not paused: a save refused as `EXTERNALLY_MODIFIED` or `READ_ONLY_FILE`
@@ -799,7 +804,7 @@ The `useAutoSave` hook exposes an `AutoSaveState` with:
 - `countdown`: seconds remaining until auto-save fires
 - `cancelPending()`: cancel the current pending auto-save
 
-A manual Ctrl+S while a timer is pending cancels the auto-save timer (since `isDirty` goes false).
+A manual Ctrl+S while a timer is pending cancels the auto-save timer when it clears `isDirty`.
 
 ## Undo/Redo Persistence
 
@@ -816,7 +821,9 @@ save copies text and re-encodes nothing.
   non-empty stack when the limit is >= 1, and filling older `undo` entries
   before `redo` with the remaining budget. In Full mode (SpeleoDB), both stacks
   are persisted whole because their in-memory depth is already bounded by the
-  4 MiB combined byte budget (`UNDO_BYTE_BUDGET_BYTES`, oldest evicted first).
+  4 MiB combined byte budget (`UNDO_BYTE_BUDGET_BYTES`, oldest evicted first,
+  likewise always reserving at least the newest 1 entry of each non-empty stack
+  even if a single large entry exceeds the budget).
   In memory, Count mode keeps at most `general.undo_history_limit` (default 100)
   entries per stack, ALSO bounded by a combined 32 MiB secondary byte ceiling
   (`LOCAL_UNDO_BYTE_BUDGET_BYTES`, again reserving at least the newest 1 undo
@@ -859,7 +866,8 @@ A legacy file is read by `crates/legacy` exactly as the 0.6.0 app opened it:
 its schema migration chain, its side tables (station names and Station IDs,
 per-shot credit, Sections, GPS fixes and accuracies) and its load pipeline,
 then converted by `persistence::migrate` ([plan section 7](plans/2026-11-20_station-graph-model.md#7-migration-from-sqlite-legacy)).
-The app never writes SQLite.
+The app never writes a SQLite `.stalx` (SQLite is used only for reading legacy
+`.stalx` files, `.plnx` dive-plan sidecars, and tile caches).
 
 **`.stalx` files written before the first release are test artifacts, and no
 migration path is provided for them.** A pre-release file that the frozen

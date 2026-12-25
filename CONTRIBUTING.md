@@ -129,9 +129,9 @@ feature - it sends nothing.) `--workspace` is required: without it only the app
 package runs and the member crates under `src-tauri/crates/` are skipped
 entirely. Both excluded vendored crates (`compass_data` and `igrf`) have their
 own `Cargo.lock` and must be tested separately with `--locked`. CI also runs
-`./scripts/test-release.sh`, the bundled-SQLite compile-options test, a
-release-profile `cargo check`, and `cargo package --no-verify` for
-`stalx-reader` and its internal crates (see [docs/TESTING.md](docs/TESTING.md)).
+`./scripts/test-release.sh`, a release-profile `cargo check`, and
+`cargo package --no-verify` for `stalx-reader` and its internal crates (see
+[docs/TESTING.md](docs/TESTING.md)).
 For fast iteration on one crate use `-p`, e.g.
 `cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-core --lib fuzz_undo`.
 On Windows, run the Rust tests via

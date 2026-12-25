@@ -511,7 +511,7 @@ back to back on one session.
 | `dialog-cycling` | Opening/closing dialogs leaves no residue and no DOM growth. |
 | `tool-switch-spam` | `activeTool` tracks every switch. |
 | `map-storm` | A seeded `jumpTo` barrage does not stall the main thread. |
-| `save-under-churn` | Mutate+save leaves `isDirty=false`, checks for leftover `*.stalx.tmp` (known gap: does not match the unique `<prefix>.<pid>.<seq>.<rand>.tmp` names of the current atomic writer), and reopens clean. |
+| `save-under-churn` | Mutate+save leaves `isDirty=false`, checks for leftover `*.stalx.tmp` (known gap, #890: does not match the unique `<prefix>.<pid>.<seq>.<rand>.tmp` names of the current atomic writer), and reopens clean. |
 | `import-repeatedly` | Re-importing a `.tml` keeps the undo stack at or under 100. |
 | `import-dialog-fuzz` | Generates DMP/Ariane/Compass/Walls/GPX files and walks the real import UI at random; per-step coherence plus a per-flow undo-roundtrip / residue / accounting / receipt / temp-file contract (see below). |
 | `export-roundtrip-fuzz` | Exports every format through the modal, the Export-mode panel and the raw store action at hostile destination paths; file/result agreement, refusal parity, a svg/png/pdf differential, byte identity, round-trip convergence and shot survival (see below). |
@@ -622,8 +622,9 @@ STALAGMIGHT_FUZZ_STREAM=v3 pnpm agent:fuzz-matrix --seeds 1..4 --workers 1 --ite
 `import_lines` and the four `execute_*_import` commands push ONE undo entry
 covering an arbitrary number of new lines, placements, station comments and
 in-place edits to shots that were already there. That is the widest single
-command in the app, and it is a `ProjectSnapshotPair` - the entry family findings
-8 and 11 both lived in. v3 adds fifteen generators for it
+command in the app - historically a `ProjectSnapshotPair` on the pre-changeset
+engine (the entry family findings 8 and 11 both lived in), and now a single
+multi-line `HistoryEntry` / `Changeset` recorded through `run_recorded`. v3 adds fifteen generators for it
 (`e2e/agent/scenarios/undoRedoFuzzImportActions.ts`), about 24% of a balanced
 run's draws:
 
@@ -639,10 +640,9 @@ run's draws:
 - **`importLinesWithOverlap`** - `existing_shot_updates`, the DMP wizard's
   overlap interpolation, aimed at the doubly-anchored range the wizard's
   `useMemo` greys out. The backend refuses it independently
-  (`command_import.rs` collects zero datums, datum-backed merges and aligned
-  closures into `anchor_indices` and skips the line when one sits on each
-  side), and that parity is only testable if something sends the payload the UI
-  will not.
+  (`core/state/import_overlap.rs` skips a line whose updated shots sit between
+  two anchored stations), and that parity is only testable if something sends
+  the payload the UI will not.
 - **The four file importers** plus the parse-only `importDmp`, on files built by
   `surveyFileSpecs.ts` / `surveyFileCorrupt.ts` - the same writers
   `import-dialog-fuzz` uses, never a fixture.
@@ -777,7 +777,7 @@ Every iteration is one complete, independent cycle:
 
 1. open a fresh copy of the fixture with its persisted undo history stripped;
 2. run a fixed COVERAGE PLAN (`undoPersistenceCoverage.ts`) whose targets and
-   values are seeded but whose SET and ORDER are not. **Staleness note**: the
+   values are seeded but whose SET and ORDER are not. **Staleness note (#890)**: the
    live Rust backend replaced per-command `UndoData` enum variants with a single
    uniform `HistoryEntry` / `Changeset` model (`core/undo.rs`,
    `models/src/survey/changeset/entry.rs`), while `undoPersistenceCoverage.ts`
@@ -803,8 +803,10 @@ the third iteration. On the current changeset engine, every entry is a uniform
 the scenario keeps the same step ordering.
 
 Beyond the main fuzzer's three oracles it adds two of its own: COVERAGE (every
-mapped command type a guaranteed plan step promises must be present on the
-RESTORED stack under the historical `VARIANT_BY_COMMAND_TYPE` table) and STACK
+restored entry's `commandType` must be recognized by the historical
+`VARIANT_BY_COMMAND_TYPE` table, and on full non-replay runs every guaranteed
+historical variant group must appear on the RESTORED stack - note several
+commands map to `Delta`, and shrinker replay skips the guarantee) and STACK
 SURVIVAL (both lengths must equal what they were at save time). The harness
 still reports legacy `ProjectSnapshotPair` once per run as out of scope from
 the pre-changeset mapping.
@@ -1265,8 +1267,8 @@ consumed, which is what resolves it there.)
   500-entry ring rotated past the cursor.
 - **Full sweep** (`check_problems`): cheap sweep plus leftover write-staging
   files (`*.stalx.tmp`, `*.download.tmp`, `*.vacuum.tmp` via
-  `isLeftoverTempName` in `e2e/agent/lib/oracles.ts` - **known coverage gap**:
-  like `saveUnderChurn.ts`, this suffix allowlist misses the unique
+  `isLeftoverTempName` in `e2e/agent/lib/oracles.ts` - **known coverage gap,
+  #890**: like `saveUnderChurn.ts`, this suffix allowlist misses the unique
   `<prefix>.<pid>.<seq>.<rand>.tmp` staging names written by the current
   `stalx_v2::write_atomic_slices` writer) beside `projectStore.projectPath`,
   `get_memory_stats` vs a session baseline (total RSS > baseline*1.5 + 300MB =

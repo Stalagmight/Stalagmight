@@ -7,10 +7,9 @@ order: 3
 # Fixing warnings
 
 1. Open the **Warnings** tab in the [survey view](../screens/survey-view.md).
-   By default, errors appear in red on the map and warnings shade from yellow
-   toward red as they get worse (reaching red at three times the warning
-   threshold), though the palette and levels can be customized from the
-   **Survey Issues** legend.
+   On the map, errors are red by default, and warnings shade from yellow toward
+   red as readings disagree more (customizable from the **Survey Issues**
+   legend). See [Errors and warnings](../concepts/errors-and-warnings.md).
 2. Click **Resolve** on a warning, pick a fix, check the preview on the map and
    click **Apply**.
 

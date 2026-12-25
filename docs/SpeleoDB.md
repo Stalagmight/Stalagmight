@@ -337,14 +337,15 @@ accepted up to 24,657,920 bytes (`client::LARGEST_STORED_BYTES`: its check
 multiplied the maximum file COUNT by `1024 * 1204`, a typo for `1024`). Uploads
 are held to the newer limit there too, so a project between the two limits that
 such a server would have taken now trims or omits its undo history, or is refused
-when it is still over 5 MiB without it. The push snapshot is encoded against
-that byte cap before anything is sent:
+when it is still over 5 MiB without it. The push snapshot is encoded against that byte cap before the artifact is
+uploaded (in Full mode, entries at or before the inherited watermark
+`local.speleodb.inherited_through` are always excluded first, regardless of
+size):
 
-- within the limit, it uploads with the eligible undo history intact;
-- over it in Full mode, the encoder drops entries at or before the inherited
-  watermark (`local.speleodb.inherited_through`) and then trims the oldest undo
-  entries until the file fits under the 5 MiB limit (keeping as many newest
-  entries as fit, and logging the cut). Only when no undo entry survives under
+- within the limit, it uploads with the remaining eligible undo history intact;
+- over it in Full mode, the encoder trims the oldest remaining undo entries
+  until the file fits under the 5 MiB limit (keeping as many newest entries as
+  fit, and logging the cut). Only when no undo entry survives under
   the budget (`cut.size_cut > 0 && cut.undo_kept == 0`) does the success toast
   become a warning that the revision was uploaded without undo history
   (`undo_history_omitted` on the `released` / `pushed` result, and on the
@@ -352,10 +353,12 @@ that byte cap before anything is sent:
   outcome's own toast or stands alone as a warning). Only the uploaded snapshot
   changes; after the landed push the local undo stack follows the same per-push
   rule as in every mode;
-- still over even with zero undo entries, the push is refused before any request
-  with a clear "too large" error naming both sizes. Nothing is uploaded, and the
-  project stays dirty and locked. `upload_stalx` itself refuses an over-limit
-  file the same way, so no caller can send one.
+- still over even with zero undo entries, the push is refused before uploading
+  the artifact with a clear "too large" error naming both sizes (a push may
+  already have checked server metadata and saved locally before building the
+  snapshot, so edits remain saved on this computer, dirty, and locked).
+  `upload_stalx` itself refuses an over-limit file before uploading, so no caller
+  can send one.
 
 Downloads stream to an owned temporary file, with a 512 MiB limit. The cache
 installer reads a download of at most 64 MiB: a version 2 file through the
@@ -720,10 +723,13 @@ the `speleodb_done` / `speleodb_push` / `speleodb_publish` IPC boundary (before
 any work) and in `client::upload_stalx`, so no caller can send one
 (`speleodb/commit_message.rs`, mirrored by `src/utils/commitMessage.ts`).
 
-Save and Close carries its close intent through recovery and closes only after a
-confirmed upload and successful release, with no newer local changes and no
-replaced revision to report (that upload stops on its banner). Cancellation,
-conflict, uncertainty and release failure leave the project open. Plain Close,
+On the upload path, Save and Close carries its close intent through recovery
+and closes only after a confirmed upload and successful release, with no newer
+local changes and no replaced revision to report (that upload stops on its
+banner); when upload is unavailable (signed out, locked by another user, or no
+write access), the local-fallback save above saves on this computer and Save
+and Close proceeds to close without uploading. Cancellation, conflict,
+uncertainty and release failure leave the project open. Plain Close,
 including Hamburger Menu -> Close Project, project switching and Quit hand a
 clean session's lock back without a question, through the holder check (only a
 lock SpeleoDB says this account holds is released). When the lock is held over

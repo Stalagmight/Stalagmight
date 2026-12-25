@@ -363,17 +363,24 @@ UI regression coverage must include:
   replacement, and dialog replacement invalidate close and older-version confirmation
   continuations before further side effects. Cancelled or superseded remote opens
   restore the owning prompt's controls without resetting replacement prompts.
-- Manual SpeleoDB Save collects a commit message. Creating a project uses
-  `Project Creation` automatically and accepts an empty project description.
-  Autosave remains local; failures keep the
-  message and local edits available for retry.
-- Switching projects, closing a project, or quitting releases the editing lock
-  automatically; a release that fails or is uncertain asks "Couldn't hand back the
-  lock" (Retry / Close and keep the lock / Cancel) instead of leaving silently.
-  These exits do not upload changes. The SpeleoDB workspace offers
-  Switch to Read Only Mode only when locally saved and uploaded; Resume editing
-  retries editing when it becomes available. A different holder is never released.
-  Local release/acquire/refresh operations are serialized.
+- Manual SpeleoDB Save opens the upload dialog (requiring a commit message) when
+  editing with write access while signed in; when upload is unavailable, it saves
+  locally first (opening the upload dialog to acquire and upload if the lock can
+  be taken, or warning that edits stayed on this computer). Creating a project
+  uses `Project Creation` automatically and accepts an empty project description.
+  Autosave remains local; failures keep the message and local edits available for
+  retry.
+- For switching projects, closing a project, or quitting: a clean session
+  releases the editing lock automatically (a release that fails or is uncertain
+  asks "Couldn't hand back the lock": Retry / Close and keep the lock / Cancel);
+  when the lock is held over un-uploaded work (unsaved edits or saved
+  un-uploaded edits), the in-app exit prompt offers Upload, Keep the lock,
+  Discard, or Cancel (the backend never releases over un-uploaded work without
+  confirmed discard); without the lock, unsaved edits get the unsaved-changes
+  dialog (Save on this computer / Discard / Cancel). The SpeleoDB workspace
+  offers Switch to Read Only Mode only when locally saved and uploaded; Resume
+  editing retries editing when it becomes available. A different holder is never
+  released. Local release/acquire/refresh operations are serialized.
 - Read-only users cannot acquire or upload; another user's mutex does not become
   a lock owned by this process. Offline/failed metadata checks never grant editing.
 

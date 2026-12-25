@@ -384,16 +384,17 @@ removed.is_empty()`. File-decoded entries still take a rollback snapshot and
 run post-step validation on every step. Reproducible benchmark:
 `cargo test --release --manifest-path src-tauri/Cargo.toml -p stalagmight-core --lib perf_p4_undo_origin -- --ignored --nocapture`.
 
-**Running the comparison.** `perf_bench_5k` / `perf_bench_20k`
+**Running the benchmark.** `perf_bench_5k` / `perf_bench_20k`
 (`core/state/perf_bench_tests.rs`, ignored) time the `AppState` entry points the
-IPC commands call, on the size gate's surveys, median of
-`STALAGMIGHT_PERF_RUNS` runs; `STALAGMIGHT_PERF_REPORT` appends the rows to a
-file. The pre-v2 SQLite baseline ("0.6.0" in the table below) is the same file
-dropped into a pre-v2 `release/0.6.0` checkout (specifically `745946507`, the
-pre-station-graph / SQLite revision captured in `crates/legacy`, since current
-`release/0.6.0` already uses the station-graph model and JSON v2 writer) and
-pointed at the same `STALAGMIGHT_PERF_LEGACY_DIR`, so both open one legacy
-file:
+IPC commands call on the size gate's surveys (median of `STALAGMIGHT_PERF_RUNS`
+runs; `STALAGMIGHT_PERF_REPORT` appends the rows to a file). The historical
+"0.6.0" baseline column in the table below was captured before the station-graph
+/ JSON v2 rewrite (from the pre-v2 SQLite era of `release/0.6.0` captured in
+`crates/legacy`, `745946507`, using a pre-v2 benchmark harness against the same
+`STALAGMIGHT_PERF_LEGACY_DIR`); the current `perf_bench_tests.rs` depends on
+`legacy_fixture_kit` and reproduces the "now" column directly (synthesizing the
+legacy `.stalx` files via `crates/legacy` when `STALAGMIGHT_PERF_LEGACY_DIR` is
+unset):
 
 ```bash
 cargo test --release --manifest-path src-tauri/Cargo.toml -p stalagmight-core --lib \

@@ -51,11 +51,12 @@ shipped with exactly that bug.
 
 **There is no server backstop for this half of the predicate.** The backend's
 `AppState::guard_mutation` rejects a mutation only when `edit_enabled()` is
-false. That is not a stored flag: it is derived from the lock claim, and it is
-false only for a SpeleoDB project whose signed-in account holds no claim bound to
-the current session (`src-tauri/crates/core/src/core/state/speleodb_edit_gate.rs`). A local
-project in Plan or Export is always editable server-side, so read-only there
-rests entirely on UI gating - which is why the gating is linted.
+false (a SpeleoDB project whose signed-in account holds no claim bound to the
+current session, `src-tauri/crates/core/src/core/state/speleodb_edit_gate.rs`).
+(A newer-format local `.stalx` opened read-only has its own separate backend
+backstop, `READ_ONLY_FILE`, in `commands.rs` and `state/undo.rs`.) An ordinary
+local project in Plan or Export is always editable server-side, so read-only
+there rests entirely on UI gating - which is why the gating is linted.
 
 ### The one sanctioned gate
 
@@ -172,10 +173,11 @@ and docks over the freshly loaded ones. `uiStore.planDocks.test.ts` pins it.
 
 Sections remains Survey-only. The SpeleoDB workspace lives in the left dock's
 SpeleoDB tab (there is no dedicated toolbar button or menu item). Plan and
-Export keep the left dock hidden unless SpeleoDB was already selected before
-leaving Survey or opened programmatically (for example from the push-failure
-banner or revision Revert); otherwise returning to Survey is the way to reach
-the tab. Returning to Survey restores the previous Survey tab. History,
+Export keep the left dock hidden unless the SpeleoDB tab was already selected
+and visible before leaving Survey (`leftWorkspace === 'speleodb' &&
+leftWorkspaceVisible`), or opened programmatically (for example from the
+push-failure banner or revision Revert); otherwise returning to Survey is the
+way to reach the tab. Returning to Survey restores the previous Survey tab. History,
 synchronization and Close Project controls and links to application Settings
 remain accessible whenever the tab is open; survey and revision editing stay
 Survey-only. Hidden tab bodies retain their state, and tab navigation does not

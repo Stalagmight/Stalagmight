@@ -45,7 +45,7 @@ There is no single rule. Three patterns coexist:
   (`MapCanvas.tsx:2834-3042`) and its pointer-capture guards explicitly require
   `e.pointerType === 'mouse'` (`MapCanvas.tsx:2968`, `:2976`). There is no modifier key on
   touch, so this is intentional - and since #409 no loss either, because plain
-  one-finger drag pans.
+  one-finger drag pans under most tools (all except Zoom and placement mode).
 - **Mouse-only, by omission.** Most of the app was never converted. The
   in-house data grid (`src/components/common/SpreadsheetGrid/`) is otherwise
   `onMouseDown` / `onContextMenu` throughout: its context menu is reachable by a
@@ -196,7 +196,7 @@ reads an optional `enabled` flag that defaults to true and the grid never sets.
 (`src/utils/mapGestures.ts`) takes the active tool and whether placement mode is
 on, and returns `{ dragPan, touchAction }`. The default answer is
 `dragPan: true` / `touchAction: 'manipulation'`, so MapLibre's own one-finger pan
-and pinch-zoom run under **every** tool (#409). Two modes take the gesture back,
+and pinch-zoom run under most tools (#409). Two modes take the gesture back,
 because in each the drag itself is the interaction: the zoom tool, whose drag
 draws the zoom box, and placement mode, which confirms on `pointerdown`. Those
 two get `touchAction: 'none'` and `dragPan.disable()`.
