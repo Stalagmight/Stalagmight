@@ -150,10 +150,29 @@ jobs:
 
       - name: Install nextest for the manual comparison
         if: matrix.suite == 'nextest'
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
-        with:
-          tool: cargo-nextest@0.9.138
-          fallback: none
+        shell: python
+        run: |
+          import hashlib, os, pathlib, tarfile, urllib.request
+
+          version = "cargo-nextest-0.9.138"
+          target, digest = {
+              "Linux": ("x86_64-unknown-linux-gnu", "3793bf0c27607b196f502c39b2108f571de89fcda7586ae6beefa11ee177b216"),
+              "macOS": ("universal-apple-darwin", "124baa34d160355fa8a8bed053856270cfcf132659e76a0bc8bbcdfc093266b7"),
+              "Windows": ("x86_64-pc-windows-msvc", "e4606198dd067299f16863dcf5b9be007b9cae041e468c417884fc224760c0f4"),
+          }[os.environ["RUNNER_OS"]]
+          url = f"https://github.com/nextest-rs/nextest/releases/download/{version}/{version}-{target}.tar.gz"
+          dest = pathlib.Path(os.environ["RUNNER_TEMP"]) / "nextest"
+          dest.mkdir()
+          archive = dest / "nextest.tar.gz"
+          urllib.request.urlretrieve(url, archive)
+          if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+              raise SystemExit("Unexpected nextest archive checksum")
+          binary = "cargo-nextest.exe" if os.environ["RUNNER_OS"] == "Windows" else "cargo-nextest"
+          with tarfile.open(archive) as tar:
+              (dest / binary).write_bytes(tar.extractfile(binary).read())
+          (dest / binary).chmod(0o755)
+          with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as path:
+              print(dest, file=path)
       - name: Offline Rust workspace tests
         shell: bash
         run: ./scripts/test-rust-ci.sh "${{ matrix.suite }}"
