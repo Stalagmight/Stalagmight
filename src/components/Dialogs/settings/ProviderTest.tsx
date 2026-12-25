@@ -37,7 +37,9 @@ export function ProviderTest({
   const { t } = useTranslation();
   const [test, setTest] = useState<TestState>({ kind: 'idle' });
   const testRun = useRef(0);
-  const fingerprint = JSON.stringify(entry);
+  // What the Test fetched with: how long the tiles are cached does not change
+  // what the provider answers, so editing it keeps the result.
+  const fingerprint = JSON.stringify({ ...entry, cache_enabled: null, cache_ttl_days: null });
 
   useEffect(() => {
     testRun.current += 1;

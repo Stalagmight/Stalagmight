@@ -268,6 +268,10 @@ describe('ImageryProviders', () => {
     expect(await screen.findByTestId('map-provider-test-result')).toHaveTextContent(
       `Tested one tile at zoom 15, over ${defaultConfig.map.satellite_gps_origin.latitude.toFixed(4)}`,
     );
+    // Caching is not part of what the Test fetched: the result stands.
+    fireEvent.click(screen.getByTestId('map-provider-cache-enabled'));
+    expect(latest.map.custom_providers[0]!.cache_enabled).toBe(false);
+    expect(screen.getByTestId('map-provider-test-result')).toBeInTheDocument();
     fireEvent.change(screen.getByTestId('map-provider-name'), { target: { value: 'Renamed' } });
     expect(screen.queryByTestId('map-provider-test-result')).toBeNull();
   });
