@@ -259,6 +259,14 @@ test.describe('Sections dock follows the Data table', () => {
     }
   });
 
+  test('a right-click on a row of another line moves the mark there too', async ({ page }) => {
+    const { line } = await setup(page);
+    await enterData(page);
+    await expect(inTable(page, line(1))).toBeVisible();
+    await page.getByTestId(`data-row-st-${line(2)}-1`).click({ button: 'right' });
+    await expect(inTable(page, line(2))).toBeVisible();
+  });
+
   test('a pointer resting on the table does not pull the dock off the active line', async ({ page }) => {
     const { line } = await setup(page);
     await enterData(page);
