@@ -55,6 +55,7 @@ fn create_line(state: &AppState, name: &str, shots: Vec<ShotData>) -> LineId {
             direction: Some(SurveyDirection::In),
             shots,
             cave_section_id: None,
+            placement: None,
         })
         .line_id
         .unwrap()

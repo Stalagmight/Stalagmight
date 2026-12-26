@@ -409,6 +409,7 @@ fn undoing_an_edit_of_a_shot_with_an_empty_comment_is_exact() {
             ..test_shot_data(4.0)
         }],
         cave_section_id: None,
+        placement: None,
     });
     assert!(created.success, "{:?}", created.error);
     let lines = |state: &AppState| state.get_project_state().unwrap().lines().to_vec();

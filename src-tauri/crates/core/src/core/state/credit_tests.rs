@@ -66,6 +66,7 @@ fn create_line(state: &AppState, surveyor: Option<String>, shots: Vec<ShotData>)
         direction: None,
         shots,
         cave_section_id: None,
+        placement: None,
     });
     assert!(r.success, "{:?}", r.error);
     r.line_id.unwrap()

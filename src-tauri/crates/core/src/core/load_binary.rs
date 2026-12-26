@@ -1417,6 +1417,7 @@ mod tests {
             direction: Some(SurveyDirection::In),
             shots: vec![shot(0.0, 0.1, 1.0, 1.0), shot(90.0, 10.0, 1.0, 2.0)],
             cave_section_id: None,
+            placement: None,
         });
         assert!(r1.success, "{:?}", r1.error);
         let r2 = state.execute(Command::CreateLine {
@@ -1427,6 +1428,7 @@ mod tests {
             direction: Some(SurveyDirection::In),
             shots: vec![shot(180.0, 10.0, 2.0, 1.0)],
             cave_section_id: None,
+            placement: None,
         });
         assert!(r2.success, "{:?}", r2.error);
         let open_proj = state.get_project_state().unwrap();
@@ -1534,6 +1536,7 @@ mod tests {
                     direction: Some(SurveyDirection::In),
                     shots: vec![shot(0.0, 10.0, 1.0, 2.0), shot(90.0, 12.0, 2.0, 3.0), s2],
                     cave_section_id: None,
+                    placement: None,
                 })
                 .success
         );

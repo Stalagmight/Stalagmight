@@ -86,6 +86,7 @@ fn create_line(state: &AppState, name: &str, shots: Vec<ShotData>) -> LineId {
         direction: None,
         shots,
         cave_section_id: None,
+        placement: None,
     });
     assert!(result.success, "CreateLine failed: {:?}", result.error);
     result.line_id.expect("CreateLine returned no line id")
@@ -1918,6 +1919,7 @@ fn surveyed_line(state: &AppState) -> LineId {
         direction: None,
         shots: vec![shot(0.0, 5.0)],
         cave_section_id: None,
+        placement: None,
     });
     assert!(created.success, "CreateLine failed: {:?}", created.error);
     created.line_id.unwrap()

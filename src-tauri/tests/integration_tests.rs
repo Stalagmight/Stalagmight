@@ -141,6 +141,7 @@ fn create_line_cmd(state: &AppState, name: &str, shots: Vec<ShotData>) -> LineId
         direction: None,
         shots,
         cave_section_id: None,
+        placement: None,
     });
     assert_success(&result);
     result.line_id.unwrap()
@@ -1136,6 +1137,7 @@ fn test_line_date_storage() {
         // The legacy date is a template for the shots, so it needs one.
         shots: vec![create_shot_data(0.0, 10.0, 5.0, 6.0)],
         cave_section_id: None,
+        placement: None,
     });
     assert_success(&result);
 
@@ -2470,6 +2472,7 @@ fn test_line_to_line_data() {
         direction: None,
         shots: vec![create_shot_data(0.0, 10.0, 5.0, 6.0)],
         cave_section_id: None,
+        placement: None,
     });
     assert_success(&result);
     let project = state.get_project_state().unwrap();

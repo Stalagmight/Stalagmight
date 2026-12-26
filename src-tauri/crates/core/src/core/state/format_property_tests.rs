@@ -105,6 +105,7 @@ pub(super) fn mutate(state: &AppState, rng: &mut Rng) -> CommandResult {
                 direction: None,
                 shots: (0..count).map(|_| random_shot(rng)).collect(),
                 cave_section_id: None,
+                placement: None,
             }
         }
         1 => {

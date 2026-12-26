@@ -1359,6 +1359,7 @@ fn two_placed_pieces() -> (super::AppState, TempDir, Vec<LineId>) {
             direction: None,
             shots: vec![random_shot(&mut rng), random_shot(&mut rng)],
             cave_section_id: None,
+            placement: None,
         });
         assert!(r.success, "{:?}", r.error);
         ids.push(r.line_id.unwrap());

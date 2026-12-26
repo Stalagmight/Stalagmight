@@ -1847,6 +1847,7 @@ pub(super) fn import_preview(steps: &[ImportStep], project: &Project) -> Recorde
                             direction: None,
                             shots: Vec::new(),
                             cave_section_id: None,
+                            placement: None,
                         },
                         detail,
                     )

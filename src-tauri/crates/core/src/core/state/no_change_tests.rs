@@ -44,6 +44,7 @@ fn saved_state_with_section_and_line(
             ..ShotData::default()
         }],
         cave_section_id: None,
+        placement: None,
     });
     assert!(created_line.success, "{:?}", created_line.error);
     let line_id = created_line.line_id.expect("line id");

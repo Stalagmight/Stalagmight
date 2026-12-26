@@ -355,6 +355,7 @@ fn a_created_line_shows_its_name() {
         direction: None,
         shots: vec![shot(3.0, 0.0)],
         cave_section_id: None,
+        placement: None,
     };
     record(&o.state, &cmd, |p| {
         p.create_line(named("New"), StartAt::New, vec![shot(3.0, 0.0)], None)
@@ -1854,6 +1855,7 @@ fn a_label_that_names_nothing_has_no_parts() {
             direction: None,
             shots: vec![shot(4.0, 10.0)],
             cave_section_id: None,
+            placement: None,
         },
     );
     let item = top(&o.state);

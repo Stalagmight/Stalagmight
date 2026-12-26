@@ -43,6 +43,7 @@ fn create_line(state: &AppState, name: &str) -> LineId {
                 })
                 .collect(),
             cave_section_id: None,
+            placement: None,
         })
         .line_id
         .unwrap()
