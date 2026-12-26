@@ -4,7 +4,7 @@
  * `constrainColumnOrder`. The pure geometry behind them is in
  * gridWorkspaceLayout.test.ts; this file checks the wiring in the real grid.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('@tanstack/react-virtual', () => ({
@@ -120,6 +120,28 @@ describe('headerCorner', () => {
     render(<SpreadsheetGrid<Row> {...base()} />);
     expect(screen.queryByTestId('grid-header-corner')).toBeNull();
     expect(document.querySelector('.sg-corner')?.childElementCount).toBe(0);
+  });
+});
+
+describe('scrollTo from a remembered position', () => {
+  const at = () => [scroller().scrollLeft, scroller().scrollTop];
+  const activeCell = () => document.querySelector('[data-active-cell="true"]')?.getAttribute('data-testid');
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(200);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(33 + 2 * 33);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("'none' puts the grid there and leaves the active cell where that shows it or not", () => {
+    render(<SpreadsheetGrid<Row> {...base({ scrollTo: { row: 1, colKey: 'c', align: 'none', position: { left: 7, top: 66 }, nonce: 1 } })} />);
+    expect(activeCell()).toBe('grid-cell-1-c');
+    expect(at()).toEqual([7, 66]);
+  });
+
+  it("'auto' then brings the cell into view from there, by the least scroll", () => {
+    render(<SpreadsheetGrid<Row> {...base({ scrollTo: { row: 1, colKey: 'a', align: 'auto', position: { left: 500, top: 66 }, nonce: 1 } })} />);
+    // Up to row 1, and left to the first column.
+    expect(at()).toEqual([0, 33]);
   });
 });
 

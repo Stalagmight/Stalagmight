@@ -734,11 +734,21 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   );
 
   // --- Editing --------------------------------------------------------------
+  // An edit never starts out of sight: the active cell stays behind when the
+  // user scrolls away, and the next key would write into it unseen.
+  const revealCell = useCallback(
+    (rowIdx: number, colIdx: number) => {
+      virtualizer.scrollToIndex(rowIdx, { align: 'auto' });
+      scrollColIntoView(colIdx);
+    },
+    [virtualizer, scrollColIntoView],
+  );
   const beginEdit = useCallback(
     (rowIdx: number, colIdx: number, seed: string | null) => {
+      const col = colAt(colIdx);
+      if (col && cellEditable(rowIdx, col)) revealCell(rowIdx, colIdx);
       // A popover-edited cell opens the host's editor from every way in.
       if (openCellEditor(rowIdx, colIdx, seed ?? '')) return;
-      const col = colAt(colIdx);
       // `noInlineEdit` blocks every way in (double-click, F2, type-to-edit)
       // without touching cellEditable, so paste/fill/clear still write it.
       if (col && !cellEditable(rowIdx, col)) onLockedEdit?.();
@@ -757,7 +767,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       suppressBlurCommitRef.current = false; // a stale flag must not eat this session's blur-commit
       setEditing({ row: rowIdx, colKey: col.key, draft: seed ?? initial, initial });
     },
-    [colAt, cellEditable, rows, locale, isMissing, openCellEditor, onLockedEdit],
+    [colAt, cellEditable, rows, locale, isMissing, openCellEditor, onLockedEdit, revealCell],
   );
 
   // Commit the editor's draft. Side effects run OUTSIDE setEditing (a state
@@ -1399,6 +1409,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         if (ctrl || e.altKey || !PRINTABLE.test(e.key) || e.nativeEvent.isComposing) return;
         const col = colAt(colIdx);
         if (!col || !cellEditable(row, col)) return void (col && onLockedEdit?.());
+        revealCell(row, colIdx);
         // Consumed by the grid, so it must not ALSO fire a host shortcut bound
         // to that character (a reserved `?` overlay), as Delete / Ctrl+A do.
         if (col.openEditor) {
@@ -1505,7 +1516,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       colIndexOf, moveFocusTo, dataEdgeTarget, beginEdit, commitEdit, cancelEdit,
       doCopy, doCut, schedulePasteFallback, doFill, doClear, onDeleteRows, deleteRowsCollapsing, colAt, cellEditable,
       rect, selection.active, onActiveCellChange, virtualizer, scrollColIntoView, copiedRect, cutRect, openCellEditor,
-      onLockedEdit,
+      onLockedEdit, revealCell,
     ],
   );
 
