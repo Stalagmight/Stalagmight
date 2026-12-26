@@ -4,8 +4,7 @@ import { findLineById } from '../../utils/findStation';
 import { defaultSplitNames, lineNameProblemMessage, splitNameProblems } from '../../utils/nameValidation';
 
 /**
- * The two line names a delete-and-split (Delete Shot in mid-line, a bulk delete
- * of an interior range) gives its halves. Defaults to `<name> A` / `<name> B`
+ * The two line names a delete that splits its line gives the halves. Defaults to `<name> A` / `<name> B`
  * made unique; each name must be a usable, project-unique line name (the split
  * line's own name is free: half A keeps the line) and the two must differ.
  */
@@ -76,7 +75,7 @@ export function SplitNameFields({ nameA, nameB, setNameA, setNameB, errorA, erro
     </div>
   );
   return (
-    <div className="space-y-3">
+    <div className="grid gap-3 min-[720px]:grid-cols-2">
       {field('a', labelA, nameA, setNameA, errorA)}
       {field('b', labelB, nameB, setNameB, errorB)}
     </div>

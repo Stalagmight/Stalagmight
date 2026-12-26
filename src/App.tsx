@@ -36,7 +36,7 @@ import GlobalView from './components/GlobalView/GlobalView';
 import SingleSystemView from './components/SingleSystemView/SingleSystemView';
 import SplashScreen from './components/SplashScreen/SplashScreen';
 import OnboardingOverlay from './components/Onboarding/OnboardingOverlay';
-import { ImportDialog, NewProjectDialog, NewProjectForImportDialog, DmpSelectionDialog, DmpNewImportDialog, ZeroDatumSelectionDialog, ZeroDatumConfigDialog, TmlImportDialog, CompassImportDialog, WallsImportDialog, GpxSelectionDialog, GpxPlacementDialog, ConfirmDialog, ReverseLineDialog, DeleteShotChoiceDialog, BulkDeleteDialog, MergeDialog, ClosureDialog, MergeProjectsDialog, DrawShotDialog, EditLineDialog, EditShotDialog, EditStationDialog, UnmergeStationsDialog, SaveConflictDialog, RemoveClosureDialog, ShownIdentityEditDialog, UnsavedChangesDialog, ErrorDialog, ImportBlockedDialog, SavePermissionDialog, OverwriteConfirmDialog, DeleteProjectDialog, LineAdjustDialog, SettingsDialog, ProjectSettingsDialog, SplitLineDialog, SplitLineHereDialog, MnemoImportDialog, CombineLinesDialog, InsertStationDialog, CorruptionRecoveryDialog, DebugDialog, SwapCommentsDialog, OrphanPlacementDialog, KeyboardShortcutsDialog, TelemetryOptInDialog, OpenFromSpeleoDbDialog, PublishToSpeleoDbDialog, SpeleoDoneDialog, SpeleoDivergenceDialog, SpeleoRestoreDialog, SpeleoUnwoundPushDialog, SpeleoDiscardChangesDialog, SpeleoRevertDialog, SpeleoNoPermissionDialog, HeldLockResumeDialog, UnrecognisedShotKindDialog, SpeleoUnpushedLocalDialog, SpeleoManagedFileDialog, ImportReceiptDialog, ImportAsNewProjectDialog, AddOrOpenProjectDialog, LaunchOpenConfirmDialog } from './components/Dialogs';
+import { ImportDialog, NewProjectDialog, NewProjectForImportDialog, DmpSelectionDialog, DmpNewImportDialog, ZeroDatumSelectionDialog, ZeroDatumConfigDialog, TmlImportDialog, CompassImportDialog, WallsImportDialog, GpxSelectionDialog, GpxPlacementDialog, ConfirmDialog, ReverseLineDialog, DeleteShotsDialog, MergeDialog, ClosureDialog, MergeProjectsDialog, DrawShotDialog, EditLineDialog, EditShotDialog, EditStationDialog, UnmergeStationsDialog, SaveConflictDialog, RemoveClosureDialog, ShownIdentityEditDialog, UnsavedChangesDialog, ErrorDialog, ImportBlockedDialog, SavePermissionDialog, OverwriteConfirmDialog, DeleteProjectDialog, LineAdjustDialog, SettingsDialog, ProjectSettingsDialog, SplitLineHereDialog, MnemoImportDialog, CombineLinesDialog, InsertStationDialog, CorruptionRecoveryDialog, DebugDialog, SwapCommentsDialog, OrphanPlacementDialog, KeyboardShortcutsDialog, TelemetryOptInDialog, OpenFromSpeleoDbDialog, PublishToSpeleoDbDialog, SpeleoDoneDialog, SpeleoDivergenceDialog, SpeleoRestoreDialog, SpeleoUnwoundPushDialog, SpeleoDiscardChangesDialog, SpeleoRevertDialog, SpeleoNoPermissionDialog, HeldLockResumeDialog, UnrecognisedShotKindDialog, SpeleoUnpushedLocalDialog, SpeleoManagedFileDialog, ImportReceiptDialog, ImportAsNewProjectDialog, AddOrOpenProjectDialog, LaunchOpenConfirmDialog } from './components/Dialogs';
 import { initTelemetry, flushTelemetry, setProjectActionSource } from './utils/telemetry';
 import { ContextMenu, ToastStack } from './components/common';
 import { UpdateBanner } from './components/UpdateBanner';
@@ -909,8 +909,7 @@ function App() {
       ) : null}
       {activeDialog === 'confirm-delete' && <ConfirmDialog />}
       {activeDialog === 'reverse-line' && <ReverseLineDialog />}
-      {activeDialog === 'delete-shot-choice' && <DeleteShotChoiceDialog />}
-      {activeDialog === 'bulk-delete' && <BulkDeleteDialog />}
+      {(activeDialog === 'delete-shot-choice' || activeDialog === 'bulk-delete') && <DeleteShotsDialog />}
       {activeDialog === 'merge' && <MergeDialog />}
       {activeDialog === 'closure' && <ClosureDialog />}
       {activeDialog === 'merge-projects' && <MergeProjectsDialog />}
@@ -932,7 +931,6 @@ function App() {
       {activeDialog === 'line-adjust' && <LineAdjustDialog />}
       {activeDialog === 'settings' && <SettingsDialog />}
       {activeDialog === 'project-settings' && <ProjectSettingsDialog />}
-      {activeDialog === 'split-line' && <SplitLineDialog />}
       {activeDialog === 'split-line-here' && <SplitLineHereDialog />}
       {activeDialog === 'mnemo-import' && <MnemoImportDialog />}
       {activeDialog === 'combine-lines' && <CombineLinesDialog />}

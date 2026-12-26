@@ -2096,6 +2096,114 @@
       "editingDisabled": "Editing is disabled in the current view.",
       "commentHidden": "{{station}}'s comment (\"{{comment}}\") is hidden. Undo brings it back."
     },
+    "deleteShots": {
+      "title_one": "Delete Shot",
+      "title_other": "Delete Shots",
+      "facts": "{{length}} m, azimuth {{azimuth}}",
+      "lead": {
+        "shotInterior": "Shot {{shot}} ({{facts}}) is in the middle of the line. Choose what happens to the stations after it.",
+        "shotStart": "Shot {{shot}} ({{facts}}) is the first of its line.",
+        "shotEnd": "Shot {{shot}} ({{facts}}) is the last of its line.",
+        "rangeInterior": "{{count}} shots, stations {{from}} to {{to}} of {{line}} ({{length}} m), are in the middle of the line. Choose what happens to the stations after them.",
+        "rangeStart": "{{count}} shots, stations {{from}} to {{to}} of {{line}} ({{length}} m), are at the start of the line.",
+        "rangeEnd": "{{count}} shots, stations {{from}} to {{to}} of {{line}} ({{length}} m), are at the end of the line.",
+        "zero": "Shot {{shot}} has a length of exactly 0 and no depth change, so deleting it moves nothing.",
+        "zeroStation": "Station {{station}} goes. Nothing else is connected to it. {{line}} stays one line, and {{next}} follows {{previous}}.",
+        "gone": "This shot is no longer in the project."
+      },
+      "choices": "What happens to the stations after the deleted shots",
+      "split": {
+        "title": "Split into two lines",
+        "key": "S",
+        "confirm": "Delete and Split",
+        "unavailable": "The line cannot be split here."
+      },
+      "shift": {
+        "title": "Close the gap",
+        "key": "G",
+        "confirm": "Delete and Close Gap"
+      },
+      "confirm_one": "Delete Shot",
+      "confirm_other": "Delete Shots",
+      "deleting": "Deleting...",
+      "chooseFirst": "Choose what happens to the stations first.",
+      "undo_one": "One Undo restores the shot.",
+      "undo_other": "One Undo restores the shots.",
+      "nameA": "First line, up to station {{station}}",
+      "nameB": "Second line, from station {{station}}",
+      "gap": "gap {{width}} m",
+      "noDrawing": "Nothing to draw: these stations lie straight over one another.",
+      "checking": "Checking what the delete changes...",
+      "checkFailed": "The delete is off until its consequences are known.",
+      "retry": "Retry",
+      "shiftBlocked": "Not available here.",
+      "rangeBlocked": "These shots cannot be deleted on their own. Remove the zero datum first, or delete the whole line.",
+      "blockingDatums_one": "Zero datum on {{stations}}.",
+      "blockingDatums_other": "Zero datums on {{stations}}.",
+      "compass": {
+        "north": "north",
+        "northEast": "north-east",
+        "east": "east",
+        "southEast": "south-east",
+        "south": "south",
+        "southWest": "south-west",
+        "west": "west",
+        "northWest": "north-west"
+      },
+      "rows": {
+        "station": "Station {{name}}",
+        "stations": "Stations {{first}} to {{last}}",
+        "stay_one": "Stays where it is",
+        "stay_other": "Stay where they are",
+        "move_one": "Moves {{distance}} m {{direction}}",
+        "move_other": "Move {{distance}} m {{direction}}",
+        "moveUpTo_one": "Moves by up to {{distance}} m",
+        "moveUpTo_other": "Move by up to {{distance}} m",
+        "linesAlong_one": "{{count}} other line",
+        "linesAlong_other": "{{count}} other lines",
+        "connected": "Stays connected at {{station}}",
+        "disconnected": "No longer connected at {{station}}",
+        "closure": "Loop closure {{a}} to {{b}}",
+        "removed": "Removed",
+        "kept": "Stays",
+        "acrossOneShot": "Removed: it would span a single shot",
+        "junction": "Becomes a junction",
+        "datums": "Zero datum on {{station}}",
+        "comments": "Comment on {{station}}",
+        "depth": "Depth at {{station}}",
+        "depthChanges": "Changes from {{from}} to {{to}} m",
+        "depthStays": "Stays {{from}} m",
+        "names": "Station names",
+        "namesStay": "Stay as they are",
+        "lines": "Lines",
+        "oneLine": "{{line}} ({{length}} m)",
+        "twoLines": "{{a}} ({{lengthA}} m), {{b}} ({{lengthB}} m)",
+        "without_one": "{{lines}}, without station {{first}}",
+        "without_other": "{{lines}}, without stations {{first}} to {{last}}",
+        "more": {
+          "connections_one": "{{count}} more connection",
+          "connections_other": "{{count}} more connections",
+          "closures_one": "{{count}} more loop closure",
+          "closures_other": "{{count}} more loop closures",
+          "datums_one": "{{count}} more zero datum",
+          "datums_other": "{{count}} more zero datums",
+          "comments_one": "{{count}} more comment",
+          "comments_other": "{{count}} more comments"
+        },
+        "moreStay": {
+          "connections": "Stay connected",
+          "closures": "Stay",
+          "datums": "Stay",
+          "comments": "Stay"
+        },
+        "moreGone": {
+          "connections": "{{count}} no longer connected",
+          "closures": "{{count}} removed or turned into a junction",
+          "datums": "{{count}} removed",
+          "comments": "{{count}} removed"
+        }
+      }
+    },
     "closure": {
       "keepLead": "Both ends show:",
       "keepBoth": "Keep both names",
@@ -2275,7 +2383,6 @@
     "selectSectionPill": "Select this line on the map",
     "sectionMenu": "Choose line",
     "rawTableMenu": "Choose a part of the saved file",
-    "multiDeleteUnsupported": "Deleting multiple shots at once isn't supported yet - delete one shot at a time.",
     "removeDraft_one": "Remove draft row",
     "removeDraft_other": "Remove {{count}} draft rows",
     "shotNoun_one": "shot",
@@ -2335,6 +2442,20 @@
       "pager": "Rows {{from}}-{{to}} of {{total}}"
     }
   },
+  "deleteRows": {
+    "shot": "Delete shot {{name}}...",
+    "shots_one": "Delete {{count}} shot...",
+    "shots_other": "Delete {{count}} shots...",
+    "line": "Delete line {{name}}...",
+    "stations_one": "Delete station",
+    "stations_other": "Delete stations",
+    "rows": "Delete rows",
+    "stationReason": "A station goes when you delete a shot next to it",
+    "oneLine": "Delete from one line at a time",
+    "othersBetween": "The line has other shots between these",
+    "locked_one": "Its geometry is locked: it is part of an adjusted network",
+    "locked_other": "The geometry of one is locked: it is part of an adjusted network"
+  },
   "dataWorkspace": {
     "overflow_one": "Nothing pasted. One row falls outside {{line}}. Paste one line at a time.",
     "overflow_other": "Nothing pasted. {{count}} rows fall outside {{line}}. Paste one line at a time.",
@@ -2361,7 +2482,6 @@
       "pick": "Pick"
     },
     "addLine": "+ Add line",
-    "selectOneShot": "Select one shot row to delete it. No cells were cleared.",
     "title": "Data",
     "rowNoun_one": "row",
     "rowNoun_other": "rows",
@@ -2605,7 +2725,12 @@
       "copy": "Copy{{suffix}}",
       "cut": "Cut{{suffix}}",
       "paste": "Paste",
-      "clear": "Clear{{suffix}}",
+      "clearCells_one": "Clear cell",
+      "clearCells_other": "Clear cells",
+      "clearInRows_one": "Clear cells in row",
+      "clearInRows_other": "Clear cells in rows",
+      "nothingToClear": "Nothing to clear",
+      "requiredStay": "Required values cannot be cleared",
       "fillDown": "Fill down",
       "insertAbove": "Insert {{rows}} before",
       "insertBelow": "Insert {{rows}} after",
@@ -3663,12 +3788,11 @@
   "editSection": {
     "title": "Edit Line",
     "notFound": "Line not found",
-    "midShot": "This is a mid-line shot.",
-    "midShotExplain": "Split Line keeps geometry fixed but discards other unsaved edits. Shift Geometry deletes the shot and allows downstream stations to move.",
-    "shiftUnavailable": "Shift Geometry is not available for this shot.",
-    "shiftImpactTitle": "If you choose Shift Geometry, these relationships will update:",
-    "splitSection": "Split Line",
-    "shiftGeometry": "Shift Geometry",
+    "midShot": "This shot is in the middle of the line.",
+    "midShotExplain": "Split into two lines opens Delete Shot and discards your other unsaved edits here. Close the gap takes effect when you save:",
+    "shiftUnavailable": "The gap cannot be closed here.",
+    "splitSection": "Split into Two Lines...",
+    "shiftGeometry": "Close the Gap",
     "reverseSection": "Reverse Line",
     "saving": "Saving...",
     "save": "Save",
@@ -3680,7 +3804,7 @@
     "frozenNotDeleted_other": "{{count}} shots were kept: their geometry is locked by the closure solve.",
     "incompleteBlocked_one": "1 shot is missing required values. Fill it in or clear the row.",
     "incompleteBlocked_other": "{{count}} shots are missing required values. Fill them in or clear the rows.",
-    "midRunDelete": "Only shots at the start or end of a line can be deleted together. Delete a mid-line shot on its own to choose split or shift."
+    "midRunDelete": "Only shots at the start or end of a line can be deleted together here. Delete a shot in the middle on its own to choose between splitting the line and closing the gap."
   },
   "dmpWizard": {
     "toasts": {

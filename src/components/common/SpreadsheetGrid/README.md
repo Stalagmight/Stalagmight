@@ -40,8 +40,14 @@ drag-to-reorder + `constrainColumnOrder`).
 - **Fill** down (Ctrl/Cmd+D), right (Ctrl/Cmd+R), and via the drag fill-handle -
   copy-fill only (the selection block is tiled across the extension; no numeric
   auto-series, deliberate for survey data).
-- **Delete/Backspace** clears the selection (never writes 0 into a required
-  numeric column).
+- **Delete/Backspace** clears the selected cells (never writes 0 into a required
+  numeric column). On rows picked as rows (the gutter, Shift+Space) it deletes
+  them when the host wires `onDeleteRows`, and never empties them instead. A
+  drag across every column or select-all counts as rows too where the host asks
+  before it deletes (`RowDelete.asks`); where it deletes at once they stay cells.
+  One function (`gridDelete.ts`) decides it for the key, the menu's order and
+  the shortcut the menu prints. `describeRowDelete` names the delete or refuses it
+  with a reason, which the menu shows and `onRowDeleteRefused` reports.
 - **Column hiding** (controlled `hiddenColumns`, read-only to the grid - hosts
   own the Columns menu) and **reordering** (controlled `columnOrder`, header
   drag).

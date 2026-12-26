@@ -10,7 +10,12 @@ export interface GridLabels {
    *  columns (leading space included). */
   copy: (suffix: string) => string;
   cut: (suffix: string) => string;
-  clear: (suffix: string) => string;
+  /** Clearing values: of the selected cells, or of the cells in whole rows. */
+  clearCells: (count: number) => string;
+  clearInRows: (count: number) => string;
+  /** Why Clear is off: nothing to clear, or only values that must stay. */
+  nothingToClear: string;
+  requiredStay: string;
   paste: string;
   fillDown: string;
   /** Row entries taking the counted-rows label ('shot', '3 shots'). */
@@ -39,7 +44,10 @@ export interface GridLabels {
 export const DEFAULT_GRID_LABELS: GridLabels = {
   copy: (suffix) => `Copy${suffix}`,
   cut: (suffix) => `Cut${suffix}`,
-  clear: (suffix) => `Clear${suffix}`,
+  clearCells: (count) => (count === 1 ? 'Clear cell' : 'Clear cells'),
+  clearInRows: (count) => (count === 1 ? 'Clear cells in row' : 'Clear cells in rows'),
+  nothingToClear: 'Nothing to clear',
+  requiredStay: 'Required values cannot be cleared',
   paste: 'Paste',
   fillDown: 'Fill down',
   insertAbove: (rowsLabel) => `Insert ${rowsLabel} above`,
