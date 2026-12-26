@@ -92,9 +92,7 @@ export interface GridColumn<Row> {
   openEditor?: (row: Row, rowIdx: number, seed: string) => void;
   /** Parse a raw typed/pasted string into the value to commit. Return
    *  `undefined` to SKIP the write (e.g. a non-finite number, or an empty string
-   *  into a non-nullable numeric - never silently write 0). `undefined` for an
-   *  EMPTY string is what makes a column required: a stored row's cell then
-   *  always keeps a value (see README "Required cells"). Defaults to a
+   *  into a non-nullable numeric - never silently write 0). Defaults to a
    *  locale-aware parser based on {@link kind}. */
   parse?: (raw: string, row: Row) => unknown;
   /** Validate a parsed value before it is committed. Return an error message to
@@ -108,6 +106,10 @@ export interface GridColumn<Row> {
    *  as '' and is skipped by Tab. Defaults to applicable. For grids that mix
    *  row kinds (the Data workspace's station / shot rows). */
   isApplicable?: (row: Row, rowIdx: number) => boolean;
+  /** The cell must have a value: on a stored row it is never emptied (README
+   *  "Required cells"). Defaults to whether {@link parse} has no value for an
+   *  empty string, as `kind: 'number'` has none. */
+  required?: boolean;
   /** Leave this column alone when a clear covers other columns too ("Clear
    *  row"): emptying it is a decision of its own, not the absence of a value -
    *  a shot kind parses '' to "Normal", so clearing a row's readings turned a

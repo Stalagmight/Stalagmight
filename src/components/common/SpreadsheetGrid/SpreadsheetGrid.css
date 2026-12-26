@@ -273,7 +273,7 @@
 }
 /* The stored value of an emptied required cell, still there to read. */
 .sg-grid .sg-editor::placeholder {
-  color: var(--cc-text-secondary);
+  color: color-mix(in srgb, var(--cc-text-primary) 35%, var(--cc-text-secondary));
   opacity: 1;
 }
 /* What the keys do to the open cell. Text only: the pointer reaches the cells

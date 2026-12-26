@@ -26,20 +26,20 @@ export function judgeDraft<Row>(opts: {
   initial: string;
   /** The draft through the column's own coercion. */
   parsed: () => unknown;
+  /** The cell must have a value ({@link GridColumn.required}). */
+  required: boolean;
   /** The row is a stored record: its required cells always hold a reading. */
   stored: boolean;
 }): DraftVerdict {
-  const { col, row, draft, initial, parsed, stored } = opts;
+  const { col, row, draft, initial, parsed, required, stored } = opts;
   // An untouched draft just closes the editor - no edit, no undo entry.
   if (draft === initial) return { kind: 'untouched' };
+  if (required && draft.trim() === '') return { kind: stored ? 'keep' : 'drop' };
   const value = parsed();
-  if (value === undefined) {
-    // An unparseable NON-EMPTY draft ("15.2m", "1o5") is input to fix, not a
-    // request to empty the cell - treating it as a clear told a provisional host
-    // to drop a field the user was only mistyping a correction to.
-    if (draft.trim() !== '') return { kind: 'invalid', reason: null };
-    return { kind: stored ? 'keep' : 'drop' };
-  }
+  // An unparseable draft ("15.2m", "1o5") is input to fix, not a request to
+  // empty the cell - treating it as a clear told a provisional host to drop a
+  // field the user was only mistyping a correction to.
+  if (value === undefined) return { kind: 'invalid', reason: null };
   const reason = row === undefined ? null : (col.validate?.(value, row) ?? null);
   return reason ? { kind: 'invalid', reason } : { kind: 'commit', value };
 }

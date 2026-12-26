@@ -91,8 +91,9 @@ Survey-specific behaviour plugs in through `GridColumn`, keeping the grid generi
 ## Required cells
 
 A column is **required** when it has no value for an empty cell: its `parse('')`
-returns `undefined`, as the default parser of `kind: 'number'` does. What an
-empty cell can mean then depends on the row:
+returns `undefined`, as the default parser of `kind: 'number'` does, or it says
+so with `required: true` (Data's station name, whose parser passes over a blank
+in a paste). What an empty cell can mean then depends on the row:
 
 - **Stored rows** (the default) hold a reading there, so the grid never draws
   the cell empty while the record keeps its value: the user could not tell, the

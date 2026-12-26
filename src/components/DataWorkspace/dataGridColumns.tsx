@@ -103,7 +103,11 @@ export function buildGridColumns(defs: readonly DataColumnDef[], deps: GridColum
       col.fieldName = t(reading.name);
       col.unitSuffix = reading.unit;
     }
-    if (key === 'name') col.fieldName = t('dataWorkspace.columns.name');
+    if (key === 'name') {
+      col.fieldName = t('dataWorkspace.columns.name');
+      // A station always has a name; a blank one in a paste is just passed over.
+      col.required = true;
+    }
     if (key === 'comment') col.multiline = true;
     if (key === 'kind') {
       col.keepInRangeClear = true;

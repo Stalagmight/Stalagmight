@@ -323,8 +323,7 @@ const kindText = (row: DataEntityRow, ctx: DataModelCtx) => {
 const LOGIC: Record<DataColumnKey, Logic> = {
   type: { text: typeText, value: textValue(typeText) },
   line: { text: lineText, value: textValue(lineText) },
-  // A station always has a name, so '' is no value (as in Survey's table).
-  name: { text: nameText, value: textValue(nameText), coerce: (raw) => raw.trim() || undefined },
+  name: { text: nameText, value: textValue(nameText), coerce: (raw) => parseOptionalText(raw.trim()) },
   // An identifier, not a quantity: no digit grouping, no decimals.
   stationId: {
     value: (row, ctx) => rowStationId(ctx, row),

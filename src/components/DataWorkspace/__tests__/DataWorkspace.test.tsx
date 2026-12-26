@@ -661,6 +661,16 @@ describe('DataWorkspace required readings', () => {
     nothingSent();
   });
 
+  it('a blank name in a paste is still passed over, not a reason to refuse the rest', () => {
+    useDataWorkspaceStore.setState({ hiddenColumns: [] });
+    render(<DataWorkspace />);
+    press('data-cell-st-3-1-name');
+    fireEvent.paste(grid(), { clipboardData: { getData: () => '\nB7' } });
+    expect(actions.executeBatch.mock.calls).toEqual([
+      [[{ type: 'set_station_name', station_ref: { line_id: 3, station_index: 2 }, name: 'B7' }]],
+    ]);
+  });
+
   it('the replacement is one ordinary shot edit', () => {
     render(<DataWorkspace />);
     press('data-cell-sh-1-1-length');

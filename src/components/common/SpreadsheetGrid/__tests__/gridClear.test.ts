@@ -66,6 +66,7 @@ const run = (rect: { r0: number; r1: number; c0: number; c1: number }, host: Hos
     cellEditable: host.cellEditable ?? (() => true),
     cellApplicable: () => true,
     isDraft: host.isDraft ?? (() => false),
+    isRequired: (_row, col) => col.kind === 'number',
     parseForColumn: (col, raw, row) => {
       if (col.parse) return col.parse(raw, rows[row]!);
       if (col.kind === 'number' || col.kind === 'number-nullable') {

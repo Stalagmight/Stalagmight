@@ -572,11 +572,16 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     [rowAt, locale],
   );
 
-  // A stored row's cell that must hold a value: its column has none for "empty".
-  const isRequiredStored = useCallback(
+  // A cell that must hold a value: unless the column says so itself, its parser
+  // has none for "empty".
+  const isRequired = useCallback(
     (rowIdx: number, col: GridColumn<Row>): boolean =>
-      !col.openEditor && !isDraft(rowIdx) && cellApplicable(rowIdx, col) && parseForColumn(col, '', rowIdx) === undefined,
-    [isDraft, cellApplicable, parseForColumn],
+      !col.openEditor && cellApplicable(rowIdx, col) && (col.required ?? parseForColumn(col, '', rowIdx) === undefined),
+    [cellApplicable, parseForColumn],
+  );
+  const isRequiredStored = useCallback(
+    (rowIdx: number, col: GridColumn<Row>): boolean => !isDraft(rowIdx) && isRequired(rowIdx, col),
+    [isDraft, isRequired],
   );
   // ...and holds none (a value the file never had): drawn red. Nothing the user
   // does here can bring it about, so there is no mark to keep or to undo.
@@ -781,9 +786,9 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     (cur: EditState, col: GridColumn<Row>) =>
       judgeDraft({
         col, row: rows[cur.row], draft: cur.draft, initial: cur.initial,
-        parsed: () => parseForColumn(col, cur.draft, cur.row), stored: !isDraft(cur.row),
+        parsed: () => parseForColumn(col, cur.draft, cur.row), required: isRequired(cur.row, col), stored: !isDraft(cur.row),
       }),
-    [rows, parseForColumn, isDraft],
+    [rows, parseForColumn, isRequired, isDraft],
   );
 
   // Commit the editor's draft. Side effects run OUTSIDE setEditing (a state
@@ -1061,9 +1066,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
             if (!landed.has(`${r - cutRect.r0}:${c - cutRect.c0}`)) continue;
             const col = colAt(c);
             if (!col || !cellEditable(r, col)) continue;
-            const cleared = parseForColumn(col, '', r);
-            if (cleared === undefined) cutRequired.push({ row: r, colKey: col.key });
-            else edits.push({ row: r, colKey: col.key, value: cleared });
+            if (isRequired(r, col)) cutRequired.push({ row: r, colKey: col.key });
+            else edits.push({ row: r, colKey: col.key, value: parseForColumn(col, '', r) });
           }
         }
         copyStash.current = null; // a cut pastes once
@@ -1078,7 +1082,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         onPasteReport?.({ written, clipped, skipped: targets.length - written });
       }
     },
-    [recordPolicy, rows, rect, rowCount, colCount, colAt, cellApplicable, cellEditable, coerce, transferValue, parseForColumn, cutRect, applyEdits, onPasteReport, settleMovedRequired, pasteGrowsRows],
+    [recordPolicy, rows, rect, rowCount, colCount, colAt, cellApplicable, cellEditable, coerce, transferValue, parseForColumn, cutRect, applyEdits, onPasteReport, isRequired, settleMovedRequired, pasteGrowsRows],
   );
 
   // Context-menu paste: a synthetic (untrusted) `paste` event can't carry
@@ -1213,10 +1217,10 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
 
   const planSelectionClear = useCallback(
     () => planClear({
-      rect, colAt, cellEditable, cellApplicable, parseForColumn, isDraft,
+      rect, colAt, cellEditable, cellApplicable, isRequired, parseForColumn, isDraft,
       valueAt: (r, col) => { const data = rows[r]; return data === undefined ? undefined : col.getValue(data, r); },
     }),
-    [rect, colAt, cellEditable, cellApplicable, parseForColumn, isDraft, rows],
+    [rect, colAt, cellEditable, cellApplicable, isRequired, parseForColumn, isDraft, rows],
   );
   const doClear = useCallback(() => {
     // One required reading: "clear" can only mean "replace it", so open the
@@ -1852,9 +1856,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
           if (!col || !cellEditable(r, col)) continue;
           if (!moved.has(`${r}:${col.key}`)) continue;
           if (written.has(`${r}:${col.key}`)) continue;
-          const cleared = parseForColumn(col, '', r);
-          if (cleared === undefined) movedRequired.push({ row: r, colKey: col.key });
-          else edits.push({ row: r, colKey: col.key, value: cleared });
+          if (isRequired(r, col)) movedRequired.push({ row: r, colKey: col.key });
+          else edits.push({ row: r, colKey: col.key, value: parseForColumn(col, '', r) });
         }
       }
       applyEdits(edits);
@@ -1869,7 +1872,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         });
       }
     },
-    [colAt, rows, cellEditable, cellApplicable, transferValue, parseForColumn, applyEdits, colKeys, settleMovedRequired],
+    [colAt, rows, cellEditable, cellApplicable, transferValue, isRequired, parseForColumn, applyEdits, colKeys, settleMovedRequired],
   );
 
   const onMoveBorderDown = useCallback(

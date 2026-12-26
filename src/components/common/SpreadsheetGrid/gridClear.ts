@@ -4,7 +4,7 @@
  * and testable on its own, and so the grid component - which sits at its size
  * ratchet - only has to apply the result.
  *
- * A REQUIRED cell (its column has no value for an empty cell) is never blanked
+ * A REQUIRED cell ({@link GridColumn.required}) is never blanked
  * on a stored row: the record still holds the reading, so an empty cell would
  * hide it from the reader while totals, the map and Undo go on using it (#918).
  * One such cell opens the replacement editor instead (`beginEdit`); in a range
@@ -48,8 +48,9 @@ export interface ClearPlanInput<Row> {
   cellEditable: (row: number, col: GridColumn<Row>) => boolean;
   /** Does the column apply to the row at all (a locked cell still does). */
   cellApplicable: (row: number, col: GridColumn<Row>) => boolean;
-  /** Route through the column's coercion: a required column yields `undefined`
-   *  (NEVER write 0), nullable yields null, text its empty. */
+  /** The cell must have a value ({@link GridColumn.required}). */
+  isRequired: (row: number, col: GridColumn<Row>) => boolean;
+  /** Route through the column's coercion: nullable yields null, text its empty. */
   parseForColumn: (col: GridColumn<Row>, raw: string, row: number) => unknown;
   /** The cell's current value, to tell a real clear from a no-op one. */
   valueAt: (row: number, col: GridColumn<Row>) => unknown;
@@ -58,7 +59,7 @@ export interface ClearPlanInput<Row> {
 }
 
 export function planClear<Row>(opts: ClearPlanInput<Row>): ClearPlan {
-  const { rect, colAt, cellEditable, cellApplicable, parseForColumn, valueAt, isDraft } = opts;
+  const { rect, colAt, cellEditable, cellApplicable, isRequired, parseForColumn, valueAt, isDraft } = opts;
   const plan: ClearPlan = { edits: [], dropped: [], kept: [], passedOver: [] };
   const range = rect.c1 > rect.c0;
   let writable = false;
@@ -69,19 +70,19 @@ export function planClear<Row>(opts: ClearPlanInput<Row>): ClearPlan {
       const editable = cellEditable(r, col);
       writable ||= editable;
       const current = valueAt(r, col);
-      const value = parseForColumn(col, '', r);
-      if (value === undefined) {
+      if (isRequired(r, col)) {
         if (isBlank(current)) continue;
         if (!isDraft(r)) plan.kept.push({ row: r, colKey: col.key });
         else if (editable) plan.dropped.push({ row: r, colKey: col.key });
         continue;
       }
+      const value = parseForColumn(col, '', r);
       // Writing back what the cell already holds is not an edit. It cost more
       // than an idle undo entry: the optional columns all parse '' to a real
       // value (comment -> null, kind -> 'Normal'), so Delete anywhere on a
       // host's trailing blank row - or a column-wide clear that reached it -
       // handed that host an edit and grew the table by one empty row.
-      if (!editable || Object.is(value, current) || (isBlank(value) && isBlank(current))) continue;
+      if (!editable || value === undefined || Object.is(value, current) || (isBlank(value) && isBlank(current))) continue;
       if (range && col.keepInRangeClear && !isDraft(r)) plan.passedOver.push({ row: r, colKey: col.key });
       else plan.edits.push({ row: r, colKey: col.key, value });
     }

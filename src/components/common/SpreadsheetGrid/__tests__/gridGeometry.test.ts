@@ -6,6 +6,7 @@ import {
   rectIsSingleCell,
   columnOffsets,
   arrowTarget,
+  cellRuns,
   tabTarget,
   placePaste,
   fillTargets,
@@ -283,5 +284,23 @@ describe('reconcileSelection', () => {
 
   it('clamps to row 0 when every row is gone', () => {
     expect(reconcileSelection(sel(4, 'a'), 0, ['a']).active.row).toBe(0);
+  });
+});
+
+describe('cellRuns', () => {
+  const colIndexOf = (key: string) => ['len', 'az', 'left', 'comment'].indexOf(key);
+  const at = (row: number, colKey: string) => ({ row, colKey });
+
+  it('joins neighbours of a row, keeps gaps and rows apart', () => {
+    const cells = [at(1, 'az'), at(1, 'len'), at(1, 'comment'), at(2, 'len')];
+    expect(cellRuns(cells, colIndexOf, 0, 9)).toEqual([
+      { r0: 1, r1: 1, c0: 0, c1: 1 },
+      { r0: 1, r1: 1, c0: 3, c1: 3 },
+      { r0: 2, r1: 2, c0: 0, c1: 0 },
+    ]);
+  });
+
+  it('leaves out rows off screen and hidden columns', () => {
+    expect(cellRuns([at(1, 'len'), at(5, 'len'), at(3, 'gone')], colIndexOf, 2, 4)).toEqual([]);
   });
 });
