@@ -1,4 +1,3 @@
-import { editNeedsOwnerPrompt } from '../../Dialogs/ShownIdentityPrompt';
 /**
  * Column logic for the Data workspace (values, display text, edit locks, parse).
  *
@@ -412,8 +411,6 @@ function lockReasonFor(meta: DataColumnMeta, logic: Logic, row: DataEntityRow, c
   if (!appliesTo(meta, row)) return 'na';
   if (!meta.editable || !logic.coerce) return 'computed';
   if (ctx.editingBlocked) return 'blocked';
-  // Shared identities must go through Survey's owner confirmation.
-  if (row.kind === 'station' && editNeedsOwnerPrompt(ctx.data.stationShown?.get(row.g))) return 'blocked';
   if (logic.frozenLocks && FROZEN_LOCKED.has(meta.key) && row.kind === 'shot' && isShotFrozen(ctx, row)) return 'frozen';
   return null;
 }

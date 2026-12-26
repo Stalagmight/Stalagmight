@@ -6,6 +6,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDataWorkspaceStore } from '../store';
+import { confirmSharedEdits } from '../confirmSharedEdits';
 import { buildEditCommands } from '../model/edits';
 import { planReplace, type ReplacePlan, type ReplaceSpec } from '../model/replace';
 import { useProjectStore } from '../../../store/projectStore';
@@ -100,6 +101,8 @@ export function useReplace(view: DataView, model: DataModel, nav: FindNavigation
       if (editPlan.commands.length === 0) return { outcome, skipReason };
       setBusy(true);
       try {
+        const confirmation = confirmSharedEdits(editPlan, ctx);
+        if (confirmation && (!(await confirmation) || isEditingBlockedNow())) return null;
         const result = await useProjectStore.getState().executeBatch(editPlan.commands);
         if (!result.success) {
           toast(t('dataToolbar.replace.failed', { error: result.error ?? '' }), 'error');

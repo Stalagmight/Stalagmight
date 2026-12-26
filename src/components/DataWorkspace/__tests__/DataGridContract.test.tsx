@@ -163,7 +163,8 @@ describe("station link chips span the shot-only columns", () => {
     expect(part.getByTestId('data-chip-misclosure-st-1-4-7')).toHaveTextContent('Δ 0.7 m · 1.3 %');
     expect(renderSpan('st:1:0').getByTestId('data-chip-zero-st-1-0')).toHaveTextContent('Zero datum');
     const branch = renderSpan('st:2:0').getByTestId('data-chip-branch-st-2-0-1-2');
-    expect(branch).toHaveTextContent('Continues from Main:2');
+    expect(branch).toHaveTextContent('Shared with Main:2');
+    expect(branch.style.getPropertyValue('--o')).toBe(makeData().lines.find((l) => l.id === 1)?.color);
     expect(within(branch).getByText('Main:2')).toHaveClass('font-semibold');
   });
 
@@ -182,7 +183,7 @@ describe("station link chips span the shot-only columns", () => {
     useDataWorkspaceStore.setState({ search: { ...useDataWorkspaceStore.getState().search, open: true, query: 'branch b:0' } });
     render(<DataWorkspace />);
     const chip = renderSpan('st:1:2').getByTestId('data-chip-merge-st-1-2-2-0');
-    expect(chip).toHaveClass('dw-match-outline', 'dw-match-outline-current');
+    expect(chip.querySelector('.sh-pill')).toHaveClass('dw-match-outline', 'dw-match-outline-current');
     expect(renderSpan('st:1:4').getByTestId('data-chip-closure-st-1-4-7-3-3')).not.toHaveClass('dw-match-outline');
   });
 

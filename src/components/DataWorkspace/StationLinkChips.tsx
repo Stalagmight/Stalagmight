@@ -1,5 +1,5 @@
 /**
- * A station's links as chips (zero datum, "Continues from", merges, closures
+ * A station's links as chips (zero datum, "Shared with", merges, closures
  * with their misclosure), laid out by LinkChipRow (whole chips, then "+N").
  * The grid draws them across the station row's shot-only cells, which a
  * station has no value in (`spanCells`). The partner's "<label>:<index>" is
@@ -60,7 +60,6 @@ function itemTitle(item: LinkItem, ctx: DataModelCtx, t: TFunction): string {
     case 'zero':
       return t('dataWorkspace.links.zeroDatumTitle');
     case 'branch':
-      return t('dataWorkspace.links.continuesFromTitle', { name });
     case 'merge':
       return t('dataWorkspace.links.mergeTitle', { name });
     case 'closure': {
@@ -132,14 +131,16 @@ export function StationLinkChips({
       };
     }
     const target = item.target;
+    const shared = item.kind === 'branch' || item.kind === 'merge';
+    const color = ctx.linesById.get(target.line_id)?.color ?? chipColor(item);
     return {
       key: item.key,
       label,
       node: (
         <button
           type="button"
-          className={cls}
-          style={chipStyle(chipColor(item))}
+          className={shared ? 'inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap text-xs text-text-secondary' : cls}
+          style={chipStyle(color)}
           title={title}
           onMouseDown={stop}
           onClick={(e) => {
@@ -148,9 +149,17 @@ export function StationLinkChips({
           }}
           data-testid={testId}
         >
-          <span className="truncate">
-            <LinkText item={item} />
-          </span>
+          {shared ? (
+            <>
+              {item.before}
+              <span className={cls}>
+                <span className="truncate font-semibold">{item.name}</span>
+              </span>
+              {item.after}
+            </>
+          ) : (
+            <span className="truncate"><LinkText item={item} /></span>
+          )}
           {item.misclosure && (
             <>
               <span className="shrink-0 opacity-60" aria-hidden="true">
@@ -158,6 +167,7 @@ export function StationLinkChips({
               </span>
               <span
                 className="shrink-0 tabular-nums"
+                style={{ color: chipColor(item) }}
                 data-testid={`data-chip-misclosure-${part}-${testIdPart(item.closure?.closureId ?? '')}`}
               >
                 {item.misclosure}

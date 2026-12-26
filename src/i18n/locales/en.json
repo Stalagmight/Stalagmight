@@ -2382,10 +2382,10 @@
     },
     "links": {
       "zeroDatum": "Zero datum",
-      "continuesFrom": "Continues from {{name}}",
+      "sharedWith": "Shared with {{name}}",
       "closesTo": "Closes to {{name}}",
       "joins": "Joins {{name}}",
-      "mergeTitle": "Merged with {{name}} - click to go there",
+      "mergeTitle": "Same physical station. Name and comment edits update all appearances. Click to jump to {{name}}.",
       "closureTitle": "Loop closure to {{name}} - click to go there",
       "continuesFromTitle": "This line starts at {{name}} - click to go there",
       "joinsTitle": "This line ends at {{name}} - click to go there",

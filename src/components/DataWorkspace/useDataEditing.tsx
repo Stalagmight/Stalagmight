@@ -26,6 +26,8 @@ import type { CreditColumnKey } from '../SingleSystemView/dataTableCreditColumns
 import { usePasteReportToast } from '../SingleSystemView/usePasteReportToast';
 import type { DataModel } from './DataModelContext';
 import type { DataCellEdit, DataColumnKey, DataEditPlan, DataRow, DataView, ShotRow } from './types';
+import { confirmSharedEdits } from './confirmSharedEdits';
+import { isEditingBlockedNow } from '../../hooks/useEditingBlocked';
 import { buildEditCommands } from './model/edits';
 import { shotKindOf } from './model/columns';
 import { isEntityRow } from './model/rows';
@@ -72,11 +74,13 @@ export function useDataEditing(model: DataModel | null, view: DataView | null): 
   );
 
   const run = useCallback(
-    (edits: DataCellEdit[], single: boolean) => {
+    async (edits: DataCellEdit[], single: boolean) => {
       if (!model || model.ctx.editingBlocked || edits.length === 0) return;
       const plan = buildEditCommands(edits, model.ctx);
       reportSkipped(plan);
       if (plan.commands.length === 0) return;
+      const confirmation = confirmSharedEdits(plan, model.ctx);
+      if (confirmation && (!(await confirmation) || isEditingBlockedNow())) return;
       setSource('data-table');
       const store = useProjectStore.getState();
       const only = single && plan.commands.length === 1 ? plan.commands[0]! : null;

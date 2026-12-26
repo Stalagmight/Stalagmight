@@ -28,8 +28,8 @@ const search = (query: string, patch: Partial<SearchState> = {}): SearchState =>
 describe('stationLinkItems', () => {
   it('lists zero datum, merges, branch start and closures with their misclosure', () => {
     expect(text('st:1:0')).toBe('Zero datum');
-    expect(text('st:1:2')).toBe('⇄ Branch B:0');
-    expect(text('st:2:0')).toBe('Continues from Main:2');
+    expect(text('st:1:2')).toBe('Shared with Branch B:0');
+    expect(text('st:2:0')).toBe('Shared with Main:2');
     expect(text('st:1:4')).toBe('Closes to Downstre…sump 1A:3 · Δ 0.70 m · 1.3 %');
     expect(text('st:1:3')).toBe('');
   });
@@ -41,7 +41,7 @@ describe('stationLinkItems', () => {
     const [zero] = stationLinkItems(ctx, station('st:1:0'));
     expect(zero).toMatchObject({ kind: 'zero', name: null, target: null });
     const [branch] = stationLinkItems(ctx, station('st:2:0'));
-    expect(branch).toMatchObject({ before: 'Continues from ', name: 'Main:2' });
+    expect(branch).toMatchObject({ before: 'Shared with ', name: 'Main:2' });
   });
 
   it('maps match ranges in the search text to the chips they fall in', () => {
@@ -70,7 +70,7 @@ describe('find in the links (ROW_LINKS_KEY)', () => {
 
   it('finds a station by its links, never editable, under the visible / all scopes', () => {
     const v = buildDataView(rows, COLUMNS, ctx, viewState({ search: search('branch b:0') }));
-    expect(linkMatches(v)).toEqual([['st:1:2', 2, 12]]);
+    expect(linkMatches(v)).toEqual([['st:1:2', 12, 22]]);
     expect(v.matches.find((m) => m.colKey === ROW_LINKS_KEY)!.lockReason).toBe('computed');
     expect(v.revealedColumns.size).toBe(0);
     expect(linkMatches(buildDataView(rows, COLUMNS, ctx, viewState({ search: search('branch b:0', { columnScope: 'all' }) })))).toHaveLength(1);

@@ -80,7 +80,7 @@ export function DataLineHeader({
           <button
             type="button"
             className="dw-chip sh-pill inline-flex min-w-0 items-center rounded-full px-2 py-0.5 text-xs leading-none text-text-primary"
-            style={{ '--o': 'var(--sh-line)' } as CSSProperties}
+            style={{ '--o': ctx.linesById.get(parent.line_id)?.color ?? 'var(--sh-line)' } as CSSProperties}
             title={t('dataWorkspace.links.continuesFromTitle', { name: parentName })}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {

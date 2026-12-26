@@ -54,8 +54,8 @@ export function stationLinkItems(ctx: DataModelCtx, row: StationRow): readonly L
     items.push({ ...base, key: 'zd', kind: 'zero', before: tr(ctx, 'dataWorkspace.links.zeroDatum', 'Zero datum'), name: null, target: null });
   }
   const from = links.branchFrom;
+  const [before, after] = proseAround(ctx, 'dataWorkspace.links.sharedWith', 'Shared with {{name}}');
   if (from) {
-    const [before, after] = proseAround(ctx, 'dataWorkspace.links.continuesFrom', 'Continues from {{name}}');
     items.push({
       ...base,
       key: 'from',
@@ -72,7 +72,8 @@ export function stationLinkItems(ctx: DataModelCtx, row: StationRow): readonly L
       ...base,
       key: `m-${m.line_id}-${m.station_index}`,
       kind: 'merge',
-      before: '⇄ ',
+      before,
+      after,
       name: stationName(ctx, m.line_id, m.station_index),
       target: m,
     });
