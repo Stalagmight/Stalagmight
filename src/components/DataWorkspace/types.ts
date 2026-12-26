@@ -116,6 +116,8 @@ export interface DataColumnMeta {
   valueType: DataValueType;
   align: 'left' | 'right' | 'center';
   width: number;
+  /** The default width in a narrow table, when it differs (`fitMeasurements`). */
+  compactWidth?: number;
   /** Can a user ever edit this column (some row kind, some state)? */
   editable: boolean;
   sortable: boolean;

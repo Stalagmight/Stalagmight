@@ -21,7 +21,7 @@ import {
   type CellMarks,
   type GridExtraMenuItem,
   type GridScrollRequest,
-  ROW_HEIGHT, EDIT_HELD,
+  HEADER_HEIGHT, ROW_HEIGHT, EDIT_HELD,
 } from './types';
 import { parseLocaleNumber, parseTSV, serializeRangeToTSV } from './gridClipboard';
 import {
@@ -34,7 +34,7 @@ import {
 import { DEFAULT_GRID_LABELS, type GridLabels } from './gridLabels';
 import { GridContextMenu } from './GridContextMenu';
 import { GridHeaderRow } from './GridHeaderRow';
-import { activateCellIn, directTypedValue, openEditorIn } from './gridActivate';
+import { activateCellIn, directTypedValue, openEditorIn, whenDrawn } from './gridActivate';
 import { measureColumnWidth, fillExtent } from './gridAutoFit';
 import { planClear } from './gridClear';
 import { NOT_APPLICABLE, columnApplies, groupFlagCache } from './gridApplicable';
@@ -54,13 +54,13 @@ import {
   isInRect,
   placePaste,
   reconcileSelection,
+  revealOffset,
   rectIsSingleCell,
   selectionRect,
   tabTargetWhere,
   type Rect,
 } from './gridGeometry';
 
-const HEADER_HEIGHT = 33;
 const EDGE_SCROLL_ZONE = 26;
 const GUTTER_WIDTH = 48; // frozen row-number gutter on the left
 
@@ -470,6 +470,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     estimateSize: () => ROW_HEIGHT,
     overscan: 8,
     scrollMargin: HEADER_HEIGHT,
+    scrollPaddingStart: HEADER_HEIGHT, // the sticky header covers the view's top: scroll a row clear of it
   });
 
   // --- Derived rectangle ----------------------------------------------------
@@ -646,13 +647,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       const left = offsets[colIdx];
       const right = offsets[colIdx + 1];
       if (left === undefined || right === undefined) return;
-      if (gutterWidth + right > el.scrollLeft + el.clientWidth) {
-        el.scrollLeft = gutterWidth + right - el.clientWidth;
-      }
-      // Left check last: a column wider than the viewport shows its left edge.
-      if (left < el.scrollLeft) {
-        el.scrollLeft = left;
-      }
+      el.scrollLeft = revealOffset(el.scrollLeft, el.clientWidth - gutterWidth, left, right);
     },
     [offsets, gutterWidth],
   );
@@ -724,27 +719,43 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     [rowCount, colCount, colAt, rows, cellApplicable],
   );
 
+  // An edit never starts out of sight: the active cell stays behind when the
+  // user scrolls away, and the next key would write into it unseen.
+  const revealCell = useCallback(
+    (rowIdx: number, colIdx: number) => {
+      virtualizer.scrollToIndex(rowIdx, { align: 'auto' });
+      scrollColIntoView(colIdx);
+    },
+    [virtualizer, scrollColIntoView],
+  );
   const activateCell = useCallback(
     (rowIdx: number, colIdx: number, dir: 1 | -1): boolean => {
       const col = colAt(colIdx);
-      return activateCellIn(col, rows[rowIdx], rowIdx, dir, col ? cellEditable(rowIdx, col) : false);
+      const done = activateCellIn(col, rows[rowIdx], rowIdx, dir, col ? cellEditable(rowIdx, col) : false);
+      if (done) revealCell(rowIdx, colIdx);
+      return done;
     },
-    [colAt, rows, cellEditable],
+    [colAt, rows, cellEditable, revealCell],
   );
   const openCellEditor = useCallback(
     (rowIdx: number, colIdx: number, seed: string): boolean => {
       const col = colAt(colIdx);
-      return openEditorIn(col, rows[rowIdx], rowIdx, seed, col ? cellEditable(rowIdx, col) : false);
+      if (!col?.openEditor || !cellEditable(rowIdx, col)) return false;
+      revealCell(rowIdx, colIdx);
+      const open = () => openEditorIn(col, rows[rowIdx], rowIdx, seed, true);
+      whenDrawn(scrollRef.current, `[data-testid="${testIdPrefix}-cell-${rowIdx}-${col.key}"]`, open);
+      return true;
     },
-    [colAt, rows, cellEditable],
+    [colAt, rows, cellEditable, revealCell, testIdPrefix],
   );
 
   // --- Editing --------------------------------------------------------------
   const beginEdit = useCallback(
     (rowIdx: number, colIdx: number, seed: string | null) => {
+      const col = colAt(colIdx);
+      if (col && cellEditable(rowIdx, col)) revealCell(rowIdx, colIdx);
       // A popover-edited cell opens the host's editor from every way in.
       if (openCellEditor(rowIdx, colIdx, seed ?? '')) return;
-      const col = colAt(colIdx);
       // `noInlineEdit` blocks every way in (double-click, F2, type-to-edit)
       // without touching cellEditable, so paste/fill/clear still write it.
       if (col && !cellEditable(rowIdx, col)) onLockedEdit?.();
@@ -763,7 +774,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       suppressBlurCommitRef.current = false; // a stale flag must not eat this session's blur-commit
       setEditing({ row: rowIdx, colKey: col.key, draft: seed ?? initial, initial });
     },
-    [colAt, cellEditable, rows, locale, isMissing, openCellEditor, onLockedEdit],
+    [colAt, cellEditable, rows, locale, isMissing, openCellEditor, onLockedEdit, revealCell],
   );
 
   // Commit the editor's draft. Side effects run OUTSIDE setEditing (a state
@@ -1235,8 +1246,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       rect, colAt, cellEditable, parseForColumn, missKey, missingCells,
       valueAt: (r, col) => { const data = rows[r]; return data === undefined ? undefined : col.getValue(data, r); },
     });
-    if (recordPolicy && missing.length) recordPolicy.required();
-    else if (missing.length || restored.length) {
+    if (!recordPolicy && (missing.length || restored.length)) {
       setMissingCells((prev) => {
         const next = new Set(prev);
         for (const k of missing) next.add(k);
@@ -1246,6 +1256,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     }
     if (onClearMissing) for (const c of cleared) onClearMissing(c.row, c.colKey);
     applyEdits(edits);
+    // Last, so what was cleared does not read as having put it right.
+    if (recordPolicy && missing.length) recordPolicy.required();
   }, [recordPolicy, rect, colAt, cellEditable, parseForColumn, rows, applyEdits, missKey, missingCells, onClearMissing]);
 
   // --- Keyboard -------------------------------------------------------------
@@ -1405,6 +1417,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         if (ctrl || e.altKey || !PRINTABLE.test(e.key) || e.nativeEvent.isComposing) return;
         const col = colAt(colIdx);
         if (!col || !cellEditable(row, col)) return void (col && onLockedEdit?.());
+        revealCell(row, colIdx);
         // Consumed by the grid, so it must not ALSO fire a host shortcut bound
         // to that character (a reserved `?` overlay), as Delete / Ctrl+A do.
         if (col.openEditor) {
@@ -1511,7 +1524,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       colIndexOf, moveFocusTo, dataEdgeTarget, beginEdit, commitEdit, cancelEdit,
       doCopy, doCut, schedulePasteFallback, doFill, doClear, onDeleteRows, deleteRowsCollapsing, colAt, cellEditable,
       rect, selection.active, onActiveCellChange, virtualizer, scrollColIntoView, copiedRect, cutRect, openCellEditor,
-      onLockedEdit,
+      onLockedEdit, revealCell,
     ],
   );
 

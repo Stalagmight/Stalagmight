@@ -72,6 +72,22 @@ edit. Choose **Back to edit** to keep it and return to the prompt.
 - Edit a cell as in the data table of the Survey view. **Delete** clears the
   selected cells.
 
+## Fitting the window
+
+- In a narrow table, such as beside the map, **Len**, **Az**, **Depth In** and
+  **Depth Out** take less room so that all four stay in view. In the smallest
+  window the first three do. A heading or a reading is never cut for it, and a
+  column you have resized keeps your width.
+- When the columns are wider than the table, a scroll bar under the rows moves
+  them sideways. **End** goes to the last column (**Comment**, unless you moved
+  it) and **Home** back to the first.
+- Data opens on the first shot's length. When you leave and come back, you are
+  on the same cell, with the table scrolled as you left it.
+- What the table could not do, such as a paste it refused, is said in a row
+  above the counts, and goes away after a few seconds or when you close it.
+  Counts and selection totals stay readable below it, on two lines when they
+  need them.
+
 ## Finding and changing data
 
 - **Find** and **Replace** search the table. Replace one match at a time or all

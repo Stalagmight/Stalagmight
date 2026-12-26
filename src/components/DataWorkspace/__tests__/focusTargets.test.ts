@@ -6,10 +6,11 @@
 import { describe, expect, it } from 'vitest';
 import { buildDataRows } from '../model/rows';
 import { focusTargetKey, initialActiveCell } from '../DataGrid';
+import { columnsInView } from '../gridView';
 import { DATA_COLUMNS, DATA_DEFAULT_HIDDEN } from '../columnsMeta';
 import { rowKeyForSelection } from '../useDataNavigation';
 import type { DataModel } from '../DataModelContext';
-import type { DataRow, DataView } from '../types';
+import type { DataColumnKey, DataRow, DataView } from '../types';
 import { makeCtx } from './dataFixtures';
 
 const ctx = makeCtx();
@@ -55,31 +56,57 @@ describe('rowKeyForSelection (line)', () => {
 });
 
 describe('initialActiveCell', () => {
-  it('starts on the first entity row, in the first shown column that applies to it', () => {
-    const start = initialActiveCell(all, DATA_COLUMNS, DATA_DEFAULT_HIDDEN);
-    expect(start).not.toBeNull();
-    const row = all[start!.row]!;
-    expect(row.kind).toBe('station');
-    // A station row skips the shot-only Length and lands on the first shown
-    // column that applies to it: Comment (Depth is hidden by default), never
-    // a blank cell.
-    expect(start!.colKey).toBe('comment');
-    // With Depth shown, Depth.
-    expect(initialActiveCell(all, DATA_COLUMNS, DATA_DEFAULT_HIDDEN.filter((k) => k !== 'depth'))!.colKey).toBe('depth');
+  const shown = DATA_COLUMNS.filter((c) => !DATA_DEFAULT_HIDDEN.includes(c.key));
+  const columns = (...keys: DataColumnKey[]) => keys.map((k) => DATA_COLUMNS.find((c) => c.key === k)!);
+  const kindAt = (start: ReturnType<typeof initialActiveCell>, rows: readonly DataRow[] = all) => rows[start!.row]!.kind;
+
+  it('starts on the first shot, in the leading column: Length, not the distant Comment', () => {
+    const start = initialActiveCell(all, shown);
+    expect(start).toEqual({ row: 2, colKey: 'length' });
+    expect(kindAt(start)).toBe('shot');
   });
 
-  it('a shots-only view starts on Length', () => {
-    const shots = all.filter((r) => r.kind === 'shot');
-    expect(initialActiveCell(shots, DATA_COLUMNS, DATA_DEFAULT_HIDDEN)?.colKey).toBe('length');
+  it('keeps the first station when Name leads', () => {
+    const start = initialActiveCell(all, columns('name', 'length', 'comment'));
+    expect(start).toEqual({ row: 1, colKey: 'name' });
+    expect(kindAt(start)).toBe('station');
   });
 
-  it('no shown column applies to the first row: the first shot instead, never a blank cell', () => {
-    const start = initialActiveCell(all, DATA_COLUMNS, [...DATA_DEFAULT_HIDDEN, 'comment']);
-    expect(all[start!.row]!.kind).toBe('shot');
-    expect(start!.colKey).toBe('length');
+  it('a column that applies to both starts on the first station', () => {
+    expect(initialActiveCell(all, columns('comment', 'length'))).toEqual({ row: 1, colKey: 'comment' });
+  });
+
+  it('stations only, with Comment out of view: the first cell, blank and in view', () => {
+    const stations = all.filter((r) => r.kind === 'station');
+    expect(initialActiveCell(stations, columns('length', 'azimuth'))).toEqual({ row: 0, colKey: 'length' });
+    // In view, Comment is the one that takes a value.
+    expect(initialActiveCell(stations, columns('length', 'azimuth', 'comment'))).toEqual({ row: 0, colKey: 'comment' });
+  });
+
+  it('looks no further than the first page: never a scroll past the stations to a shot below', () => {
+    const sorted = [...all.filter((r) => r.kind === 'station'), ...all.filter((r) => r.kind === 'shot')];
+    expect(initialActiveCell(sorted, columns('length', 'comment'), 4)).toEqual({ row: 0, colKey: 'comment' });
+    expect(initialActiveCell(sorted, columns('length'), 4)).toEqual({ row: 0, colKey: 'length' });
   });
 
   it('null when there is no entity row', () => {
-    expect(initialActiveCell(all.filter((r) => r.kind === 'line'), DATA_COLUMNS, [])).toBeNull();
+    expect(initialActiveCell(all.filter((r) => r.kind === 'line'), DATA_COLUMNS)).toBeNull();
+  });
+});
+
+describe('columnsInView', () => {
+  const columns = [{ key: 'a', w: 92 }, { key: 'b', w: 63 }, { key: 'c', w: 100 }, { key: 'd', w: 280 }];
+  const inView = (room: number, left: number) => columnsInView(columns, (c) => c.w, room, left).map((c) => c.key);
+
+  it('is the columns whole on screen, with the grid scrolled to a position', () => {
+    expect(inView(Infinity, 0)).toEqual(['a', 'b', 'c', 'd']);
+    expect(inView(255, 0)).toEqual(['a', 'b', 'c']);
+    expect(inView(254, 0)).toEqual(['a', 'b']);
+    expect(inView(300, 92)).toEqual(['b', 'c']);
+    expect(inView(300, 93)).toEqual(['c']);
+  });
+
+  it('is the first column when none fits', () => {
+    expect(inView(50, 0)).toEqual(['a']);
   });
 });

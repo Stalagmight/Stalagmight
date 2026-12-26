@@ -84,6 +84,21 @@ false, so the map column is always the same element.
   user's, and a wider window gives it back. A drag lives in local state and reaches
   the store once, on release; the keyboard writes on a 300 ms trailing debounce.
   MapLibre follows the container size itself.
+- **The table fits what it is given** (#926). Under 600 px it is compact
+  (`data-narrow`), and at any width `fitMeasurements` trims the default widths of
+  Length, Azimuth, Depth In and Depth Out, never below what their translated
+  heading, sort button and widest reading need, so the four stay whole beside the
+  row names. The room is the grid's `clientWidth`: the desktop webviews' vertical
+  scroll bar takes 8 px that Playwright's Chromium hides unless told not to. A width
+  the user dragged is never changed. `DataScrollBar` replaces the webview's own
+  horizontal bar whenever the columns overflow.
+- **The active cell is on screen** (`gridView.ts`). A first entry starts in the
+  leading column at the left edge; a return restores the cell and the scroll
+  position (`gridReturn`, per project); a resize, the map pane or the notice row
+  keeps a cell in view that was in view, and leaves one the user scrolled away from.
+  An explicit target (Find, the map, a link) wins over all of it.
+- **Below the rows**, in order: the scroll bar, the notice row (`DataNotices`), the
+  status bar. Toasts float above them (`useToastClearance`).
 - Closing the pane (or entering Data with it closed) drops a mutating tool back to
   Select (`Toolbar`), so reopening never resumes a half-done gesture.
 - Flows that need what Data does not show switch to Survey first:

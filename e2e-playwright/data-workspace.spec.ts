@@ -238,7 +238,7 @@ test.describe('Data workspace', () => {
     await page.getByTestId('data-rowtype-shots').click();
     const first = page.getByTestId(`data-cell-sh-${sump}-2-length`);
     await pasteInto(first, '10\n11');
-    await expect(page.getByTestId('toast')).toContainText('One row falls outside Sump');
+    await expect(page.getByTestId('data-notice')).toContainText('One row falls outside Sump');
     await expect(first).toHaveText('3.0');
   });
 
@@ -254,10 +254,10 @@ test.describe('Data workspace', () => {
     const before = await readings();
     const paste = (text: string) => pasteInto(cell(4), text);
     await paste('1.1\n2.2\n3.3\n4.4');
-    await expect(page.getByTestId('toast').getByText(/2 rows fall outside Main/)).toBeVisible();
+    await expect(page.getByTestId('data-notice').getByText(/2 rows fall outside Main/)).toBeVisible();
     expect(await readings()).toEqual(before);
     await paste('3.2\t80\n0\t90');
-    await expect(page.getByTestId('toast').getByText(/Length must be greater than 0/)).toBeVisible();
+    await expect(page.getByTestId('data-notice').getByText(/Length must be greater than 0/)).toBeVisible();
     expect(await readings()).toEqual(before);
     await expect(cell(4)).toHaveText('7.0');
     await paste('11\n12');
@@ -265,7 +265,7 @@ test.describe('Data workspace', () => {
     await expect(cell(5)).toHaveText('12.0');
     await cell(5).click();
     await page.keyboard.press('Delete');
-    await expect(page.getByTestId('toast').getByText(/Required readings cannot be cleared/)).toBeVisible();
+    await expect(page.getByTestId('data-notice').getByText(/Required readings cannot be cleared/)).toBeVisible();
     await expect(cell(5)).toHaveText('12.0');
     expect((await readings())[0]!.slice(-2)).toEqual([[11, 180], [12, 250]]);
     await page.keyboard.press('Control+z');
@@ -351,6 +351,9 @@ test.describe('Data workspace', () => {
     await enterData(page);
     const row = page.getByTestId(`data-row-sh-${branch}-2`);
     await expect(row).not.toContainText('Branch B');
+    // Scrolled there first: a click that has to scroll the row into view opens
+    // the menu and closes it again when that scroll's event arrives.
+    await row.click();
     await row.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Copy row name' }).or(page.getByText('Copy row name')).first().click();
     const copied = await page.evaluate(() => navigator.clipboard.readText());

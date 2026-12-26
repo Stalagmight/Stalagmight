@@ -34,6 +34,7 @@ import { createSectionsViewSlice, type SectionsViewSlice } from './sectionsViewS
 // Import tool utilities for internal use and re-export for convenience
 import { NON_INTERACTIVE_TOOLS, isNonInteractiveTool } from '../utils/toolUtils';
 import { MAX_VISIBLE_TOASTS, clampToastCapacity } from '../utils/toastCapacity';
+import { isInlineToast } from '../utils/inlineToasts';
 import { getGroupForTool } from '../utils/toolGroups';
 export { NON_INTERACTIVE_TOOLS, isNonInteractiveTool };
 
@@ -345,8 +346,9 @@ const MAX_TOTAL_TOASTS = MAX_VISIBLE_TOASTS + 4;
  * Apply the live-toast cap: mark the oldest overflow `leaving` (so it animates
  * away rather than blinking out), then trim the array to its hard ceiling.
  */
-function capToasts(next: ToastItem[], capacity: number): ToastItem[] {
-  const live = next.filter((t) => !t.leaving);
+function capToasts(next: ToastItem[], capacity: number, inlineToastKeys: readonly string[]): ToastItem[] {
+  // A toast drawn in a view's own layout takes no slot of the stack.
+  const live = next.filter((t) => !t.leaving && !isInlineToast(t, inlineToastKeys));
   const overflow = live.length - capacity;
   const evicted = overflow > 0 ? new Set(live.slice(0, overflow).map((t) => t.id)) : null;
   const marked = evicted ? next.map((t) => (evicted.has(t.id) ? { ...t, leaving: true } : t)) : next;
@@ -717,6 +719,9 @@ export interface UIStore extends SectionsViewSlice {
   toastBottomOffsets: Record<string, number>;
   registerToastBottomOffset: (owner: string, px: number) => void;
   unregisterToastBottomOffset: (owner: string) => void;
+  /** Keys whose warnings and errors a mounted view draws itself (utils/inlineToasts). */
+  inlineToastKeys: readonly string[];
+  setInlineToastKeys: (keys: readonly string[]) => void;
 
   // Snap state
   snappedStation: StationRef | null;
@@ -2226,6 +2231,7 @@ export const useUIStore = create<UIStore>((set) => ({
     // makes the age negative, which passes this test and collapses unrelated
     // repeats for as long as the skew lasts (see `ToastItem.refreshedAt`).
     const now = performance.now();
+    const { toastCapacity, inlineToastKeys } = useUIStore.getState();
     const existing = prev.find(
       (t) => t.key === key && !t.leaving && now - t.refreshedAt < TOAST_DEDUP_WINDOW_MS,
     );
@@ -2238,7 +2244,8 @@ export const useUIStore = create<UIStore>((set) => ({
         revision: existing.revision + 1,
       };
       // Move to the newest slot (end of the array = nearest the bottom edge).
-      set({ toasts: [...prev.filter((t) => t.id !== existing.id), refreshed] });
+      // Capped too: a refresh can turn a view's own warning into a floating success.
+      set({ toasts: capToasts([...prev.filter((t) => t.id !== existing.id), refreshed], toastCapacity, inlineToastKeys) });
       return;
     }
 
@@ -2251,7 +2258,7 @@ export const useUIStore = create<UIStore>((set) => ({
       revision: 0,
       leaving: false,
     };
-    set({ toasts: capToasts([...prev, pushed], useUIStore.getState().toastCapacity) });
+    set({ toasts: capToasts([...prev, pushed], toastCapacity, inlineToastKeys) });
   },
   setToastCapacity: (capacity) => {
     const clamped = clampToastCapacity(capacity);
@@ -2259,7 +2266,7 @@ export const useUIStore = create<UIStore>((set) => ({
     if (state.toastCapacity === clamped) return;
     // Evict on the way down as well as on push: a toast the window no longer has
     // room for must not linger invisibly with its timer still running.
-    set({ toastCapacity: clamped, toasts: capToasts(state.toasts, clamped) });
+    set({ toastCapacity: clamped, toasts: capToasts(state.toasts, clamped, state.inlineToastKeys) });
   },
   dismissToast: (id) =>
     set((s) => ({ toasts: s.toasts.map((t) => (t.id === id ? { ...t, leaving: true } : t)) })),
@@ -2281,6 +2288,10 @@ export const useUIStore = create<UIStore>((set) => ({
       delete next[owner];
       return { toastBottomOffsets: next };
     }),
+  inlineToastKeys: [],
+  // Leaving the view hands its warnings to the stack, within the stack's cap.
+  setInlineToastKeys: (inlineToastKeys) =>
+    set((s) => ({ inlineToastKeys, toasts: capToasts(s.toasts, s.toastCapacity, inlineToastKeys) })),
 
   // Snap state
   snappedStation: null,

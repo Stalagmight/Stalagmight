@@ -8,15 +8,17 @@
  *  - `selectedRow` reacts when the number CHANGES (minimum scroll, active
  *    column kept), so it can't fight the grid's own navigation.
  *  - `scrollTo` reacts to a new `nonce` (so the same target can be re-fired),
- *    can name a column and centre the row, and makes that one cell the whole
- *    selection. It moves DOM focus to the grid only when nothing else is
- *    typing: `focus: true` forces it, `false` never, and by default only when
- *    focus is already in the grid or on <body> - a host find box keeps focus.
+ *    can name a column, centre the row or start from a scroll position the
+ *    host remembered, and makes that one cell the whole selection. It moves
+ *    DOM focus to the grid only when nothing else is typing: `focus: true`
+ *    forces it, `false` never, and by default only when focus is already in
+ *    the grid or on <body> - a host find box keeps focus.
  *
  * Out-of-range rows are ignored (a `scrollTo` nonce is still consumed).
  */
 import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react';
-import type { GridScrollRequest, GridSelection } from './types';
+import { HEADER_HEIGHT, ROW_HEIGHT, type GridScrollRequest, type GridSelection } from './types';
+import { revealOffset } from './gridGeometry';
 
 export interface GridScrollRequestDeps {
   selectedRow: number | null | undefined;
@@ -74,9 +76,20 @@ export function useGridScrollRequests(deps: GridScrollRequestDeps): void {
     clearRowIntent();
     const cell = { row, colKey };
     setSelection({ anchor: cell, focus: cell, active: cell });
-    scrollRowIntoView(row, scrollTo.align === 'center' ? 'center' : 'auto');
-    if (named) scrollColIntoView(colIndexOf(colKey));
     const el = scrollRef.current;
+    const { align = 'auto', position } = scrollTo;
+    if (el && position) {
+      el.scrollLeft = position.left;
+      if (position.top !== undefined) el.scrollTop = position.top;
+    }
+    if (align !== 'none') {
+      // The virtualizer learns of the new `scrollTop` from the scroll event, too
+      // late for its own "is the row in view": ask the scroller itself.
+      if (el && position?.top !== undefined && align === 'auto') {
+        el.scrollTop = revealOffset(el.scrollTop, el.clientHeight - HEADER_HEIGHT, row * ROW_HEIGHT, (row + 1) * ROW_HEIGHT);
+      } else scrollRowIntoView(row, align);
+      if (named) scrollColIntoView(colIndexOf(colKey));
+    }
     if (!el) return;
     const ae = document.activeElement;
     const focus = scrollTo.focus ?? (!ae || ae === document.body || el.contains(ae));

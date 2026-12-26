@@ -79,6 +79,9 @@ export function useDataEditing(model: DataModel | null, view: DataView | null): 
       const plan = buildEditCommands(edits, model.ctx);
       reportSkipped(plan);
       if (plan.commands.length === 0) return;
+      // An earlier refusal is over: this edit goes through. What the grid could
+      // not do of this very edit, it says after this call.
+      useUIStore.getState().dismissToastsByKey(TOAST_KEYS.DATA_RECORD_WARNING);
       const confirmation = confirmSharedEdits(plan, model.ctx);
       const commit = () => {
         setSource('data-table');
