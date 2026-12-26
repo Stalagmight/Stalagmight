@@ -998,7 +998,7 @@
           "presetDays": "{{service}} allows tiles to be kept for up to {{days}} days. You can keep them for less.",
           "presetHeaders": "{{service}} tiles are kept only until each tile's response says it expires, which can be sooner than the days below. You can keep tiles for less.",
           "lifetime": "Right now {{service}} lets each tile stay up to {{duration}}.",
-          "lifetimeCapped": "Right now {{service}} lets each tile stay up to {{duration}}. The days below are sooner, so tiles stay that long.",
+          "lifetimeCapped": "Right now {{service}} lets each tile stay up to {{duration}}. Your limit below is shorter, so tiles stay at most {{limit}}.",
           "endpoint": "Keep tiles for no longer than the provider's terms allow. A tile its response says not to store is never stored. One older than its response allows is checked with the provider before it is shown again, or shown as it is while offline.",
           "terms": "{{service}} terms",
           "days": {

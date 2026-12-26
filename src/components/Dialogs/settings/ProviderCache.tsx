@@ -152,7 +152,11 @@ export function ProviderCache({
     const duration = formatTileLifetime(held.lifetimeSecs);
     const days = entry ? providerCacheDays(entry, limit, globalDays) : null;
     return days !== null && held.lifetimeSecs > days * 86_400
-      ? t('settings.map.providers.cache.lifetimeCapped', { service, duration })
+      ? t('settings.map.providers.cache.lifetimeCapped', {
+          service,
+          duration,
+          limit: formatTileLifetime(days * 86_400),
+        })
       : t('settings.map.providers.cache.lifetime', { service, duration });
   })();
 

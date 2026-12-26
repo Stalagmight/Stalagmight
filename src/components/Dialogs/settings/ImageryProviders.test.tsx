@@ -336,12 +336,12 @@ describe('ImageryProviders', () => {
     );
   });
 
-  it('says the days decide when they are sooner than the provider allows', async () => {
+  it('says the limit decides when it is shorter than the provider allows', async () => {
     const tomtom = { ...PRESETS[0]!.template, id: 'custom-0a1b2c3d', api_key: '<your_api_key_here>', cache_ttl_days: 7 };
     stats = { total_tiles: 6n, total_bytes: 6n, providers: { 'custom-0a1b2c3d@1234abcd': held(6n, 6n, 7_776_000, 10) } };
     renderProviders({ custom_providers: [tomtom], satellite_provider: tomtom.id });
     expect(await screen.findByTestId('map-provider-cache-lifetime')).toHaveTextContent(
-      'Right now TomTom lets each tile stay up to 90 days. The days below are sooner, so tiles stay that long.',
+      'Right now TomTom lets each tile stay up to 90 days. Your limit below is shorter, so tiles stay at most 7 days.',
     );
   });
 
