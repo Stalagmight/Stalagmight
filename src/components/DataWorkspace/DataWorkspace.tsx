@@ -232,6 +232,7 @@ export function DataWorkspace() {
             <div
               className="flex h-full w-full min-w-0 flex-col bg-panel"
               data-testid="data-workspace"
+              data-narrow={narrow || undefined}
               data-editing-blocked={editingBlocked ? 'true' : 'false'}
               onKeyDown={onKeyDown}
             >

@@ -139,7 +139,7 @@ export function StationLinkChips({
       node: (
         <button
           type="button"
-          className={shared ? 'inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap text-xs text-text-secondary' : cls}
+          className={shared ? 'dw-shared-link inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 whitespace-nowrap text-xs text-text-secondary' : cls}
           style={chipStyle(color)}
           title={title}
           onMouseDown={stop}

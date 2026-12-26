@@ -139,3 +139,18 @@
 .dw-match-outline.dw-match-outline-current {
   box-shadow: inset 0 0 0 2px var(--cc-warning-text);
 }
+
+/* Use both halves of a station row for the note and its destination when
+   the name column leaves little room for links. Keep the whole button live. */
+[data-narrow] .dw-shared-link {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  font-size: 11px;
+  line-height: 12px;
+}
+
+/* The active filters also appear in the chip strip below the controls. */
+[data-narrow] .dw-tool-count {
+  display: none;
+}

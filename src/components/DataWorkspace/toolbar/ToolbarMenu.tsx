@@ -6,6 +6,7 @@
  * `data-dropdown-open` so the global Escape handler yields).
  */
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useAnchoredFixedMenu } from '../../../hooks/useAnchoredFixedMenu';
 import { useDismissableLayer } from '../../../hooks/useDismissableLayer';
 import { ChevronDownIcon } from '../../common/icons';
@@ -145,13 +146,15 @@ export function ToolbarMenu({
       >
         {icon}
         {showLabel && label}
-        {!iconOnly && !showLabel && compactLabel}
+        {!iconOnly && !showLabel && compactLabel && <span className="dw-tool-count">{compactLabel}</span>}
         {showLabel && <ChevronDownIcon size={10} />}
       </button>
-      {open && (
+      {/* Menus can extend left over the dock, outside the table's stacking context. */}
+      {open && createPortal(
         <div ref={menuRef} className={MENU_SURFACE_CLASS} style={style} data-dropdown-open data-testid={menuTestId}>
           {typeof children === 'function' ? children(close) : children}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

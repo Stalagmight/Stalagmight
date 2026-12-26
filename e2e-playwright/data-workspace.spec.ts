@@ -127,6 +127,19 @@ test.describe('Data workspace', () => {
     await id('data-replace-all').click({ trial: true });
     await id('data-find-clear').click();
     await id('data-find-replace-toggle').click();
+    await page.setViewportSize({ width: 1152, height: 720 });
+    await expect(id('panel-close-sections')).toBeVisible();
+    for (const name of ['lines', 'filter', 'columns', 'tint', 'view']) {
+      await id(`data-${name}-button`).click();
+      const menu = id(`data-${name}-menu`);
+      await expect(menu).toBeVisible();
+      // The pinned dock used to paint over the left side of these menus.
+      await expect.poll(() => menu.evaluate((el) => {
+        const { left, right, top } = el.getBoundingClientRect();
+        return [left + 6, right - 6].every((x) => el.contains(document.elementFromPoint(x, top + 8)));
+      })).toBe(true);
+      await page.keyboard.press('Escape');
+    }
     await page.setViewportSize({ width: 1440, height: 900 });
     await id('data-map-pane-close').click();
     await id('panel-close-sections').click();

@@ -3163,11 +3163,12 @@ function MapCanvas() {
     }
   }, [tileReloadGeneration, mapLoaded, showSatellite]);
 
-  // 10% margins on all sides. The map is the central flex column (already
+  // Keep room for endpoint labels even in the narrow Data pane.
+  // The map is the central flex column (already
   // sized to exclude the side panels), so no panel offsets are needed - adding
   // them double-counts the panel widths and squeezes the fit (see #64).
   const calcPadding = useCallback((container: HTMLElement) => {
-    const marginX = Math.round(container.clientWidth * 0.1);
+    const marginX = Math.max(useUIStore.getState().appMode === 'data' ? 56 : 0, Math.round(container.clientWidth * 0.1));
     const marginY = Math.round(container.clientHeight * 0.1);
     return { top: marginY, bottom: marginY, left: marginX, right: marginX };
   }, []);
