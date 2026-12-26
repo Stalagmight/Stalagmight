@@ -42,6 +42,7 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('../../../store/uiStore', () => ({
   useUIStore: h.useUIStore,
+  isEditableMode: (mode: string) => mode === 'survey' || mode === 'data',
 }));
 
 vi.mock('../../../utils/openOrImport', () => ({
@@ -62,6 +63,7 @@ vi.mock('../DialogWrapper', () => ({
 }));
 
 import ImportBlockedDialog from '../ImportBlockedDialog';
+import { useExportStore } from '../../../store/exportStore';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -140,6 +142,26 @@ describe('ImportBlockedDialog', () => {
     });
   });
 
+  it('cause "view" in Data: stays in Data, switches only the view, and continues', () => {
+    // Data edits like Survey, so a closure-adjusted Data user is not sent to
+    // Survey - the Raw Data View alone makes the import possible.
+    h.env.appMode = 'data';
+    h.env.restoredGeometryMode = 'closureAdjusted';
+    h.env.dialogData.cause = 'view';
+    render(<ImportBlockedDialog />);
+    expect(screen.getByTestId('import-blocked-switch').textContent).toBe(
+      'dialogs.importBlocked.switchToMeasured',
+    );
+    expect(screen.getByTestId('import-blocked-stay').textContent).toBe(
+      'dialogs.importBlocked.stayInAdjusted',
+    );
+    fireEvent.click(screen.getByTestId('import-blocked-switch'));
+    expect(setAppMode).not.toHaveBeenCalled();
+    expect(setGeometryMode).toHaveBeenCalledWith('measured');
+    expect(routeOpenedFile).toHaveBeenCalledWith('/cave/survey.dmp', 'Import Failed', {
+      residualReadOnlyToast: true,
+    });
+  });
   it('cause "file" (made with a newer Stalagmight): explains it and offers no switch to loop on', () => {
     h.env.appMode = 'survey';
     h.env.dialogData.cause = 'file';
@@ -160,5 +182,31 @@ describe('ImportBlockedDialog', () => {
     fireEvent.click(screen.getByTestId('import-blocked-switch'));
     expect(setAppMode).toHaveBeenCalledWith('survey');
     expect(routeOpenedFile).not.toHaveBeenCalled();
+  });
+
+  it('offers no switch out of Export while an export is being written', () => {
+    h.env.appMode = 'export';
+    useExportStore.setState({ exporting: true });
+    try {
+      render(<ImportBlockedDialog />);
+      const button = screen.getByTestId('import-blocked-switch');
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('title', 'exportPanel.inProgress');
+      fireEvent.click(button);
+      expect(setAppMode).not.toHaveBeenCalled();
+      expect(routeOpenedFile).not.toHaveBeenCalled();
+      // Stay still closes it.
+      fireEvent.click(screen.getByTestId('import-blocked-stay'));
+      expect(closeDialog).toHaveBeenCalled();
+    } finally {
+      useExportStore.setState({ exporting: false });
+    }
+  });
+
+  it('keeps the switch live in Export while no export is running', () => {
+    h.env.appMode = 'export';
+    render(<ImportBlockedDialog />);
+    expect(screen.getByTestId('import-blocked-switch')).not.toBeDisabled();
+    expect(screen.getByTestId('import-blocked-switch')).not.toHaveAttribute('title');
   });
 });

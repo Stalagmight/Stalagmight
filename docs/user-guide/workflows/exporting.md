@@ -7,9 +7,8 @@ feature: import-export
 
 # Exporting
 
-1. Click **Export** in the top bar (next to **Survey** and **Plan**) to switch
-   to Export mode. Or open **Menu** > **Export** (`Ctrl+E`, `Cmd+E` on a Mac)
-   to get the same options in a dialog.
+1. Open **Menu** > **Export** (`Ctrl+E`, `Cmd+E` on a Mac). Export mode puts
+   its options in the right panel and the preview in the map area.
 2. Under **Export Type**, pick **Map Image** or **Survey Data**.
 3. Pick the **Format** and the options, click **Export** and choose where to
    save the file.
@@ -74,7 +73,8 @@ replacing stays as it was.
 - A GPS fix part-way along a line gets a START of its own at its GPS, tied
   to its station, so Ariane holds the survey there too. This includes a fix
   with **Entrance** unticked: Ariane shows it as a START.
-- A fix's **Accuracy** is not carried: Ariane pins every START exactly. See
+- A fix's **Accuracy** is not carried: Ariane pins every START exactly, and a
+  note after the export says so. See
   [Zero datums and GPS fixes](../concepts/zero-datums-and-gps-fixes.md).
 
 ### Lines without a zero datum
@@ -96,6 +96,13 @@ The file is written; a note says what it could not carry.
 - **Some zero datums could not be written to the file**: for example two zero
   datums on the same point (one point holds one GPS position), or a zero datum
   with a GPS position that is not valid. The rest of the file is complete.
+- **Ariane pins 2 GPS fixes exactly, ignoring their accuracy**: these fixes
+  have an **Accuracy** above 0, so Stalagmight only pulls the survey toward
+  them, while Ariane puts it exactly on them. A fix you trust little (a
+  radiolocation point good to 500 m, for example) can bend the survey much
+  further in Ariane than in the Closures Computed View. If it bends too far,
+  remove the zero datum from that station in a copy of the project and export
+  the copy.
 - **Bearings rotated to true north for Ariane**: your lines use different
   north references or declinations, and an Ariane file has only one, so every
   bearing is written as true north. Your project keeps its readings.

@@ -237,6 +237,14 @@ pub(crate) struct FileState {
     pub(crate) local_pending_asks: bool,
     /// Shown once after a legacy open that moved stations.
     pub(crate) conversion: Option<ConversionNotice>,
+    /// Opening this 0.6.0 file changed its survey
+    /// ([`ConversionNotice::changes_survey`]), so the project is modified
+    /// until a save writes it ([`AppState::has_unsaved_changes`]): the user
+    /// decides whether to keep the change, it does not ride the next
+    /// unrelated save. Never for a SpeleoDB copy, whose file belongs to the
+    /// sync and which may only be open for viewing. Counts only while
+    /// `origin` is [`FileOrigin::Legacy`], so any save ends it.
+    pub(crate) conversion_unsaved: bool,
     /// Record parity the legacy model kept for `.plnx` pins (dive-plan
     /// resolver, plan 10.3); `None` for version 2 files.
     pub(crate) legacy_parity: Option<LegacyParity>,
@@ -283,6 +291,12 @@ impl FileState {
         self.dirty_seq = self.dirty_seq.saturating_add(1);
     }
 
+    /// Whether opening the file changed the survey and no save has written it
+    /// yet ([`Self::conversion_unsaved`]).
+    fn unsaved_conversion(&self) -> bool {
+        self.conversion_unsaved && self.origin == FileOrigin::Legacy
+    }
+
     /// The cached file view if this state still holds the bytes the guard
     /// expects (see [`Self::saved_bytes`]).
     pub(super) fn saved_for(&self, expected: &Fingerprint) -> Option<SavedV2> {
@@ -300,11 +314,16 @@ impl FileState {
         fingerprint: Option<Fingerprint>,
         report: &MigrationReport,
     ) -> Self {
+        let conversion = ConversionNotice::of_migration(report, &migrated);
         let mut state = Self {
             session_id: next_file_session_id(),
             fingerprint,
             origin: FileOrigin::Legacy,
-            conversion: ConversionNotice::of_migration(report, &migrated.changes),
+            conversion_unsaved: conversion
+                .as_ref()
+                .is_some_and(ConversionNotice::changes_survey)
+                && migrated.speleo_link.is_none(),
+            conversion,
             legacy_parity: Some(migrated.legacy_parity),
             ..Self::default()
         };
@@ -763,8 +782,10 @@ impl AppState {
         self.with_file(|file| {
             let saved = file.origin == FileOrigin::V2 && !file.upgrade_pending;
             let read_only = file.extras.read_only.is_some();
+            let unsaved = file.unsaved_conversion();
             file.conversion.take().map(|n| {
                 let mut view = n.view(saved);
+                view.unsaved = unsaved;
                 if read_only {
                     view.file = ConversionFile::ReadOnly;
                 }
@@ -774,8 +795,9 @@ impl AppState {
     }
 
     /// Whether the open project has changes no save has written yet: survey
-    /// edits, ignores, and on a legacy (SQLite) file not yet upgraded the
-    /// local state that waits for the upgrading save and that a close would
+    /// edits, ignores, and on a legacy (SQLite) file not yet upgraded a
+    /// survey the open itself changed (`conversion_unsaved`) and the local
+    /// state that waits for the upgrading save and that a close would
     /// lose for good (SpeleoDB bookkeeping, `local_pending_asks`). Those were
     /// written in place at once by 0.6.0; here only a save writes them, so
     /// "Don't save" on close discards them and the close prompt must ask
@@ -786,7 +808,9 @@ impl AppState {
     /// autosave write them, would convert a file the user only looked at.
     pub fn has_unsaved_changes(&self) -> bool {
         self.with_file(|file| {
-            file.dirty || file.origin == FileOrigin::Legacy && file.local_pending_asks
+            file.dirty
+                || file.unsaved_conversion()
+                || file.origin == FileOrigin::Legacy && file.local_pending_asks
         })
     }
 

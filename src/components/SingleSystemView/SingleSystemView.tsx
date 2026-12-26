@@ -9,8 +9,9 @@ import { useProject } from '../../hooks/useProject';
 import { useAutoSave } from '../../hooks/useAutoSave';
 import { SaveStatus } from './SaveStatus';
 import { useProjectStore } from '../../store/projectStore';
+import { selectProjectModified } from '../../store/projectFileStatusActions';
 import { useGasPlanStore } from '../../store/gasPlanStore';
-import { PANEL_FIELDS, useUIStore, type PanelId, type PanelMode } from '../../store/uiStore';
+import { isEditableMode, PANEL_FIELDS, useUIStore, type PanelId, type PanelMode } from '../../store/uiStore';
 import type { LineId } from '../../types/project';
 import { useShallow } from 'zustand/react/shallow';
 import { ErrorBoundary } from '../common/ErrorBoundary';
@@ -28,6 +29,10 @@ import ExportPreview from '../Dialogs/ExportPreview';
 import { useExportStore } from '../../store/exportStore';
 import DataTable from './DataTable';
 import MapCanvas from '../Map/MapCanvas';
+import { useDataWorkspaceStore } from '../DataWorkspace/store';
+import { DATA_SPLIT_MIN_WIDTH, DATA_WORKSPACE_MIN_WIDTH, DataModeLayout } from './DataModeLayout';
+import { BackToDataChip } from '../DataWorkspace/BackToDataChip';
+import { useDataWorkspaceViewPersistence } from '../DataWorkspace/useDataWorkspaceViewPersistence';
 import {
   PANEL_SIZE_BOUNDS,
   DETAIL_REVEAL_AUTOCLOSE_MS,
@@ -55,6 +60,9 @@ import { useSatelliteImagery } from '../../hooks/useSatelliteImagery';
 // and MapLibre's ResizeObserver has resized the map (a couple of frames). This
 // lives here rather than in SectionsPanel, which unmounts when it collapses.
 const LINE_FOCUS_REFIT_DELAY_MS = 180;
+
+// The left dock tab extends one min-w-7 beyond its spacer.
+const DATA_TAB_RAIL = 28;
 
 // Top offsets (px) for the side opener tabs, aligning each tab with its panel's
 // header/content divider. These track the panel header layout - revisit if the
@@ -87,6 +95,11 @@ export default function SingleSystemView() {
   // The linked SpeleoDB project's collaborators, fetched in the background for
   // the surveyor / explorer suggestions.
   useCollaboratorsSync();
+  // The Data workspace's persisted view (map pane open + width, columns, tint)
+  // is loaded here, for as long as a project view is open - not by the
+  // workspace, which mounts only in Data: there the first frame would lay out
+  // the map pane (and the toolbar decide on its tools) from the defaults.
+  useDataWorkspaceViewPersistence();
 
   const {
     project,
@@ -98,7 +111,7 @@ export default function SingleSystemView() {
     redo,
   } = useProject();
 
-  const isDirty = useProjectStore((s) => s.isDirty);
+  const isModified = useProjectStore(selectProjectModified);
   const autoSave = useAutoSave();
   const saveFailed = autoSave.status === 'error';
   // Red wash in the status bar's bottom-right corner only when a save failed -
@@ -108,11 +121,13 @@ export default function SingleSystemView() {
     : undefined;
   const placementModeActive = useUIStore((s) => s.placementMode !== null);
   // Top-level workspace mode (#38, the workspace-mode reframe). Survey shows the editable data
-  // table + detail panel; Plan swaps the right Dock for the gas setup sidebar and the
-  // bottom Dock for the tabbed plan tables; Export swaps the right Dock for the export
-  // stub and hides the bottom table. The carousel owns enter/exit; setView()/setColorMode
-  // reset it. The left Sections Dock is survey-only (Plan/Export are read-only).
+  // table + detail panel; Data puts its full-project table over (or beside) the map and shows
+  // neither dock; Plan swaps the right Dock for the gas setup sidebar and the bottom Dock for
+  // the tabbed plan tables; Export swaps the right Dock for the export panel and hides the
+  // bottom table. The carousel owns Survey/Data/Plan; setView()/setColorMode leave a read-only
+  // mode. The left Sections Dock is Survey-only (the other modes show SpeleoDB on request).
   const appMode = useUIStore((s) => s.appMode);
+  const splitData = useDataWorkspaceStore((s) => appMode === 'data' && s.mapPaneOpen);
   const workspace = useUIStore((s) => s.leftWorkspace);
   const outsideSurvey = useUIStore((s) => s.speleoOutsideSurvey);
   const revealNonce = useUIStore((s) => s.speleoRevealNonce);
@@ -248,9 +263,7 @@ export default function SingleSystemView() {
   // and there is no circular dependency between "am I collapsed" and "am I open".
   const sectionsPinnedOpen = useUIStore((s) => s.sectionsPanelMode === 'pin' && s.sectionsPanelOpen);
   const detailPinnedOpen = useUIStore((s) => s.detailPanelMode === 'pin' && s.detailPanelOpen);
-  // Sections is survey-only; Plan/Export don't render it at all, so it costs
-  // nothing there (not even an opener bar).
-  const sectionsPresent = appMode === 'survey' || outsideSurvey;
+  const sectionsPresent = isEditableMode(appMode) || outsideSurvey;
   const squeezeSections = useMemo(
     () => ({
       width: Math.max(workspaceMin, sectionsPanelWidth),
@@ -260,17 +273,22 @@ export default function SingleSystemView() {
     }),
     [sectionsPanelWidth, sectionsPresent, sectionsPinnedOpen, workspaceMin],
   );
+  // Data renders no right dock, so it claims no width there either.
+  const detailPresent = appMode !== 'data';
   const squeezeDetail = useMemo(
     () => ({
       width: detailPanelWidth,
       min: PANEL_SIZE_BOUNDS.detail.min,
-      present: true,
+      present: detailPresent,
       pinnedOpen: detailPinnedOpen,
     }),
-    [detailPanelWidth, detailPinnedOpen],
+    [detailPanelWidth, detailPinnedOpen, detailPresent],
   );
   const squeeze = useSidePanelSqueeze(mainEl, {
-    mapMinWidth: MAP_MIN_WIDTH,
+    // Squeeze the dock before it takes the space needed by the table and map.
+    mapMinWidth: appMode === 'data'
+      ? DATA_TAB_RAIL + (splitData ? DATA_SPLIT_MIN_WIDTH : DATA_WORKSPACE_MIN_WIDTH)
+      : MAP_MIN_WIDTH,
     barWidth: BAR,
     sections: squeezeSections,
     detail: squeezeDetail,
@@ -798,8 +816,6 @@ export default function SingleSystemView() {
           side Docks' overlays + tabs. Each Dock renders a flow spacer (the only
           thing that reflows the map) plus a single absolute panel instance. */}
       <div ref={setMainEl} className="relative flex-1 flex overflow-hidden">
-        {/* Sections (left) - survey-only; Plan/Export show the read-only closure map
-            with no line-editing affordances. */}
         <div className="contents" style={!sectionsPresent ? { display: 'none' } : undefined}>
         <Dock
           reveal={sectionsReveal}
@@ -822,7 +838,7 @@ export default function SingleSystemView() {
           // When the Data panel is open (pinned OR hover-floating), compress this
           // bar (if minimized) so it stops at the Data panel's top instead of
           // running alongside it.
-          closedBottomInset={dataReveal.isOpen ? dataDisplayHeight : 0}
+          closedBottomInset={appMode !== 'data' && dataReveal.isOpen ? dataDisplayHeight : 0}
           suspendSiblingTransition={dataResizing}
           onResizingChange={onSectionsResizing}
         >
@@ -833,20 +849,29 @@ export default function SingleSystemView() {
         </Dock>
         </div>
 
+        {/* Keep the Sections tab clear of the grid and search controls. */}
+        {appMode === 'data' && <div className="shrink-0 bg-panel" style={{ width: DATA_TAB_RAIL }} />}
         {/* Map + data table. `min-w-0` lets this column shrink when both side
             panels dock (otherwise flex refuses and push behavior breaks). */}
         <div className="relative flex-1 flex flex-col min-w-0 overflow-hidden">
-          <div ref={mapAreaRef} className="flex-1 relative">
+          {/* The map area. DataModeLayout keeps the map (everything below) at one
+              stable tree position in every mode - MapCanvas is never remounted by a
+              mode or Data map-pane change - and, in Data, lays the Data workspace out
+              to its left. The children keep their indentation so diffs stay small. */}
+          <div ref={mapAreaRef} className={`flex-1 relative min-h-0 ${appMode === 'data' ? 'isolate' : ''}`}>
+          <DataModeLayout>
             <ErrorBoundary panelName="Map">
               <MapCanvas />
             </ErrorBoundary>
             {/* Offline indicator - positioned in top-right of map area */}
             <OfflineIndicator className="absolute top-2 right-14 z-10" />
-            {/* The imagery provider's credit (and Mapbox's logo) must stay
-                visible for as long as the imagery is drawn, so this tracks the
-                satellite layer rather than the map. Mounted here rather than
-                inside MapCanvas, which is map chrome's usual home in this view -
-                see the OfflineIndicator above.
+            {/* After "Open in Survey" from Data: the way back to the same table row. */}
+            {appMode === 'survey' && <BackToDataChip />}
+            {/* Esri requires the imagery's source names to stay visible for as
+                long as the imagery is drawn, so this tracks the satellite layer
+                rather than the map. Mounted here rather than inside MapCanvas,
+                which is map chrome's usual home in this view - see the
+                OfflineIndicator above.
 
                 Sits on the map's bottom edge, flush against the left edge of the
                 Data dock's tab, so the tab is to its right and neither obstructs
@@ -858,7 +883,8 @@ export default function SingleSystemView() {
               provider={imagery.providerId}
               unavailable={imagery.available ? null : imagery.problem}
               className="absolute bottom-0 z-10"
-              style={{ right: attributionRight }}
+              // Data has no bottom dock tab to stay clear of.
+              style={{ right: appMode === 'data' ? 0 : attributionRight }}
             />
             {/* Export mode: large WYSIWYG preview of the image export, overlaid
                 on the (still-mounted) map. Only for the image export type -
@@ -873,6 +899,7 @@ export default function SingleSystemView() {
                 </ErrorBoundary>
               </div>
             )}
+          </DataModeLayout>
           </div>
 
           {/* Data (bottom) - inside the center column so docked side panels push
@@ -881,7 +908,7 @@ export default function SingleSystemView() {
               (map only), and Plan hides it too until an origin is chosen - the
               staged entry screen is the question card plus the map, nothing else
               (#395). */}
-          {appMode !== 'export' && !(appMode === 'plan' && !gasOriginChosen) && (
+          {appMode !== 'export' && appMode !== 'data' && !(appMode === 'plan' && !gasOriginChosen) && (
           <Dock
             reveal={dataReveal}
             edge="bottom"
@@ -914,7 +941,8 @@ export default function SingleSystemView() {
           )}
         </div>
 
-        {/* Details (right) */}
+        {/* Details (right) - not in Data, whose table replaces both docks. */}
+        {detailPresent && (
         <Dock
           reveal={detailReveal}
           edge="right"
@@ -936,6 +964,7 @@ export default function SingleSystemView() {
         >
           {detailContent}
         </Dock>
+        )}
       </div>
 
       {/* Status bar. It sits just below the Data panel, so treat it as part of
@@ -966,7 +995,7 @@ export default function SingleSystemView() {
         <SaveStatus
           status={autoSave.status}
           countdown={autoSave.countdown}
-          isDirty={isDirty}
+          isDirty={isModified}
           retryDisabled={placementModeActive}
           onSave={() => void useProjectStore.getState().saveProject()}
         />

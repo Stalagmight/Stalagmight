@@ -15,6 +15,19 @@ use crate::models::{
 use super::union_find::UnionFind;
 use super::Project;
 
+/// What [`Project::redrive_offsets_after_load_reporting`] changed.
+#[derive(Debug, Clone, Default)]
+pub struct OffsetsRedriven {
+    /// Merges that had drifted apart beyond the reporting tolerance and meet
+    /// again.
+    pub healed: usize,
+    /// Shot UUIDs renamed to be unique across the project.
+    pub renamed: super::ShotUuidRemap,
+    /// The two stations of each merge demoted to a loop closure
+    /// ([`Project::demote_double_anchoring_merges`]).
+    pub demoted: Vec<(StationRef, StationRef)>,
+}
+
 /// The relations the orphan-closure sweep asks about, built once per sweep and
 /// extended as closures are promoted to merges (#597):
 ///
@@ -941,15 +954,15 @@ impl Project {
     /// correctly. Returns the number of merges that had drifted (0 = file was
     /// already consistent, the common case).
     pub fn redrive_offsets_after_load(&mut self) -> usize {
-        self.redrive_offsets_after_load_reporting().0
+        self.redrive_offsets_after_load_reporting().healed
     }
 
     /// [`Self::redrive_offsets_after_load`], also returning the shot UUIDs the
     /// load renamed to make them unique across the project
-    /// ([`Self::make_shot_uuids_project_unique`]). The open path hands that remap
+    /// ([`Self::make_shot_uuids_project_unique`]; the open path hands that remap
     /// to the persisted undo history, whose entries were recorded against the old
-    /// ids.
-    pub fn redrive_offsets_after_load_reporting(&mut self) -> (usize, super::ShotUuidRemap) {
+    /// ids) and the merges it demoted to loop closures.
+    pub fn redrive_offsets_after_load_reporting(&mut self) -> OffsetsRedriven {
         self.rebuild_line_index();
         self.rebuild_shot_uuid_index();
         // Normalize any closure that is really a sole-bridge attachment into a
@@ -986,7 +999,7 @@ impl Project {
         // Before the re-solve, which would otherwise heal a merge an older build
         // tore between two datum-placed pieces by moving the later piece off its
         // GPS: opening a file moves nothing (#741 D6, `legacy_anchoring`).
-        self.demote_double_anchoring_merges();
+        let demoted = self.demote_double_anchoring_merges();
         // Zero-trust: never honor a persisted derivable offset - re-solve
         // unconditionally so a sub-tolerance stale offset can't survive the load.
         let healed = self.resolve_offsets();
@@ -1014,7 +1027,11 @@ impl Project {
         // whose closure was torn by an edit that predates the re-measure, opens
         // holding the truth instead of the claim (#469 item 2).
         self.remeasure_closure_alignment();
-        (healed, renamed)
+        OffsetsRedriven {
+            healed,
+            renamed,
+            demoted,
+        }
     }
 
     /// The orphanhood question [`Self::convert_orphan_closures_to_merges`] asks of

@@ -875,6 +875,17 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       // The edit-line dialog's shot grid, persisted via
       // update_edit_line_view. Third store for the third grid, matching the
       // Rust side's three disjoint `panels` field sets.
+      // The Data workspace's view (`panels.data_workspace_*`: columns, tint,
+      // map pane, line headers), persisted via update_data_workspace_view and
+      // overlaid onto get_config / reload_config like the stores above. Seedable
+      // via `window.__E2E_SEED_DATA_WORKSPACE_VIEW__` (keys are the panels field
+      // names) from a test's own init script registered before setupMockedPage.
+      const mockDataWorkspaceView: Record<string, unknown> = {
+        ...(((window as unknown as Record<string, unknown>).__E2E_SEED_DATA_WORKSPACE_VIEW__ as
+          | Record<string, unknown>
+          | undefined) ?? {}),
+      };
+
       const mockEditLineView: Record<string, unknown> = {
         ...(((window as unknown as Record<string, unknown>).__E2E_SEED_EDIT_LINE_VIEW__ as
           | Record<string, unknown>
@@ -1780,6 +1791,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       // Track last export_image call for test assertions
       let lastExportImageArgs: Record<string, unknown> | null = null;
 
+      // What the next export_tml has to tell the user (`ExportNote[]`), set by
+      // `__E2E_MOCKS__.setExportTmlNotes`: the mock writes no file to judge.
+      let exportTmlNotes: { code: string; count: number | null }[] = [];
+
       // Per-path project-name overrides applied by set_project_name_for_path,
       // so list_recent_projects reflects renames within a test.
       const recentNameOverrides: Record<string, string> = {};
@@ -1836,7 +1851,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       // - __MOCK_SET_CONVERSION_NOTICE__(view): the next `take_conversion_notice`
       //   hands `view` (a ConversionNoticeView) over, once; a view without
       //   `change_parts` / `detail_parts` (RS-PROSE) gets them empty and
-      //   index-aligned, as the backend always sends them.
+      //   index-aligned, as the backend always sends them. `unsaved: true`: the
+      //   open changed the survey, so `has_unsaved_changes` answers true until
+      //   the save that converts the file (`__MOCK_SET_LEGACY_ORIGIN__`).
       // - __MOCK_SET_LEGACY_ORIGIN__(true): the open project came from a 0.6.0
       //   file, so its next successful save converts it and says so
       //   (`legacy_converted`: `saved` to the open file, `saved_as_new_file`
@@ -1846,6 +1863,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       let mockReadOnlyReason: string | null = null;
       let mockConversionNotice: unknown = null;
       let mockLegacyOrigin = false;
+      let mockConversionUnsaved = false;
       let mockBackendDirty = false;
       const mockSaveCalls: Array<{ command: string; path: string | null }> = [];
       (window as unknown as Record<string, unknown>).__MOCK_SET_EXTERNALLY_MODIFIED__ = (on: boolean | 'missing' | 'exists') => {
@@ -1855,12 +1873,15 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         mockReadOnlyReason = reason;
       };
       (window as unknown as Record<string, unknown>).__MOCK_SET_CONVERSION_NOTICE__ = (notice: unknown) => {
-        const view = notice as { changes?: unknown[]; details?: unknown[] } | null;
+        const view = notice as { changes?: unknown[]; details?: unknown[]; unsaved?: boolean } | null;
+        mockConversionUnsaved = view?.unsaved === true;
         mockConversionNotice =
           view && typeof view === 'object'
             ? {
                 change_parts: (view.changes ?? []).map(() => []),
                 detail_parts: (view.details ?? []).map(() => []),
+                merges_opened: false,
+                unsaved: false,
                 ...view,
               }
             : notice;
@@ -1878,6 +1899,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         getCurrentProject: () => currentProject,
         getLastExportImageArgs: () => lastExportImageArgs,
         clearLastExportImageArgs: () => { lastExportImageArgs = null; },
+        setExportTmlNotes: (notes: typeof exportTmlNotes) => { exportTmlNotes = notes; },
       };
 
       // Display settings persistence - in-memory storage for testing reload behavior
@@ -2293,7 +2315,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             id: line.id,
             name: line.name ?? null,
             color: line.color ?? '#888888',
-            direction: line.direction ?? 'Forward',
+            direction: line.direction ?? 'in',
             quality: line.quality ?? 1.0,
             shot_offset,
             shot_count,
@@ -3728,6 +3750,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               surveyor: args && 'surveyor' in args ? ((args.surveyor as string | null) ?? null) : 'Test Surveyor',
               date: args && 'date' in args ? ((args.date as string | null) ?? null) : new Date().toISOString().split('T')[0],
               color: '#3b82f6',
+              direction: args?.direction === 'out' ? 'out' : 'in',
               shots,
             };
             // #327: an optional target Section, as the backend's create_line takes it.
@@ -4905,9 +4928,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // refs and the comment map half-mirrored after a failed multi-line
             // reverse (#24), i.e. exactly the half-applied state the batching
             // exists to prevent, in the mock that is supposed to pin it.
-            const projectBefore = currentProject
-              ? (JSON.parse(JSON.stringify(currentProject)) as typeof currentProject)
-              : null;
+            // Closure IDs are BigInts. Keep them intact through rollback and undo.
+            const projectBefore = structuredClone(currentProject);
+            const joinsBefore = structuredClone(colocatedJoins);
             const commentsBefore = { ...mockStationComments };
             // #24: entries accumulate ACROSS sub-commands, in step order and with repeats -
             // each carries the shot count in force at its own step, which is what lets the
@@ -4933,6 +4956,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   shotId: command.shot_id,
                   updates: command.updates,
                 }) as typeof result;
+              } else if (command?.type === 'set_station_comment') {
+                result = mockHandler('set_station_comment', { stationRef: command.station_ref, comment: command.comment }) as typeof result;
               } else if (command?.type === 'untrack_import') {
                 // Rides the withdrawal batch (#394) so a re-import of the same
                 // file is not reported as a duplicate. This mock does not keep
@@ -4975,6 +5000,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               }
               if (result && result.success === false) {
                 mockCreditBatchStep = null;
+                colocatedJoins = joinsBefore;
                 if (currentProject && projectBefore) {
                   Object.assign(currentProject, projectBefore);
                 }
@@ -4986,6 +5012,11 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               }
             }
             mockCreditBatchStep = null;
+            // Shot and comment handlers capture individual snapshots when called
+            // directly. A batch has one pre-edit snapshot for the whole range.
+            if (commands.some(c => c.type === 'update_shot' || (c.type === 'set_station_comment' && win.__E2E_MOCK_UNDO_EDITS__))) {
+              structuralUndo.push({ project: projectBefore, joins: joinsBefore, comments: commentsBefore });
+            }
             if (creditStep.length > 0) {
               mockCreditUndo.push(creditStep);
               mockCreditRedo.length = 0;
@@ -5433,6 +5464,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           }
 
           case 'set_station_comment': {
+            if (!mockCreditBatchStep && (window as unknown as Record<string, unknown>).__E2E_MOCK_UNDO_EDITS__) {
+              structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins, comments: mockStationComments }));
+            }
             console.log('[Mock IPC] set_station_comment called with:', args);
             const stationRef = args?.stationRef as { line_id: number; station_index: number };
             const comment = (args?.comment as string | null | undefined) ?? null;
@@ -5615,6 +5649,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             if (snapshot && currentProject) {
               // structuredClone, not JSON: loop closure ids are BigInts.
               const restored = structuredClone(snapshot) as { project: typeof currentProject; joins: typeof colocatedJoins };
+              if (snapshot.comments) {
+                for (const key of Object.keys(mockStationComments)) delete mockStationComments[key];
+                Object.assign(mockStationComments, snapshot.comments);
+              }
               currentProject = restored.project;
               colocatedJoins = restored.joins;
               return { success: true, line_ids: [] };
@@ -5658,6 +5696,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   ...mockDataTableView,
                   ...mockNewLineView,
                   ...mockEditLineView,
+                ...mockDataWorkspaceView,
                   ...mockImportShotsView,
                 ...mockImportShotsView,
                 },
@@ -5886,6 +5925,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 ...mockDataTableView,
                 ...mockNewLineView,
                 ...mockEditLineView,
+                ...mockDataWorkspaceView,
                 ...mockImportShotsView,
               },
               cache: {
@@ -6075,6 +6115,35 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return null; // Tauri serializes () as null
           }
 
+          case 'update_data_workspace_view': {
+            console.log('[Mock IPC] update_data_workspace_view called with:', args);
+            const win = window as unknown as Record<string, unknown>;
+            const existing = win.__MOCK_DATA_WORKSPACE_VIEW_CALLS__ as unknown[] | undefined;
+            const calls = Array.isArray(existing) ? existing : [];
+            calls.push(args ?? null);
+            win.__MOCK_DATA_WORKSPACE_VIEW_CALLS__ = calls;
+            // Mirrors the Rust door: an unknown tint is refused and nothing in
+            // the call is written; the pane width is clamped to 360-4000.
+            const tintMode = args?.tintMode as string | undefined;
+            if (
+              tintMode != null &&
+              !['none', 'line', 'issues', 'depth', 'distance', 'type'].includes(tintMode)
+            ) {
+              throw new Error(`Invalid Data workspace tint mode '${tintMode}'`);
+            }
+            const view = mockDataWorkspaceView;
+            if (args?.columnOrder != null) view.data_workspace_column_order = args.columnOrder;
+            if (args?.hiddenColumns != null) view.data_workspace_hidden_columns = args.hiddenColumns;
+            if (args?.columnWidths != null) view.data_workspace_column_widths = args.columnWidths;
+            if (tintMode != null) view.data_workspace_tint_mode = tintMode;
+            if (args?.mapPaneOpen != null) view.data_workspace_map_pane_open = args.mapPaneOpen;
+            if (typeof args?.mapPaneWidth === 'number') {
+              view.data_workspace_map_pane_width = Math.min(4000, Math.max(360, args.mapPaneWidth));
+            }
+            if (args?.lineHeaders != null) view.data_workspace_line_headers = args.lineHeaders;
+            return null; // Tauri serializes () as null
+          }
+
           case 'update_edit_line_view': {
             console.log('[Mock IPC] update_edit_line_view called with:', args);
             const win = window as unknown as Record<string, unknown>;
@@ -6139,6 +6208,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   ...mockDataTableView,
                   ...mockNewLineView,
                   ...mockEditLineView,
+                ...mockDataWorkspaceView,
                   ...mockImportShotsView,
                 ...mockImportShotsView,
                 },
@@ -6369,6 +6439,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 ...mockDataTableView,
                 ...mockNewLineView,
                 ...mockEditLineView,
+                ...mockDataWorkspaceView,
                 ...mockImportShotsView,
               },
               cache: {
@@ -6514,8 +6585,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // The backend's dirty flag. Only a warning ignore sets it in the
             // mock (every other edit goes through executeCommand, which dirties
             // the frontend itself); a save clears it, and so do a close and an
-            // open (the flag belongs to the open project).
-            return mockBackendDirty;
+            // open (the flag belongs to the open project). A survey the open of
+            // a 0.6.0 file changed counts until a save converts the file.
+            return mockBackendDirty || (mockConversionUnsaved && mockLegacyOrigin);
 
           case 'reload_project_full_binary': {
             // "Use the file's version": the open file read again in place of
@@ -6696,6 +6768,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'export_json':
             console.log('[Mock IPC] export_json called with:', args);
             return { success: true, path: args?.path };
+
+          case 'export_tml':
+            console.log('[Mock IPC] export_tml called with:', args);
+            return exportTmlNotes;
 
           // Dive-profile export (#299). Records the call so a spec can assert the plan INPUTS
           // reached the backend - the real command recomputes the reach field from them rather
@@ -6896,7 +6972,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               if (line) {
                 const shot = line.shots.find(sh => sh.id === shotId);
                 if (shot && updates) {
-                  structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
+                  if (!mockCreditBatchStep) structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
                   Object.assign(shot, updates);
                   console.log('[Mock IPC] update_shot: applied updates to shot', shotId, updates);
                 }

@@ -62,30 +62,32 @@ export const TOAST_KEYS = {
   NEW_LINE_VIEW_SAVE: 'new-line-view-save',
   EDIT_LINE_VIEW_SAVE: 'edit-line-view-save',
   IMPORT_SHOTS_VIEW_SAVE: 'import-shots-view-save',
+  /** The Data workspace's persisted view (columns, tint, map pane) failed to save. */
+  DATA_WORKSPACE_VIEW_SAVE: 'data-workspace-view-save',
   PROFILE_EXPORT_FAILED: 'profile-export-failed',
   PROFILE_EXPORT_OK: 'profile-export-ok',
   /** Paste outcome on the Plan-mode Segments/Cylinders grids (#590). */
   PLAN_SEGMENTS_PASTE: 'plan-segments-paste',
   PLAN_CYLINDERS_PASTE: 'plan-cylinders-paste',
+  /** Find / replace outcome in the Data workspace (replace one / replace all). */
+  DATA_WORKSPACE_REPLACE: 'data-workspace-replace',
   /**
    * A CSV/JSON/TML/image export the user asked for did not produce a file.
    *
-   * One key for all six formats and both surfaces (the modal Export dialog and
-   * the Export-mode panel): they are one event class - "the export you asked
-   * for failed" - and `ExportControls` is literally one component rendered
-   * twice, so a per-format key would only ever split the dedup window without
-   * telling the user anything the message does not.
+   * One key for all six formats: they are one event class - "the export you
+   * asked for failed" - raised from one component (`ExportControls`, in the
+   * Export workspace panel), so a per-format key would only ever split the
+   * dedup window without telling the user anything the message does not.
    *
    * Distinct from `COMMAND_FAILED`: the four export actions in `projectStore`
    * do NOT go through `executeCommand`, so the catch-all never fires for them.
    */
   EXPORT_FAILED: 'export-failed',
-  /*
-   * PREFIX for export notes: the shown key is `export-note:<code>`, one per
-   * note code. An export can return more than one code since #378 (an azimuth
-   * note plus the GPS-anchors note), and a shared literal key would let the
-   * second toast replace the first inside the burst window - silencing one
-   * file-level compromise. Same code across two exports still collapses.
+  /**
+   * What an exported file does not say: every note of ONE export, a line each
+   * in one toast (`ToastStack` splits this key's message, and no other's).
+   * Never a toast per note: a small window shows only two toasts, so the first
+   * notes would be gone before anyone read them.
    */
   EXPORT_NOTE: 'export-note',
   /** An export wrote its file: the success toast names it (demo finding I-13). */
@@ -148,6 +150,8 @@ export const TOAST_KEYS = {
 
   // Open / import routing
   IMPORT_IN_PROGRESS: 'import-in-progress',
+  /** A file dropped or picked while an export is being written. */
+  EXPORT_IN_PROGRESS: 'export-in-progress',
 
   // In-app updater (#579)
   APP_UPDATE_DOWNLOAD_FAILED: 'app-update-download-failed',

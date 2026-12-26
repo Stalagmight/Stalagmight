@@ -45,7 +45,6 @@ use crate::config::ClosureAdjustmentConfig;
 use crate::station::DatumRole;
 use crate::{
     gps_to_local, AdjustmentFailureReport, AdjustmentReport, LineId, StationId, StationRef,
-    DEFAULT_GPS_ACCURACY_M,
 };
 
 use super::closures::ClosureAcrossOneShot;
@@ -53,10 +52,6 @@ use super::graph::{ShotEdge, StationPositions};
 use super::lsq::Grounded;
 use super::topology::find;
 use super::{Anchor, Project, RawPositions, SlotPosition};
-
-/// An accuracy below this many metres is a hard pin (today's
-/// `HARD_FIX_ACCURACY_M`).
-const HARD_FIX_ACCURACY_M: f64 = 1e-3;
 
 /// Why a component's solve failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -653,11 +648,7 @@ impl Project {
                 if !east.is_finite() || !north.is_finite() {
                     continue;
                 }
-                let accuracy = match d.accuracy_m.unwrap_or(DEFAULT_GPS_ACCURACY_M) {
-                    a if a.is_finite() && a >= 0.0 => a,
-                    _ => DEFAULT_GPS_ACCURACY_M,
-                };
-                let weight = (accuracy >= HARD_FIX_ACCURACY_M).then(|| 1.0 / (accuracy * accuracy));
+                let weight = d.soft_accuracy_m().map(|a| 1.0 / (a * a));
                 fixes[k].push(Fix {
                     station,
                     east,

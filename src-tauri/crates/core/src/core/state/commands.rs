@@ -282,6 +282,7 @@ impl AppState {
                 | Command::EditShotCredit { .. }
                 // A data-table paste of station names is one user action.
                 | Command::SetStationName { .. }
+                | Command::SetStationComment { .. }
                 // Edit Line's Save renames / recolours a line AND edits its
                 // shots' credit in one user action, so both go in one batch and
                 // come back with one undo.

@@ -170,7 +170,13 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
         tracing::warn!(error = %e, "legacy open: resolved-warning uuid backfill failed");
     }
     project.assign_closure_ids();
-    let (healed_offsets, renamed) = project.redrive_offsets_after_load_reporting();
+    let stored_offsets: Vec<(f64, f64)> = project
+        .lines
+        .iter()
+        .map(|line| project.line_offset(line.id))
+        .collect();
+    let redriven = project.redrive_offsets_after_load_reporting();
+    let moved_lines = moved_lines(&project, &stored_offsets);
     let unrecognised_shot_kinds = db.unrecognised_shot_kinds().unwrap_or_default();
     if !unrecognised_shot_kinds.is_empty() {
         // The app writes the fail-closed Reference substitution through; the
@@ -243,13 +249,22 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
     // a merge the load created (an orphan closure promoted) dated by it too.
     let touched_modified_at = project.modified_at != loaded_modified_at;
     project.modified_at = loaded_modified_at;
-    let mut merges_created = 0;
-    for merge in project.station_merges.iter_mut() {
+    let mut created = Vec::new();
+    for (i, merge) in project.station_merges.iter_mut().enumerate() {
         if merge.merged_at >= heal_started && !stored_merge_times.contains(&merge.merged_at) {
             merge.merged_at = loaded_modified_at;
-            merges_created += 1;
+            created.push(i);
         }
     }
+    let promoted_closures = created
+        .iter()
+        .filter_map(|&i| {
+            let merge = &project.station_merges[i];
+            let a = project.resolve_key(&merge.station_a)?;
+            let b = project.resolve_key(&merge.station_b)?;
+            Some((a.into(), b.into()))
+        })
+        .collect();
     Ok(LegacySurvey {
         raw_positions: positions_of(&stations),
         adjusted_positions,
@@ -262,20 +277,44 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
         load: LoadReport {
             validation_stored,
             derived_shot_uuids,
-            renamed_shot_uuids: renamed
+            renamed_shot_uuids: redriven
+                .renamed
                 .iter()
                 .map(|(line, old, new)| (line, old.to_owned(), new.to_owned()))
                 .collect(),
-            healed_offsets,
+            healed_offsets: redriven.healed,
+            demoted_merges: redriven
+                .demoted
+                .iter()
+                .map(|&(a, b)| (a.into(), b.into()))
+                .collect(),
+            promoted_closures,
+            moved_lines,
             unrecognised_shot_kinds,
             kind_classification_pending,
             reclassified_shots,
             integrity,
             touched_modified_at,
-            merges_created,
+            merges_created: created.len(),
         },
         project,
     })
+}
+
+/// The lines the re-solve moved from where the file stored them (`stored`, in
+/// line order) by more than the reader's own reporting tolerance, and how far.
+fn moved_lines(project: &LegacyProject, stored: &[(f64, f64)]) -> Vec<(LineId, f64)> {
+    project
+        .lines
+        .iter()
+        .zip(stored)
+        .filter_map(|(line, before)| {
+            let now = project.line_offset(line.id);
+            let moved = (now.0 - before.0).hypot(now.1 - before.1);
+            (moved.is_finite() && moved > LegacyProject::MERGE_ALIGNMENT_TOLERANCE_M)
+                .then_some((line.id, moved))
+        })
+        .collect()
 }
 
 fn sniff(copy: &Path) -> Result<(), LegacyError> {

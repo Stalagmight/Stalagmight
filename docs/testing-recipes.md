@@ -1015,7 +1015,8 @@ as well as the names:
   file moved or deleted, and `reload_project_full_binary` refuses; `'exists'`:
   with `FILE_EXISTS`, a file where a first save goes), `__MOCK_SET_READ_ONLY_REASON__(text)`
   opens the file read-only, `__MOCK_SET_CONVERSION_NOTICE__(view)` queues a
-  conversion notice (a `ConversionNoticeView`), `__MOCK_SET_LEGACY_ORIGIN__(true)`
+  conversion notice (a `ConversionNoticeView`; with `unsaved: true` and a legacy
+  origin, `has_unsaved_changes` answers true until the converting save), `__MOCK_SET_LEGACY_ORIGIN__(true)`
   makes the next successful save report `legacy_converted` (the converting
   save of a 0.6.0 file), `__MOCK_GET_SAVE_CALLS__()` returns the save calls. The
   mock answers `save_project_overwriting`, `take_conversion_notice`,

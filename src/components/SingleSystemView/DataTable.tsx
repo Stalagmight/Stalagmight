@@ -36,6 +36,7 @@ import RawTableView from './RawTableView';
 import { DetailLink } from '../common/DetailLink';
 import { buildShotUpdates, buildShotUpdateBatch, AZIMUTH_AVG_KEY, PITCH_AVG_KEY } from './dataTableEdits';
 import { useDataTableViewPersistence } from './useDataTableViewPersistence';
+import { OpenInDataButton } from '../DataWorkspace/OpenInDataButton';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { canSplitShot } from '../../utils/shotSplit';
 import { nextShotKind } from '../../utils/shotKind';
@@ -1778,6 +1779,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
                 }
               : { rowsOverride: stationMenuRows })}
           />
+          <OpenInDataButton lineId={selectedLineId} />
           {!dataTableFullScreen && (
             <button
               onClick={enterDataTableFullScreen}

@@ -66,3 +66,8 @@ export function projectPeople(project: Pick<Project, 'lines'> | null | undefined
   if (!project || !Array.isArray(project.lines)) return [];
   return dedupePeople(project.lines.flatMap(linePeople));
 }
+
+export function lazyLineHasNoCredits(line: object): boolean {
+  const hint = isLazy(line) ? lazyCredits.get(line) : undefined;
+  return hint !== undefined && hint().length === 0;
+}

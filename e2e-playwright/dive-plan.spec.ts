@@ -1,3 +1,4 @@
+import { enterExportWorkspace, closeExportWorkspace } from './helpers/app';
 import { test, expect, Page } from './fixtures/coverage';
 import { setupTauriMocks } from './mocks/tauri-ipc';
 import { seedProjectWithLines, deleteShotAt, selectDropdownOption, type LineSeed } from './helpers/app';
@@ -342,10 +343,11 @@ test.describe('Dive-plan persistence (#244)', () => {
     expect(await loadedPlanId(page)).toBe(id);
     expect(await diverRmv(page)).toBe(17);
 
-    // Plan -> Export -> Plan: same.
-    await page.locator('[data-testid="mode-export"]').click();
+    // Plan -> Export -> Plan: same. Close export returns to Plan by itself.
+    await enterExportWorkspace(page);
     await expect(page.locator('[data-testid="gas-panel"]')).toHaveCount(0);
-    await enterPlan(page);
+    await closeExportWorkspace(page);
+    await expect(page.locator('[data-testid="gas-panel"]')).toBeVisible();
     expect(await loadedPlanId(page)).toBe(id);
     expect(await diverRmv(page)).toBe(17);
     await expect(page.locator('[data-testid="dive-plan-select"]')).toHaveText('Persist me');

@@ -7,6 +7,7 @@ import type { BatchCommand } from '../../types/commands';
 import { useProjectStore } from '../../store/projectStore';
 import {
   useUIStore,
+  isEditableMode,
   isMapReadOnly,
   showsClosureAdjustedNotice,
 } from '../../store/uiStore';
@@ -3162,11 +3163,12 @@ function MapCanvas() {
     }
   }, [tileReloadGeneration, mapLoaded, showSatellite]);
 
-  // 10% margins on all sides. The map is the central flex column (already
+  // Keep room for endpoint labels even in the narrow Data pane.
+  // The map is the central flex column (already
   // sized to exclude the side panels), so no panel offsets are needed - adding
   // them double-counts the panel widths and squeezes the fit (see #64).
   const calcPadding = useCallback((container: HTMLElement) => {
-    const marginX = Math.round(container.clientWidth * 0.1);
+    const marginX = Math.max(useUIStore.getState().appMode === 'data' ? 56 : 0, Math.round(container.clientWidth * 0.1));
     const marginY = Math.round(container.clientHeight * 0.1);
     return { top: marginY, bottom: marginY, left: marginX, right: marginX };
   }, []);
@@ -3976,12 +3978,13 @@ function MapCanvas() {
 
       {/* Fit-to-view / exit-focus (#50) plus the read-only notices, laid out as
           one flex row so they can never overlap. Both rules for the closure notice
-          - Survey only, and only when nothing else already explains the read-only
-          state - live in `showsClosureAdjustedNotice`, next to `isMapReadOnly`. */}
+          - editable modes only (Survey, Data's map pane), and only when nothing else
+          already explains the read-only state - live in `showsClosureAdjustedNotice`,
+          next to `isMapReadOnly`. */}
       <MapTopLeftOverlay
         focused={focusedLineId !== null}
         onFitOrExitFocus={() => (focusedLineId !== null ? exitLineFocus() : fitToBounds())}
-        showSpeleoReadOnly={speleoReadOnly && !placementMode && appMode === 'survey'}
+        showSpeleoReadOnly={speleoReadOnly && !placementMode && isEditableMode(appMode)}
         showClosureReadOnly={showsClosureAdjustedNotice({
           geometryMode,
           appMode,

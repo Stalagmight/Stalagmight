@@ -30,6 +30,7 @@ import { MenuIcon, ChevronRightIcon, CheckIcon } from './icons';
 import { positionSubmenuFlyout } from '../../utils/menuPosition';
 
 export interface AppMenuItem {
+  title?: string;
   /** Stable id; doubles as the data-testid suffix for the row. */
   id: string;
   label: string;
@@ -441,6 +442,7 @@ export function AppMenu({
         tabIndex={isActive ? 0 : -1}
         data-testid={item.id}
         disabled={item.disabled}
+        title={item.title}
         aria-haspopup={hasSubmenu ? 'menu' : undefined}
         aria-expanded={hasSubmenu ? openSubmenuId === item.id : undefined}
         aria-disabled={item.disabled || undefined}

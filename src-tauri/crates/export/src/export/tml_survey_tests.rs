@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::super::{AzimuthExport, TmlProfile, SHORT};
 use super::{build_rows, build_xml};
+use crate::export::note::ExportNote;
 use crate::export::survey::test_helpers::{cave, dotted_twelve, gps_at, meta, project, run, Cave};
 use crate::models::survey::{Project, StartAt, ZeroDatum};
 use crate::models::StationId;
@@ -252,13 +253,17 @@ fn a_left_out_entrance_comment_is_an_export_note() {
         assert_eq!(left_out.station_comments, 1, "{profile:?}");
     }
     let (_, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
-    assert_eq!(notes.iter().filter(|n| *n == NOTE).count(), 1, "{notes:?}");
+    assert_eq!(
+        notes.iter().filter(|n| n.code == NOTE).count(),
+        1,
+        "{notes:?}"
+    );
 
     cave.project.station_mut(cave.t[0]).unwrap().comment = None;
     let (_, left_out) = build_rows(&cave.project, TmlProfile::User, AzimuthExport::Magnetic);
     assert_eq!(left_out.station_comments, 0);
     let (_, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
-    assert!(!notes.iter().any(|n| n == NOTE), "{notes:?}");
+    assert!(!notes.iter().any(|n| n.code == NOTE), "{notes:?}");
 }
 
 /// Same project, same bytes, for both containers and both profiles.
@@ -507,8 +512,14 @@ fn a_second_datum_on_one_station_is_reported_unwritten() {
     assert_eq!(
         notes,
         vec![
-            "gps-anchors-not-written".to_string(),
-            "station-comments-not-written".to_string()
+            ExportNote {
+                code: "gps-anchors-not-written",
+                count: Some(1)
+            },
+            ExportNote {
+                code: "station-comments-not-written",
+                count: Some(1)
+            },
         ]
     );
     assert!(!xml.is_empty());
@@ -601,7 +612,7 @@ fn ariane_exports_strip_xml_illegal_chars_and_emit_note() {
         let path = dir.path().join(format!("dirty.{ext}"));
         let notes = super::export_tml(&cave.project, &path).unwrap();
         assert_eq!(
-            notes.iter().filter(|n| *n == NOTE).count(),
+            notes.iter().filter(|n| n.code == NOTE).count(),
             1,
             "{ext}: expected exactly one {NOTE} note, got {notes:?}"
         );
@@ -727,9 +738,11 @@ fn dropped_entrance_comment_with_illegal_char_does_not_emit_xml_strip_note() {
 
     let (xml_bytes, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
     assert_strict_xml_1_0(&String::from_utf8(xml_bytes).unwrap(), "dropped-entrance");
-    assert!(notes.iter().any(|n| n == "station-comments-not-written"));
+    assert!(notes
+        .iter()
+        .any(|n| n.code == "station-comments-not-written"));
     assert!(
-        !notes.iter().any(|n| n == "invalid-xml-chars-removed"),
+        !notes.iter().any(|n| n.code == "invalid-xml-chars-removed"),
         "dropped comment was not written, so no XML-strip note should fire: {notes:?}"
     );
 }
@@ -758,7 +771,7 @@ fn hostile_shot_uuids_with_xml_illegal_chars_never_emit_empty_or_duplicate() {
     let xml = String::from_utf8(xml_bytes).unwrap();
     assert_strict_xml_1_0(&xml, "hostile-uuids");
     assert!(
-        notes.iter().any(|n| n == "invalid-xml-chars-removed"),
+        notes.iter().any(|n| n.code == "invalid-xml-chars-removed"),
         "expected invalid-xml-chars-removed note, got {notes:?}"
     );
 
@@ -857,7 +870,7 @@ fn illegal_explorer_names_fall_back_to_unknown_and_report_note() {
     let (xml_bytes, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
     let xml = String::from_utf8(xml_bytes).unwrap();
     assert_strict_xml_1_0(&xml, "illegal-explorers");
-    assert!(notes.iter().any(|n| n == "invalid-xml-chars-removed"));
+    assert!(notes.iter().any(|n| n.code == "invalid-xml-chars-removed"));
     let doc = usvg::roxmltree::Document::parse(&xml).unwrap();
     let ex_for = |station_id: StationId| -> String {
         let want = i64::from(station_id).to_string();
@@ -881,7 +894,9 @@ fn illegal_explorer_names_fall_back_to_unknown_and_report_note() {
     let (vt_xml, vt_notes) = build_xml(&vt_only_cave, &SHORT, TmlProfile::User).unwrap();
     assert_strict_xml_1_0(&String::from_utf8(vt_xml).unwrap(), "leading-vt-explorer");
     assert!(
-        vt_notes.iter().any(|n| n == "invalid-xml-chars-removed"),
+        vt_notes
+            .iter()
+            .any(|n| n.code == "invalid-xml-chars-removed"),
         "leading vertical tab in explorer name must still report note: {vt_notes:?}"
     );
 }
@@ -904,7 +919,7 @@ fn illegal_only_comments_omit_stray_zwsp_and_trailing_newline() {
     let xml = String::from_utf8(xml_bytes).unwrap();
     assert_strict_xml_1_0(&xml, "illegal-only-comments");
     assert!(
-        notes.iter().any(|n| n == "invalid-xml-chars-removed"),
+        notes.iter().any(|n| n.code == "invalid-xml-chars-removed"),
         "expected invalid-xml-chars-removed note, got {notes:?}"
     );
 

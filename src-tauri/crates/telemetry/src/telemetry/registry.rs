@@ -564,6 +564,8 @@ pub const EVENT_NAMES: &[&str] = &[
     // Same again for the edit-line dialog's shot grid.
     "command.update_edit_line_view",
     "command.update_import_shots_view",
+    // Same for the Data workspace (columns, tint, map pane, section headers).
+    "command.update_data_workspace_view",
     "command.update_gas_config",
     // Depth / distance colour palette + pins, written from the map legend cog
     // and the export panel (partial `[map_palette]` write).
@@ -1293,7 +1295,8 @@ mod tests {
         //       = 773.
         //   + 3 Esri World Imagery is built in again, next to the others:
         //       tile.{fetch,revalidate,cache}.esri = 776.
-        assert_eq!(EVENT_NAMES.len(), 776);
+        //   + 1 the Data workspace view preferences = 777.
+        assert_eq!(EVENT_NAMES.len(), 777);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

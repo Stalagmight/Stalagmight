@@ -75,7 +75,9 @@ pub use integrity::{IntegrityViolation, ViolationSeverity};
 pub use legacy_oracle::{ComponentAnchor, ComponentHold};
 pub use merge_datum_shift::MergeDatumShift;
 pub use merge_topology::MergeTopology;
-pub use offsets::{log_removed_closures, ClosuresBeforeSweep, OrphanClosureSweep, RemovedClosure};
+pub use offsets::{
+    log_removed_closures, ClosuresBeforeSweep, OffsetsRedriven, OrphanClosureSweep, RemovedClosure,
+};
 pub use reverse::{reverse_shots, reversed_azimuths, shot_run_displacement};
 pub use shots::MIN_SPLIT_CHILD_LENGTH_M;
 pub use station_identity::{IdentityHeal, UNNAMED_LINE};

@@ -10,7 +10,7 @@ import { useProjectStore } from '../projectStore';
 import { useSpeleoStore } from '../speleoStore';
 import { useUIStore } from '../uiStore';
 import { editingBlockedReasonNow, isEditingBlockedNow } from '../../hooks/useEditingBlocked';
-import { FILE_STATUS_CLEARED } from '../projectFileStatusActions';
+import { FILE_STATUS_CLEARED, selectOnlyConversionUnsaved, selectProjectModified } from '../projectFileStatusActions';
 import type { ConversionNoticeView } from '../../types/ipc/ConversionNoticeView';
 
 const ipc = vi.hoisted(() => vi.fn());
@@ -51,6 +51,8 @@ describe('checkFileStatus', () => {
       change_parts: [[]],
       detail_parts: [],
       brings_back: false,
+      merges_opened: false,
+      unsaved: false,
       file: 'not_yet_saved',
     };
     ipc.mockImplementation(async (command: string) => {
@@ -136,6 +138,8 @@ describe('the converting save', () => {
     change_parts: [[]],
     detail_parts: [],
     brings_back: false,
+    merges_opened: false,
+    unsaved: false,
     file: 'not_yet_saved',
   };
   const saving = (legacy_converted?: 'saved' | 'saved_as_new_file') =>
@@ -226,5 +230,88 @@ describe('the old format on disk', () => {
 
   it('is cleared with the rest of the file status on load, create and close', () => {
     expect(FILE_STATUS_CLEARED.legacyFileOnDisk).toBe(false);
+  });
+});
+
+/**
+ * Opening the old file changed its survey (a torn merge became a loop closure,
+ * a line moved): the project is modified though nobody edited it, until the
+ * converting save. `isDirty` stays out of it, because it arms autosave, which
+ * would convert a file the user has only looked at.
+ * Injection: drop `conversionUnsaved` from checkFileStatus and the project
+ * reads as unmodified; set `isDirty` there instead and the second case fails.
+ */
+describe('a survey the open changed', () => {
+  const opened: ConversionNoticeView = {
+    source: 'old_format',
+    changes: ['the merge of Main / 4 and Side / 3, 12.04 m apart, is now a loop closure'],
+    details: [],
+    change_parts: [[]],
+    detail_parts: [],
+    brings_back: false,
+    merges_opened: true,
+    unsaved: true,
+    file: 'not_yet_saved',
+  };
+  const opening = (notice: ConversionNoticeView | null) => {
+    let left = notice;
+    ipc.mockImplementation(async (command: string) => {
+      if (command === 'project_file_is_legacy') return true;
+      if (command === 'take_conversion_notice') {
+        const taken = left;
+        left = null;
+        return taken;
+      }
+      if (command === 'save_project') {
+        return { success: true, saved_path: '/a.stalx', warnings: [], error: null, line_ids: [], legacy_converted: 'saved' };
+      }
+      return null;
+    });
+  };
+  const modified = () => selectProjectModified(useProjectStore.getState());
+
+  it('is modified, also after a second check and a dismissed banner', async () => {
+    opening(opened);
+    await useProjectStore.getState().checkFileStatus();
+    await useProjectStore.getState().checkFileStatus();
+    useProjectStore.getState().dismissConversionNotice();
+    expect(modified()).toBe(true);
+    expect(selectOnlyConversionUnsaved(useProjectStore.getState())).toBe(true);
+  });
+
+  it('leaves isDirty, which arms autosave, alone', async () => {
+    opening(opened);
+    await useProjectStore.getState().checkFileStatus();
+    expect(useProjectStore.getState().isDirty).toBe(false);
+  });
+
+  it('ends with the converting save', async () => {
+    opening(opened);
+    await useProjectStore.getState().checkFileStatus();
+    await useProjectStore.getState().saveProject();
+    expect(modified()).toBe(false);
+  });
+
+  it('is the user\'s own change once they edit', async () => {
+    opening(opened);
+    await useProjectStore.getState().checkFileStatus();
+    useProjectStore.setState({ isDirty: true });
+    expect(modified()).toBe(true);
+    expect(selectOnlyConversionUnsaved(useProjectStore.getState())).toBe(false);
+  });
+
+  it('is not claimed for a conversion that only shows names differently', async () => {
+    opening({ ...opened, merges_opened: false, unsaved: false });
+    await useProjectStore.getState().checkFileStatus();
+    expect(useProjectStore.getState().conversionNotice).not.toBeNull();
+    expect(modified()).toBe(false);
+  });
+
+  it('belongs to the project it was read for', async () => {
+    opening(opened);
+    const check = useProjectStore.getState().checkFileStatus();
+    useProjectStore.setState({ ...FILE_STATUS_CLEARED, project: { file_path: '/b.stalx', created_at: 't1' } as never });
+    await check;
+    expect(modified()).toBe(false);
   });
 });

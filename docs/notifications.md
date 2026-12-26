@@ -91,6 +91,10 @@ regions). Read the comment blocks in those two files plus
   buttons by design - do not add them per-callsite.
 - **Keep it to one line** (~60 characters): what happened, then what to do if
   anything. Details belong in a dialog.
+- **Several facts about one event are one toast, a line each**, never a toast
+  each: a window of the minimum size shows two toasts, so the first facts would
+  be pushed out unread. The notes of an Ariane export are the example
+  (`exportTml`, key `export-note`, #782): one toast beside "Exported to ...".
 - Keyboard-shortcut confirmation toasts are additionally gated by the
   `general.shortcut_feedback` preference - go through the existing path in
   `useKeyboardShortcuts.ts`, not a raw `showToast`.
@@ -175,8 +179,9 @@ regions). Read the comment blocks in those two files plus
   `edit-disabled` with the read-only notice, once while it is on screen,
   never the error dialog: it is a blocked action, not a failure, and the
   report-a-bug footer would be wrong advice (demo issue N-1). An old
-  file whose conversion moved stations, changed a depth, could not place a
-  station, showed a station under another name or joined comments shows the
+  file whose open turned a merge into a loop closure (or the reverse) or moved
+  a line back to the station it is connected to, or whose conversion moved stations, changed a
+  depth, could not place a station or showed a station under another name shows the
   one-time conversion notice (`conversion-notice-banner`) until dismissed: one
   lead, the changes the backend words with their counts (a long list of
   renamed stations behind Details; each station a clause or a Details row

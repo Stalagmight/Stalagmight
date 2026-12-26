@@ -33,6 +33,7 @@ use quick_xml::Writer;
 use crate::models::normalize_azimuth;
 
 use super::atomic_write::write_atomic;
+use super::note::ExportNote;
 use super::tml_azimuth::AzimuthExport;
 use super::xml::{is_xml_illegal_char, sanitize_xml_text, write_sanitized_text_element};
 
@@ -297,13 +298,13 @@ fn write_document(
     left_out: survey::LeftOut,
     n: &Names,
     profile: TmlProfile,
-) -> Result<(Vec<u8>, Vec<String>)> {
+) -> Result<(Vec<u8>, Vec<ExportNote>)> {
     let azimuth_export = head.azimuth_export;
     // The two azimuth compromises are decisions the FILE carries and the
     // project does not, so they are stated rather than done quietly (#438):
     // returned to the caller, which raises a toast, and logged for a run that
     // has no user.
-    let mut notes: Vec<String> = Vec::new();
+    let mut notes: Vec<ExportNote> = Vec::new();
     if let Some(code) = azimuth_export.note_code() {
         tracing::warn!(
             decision = ?azimuth_export,
@@ -312,14 +313,29 @@ fn write_document(
             "{}",
             azimuth_export.log_message()
         );
-        notes.push(code.to_string());
+        notes.push(ExportNote::about_the_file(code));
     }
     // Same contract as the azimuth notes above (#438): a fact the FILE carries
     // and the project does not must reach the user, not just the log. The
     // detailed warn lives in the GPS pass; this is its UI-facing code.
-    if left_out.datums > 0 {
-        notes.push("gps-anchors-not-written".to_string());
+    notes.extend(ExportNote::counted(
+        "gps-anchors-not-written",
+        left_out.datums,
+    ));
+    // The app pulls the survey toward such a fix only as far as its accuracy
+    // allows; Ariane has no field for one and pins it, so the survey can bend
+    // much harder there.
+    if left_out.fix_accuracies > 0 {
+        tracing::info!(
+            fixes = left_out.fix_accuracies,
+            purpose = "tell the user what the Ariane file leaves out",
+            "GPS fixes with an accuracy written as plain STARTs, which Ariane pins exactly"
+        );
     }
+    notes.extend(ExportNote::counted(
+        "gps-accuracy-not-written",
+        left_out.fix_accuracies,
+    ));
     // A comment on an entrance's station has no row to ride (its row is a
     // START), in 0.6.0 too; the file is silent about it, so the user is told
     // (demo issue N-14). Each station is named in the debug log.
@@ -329,8 +345,11 @@ fn write_document(
             purpose = "tell the user what the Ariane file leaves out",
             "Station comments on entrance stations left out of the .tml export"
         );
-        notes.push("station-comments-not-written".to_string());
     }
+    notes.extend(ExportNote::counted(
+        "station-comments-not-written",
+        left_out.station_comments,
+    ));
     ensure_rooted_chain(shots, profile)?;
 
     let mut buf = Vec::new();
@@ -388,8 +407,11 @@ fn write_document(
             purpose = "keep Ariane XML 1.0 well-formed",
             "Removed XML 1.0 illegal characters from Ariane export"
         );
-        notes.push("invalid-xml-chars-removed".to_string());
     }
+    notes.extend(ExportNote::counted(
+        "invalid-xml-chars-removed",
+        stripped_chars,
+    ));
     Ok((buf, notes))
 }
 
