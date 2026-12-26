@@ -11,6 +11,7 @@ import type { Project } from '../../types/project';
 import type { ProjectWarning, BatchCommand } from '../../types/commands';
 import type { DecimalPrecision } from '../../types/config';
 import type { TFunction } from 'i18next';
+import type { AppliedList } from './model/applied';
 
 // ─── Rows ──────────────────────────────────────────────────────────────────
 
@@ -163,6 +164,9 @@ export interface DataModelCtx {
   /** Per-category decimal places (`useDecimalPrecision`). Optional for
    *  backward compatibility: absent = `precision` everywhere, 6 for GPS. */
   decimals?: DecimalPrecision;
+  /** What the values are read through (geometry, decimal places, locale). When
+   *  it changes, values change without an edit (see model/applied.ts). */
+  basis?: string;
   /** Translator for the few localized cell texts (row type, links, issues).
    *  Optional: absent = English fallbacks. */
   t?: TFunction;
@@ -317,6 +321,23 @@ export interface FocusRequest {
 
 // ─── View pipeline output ──────────────────────────────────────────────────
 
+/** A cell as it read before an edit. '' = it was empty. */
+export interface EditedValue {
+  colKey: DataColumnKey;
+  text: string;
+}
+
+/** Why a row still shows, or still stands where it does, after an edit. */
+export interface EditedRow {
+  /** It no longer matches the filters or the find. 'self': its own values say
+   *  so; 'beside': it shows only with the edited row next to it. */
+  unmatched: 'self' | 'beside' | null;
+  /** Sorted: it keeps the place its old value gave it. */
+  misplaced: boolean;
+  /** The values that changed, the filtered ones first. */
+  was: readonly EditedValue[];
+}
+
 export interface DataView {
   /** The rows the grid shows, in display order. */
   rows: DataRow[];
@@ -329,7 +350,8 @@ export interface DataView {
   revealedRowKeys: Set<string>;
   /** Hidden columns shown only because they hold a match. */
   revealedColumns: Set<DataColumnKey>;
-  /** Entity rows before search narrowing (for "N of M rows" in the status bar). */
+  /** Entity rows the filters show, kept edited ones included, before search
+   *  narrowing (for "N of M rows" in the status bar). */
   filteredCount: number;
   /** Entity rows in the project. */
   totalCount: number;
@@ -341,4 +363,10 @@ export interface DataView {
   /** "Show only rows with matches" is narrowing the rows now (the find bar is
    *  open with a valid query and the option on). Optional for older producers. */
   searchNarrowing?: boolean;
+  /** Rows shown that running the filters, the find or the sort again would hide
+   *  or move, by row key. */
+  editedRows: ReadonlyMap<string, EditedRow>;
+  /** What this list was run on: `buildDataView`'s `before` for the next data.
+   *  null when nothing filters, narrows or sorts. */
+  applied: AppliedList | null;
 }

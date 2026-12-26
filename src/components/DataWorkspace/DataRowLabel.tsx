@@ -25,7 +25,8 @@ import { shotEndMarks } from '../common/shotEndMarks';
 import { useUIStore } from '../../store/uiStore';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
 import { SHOT_ARROW } from '../../utils/formatters';
-import type { DataEntityRow, DataModelCtx, DataRow, ShotRow } from './types';
+import type { DataEntityRow, DataModelCtx, DataRow, EditedRow, ShotRow } from './types';
+import { editedTitle, wasText } from './editedRows';
 import type { RailCell } from './model/links';
 import { linkedRowKeys, stationLinks } from './model/links';
 import { labelsOf, rowName, rowStationId, stationIdText } from './model/rowNames';
@@ -49,12 +50,19 @@ export const LINE_DOT_LEFT = GUTTER_STRIPE + RAIL_LANE - 5;
 
 export type RevealReason = 'search' | 'nav' | null;
 
+/** The dashed edge of a row that shows for another reason than the filters. */
+function RevealedEdge() {
+  return <span className="dw-revealed-mark" aria-hidden="true" />;
+}
+
 interface Props {
   row: DataRow;
   ctx: DataModelCtx;
   rail: RailCell | null;
   tint: string | null;
   revealed: RevealReason;
+  /** The row stays, or keeps its place, only until Reapply. */
+  edited?: EditedRow | undefined;
   nav: DataNav;
   /** Find matches on the row name (ROW_NAME_KEY): offsets into
    *  `rowNameSearchText`: the shown name, the Station ID, the name with its
@@ -241,7 +249,7 @@ function HoverName({
   );
 }
 
-function DataRowLabelImpl({ row, ctx, rail, tint, revealed, nav, nameMarks, gutterLinks, linkMarks, issueMarks, onResolveWarning, withLine = false }: Props) {
+function DataRowLabelImpl({ row, ctx, rail, tint, revealed, edited, nav, nameMarks, gutterLinks, linkMarks, issueMarks, onResolveWarning, withLine = false }: Props) {
   const { t } = useTranslation();
   const gutterRef = useRef<HTMLDivElement>(null);
   const part = dataRowPart(row);
@@ -287,14 +295,20 @@ function DataRowLabelImpl({ row, ctx, rail, tint, revealed, nav, nameMarks, gutt
           {name}
         </HoverName>
       </div>
-      {revealed && (
+      {edited && (
+        <span className="dw-was" title={editedTitle(t, edited)} data-testid={`data-row-edited-${part}`}>
+          <span className="dw-was-text">{wasText(t, edited)}</span>
+          <RevealedEdge />
+        </span>
+      )}
+      {revealed && !edited && (
         <span
           className="mr-0.5 flex shrink-0 items-center text-accent"
           title={t(revealed === 'search' ? 'dataWorkspace.gutter.revealedSearch' : 'dataWorkspace.gutter.revealedNav')}
           data-testid={`data-row-revealed-${part}`}
         >
           <EyeIcon size={11} />
-          <span className="dw-revealed-mark" aria-hidden="true" />
+          <RevealedEdge />
         </span>
       )}
       {row.kind === 'station' && gutterLinks && <GutterLinks row={row} items={gutterLinks} nav={nav} marks={linkMarks} />}

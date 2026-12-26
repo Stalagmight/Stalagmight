@@ -32,6 +32,7 @@ import { getLocaleSeparators, parseLocaleNumber } from '../../common/Spreadsheet
 import { shotKindFromFlags } from '../../../types/survey-data';
 import type {
   DataColumnDef,
+  DataColumnKey,
   DataColumnMeta,
   DataEntityRow,
   DataModelCtx,
@@ -46,8 +47,13 @@ import type {
 } from '../types';
 
 type RowPred = (row: DataEntityRow) => boolean;
-type StationPred = (row: StationRow) => boolean;
-type ShotPred = (row: ShotRow) => boolean;
+
+/** One active predicate, with the column whose value decides it (none for the
+ *  quick filters that read no cell: issues, links, frozen). */
+interface Pred<R> {
+  test: (row: R) => boolean;
+  colKey?: DataColumnKey;
+}
 
 /** Operators offered per value type, in menu order. */
 const OPS_BY_TYPE: Record<DataValueType, readonly FilterOp[]> = {
@@ -224,37 +230,39 @@ function frozenShotIndexes(ctx: DataModelCtx): Map<number, Set<number>> {
 }
 
 interface PredicateGroups {
-  station: StationPred[];
-  shot: ShotPred[];
-  both: RowPred[];
+  station: Pred<StationRow>[];
+  shot: Pred<ShotRow>[];
+  both: Pred<DataEntityRow>[];
 }
 
 function quickPredicates(quick: QuickFilters, ctx: DataModelCtx, groups: PredicateGroups): void {
   const { data } = ctx;
   if (quick.issues) {
     const bad = unresolvedShotIds(ctx);
-    groups.shot.push((row) => bad.get(row.lineId)?.has(row.shotId) === true);
+    groups.shot.push({ test: (row) => bad.get(row.lineId)?.has(row.shotId) === true });
   }
   if (quick.frozen) {
     const frozen = frozenShotIndexes(ctx);
-    groups.shot.push((row) => frozen.get(row.lineId)?.has(row.shotIndex) === true);
+    groups.shot.push({ test: (row) => frozen.get(row.lineId)?.has(row.shotIndex) === true });
   }
   if (quick.virtualShots) {
-    groups.shot.push((row) => shotKindFromFlags(data.shotFlags[row.g] ?? 0) !== 'Normal');
+    groups.shot.push({ test: (row) => shotKindFromFlags(data.shotFlags[row.g] ?? 0) !== 'Normal', colKey: 'kind' });
   }
   if (quick.links) {
-    groups.station.push(
-      (row) =>
+    groups.station.push({
+      test: (row) =>
         (data.stationMergedWith.get(row.g)?.length ?? 0) > 0 ||
         (data.stationClosuresWith.get(row.g)?.length ?? 0) > 0,
-    );
+    });
   }
   if (quick.comments) {
-    groups.both.push((row) =>
-      row.kind === 'shot'
-        ? (data.shotComments.get(row.g)?.trim() ?? '') !== ''
-        : (data.stationComments.get(row.g)?.trim() ?? '') !== '',
-    );
+    groups.both.push({
+      test: (row) =>
+        row.kind === 'shot'
+          ? (data.shotComments.get(row.g)?.trim() ?? '') !== ''
+          : (data.stationComments.get(row.g)?.trim() ?? '') !== '',
+      colKey: 'comment',
+    });
   }
 }
 
@@ -268,8 +276,9 @@ function conditionPredicates(
   for (const cond of conditions) {
     const col = byKey.get(cond.colKey);
     if (!col) continue;
-    const pred = compileCondition(cond, col, ctx);
-    if (!pred) continue;
+    const test = compileCondition(cond, col, ctx);
+    if (!test) continue;
+    const pred = { test, colKey: col.key };
     if (col.appliesTo === 'station') groups.station.push(pred);
     else if (col.appliesTo === 'shot') groups.shot.push(pred);
     else groups.both.push(pred);
@@ -286,35 +295,104 @@ export function filtersActive(filters: FilterState): boolean {
   );
 }
 
-const all = <R>(preds: readonly ((r: R) => boolean)[], row: R): boolean => {
-  for (const p of preds) if (!p(row)) return false;
+/** Same filters by content (a setter called with what is already set keeps reveals). */
+export function sameFilters(a: FilterState, b: FilterState): boolean {
+  if (a === b) return true;
+  if (a.rowTypes !== b.rowTypes) return false;
+  const sa = a.lineIds;
+  const sb = b.lineIds;
+  if (sa !== sb && (sa === null || sb === null || sa.length !== sb.length || sa.some((id, i) => id !== sb[i]))) {
+    return false;
+  }
+  const qa = a.quick;
+  const qb = b.quick;
+  if ((Object.keys(qa) as (keyof typeof qa)[]).some((k) => qa[k] !== qb[k])) return false;
+  return (
+    a.conditions.length === b.conditions.length &&
+    a.conditions.every((c, i) => {
+      const d = b.conditions[i]!;
+      return c.id === d.id && c.colKey === d.colKey && c.op === d.op && c.value === d.value;
+    })
+  );
+}
+
+const all = <R>(preds: readonly Pred<R>[], row: R): boolean => {
+  for (const p of preds) if (!p.test(row)) return false;
   return true;
 };
 
+/** Verdict bit: the row holds every predicate on a column only its kind has. */
+export const OWN_HOLDS = 1;
+/** Verdict bit: the row holds every predicate on a column both kinds have. */
+export const SHARED_HOLDS = 2;
+
 /**
- * Which rows pass the filters: a mask aligned with `rows` (1 = passes).
- * Line headers are always 0 here - the view decides which headers to keep.
+ * The filters compiled against one state of the data. `verdicts` says which
+ * predicates each row holds itself; `rowsPassing` turns that into the rows
+ * that show. Apart, because the list keeps showing a row whose verdict an edit
+ * took away (model/applied.ts): it passes the earlier verdict to `rowsPassing`
+ * and the neighbours that showed because of that row stay with it.
  */
-export function applyFilters(
+export interface FilterRun {
+  /** Aligned with the rows: OWN_HOLDS | SHARED_HOLDS. */
+  verdicts: Uint8Array;
+  /** Which rows show for these verdicts: a mask aligned with the rows. Line
+   *  headers are always 0 here - the view decides which headers to keep. */
+  rowsPassing: (verdicts: Uint8Array) => Uint8Array;
+  /** The columns whose predicates this row does not hold. */
+  failingColumns: (row: DataEntityRow) => DataColumnKey[];
+}
+
+export function runFilters(
   rows: readonly DataRow[],
   columns: readonly DataColumnDef[],
   ctx: DataModelCtx,
   filters: FilterState,
-): Uint8Array {
-  const pass = new Uint8Array(rows.length);
+): FilterRun {
   const groups: PredicateGroups = { station: [], shot: [], both: [] };
   quickPredicates(filters.quick, ctx, groups);
   conditionPredicates(filters.conditions, columns, ctx, groups);
+
+  const lines = filters.lineIds === null ? null : new Set(filters.lineIds);
+  const verdicts = new Uint8Array(rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.kind === 'line' || (lines && !lines.has(row.lineId))) continue;
+    const own = row.kind === 'shot' ? all(groups.shot, row) : all(groups.station, row);
+    verdicts[i] = (own ? OWN_HOLDS : 0) | (all(groups.both, row) ? SHARED_HOLDS : 0);
+  }
+
+  const failingColumns = (row: DataEntityRow): DataColumnKey[] => {
+    const own = row.kind === 'shot' ? groups.shot.filter((p) => !p.test(row)) : groups.station.filter((p) => !p.test(row));
+    const keys = [...own, ...groups.both.filter((p) => !p.test(row))].map((p) => p.colKey);
+    return [...new Set(keys)].filter((k): k is DataColumnKey => k !== undefined);
+  };
+
+  return {
+    verdicts,
+    rowsPassing: (held) => rowsPassing(rows, filters, held, groups.shot.length > 0, groups.station.length > 0),
+    failingColumns,
+  };
+}
+
+/** Project the rows' own verdicts onto their neighbours (see the header). */
+function rowsPassing(
+  rows: readonly DataRow[],
+  filters: FilterState,
+  verdicts: Uint8Array,
+  shotOnly: boolean,
+  stationOnly: boolean,
+): Uint8Array {
+  const pass = new Uint8Array(rows.length);
   const lines = filters.lineIds === null ? null : new Set(filters.lineIds);
   const keepKind = (kind: DataRow['kind']) =>
     filters.rowTypes === 'all' || (filters.rowTypes === 'stations' ? kind === 'station' : kind === 'shot');
 
-  const crossKind = groups.station.length > 0 || groups.shot.length > 0;
   // Per line: the shot-only verdict per shot index and the station-only
   // verdict per station index, for the neighbour projection.
   const shotOwn = new Map<number, Uint8Array>();
   const stationOwn = new Map<number, Uint8Array>();
-  if (crossKind) {
+  if (shotOnly || stationOnly) {
     const maxShot = new Map<number, number>();
     const maxStation = new Map<number, number>();
     for (const row of rows) {
@@ -324,13 +402,11 @@ export function applyFilters(
     }
     for (const [sid, max] of maxShot) shotOwn.set(sid, new Uint8Array(max + 1));
     for (const [sid, max] of maxStation) stationOwn.set(sid, new Uint8Array(max + 2));
-    for (const row of rows) {
-      if (lines && !lines.has(row.lineId)) continue;
-      if (row.kind === 'shot' && groups.shot.length > 0 && all(groups.shot, row)) {
-        shotOwn.get(row.lineId)![row.shotIndex] = 1;
-      } else if (row.kind === 'station' && groups.station.length > 0 && all(groups.station, row)) {
-        stationOwn.get(row.lineId)![row.stationIndex] = 1;
-      }
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
+      if ((verdicts[i]! & OWN_HOLDS) === 0) continue;
+      if (row.kind === 'shot') shotOwn.get(row.lineId)![row.shotIndex] = 1;
+      else if (row.kind === 'station') stationOwn.get(row.lineId)![row.stationIndex] = 1;
     }
   }
 
@@ -339,22 +415,29 @@ export function applyFilters(
     if (row.kind === 'line') continue;
     if (lines && !lines.has(row.lineId)) continue;
     if (!keepKind(row.kind)) continue;
-    if (!all(groups.both, row)) continue;
+    if (verdicts[i] !== (OWN_HOLDS | SHARED_HOLDS)) continue;
     if (row.kind === 'shot') {
-      if (groups.shot.length > 0 && shotOwn.get(row.lineId)?.[row.shotIndex] !== 1) continue;
-      if (groups.station.length > 0) {
+      if (stationOnly) {
         const st = stationOwn.get(row.lineId);
         if (!st || (st[row.shotIndex] !== 1 && st[row.shotIndex + 1] !== 1)) continue;
       }
-    } else {
-      if (groups.station.length > 0 && stationOwn.get(row.lineId)?.[row.stationIndex] !== 1) continue;
-      if (groups.shot.length > 0) {
-        const sh = shotOwn.get(row.lineId);
-        const i0 = row.stationIndex;
-        if (!sh || (sh[i0 - 1] !== 1 && sh[i0] !== 1)) continue;
-      }
+    } else if (shotOnly) {
+      const sh = shotOwn.get(row.lineId);
+      const i0 = row.stationIndex;
+      if (!sh || (sh[i0 - 1] !== 1 && sh[i0] !== 1)) continue;
     }
     pass[i] = 1;
   }
   return pass;
+}
+
+/** The rows that pass the filters now: a mask aligned with `rows`. */
+export function applyFilters(
+  rows: readonly DataRow[],
+  columns: readonly DataColumnDef[],
+  ctx: DataModelCtx,
+  filters: FilterState,
+): Uint8Array {
+  const run = runFilters(rows, columns, ctx, filters);
+  return run.rowsPassing(run.verdicts);
 }

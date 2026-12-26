@@ -2462,7 +2462,14 @@
       "linksAria_other": "{{count}} links: {{list}}",
       "revealedSearch": "Shown because it matches the search",
       "revealedNav": "Shown because you navigated here",
-      "revealedColumn": "Shown because it holds search matches"
+      "revealedColumn": "Shown because it holds search matches",
+      "was": "was {{value}}",
+      "wasEmpty": "was empty",
+      "columnWas": "{{column}} was {{value}}.",
+      "columnWasEmpty": "{{column}} was empty.",
+      "editedUnmatched": "The edited row no longer matches the filter. It stays until you reapply the filter.",
+      "editedBeside": "Shown with the edited row next to it, until you reapply the filter.",
+      "editedMisplaced": "The edited row keeps its place until you reapply the sort."
     },
     "hover": {
       "line": "Line",
@@ -2865,6 +2872,14 @@
       "condition": "{{column}} {{op}} {{value}}",
       "conditionNoValue": "{{column}} {{op}}",
       "onlyMatching": "Only rows with matches",
+      "editedShots_one": "{{n}} edited shot no longer matches",
+      "editedShots_other": "{{n}} edited shots no longer match",
+      "editedStations_one": "{{n}} edited station no longer matches",
+      "editedStations_other": "{{n}} edited stations no longer match",
+      "editedRows_one": "{{n}} edited row no longer matches",
+      "editedRows_other": "{{n}} edited rows no longer match",
+      "reapply": "Reapply filter",
+      "reapplyTitle": "Filter again and hide the rows that no longer match",
         "revealedSearch_one": "{{n}} row shown by search",
       "revealedSearch_other": "{{n}} rows shown by search",
       "revealedNav_one": "{{n}} row shown by navigation",
@@ -2883,7 +2898,15 @@
       "text": "Sorted by {{column}}, {{dir}}. Survey order and the link rail are off.",
       "asc": "ascending",
       "desc": "descending",
-      "reset": "Back to survey order"
+      "reset": "Back to survey order",
+      "editedShots_one": "{{n}} edited shot kept its place.",
+      "editedShots_other": "{{n}} edited shots kept their place.",
+      "editedStations_one": "{{n}} edited station kept its place.",
+      "editedStations_other": "{{n}} edited stations kept their place.",
+      "editedRows_one": "{{n}} edited row kept its place.",
+      "editedRows_other": "{{n}} edited rows kept their place.",
+      "reapply": "Reapply sort",
+      "reapplyTitle": "Sort again by the values the rows have now"
     }
   },
   "detailPanel": {

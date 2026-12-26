@@ -92,6 +92,28 @@ false, so the map column is always the same element.
 - In Survey the map area also hosts `BackToDataChip`, the way back after Data's
   "Open in Survey".
 
+### Data keeps its list still while it is edited
+
+Data's filters, the find's "Show only rows with matches" and the sort run when the
+user sets them, not after each edit. A row that an edit (or an undo, or a change made
+in Survey) takes out of the filter stays, and an edited row keeps its place in a sort,
+until **Reapply filter** / **Reapply sort**.
+
+- `buildDataView` (`src/components/DataWorkspace/model/view.ts`) takes the list it
+  showed before (`applied`) and returns the next one; the rules are in
+  `model/applied.ts`. The store keeps `applied`, so the list also outlasts a mode
+  switch. It is dropped with the project's other view state (`projectReset.ts`).
+- What is kept is why a row was listed, not that it was: the two stations around a
+  kept shot stay because the shot does, and go when it is deleted. A row that had no
+  part in the list has nothing to keep.
+- Rows that start to match show at once. `editedRows` lists only what a fresh run
+  would hide or move, so an undo clears the note by itself.
+- A new way for values to change without an edit (as the closure-adjusted geometry,
+  the decimal places and the locale do) belongs in `DataModelCtx.basis`. Otherwise the
+  rows it takes out are reported as edited.
+- New code that runs the filters or the sort for the user bumps `filterRun` /
+  `sortRun`. `setSort` does so itself.
+
 ## The contract
 
 ```ts
