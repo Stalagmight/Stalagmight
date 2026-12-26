@@ -3717,6 +3717,15 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
             }
             lineCounter++;
+            // What reached the backend, so a spec can prove that a drop on open
+            // space is ONE command with its `placement` (#920), and which
+            // station a line was joined to.
+            {
+              const win = window as unknown as Record<string, unknown>;
+              const calls = (win.__MOCK_CREATE_LINE_CALLS__ as unknown[]) ?? [];
+              calls.push(structuredClone({ command: cmd, args: args ?? null }));
+              win.__MOCK_CREATE_LINE_CALLS__ = calls;
+            }
             const rawShots = Array.isArray(args?.shots) ? (args?.shots as Array<Record<string, unknown>>) : [];
             const shots = rawShots.map((shot, index) => ({
               id: mockShotId(lineCounter, index),

@@ -24,6 +24,7 @@ import { DataNavContext, useDataNavigation } from './useDataNavigation';
 import { useDataEditing } from './useDataEditing';
 import { DataTintContext, useDataTint } from './useDataTint';
 import { DataWorkspaceToolbar } from './DataWorkspaceToolbar';
+import { DataEmptyProject } from './DataEmptyProject';
 import { DataSortBar } from './DataSortBar';
 import { DataReadOnlyBanner } from './DataReadOnlyBanner';
 import { DataStatusBar } from './DataStatusBar';
@@ -113,6 +114,7 @@ export function DataWorkspace() {
       hiddenColumns: s.hiddenColumns,
       columnOrder: s.columnOrder,
       revealRowKeys: s.revealRowKeys,
+      addedLineId: s.addedLineId,
     })),
   );
   const view = useMemo(
@@ -184,7 +186,7 @@ export function DataWorkspace() {
   if (!project || !model || !view) {
     body = <EmptyState message={t('dataWorkspace.empty.noProject')} />;
   } else if (model.rows.length === 0) {
-    body = <EmptyState message={t('dataWorkspace.empty.noLines')} />;
+    body = <DataEmptyProject />;
   } else if (view.rows.length === 0 || (viewInput.collapsedLines.length === 0 && !viewHasEntities)) {
     const why = emptyViewReason(view, viewInput);
     const query = viewInput.search.query;

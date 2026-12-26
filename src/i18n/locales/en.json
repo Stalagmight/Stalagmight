@@ -2553,7 +2553,14 @@
     },
     "empty": {
       "noProject": "Open or create a project to see its data here.",
-      "noLines": "This project has no lines yet. Choose Add line to enter shots.",
+      "noLines": "No lines yet",
+      "noLinesReadOnly": "This project has no lines.",
+      "typeTitle": "Type in a survey",
+      "typeText": "Enter shots by hand, or paste them from a spreadsheet.",
+      "fileTitle": "Open a survey file",
+      "fileText": "MNemo dives are added to this project. An Ariane, Compass, Walls or GPX file opens as a new one.",
+      "importFile": "Import file...",
+      "importFailed": "Import Failed",
       "noRows": "No rows match the current filters.",
       "noMatches": "No rows contain “{{query}}”.",
       "noMatchesFiltered": "No rows the filters show contain “{{query}}”.",
@@ -2873,6 +2880,11 @@
       "revealedBoth_other": "{{n}} rows shown by search and navigation",
       "revealedColumns_one": "{{n}} hidden column shown by search",
       "revealedColumns_other": "{{n}} hidden columns shown by search",
+      "addedHidden_one": "{{line}} just added - the {{filters}} filter would hide it",
+      "addedHidden_other": "{{line}} just added - these filters would hide it: {{filters}}",
+      "addedPartly_one": "{{line}} just added - the {{filters}} filter would hide some of its rows",
+      "addedPartly_other": "{{line}} just added - these filters would hide some of its rows: {{filters}}",
+      "addedHideTitle": "Let the filters apply to it",
       "hide": "Hide",
       "hideTitle": "Hide them again",
       "remove": "Remove",
@@ -3539,8 +3551,11 @@
     "placement": {
       "title": "Placement",
       "instructions": "Click to place line. Esc for more placement options and metadata changes.",
+      "placeLine": "Place {{name}}",
+      "newLine": "click a station to join it, or open space.",
+      "backToForm": "Back to the form (shots are kept)",
       "committing": "Adding to the project...",
-      "snapped": "Snapped to station"
+      "joins": "Snapped to {{station}}"
     },
     "merge": {
       "title": "Merge",
@@ -3780,13 +3795,41 @@
   "newSection": {
     "collapse": "Shrink the table",
     "create": "Create Line",
+    "createShortcut": "Create the line (Ctrl+Enter)",
+    "creating": "Creating...",
+    "placeOnMap": "Place on map...",
     "empty": "Enter at least one shot to create a line.",
     "expand": "Enlarge the table",
     "incomplete_one": "Row {{rows}} is missing required values. Fill it in or delete the row to continue.",
     "incomplete_other": "Rows {{rows}} are missing required values. Fill them in or delete the rows to continue.",
     "labels": {
       "color": "Color",
-      "name": "Line Name"
+      "name": "Line Name",
+      "start": "Starts at"
+    },
+    "start": {
+      "placeholder": "Type a station or line name",
+      "center": "Map center",
+      "firstLine": "First line: nothing to join yet. Move it or give it GPS later.",
+      "notJoined": "Not joined - near the map center",
+      "onMap": "Choose on the map...",
+      "hint": "Type a station or line name, for example \"{{example}}\".",
+      "more_one": "{{count}} more. Keep typing.",
+      "more_other": "{{count}} more. Keep typing.",
+      "deep": "{{depth}} m deep",
+      "sameDepth": "same depth - {{depth}}",
+      "noMatch": "No station matches \"{{query}}\".",
+      "pickOne": "\"{{query}}\" could be several stations. Pick one from the list.",
+      "missing": "Choose where the line starts.",
+      "joins": "Joins station 0 to {{station}}.",
+      "depths": {
+        "same": "Depths agree: {{station}} m and {{shot}} m.",
+        "close": "Depths differ by {{difference}} m: the station is at {{station}} m, the first Depth In is {{shot}} m.",
+        "apart": "Depths differ by {{difference}} m: the station is at {{station}} m, the first Depth In is {{shot}} m. Check that this is the right station."
+      },
+      "centerNote": "Joined to nothing. You can move or merge it later.",
+      "mapNote": "Next: click where it starts on the map.",
+      "mapNoteFromData": "Next: click where it starts on the map. Then you come back to Data."
     },
     "pasteCapped_one": "{{count}} pasted cell was dropped: the table cannot grow any further.",
     "pasteCapped_other": "{{count}} pasted cells were dropped: the table cannot grow any further.",
@@ -3795,7 +3838,7 @@
     },
     "readOnly": "Editing is disabled in this mode, so a line cannot be created.",
     "shots": "Shots",
-    "title": "Import / Create Line"
+    "title": "New line"
   },
   "sectionMetadata": {
     "direction": {
@@ -3830,7 +3873,7 @@
     "ariaList": "Lines list",
     "confirmDelete": "Delete this line?",
     "empty": {
-      "action": "Import data",
+      "action": "Add line",
       "message": "No lines yet."
     },
     "focus": {
@@ -3876,6 +3919,7 @@
     "hiddenLineHint": "Its section is hidden on the map. Selecting the line shows it until you select something else.",
     "hiddenState": "hidden on the map",
     "menu": {
+      "addLine": "Add Line to Section...",
       "alreadyThere_one": "The line is already in this section",
       "alreadyThere_other": "The lines are already in this section",
       "alreadyUngrouped_one": "The line is in no section",
@@ -4407,7 +4451,7 @@
             "description": "Click the map to drop the line; position can be refined later. Hovering near an existing station snaps and merges the two at placement time.",
             "descriptionItems": [
               "Ctrl+drag or middle-drag to pan, scroll to zoom.",
-              "Once this guide closes, Esc reopens the placement options and metadata."
+              "Once this guide closes, Esc goes back to where the placement started, with everything you entered."
             ]
           }
         }

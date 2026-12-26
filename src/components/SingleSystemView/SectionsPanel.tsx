@@ -1047,9 +1047,10 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
             <button
               onClick={handleAddLine}
               disabled={editingBlocked}
-              className="text-accent hover:underline mt-2 inline-block disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
+              className="text-accent hover:underline mt-2 inline-flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
               data-testid="sections-empty-add"
             >
+              <PlusIcon size={12} />
               {t('sections.empty.action')}
             </button>
           </div>

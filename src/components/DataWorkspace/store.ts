@@ -92,6 +92,9 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
    *  filters / collapse would hide: shown anyway, marked as revealed, until
    *  the filters change or the user dismisses them. */
   revealRowKeys: string[];
+  /** The line New Line just added (#920): every row of it shows, whatever the
+   *  filters / collapse / find would hide, for as long as `revealRowKeys` do. */
+  addedLineId: number | null;
   /** Follow the active row in the map pane (centre the map on it). */
   mapFollow: boolean;
   /** Set by "Open in Survey": Survey shows a "Back to Data" chip that
@@ -126,7 +129,10 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   requestFocus: (req: Omit<FocusRequest, 'nonce'>) => void;
   /** Reveal a row the filters hide (see revealRowKeys) and focus it. */
   revealAndFocus: (req: Omit<FocusRequest, 'nonce'>) => void;
+  /** Dismiss every navigation reveal, the added line's rows included. */
   clearRevealed: () => void;
+  /** Show all of a line just added and make its first row the active one. */
+  showAddedLine: (lineId: number, firstRowKey: string) => void;
   setMapFollow: (on: boolean) => void;
   setReturnToData: (v: { rowKey: string } | null) => void;
   /** Clear everything project-specific (filters, search, sort, collapse,
@@ -147,6 +153,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   activeRowKey: null,
   focusRequest: null,
   revealRowKeys: [],
+  addedLineId: null,
   mapFollow: true,
   returnToData: null,
 
@@ -192,7 +199,14 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
       revealRowKeys: s.revealRowKeys.includes(req.rowKey) ? s.revealRowKeys : [...s.revealRowKeys, req.rowKey],
       focusRequest: { ...req, nonce: ++focusNonce },
     })),
-  clearRevealed: () => set({ revealRowKeys: [] }),
+  clearRevealed: () => set({ revealRowKeys: [], addedLineId: null }),
+  showAddedLine: (lineId, firstRowKey) =>
+    set((s) => ({
+      addedLineId: lineId,
+      activeRowKey: firstRowKey,
+      // An id an undone line left behind may still be on the collapsed list.
+      collapsedLines: s.collapsedLines.filter((id) => id !== lineId),
+    })),
   setMapFollow: (mapFollow) => set({ mapFollow }),
   setReturnToData: (returnToData) => set({ returnToData }),
   resetForProject: () =>
@@ -205,6 +219,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
       activeRowKey: null,
       focusRequest: null,
       revealRowKeys: [],
+      addedLineId: null,
       returnToData: null,
     }),
 }));

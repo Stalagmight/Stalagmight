@@ -104,7 +104,7 @@ const FOLLOW_THROTTLE_MS = 160;
  *  canvas on the next observer tick; panning before that centres the row on
  *  the OLD (full-width) viewport, i.e. at the pane's right edge. Same settle
  *  idea as LINE_FOCUS_REFIT_DELAY_MS in SingleSystemView. */
-const PANE_OPEN_SETTLE_MS = 320;
+export const PANE_OPEN_SETTLE_MS = 320;
 
 export function useDataNavigation(
   model: DataModel | null,
