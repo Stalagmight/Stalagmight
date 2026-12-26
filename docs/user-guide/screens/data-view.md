@@ -30,28 +30,39 @@ loop end, use Survey to confirm which station a name or comment edit affects.
 
 ## The table
 
-- Each line is listed in survey order: station 0, shot 1, station 1, shot 2,
-  and so on to the last station, then the next line.
-- Each line starts with a header row: its colour, name and number, its
-  stations, shots and length, and where a branch line continues from. Click
+- Each line is listed in survey order: its first station, the shot that
+  leaves it, the next station, and so on to the last station, then the next
+  line.
+- Each line starts with a header row: its colour and name, its stations,
+  shots and length, and where a branch line continues from. Click
   the arrow to collapse the line. Once the header has scrolled out of view,
   the line's colour and name stay in the top-left corner of the table.
-- A row is named by its ID, as everywhere in the app: `0:5` is station 5 of
-  line 0, `0:6` its shot 6. A station's name follows its ID; a shot shows
-  the stations it runs between.
+- Rows are named as everywhere in the app. A station shows its name and, small
+  and raised after it, its Station ID (`T-junction #5`); a shot shows the two
+  stations it runs between (`4 → T-junction`).
+- A row with a coloured pill shows a station that belongs to another line: a
+  branch line starts at a station of the line it leaves, and a loop end shows
+  the station it closes to. The pill has that other line's colour.
+- Names are unique within a line. When the header rows cannot say which line a
+  row is on, the row does: every row while the table is sorted, and the first
+  row of each line with **Line headers** off.
 - Beside the names, the **link rail** draws a line through the line's
   stations and shots, a ring where a station is merged with another line,
   an arrow where a loop closes, and where a branch line starts from another
   one.
-- A station's merges, closures and zero datum appear as chips across the shot
-  columns of its row (a station has no shot values). The linked station's name
-  is bold; click a chip to go there. With no shot column shown, a link count
-  beside the row name lists them instead.
+- A station's links appear across the shot columns of its row (a station has
+  no shot values). **Shared with** names the other lines through the same
+  station, and **Closes to** the station at the other end of a loop closure,
+  with the misclosure. Click one to go there. With no shot column shown, a link
+  count beside the row name lists them instead.
 - An error or warning icon at the end of a row name marks a survey issue; on a
   shot, click it to resolve the issue in the Survey view. A lock marks a frozen
   shot.
-- Hover a row name for its details. For a station this lists its merges and
-  closures.
+- Hover a row name for its details. For a station this lists the lines it is
+  shared with and its closures.
+- **Copy row name** in the right-click menu copies the name with its line
+  (`Main Line / 5`, `Main Line: 4 → 5`). Paste it into Find to come back to the
+  row.
 - The map button on a row shows that station or shot on the map.
 - Rows are tinted like the map: by line colour, by survey issue (errors and
   warnings), by depth, by distance or by row type.
@@ -61,14 +72,15 @@ loop end, use Survey to confirm which station a name or comment edit affects.
 ## Finding and changing data
 
 - **Find** and **Replace** search the table. Replace one match at a time or all
-  at once; matches are highlighted. Find also looks at the row IDs, the line
-  names, the link chips and the issue texts, which Replace leaves alone.
+  at once; matches are highlighted. Find also looks at the row names, the
+  Station IDs (`#5`), the line names, the links and the issue texts, which
+  Replace leaves alone.
 - Search only the rows and columns you see, or all of them: hidden matches are
   then shown for as long as you need them.
 - Filter by row type, by line, by quick filters (issues, comments, links and
   more) or by your own conditions. Active filters show as chips you can remove.
-- Show or hide columns, and line header rows. The station depth is hidden at
-  first.
+- Show or hide columns, and line header rows. The station name, Station ID and
+  station depth columns are hidden at first.
 - Drag a column header to move a column. The shot columns stay together: other
   columns, such as Comment or the station columns, go before or after them.
 - Click a column header to sort. While sorted, a bar says the survey order and
