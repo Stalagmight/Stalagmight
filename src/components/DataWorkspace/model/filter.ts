@@ -26,10 +26,11 @@
  *
  * The row-type control only hides a kind afterwards; it never changes which
  * rows match ("Stations" + "Length > 30" = the stations at the ends of long
- * shots). The line filter applies to every row directly.
+ * shots). The line scope applies to every row directly.
  */
 import { getLocaleSeparators, parseLocaleNumber } from '../../common/SpreadsheetGrid/gridClipboard';
 import { shotKindFromFlags } from '../../../types/survey-data';
+import { resolveScope } from './lineScope';
 import type {
   DataColumnDef,
   DataColumnMeta,
@@ -280,7 +281,7 @@ function conditionPredicates(
 export function filtersActive(filters: FilterState): boolean {
   return (
     filters.rowTypes !== 'all' ||
-    filters.lineIds !== null ||
+    filters.scope !== null ||
     Object.values(filters.quick).some(Boolean) ||
     filters.conditions.length > 0
   );
@@ -291,9 +292,14 @@ const all = <R>(preds: readonly ((r: R) => boolean)[], row: R): boolean => {
   return true;
 };
 
+/** In the mask of {@link applyFilters}: the row passes, but only its line has
+ *  left the scope since that was set (still shown, marked). */
+export const PASS_LEFT_SCOPE = 2;
+
 /**
- * Which rows pass the filters: a mask aligned with `rows` (1 = passes).
- * Line headers are always 0 here - the view decides which headers to keep.
+ * Which rows pass the filters: a mask aligned with `rows` (1 = passes,
+ * {@link PASS_LEFT_SCOPE}). Line headers are always 0 here - the view decides
+ * which headers to keep.
  */
 export function applyFilters(
   rows: readonly DataRow[],
@@ -305,7 +311,8 @@ export function applyFilters(
   const groups: PredicateGroups = { station: [], shot: [], both: [] };
   quickPredicates(filters.quick, ctx, groups);
   conditionPredicates(filters.conditions, columns, ctx, groups);
-  const lines = filters.lineIds === null ? null : new Set(filters.lineIds);
+  const scope = filters.scope === null ? null : resolveScope(filters.scope, ctx.project);
+  const offScope = (lineId: number) => scope !== null && !scope.shown.has(lineId) && !scope.left.has(lineId);
   const keepKind = (kind: DataRow['kind']) =>
     filters.rowTypes === 'all' || (filters.rowTypes === 'stations' ? kind === 'station' : kind === 'shot');
 
@@ -325,7 +332,7 @@ export function applyFilters(
     for (const [sid, max] of maxShot) shotOwn.set(sid, new Uint8Array(max + 1));
     for (const [sid, max] of maxStation) stationOwn.set(sid, new Uint8Array(max + 2));
     for (const row of rows) {
-      if (lines && !lines.has(row.lineId)) continue;
+      if (offScope(row.lineId)) continue;
       if (row.kind === 'shot' && groups.shot.length > 0 && all(groups.shot, row)) {
         shotOwn.get(row.lineId)![row.shotIndex] = 1;
       } else if (row.kind === 'station' && groups.station.length > 0 && all(groups.station, row)) {
@@ -337,7 +344,7 @@ export function applyFilters(
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
     if (row.kind === 'line') continue;
-    if (lines && !lines.has(row.lineId)) continue;
+    if (offScope(row.lineId)) continue;
     if (!keepKind(row.kind)) continue;
     if (!all(groups.both, row)) continue;
     if (row.kind === 'shot') {
@@ -354,7 +361,7 @@ export function applyFilters(
         if (!sh || (sh[i0 - 1] !== 1 && sh[i0] !== 1)) continue;
       }
     }
-    pass[i] = 1;
+    pass[i] = scope?.left.has(row.lineId) ? PASS_LEFT_SCOPE : 1;
   }
   return pass;
 }

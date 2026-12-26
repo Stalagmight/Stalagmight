@@ -5,7 +5,7 @@
  * `useDismissableLayer` outside-click / scroll / resize dismissal, Escape,
  * `data-dropdown-open` so the global Escape handler yields).
  */
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useAnchoredFixedMenu } from '../../../hooks/useAnchoredFixedMenu';
 import { useDismissableLayer } from '../../../hooks/useDismissableLayer';
@@ -78,6 +78,12 @@ interface ToolbarMenuProps {
   iconOnly?: boolean;
   /** Short state shown next to the icon when the toolbar is compact (a count). */
   compactLabel?: ReactNode;
+  /** Open state held by the caller (a menu that also has a shortcut). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** The part of the menu that scrolls: the menu is then a column whose other
+   *  parts (a search box) stay put. Without it the whole menu scrolls. */
+  scrollRef?: RefObject<HTMLElement | null>;
   children: ReactNode | ((close: () => void) => ReactNode);
 }
 
@@ -95,9 +101,14 @@ export function ToolbarMenu({
   ariaLabel,
   iconOnly = false,
   compactLabel,
+  open: heldOpen,
+  onOpenChange,
+  scrollRef,
   children,
 }: ToolbarMenuProps) {
-  const [open, setOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = heldOpen ?? ownOpen;
+  const setOpen = onOpenChange ?? setOwnOpen;
   const compact = useContext(ToolbarCompactContext);
   const showLabel = !iconOnly && !compact;
   const btnRef = useRef<HTMLButtonElement | null>(null);
@@ -109,6 +120,7 @@ export function ToolbarMenu({
     width,
     maxHeightCap,
     ...(remeasureKey !== undefined ? { remeasureKey } : {}),
+    ...(scrollRef ? { scrollRef } : {}),
   });
   useDismissableLayer({
     open,
@@ -128,7 +140,7 @@ export function ToolbarMenu({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open]);
+  }, [open, setOpen]);
 
   return (
     <div className="relative" onMouseDown={(e) => e.stopPropagation()}>
@@ -136,7 +148,7 @@ export function ToolbarMenu({
         ref={btnRef}
         type="button"
         className={iconOnly ? iconButtonClass(open || active) : `${toolbarButtonClass({ open, active })} ${compact ? 'min-w-7 justify-center !px-1' : ''}`}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen(!open)}
         title={title}
         aria-label={ariaLabel ?? (!showLabel && typeof label === 'string' ? label : undefined)}
         aria-haspopup="true"
@@ -151,7 +163,7 @@ export function ToolbarMenu({
       </button>
       {/* Menus can extend left over the dock, outside the table's stacking context. */}
       {open && createPortal(
-        <div ref={menuRef} className={MENU_SURFACE_CLASS} style={style} data-dropdown-open data-testid={menuTestId}>
+        <div ref={menuRef} className={scrollRef ? `flex flex-col ${MENU_SURFACE_CLASS}` : MENU_SURFACE_CLASS} style={style} data-dropdown-open data-testid={menuTestId}>
           {typeof children === 'function' ? children(close) : children}
         </div>,
         document.body,

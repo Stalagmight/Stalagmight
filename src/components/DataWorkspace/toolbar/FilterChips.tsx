@@ -1,23 +1,26 @@
 /**
  * The active-filter chips row: one removable chip per thing that narrows the
- * view (row type, lines, each quick filter, each condition, the find's
- * "Show only rows with matches" while it narrows), a chip for rows / columns
- * shown only temporarily (search or navigation) with [Hide], and "Clear all".
+ * view (row type, Sections / lines, each quick filter, each condition, the
+ * find's "Show only rows with matches" while it narrows), a chip each for the
+ * lines that have left the filtered Sections and for rows / columns shown only
+ * temporarily (search or navigation), with [Hide], and "Clear all".
  * Hidden when nothing is active. The sort is not a chip: the sort
  * bar right under the toolbar already says it and undoes it.
  */
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDataWorkspaceStore } from '../store';
 import { DATA_COLUMN_BY_KEY } from '../columnsMeta';
 import { filtersActive } from '../model/filter';
+import { lineGroups, releaseLeftLines } from '../model/lineScope';
 import type { DataModel } from '../DataModelContext';
 import type { DataView } from '../types';
 import { CloseIcon } from '../../common/icons';
 import { testIdPart } from '../../../utils/testId';
 import { QUICK_FILTER_KEYS } from './FilterMenu';
 import { conditionText, tCount } from './labels';
-
-const LINE_NAMES_SHOWN = 2;
+import { scopeText, soleGroup } from './scopeText';
+import { SectionDot } from '../SectionDot';
 
 function Chip({
   label,
@@ -26,8 +29,10 @@ function Chip({
   testId,
   tone = 'normal',
   action,
+  icon,
 }: {
   label: string;
+  icon?: ReactNode;
   onRemove?: () => void;
   removeLabel?: string;
   testId: string;
@@ -41,6 +46,7 @@ function Chip({
       } ${tone === 'reveal' ? 'border-accent-30 bg-accent-10' : 'border-border bg-background'}`}
       data-testid={testId}
     >
+      {icon}
       <span className="truncate" title={label}>
         {label}
       </span>
@@ -102,24 +108,36 @@ export function FilterChips({ model, view }: { model: DataModel; view: DataView 
       />,
     );
   }
-  if (filters.lineIds !== null) {
-    const names = filters.lineIds.map((id) => model.ctx.lineNames.get(id) ?? String(id));
-    const shown = names.slice(0, LINE_NAMES_SHOWN).join(', ');
-    const label =
-      names.length === 0
-        ? t('dataToolbar.chips.linesNone')
-        : names.length > LINE_NAMES_SHOWN
-          ? t('dataToolbar.chips.linesMore', { names: shown, count: names.length - LINE_NAMES_SHOWN })
-          : t('dataToolbar.chips.lines', { names: shown });
+  const { scope } = filters;
+  if (scope !== null) {
+    const groups = lineGroups(model.ctx.project);
+    const sole = soleGroup(scope, groups)?.group;
     chips.push(
       <Chip
         key="lines"
-        label={label}
-        onRemove={() => store().setFilters({ lineIds: null })}
+        label={scopeText(t, model.ctx, scope, groups)}
+        icon={sole && <SectionDot color={sole.section?.color} />}
+        onRemove={() => store().setFilters({ scope: null })}
         removeLabel={remove}
         testId="data-chip-lines"
       />,
     );
+    if (view.leftLineIds.size > 0) {
+      chips.push(
+        <Chip
+          key="left"
+          tone="reveal"
+          label={tCount(t, 'dataToolbar.chips.left', view.leftLineIds.size)}
+          testId="data-chip-left"
+          action={{
+            label: t('dataToolbar.chips.hide'),
+            title: t('dataToolbar.chips.leftTitle'),
+            testId: 'data-chip-left-hide',
+            onClick: () => store().setFilters({ scope: releaseLeftLines(scope, view.leftLineIds) }),
+          }}
+        />,
+      );
+    }
   }
   for (const key of QUICK_FILTER_KEYS) {
     if (!filters.quick[key]) continue;

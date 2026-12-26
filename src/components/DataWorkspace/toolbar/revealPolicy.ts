@@ -6,19 +6,22 @@
  * filters AND the reveals keeps the new reveals.
  */
 import { useDataWorkspaceStore } from '../store';
-import type { FilterState } from '../types';
+import type { FilterState, LineScope } from '../types';
 
 let installed = false;
+
+const sameIds = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+
+/** Same groups and lines. Hiding the lines that left the scope changes neither. */
+function sameScope(a: LineScope | null, b: LineScope | null): boolean {
+  return a === b || (a !== null && b !== null && sameIds(a.groupIds, b.groupIds) && sameIds(a.lineIds, b.lineIds));
+}
 
 /** Same filters by content (a setter called with what is already set keeps reveals). */
 export function sameFilters(a: FilterState, b: FilterState): boolean {
   if (a === b) return true;
   if (a.rowTypes !== b.rowTypes) return false;
-  const sa = a.lineIds;
-  const sb = b.lineIds;
-  if (sa !== sb && (sa === null || sb === null || sa.length !== sb.length || sa.some((id, i) => id !== sb[i]))) {
-    return false;
-  }
+  if (!sameScope(a.scope, b.scope)) return false;
   const qa = a.quick;
   const qb = b.quick;
   if ((Object.keys(qa) as (keyof typeof qa)[]).some((k) => qa[k] !== qb[k])) return false;

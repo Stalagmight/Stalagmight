@@ -7,7 +7,8 @@
  * (toolbar, sort bar, map pane header) through DataModelContext /
  * DataViewContext, and lays out: toolbar, sort bar, read-only banner, the grid
  * (sized to its body by a ResizeObserver) and the status bar. Workspace-local
- * shortcuts: Alt+M shows the active row on the map, Alt+S opens it in Survey.
+ * shortcuts: Alt+M shows the active row on the map, Alt+S opens it in Survey
+ * (Alt+L, the Lines menu, is the toolbar's: `toolbar/LinesPicker.tsx`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,6 +19,7 @@ import { DataModelContext, DataViewContext } from './DataModelContext';
 import { useDataWorkspaceStore } from './store';
 import { buildDataView, type DataViewInput } from './model/view';
 import { filtersActive } from './model/filter';
+import { isTypingTarget } from './isTypingTarget';
 import type { DataView } from './types';
 import { useDataWorkspaceModel } from './useDataWorkspaceModel';
 import { DataNavContext, useDataNavigation } from './useDataNavigation';
@@ -33,15 +35,6 @@ import './DataWorkspace.css';
 import './projectReset';
 
 const MIN_GRID_HEIGHT = 120;
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLInputElement ||
-    target instanceof HTMLTextAreaElement ||
-    target instanceof HTMLSelectElement ||
-    (target instanceof HTMLElement && target.isContentEditable)
-  );
-}
 
 interface EmptyAction {
   label: string;

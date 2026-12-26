@@ -2350,7 +2350,6 @@
     "invalidValue": "Enter a valid value.",
     "section": {
       "assign": "Assign section",
-      "unassigned": "Unassigned",
       "search": "Filter or create section...",
       "forLine": "Section for {{line}}",
       "options_one": "{{count}} option",
@@ -2458,6 +2457,7 @@
     },
     "gutter": {
       "showOnMap": "Show on map ({{shortcut}})",
+      "revealedLeft": "Still shown: its line was in the filtered sections and has moved out",
       "linksAria_one": "{{count}} link: {{list}}",
       "linksAria_other": "{{count}} links: {{list}}",
       "revealedSearch": "Shown because it matches the search",
@@ -2597,7 +2597,8 @@
     },
     "shortcuts": {
       "showOnMap": "Alt+M",
-      "openInSurvey": "Alt+S"
+      "openInSurvey": "Alt+S",
+      "lines": "Alt+L"
     }
   },
   "grid": {
@@ -2716,13 +2717,21 @@
     "lines": {
       "button": "Lines",
       "buttonCount": "Lines {{shown}}/{{total}}",
-      "title": "Show only some lines",
+      "title": "Show only some sections or lines ({{shortcut}})",
       "search": "Search lines",
+      "searchSections": "Search sections and lines",
+      "treeAria": "Lines to show",
       "all": "All lines",
       "only": "Only",
       "onlyTitle": "Show only {{name}}",
       "noResults": "No lines match",
-      "count": "{{shown}} of {{total}} shown"
+      "noResultsSections": "No sections or lines match",
+      "count": "{{shown}} of {{total}} shown",
+      "hits_one": "{{count}} match in {{lines}}",
+      "hits_other": "{{count}} matches in {{lines}}",
+      "deletedSection": "Deleted section",
+      "announce": "The table shows {{name}}",
+      "announceAll": "The table shows all lines"
     },
     "filter": {
       "button": "Filter",
@@ -2853,8 +2862,13 @@
       "stations": "Stations only",
       "shots": "Shots only",
       "lines": "Lines: {{names}}",
-      "linesMore": "Lines: {{names}} +{{count}}",
       "linesNone": "Lines: none",
+      "scope": "{{names}} ({{lines}})",
+      "namesMore": "{{names}} +{{count}}",
+      "allBut": "All but {{name}}",
+      "left_one": "{{n}} line moved out, still shown",
+      "left_other": "{{n}} lines moved out, still shown",
+      "leftTitle": "Hide the lines that are no longer in the filtered sections",
       "quick": {
         "issues": "With survey issues",
         "comments": "With comments",
@@ -3825,7 +3839,7 @@
       "colorReadOnlyProject": "This project is open read-only, so the line color cannot be changed.",
       "delete": "Delete line",
       "focus": "Focus this line",
-      "zoom": "Click to select · double-click to zoom to this line"
+      "zoom": "Click to select, Shift+click to select up to here, Ctrl+click to add or remove · Double-click to zoom to this line"
     },
     "ariaList": "Lines list",
     "confirmDelete": "Delete this line?",
@@ -3837,6 +3851,11 @@
       "exit": "Exit focus mode",
       "exitLabel": "Exit focus"
     },
+    "inTable": "in table",
+    "inTableTitle": "The table is on this line",
+    "inTableTitleGroup": "The table is on a line of this section",
+    "selected_one": "{{n}} selected",
+    "selected_other": "{{n}} selected",
     "stats": "Shots: {{shots}} | {{length}}",
     "title": "Sections"
   },
@@ -3871,8 +3890,8 @@
       "noTarget_one": "Drop on a section to move this line",
       "noTarget_other": "Drop on a section to move {{count}} lines"
     },
-    "headerHint": "Double-click to zoom to this section · Shift+click to add its lines to the selection, Ctrl+click to toggle them · H hides it on the map",
-    "headerHintHidden": "Hidden on the map: show it (H) to zoom to it · Shift+click to add its lines to the selection, Ctrl+click to toggle them",
+    "headerHint": "Double-click to zoom to this section · Shift+click to select up to here, Ctrl+click to add or remove its lines · H hides it on the map",
+    "headerHintHidden": "Hidden on the map: show it (H) to zoom to it · Shift+click to select up to here, Ctrl+click to add or remove its lines",
     "hiddenLineHint": "Its section is hidden on the map. Selecting the line shows it until you select something else.",
     "hiddenState": "hidden on the map",
     "menu": {
@@ -3885,7 +3904,7 @@
       "applyColorHint_other": "Give its {{count}} lines the section color",
       "color": "Color...",
       "delete": "Delete Section",
-      "deleteHint": "Its lines stay, ungrouped",
+      "deleteHint": "Its lines stay, unassigned",
       "hide": "Hide on Map",
       "moveLinesTo": "Move {{count}} Lines to Section",
       "moveTo": "Move to Section",
@@ -3911,8 +3930,8 @@
     },
     "stats_one": "{{lines}} line · {{length}}",
     "stats_other": "{{lines}} lines · {{length}}",
-    "ungrouped": "Ungrouped",
-    "ungroupedHint": "The lines in no section. Drag a line here to take it out of its section."
+    "unassigned": "Unassigned",
+    "unassignedHint": "The lines in no section. Drag a line here to take it out of its section · Shift+click to select up to here, Ctrl+click to add or remove its lines"
   },
   "shotTable": {
     "actions": {

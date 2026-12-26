@@ -59,6 +59,8 @@ function setup(panelLines: Line[] = lines) {
 
 const header = () => screen.getByTestId('section-header-7');
 const ungrouped = () => screen.getByTestId('sections-ungrouped-header');
+/** The selected lines, in the order they were picked. */
+const picked = () => useUIStore.getState().multiSelection.map((s) => s.lineId);
 
 describe('SectionsPanel tree', () => {
   beforeEach(() => setup());
@@ -109,12 +111,16 @@ describe('SectionsPanel tree', () => {
     expect(useUIStore.getState().requestZoomToLine).toEqual([1, 2]);
   });
 
-  it('Shift-click on a header adds its lines to the selection; a plain click only focuses it', () => {
+  it('a plain click on a header only focuses it; Shift-click selects the range through all its lines', () => {
     fireEvent.click(header());
     expect(useUIStore.getState().multiSelection).toEqual([]);
-    useUIStore.getState().setSelection({ type: 'line', lineId: 3 });
+    // From the header clicked before.
+    fireEvent.click(ungrouped(), { shiftKey: true });
+    expect(picked()).toEqual([1, 2, 3]);
+    // From the line selected elsewhere (the map) since.
+    act(() => useUIStore.getState().setSelection({ type: 'line', lineId: 3 }));
     fireEvent.click(header(), { shiftKey: true });
-    expect(useUIStore.getState().multiSelection.map((s) => s.lineId)).toEqual([3, 1, 2]);
+    expect(picked()).toEqual([3, 2, 1]);
   });
 
   it('Ctrl-click on a header toggles its lines: adds them, then takes them out again', () => {
@@ -126,9 +132,6 @@ describe('SectionsPanel tree', () => {
     // Partly selected: Ctrl adds the rest (Cmd is the same on macOS).
     act(() => useUIStore.getState().selectAll([{ type: 'line', lineId: 2 }]));
     fireEvent.click(header(), { metaKey: true });
-    expect(useUIStore.getState().multiSelection.map((s) => s.lineId)).toEqual([2, 1]);
-    // Shift only ever adds.
-    fireEvent.click(header(), { shiftKey: true });
     expect(useUIStore.getState().multiSelection.map((s) => s.lineId)).toEqual([2, 1]);
   });
 
@@ -296,8 +299,8 @@ describe('SectionsPanel New Section', () => {
   });
 });
 
-describe('SectionsPanel Ungrouped header', () => {
-  it('is listed while some line is ungrouped', () => {
+describe('SectionsPanel Unassigned header', () => {
+  it('is listed while some line is unassigned', () => {
     setup();
     expect(ungrouped()).toBeInTheDocument();
   });

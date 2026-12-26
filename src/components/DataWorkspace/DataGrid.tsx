@@ -323,8 +323,15 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     [tint],
   );
   const revealReason = useCallback(
-    (row: DataRow): RevealReason => (navRevealed.has(row.key) ? 'nav' : view.revealedRowKeys.has(row.key) ? 'search' : null),
-    [navRevealed, view.revealedRowKeys],
+    (row: DataRow): RevealReason =>
+      view.leftLineIds.has(row.lineId)
+        ? 'left'
+        : navRevealed.has(row.key)
+          ? 'nav'
+          : view.revealedRowKeys.has(row.key)
+            ? 'search'
+            : null,
+    [navRevealed, view.revealedRowKeys, view.leftLineIds],
   );
   const rowClassName = useCallback(
     (row: DataRow) => {

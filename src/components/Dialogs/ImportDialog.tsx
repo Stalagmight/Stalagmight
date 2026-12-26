@@ -120,7 +120,7 @@ export default function ImportDialog() {
   // Restore form state when reopening after placement cancel, or after the
   // backend refused the line (`submitError`: another window or an undo took
   // the name while the line was being placed).
-  const saved = dialogData as { savedFormState?: SavedFormState; submitError?: string } | undefined;
+  const saved = dialogData as { savedFormState?: SavedFormState; submitError?: string; caveSectionId?: number } | undefined;
   const restored = saved?.savedFormState;
 
   // Form state. A line must have a name, unique in the project: a new one
@@ -141,8 +141,11 @@ export default function ImportDialog() {
   const [people, setPeople] = useState<CreditLists>(initialPeople);
   const [peopleTyping, setPeopleTyping] = useState(false);
   const [date, setDate] = useState<string>(restored?.date ?? '');
-  // The Section the new line goes into (#327), none by default.
-  const [caveSectionId, setCaveSectionId] = useState<number | null>(restored?.caveSectionId ?? null);
+  // The Section the new line goes into (#327): the one the Data table is
+  // filtered to when the dialog was opened there, else none.
+  const [caveSectionId, setCaveSectionId] = useState<number | null>(
+    restored ? (restored.caveSectionId ?? null) : (saved?.caveSectionId ?? null),
+  );
 
   // Row keys are handed out from a monotonic counter and NEVER reused: the grid
   // keys per-cell state (missing-cell marks) by row identity, so a recycled key

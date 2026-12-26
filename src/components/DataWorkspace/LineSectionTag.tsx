@@ -12,6 +12,7 @@ import { setSource } from '../../utils/telemetry';
 import { createNamedSection, startNewSection } from '../common/caveSectionMenuItems';
 import { CheckIcon, ChevronDownIcon, PlusIcon } from '../common/icons';
 import { sectionNameProblem, sectionNameProblemMessage } from '../SingleSystemView/sectionsTree';
+import { SectionDot } from './SectionDot';
 import type { DataModelCtx } from './types';
 import { SearchIcon } from './toolbar/toolbarIcons';
 
@@ -21,17 +22,13 @@ interface Props {
   lineName: string;
 }
 
-function Dot({ color }: { color?: string | undefined }) {
-  return <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${color ? '' : 'border border-dashed border-current'}`} style={{ backgroundColor: color }} />;
-}
-
 export function LineSectionTag({ ctx, lineId, lineName }: Props) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const id = ctx.project.lines.find((line) => line.id === lineId)?.cave_section_id ?? null;
   const current = ctx.project.cave_sections?.find((section) => section.id === id);
-  const name = current?.name ?? t(ctx.editingBlocked ? 'dataWorkspace.section.unassigned' : 'dataWorkspace.section.assign');
+  const name = current?.name ?? t(ctx.editingBlocked ? 'caveSections.unassigned' : 'dataWorkspace.section.assign');
   const label = t('dataWorkspace.section.forLine', { line: lineName });
   useEffect(() => {
     if (ctx.editingBlocked) setOpen(false);
@@ -62,7 +59,7 @@ export function LineSectionTag({ ctx, lineId, lineName }: Props) {
           if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); }
         }}
       >
-        {current ? <Dot color={current.color} /> : !ctx.editingBlocked && <PlusIcon size={13} />}
+        {current ? <SectionDot color={current.color} /> : !ctx.editingBlocked && <PlusIcon size={13} />}
         <span className="truncate">{name}</span>
         {open && <ChevronDownIcon size={12} />}
       </button>
@@ -99,7 +96,7 @@ function SectionMenu({ ctx, lineId, current, label, trigger, close }: MenuProps)
     return totals;
   }, [ctx.project.lines]);
   const filter = name.toLocaleLowerCase();
-  const options = [...sections, { id: null, color: undefined, name: t('dataWorkspace.section.unassigned') }]
+  const options = [...sections, { id: null, color: undefined, name: t('caveSections.unassigned') }]
     .filter((s) => s.name.toLocaleLowerCase().includes(filter));
   const problem = name ? sectionNameProblem(query, sections, null) : null;
   const canCreate = !problem;
@@ -199,7 +196,7 @@ function SectionMenu({ ctx, lineId, current, label, trigger, close }: MenuProps)
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(i)}
               >
-                <Dot color={s.color} />
+                <SectionDot color={s.color} />
                 <span className="truncate">{s.name}</span>
                 <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] text-text-secondary">
                   {current === s.id || active !== i
