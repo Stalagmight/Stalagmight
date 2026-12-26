@@ -13,7 +13,7 @@ use crate::{
 
 use super::super::test_helpers::{gps, meta};
 use super::super::{ClosureStrategy, Project, StartAt};
-use super::edit_test_helpers::{add_datum, merge};
+use super::edit_test_helpers::{add_datum, assert_change_is, merge};
 use super::{EditError, RangeDeleteMode, ShotPlace, SplitOptions};
 
 /// A small deterministic generator (64-bit LCG, high bits).
@@ -165,7 +165,12 @@ impl Run {
                 let Some((_, id)) = self.shot_of(line) else {
                     return ("skip", false);
                 };
-                ("delete shot", self.p.delete_shot(line, id).map(|_| ()))
+                let preview = self.p.preview_delete_shot(line, id);
+                let r = self.p.delete_shot(line, id);
+                if let (Ok(preview), Ok(_)) = (&preview, &r) {
+                    assert_change_is(&before, &self.p, &preview.shift_layout);
+                }
+                ("delete shot", r.map(|_| ()))
             }
             8 => {
                 let Some(line) = self.line() else {
@@ -199,8 +204,19 @@ impl Run {
                 };
                 let preview = self.p.preview_delete_shot_range(line, a, b);
                 let r = self.p.delete_shot_range(line, a, b, &mode);
-                if let (Ok(preview), Ok(_), RangeDeleteMode::Shift) = (&preview, &r, &mode) {
-                    assert!(!preview.shift_blocked, "seed {} step {n}", self.seed);
+                if let (Ok(preview), Ok(_)) = (&preview, &r) {
+                    let split = preview.split.as_ref().map(|s| &s.layout);
+                    let change = match mode {
+                        RangeDeleteMode::Shift => preview.shift_layout.as_ref(),
+                        RangeDeleteMode::Split { .. } => split,
+                    };
+                    assert!(change.is_some(), "seed {} step {n}", self.seed);
+                    if let Some(change) = change {
+                        assert_change_is(&before, &self.p, change);
+                    }
+                    if mode == RangeDeleteMode::Shift {
+                        assert!(!preview.shift_blocked, "seed {} step {n}", self.seed);
+                    }
                 }
                 ("delete range", r.map(|_| ()))
             }

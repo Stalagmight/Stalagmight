@@ -2,11 +2,11 @@
 //! data; every uuid is derived from the line id and shot index (or given),
 //! so building the same survey twice gives the same bytes.
 
-use crate::{LineId, ShotData, ShotId, StationId};
+use crate::{LineId, ShotData, ShotId, StationId, StationRef};
 
 use super::super::test_helpers::{flat, meta, project, shot};
 use super::super::{ClosureId, Project, RawPositions, StartAt};
-use super::{EditError, Edited};
+use super::{EditError, Edited, LayoutChange};
 
 /// A flat shot with a fixed uuid.
 pub(super) fn flat_u(azimuth: f64, length: f64, uuid: &str) -> ShotData {
@@ -182,4 +182,57 @@ pub(super) fn skipped_ids(p: &Project) -> Vec<ClosureId> {
         .into_iter()
         .map(|c| c.closure_id)
         .collect()
+}
+
+/// `change` is what happened between `before` and `after`: the far end of
+/// every shot both states hold, matched by the shot's uuid, moved by the
+/// vector `change` gives its slot, and changed depth as it says. A slot
+/// `change` does not name stayed put.
+pub(super) fn assert_change_is(before: &Project, after: &Project, change: &LayoutChange) {
+    let ends = |p: &Project| -> std::collections::BTreeMap<String, (StationRef, [f64; 3])> {
+        let raw = p.raw_positions();
+        let mut out = std::collections::BTreeMap::new();
+        for line in p.lines() {
+            for (i, shot) in line.shots.iter().enumerate() {
+                if let Some(at) = raw.xyz(shot.to) {
+                    let slot = StationRef::new(line.id, i as u32 + 1);
+                    out.insert(shot.uuid.clone(), (slot, at));
+                }
+            }
+        }
+        out
+    };
+    let settled = ends(after);
+    let [ox, oy] = super::layout_change::frame_origin(before, after);
+    for (uuid, (slot, [x, y, z])) in ends(before) {
+        let Some((_, [ax, ay, az])) = settled.get(&uuid) else {
+            continue;
+        };
+        let by = change
+            .moves
+            .iter()
+            .find(|m| {
+                m.stations.iter().any(|run| {
+                    run.line_id == slot.line_id
+                        && (run.first..=run.last).contains(&slot.station_index)
+                })
+            })
+            .map_or([0.0, 0.0], |m| [m.east_m, m.north_m]);
+        near(
+            [ax + ox - x, ay + oy - y],
+            by,
+            2e-4,
+            &format!("the move of {slot:?}"),
+        );
+        let station = before.station_at(slot);
+        let depth = change
+            .depths
+            .iter()
+            .find(|d| before.station_at(d.station) == station)
+            .map_or(z, |d| d.to_m);
+        assert!(
+            (az - depth).abs() < 2e-4,
+            "the depth of {slot:?}: {az} vs {depth}"
+        );
+    }
 }

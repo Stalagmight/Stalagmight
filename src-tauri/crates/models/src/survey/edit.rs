@@ -37,6 +37,8 @@
 //!   suffix) and its preview.
 //! - `edit/junction_leave.rs` - what a delete does with the closures its line
 //!   kept at a junction it leaves (0.6.0's member semantics, S13).
+//! - `edit/layout_change.rs` - where a delete's dry run leaves the stations,
+//!   for the delete dialogs.
 //! - `edit/reverse.rs` - reverse a line (plan 4.4).
 //! - `edit/split.rs` - Split Line Here (the halves share the split station).
 //! - `edit/combine/` - Combine Lines (candidates, plan preview, the join).
@@ -59,6 +61,7 @@ use super::{
 
 mod combine;
 mod junction_leave;
+mod layout_change;
 mod lines;
 mod ranges;
 mod reverse;
@@ -118,6 +121,12 @@ mod edit_test_helpers;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod layout_change_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
     clippy::float_cmp,
     reason = "test module: panics on a failed assumption are the point, and bit-exact float equality is what it checks"
 )]
@@ -165,8 +174,9 @@ pub use combine::{
     CombineCandidate, CombineJoin, CombineReport, JoinOffsetHeld, JoinedMove, RemovedClosure,
     ReplacedClosure, TornTie, TornTieKind, TornTieReason,
 };
+pub use layout_change::LayoutChange;
 pub use lines::DeletedLine;
-pub use ranges::{DeleteRangePreview, DeletedRange, RangeDeleteMode, SplitWeld};
+pub use ranges::{DeleteRangePreview, DeleteSplitPreview, DeletedRange, RangeDeleteMode};
 pub use shot_run::ShotEditRun;
 pub use shots::{CreatedShot, DeleteShotPreview, DeletedShot, ShotPlace, SplitShot};
 

@@ -107,46 +107,82 @@ pub struct DetachLineResult {
     pub joined_with: Vec<LineId>,
 }
 
-/// What deleting one shot does to station relationships
-/// (`preview_delete_shot`). The station graph never re-anchors a merge or a
-/// closure onto a neighbour, so 0.6.0's `replacement_merges`,
-/// `replacement_closure_updates` and `*_rewire_skipped` (always empty) left
-/// the wire.
+/// Consecutive stations of one line, `first..=last` by station index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct StationRun {
+    pub line_id: LineId,
+    pub first: u32,
+    pub last: u32,
+}
+
+/// Stations an edit moves by one vector, in metres.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct StationMove {
+    pub east_m: f64,
+    pub north_m: f64,
+    /// Every slot that moves, so a junction is in the run of each line
+    /// through it.
+    pub stations: Vec<StationRun>,
+}
+
+/// A station whose depth an edit changes. A station's depth is the mean of
+/// the readings there, so losing a shot's reading can change it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+pub struct StationDepthChange {
+    pub station: StationRef,
+    pub from_m: f64,
+    pub to_m: f64,
+}
+
+/// What one way of deleting shots leaves behind, for the delete dialogs to
+/// draw and to say: read from that very edit run on a copy, so the dialog
+/// and the edit cannot disagree. Every station is named by its slot before
+/// the delete.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct DeleteShotImpact {
-    pub removed_station: StationRef,
+pub struct DeleteOutcome {
+    /// The stations that leave the line. One that another line passes stays
+    /// for that line (`removed_merges`).
+    pub removed_stations: Vec<StationRef>,
+    pub moves: Vec<StationMove>,
+    pub depth_changes: Vec<StationDepthChange>,
+    /// Each removed slot with another line's slot of the same station: the
+    /// two lines are no longer connected there.
     pub removed_merges: Vec<StationPair>,
     pub removed_closures: Vec<ClosurePair>,
-    /// Closures broken by the deletion: the surviving endpoints are no longer
-    /// connected through the survey, so the closure is replaced by a plain
-    /// station merge instead of being kept as a (false) loop. See issue #8.
-    #[serde(default)]
+    /// Loop closures removed because they would tie the two ends of one shot
+    /// together.
+    pub closures_across_one_shot: Vec<ClosurePair>,
+    /// Loop closures left as the only connection of two pieces: each becomes
+    /// a junction, and the piece past it moves onto it.
     pub closure_to_merge: Vec<StationPair>,
+    pub removed_datums: Vec<StationRef>,
+    pub removed_comments: Vec<StationRef>,
+    /// What the delete does to station names on its own: the archived stations
+    /// it brings back where a junction loses its own lines (with the comment
+    /// that moves or becomes hidden), and the letters given so that no name
+    /// repeats. Absent when it does none of these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub identities: Option<crate::IdentityNotice>,
+}
+
+/// What deleting one shot does (`preview_delete_shot`), for each way the
+/// dialog offers.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DeleteShotImpact {
+    /// Keeping one line: the gap closes, or an end shot comes off. Absent
+    /// when it is refused (`shift_blocked`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shift: Option<DeleteOutcome>,
+    /// Splitting the line in two at the shot. Absent for an end shot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub split: Option<DeleteOutcome>,
     #[serde(default)]
     pub shift_blocked: bool,
     #[serde(default)]
     pub shift_blocked_reasons: Vec<String>,
-    /// If the user picks Split instead: the loop closures that become a
-    /// junction because the split leaves each the only connection (0.6.0 did
-    /// the same), by their two slots before the delete (review finding UX-5).
-    #[serde(default)]
-    pub split_closure_to_merge: Vec<StationPair>,
-    /// If the user picks Split: the largest move of a station, metres.
-    #[serde(default)]
-    pub split_max_move_m: f64,
-    /// What the delete does to identities on its own (RS 4.3, U-P1-3): the
-    /// archived stations it brings back where a junction loses its own
-    /// lines (with the comment that moves or becomes hidden), and the
-    /// letters rule L gives. Absent when it does none of these.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub identities: Option<crate::IdentityNotice>,
-    /// The same, if the user picks Split instead (an interior delete whose
-    /// gap-close is offered): a promotion the split makes may hide a
-    /// comment. Absent when Split is not offered or does none of these.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub split_identities: Option<crate::IdentityNotice>,
 }
 
 /// Which structural case a contiguous shot-range deletion falls into. Computed
@@ -166,66 +202,33 @@ pub enum RangeDeleteKind {
     Interior,
 }
 
-/// Aggregate impact of deleting a contiguous range of shots `[start_pos..=end_pos]`
-/// from one line. The merge/closure fields mirror [`DeleteShotImpact`] (so the
-/// frontend can render them with the same component); `kind` drives the dialog
-/// routing and `shift_blocked` reports whether the gap-close path is available.
+/// What deleting the contiguous shots `[start_pos..=end_pos]` of one line
+/// does (`preview_delete_shot_range`), for each way the dialog offers, as
+/// [`DeleteShotImpact`] says it for one shot.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DeleteShotRangeImpact {
     pub line_id: LineId,
     pub start_pos: u32,
     pub end_pos: u32,
     pub kind: RangeDeleteKind,
-    /// Stations any offered action removes. For an interior range this is the
-    /// gap-close (shift) set `(start_pos+1 ..= end_pos+1)` - the superset that
-    /// also covers the split's interior set - so the relationship panel never
-    /// hides what closing the gap touches. (Prefix/suffix/whole remove exactly
-    /// the gap-close set; only an interior split keeps the boundary `end_pos+1`.)
-    pub removed_stations: Vec<StationRef>,
-    pub removed_merges: Vec<StationPair>,
-    pub removed_closures: Vec<ClosurePair>,
-    #[serde(default)]
-    pub closure_to_merge: Vec<StationPair>,
-    /// True when the gap-close (shift) path is unavailable for this range (the
-    /// two sides are already connected or both anchored, or the gap-close drops
-    /// a zero datum).
+    /// Keeping one line: the gap closes, or an end of the line comes off.
+    /// Absent for the whole line, and when it is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shift: Option<DeleteOutcome>,
+    /// Splitting the line in two around the range (interior ranges only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub split: Option<DeleteOutcome>,
+    /// True when the line cannot be kept in one piece: its two sides are
+    /// connected or anchored without the range, or a zero datum would go.
     #[serde(default)]
     pub shift_blocked: bool,
     #[serde(default)]
     pub shift_blocked_reasons: Vec<String>,
-    /// Zero datums the SPLIT would drop (anchored on a strictly-interior station
-    /// the split removes) - surfaced so the dialog can warn. The gap-close path
-    /// is instead blocked when it would drop a datum, so this set is split-only.
+    /// The zero datums that block the shift.
     #[serde(default)]
-    pub removed_datums: Vec<StationRef>,
-    /// Station comments the SPLIT would drop (anchored on a strictly-interior
-    /// station the split removes) - surfaced so the dialog can warn before the
-    /// annotation disappears.
-    #[serde(default)]
-    pub removed_comments: Vec<StationRef>,
-    /// Loop closures the GAP-CLOSE would remove because, once the range is
-    /// gone, they would tie the two ends of one shot together (#737) - e.g.
-    /// closure A:1-A:5 with shots 1..=3 gap-closed would become A:1-A:2. Named
-    /// by their stations BEFORE the delete, the ids the user created them with.
-    /// Predicted by running the very gap-close the command runs on a clone,
-    /// so preview and execution cannot disagree. `None` when no gap-close is offered (the
-    /// whole line, or a blocked shift), or when it could not be simulated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub closures_removed_across_one_shot: Option<Vec<ClosurePair>>,
-    /// What the delete does to identities on its own (RS 4.3, U-P1-3): the
-    /// archived stations it brings back where a junction loses its own
-    /// lines (with the comment that moves or becomes hidden), and the
-    /// letters rule L gives. Absent when it does none of these.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub identities: Option<crate::IdentityNotice>,
-    /// The same, if the user picks Split instead (an interior delete whose
-    /// gap-close is offered): a promotion the split makes may hide a
-    /// comment. Absent when Split is not offered or does none of these.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub split_identities: Option<crate::IdentityNotice>,
+    pub blocking_datums: Vec<StationRef>,
 }
 
 /// Fixed part of the gap warning threshold, in metres (#741 decision 4).

@@ -1199,17 +1199,12 @@ fn delete_shot_and_split_welds_a_stranded_loop_closure_as_0_6_0_did() {
     assert!(gap > 2.0, "a real misclosure: {gap}");
     let shot = new.line(main).unwrap().shots[2].id;
     // The delete dialog's preview says what Split would weld, from a dry run.
-    let weld = new
-        .preview_delete_shot(main, shot)
-        .unwrap()
-        .split_weld
-        .unwrap();
-    assert_eq!(weld.promoted.len(), 1);
-    assert!(
-        (weld.max_move_m - gap).abs() < 1e-6,
-        "{} vs {gap}",
-        weld.max_move_m
-    );
+    let split = new.preview_delete_shot(main, shot).unwrap().split.unwrap();
+    assert_eq!(split.promoted_closures.len(), 1);
+    assert_eq!(split.layout.moves.len(), 1, "one piece moves");
+    let moved = &split.layout.moves[0];
+    let by = moved.east_m.hypot(moved.north_m);
+    assert!((by - gap).abs() < 1e-6, "{by} vs {gap}");
     let edited = new
         .delete_shot_range(
             main,

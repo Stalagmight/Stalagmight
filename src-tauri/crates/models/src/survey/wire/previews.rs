@@ -12,114 +12,154 @@ use std::collections::BTreeSet;
 use crate::config::ClosureAdjustmentConfig;
 use crate::{
     AdjustmentReport, AlongLineResult, ClosurePair, ClosurePreview, ConnectivityResult,
-    DeleteShotImpact, DeleteShotRangeImpact, DistanceField, GpsCoordinates, LineId,
+    DeleteOutcome, DeleteShotImpact, DeleteShotRangeImpact, DistanceField, GpsCoordinates, LineId,
     LineRelationships, RulerEndpoint, SplitPreview, StationId, StationMergeWire, StationPair,
     StationRef, ZeroDatumPreview,
 };
 
 use super::super::{
-    DeleteRangePreview, DeleteShotPreview, LoopClosure, MergeCheck, MergeDatumShift, OpError,
-    Project, RawPositions, RulerPoint, SplitLinePreview, StationPositions,
+    DeleteRangePreview, DeleteShotPreview, DeleteSplitPreview, IdentityReport, LayoutChange,
+    LoopClosure, MergeCheck, MergeDatumShift, OpError, Project, Promotion, RawPositions,
+    RulerPoint, SplitLinePreview, StationPositions,
 };
 
+/// What a [`DeleteOutcome`] is made of, for either way of deleting shots.
+struct OutcomeFacts<'a> {
+    line: LineId,
+    /// The slots that leave the line, with the station at each.
+    removed_slots: &'a [(StationRef, StationId)],
+    removed_datums: Vec<StationId>,
+    removed_comments: Vec<StationId>,
+    removed_closures: Vec<&'a LoopClosure>,
+    across_one_shot: &'a [LoopClosure],
+    promoted: &'a [Promotion],
+    layout: &'a LayoutChange,
+    identities: &'a IdentityReport,
+}
+
 impl Project {
-    /// `preview_delete_shot`'s answer: what deleting the shot does to station
-    /// relationships, from M1's [`DeleteShotPreview`].
-    ///
-    /// - `removed_merges`: a junction stays for its other lines; the slot
-    ///   that leaves it is no longer merged with them (one pair per other
-    ///   slot of the station).
-    /// - `removed_closures`: the closures deleted with the station (at a
-    ///   junction, the `Tie`s the line's slot takes with it, S13), the ones
-    ///   the delete leaves across one shot (#737) and the ones the sweep
-    ///   removes (both ends on one station).
-    /// - `closure_to_merge`: the closures the sweep promotes to a merge
-    ///   (today's "closure replaced by a merge", #8).
+    /// `preview_delete_shot`'s answer, from M1's [`DeleteShotPreview`].
     pub fn delete_shot_impact(&self, preview: &DeleteShotPreview) -> DeleteShotImpact {
-        let removed_merges = if preview.station_stays_on.is_empty() {
-            Vec::new()
-        } else {
-            self.pairs_leaving(preview.removed_slot, preview.removed_station)
-        };
+        let slot = [(preview.removed_slot, preview.removed_station)];
+        let datums = preview.removed_datums.iter().map(|d| d.station);
+        let commented = preview.removed_comment.iter();
+        let shift = self.delete_outcome(OutcomeFacts {
+            line: preview.line,
+            removed_slots: &slot,
+            removed_datums: datums.collect(),
+            removed_comments: commented.map(|_| preview.removed_station).collect(),
+            removed_closures: preview
+                .removed_closures
+                .iter()
+                .chain(&preview.swept_closures)
+                .collect(),
+            across_one_shot: &preview.removed_across_one_shot,
+            promoted: &preview.promoted_closures,
+            layout: &preview.shift_layout,
+            identities: &preview.identities,
+        });
         DeleteShotImpact {
-            removed_station: preview.removed_slot,
-            removed_merges,
-            removed_closures: self.closure_pairs(
-                preview
-                    .removed_closures
-                    .iter()
-                    .chain(&preview.removed_across_one_shot)
-                    .chain(&preview.swept_closures),
-            ),
-            closure_to_merge: self.promoted_pairs(&preview.promoted_closures),
+            shift: (!preview.shift_blocked).then_some(shift),
+            split: preview
+                .split
+                .as_ref()
+                .map(|split| self.split_outcome(preview.line, split)),
             shift_blocked: preview.shift_blocked,
             shift_blocked_reasons: preview.shift_blocked_reasons.clone(),
-            split_closure_to_merge: preview
-                .split_weld
-                .as_ref()
-                .map(|weld| self.promoted_pairs(&weld.promoted))
-                .unwrap_or_default(),
-            split_max_move_m: preview.split_weld.as_ref().map_or(0.0, |w| w.max_move_m),
-            identities: self.preview_identities(&preview.identities),
-            split_identities: preview
-                .split_weld
-                .as_ref()
-                .and_then(|w| self.preview_identities(&w.identities)),
         }
     }
 
-    /// `preview_delete_shot_range`'s answer, from M1's [`DeleteRangePreview`]
-    /// (the relationship lists as [`Self::delete_shot_impact`]; the datums
-    /// and comments the split deletes on their slot on the line).
+    /// `preview_delete_shot_range`'s answer, from M1's [`DeleteRangePreview`].
     pub fn delete_range_impact(&self, preview: &DeleteRangePreview) -> DeleteShotRangeImpact {
-        let topology = self.topology();
-        let removed_merges = preview
-            .removed_slots
-            .iter()
-            .filter(|(_, station)| preview.junctions_kept.contains(station))
-            .flat_map(|&(slot, station)| self.pairs_leaving(slot, station))
-            .collect();
-        let on_line = |station: StationId| topology.slot_on(station, preview.line);
+        let offered = preview
+            .shift_layout
+            .as_ref()
+            .filter(|_| !preview.shift_blocked);
+        let shift = offered.map(|layout| {
+            self.delete_outcome(OutcomeFacts {
+                line: preview.line,
+                removed_slots: &preview.removed_slots,
+                removed_datums: Vec::new(),
+                removed_comments: preview.removed_comments.iter().map(|(s, _)| *s).collect(),
+                removed_closures: preview
+                    .removed_closures
+                    .iter()
+                    .chain(&preview.swept_closures)
+                    .collect(),
+                across_one_shot: preview
+                    .closures_removed_across_one_shot
+                    .as_deref()
+                    .unwrap_or(&[]),
+                promoted: &preview.promoted_closures,
+                layout,
+                identities: &preview.identities,
+            })
+        });
+        let blocking = preview.blocking_datums.iter().map(|d| d.station);
         DeleteShotRangeImpact {
             line_id: preview.line,
             start_pos: preview.start as u32,
             end_pos: preview.end as u32,
             kind: preview.kind,
-            removed_stations: preview
-                .removed_slots
-                .iter()
-                .map(|(slot, _)| *slot)
-                .collect(),
-            removed_merges,
-            removed_closures: self.closure_pairs(
-                preview
-                    .removed_closures
-                    .iter()
-                    .chain(&preview.swept_closures),
-            ),
-            closure_to_merge: self.promoted_pairs(&preview.promoted_closures),
+            shift,
+            split: preview
+                .split
+                .as_ref()
+                .map(|split| self.split_outcome(preview.line, split)),
             shift_blocked: preview.shift_blocked,
             shift_blocked_reasons: preview.shift_blocked_reasons.clone(),
-            removed_datums: preview
-                .removed_datums
-                .iter()
-                .filter_map(|datum| on_line(datum.station))
-                .collect(),
-            removed_comments: preview
-                .removed_comments
-                .iter()
-                .filter_map(|(station, _)| on_line(*station))
-                .collect(),
-            closures_removed_across_one_shot: preview
-                .closures_removed_across_one_shot
-                .as_ref()
-                .map(|closures| self.closure_pairs(closures)),
-            identities: self.preview_identities(&preview.identities),
-            split_identities: preview
-                .split_weld
-                .as_ref()
-                .and_then(|w| self.preview_identities(&w.identities)),
+            blocking_datums: self.slots_on(preview.line, blocking),
         }
+    }
+
+    /// What deleting shots of `line` by splitting it leaves.
+    fn split_outcome(&self, line: LineId, split: &DeleteSplitPreview) -> DeleteOutcome {
+        self.delete_outcome(OutcomeFacts {
+            line,
+            removed_slots: &split.removed_slots,
+            removed_datums: split.removed_datums.iter().map(|d| d.station).collect(),
+            removed_comments: split.removed_comments.iter().map(|(s, _)| *s).collect(),
+            removed_closures: split
+                .removed_closures
+                .iter()
+                .chain(&split.swept_closures)
+                .collect(),
+            across_one_shot: &[],
+            promoted: &split.promoted_closures,
+            layout: &split.layout,
+            identities: &split.identities,
+        })
+    }
+
+    fn delete_outcome(&self, facts: OutcomeFacts<'_>) -> DeleteOutcome {
+        let leaving = facts.removed_slots.iter();
+        DeleteOutcome {
+            removed_stations: leaving.clone().map(|(slot, _)| *slot).collect(),
+            moves: facts.layout.moves.clone(),
+            depth_changes: facts.layout.depths.clone(),
+            removed_merges: leaving
+                .flat_map(|&(slot, station)| self.pairs_leaving(slot, station))
+                .collect(),
+            removed_closures: self.closure_pairs(facts.removed_closures),
+            closures_across_one_shot: self.closure_pairs(facts.across_one_shot),
+            closure_to_merge: self.promoted_pairs(facts.promoted),
+            removed_datums: self.slots_on(facts.line, facts.removed_datums),
+            removed_comments: self.slots_on(facts.line, facts.removed_comments),
+            identities: self.preview_identities(facts.identities),
+        }
+    }
+
+    /// The slots of `stations` on `line`.
+    fn slots_on(
+        &self,
+        line: LineId,
+        stations: impl IntoIterator<Item = StationId>,
+    ) -> Vec<StationRef> {
+        let topology = self.topology();
+        stations
+            .into_iter()
+            .filter_map(|s| topology.slot_on(s, line))
+            .collect()
     }
 
     /// `split_line_preview`'s answer, from M1's [`SplitLinePreview`]. The
@@ -462,10 +502,7 @@ impl Project {
 
     /// A delete preview's identity notice, read on the state before the
     /// delete (a restored record is named by the record); `None` when empty.
-    fn preview_identities(
-        &self,
-        report: &super::super::IdentityReport,
-    ) -> Option<crate::IdentityNotice> {
+    fn preview_identities(&self, report: &IdentityReport) -> Option<crate::IdentityNotice> {
         let notice = self.identity_notice(report);
         (!notice.is_empty()).then_some(notice)
     }
@@ -493,7 +530,7 @@ impl Project {
             .collect()
     }
 
-    fn promoted_pairs(&self, promoted: &[super::super::Promotion]) -> Vec<StationPair> {
+    fn promoted_pairs(&self, promoted: &[Promotion]) -> Vec<StationPair> {
         promoted
             .iter()
             .filter_map(|p| self.closure_pair(&p.closure))

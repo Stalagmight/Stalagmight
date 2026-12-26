@@ -847,11 +847,10 @@ impl Fuzz {
             Ok(edited) => {
                 let mut ctx = StepCtx::default();
                 match preview {
-                    // The dialog's Split choice of a range whose gap-close is
-                    // offered: what the split would do (RS 12).
-                    Ok(preview) if split && preview.split_weld.is_some() => {
-                        if let Some(weld) = &preview.split_weld {
-                            ctx.absorb_restores(&weld.identities);
+                    // The dialog's Split choice: what the split would do.
+                    Ok(preview) if split && preview.split.is_some() => {
+                        if let Some(split) = &preview.split {
+                            ctx.absorb_restores(&split.identities);
                         }
                     }
                     Ok(preview) => {

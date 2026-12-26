@@ -15,7 +15,7 @@ use super::edit_test_helpers::{
     add_datum, assert_still, assert_valid, empty, flat_u, line, line_from, names, near, ok,
     refused, run, shot_id, shot_u, st, xy,
 };
-use super::{EditError, ShotPlace};
+use super::{EditError, LayoutChange, ShotPlace};
 
 const TOL: f64 = 1e-9;
 
@@ -650,9 +650,9 @@ fn a_tie_on_the_lines_slot_at_a_junction_leaves_with_it() {
         [tie]
     );
     assert!(preview.promoted_closures.is_empty());
-    let impact = p.delete_shot_impact(&preview);
-    assert!(impact.closure_to_merge.is_empty());
-    assert_eq!(impact.removed_closures.len(), 1);
+    let shift = p.delete_shot_impact(&preview).shift.unwrap();
+    assert!(shift.closure_to_merge.is_empty());
+    assert_eq!(shift.removed_closures.len(), 1);
     let before = p.raw_positions();
     let edited = p.delete_shot(b, shot_id(&p, b, 0)).unwrap();
     assert_eq!(
@@ -830,9 +830,15 @@ fn the_delete_preview_says_what_split_would_weld() {
     p.push_closure(tip, Some(looped), m3, Some(main), ClosureStrategy::Batch);
     assert_valid(&p);
     let preview = p.preview_delete_shot(main, shot_id(&p, main, 2)).unwrap();
-    let weld = preview.split_weld.unwrap();
-    assert_eq!(weld.promoted.len(), 1, "the closure becomes a junction");
-    assert!((weld.max_move_m - 1.0).abs() < 1e-9, "{}", weld.max_move_m);
+    let split = preview.split.unwrap();
+    assert_eq!(
+        split.promoted_closures.len(),
+        1,
+        "the closure becomes a junction"
+    );
+    assert_eq!(split.layout.moves.len(), 1, "one piece moves");
+    let far = &split.layout.moves[0];
+    near([far.east_m, far.north_m], [0.0, 1.0], 1e-9, "by 1 m north");
 
     // The edit does what the preview said.
     let before = p.raw_positions();
@@ -847,7 +853,7 @@ fn the_delete_preview_says_what_split_would_weld() {
             },
         )
         .unwrap();
-    assert_eq!(edited.report.sweep.promoted, weld.promoted);
+    assert_eq!(edited.report.sweep.promoted, split.promoted_closures);
     let m4 = st(&p, edited.value.new_line.unwrap(), 1);
     near(
         xy(&p.raw_positions(), m4),
@@ -860,11 +866,11 @@ fn the_delete_preview_says_what_split_would_weld() {
     let mut q = empty();
     let plain = line(&mut q, "Plain", run("p", 90.0, 10.0, 3));
     let preview = q.preview_delete_shot(plain, shot_id(&q, plain, 1)).unwrap();
-    let weld = preview.split_weld.unwrap();
-    assert!(weld.promoted.is_empty());
-    assert_eq!(weld.max_move_m, 0.0);
+    let split = preview.split.unwrap();
+    assert!(split.promoted_closures.is_empty());
+    assert_eq!(split.layout, LayoutChange::default());
     let edge = q.preview_delete_shot(plain, shot_id(&q, plain, 0)).unwrap();
-    assert!(edge.split_weld.is_none());
+    assert!(edge.split.is_none());
 }
 
 /// Review finding B-derived-solver-3: a distance past `MAX_MEASUREMENT_M` is

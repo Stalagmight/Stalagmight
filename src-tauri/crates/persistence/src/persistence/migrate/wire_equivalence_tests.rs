@@ -30,12 +30,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use stalagmight_legacy::models as m;
 use stalagmight_legacy::{LegacySurvey, OpenOptions};
 
 use crate::models::config::ClosureAdjustmentConfig;
-use crate::models::survey::{AdjustedPositions, ClosureStrategy, Project, RawPositions};
+use crate::models::survey::{
+    AdjustedPositions, ClosureStrategy, DeleteRangePreview, DeleteShotPreview, Project,
+    RawPositions,
+};
 use crate::models::{StationId, StationRef};
 
 use super::merges::UnionFind;
@@ -125,6 +128,59 @@ fn slot_of(value: &Value) -> StationRef {
     serde_json::from_value(value.clone()).unwrap()
 }
 
+/// The shot delete's outcome under today's preview keys, also when the shift
+/// is refused: today's preview listed it either way.
+fn shot_impact_in_todays_keys(p: &Project, preview: &DeleteShotPreview) -> Value {
+    let offered = DeleteShotPreview {
+        shift_blocked: false,
+        ..preview.clone()
+    };
+    let shift = p.delete_shot_impact(&offered).shift.unwrap();
+    let removed = shift.removed_closures.iter();
+    json!({
+        "removed_station": shift.removed_stations[0],
+        "removed_merges": shift.removed_merges,
+        "removed_closures": removed
+            .chain(&shift.closures_across_one_shot)
+            .collect::<Vec<_>>(),
+        "closure_to_merge": shift.closure_to_merge,
+        "shift_blocked": preview.shift_blocked,
+    })
+}
+
+/// The range delete's outcome under today's preview keys: the shift's facts
+/// when it is offered or the only way, else the split's; the datums the
+/// split drops; the comments the shift drops.
+fn range_impact_in_todays_keys(p: &Project, preview: &DeleteRangePreview) -> Value {
+    let offered = DeleteRangePreview {
+        shift_blocked: false,
+        ..preview.clone()
+    };
+    let impact = p.delete_range_impact(&offered);
+    let outcome = impact.shift.or(impact.split).unwrap();
+    let on_line = |s: StationId| p.topology().slot_on(s, preview.line);
+    let datums = preview.removed_datums.iter().map(|d| d.station);
+    let commented = preview.removed_comments.iter().map(|(s, _)| *s);
+    let mut keys = json!({
+        "line_id": impact.line_id,
+        "start_pos": impact.start_pos,
+        "end_pos": impact.end_pos,
+        "kind": impact.kind,
+        "removed_stations": outcome.removed_stations,
+        "removed_merges": outcome.removed_merges,
+        "removed_closures": outcome.removed_closures,
+        "closure_to_merge": outcome.closure_to_merge,
+        "shift_blocked": preview.shift_blocked,
+        "shift_blocked_reasons": preview.shift_blocked_reasons,
+        "removed_datums": datums.filter_map(on_line).collect::<Vec<_>>(),
+        "removed_comments": commented.filter_map(on_line).collect::<Vec<_>>(),
+    });
+    if !preview.shift_blocked {
+        keys["closures_removed_across_one_shot"] = json!(outcome.closures_across_one_shot);
+    }
+    keys
+}
+
 /// Declared difference classes (counted) and unexplained ones (failures).
 #[derive(Debug, Default)]
 pub(super) struct Tally {
@@ -180,7 +236,7 @@ struct NewDelete {
 }
 
 impl NewDelete {
-    fn of(p: &Project, preview: &crate::models::survey::DeleteShotPreview) -> Self {
+    fn of(p: &Project, preview: &DeleteShotPreview) -> Self {
         let on_slot = |c: &crate::models::survey::LoopClosure| {
             (c.a == preview.removed_station && c.a_via == Some(preview.line))
                 || (c.b == preview.removed_station && c.b_via == Some(preview.line))
@@ -199,7 +255,7 @@ impl NewDelete {
             .map(|c| c.id)
             .collect();
         Self {
-            impact: json(p.delete_shot_impact(preview)),
+            impact: shot_impact_in_todays_keys(p, preview),
             unplaces: !preview.removed_datums.is_empty(),
             other_promotions: preview.promoted_closures.len() - member_promoted.len(),
             member_promoted,
@@ -1221,7 +1277,7 @@ impl<'a> Case<'a> {
                 let new = self.p.preview_delete_shot_range(line, a, b).map(|preview| {
                     let swept: BTreeSet<u64> =
                         preview.swept_closures.iter().map(|c| c.id).collect();
-                    (json(self.p.delete_range_impact(&preview)), swept)
+                    (range_impact_in_todays_keys(self.p, &preview), swept)
                 });
                 match (old, new) {
                     (Ok(old), Ok((new, swept))) => self.range_impact(line, &old, &new, &swept),

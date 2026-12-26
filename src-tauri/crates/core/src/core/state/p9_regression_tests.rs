@@ -320,29 +320,25 @@ fn app_state_borrowed_previews_and_has_open_project_work_open_and_closed() {
         assert_eq!(rel.zero_datum_count, expected_rel.zero_datum_count);
 
         let shot_impact = state.preview_delete_shot(first_line, mid_shot).unwrap();
-        assert_eq!(shot_impact.removed_station, expected_shot.removed_station);
-        assert_eq!(shot_impact.shift_blocked, expected_shot.shift_blocked);
         assert_eq!(
-            shot_impact.removed_merges.len(),
-            expected_shot.removed_merges.len()
+            serde_json::to_value(&shot_impact).unwrap(),
+            serde_json::to_value(&expected_shot).unwrap()
         );
 
         let range_impact = state
             .preview_delete_shot_range(first_line, mid_shot, mid_end)
             .unwrap();
-        assert_eq!(range_impact.kind, expected_range.kind);
         assert_eq!(
-            range_impact.removed_stations,
-            expected_range.removed_stations
+            serde_json::to_value(&range_impact).unwrap(),
+            serde_json::to_value(&expected_range).unwrap()
         );
 
         let whole_impact = state
             .preview_delete_shot_range(first_line, first_shot, last_shot)
             .unwrap();
-        assert_eq!(whole_impact.kind, expected_whole.kind);
         assert_eq!(
-            whole_impact.removed_stations,
-            expected_whole.removed_stations
+            serde_json::to_value(&whole_impact).unwrap(),
+            serde_json::to_value(&expected_whole).unwrap()
         );
 
         // Placement suggestions against the open project must find the exact

@@ -232,7 +232,9 @@ fn the_delete_dialog_promises_what_the_delete_does() {
     // What the IPC `preview_delete_shot` returns.
     let preview = before.preview_delete_shot(b, last).unwrap();
     let impact = before.delete_shot_impact(&preview);
-    let promoted: Vec<_> = impact
+    assert!(!impact.shift_blocked);
+    let shift = impact.shift.unwrap();
+    let promoted: Vec<_> = shift
         .closure_to_merge
         .iter()
         .map(|p| (p.station_a, p.station_b))
@@ -240,12 +242,11 @@ fn the_delete_dialog_promises_what_the_delete_does() {
     assert_eq!(
         promoted,
         vec![(StationRef::new(b, 2), StationRef::new(a, 1))],
-        "{impact:?}"
+        "{shift:?}"
     );
     assert_eq!(preview.promoted_closures.len(), 1);
     assert_eq!(preview.promoted_closures[0].closure.id, first);
-    assert!(impact.removed_closures.is_empty(), "{impact:?}");
-    assert!(!impact.shift_blocked);
+    assert!(shift.removed_closures.is_empty(), "{shift:?}");
 
     // The delete does exactly that: the promoted pair is the one junction,
     // and the kept closure keeps its id and now ends at C:1 = A:1.
