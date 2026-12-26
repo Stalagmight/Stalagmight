@@ -47,6 +47,7 @@ import { useEditingBlocked } from '../../hooks/useEditingBlocked';
 import { useGridLabels } from '../../hooks/useGridLabels';
 import { ShotColumnsMenu } from '../common/ShotColumnsMenu';
 import { getNumberFormatLocale } from '../../i18n/format';
+import { formatShortcut } from '../../utils/shortcuts';
 import { nextShotKind } from '../../utils/shotKind';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { openDivergencePrompt } from '../../utils/divergencePrompt';
@@ -787,7 +788,7 @@ export default function ImportDialog() {
               variant="primary"
               onClick={handleSubmit}
               disabled={!submitAllowed}
-              title={nameError ?? (blocker || t('newSection.createShortcut'))}
+              title={nameError ?? (blocker || t('newSection.createShortcut', { shortcut: formatShortcut('Ctrl+Enter') }))}
               data-testid="import-line-create"
             >
               {t(busy ? 'newSection.creating' : start?.kind === 'map' ? 'newSection.placeOnMap' : 'newSection.create')}

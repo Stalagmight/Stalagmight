@@ -226,6 +226,25 @@ describe('a later line, from Data', () => {
     expect(ui().selection).toBeNull();
   });
 
+  it('hands over to the SpeleoDB prompt when the write lock is gone, the form and its start kept', async () => {
+    createLineAndMerge.mockImplementation(async () => {
+      useSpeleoStore.setState({ divergence: 'reverify' });
+      return { success: false, error: 'EDIT_REVERIFY_DIVERGED: lock lost', line_ids: [], warnings: [] };
+    });
+    open({ form: { start: { kind: 'station', stationId: 13 } } });
+    fireEvent.click(create());
+    await waitFor(() => expect(ui().activeDialog).toBe('speleodb-divergence'));
+    expect(ui().dialogData).toMatchObject({
+      returnTo: { dialog: 'import', data: { savedFormState: { name: 'Traverse 51', start: { kind: 'station', stationId: 13 } } } },
+    });
+    expect(ui().selection).toBeNull();
+  });
+
+  it('says the shortcut on the button', () => {
+    open({ form: { start: { kind: 'station', stationId: 13 } } });
+    expect(create()).toHaveAttribute('title', 'Create the line (Ctrl+Enter)');
+  });
+
   it('sends one create however often it is asked, and cannot be closed meanwhile', async () => {
     let settle!: (v: unknown) => void;
     createLineAndMerge.mockImplementation(() => new Promise((r) => { settle = r; }));
