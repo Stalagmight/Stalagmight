@@ -1758,7 +1758,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       // - __MOCK_SET_CONVERSION_NOTICE__(view): the next `take_conversion_notice`
       //   hands `view` (a ConversionNoticeView) over, once; a view without
       //   `change_parts` / `detail_parts` (RS-PROSE) gets them empty and
-      //   index-aligned, as the backend always sends them.
+      //   index-aligned, as the backend always sends them. `unsaved: true`: the
+      //   open changed the survey, so `has_unsaved_changes` answers true until
+      //   the save that converts the file (`__MOCK_SET_LEGACY_ORIGIN__`).
       // - __MOCK_SET_LEGACY_ORIGIN__(true): the open project came from a 0.6.0
       //   file, so its next successful save converts it and says so
       //   (`legacy_converted`: `saved` to the open file, `saved_as_new_file`
@@ -1768,6 +1770,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       let mockReadOnlyReason: string | null = null;
       let mockConversionNotice: unknown = null;
       let mockLegacyOrigin = false;
+      let mockConversionUnsaved = false;
       let mockBackendDirty = false;
       const mockSaveCalls: Array<{ command: string; path: string | null }> = [];
       (window as unknown as Record<string, unknown>).__MOCK_SET_EXTERNALLY_MODIFIED__ = (on: boolean | 'missing' | 'exists') => {
@@ -1777,12 +1780,15 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         mockReadOnlyReason = reason;
       };
       (window as unknown as Record<string, unknown>).__MOCK_SET_CONVERSION_NOTICE__ = (notice: unknown) => {
-        const view = notice as { changes?: unknown[]; details?: unknown[] } | null;
+        const view = notice as { changes?: unknown[]; details?: unknown[]; unsaved?: boolean } | null;
+        mockConversionUnsaved = view?.unsaved === true;
         mockConversionNotice =
           view && typeof view === 'object'
             ? {
                 change_parts: (view.changes ?? []).map(() => []),
                 detail_parts: (view.details ?? []).map(() => []),
+                merges_opened: false,
+                unsaved: false,
                 ...view,
               }
             : notice;
@@ -6437,8 +6443,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // The backend's dirty flag. Only a warning ignore sets it in the
             // mock (every other edit goes through executeCommand, which dirties
             // the frontend itself); a save clears it, and so do a close and an
-            // open (the flag belongs to the open project).
-            return mockBackendDirty;
+            // open (the flag belongs to the open project). A survey the open of
+            // a 0.6.0 file changed counts until a save converts the file.
+            return mockBackendDirty || (mockConversionUnsaved && mockLegacyOrigin);
 
           case 'reload_project_full_binary': {
             // "Use the file's version": the open file read again in place of

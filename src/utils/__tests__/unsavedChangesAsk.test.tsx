@@ -37,6 +37,7 @@ import { askAccountTransition } from '../protectAccountTransition';
 import { forceQuitNow, resetQuitWaitForTests, useQuitWait } from '../quitAfterWork';
 import { UNSAVED_ASK_BOUND_MS } from '../unsavedChanges';
 import { useProjectStore } from '../../store/projectStore';
+import { useExitConfirm } from '../exitConfirm';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useUIStore } from '../../store/uiStore';
 
@@ -199,5 +200,46 @@ describe('a project that moved during the ask', () => {
     expect(saveProject).not.toHaveBeenCalled();
     expect(closeProject).not.toHaveBeenCalled();
     expect(loadProject).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Opening an old file changed its survey and nobody edited it: the backend's
+ * flag is set, `isDirty` is not. The exits word that as it is, and "Quit now",
+ * which asks nothing, does not convert the file on its own.
+ * Injection: drop `selectOnlyConversionUnsaved` from either exit.
+ */
+describe('a survey only the open of an old file changed', () => {
+  beforeEach(() => {
+    vi.mocked(invokeIpc).mockImplementation((async (command: string) => command === 'has_unsaved_changes') as never);
+    useProjectStore.setState({ conversionUnsaved: true, legacyFileOnDisk: true });
+  });
+  afterEach(() => {
+    useProjectStore.setState({ conversionUnsaved: false, legacyFileOnDisk: false });
+    useExitConfirm.setState({ request: null });
+  });
+
+  it('"Quit now" leaves the old file as it is', async () => {
+    useQuitWait.setState({ waiting: true, step: 'force', error: null });
+    await forceQuitNow();
+    expect(saveProject).not.toHaveBeenCalled();
+    expect(useQuitWait.getState()).toMatchObject({ waiting: false, error: null });
+  });
+
+  it('"Quit now" still saves once the user has edited', async () => {
+    useProjectStore.setState({ isDirty: true });
+    useQuitWait.setState({ waiting: true, step: 'force', error: null });
+    await forceQuitNow();
+    expect(saveProject).toHaveBeenCalledOnce();
+  });
+
+  it('an account change says the open changed it, not the user', async () => {
+    const answer = askAccountTransition();
+    await vi.waitFor(() => expect(useExitConfirm.getState().request).not.toBeNull());
+    const request = useExitConfirm.getState().request;
+    expect(request?.message).toContain('Opening this older file changed its survey');
+    expect(request?.message).not.toContain('changes you have not saved yet');
+    request?.answer('cancel');
+    expect(await answer).toBeNull();
   });
 });

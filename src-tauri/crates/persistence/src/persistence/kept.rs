@@ -265,7 +265,8 @@ impl Before {
         Ok(Self { slots, pairs })
     }
 
-    fn at(&self, position: usize, index: usize) -> Option<&ShownBefore> {
+    /// What the slot at `index` on the line at list position `position` showed.
+    pub(crate) fn at(&self, position: usize, index: usize) -> Option<&ShownBefore> {
         self.slots.get(position)?.get(index)
     }
 }

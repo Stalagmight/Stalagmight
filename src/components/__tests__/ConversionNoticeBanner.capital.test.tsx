@@ -31,6 +31,8 @@ describe('the conversion banner opening with a name (RS-PROSE fix 7)', () => {
           change_parts: [[station, { kind: 'text', text: ' is now shown as 2a' }]],
           detail_parts: [],
           brings_back: false,
+          merges_opened: false,
+          unsaved: false,
           file: 'not_yet_saved',
         }}
         onDismiss={() => {}}

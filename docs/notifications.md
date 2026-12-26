@@ -179,8 +179,9 @@ regions). Read the comment blocks in those two files plus
   `edit-disabled` with the read-only notice, once while it is on screen,
   never the error dialog: it is a blocked action, not a failure, and the
   report-a-bug footer would be wrong advice (demo issue N-1). An old
-  file whose conversion moved stations, changed a depth, could not place a
-  station, showed a station under another name or joined comments shows the
+  file whose open turned a merge into a loop closure (or the reverse) or moved
+  a line back to the station it is connected to, or whose conversion moved stations, changed a
+  depth, could not place a station or showed a station under another name shows the
   one-time conversion notice (`conversion-notice-banner`) until dismissed: one
   lead, the changes the backend words with their counts (a long list of
   renamed stations behind Details; each station a clause or a Details row

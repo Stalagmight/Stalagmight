@@ -80,3 +80,38 @@ describe('UnsavedChangesDialog for a SpeleoDB project that cannot be uploaded', 
     expect(screen.getByTestId('unsaved-changes-discard')).toHaveAttribute('data-primary-action', '');
   });
 });
+
+/**
+ * Nobody edited anything: opening an old file changed its survey, so the exit
+ * asks. "Your changes will be lost" sent the user looking for edits they never
+ * made. Injection: drop `openedOnly` and every case reads "You have unsaved
+ * changes".
+ */
+describe('UnsavedChangesDialog for a change the open made', () => {
+  beforeEach(() => {
+    useSpeleoStore.setState({ link: null });
+    useProjectStore.setState({ isDirty: false, conversionUnsaved: true, legacyFileOnDisk: true });
+  });
+
+  it.each([
+    ['close', {}, 'Close it anyway?'],
+    ['quit', { pendingQuit: true }, 'Quit anyway?'],
+    ['new project', { pendingNewProject: true }, 'Create a new project anyway?'],
+    ['open another', { pendingOpenPath: '/synthetic/other.stalx' }, 'Open another project anyway?'],
+  ] as const)('%s says the open changed the survey, not the user', (_name, data, question) => {
+    useUIStore.setState({ dialogData: data });
+    render(<UnsavedChangesDialog />);
+    expect(screen.getByTestId('unsaved-changes-message')).toHaveTextContent(
+      `Opening this older file changed its survey, and that is not saved yet. ${question}`,
+    );
+    const dialog = screen.getByTestId('unsaved-changes-dialog');
+    expect(dialog).toHaveTextContent('You made no edits. Without a save the file stays as it was');
+    expect(dialog).not.toHaveTextContent('Your changes will be lost');
+  });
+
+  it('is the ordinary question once the user has edited too', () => {
+    useProjectStore.setState({ isDirty: true });
+    render(<UnsavedChangesDialog />);
+    expect(screen.getByTestId('unsaved-changes-message')).toHaveTextContent('You have unsaved changes.');
+  });
+});

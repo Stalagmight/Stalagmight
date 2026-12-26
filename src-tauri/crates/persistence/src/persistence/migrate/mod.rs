@@ -47,6 +47,7 @@
 mod assemble;
 mod convert;
 mod ignores;
+mod load_changes;
 mod merges;
 mod report;
 mod slots;
@@ -123,6 +124,7 @@ use crate::models::{LineId, SpeleoLink};
 use super::stalx_v2::IgnoredWarning;
 
 pub use super::kept::{ClosureKeepsBoth, CommentHidden, IdentityChanges, NameChange};
+pub use load_changes::{LoadChanges, MovedLine, OpenedMerge, StationShown};
 pub use report::{
     AdjustedCheck, AdjustedVerification, Axis, ClassStats, ExpectedClass, MigrationReport,
     Mismatch, Verification,
@@ -169,6 +171,11 @@ pub struct MigratedExtras {
     /// conversion notice only, never logged (review findings
     /// D-migration-upgrade-8, UX-3, UX-1, U-P1-2).
     pub changes: IdentityChanges,
+    /// What the 0.6.0 load itself changed in the survey: merges it opened
+    /// into loop closures, closures it merged, lines it moved. The
+    /// verification cannot see these, since it compares with the project that
+    /// load settled. For the conversion notice only, never logged.
+    pub load_changes: LoadChanges,
     /// Record-orientation parity the legacy model kept for `.plnx` dive-plan
     /// pins (a single-neighbour pin reads which end of its shot it sits on).
     /// The station-graph model has no such field; carried so the dive-plan
@@ -335,6 +342,8 @@ pub fn migrate(
         legacy_renamed_shot_uuids: legacy.load.renamed_shot_uuids.len(),
         legacy_healed_offsets: legacy.load.healed_offsets,
         legacy_merges_created: legacy.load.merges_created,
+        legacy_merges_opened: legacy.load.demoted_merges.len(),
+        legacy_lines_moved: legacy.load.moved_lines.len(),
         legacy_integrity_findings: legacy.load.integrity.len(),
         ..MigrationReport::default()
     };
@@ -361,6 +370,7 @@ pub fn migrate(
         unrecognised_shot_kinds: unrecognised_shot_kinds(legacy, &built.project),
         validation_stored: legacy.load.validation_stored,
         changes: built.changes.clone(),
+        load_changes: built.load_changes.clone(),
         legacy_parity: LegacyParity {
             reversed_lines: lp
                 .lines
@@ -390,6 +400,9 @@ pub fn migrate(
             merges_collapsed = report.merges_collapsed,
             ties = report.merges_demoted_cycle + report.merges_demoted_same_line,
             max_xy_m = v.max_xy_m,
+            load_merges_opened = report.legacy_merges_opened,
+            load_closures_merged = report.legacy_merges_created,
+            load_lines_moved = report.legacy_lines_moved,
             "migrated a legacy .stalx"
         );
     } else {
