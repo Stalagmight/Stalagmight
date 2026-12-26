@@ -5,7 +5,7 @@
  * `useDismissableLayer` outside-click / scroll / resize dismissal, Escape,
  * `data-dropdown-open` so the global Escape handler yields).
  */
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useAnchoredFixedMenu } from '../../../hooks/useAnchoredFixedMenu';
 import { useDismissableLayer } from '../../../hooks/useDismissableLayer';
@@ -84,6 +84,9 @@ interface ToolbarMenuProps {
   /** The part of the menu that scrolls: the menu is then a column whose other
    *  parts (a search box) stay put. Without it the whole menu scrolls. */
   scrollRef?: RefObject<HTMLElement | null>;
+  /** Takes the keyboard the moment the menu shows, so keys typed right after a
+   *  shortcut opened it never reach the table behind. */
+  initialFocus?: RefObject<HTMLElement | null>;
   children: ReactNode | ((close: () => void) => ReactNode);
 }
 
@@ -104,6 +107,7 @@ export function ToolbarMenu({
   open: heldOpen,
   onOpenChange,
   scrollRef,
+  initialFocus,
   children,
 }: ToolbarMenuProps) {
   const [ownOpen, setOwnOpen] = useState(false);
@@ -122,6 +126,11 @@ export function ToolbarMenu({
     ...(remeasureKey !== undefined ? { remeasureKey } : {}),
     ...(scrollRef ? { scrollRef } : {}),
   });
+  // Before that it is measured hidden, and a hidden element can't take focus.
+  const placed = open && style.visibility === 'visible';
+  useLayoutEffect(() => {
+    if (placed) initialFocus?.current?.focus({ preventScroll: true });
+  }, [placed, initialFocus]);
   useDismissableLayer({
     open,
     onDismiss: close,

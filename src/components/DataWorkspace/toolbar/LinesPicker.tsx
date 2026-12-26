@@ -44,7 +44,8 @@ export function LinesPicker({ ctx }: { ctx: DataModelCtx }) {
   const { t } = useTranslation();
   const scope = useDataWorkspaceStore((s) => s.filters.scope);
   const [open, setOpen] = useState(false);
-  const listRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [rowCount, setRowCount] = useState(0);
   const groups = useMemo(() => lineGroups(ctx.project), [ctx.project]);
   const total = ctx.data.lines.length;
@@ -87,6 +88,7 @@ export function LinesPicker({ ctx }: { ctx: DataModelCtx }) {
       open={open}
       onOpenChange={setOpenByHand}
       scrollRef={listRef}
+      initialFocus={searchRef}
     >
       {(close) => (
         <LinesMenu
@@ -95,6 +97,7 @@ export function LinesPicker({ ctx }: { ctx: DataModelCtx }) {
           scope={scope}
           shown={shown}
           listRef={listRef}
+          searchRef={searchRef}
           onRowCount={setRowCount}
           close={close}
           openedFrom={openedFrom.current}

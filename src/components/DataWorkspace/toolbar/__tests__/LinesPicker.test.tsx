@@ -171,7 +171,8 @@ describe('Lines menu: keyboard', () => {
     const from = screen.getByText('elsewhere');
     from.focus();
     fireEvent.keyDown(from, { key: 'l', code: 'KeyL', altKey: true });
-    expect(screen.getByTestId('data-lines-menu')).toBeInTheDocument();
+    // At once: a name typed right after must not land in the table's cell.
+    expect(search()).toHaveFocus();
     press('Escape');
     expect(screen.queryByTestId('data-lines-menu')).toBeNull();
     expect(from).toHaveFocus();

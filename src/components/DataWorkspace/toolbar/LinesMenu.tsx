@@ -33,24 +33,17 @@ export const PICKER_NAME_MAX = 30;
 /** The key of the "All lines" row, above the search's results. */
 const ALL = 'all';
 
-/** Focus an element once the menu around it is placed (it renders hidden for
- *  one frame while `useAnchoredFixedMenu` measures it, and a hidden element
- *  can't take focus). Runs once per open: the menu mounts anew each time. */
-function useFocusOnOpen(target: RefObject<HTMLElement>): void {
-  useEffect(() => {
-    let id = requestAnimationFrame(() => {
-      id = requestAnimationFrame(() => target.current?.focus());
-    });
-    return () => cancelAnimationFrame(id);
-  }, [target]);
-}
+const linesButton = () => document.querySelector<HTMLElement>('[data-testid="data-lines-button"]');
+const tableGrid = () => document.querySelector<HTMLElement>('[data-testid="data-workspace"] [role="grid"]');
 
-/** Hand the keyboard to the table (to the Lines button when it has no rows). */
+/** Hand the keyboard to the table: at once, and again when the filter brings the
+ *  grid in or takes it away (then to the Lines button, as nothing is listed). */
 function focusTable(): void {
-  const el =
-    document.querySelector<HTMLElement>('[data-testid="data-workspace"] [role="grid"]') ??
-    document.querySelector<HTMLElement>('[data-testid="data-lines-button"]');
-  el?.focus({ preventScroll: true });
+  const grid = tableGrid();
+  grid?.focus({ preventScroll: true });
+  requestAnimationFrame(() => {
+    if (!grid?.isConnected) (tableGrid() ?? linesButton())?.focus({ preventScroll: true });
+  });
 }
 
 interface Props {
@@ -61,6 +54,8 @@ interface Props {
   shown: ReadonlySet<number> | null;
   /** Set to the scrolling list, for the menu's placement. */
   listRef: RefObject<HTMLDivElement>;
+  /** Set to the search box, which takes the focus when the menu shows. */
+  searchRef: RefObject<HTMLInputElement>;
   /** Reports the number of rows, so the menu is placed again when it changes. */
   onRowCount: (count: number) => void;
   close: () => void;
@@ -68,11 +63,9 @@ interface Props {
   openedFrom: HTMLElement | null;
 }
 
-export function LinesMenu({ ctx, groups, scope, shown, listRef, onRowCount, close, openedFrom }: Props) {
+export function LinesMenu({ ctx, groups, scope, shown, listRef, searchRef, onRowCount, close, openedFrom }: Props) {
   const { t } = useTranslation();
   const treeId = useId();
-  const searchRef = useRef<HTMLInputElement>(null);
-  useFocusOnOpen(searchRef);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState<string | null>(null);
   /** The arrows moved the cursor since the last typed character. */
@@ -143,7 +136,7 @@ export function LinesMenu({ ctx, groups, scope, shown, listRef, onRowCount, clos
       next === null ? t('dataToolbar.lines.announceAll') : t('dataToolbar.lines.announce', { name: scopeText(t, ctx, next, groups) }),
     );
     close();
-    requestAnimationFrame(focusTable);
+    focusTable();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -194,7 +187,7 @@ export function LinesMenu({ ctx, groups, scope, shown, listRef, onRowCount, clos
       case 'Tab':
         // On from the Lines button, where the menu hangs.
         close();
-        document.querySelector<HTMLElement>('[data-testid="data-lines-button"]')?.focus();
+        linesButton()?.focus();
         return;
       default:
         return;
