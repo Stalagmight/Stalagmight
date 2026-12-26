@@ -16,7 +16,7 @@ It is not built, run, or tested in CI.
 | File | Symbol | What it does |
 |------|--------|--------------|
 | `src/hooks/useLongPress.ts` | `useLongPress`, `armCompatEventSuppressor` | Long-press detection for React surfaces; no-op unless `pointerType === 'touch'`. Swallows the compatibility tap the lift synthesizes |
-| `src/components/SingleSystemView/SectionsPanelRows.tsx` | `LineRow` (`:352`) and `GroupHeaderRow` (`:510`) `handleLongPress` / `longPressHandlers` | Long-press a line row -> line context menu; long-press a named Section header row -> Section context menu (`enabled: section !== null`, excluding Ungrouped). The only `useLongPress` consumers in the tree |
+| `src/components/SingleSystemView/SectionsPanelRows.tsx` | `LineRow` (`:376`) and `GroupHeaderRow` (`:546`) `handleLongPress` / `longPressHandlers` | Long-press a line row -> line context menu; long-press a named Section header row -> Section context menu (`enabled: section !== null`, excluding Unassigned). The only `useLongPress` consumers in the tree |
 | `src/hooks/useTouchContextMenu.ts` | `useTouchContextMenu` | Container-level touch path into a right-click-only context menu: on fire it dispatches a synthetic `contextmenu` on whatever the finger landed on |
 | `src/components/common/SpreadsheetGrid/SpreadsheetGrid.tsx` | the `useTouchContextMenu(scrollRef)` call (`:1938`) | Long-press a grid cell, gutter or header -> the grid's own context menu |
 | `src/utils/longPressTouch.ts` | `attachLongPressTouch` | The raw-element long-press machine (500 ms hold, 10 px cancel, swallowed lift), shared by both map layers and the grid |
@@ -283,7 +283,7 @@ dialogs (the `SpreadsheetGrid`-based shot editor sets no `inputMode`); grep
   was read from source.
 - **Two surfaces outside the maps have a long press.** `SectionsPanelRows`'s
   line rows and named Section header rows (`useLongPress`, excluding the
-  Ungrouped header) and the shot grid's context menu (`useTouchContextMenu`).
+  Unassigned header) and the shot grid's context menu (`useTouchContextMenu`).
   This page used to also document `ShotTableEditor`'s row long-press and the
   `e.currentTarget`-vs-`e.target` bug that stopped it firing (filed as #338);
   that component was rewritten onto `SpreadsheetGrid` and has neither - the

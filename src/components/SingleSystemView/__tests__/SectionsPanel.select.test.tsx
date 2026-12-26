@@ -274,6 +274,10 @@ describe('following the Data table', () => {
     tableOn('sec:3');
     expect(scrollToIndex).not.toHaveBeenCalled();
     expect(row(3)).toHaveAttribute('aria-current', 'true');
+    // Only that once: coming back to the picked line later scrolls to it.
+    tableOn('st:1:0');
+    tableOn('st:3:2');
+    expect(revealed()).toBe(3);
   });
 
   it('follows the line when it is moved to another Section', () => {

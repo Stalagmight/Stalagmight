@@ -305,8 +305,10 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   const pendingFocusIndexRef = useRef<number | null>(null);
   // The selection a Shift / Ctrl gesture in this panel made: the user is looking
   // at what they picked, so it neither scrolls the list nor opens a collapsed
-  // group (nor does the table following it to that line).
+  // group. Nor does the table following it: `quietTableMoveRef` is the line that
+  // one move goes to.
   const quietSelectionRef = useRef<Selection | null>(null);
+  const quietTableMoveRef = useRef<LineId | null>(null);
   // Where a Shift range starts: the row last picked here, for as long as the
   // selection is still the one that pick left (`selection`).
   const rangeAnchorRef = useRef<{ end: RangeEnd; selection: Selection | null } | null>(null);
@@ -492,10 +494,11 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     if (selectedLineId === null) return;
     if (selection === quietSelectionRef.current) {
       revealedRef.current = { lineId: selectedLineId, group: treeRef.current?.groupOfLine.get(selectedLineId) };
+      if (tableLineId !== null) quietTableMoveRef.current = selectedLineId;
       return;
     }
     pendingRevealRef.current = { lineId: selectedLineId, open: true };
-  }, [selection, selectedLineId]);
+  }, [selection, selectedLineId, tableLineId]);
 
   // Any row counts, not just a new line: the user may have scrolled the list
   // away since. Only a move to another line opens its group, and entering Data
@@ -503,14 +506,12 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   const prevTableLineRef = useRef<LineId | null>(null);
   useEffect(() => {
     const prev = prevTableLineRef.current;
+    const quiet = quietTableMoveRef.current;
     prevTableLineRef.current = tableLineId;
-    if (tableLineId === null) return;
-    // The table followed a selection made here.
-    if (tableLineId === selectedLineId && selection !== null && selection === quietSelectionRef.current) return;
-    pointerAtTableMoveRef.current = pointerRef.current;
+    quietTableMoveRef.current = null;
+    pointerAtTableMoveRef.current = tableLineId === null ? null : pointerRef.current;
+    if (tableLineId === null || tableLineId === quiet) return;
     pendingRevealRef.current = { lineId: tableLineId, open: prev !== null && prev !== tableLineId };
-    // Not on a selection change alone: the table has not moved then.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tableRowKey, tableLineId]);
 
   // Hidden behind the SpeleoDB tab the list has no height to scroll in: what is
