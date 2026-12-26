@@ -351,9 +351,9 @@ See [TESTING.md](TESTING.md) for the tiers and which one a test belongs in, and
 | **Station** | A point in the cave where a shot measurement is taken. Tied to cave line at physical markers. An entity with a project-unique Station ID; a shot runs from one station to the next. |
 | **Line** | A group of consecutive shots collected during a single survey session; a continuous run of stations joined by shots (a chain: its start station, then the station each shot ends at). Has metadata (name, colour, direction, quality, azimuth reference); who surveyed it and when is recorded per shot. Called a Section before the rename: an old SQLite `.stalx` stores lines in its `sections` table (see [Persisted names](saving.md#persisted-names)). |
 | **Junction** | A station on two or more lines - what merging two stations makes. It is one station: one Station ID, one comment, one position, shown once per line it is on, every line showing the station the merge kept. The other stations are archived in it with their own name and comment, and Detach Line from Station brings each back (kept and archived stations, plan 2026-11-23). |
-| **Section** | A named, coloured grouping of lines - a region of the cave such as "Upper level" (#327). Each line belongs to at most one Section; a line in none is ungrouped. Section names are unique in a project. Not to be confused with the old name of a Line: in code a Section is `Section` / `SectionId` / `Project::sections`, serialized as `cave_section_id` on the wire and in the `sections` member of the version 2 file. |
+| **Section** | A named, coloured grouping of lines - a region of the cave such as "Upper level" (#327). Each line belongs to at most one Section; a line in none is unassigned. Section names are unique in a project. Not to be confused with the old name of a Line: in code a Section is `Section` / `SectionId` / `Project::sections`, serialized as `cave_section_id` on the wire and in the `sections` member of the version 2 file. |
 | **Placement** | Where a piece of the survey that holds no zero datum sits: one of its stations at a local (x, y) position. |
-| **Sections panel** | The left-dock tab that lists the project's lines, grouped under their Sections (ungrouped lines listed separately). It keeps its name. |
+| **Sections panel** | The left-dock tab that lists the project's lines, grouped under their Sections (unassigned lines listed separately). It keeps its name. |
 | **Virtual Shot** | A shot that is not a permanent surveyed leg. Since #27 it is one of two kinds, and the distinction drives gas and penetration. |
 | **Jump** | A virtual shot a diver **swims**: a shortcut between two mainlines. Counts toward gas (at `jump_rmv_multiplier`) and penetration. Drawn faded. |
 | **Reference Shot** | A virtual shot that is **not swimmable**: a tape tie or backsight used to connect lines that aren't physically connected yet. Excluded from gas, penetration and route distance unless `gas.include_reference_legs` is on. Always excluded from survey length, since it repeats passage already surveyed (#689). Drawn fainter than a jump. |
@@ -487,7 +487,7 @@ data and changes no geometry or statistics. Rules:
 - **Commands** (each one undo step, through the read-only gate):
   `create_cave_section` (name, colour, optional lines - "New Section" from a
   selection), `update_cave_section` (rename and/or recolour),
-  `delete_cave_section` (its lines become ungrouped; undo restores the Section at
+  `delete_cave_section` (its lines become unassigned; undo restores the Section at
   its place in the list with every membership), `move_lines_to_cave_section`
   (into a Section, or out of any), `apply_cave_section_color` (every line of the
   Section takes its colour). History labels name the Section: `Create section
@@ -1447,11 +1447,14 @@ Example: "Selected shot 2:3."
 #### 6.3.4 Sections Panel Tree (#327)
 
 A project without Sections lists its lines flat, as it always did. Once it has
-one, the panel is a tree: each Section is a header row (colour dot, name, "N
-lines · L m", eye toggle, collapse chevron) with its lines beneath, in project
-order, then an **Ungrouped** header for the lines in no Section. With every line
-in a Section the Ungrouped header is left out, except while a line is dragged:
-it is then the drop target that takes a line out of its Section.
+one, the panel is a tree: each Section is a header row (colour dot, name, under
+it "N lines · L m", eye toggle, collapse chevron) with its lines beneath, in
+project order, then an **Unassigned** header for the lines in no Section. With
+every line in a Section the Unassigned header is left out, except while a line is
+dragged: it is then the drop target that takes a line out of its Section.
+A name has its line to itself, before any count. One too long for it gives way in
+its middle (names often differ only at the end); the tooltip, and the header while
+it is focused, show it whole.
 
 - **One virtualized list.** The tree is flattened into one list of rows
   (`sectionsTree.ts`), virtualized like the flat list; line rows keep their test
@@ -1463,14 +1466,26 @@ it is then the drop target that takes a line out of its Section.
   `aria-selected` on lines. Up / Down / Home / End walk the rows; Right expands
   a header, then steps into it; Left collapses it, or steps from a line to its
   header; Enter selects and zooms to a line, or frames a header's lines; Space
-  selects a line, or opens / closes a header; F2 renames a Section; H hides or
+  selects a line, or opens / closes a header; Shift+Up / Down / Home / End take
+  the selected range along, and Shift+Space / Ctrl+Space do what the clicks do; F2 renames a Section; H hides or
   shows a Section on the map (said through the selection live region);
   Shift+F10 / the Menu key opens the row's context menu; Escape clears the
   selection.
+- **Selecting lines** works as in any list (`rangeLineIds` in
+  `sectionsTree.ts`). A plain click selects one line. Shift-click selects the
+  range from the row last clicked here - or, after a selection made elsewhere,
+  from the selected line - in place of the selection; Ctrl/Cmd-click adds a line
+  or takes it out; both together add the range. A range goes by the tree, not by
+  what is on screen: it includes the lines of a collapsed Section on the way.
+  With several lines selected the panel's heading says "N selected" (its tooltip
+  names them) and a collapsed header how many of its lines are, so a group move
+  can be checked before it and after an undo, which both keep the selection. A
+  pick made here scrolls nothing and opens nothing. (On the map Shift still adds
+  one item.)
 - **Headers are not selected.** A click on a header only focuses it: a Section
   is not a map item, so the map, Details and the data table would have nothing
   to show, and selecting its lines would replace the user's selection and draw
-  a hidden Section. Shift-click adds all its lines to the selection;
+  a hidden Section. Shift-click takes the range through all its lines;
   Ctrl/Cmd-click toggles them (takes them out when every one is selected
   already, else adds the rest); double-click frames them on the map. A hidden
   Section has nothing drawn to frame: double-click only focuses its header,
@@ -1479,6 +1494,15 @@ it is then the drop target that takes a line out of its Section.
 - **Collapse** is per project, for the session. Selecting a line of a collapsed
   group elsewhere (map, data table, Details) opens the group, so a selection is
   always visible in the panel.
+- **In Data mode the panel follows the table** (#923). The line of the table's
+  active row is marked "in table" (`aria-current`) and scrolled into view each
+  time the table moves to another row - by key, click, Find, a link or a filter,
+  with the map pane open or closed. The mark is not the selection: a jump never
+  changes what is selected, so a selection of several lines survives it. A move to
+  another line opens its collapsed group; one the user collapses again stays so,
+  and its header carries the mark. Entering Data scrolls without opening groups.
+  Only these events scroll the list: an edit, a collapse elsewhere or the table
+  scrolling under a resting pointer do not (`SectionsPanel.tsx`, "Reveal").
 - **Editing** - New Section (header button: a pending row above the list, its
   field prefilled with the next free `Section N` and selected, and the dot in
   the next free palette colour; nothing exists until Enter, or leaving the field,
@@ -1517,6 +1541,40 @@ it is then the drop target that takes a line out of its Section.
   after a load or import and the map's initial centre frame what is drawn: the
   hidden lines are left out while at least one line is shown
   (`utils/surveyFrame.ts`); with every line hidden they frame the whole survey.
+
+#### 6.3.5 Data Workspace Lines Filter (#923)
+
+The **Lines** button of the Data workspace's toolbar (`Alt+L` from anywhere in
+Data but a text field) filters the table by Section and by line. Its menu is a
+search box over "All lines" and a checklist of the Sections - closed at first,
+their lines inside, a mixed checkbox when only some are on - then **Unassigned**,
+listed even when it is empty. A project without Sections gets the flat list of
+lines.
+
+- **State** (`FilterState.scope`, `model/lineScope.ts`): null for every line, else
+  the ids of the picked groups plus the ids of single lines. Groups are read
+  live, so a line that joins a shown Section appears. A line that *leaves* one
+  stays on screen, its rows marked and counted in a chip of its own ("1 line moved
+  out, still shown", with Hide), until the filter changes: assigning lines in a
+  table filtered to Unassigned must not make them vanish. A line that had only
+  joined since goes with its undo, and a deleted Section's lines stay the same
+  way. Unchecking one line of a Section turns the rest into single lines; checking
+  it again makes it the live Section again.
+- **Search** matches Section and line names, ignoring case: first the Sections it
+  names, with all their lines, then the lines that match in the others ("1 match
+  in 5 lines"). Several Sections found by name are listed closed.
+- **Keyboard**: the focus stays in the search box. Up / Down move a cursor (a
+  search puts it on the first match), Right / Left open and close a Section, Space
+  checks, Enter shows only the cursor's row, closes the menu and gives the
+  keyboard to the table. Space and Left / Right belong to the typed text until the
+  arrows have been used. Escape returns to where Alt+L was pressed.
+- **What it says**: filtered to one Section the button carries its name; the chip
+  gives the names and the number of lines ("Section 03 (5 lines)", "All but
+  Section 05 (45 lines)").
+- The filter is Data's own: it lasts across mode switches, until the project
+  closes, and neither it nor the Sections hidden on the map affect the other. It
+  works in the read-only views. **Add line** offers the one shown Section as the
+  new line's.
 
 ### 6.4 Undo/Redo History Dropdown
 

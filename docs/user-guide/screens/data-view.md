@@ -80,14 +80,38 @@ edit. Choose **Back to edit** to keep it and return to the prompt.
   Replace leaves alone.
 - Search only the rows and columns you see, or all of them: hidden matches are
   then shown for as long as you need them.
-- Filter by row type, by line, by quick filters (issues, comments, links and
-  more) or by your own conditions. Active filters show as chips you can remove.
+- Filter by row type, by section or line, by quick filters (issues, comments,
+  links and more) or by your own conditions. Active filters show as chips you can
+  remove.
 - Show or hide columns, and line header rows. The station name, Station ID and
   station depth columns are hidden at first.
 - Drag a column header to move a column. The shot columns stay together: other
   columns, such as Comment or the station columns, go before or after them.
 - Click a column header to sort. While sorted, a bar says the survey order and
   the link rail are off; **Back to survey order** restores them.
+
+## Working on one section
+
+**Lines** in the toolbar (`Alt+L`) shows only the
+[sections](../workflows/grouping-lines-into-sections.md) or lines you pick.
+
+- Type part of a section's name and press **Enter** to show only that section.
+  The button and a chip name it; click the **×** on the chip to see every line
+  again.
+- Or check and uncheck sections in the list. The arrow in front of a section
+  opens its lines, to pick them one by one. **Only** shows just that section or
+  line.
+- **Unassigned** holds the lines in no section. Show only those to sort them into
+  sections with the tag at the right of each line's header: a line you move out
+  stays in the table, with an eye on its rows, until you click **Hide** on the
+  "moved out" chip or change the filter.
+- **+ Add line** starts the new line in the section you are showing.
+- In the menu, `Up` and `Down` move through the list, `Right` opens a section,
+  `Left` closes it and `Space` checks it.
+
+The **Sections** panel follows the table: the line you are on is marked **in
+table** and kept in view, whether you got there with the keyboard, with Find or
+with a click. Lines you have selected in the panel stay selected.
 
 ## The map
 
