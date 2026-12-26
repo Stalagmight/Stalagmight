@@ -4846,9 +4846,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // refs and the comment map half-mirrored after a failed multi-line
             // reverse (#24), i.e. exactly the half-applied state the batching
             // exists to prevent, in the mock that is supposed to pin it.
-            const projectBefore = currentProject
-              ? (JSON.parse(JSON.stringify(currentProject)) as typeof currentProject)
-              : null;
+            // Closure IDs are BigInts. Keep them intact through rollback and undo.
+            const projectBefore = structuredClone(currentProject);
+            const joinsBefore = structuredClone(colocatedJoins);
             const commentsBefore = { ...mockStationComments };
             // #24: entries accumulate ACROSS sub-commands, in step order and with repeats -
             // each carries the shot count in force at its own step, which is what lets the
@@ -4918,6 +4918,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               }
               if (result && result.success === false) {
                 mockCreditBatchStep = null;
+                colocatedJoins = joinsBefore;
                 if (currentProject && projectBefore) {
                   Object.assign(currentProject, projectBefore);
                 }
@@ -4929,6 +4930,11 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               }
             }
             mockCreditBatchStep = null;
+            // Shot and comment handlers capture individual snapshots when called
+            // directly. A batch has one pre-edit snapshot for the whole range.
+            if (commands.some(c => c.type === 'update_shot' || (c.type === 'set_station_comment' && win.__E2E_MOCK_UNDO_EDITS__))) {
+              structuralUndo.push({ project: projectBefore, joins: joinsBefore, comments: commentsBefore });
+            }
             if (creditStep.length > 0) {
               mockCreditUndo.push(creditStep);
               mockCreditRedo.length = 0;
@@ -5376,7 +5382,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           }
 
           case 'set_station_comment': {
-            if ((window as unknown as Record<string, unknown>).__E2E_MOCK_UNDO_EDITS__) {
+            if (!mockCreditBatchStep && (window as unknown as Record<string, unknown>).__E2E_MOCK_UNDO_EDITS__) {
               structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins, comments: mockStationComments }));
             }
             console.log('[Mock IPC] set_station_comment called with:', args);
@@ -6884,7 +6890,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               if (line) {
                 const shot = line.shots.find(sh => sh.id === shotId);
                 if (shot && updates) {
-                  structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
+                  if (!mockCreditBatchStep) structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
                   Object.assign(shot, updates);
                   console.log('[Mock IPC] update_shot: applied updates to shot', shotId, updates);
                 }
