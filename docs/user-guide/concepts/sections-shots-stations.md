@@ -47,7 +47,7 @@ order: 1
 
 Add a line with **Add line** and merge stations with **Merge** in the
 [survey view](../screens/survey-view.md). The shot kind is the **J/R** column
-in the [Import / Create Line dialog](../screens/create-section-dialog.md).
+in the [New line dialog](../screens/create-section-dialog.md).
 
 ## Names and Station IDs
 

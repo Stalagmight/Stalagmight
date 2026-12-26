@@ -97,6 +97,7 @@ async function placeTypedLine(page: Page): Promise<void> {
       savedFormState: {
         name: 'Typed passage', people: { surveyors: [], explorers: [] }, date: '', color: '#ff8800', nextKey: 2,
         drafts: [{ key: 1, anchor: 'end', data: { length: 12, azimuth_in: 90, azimuth_out: 90, depth_in: 5, depth_out: 6 } }],
+        start: { kind: 'map' },
       },
     });
   });

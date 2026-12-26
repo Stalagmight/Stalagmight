@@ -13,11 +13,13 @@ order: 1
    [import a file](importing-from-mnemo.md) (for example a `.dmp` from an
    MNemo), or click **+** next to **Sections** to enter it by hand.
 4. Entering by hand: in the
-   [Import / Create Line dialog](../screens/create-section-dialog.md), name
+   [New line dialog](../screens/create-section-dialog.md), name
    the line and set its surveyors, explorers, survey date and color.
-5. Enter one row per shot and click **Create Line**.
-6. Click the map to [place the line](../screens/placement-mode.md). Rough
-   is fine, it can be moved later.
+5. Enter one row per shot and click **Create Line**. The first line goes to the
+   middle of the map.
+6. For every later line, say in **Starts at**
+   [which station it joins](../screens/create-section-dialog.md#where-the-line-starts),
+   or place it on the map.
 7. Optional: [set a zero datum](setting-a-zero-datum.md) to put the survey at
    its real GPS position.
 8. Check the **Warnings** tab and [fix what it finds](fixing-warnings.md).
@@ -52,14 +54,13 @@ for the project details.
 
 ![Survey view](../images/survey-view.png)
 
-- **Import** (2) or **Import data** (13): read data from a file, for example a
-  `.dmp` from an MNemo.
-- **Add line** (12): start an empty line and enter shots by hand. See
+- **Import** (2): read data from a file, for example a `.dmp` from an MNemo.
+- **Add line** (12, and 13, which the picture still calls **Import data**): start an empty line and enter shots by hand. See
   [Lines, shots and stations](../concepts/sections-shots-stations.md).
 
 ### 4. Line details
 
-![Import / Create Line dialog](../images/create-section-dialog.png)
+![New line dialog](../images/create-section-dialog.png)
 
 - **Line Name** (2) starts as the next free `Line N`, `Line 1` in a new
   project. Keep it or type your own: every line needs a name no other line
@@ -86,7 +87,11 @@ for the project details.
   under the eye icon. See the
   [dialog page](../screens/create-section-dialog.md).
 
-### 6. Place the line
+### 6. Later lines
+
+**Starts at** in the dialog takes the station the line begins at: type its name,
+its line or both. To pick the spot by eye instead, choose **Choose on the
+map...**, then **Place on map...**:
 
 ![Placement mode](../images/placement-mode.png)
 

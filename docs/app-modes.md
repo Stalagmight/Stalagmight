@@ -88,7 +88,8 @@ false, so the map column is always the same element.
   Select (`Toolbar`), so reopening never resumes a half-done gesture.
 - Flows that need what Data does not show switch to Survey first:
   `revealWarningsTab` (the Details panel's Warnings tab: Resolve, "Resolve now") and
-  `startPlacementMode` (placing a line needs the full map).
+  `startPlacementMode` (placing a line needs the full map). New Line started in
+  Data brings the user back to Data when the placement ends, dropped or cancelled.
 - In Survey the map area also hosts `BackToDataChip`, the way back after Data's
   "Open in Survey".
 
