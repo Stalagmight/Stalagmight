@@ -111,7 +111,9 @@ pipeline's one snapshot covers them all; any refusal rolls the whole batch
 back. Only the commands `AppState::is_batch_allowed` lists may be batched (it
 also keeps a path-bearing lifecycle command out of an uploaded history). A
 batch that moves several slots of one station (the map's co-located drag)
-moves that station once.
+moves that station once. `CreateShot` may be batched (a Data paste that appends
+shots), but not with a `ReverseLine` of the same line: the reverse report
+carries one shot count per line.
 
 **Add .stalx** (#674) is one entry on top of the project's history. Its
 changeset holds what the add brought (the copied lines whole, their stations,
@@ -550,8 +552,8 @@ shots (1 → 4) from line "Side"`, `Delete line "Stub" with its last shot`,
 `Import 5 lines ("A", "B", "C" and 2 more)`, `Add 'cave.stalx' to project`. A
 batch the frontend sends (a data-table paste, Reverse Lines, a move snapped
 onto a station) is summarized from its sub-commands (`Update 2 shots in line
-"Main"`, `Reverse lines "Main" and "Side"`, `Create line "Grid 01" and 9 more
-changes`). A batch's preview lists its first 8 sub-commands, then `+N more`
+"Main"`, `Edit 2 shots and create 3 in line "Main"`, `Reverse lines "Main" and
+"Side"`, `Create line "Grid 01" and 9 more changes`). A batch's preview lists its first 8 sub-commands, then `+N more`
 counting every sub-command.
 
 ### Preview Data (`core/undo/history_item.rs`)

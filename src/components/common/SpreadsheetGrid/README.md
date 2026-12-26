@@ -18,8 +18,10 @@ marquees, editor, drop lines), `GridSpanLayer.tsx` (`spanCells`),
 `GridContextMenu.tsx`, `useGridScrollRequests.ts` (`selectedRow` /
 `scrollTo`), `useFirstVisibleRow.ts` (the corner's scroll index), and the pure
 helpers `gridGeometry`, `gridClipboard`, `gridClear`, `gridApplicable`,
-`gridMarks`, `gridAutoFit`, `gridActivate`, `gridColumnMove` (header
-drag-to-reorder + `constrainColumnOrder`).
+`gridMarks`, `gridAutoFit`, `gridActivate`, `gridInput`, `gridColumnMove` (header
+drag-to-reorder + `constrainColumnOrder`), `gridPasteOverflow` (a paste that
+leaves its group). A staged paste is drawn by `GridStagedCell.tsx` and followed
+by `useGridStaging.ts`.
 
 ## Features
 
@@ -100,7 +102,10 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
   line, so a column of values copied from another spreadsheet lands on
   consecutive shots rather than every other value falling into a station gap
   (`placePaste`'s `rowTakes`). A row where some target columns apply still takes
-  a line (positional within the row; its N/A cells count as `skipped`). A 1x1
+  a line (positional within the row; its N/A cells count as `skipped`), unless
+  the clipboard line has a value for a column the row lacks and a row further
+  down has them all (`lineFits`): whole shots land on shots although the station
+  rows between them take a comment. A 1x1
   fill and a tile cover only the selection rows that take a column, and the
   tiling multiple counts only those rows; gap rows are not reported. The grid's
   own copy is pasted 1:1, its gaps included. It copies as ''. Tab / Shift+Tab
@@ -214,6 +219,24 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
   The moved block stays selected (leftmost to rightmost of its keys in the new
   order). Without the prop the drag behaves as before (line at the pointer,
   release always reports the order).
+- **`recordPolicy`**: rows come in groups (`group(row)`) a paste must not run
+  across. A paste that stays in the group it starts in is written as usual. One
+  that leaves it is not: `overflow(paste)` gets every clipboard line that has a
+  value, the rows of the group it fits on (`inside`), the rows of other groups
+  it would land on (`outside`) and the cut cells behind it, and the host
+  decides. `settle()` drops the copy / cut marquee once it is written. Double-
+  clicking the fill handle stops at the end of the group too.
+- **`staging`**: edits the host holds back, drawn in place. `cell(row, i, key)`
+  gives a `StagedCell` (old text struck through, new text, a tone), also on a
+  cell its column does not apply to; `fenceAfterRow` draws a line under a row.
+  Rows the host added to `rows` for the staging are named in `inserted`, so the
+  selection stays on the same cells while they come and go and a cancelled
+  staging leaves the copy or cut as it was (keep `rowsVersion` on the host's own
+  rows). While it is set the grid offers no context menu, move or fill handle;
+  `isEditable` says which cells can be corrected. Enter calls `enter(cell,
+  corrected)` and opens the cell it returns within the same key press, so a
+  digit typed right after it is never lost. A paste outside `inserted` calls
+  `release()` first and then runs on the rows without it.
 - **`GridExtraMenuItem`**: `testId` (default `${prefix}-context-extra-${i}`),
   `disabled` (rendered, not clickable), `separatorBefore`; duplicate labels are
   fine.
@@ -272,6 +295,8 @@ Pure logic is unit-tested (Vitest, node env):
 - `__tests__/gridClipboard.test.ts` - locale parsing, TSV serialize/parse round-trips.
 - `__tests__/gridGeometry.test.ts` - selection math, nav (incl. read-only skip),
   paste placement (fill/tile/clip, gap rows passed over), fill targets.
+- `__tests__/gridPasteOverflow.test.ts` - a paste split at the end of its group,
+  line fitting, the selection across inserted rows.
 - `__tests__/gridMarksAndApplicable.test.ts` - mark segmentation, applicability,
   N/A-skipping Tab order, fill extent, the sort cycle.
 - `__tests__/gridWorkspaceLayout.test.ts` - the header drop plan with and
