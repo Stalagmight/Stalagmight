@@ -328,6 +328,7 @@ fn line_names_are_stored_trimmed() {
         direction: None,
         shots: vec![shot(90.0, 10.0)],
         cave_section_id: None,
+        placement: None,
     }))
     .line_id
     .unwrap();

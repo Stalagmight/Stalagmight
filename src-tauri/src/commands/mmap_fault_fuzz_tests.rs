@@ -799,6 +799,7 @@ impl World {
                     ..Default::default()
                 }],
                 cave_section_id: None,
+                placement: None,
             })),
             ("save", _, _) => brief_result(&project::save_project_impl(state, None)),
             ("save-as", Some(p), _) => brief_result(&project::save_project_impl(state, Some(p))),

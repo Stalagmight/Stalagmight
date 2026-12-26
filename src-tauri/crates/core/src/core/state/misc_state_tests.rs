@@ -529,6 +529,7 @@ fn local_state() -> (AppState, LineId) {
             direction: None,
             shots: vec![shot(45.0, 1.0)],
             cave_section_id: None,
+            placement: None,
         },
     )
     .line_id
@@ -707,6 +708,7 @@ fn gated_commands(line: LineId, first: ShotId) -> Vec<(&'static str, Command)> {
                 direction: None,
                 shots: vec![shot(0.0, 3.0)],
                 cave_section_id: None,
+                placement: None,
             },
         ),
         ("execute:DeleteLine", Command::DeleteLine { line_id: line }),
@@ -1701,6 +1703,7 @@ fn a_command_that_changes_nothing_keeps_the_redo_branch_and_its_redo_is_exact() 
                 direction: None,
                 shots: vec![shot(0.0, 5.0)],
                 cave_section_id: None,
+                placement: None,
             },
         );
         ids.push(created.line_id.unwrap());
@@ -1860,6 +1863,7 @@ fn finding_26_a_shot_edit_does_not_translate_a_group_whose_first_datum_was_remov
                 direction: None,
                 shots: vec![shot(30.0, 5.0), shot(60.0, 5.0)],
                 cave_section_id: None,
+                placement: None,
             },
         )
         .line_id
@@ -1965,6 +1969,7 @@ fn jump_history() -> (AppState, Vec<super::topology_kit::Snapshot>) {
                 direction: None,
                 shots,
                 cave_section_id: None,
+                placement: None,
             },
         )
         .line_id
@@ -2163,6 +2168,7 @@ fn undo_and_redo_of_a_created_line_keep_every_uuid_on_its_own_shot() {
             direction: None,
             shots: vec![shot(0.0, 5.0), shot(0.0, 7.0)],
             cave_section_id: None,
+            placement: None,
         },
     )
     .line_id
@@ -2210,6 +2216,7 @@ fn an_undo_over_a_line_changed_behind_the_engine_is_refused_and_kept() {
             direction: None,
             shots: vec![shot(0.0, 5.0), shot(0.0, 7.0)],
             cave_section_id: None,
+            placement: None,
         },
     )
     .line_id
@@ -2549,6 +2556,7 @@ fn line_with(state: &AppState, name: &str, shots: Vec<ShotData>) -> LineId {
             direction: None,
             shots,
             cave_section_id: None,
+            placement: None,
         },
     )
     .line_id

@@ -423,6 +423,7 @@ pub(super) fn build_project(state: &AppState, rng: &mut Rng, closures: bool) -> 
             }),
             shots,
             cave_section_id: None,
+            placement: None,
         });
         expect_ok("CreateLine", &result);
         ids.push(result.line_id.expect("CreateLine returned no id"));
@@ -3385,6 +3386,7 @@ impl Fuzzer {
                     direction: *direction,
                     shots: shots.clone(),
                     cave_section_id,
+                    placement: None,
                 })
             }
             Op::CreateShot {

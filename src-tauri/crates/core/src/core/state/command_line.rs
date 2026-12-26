@@ -88,13 +88,16 @@ pub(super) struct NewLine {
     pub(super) direction: Option<SurveyDirection>,
     pub(super) shots: Vec<ShotData>,
     pub(super) section: Option<SectionId>,
+    /// Where station 0 goes in the plan (metres); the local origin when `None`.
+    pub(super) placement: Option<[f64; 2]>,
 }
 
 /// Create a free line (0.6.0's `create_line_command` and `create_line`):
 /// refused when its Section is gone, for too many shots, the line-id budget,
 /// a non-finite value or a zero or negative length; the shots' uuids are the
 /// app's to mint (#423); the legacy surveyor and date become the shots'
-/// credit; the new piece sits with station 0 at the local origin; the line is
+/// credit; the new piece sits with station 0 at `placement` (the local origin
+/// without one); the line is
 /// named and made unique as 0.6.0's normalization named it. Returns the line
 /// and the shots' validation warnings (per-project thresholds, #57).
 pub(super) fn create_free_line(
@@ -138,7 +141,7 @@ pub(super) fn create_free_line(
         legacy_date: line.date,
     };
     let id = project
-        .create_line(meta, StartAt::New, line.shots, None)
+        .create_line(meta, StartAt::New, line.shots, line.placement)
         .map_err(|e| e.to_string())?
         .value;
     // Named after the refusals, which word the shots with the name the user
@@ -240,6 +243,7 @@ pub(super) fn apply(
             direction,
             shots,
             cave_section_id,
+            placement,
         } => {
             let (line_id, warnings) = create_free_line(
                 project,
@@ -251,6 +255,7 @@ pub(super) fn apply(
                     direction: *direction,
                     shots: shots.clone(),
                     section: *cave_section_id,
+                    placement: *placement,
                 },
             )?;
             push_ref(&mut record.refs.lines, line_id);

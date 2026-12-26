@@ -479,7 +479,8 @@ data and changes no geometry or statistics. Rules:
   tail a delete-and-split creates, stay in the line's Section; Combine Lines
   keeps the kept line's; a deleted line takes its membership with it (undo
   puts it back). A line created through New Line can go straight into a Section
-  (`create_line`'s `caveSectionId`).
+  (`create_line`'s `caveSectionId`); **Add Line to Section...** in the header's
+  menu opens the form with it filled in, and nothing else picks one.
 - **Names**: unique in the project, compared exactly after trimming, never
   empty, at most 200 characters. A name the user types that is taken is refused
   ("There is already a section named ..."); automatic paths (imports, Add / Merge)
@@ -1850,7 +1851,49 @@ Each MNemo section in the file is offered as one line. After selecting lines, th
 
 ##### Create Line Dialog (Manual Entry)
 
-For manual entry (no DMP file), use the generic Import dialog with an empty shot table.
+**New line** (`ImportDialog`, dialog id `import`): name, date, colour, Section,
+people, a shot table that starts empty, and **Starts at**, which answers where
+station 0 goes before the line exists (#920). The same form opens from Survey
+and Data.
+
+**Starts at** (`LineStartField`) takes one of three answers:
+
+| Answer | What Create Line does |
+|--------|-----------------------|
+| A station | `create_line_and_merge`: station 0 joins it. No map step. |
+| Map center / Not joined | `create_line` with a `placement` at the middle of the map, or the nearest spot around it at least 5 m from every shot, so the line does not look joined. No map step. |
+| Choose on the map... | The button reads **Place on map...** and placement mode follows on Survey's map: a click on a station joins it, a click on open space is the `placement`. |
+
+- The **first line** of a project has nothing to join and is answered already
+  (Map center). A **later line** started in Data is unanswered and Create Line
+  waits for an answer: neither a join nor "Not joined" is ever a silent default.
+  Started in Survey, it is answered with the map, where the user already is.
+- Stations are found by name, line name, both (`23:12`, `Traverse 23 / 12`) or
+  Station ID (`#512`) (`utils/stationSearch.ts`). A shared station is listed once,
+  on its own line, and found under every line through it. Text that names one
+  station outright is taken on Enter or on leaving the field; anything else has to
+  be picked. Typing withdraws the previous answer.
+- Each row shows the station's depth and marks the ones at the first shot's
+  Depth In. Once picked, the form compares the two depths: a difference is a note,
+  never a block, and past 0.5 m (the backend's `JUNCTION_DEPTH_SPREAD_M`) it asks
+  to check the station.
+- Every way is ONE command and one undo step, the Section included.
+- Escape (or right-click) in the map step reopens the form with everything typed,
+  over the workspace it was opened from. So does a refusal, with the reason.
+- `Ctrl+Enter` creates from anywhere in the form. What is still being typed (an open
+  shot cell, a person, a station) is taken in first; a value the column refuses keeps
+  its cell open and creates nothing. `Alt+Enter` is the line break in a comment here.
+- A station answer holds only for the copy of the project it was given in: after the
+  survey was reloaded (Take the SpeleoDB version) the form asks again.
+
+**Where the user ends up** (`showNewLine`). Started in Data: back in Data, with
+station 0 of the new line as the active row and the keyboard in the table, its row
+selected in the Sections panel and the line framed on the map pane when that is
+open. Every row of it shows even when a filter, the row type, a collapsed line or
+the find would hide it (`addedLineId`), and a chip names what would ("Traverse 51
+just added - the Lines filter would hide it") with **Hide** to let it apply. That
+lasts until the filters change or the find starts to narrow the rows. Started in
+Survey: Survey, with the line selected and framed unless the user placed it by hand.
 
 #### Reverse Line Dialog (ReverseLineDialog.tsx)
 
@@ -2186,12 +2229,15 @@ Runs only if the project has no zero datum yet:
 
 ### 7.4 Manual Data Entry
 
-1. User clicks [New Line] or [+] in Sections Panel
-2. Import Dialog opens with empty table
+1. User clicks **Add line** (Sections panel, Data toolbar, or the empty Data
+   workspace), or **Add Line to Section...** in a Section header's menu, which
+   fills that Section in
+2. The New line form opens with an empty shot table
 3. User enters metadata and shot data row by row
-4. Live preview updates as data entered
-5. Quick entry mode: Tab advances cells, Enter advances rows
-6. Same placement flow as DMP import
+4. Quick entry mode: Tab advances cells, Enter advances rows
+5. User says where the line starts: a station to join, joined to nothing, or a
+   click on the map (see [Create Line Dialog](#create-line-dialog-manual-entry))
+6. The line is created and shown in the workspace it was started from
 7. Auto-saved
 
 ### 7.5 Connecting Lines (Merge vs Loop Closure)

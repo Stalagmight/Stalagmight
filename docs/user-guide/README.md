@@ -20,7 +20,7 @@ How to use Stalagmight. Pages link to each other.
 - [Start screen](screens/start-screen.md)
 - [New Project dialog](screens/new-project-dialog.md)
 - [Survey view](screens/survey-view.md)
-- [Import / Create Line dialog](screens/create-section-dialog.md)
+- [New line dialog](screens/create-section-dialog.md)
 - [Placement mode](screens/placement-mode.md)
 - [Station context menu](screens/station-context-menu.md)
 - [Edit Station dialog](screens/edit-station-dialog.md)

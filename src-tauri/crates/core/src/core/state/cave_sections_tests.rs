@@ -70,6 +70,7 @@ fn create(state: &AppState, name: &str, shots: Vec<ShotData>) -> LineId {
         direction: None,
         shots,
         cave_section_id: None,
+        placement: None,
     }))
     .line_id
     .unwrap()
@@ -593,6 +594,7 @@ fn a_line_created_into_a_section_undoes_and_redoes_with_its_membership() {
             direction: None,
             shots: vec![shot(10.0, 4.0), shot(20.0, 3.0)],
             cave_section_id: section,
+            placement: None,
         })
     };
     let refused = create(Some(99));

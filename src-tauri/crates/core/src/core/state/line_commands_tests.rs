@@ -67,6 +67,7 @@ fn create_line_command(name: &str, shots: Vec<ShotData>) -> Command {
         direction: Some(SurveyDirection::In),
         shots,
         cave_section_id: None,
+        placement: None,
     }
 }
 
@@ -181,6 +182,7 @@ fn test_create_line() {
         direction: Some(SurveyDirection::In),
         shots: vec![shot(5.0), shot(7.0)],
         cave_section_id: None,
+        placement: None,
     });
     assert!(result.success, "{:?}", result.error);
     let line_id = result.line_id.unwrap();
@@ -209,6 +211,67 @@ fn test_create_line() {
     assert_eq!(state.get_undo_stack().len(), 1);
 }
 
+/// A New Line dropped on open map space (#920): the create puts station 0 at
+/// the drop itself, so the drop is ONE undo step. It lands where 0.5.x's
+/// create-then-move pair put it.
+#[test]
+fn a_created_line_lands_on_its_placement_in_one_undo_step() {
+    let state = new_state();
+    let main = create(&state, "Main", vec![shot(5.0)]);
+    let steps = state.get_undo_stack().len();
+    let mut command = create_line_command("Dropped", vec![shot(5.0), heading_shot(90.0, 3.0)]);
+    if let Command::CreateLine { placement, .. } = &mut command {
+        *placement = Some([120.5, -40.25]);
+    }
+    let r = state.execute(command);
+    assert!(r.success, "{:?}", r.error);
+    let dropped = r.line_id.unwrap();
+    assert_eq!(state.get_undo_stack().len(), steps + 1, "one step");
+
+    let moved = create(&state, "Moved", vec![shot(5.0), heading_shot(90.0, 3.0)]);
+    let r = state.execute(Command::MoveLine {
+        line_id: moved,
+        offset: Coordinates {
+            x: 120.5,
+            y: -40.25,
+            z: 0.0,
+        },
+    });
+    assert!(r.success, "{:?}", r.error);
+    let p = project(&state);
+    assert_eq!(xyz(&p, dropped, 0)[..2], [120.5, -40.25]);
+    for station in 0..=2 {
+        assert_eq!(xyz(&p, dropped, station), xyz(&p, moved, station));
+    }
+    assert_eq!(xyz(&p, main, 0)[..2], [0.0, 0.0], "nothing else moved");
+
+    // Back past the move, the moved line and the drop: the drop goes whole,
+    // and one redo brings it back on the same spot.
+    for _ in 0..3 {
+        assert!(state.undo().success);
+    }
+    assert!(project(&state).line(dropped).is_none());
+    assert_eq!(state.get_undo_stack().len(), steps);
+    assert!(state.redo().success);
+    assert_eq!(xyz(&project(&state), dropped, 0)[..2], [120.5, -40.25]);
+}
+
+#[test]
+fn a_placement_that_cannot_be_stored_refuses_the_whole_create() {
+    let state = new_state();
+    for bad in [[f64::NAN, 0.0], [0.0, f64::INFINITY], [1e9, 0.0]] {
+        let mut command = create_line_command("Far", vec![shot(5.0)]);
+        if let Command::CreateLine { placement, .. } = &mut command {
+            *placement = Some(bad);
+        }
+        let r = state.execute(command);
+        assert!(!r.success, "{bad:?} must be refused");
+        assert!(r.error.is_some_and(|e| !e.is_empty()));
+    }
+    assert!(project(&state).lines().is_empty(), "nothing committed");
+    assert!(state.get_undo_stack().is_empty());
+}
+
 #[test]
 fn test_create_line_returns_id() {
     let state = new_state();
@@ -220,6 +283,7 @@ fn test_create_line_returns_id() {
         direction: None,
         shots: vec![],
         cave_section_id: None,
+        placement: None,
     });
     assert!(first.success, "{:?}", first.error);
     assert_eq!(first.line_id, Some(0));
@@ -232,6 +296,7 @@ fn test_create_line_returns_id() {
         direction: None,
         shots: vec![],
         cave_section_id: None,
+        placement: None,
     });
     assert!(second.success, "{:?}", second.error);
     assert_eq!(second.line_id, Some(1));
@@ -258,6 +323,7 @@ fn create_line_rejects_non_finite_geometry() {
         direction: None,
         shots: vec![bad],
         cave_section_id: None,
+        placement: None,
     });
     assert!(!r.success, "create_line must reject non-finite geometry");
     assert_eq!(
@@ -284,6 +350,7 @@ fn create_line_refuses_zero_and_negative_lengths_naming_the_shot() {
         direction: None,
         shots: vec![shot(-2.0)],
         cave_section_id: None,
+        placement: None,
     });
     assert_eq!(
         r.error.as_deref(),
@@ -308,6 +375,7 @@ fn a_created_line_is_named_and_made_unique_as_0_6_0_named_it() {
             direction: None,
             shots: vec![shot(1.0)],
             cave_section_id: None,
+            placement: None,
         });
         assert!(r.success, "{:?}", r.error);
         r.line_id.unwrap()

@@ -769,6 +769,7 @@ fn create_line_takes_no_client_named_identity() {
         direction: None,
         shots: vec![shot_u(ID)],
         cave_section_id: None,
+        placement: None,
     };
     let batched = state.execute(Command::Batch {
         commands: vec![line_with("Batched smuggler")],

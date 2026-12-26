@@ -92,6 +92,7 @@ fn create_line_command(name: &str, color: &str, shots: Vec<ShotData>) -> Command
         direction: None,
         shots,
         cave_section_id: None,
+        placement: None,
     }
 }
 
@@ -863,6 +864,7 @@ fn test_execute_create_line_command() {
             test_shot_data(8.0),
         ],
         cave_section_id: None,
+        placement: None,
     });
     assert!(r.success, "{:?}", r.error);
     let line_id = r.line_id.expect("Line ID should be returned");
@@ -1341,6 +1343,7 @@ fn test_execute_update_line_metadata_command() {
         direction: Some(SurveyDirection::In),
         shots: vec![test_shot_data(5.0)],
         cave_section_id: None,
+        placement: None,
     });
     let line_id = r.line_id.unwrap();
     let before = snapshot(&state);

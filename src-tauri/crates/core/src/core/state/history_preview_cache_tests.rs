@@ -162,6 +162,7 @@ fn p8_repeated_lists_and_stepping_reuse_cached_previews_and_skip_digest() {
                 date: None,
                 shots: vec![shot(1), shot(2)],
                 cave_section_id: None,
+                placement: None,
             },
         );
     }

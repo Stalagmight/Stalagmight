@@ -183,6 +183,7 @@ fn populate_20_eligible(state: &AppState, main: LineId, disposable: LineId) {
                 date: None,
                 shots: vec![synthetic_shot(1), synthetic_shot(2)],
                 cave_section_id: None,
+                placement: None,
             },
         );
     }

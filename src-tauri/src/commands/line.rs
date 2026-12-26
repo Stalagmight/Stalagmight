@@ -10,7 +10,9 @@ use crate::models::{
 pub use crate::models::{SegmentGeometry, SegmentLineGeometry};
 
 /// Create a new line. `cave_section_id` (optional, `caveSectionId` from the
-/// frontend) puts it straight into that Section (#327), in the same undo step.
+/// frontend) puts it straight into that Section (#327), and `placement` puts
+/// its station 0 at that point of the plan (the local origin without one),
+/// both in the same undo step.
 #[tauri::command]
 pub fn create_line(
     state: State<AppState>,
@@ -21,6 +23,7 @@ pub fn create_line(
     direction: Option<SurveyDirection>,
     shots: Vec<ShotData>,
     cave_section_id: Option<SectionId>,
+    placement: Option<[f64; 2]>,
 ) -> CommandResult {
     create_line_impl(
         state.inner(),
@@ -31,6 +34,7 @@ pub fn create_line(
         direction,
         shots,
         cave_section_id,
+        placement,
     )
 }
 
@@ -43,6 +47,7 @@ pub(crate) fn create_line_impl(
     direction: Option<SurveyDirection>,
     shots: Vec<ShotData>,
     cave_section_id: Option<SectionId>,
+    placement: Option<[f64; 2]>,
 ) -> CommandResult {
     // Line names are required and unique: refused here, on the UI path.
     if let Some(refusal) = state.new_line_name_refusal(name.as_deref()) {
@@ -56,6 +61,7 @@ pub(crate) fn create_line_impl(
         direction,
         shots,
         cave_section_id,
+        placement,
     })
 }
 

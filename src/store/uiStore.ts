@@ -245,11 +245,11 @@ export interface PlacementModeState {
   additionalLines?: AdditionalPlacementLine[];
   /** The line is dropped and `onComplete` is still adding it to the project. */
   committing?: true;
-  /** Set for a placement that is one step of a longer run (`isDmpImportUnderWay`). */
+  /** What the line is from: the MNemo wizard (`isDmpImportUnderWay`) or New Line's form. */
   purpose?: PlacementPurpose;
 }
 
-export type PlacementPurpose = 'dmp-import';
+export type PlacementPurpose = 'dmp-import' | 'new-line';
 
 export interface Selection {
   type: 'station' | 'shot' | 'line';
@@ -778,8 +778,8 @@ export interface UIStore extends SectionsViewSlice {
   /** Drop the line at the cursor. Resolves when `onComplete` has added it. */
   confirmPlacement: () => Promise<void>;
 
-  // Map viewport center in project coordinates (x, y in meters)
-  // Used for "Place at center of screen" in import dialog
+  // The middle of the map in project coordinates (x, y in meters), reported by
+  // useReportMapCenter: where New Line's "Map center" puts a line (#920).
   mapViewportCenterProject: { x: number; y: number } | null;
   setMapViewportCenterProject: (center: { x: number; y: number } | null) => void;
   getMapViewportCenter: () => { x: number; y: number };

@@ -84,6 +84,7 @@ fn create_one_line(state: &AppState) -> CommandResult {
         direction: None,
         shots: vec![shot(5.0)],
         cave_section_id: None,
+        placement: None,
     })
 }
 

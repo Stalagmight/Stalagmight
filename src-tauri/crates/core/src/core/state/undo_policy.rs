@@ -518,6 +518,7 @@ mod tests {
             direction: None,
             shots: vec![shot],
             cave_section_id: None,
+            placement: None,
         });
         assert!(res.success, "create line failed: {:?}", res.error);
         res.line_id.expect("created line id")

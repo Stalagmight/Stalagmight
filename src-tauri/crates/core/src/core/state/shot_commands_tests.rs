@@ -1999,6 +1999,7 @@ fn a_new_line_with_a_negative_length_shot_is_refused() {
         direction: None,
         shots: vec![shot(-1.0)],
         cave_section_id: None,
+        placement: None,
     }));
     assert!(error.contains("negative length"), "{error}");
 }

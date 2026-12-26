@@ -82,6 +82,7 @@ fn create(state: &AppState, name: &str, shots: Vec<ShotData>) -> LineId {
         direction: None,
         shots,
         cave_section_id: None,
+        placement: None,
     });
     assert!(r.success, "{:?}", r.error);
     r.line_id.unwrap()

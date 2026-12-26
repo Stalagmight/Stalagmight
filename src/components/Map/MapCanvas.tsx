@@ -58,6 +58,8 @@ import SurveyLayer, { type SurveyLayerCallbacks } from './SurveyLayer';
 import { SATELLITE_BOTTOM_CANDIDATES } from './mapUtils';
 import { renderFatalMessage } from './surveyLayer/mapErrors';
 import PlacementOverlay from './PlacementOverlay';
+import { PlacementIndicator } from './PlacementIndicator';
+import { useReportMapCenter } from './useReportMapCenter';
 import GridOverlay from './GridOverlay';
 import { GasLegend } from './GasLegend';
 import { IssueLegend, otherLegendSelector } from './IssueLegend';
@@ -457,6 +459,7 @@ function MapCanvas() {
     }
     return config?.map.satellite_gps_origin ?? null;
   }, [project?.zero_datums, config?.map.satellite_gps_origin]);
+  useReportMapCenter(map, mapLoaded, gpsOrigin);
 
   // Compute depth range from both station coordinates and shot depth endpoints.
   // Including shot depths avoids a flat scale when station Z isn't populated yet.
@@ -4001,18 +4004,7 @@ function MapCanvas() {
       />
 
       {/* Placement mode indicator */}
-      {placementMode && (
-        <div
-          className="absolute top-2 left-1/2 -translate-x-1/2 bg-panel border border-accent rounded px-3 py-2 text-sm"
-          data-testid="placement-mode-indicator"
-        >
-          <span className="text-accent">{t('map.placement.title')}:</span>{' '}
-          {t(placementMode.committing ? 'map.placement.committing' : 'map.placement.instructions')}
-          {placementMode.snappedToStation && !placementMode.committing && (
-            <span className="ml-2 text-success">{t('map.placement.snapped')}</span>
-          )}
-        </div>
-      )}
+      {placementMode && <PlacementIndicator placement={placementMode} />}
 
       {/* Merge tool indicator */}
       {activeTool === 'merge' && mergeStationA && !placementMode && (
