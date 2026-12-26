@@ -81,6 +81,8 @@ export function useDataEditing(model: DataModel | null, view: DataView | null): 
       if (plan.commands.length === 0) return;
       const confirmation = confirmSharedEdits(plan, model.ctx);
       const commit = () => {
+        // The refusal this edit puts right is over.
+        useUIStore.getState().dismissToastsByKey(TOAST_KEYS.DATA_RECORD_WARNING);
         setSource('data-table');
         const store = useProjectStore.getState();
         const only = single && plan.commands.length === 1 ? plan.commands[0]! : null;

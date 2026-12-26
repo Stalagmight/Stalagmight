@@ -6,14 +6,16 @@
  * collapse, search, sort - `buildDataView`), provides both to its children
  * (toolbar, sort bar, map pane header) through DataModelContext /
  * DataViewContext, and lays out: toolbar, sort bar, read-only banner, the grid
- * (sized to its body by a ResizeObserver) and the status bar. Workspace-local
- * shortcuts: Alt+M shows the active row on the map, Alt+S opens it in Survey.
+ * (sized to its body by a ResizeObserver), the notice row and the status bar;
+ * toasts float above those two. Workspace-local shortcuts: Alt+M shows the
+ * active row on the map, Alt+S opens it in Survey.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useEditingBlocked } from '../../hooks/useEditingBlocked';
+import { useToastClearance } from '../../hooks/useToastClearance';
 import { DataModelContext, DataViewContext } from './DataModelContext';
 import { useDataWorkspaceStore } from './store';
 import { buildDataView, type DataViewInput } from './model/view';
@@ -26,6 +28,7 @@ import { DataTintContext, useDataTint } from './useDataTint';
 import { DataWorkspaceToolbar } from './DataWorkspaceToolbar';
 import { DataSortBar } from './DataSortBar';
 import { DataReadOnlyBanner } from './DataReadOnlyBanner';
+import { DataNotices } from './DataNotices';
 import { DataStatusBar } from './DataStatusBar';
 import { DataGrid } from './DataGrid';
 import type { SelectionSummary } from './selectionSummary';
@@ -128,6 +131,9 @@ export function DataWorkspace() {
   const editing = useDataEditing(model, view);
   const tint = useDataTint(model);
   const [selection, setSelection] = useState<SelectionSummary | null>(null);
+
+  const footRef = useRef<HTMLDivElement | null>(null);
+  useToastClearance(footRef, 'data-workspace');
 
   // The grid must fit its body exactly (it scrolls internally).
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -242,7 +248,10 @@ export function DataWorkspace() {
               <div ref={bodyRef} className="relative min-h-0 flex-1 overflow-hidden">
                 {body}
               </div>
-              {model && view && <DataStatusBar rows={model.rows} view={view} ctx={model.ctx} selection={selection} />}
+              <div ref={footRef} className="flex shrink-0 flex-col" data-testid="data-foot">
+                <DataNotices />
+                {model && view && <DataStatusBar rows={model.rows} view={view} ctx={model.ctx} selection={selection} />}
+              </div>
             </div>
           </DataNavContext.Provider>
         </DataTintContext.Provider>

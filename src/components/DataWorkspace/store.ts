@@ -8,6 +8,7 @@
  */
 import { create } from 'zustand';
 import { DATA_DEFAULT_HIDDEN } from './columnsMeta';
+import type { GridReturn } from './gridView';
 import type {
   DataColumnKey,
   FilterCondition,
@@ -86,6 +87,8 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   currentMatch: number;
   /** Row the grid's active cell is on (survives mode switches / rebuilds). */
   activeRowKey: string | null;
+  /** The active column and the scroll position when Data was last left. */
+  gridReturn: GridReturn | null;
   /** One-shot request for the grid to scroll to + activate a row. */
   focusRequest: FocusRequest | null;
   /** Rows the user navigated to (a link chip, the map, Back to Data) that the
@@ -123,6 +126,7 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   closeSearch: () => void;
   // navigation
   setActiveRowKey: (key: string | null) => void;
+  setGridReturn: (at: GridReturn | null) => void;
   requestFocus: (req: Omit<FocusRequest, 'nonce'>) => void;
   /** Reveal a row the filters hide (see revealRowKeys) and focus it. */
   revealAndFocus: (req: Omit<FocusRequest, 'nonce'>) => void;
@@ -130,7 +134,7 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   setMapFollow: (on: boolean) => void;
   setReturnToData: (v: { rowKey: string } | null) => void;
   /** Clear everything project-specific (filters, search, sort, collapse,
-   *  active row, return chip). The persisted view is kept. */
+   *  active row and position, return chip). The persisted view is kept. */
   resetForProject: () => void;
 }
 
@@ -145,6 +149,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   search: EMPTY_SEARCH,
   currentMatch: -1,
   activeRowKey: null,
+  gridReturn: null,
   focusRequest: null,
   revealRowKeys: [],
   mapFollow: true,
@@ -186,6 +191,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   closeSearch: () => set((s) => ({ search: { ...s.search, open: false, replaceOpen: false }, currentMatch: -1 })),
 
   setActiveRowKey: (activeRowKey) => set({ activeRowKey }),
+  setGridReturn: (gridReturn) => set({ gridReturn }),
   requestFocus: (req) => set({ focusRequest: { ...req, nonce: ++focusNonce } }),
   revealAndFocus: (req) =>
     set((s) => ({
@@ -203,6 +209,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
       search: EMPTY_SEARCH,
       currentMatch: -1,
       activeRowKey: null,
+      gridReturn: null,
       focusRequest: null,
       revealRowKeys: [],
       returnToData: null,

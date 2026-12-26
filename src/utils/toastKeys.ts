@@ -70,6 +70,8 @@ export const TOAST_KEYS = {
   /** Paste outcome on the Plan-mode Segments/Cylinders grids (#590). */
   PLAN_SEGMENTS_PASTE: 'plan-segments-paste',
   PLAN_CYLINDERS_PASTE: 'plan-cylinders-paste',
+  /** The Data workspace refused a typed, pasted or cleared value: nothing was written. */
+  DATA_RECORD_WARNING: 'data-record-warning',
   /** Find / replace outcome in the Data workspace (replace one / replace all). */
   DATA_WORKSPACE_REPLACE: 'data-workspace-replace',
   /**
@@ -171,6 +173,24 @@ export const TOAST_KEYS = {
   DEBUG_COPY: 'debug-copy',
   DEBUG_COPY_FAILED: 'debug-copy-failed',
 } as const;
+
+/**
+ * What the Data workspace's notice row shows instead of a toast: the outcome of
+ * working in the table, when it is a warning or an error. A key for another
+ * such outcome belongs here too.
+ */
+export const DATA_NOTICE_KEYS: readonly string[] = [
+  TOAST_KEYS.DATA_RECORD_WARNING,
+  TOAST_KEYS.DATA_TABLE_PASTE,
+  TOAST_KEYS.DATA_WORKSPACE_REPLACE,
+  TOAST_KEYS.DATA_WORKSPACE_VIEW_SAVE,
+  TOAST_KEYS.EDIT_DISABLED,
+  TOAST_KEYS.COMMAND_FAILED,
+  TOAST_KEYS.UNDO_FAILED,
+  TOAST_KEYS.REDO_FAILED,
+  TOAST_KEYS.CLOSURE_REMOVED,
+  TOAST_KEYS.STATION_IDENTITIES,
+];
 
 /** Templated dedup key for keyboard-shortcut confirmation toasts. */
 export function shortcutToastKey(action: string): string {

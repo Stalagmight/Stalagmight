@@ -26,6 +26,8 @@ export interface GridColumnDeps {
   t: TFunction;
   ctx: DataModelCtx;
   view: DataView;
+  /** Default widths fitted to the table (`fitMeasurements`), by column key. */
+  widths: ReadonlyMap<string, number>;
   onCycleKind: (row: ShotRow, dir: 1 | -1) => void;
   onOpenCredit: (row: DataRow, colKey: DataColumnKey, seed: string) => void;
 }
@@ -61,14 +63,14 @@ function KindCell({ row, deps }: { row: DataRow; deps: GridColumnDeps }) {
 }
 
 export function buildGridColumns(defs: readonly DataColumnDef[], deps: GridColumnDeps): GridColumn<DataRow>[] {
-  const { t, ctx, view } = deps;
+  const { t, ctx, view, widths } = deps;
   return defs.map((def): GridColumn<DataRow> => {
     const key = def.key;
     const revealed = view.revealedColumns.has(key);
     const col: GridColumn<DataRow> = {
       key,
       header: t(`dataWorkspace.headers.${key}`),
-      width: def.width,
+      width: widths.get(key) ?? def.width,
       grow: key === 'comment',
       align: def.align,
       getValue: (row) => (isEntityRow(row) ? def.value(row, ctx) : null),

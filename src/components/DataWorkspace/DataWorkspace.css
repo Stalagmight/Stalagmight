@@ -2,6 +2,60 @@
    Colours come from the --cc-* theme tokens (every theme, incl. kaleido_eink),
    no transitions or animations. */
 
+/* Labels that read at 4.5:1 or more, at rest and on the selection's tints, in
+   every theme (e2e-playwright/data-workspace-readability.spec.ts). The theme's
+   text colours alone miss it here: the headings and row names sit on a tint of
+   the panel, and an active one on a strong tint of the accent. So each is
+   drawn towards the theme's own black or white by as much as the worst theme
+   needs. Tints mark the selection; the text does not also turn accent. */
+.dw-grid {
+  --dw-ink: #fff;
+}
+[data-theme='light'] .dw-grid,
+[data-theme='solarized_light'] .dw-grid,
+[data-theme='catppuccin_latte'] .dw-grid,
+[data-theme='kaleido_eink'] .dw-grid {
+  --dw-ink: #000;
+}
+.dw-grid .sg-grid {
+  --dw-muted: color-mix(in srgb, var(--dw-ink) 20%, var(--cc-text-secondary));
+  --dw-label: color-mix(in srgb, var(--dw-ink) 20%, var(--cc-text-primary));
+  --dw-label-active: color-mix(in srgb, var(--dw-ink) 60%, var(--cc-text-primary));
+  --sg-header-text: var(--dw-muted);
+}
+.dw-grid .sg-grid .sg-header-selected {
+  color: var(--dw-label);
+}
+.dw-grid .sg-grid .sg-header-active {
+  color: var(--dw-label-active);
+}
+
+/* One horizontal scroll bar: DataScrollBar's. The vertical one, still the
+   webview's, takes the same colours. */
+.dw-grid [role='grid']::-webkit-scrollbar:horizontal {
+  height: 0;
+}
+.dw-grid [role='grid']::-webkit-scrollbar-thumb,
+.dw-hscroll-thumb {
+  background: color-mix(in srgb, var(--cc-text-secondary) 80%, var(--cc-panel));
+}
+.dw-grid [role='grid']::-webkit-scrollbar-thumb:hover,
+.dw-hscroll:hover .dw-hscroll-thumb,
+.dw-hscroll:active .dw-hscroll-thumb {
+  background: var(--cc-scrollbar-hover);
+}
+.dw-hscroll {
+  display: flex;
+  align-items: center;
+  background: var(--cc-scrollbar-track);
+  touch-action: none;
+}
+.dw-hscroll-thumb {
+  height: 8px;
+  border-radius: 4px;
+  will-change: transform;
+}
+
 /* The "Show on map" button in the gutter: shown on row hover and on the
    active row, never in the tab order. */
 .dw-row .dw-map-btn {
@@ -16,10 +70,9 @@
 /* Station rows read as the anchors of the chain. */
 .dw-row-station .dw-row-name {
   font-weight: 600;
-  color: var(--cc-text-primary);
 }
-.dw-row-shot .dw-row-name {
-  color: var(--cc-text-primary);
+.dw-row-name {
+  color: var(--dw-label);
 }
 
 /* The Station ID after a station's name, as a line pill writes it: muted and
@@ -30,7 +83,7 @@
   font-size: 10px;
   font-weight: 400;
   line-height: 1.2;
-  color: var(--cc-text-secondary);
+  color: var(--dw-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -41,7 +94,13 @@
   flex: 0 100000 auto;
   overflow: hidden;
   font-weight: 400;
-  color: var(--cc-text-secondary);
+  color: var(--dw-muted);
+}
+.sg-gutter-selected :is(.dw-row-name, .dw-station-id, .dw-line-prefix) {
+  color: var(--dw-label);
+}
+.sg-gutter-active :is(.dw-row-name, .dw-station-id, .dw-line-prefix) {
+  color: var(--dw-label-active);
 }
 
 /* A find match on the row name that the gutter does not spell out (it lies in
@@ -134,7 +193,14 @@
 
 .dw-line-header {
   font-size: 12px;
-  color: var(--cc-text-primary);
+  color: var(--dw-label);
+}
+.dw-line-header .text-text-secondary {
+  color: var(--dw-muted);
+}
+.sg-gutter-active .dw-line-header,
+.sg-gutter-active .dw-line-header .text-text-secondary {
+  color: var(--dw-label-active);
 }
 
 .dw-line-header .dw-section-tag {

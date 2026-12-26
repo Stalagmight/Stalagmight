@@ -2361,6 +2361,7 @@
       "pick": "Pick"
     },
     "addLine": "+ Add line",
+    "scrollBar": "Scroll the columns sideways",
     "selectOneShot": "Select one shot row to delete it. No cells were cleared.",
     "title": "Data",
     "rowNoun_one": "row",

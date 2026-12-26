@@ -34,6 +34,7 @@ import { createSectionsViewSlice, type SectionsViewSlice } from './sectionsViewS
 // Import tool utilities for internal use and re-export for convenience
 import { NON_INTERACTIVE_TOOLS, isNonInteractiveTool } from '../utils/toolUtils';
 import { MAX_VISIBLE_TOASTS, clampToastCapacity } from '../utils/toastCapacity';
+import { isInlineToast } from '../utils/inlineToasts';
 import { getGroupForTool } from '../utils/toolGroups';
 export { NON_INTERACTIVE_TOOLS, isNonInteractiveTool };
 
@@ -346,7 +347,9 @@ const MAX_TOTAL_TOASTS = MAX_VISIBLE_TOASTS + 4;
  * away rather than blinking out), then trim the array to its hard ceiling.
  */
 function capToasts(next: ToastItem[], capacity: number): ToastItem[] {
-  const live = next.filter((t) => !t.leaving);
+  // A toast drawn in a view's own layout takes no slot of the stack.
+  const { inlineToastKeys } = useUIStore.getState();
+  const live = next.filter((t) => !t.leaving && !isInlineToast(t, inlineToastKeys));
   const overflow = live.length - capacity;
   const evicted = overflow > 0 ? new Set(live.slice(0, overflow).map((t) => t.id)) : null;
   const marked = evicted ? next.map((t) => (evicted.has(t.id) ? { ...t, leaving: true } : t)) : next;
@@ -717,6 +720,9 @@ export interface UIStore extends SectionsViewSlice {
   toastBottomOffsets: Record<string, number>;
   registerToastBottomOffset: (owner: string, px: number) => void;
   unregisterToastBottomOffset: (owner: string) => void;
+  /** Keys whose warnings and errors a mounted view draws itself (utils/inlineToasts). */
+  inlineToastKeys: readonly string[];
+  setInlineToastKeys: (keys: readonly string[]) => void;
 
   // Snap state
   snappedStation: StationRef | null;
@@ -2225,9 +2231,15 @@ export const useUIStore = create<UIStore>((set) => ({
     // `performance.now()`, not `Date.now()`: a wall clock that steps backwards
     // makes the age negative, which passes this test and collapses unrelated
     // repeats for as long as the skew lasts (see `ToastItem.refreshedAt`).
+    // A message in a view's own layout has one place per key: the next one under
+    // it, whatever its kind, takes that place however long ago the last one came.
     const now = performance.now();
+    const { inlineToastKeys } = useUIStore.getState();
     const existing = prev.find(
-      (t) => t.key === key && !t.leaving && now - t.refreshedAt < TOAST_DEDUP_WINDOW_MS,
+      (t) =>
+        t.key === key &&
+        !t.leaving &&
+        (now - t.refreshedAt < TOAST_DEDUP_WINDOW_MS || isInlineToast(t, inlineToastKeys)),
     );
     if (existing) {
       const refreshed: ToastItem = {
@@ -2281,6 +2293,8 @@ export const useUIStore = create<UIStore>((set) => ({
       delete next[owner];
       return { toastBottomOffsets: next };
     }),
+  inlineToastKeys: [],
+  setInlineToastKeys: (inlineToastKeys) => set({ inlineToastKeys }),
 
   // Snap state
   snappedStation: null,

@@ -21,7 +21,7 @@ import {
   type CellMarks,
   type GridExtraMenuItem,
   type GridScrollRequest,
-  ROW_HEIGHT, EDIT_HELD,
+  HEADER_HEIGHT, ROW_HEIGHT, EDIT_HELD,
 } from './types';
 import { parseLocaleNumber, parseTSV, serializeRangeToTSV } from './gridClipboard';
 import {
@@ -54,13 +54,13 @@ import {
   isInRect,
   placePaste,
   reconcileSelection,
+  revealOffset,
   rectIsSingleCell,
   selectionRect,
   tabTargetWhere,
   type Rect,
 } from './gridGeometry';
 
-const HEADER_HEIGHT = 33;
 const EDGE_SCROLL_ZONE = 26;
 const GUTTER_WIDTH = 48; // frozen row-number gutter on the left
 
@@ -646,13 +646,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       const left = offsets[colIdx];
       const right = offsets[colIdx + 1];
       if (left === undefined || right === undefined) return;
-      if (gutterWidth + right > el.scrollLeft + el.clientWidth) {
-        el.scrollLeft = gutterWidth + right - el.clientWidth;
-      }
-      // Left check last: a column wider than the viewport shows its left edge.
-      if (left < el.scrollLeft) {
-        el.scrollLeft = left;
-      }
+      el.scrollLeft = revealOffset(el.scrollLeft, el.clientWidth - gutterWidth, left, right);
     },
     [offsets, gutterWidth],
   );

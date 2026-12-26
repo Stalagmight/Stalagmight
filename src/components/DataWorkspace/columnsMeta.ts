@@ -10,7 +10,7 @@ const m = (
   appliesTo: DataColumnMeta['appliesTo'],
   valueType: DataColumnMeta['valueType'],
   width: number,
-  opts: Partial<Pick<DataColumnMeta, 'align' | 'editable' | 'sortable' | 'searchable'>> = {},
+  opts: Partial<Pick<DataColumnMeta, 'align' | 'editable' | 'sortable' | 'searchable' | 'compactWidth'>> = {},
 ): DataColumnMeta => ({
   key,
   labelKey: `dataWorkspace.columns.${key}`,
@@ -22,12 +22,14 @@ const m = (
   editable: opts.editable ?? false,
   sortable: opts.sortable ?? true,
   searchable: opts.searchable ?? true,
+  ...(opts.compactWidth === undefined ? {} : { compactWidth: opts.compactWidth }),
 });
 
 /** Every column, in the default display order. Default widths fit the header
  *  label (`dataWorkspace.headers.*`) in full next to the sort button, pinned by
  *  `__tests__/columnsMeta.test.ts`; a width the user dragged is stored apart
- *  (`columnWidths`) and wins. */
+ *  (`columnWidths`) and wins. In a tight table `fitMeasurements.ts` trims the
+ *  four primary measurements so they fit beside the row names. */
 export const DATA_COLUMNS: readonly DataColumnMeta[] = [
   m('type', 'identity', 'both', 'enum', 72),
   m('line', 'identity', 'both', 'text', 160),
@@ -37,7 +39,7 @@ export const DATA_COLUMNS: readonly DataColumnMeta[] = [
   // after it (model/columnGroups.ts constrainDataColumnOrder).
   m('fromTo', 'identity', 'shot', 'text', 110),
   m('length', 'shot', 'shot', 'number', 92, { editable: true }),
-  m('azimuth', 'angles', 'shot', 'number', 84, { editable: true }),
+  m('azimuth', 'angles', 'shot', 'number', 84, { editable: true, compactWidth: 63 }),
   m('azimuth_in', 'angles', 'shot', 'number', 80, { editable: true }),
   m('azimuth_out', 'angles', 'shot', 'number', 80, { editable: true }),
   m('inclination', 'angles', 'shot', 'number', 84, { editable: true }),
