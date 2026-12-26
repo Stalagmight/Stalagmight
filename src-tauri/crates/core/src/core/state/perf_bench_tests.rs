@@ -455,6 +455,18 @@ fn actions() -> Vec<(&'static str, Prepare)> {
         ("paste 1,000 cells (length)", |b| {
             paste(b, paste_lines(b), true)
         }),
+        ("append 1,000 shots", |b| {
+            let append = Command::CreateShot {
+                line_id: b.mid(),
+                shot: frozen(&gate_shot(1, 1)),
+                after_shot_id: None,
+                before_shot_id: None,
+            };
+            command(Command::Batch {
+                commands: vec![append; 1000],
+                label: None,
+            })
+        }),
     ]
 }
 

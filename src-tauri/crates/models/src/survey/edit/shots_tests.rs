@@ -911,3 +911,64 @@ fn a_distance_past_the_measurement_bound_is_refused_in_words() {
     ));
     assert_valid(&p);
 }
+
+/// `append_shots` gives what appending one by one gives: ids, station names
+/// (a taken one skipped), credits, coordinates, and the refusals.
+#[test]
+fn a_run_of_appends_is_the_appends_one_after_another() {
+    let credited = |uuid| ShotData {
+        credit: Some(Arc::new(SurveyCredit::from_legacy(Some("Ann"), None))),
+        ..flat_u(45.0, 3.0, uuid)
+    };
+    let run_of = || {
+        vec![
+            flat_u(90.0, 5.0, "r-0"),
+            credited("r-1"),
+            flat_u(180.0, 2.5, "r-2"),
+        ]
+    };
+    let mut starts = Vec::new();
+    let (mut named, l) = east3();
+    let first = st(&named, l, 0);
+    named.stations.get_mut(&first).unwrap().name = "5".to_string();
+    starts.push((named, l));
+    let (mut held, l) = east3();
+    let end = st(&held, l, 3);
+    add_datum(&mut held, end, gps(10.0, 20.0));
+    starts.push((held, l));
+    let mut lone = empty();
+    let l = line(&mut lone, "Lone", Vec::new());
+    ok(lone.update_line_meta(
+        l,
+        &LineUpdates {
+            surveyor: Some(Some("Bo".to_string())),
+            ..LineUpdates::default()
+        },
+    ));
+    starts.push((lone, l));
+
+    for (start, l) in starts {
+        let mut one_by_one = start.clone();
+        let singles: Vec<_> = run_of()
+            .into_iter()
+            .map(|data| ok(one_by_one.append_shot(l, data)))
+            .collect();
+        let mut at_once = start.clone();
+        assert_eq!(ok(at_once.append_shots(l, run_of())), singles);
+        assert_eq!(at_once, one_by_one);
+        assert_valid(&at_once);
+    }
+
+    let (mut p, l) = east3();
+    let before = p.clone();
+    let mut bad = run_of();
+    bad[2].length = 0.0;
+    assert_eq!(
+        refused(p.append_shots(l, bad)),
+        "The new shot in line \"Main\" has zero length"
+    );
+    let mut repeated = run_of();
+    repeated[2].uuid = Some("r-0".to_string());
+    assert!(refused(p.append_shots(l, repeated)).contains("r-0"));
+    assert_eq!(p, before, "a refused run leaves nothing behind");
+}

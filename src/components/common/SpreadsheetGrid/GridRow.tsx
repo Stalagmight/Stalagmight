@@ -14,10 +14,11 @@ import { oneLineCellText } from './gridCellText';
  * rendered row/cell and must be O(1).
  */
 import { memo, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
-import type { CellMarks, GridColumn } from './types';
+import type { CellMarks, GridColumn, StagedCell } from './types';
 import { ROW_HEIGHT } from './types';
 import { columnApplies, type GroupRowContent } from './gridApplicable';
 import { MarkedText, markCellClass } from './gridMarks';
+import { GridStagedCell, stagedCellClass } from './GridStagedCell';
 import { GridSpan, type SpanRange, type SpanResult } from './GridSpanLayer';
 
 export interface GridRowHandlers {
@@ -67,6 +68,8 @@ export interface GridRowProps<Row> {
   cellTestId?: ((row: Row, index: number, colKey: string) => string | undefined) | undefined;
   rowStyle?: ((row: Row, rowIndex: number) => CSSProperties | undefined) | undefined;
   cellMarks?: ((row: Row, rowIndex: number, colKey: string) => CellMarks | undefined) | undefined;
+  /** What a cell would hold if the staged edits were applied. */
+  stagedCell?: ((row: Row, rowIndex: number, colKey: string) => StagedCell | undefined) | undefined;
   groupRowContent?: GroupRowContent<Row> | undefined;
   /** Set = a group row's content starts INSIDE the gutter, this many px from
    *  its left edge (`groupContentStart: 'gutter'`); unset = in the band. */
@@ -95,7 +98,7 @@ function GridRowInner<Row>(props: GridRowProps<Row>) {
     row, rowIdx, top, totalWidth, gutterWidth, columns, widths, testIdPrefix,
     selC0, selC1, isActiveRow, activeColIdx, activeRing, editingColKey, hovered, gutterGrab,
     gridHasWritableColumns, isMissing, handlers,
-    rowClassName, cellClassName, rowLabel, rowTestId, cellTestId, rowStyle, cellMarks, groupRowContent,
+    rowClassName, cellClassName, rowLabel, rowTestId, cellTestId, rowStyle, cellMarks, stagedCell, groupRowContent,
     groupInset, groupMaxWidth, spanCells, spanRange, offsets,
   } = props;
 
@@ -178,9 +181,15 @@ function GridRowInner<Row>(props: GridRowProps<Row>) {
           const inSel = c >= selC0 && c <= selC1;
           const isActive = c === activeColIdx;
           const applicable = columnApplies(col, row, rowIdx);
+          const staged = stagedCell?.(row, rowIdx, col.key);
           let cls: string;
           let content: ReactNode = null;
-          if (!applicable) {
+          if (staged) {
+            // Also on a cell the column does not apply to: a value that landed
+            // there is what has to be seen.
+            cls = stagedCellClass(staged);
+            if (editingColKey !== col.key) content = <GridStagedCell cell={staged} />;
+          } else if (!applicable) {
             // Blank and quiet: no getValue/format/render, no host classes.
             cls = ' sg-cell-na';
           } else {

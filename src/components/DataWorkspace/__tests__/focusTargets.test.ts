@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { buildDataRows } from '../model/rows';
-import { focusTargetKey, initialActiveCell } from '../DataGrid';
+import { focusTargetKey, initialActiveCell, rowBeforeLost } from '../DataGrid';
 import { DATA_COLUMNS, DATA_DEFAULT_HIDDEN } from '../columnsMeta';
 import { rowKeyForSelection } from '../useDataNavigation';
 import type { DataModel } from '../DataModelContext';
@@ -34,6 +34,23 @@ describe('focusTargetKey', () => {
   it('is null when nothing of the line is displayed', () => {
     const only1 = all.filter((r) => r.lineId === 1);
     expect(focusTargetKey('sec:2', only1, indexOf(only1))).toBeNull();
+  });
+});
+
+describe('rowBeforeLost', () => {
+  // Main without its last shot and station: what undoing an appended shot leaves.
+  const left = all.filter((r) => r.key !== 'sh:1:104' && r.key !== 'st:1:4');
+  const from = (key: string) => rowBeforeLost(key, all.findIndex((r) => r.key === key), left);
+
+  it('is the shot, or station, above it on the same line', () => {
+    expect(left[from('sh:1:104')!]!.key).toBe('sh:1:103');
+    expect(left[from('st:1:4')!]!.key).toBe('st:1:3');
+  });
+
+  it('is none when the line has no such row above', () => {
+    expect(rowBeforeLost('sh:9:1', 5, left)).toBeUndefined();
+    expect(rowBeforeLost('sh:1:101', 1, left.slice(1))).toBeUndefined();
+    expect(rowBeforeLost('sh:1:104', 5, [])).toBeUndefined();
   });
 });
 

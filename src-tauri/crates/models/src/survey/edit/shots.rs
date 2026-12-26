@@ -259,13 +259,10 @@ impl Project {
         self.create_shot(line, data, ShotPlace::Start)
     }
 
-    /// The mutation of [`Self::create_shot`], without the epilogue.
-    fn create_shot_in_place(
-        &mut self,
-        line: LineId,
-        mut data: ShotData,
-        place: ShotPlace,
-    ) -> Result<CreatedShot, EditError> {
+    /// Why `data` cannot be a new shot of `line`, if it cannot (its uuid
+    /// aside): a bad value, no room on the line, a length that is not
+    /// positive.
+    pub(super) fn new_shot_refusal(&self, line: LineId, data: &ShotData) -> Result<(), EditError> {
         if !data.all_finite() {
             return Err(EditError::refused("Shot has a non-finite (NaN/inf) value"));
         }
@@ -275,6 +272,25 @@ impl Project {
         if let Some(refusal) = self.shot_insert_refusal(line) {
             return Err(EditError::Refused(refusal));
         }
+        if data.length > 0.0 {
+            return Ok(());
+        }
+        let new_shot = format!("The new shot in line \"{}\"", self.line_label_of(line));
+        Err(EditError::refused(if data.length == 0.0 {
+            format!("{new_shot} has zero length")
+        } else {
+            format!("{new_shot} has negative length: {:.1}m", data.length)
+        }))
+    }
+
+    /// The mutation of [`Self::create_shot`], without the epilogue.
+    fn create_shot_in_place(
+        &mut self,
+        line: LineId,
+        mut data: ShotData,
+        place: ShotPlace,
+    ) -> Result<CreatedShot, EditError> {
+        self.new_shot_refusal(line, &data)?;
         let l = self.line_or_refuse(line)?;
         // The index the new shot gets.
         let index = match place {
@@ -283,16 +299,6 @@ impl Project {
             ShotPlace::After(after) => self.shot_index(line, after)? + 1,
             ShotPlace::Before(before) => self.shot_index(line, before)?,
         };
-        let new_shot = format!("The new shot in line \"{}\"", self.line_label_of(line));
-        if data.length == 0.0 {
-            return Err(EditError::refused(format!("{new_shot} has zero length")));
-        }
-        if data.length < 0.0 {
-            return Err(EditError::refused(format!(
-                "{new_shot} has negative length: {:.1}m",
-                data.length
-            )));
-        }
         if let Some(uuid) = data.uuid.as_deref() {
             if self.is_shot_uuid_taken(uuid) {
                 return Err(super::super::BuildError::ShotUuidTaken(uuid.to_string()).into());
@@ -302,18 +308,13 @@ impl Project {
         // its own it takes its neighbour's; the first shot of a shot-less
         // line takes the line's legacy surveyor and date.
         if data.credit().is_empty() {
-            let l = self.line_or_refuse(line)?;
-            data.credit = if l.shots.is_empty() {
-                stored_credit(SurveyCredit::from_legacy(
-                    l.legacy_surveyor.as_deref(),
-                    l.legacy_date,
-                ))
+            let shots = &self.line_or_refuse(line)?.shots;
+            data.credit = if shots.is_empty() {
+                self.credit_for_append(line)?
             } else {
-                let neighbour = match index.checked_sub(1) {
-                    Some(previous) => l.shots.get(previous),
-                    None => l.shots.first(),
-                };
-                neighbour.and_then(|shot| shot.credit.clone())
+                shots
+                    .get(index.saturating_sub(1))
+                    .and_then(|shot| shot.credit.clone())
             };
         }
         let uuid = match data.uuid.take() {

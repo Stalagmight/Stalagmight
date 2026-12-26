@@ -6,7 +6,8 @@
  * collapse, search, sort - `buildDataView`), provides both to its children
  * (toolbar, sort bar, map pane header) through DataModelContext /
  * DataViewContext, and lays out: toolbar, sort bar, read-only banner, the grid
- * (sized to its body by a ResizeObserver) and the status bar. Workspace-local
+ * (sized to its body by a ResizeObserver) and the status bar. A paste that runs
+ * past its line waits in a bar over the grid (DataPasteBar). Workspace-local
  * shortcuts: Alt+M shows the active row on the map, Alt+S opens it in Survey.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
@@ -22,9 +23,11 @@ import type { DataView } from './types';
 import { useDataWorkspaceModel } from './useDataWorkspaceModel';
 import { DataNavContext, useDataNavigation } from './useDataNavigation';
 import { useDataEditing } from './useDataEditing';
+import { useStagedPaste } from './useStagedPaste';
 import { DataTintContext, useDataTint } from './useDataTint';
 import { DataWorkspaceToolbar } from './DataWorkspaceToolbar';
 import { DataSortBar } from './DataSortBar';
+import { DataPasteBar } from './DataPasteBar';
 import { DataReadOnlyBanner } from './DataReadOnlyBanner';
 import { DataStatusBar } from './DataStatusBar';
 import { DataGrid } from './DataGrid';
@@ -126,6 +129,7 @@ export function DataWorkspace() {
   }, []);
   const nav = useDataNavigation(model, view, setHoveredPartners);
   const editing = useDataEditing(model, view);
+  const staged = useStagedPaste(model, view, editing.reportSkipped);
   const tint = useDataTint(model);
   const [selection, setSelection] = useState<SelectionSummary | null>(null);
 
@@ -217,6 +221,7 @@ export function DataWorkspace() {
         narrow={narrow}
         nav={nav}
         editing={editing}
+        staged={staged}
         tint={tint}
         partners={partners}
         onSelectionSummary={setSelection}
@@ -239,6 +244,7 @@ export function DataWorkspace() {
               <DataWorkspaceToolbar />
               <DataSortBar />
               {editingBlocked && project && <DataReadOnlyBanner />}
+              {model && <DataPasteBar control={staged} ctx={model.ctx} />}
               <div ref={bodyRef} className="relative min-h-0 flex-1 overflow-hidden">
                 {body}
               </div>

@@ -186,6 +186,70 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cc-error) 60%, transparent);
 }
 
+/* Staged edits (GridStaging): the old value struck through, the new one beside
+   it, on a wash that says what the edit is. State colours like the ones above,
+   so a row tint and the selection still compose over them. */
+.sg-grid .sg-cell.sg-cell-staged {
+  background-color: color-mix(in srgb, var(--sg-stage) var(--sg-stage-wash, 14%), var(--cc-panel));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sg-stage) 65%, transparent);
+  color: var(--cc-text-primary);
+  /* Two values share the cell. */
+  padding-left: 3px;
+  --sg-stage: var(--cc-accent);
+}
+/* On other rows than the paste started on: heavier, so it differs from an
+   ordinary edit also where the accent and the warning colour are close. */
+.sg-grid .sg-cell.sg-staged-warning {
+  --sg-stage: var(--cc-warning);
+  --sg-stage-wash: 26%;
+  box-shadow: inset 0 0 0 2px var(--cc-warning);
+}
+.sg-grid .sg-cell.sg-staged-missing,
+.sg-grid .sg-cell.sg-staged-error {
+  --sg-stage: var(--cc-error);
+}
+.sg-grid .sg-staged {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+.sg-grid .sg-staged-old {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--cc-text-secondary);
+  /* Thin over the digits: what is replaced has to stay readable. */
+  text-decoration-color: color-mix(in srgb, currentColor 60%, transparent);
+}
+.sg-grid .sg-staged-new {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-decoration: none;
+  font-weight: 600;
+}
+.sg-grid .sg-staged-missing .sg-staged-new {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--cc-error);
+}
+/* Where the rows the paste started on end: over the sticky gutter (z 20),
+   under the header (z 30). */
+.sg-stage-fence {
+  position: absolute;
+  left: 0;
+  z-index: 21;
+  height: 2px;
+  background: var(--cc-warning);
+  pointer-events: none;
+}
+
 /* The selection rectangle glides when moved by keyboard; the glide is disabled
    mid-drag (.sg-no-anim) so it tracks the pointer 1:1. */
 .sg-selection-overlay {

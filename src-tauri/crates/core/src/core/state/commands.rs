@@ -147,6 +147,23 @@ fn net_reversed(reversed: Vec<ReversedLine>) -> Vec<ReversedLine> {
         .collect()
 }
 
+/// Whether `commands` both reverse a line and create shots on it. A batch
+/// reports a line it reversed with ONE shot count ([`net_reversed`]), which
+/// the frontend mirrors station references by, so that count must hold for
+/// the whole batch.
+fn reverses_a_line_it_grows(commands: &[Command]) -> bool {
+    let grown: std::collections::HashSet<crate::models::LineId> = commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::CreateShot { line_id, .. } => Some(*line_id),
+            _ => None,
+        })
+        .collect();
+    commands
+        .iter()
+        .any(|c| matches!(c, Command::ReverseLine { line_id, .. } if grown.contains(line_id)))
+}
+
 /// The message a frozen shot's geometry edit is refused with (S12: the
 /// model's operations do not check it; the command layer does).
 pub(crate) const FROZEN_GEOMETRY: &str =
@@ -198,6 +215,11 @@ pub(crate) fn apply_command(
         }
         Command::UntrackImport { .. } => import_tracking::apply(project, record, cmd),
         Command::Batch { commands, .. } => {
+            if reverses_a_line_it_grows(commands) {
+                return Err(
+                    "A batch cannot reverse a line and add shots to the same line".to_string(),
+                );
+            }
             let mut applied = Applied::default();
             // Several slots of one station move it once (plan 9.1).
             let mut station_moves = command_move::StationMoves::default();
@@ -225,6 +247,14 @@ pub(crate) fn apply_command(
                     command_shot::apply_updates(project, &rest[..updates])?;
                     project.note_outer_tx_step();
                     rest = &rest[updates..];
+                    continue;
+                }
+                // So is a run of appends to one line.
+                let appends = command_shot::appends(rest);
+                if appends > 1 {
+                    applied.merge(command_shot::append_run(project, record, &rest[..appends])?);
+                    project.note_outer_tx_step();
+                    rest = &rest[appends..];
                     continue;
                 }
                 applied.merge(apply_command(project, record, sub)?);
@@ -268,6 +298,9 @@ impl AppState {
                 | Command::MoveStation { .. }
                 | Command::SetZeroDatum { .. }
                 | Command::UpdateShot { .. }
+                // A data-table paste that runs past a line's last shot edits
+                // the shots it covers and appends the rest: one user action.
+                | Command::CreateShot { .. }
                 // Reversing a multi-selection is one user action: batching gives
                 // it all-or-nothing rollback and a single undo entry, instead of
                 // N commands that can strand the project half-reversed.

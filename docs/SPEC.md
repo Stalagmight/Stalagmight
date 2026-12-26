@@ -2327,6 +2327,44 @@ copy keep its line breaks (demo finding N-9).
 2. Context menu → Edit, Delete, Mark Reference, etc.
 3. Dialog or inline edit as appropriate
 
+**Pasting past the end of a line (Data workspace).** A paste never changes
+another line than the one it starts on unless the user chooses that. Lines are
+told apart by their id, not by header rows, so the rule holds with headers off,
+in Shots only, past a collapsed or filtered-out line and in a sorted table.
+
+- A paste that fits is written at once. One that would leave the line writes
+  nothing: it is **staged**. The table draws old and new values in place, a
+  fence marks where the line ends (sorted: where the paste leaves it), and a bar
+  names the lines and row counts. Clipboard lines that are blank from there on
+  are ignored.
+- Whole shots pasted among station rows land on the shots. When two of the
+  clipboard's lines with shot readings follow each other directly, it holds no
+  station rows, and a blank or comment-only line in it is a shot without
+  readings. Otherwise such a line is the station row it is in a copy of this
+  table.
+- Three modes, keys `1` `2` `3`: **Fit** writes the rows on the starting line;
+  **Append** also creates a shot per extra row after the line's last one, with
+  the names the stations will get; **Spill** also writes the next rows of the
+  table, and names any line it passes over because its rows are hidden. The
+  stage opens on Fit (on Append when nothing fits), never on Spill.
+- Append needs survey order and every shot of the line from the start of the
+  paste on screen, since an extra row could be the reading of a hidden shot. A
+  value filling a selection across lines cannot append.
+- `Enter` applies the mode as ONE `execute_batch`, so one undo step, creations
+  included (see [undo-redo.md](undo-redo.md)). While a new shot lacks a length,
+  an azimuth or a depth, or a pasted value is refused, it opens the next such
+  cell instead. `Esc`, or Undo, drops the stage and touches no history. A
+  pending cut survives a cancel.
+- While staged, only staged cells can be edited, Replace is off, and the hidden
+  columns the paste writes or a new shot needs are shown. Another paste replaces
+  the stage, or fills the draft rows it starts on. The stage is dropped, with a
+  notice, when the table shows other rows or becomes read-only. It outlives a
+  switch to another mode.
+
+Code: `model/stagedPaste.ts` (rules), `useStagedPaste.ts` (life cycle),
+`gridPasteOverflow.ts` (what the grid hands over), all covered by
+`e2e-playwright/data-paste-overflow.spec.ts`.
+
 ### 7.7 Deleting Data
 
 **Deleting a Shot:**

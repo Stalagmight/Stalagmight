@@ -10,17 +10,33 @@ import { currentProse } from '../../hooks/useProse';
  * the gutter when none is shown), context-menu actions, the header menu, and
  * the selection summary.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { SpreadsheetGrid } from '../common/SpreadsheetGrid';
-import type { CellMarks, GridExtraMenuItem, GridScrollRequest } from '../common/SpreadsheetGrid/types';
+import type { PasteOverflow } from '../common/SpreadsheetGrid/gridPasteOverflow';
+import type { CellMarks, CellEdit, GridColumn, GridExtraMenuItem, GridScrollRequest, GridStaging } from '../common/SpreadsheetGrid/types';
 import { useGridLabels } from '../../hooks/useGridLabels';
 import { useUIStore } from '../../store/uiStore';
 import { useDataWorkspaceStore } from './store';
-import { ROW_ISSUES_KEY, ROW_LINKS_KEY, ROW_NAME_KEY, type DataColumnDef, type DataColumnKey, type DataRow, type DataView, type SearchColKey } from './types';
+import {
+  ROW_ISSUES_KEY,
+  ROW_LINKS_KEY,
+  ROW_NAME_KEY,
+  type DataColumnDef,
+  type DataColumnKey,
+  type DataGridRow,
+  type DataRow,
+  type DataView,
+  type SearchColKey,
+} from './types';
 import type { DataWorkspaceModel } from './useDataWorkspaceModel';
 import type { DataEditing } from './useDataEditing';
+import type { StagedPasteControl } from './useStagedPaste';
+import { stagedCellLook, stagedColumns } from './stagedColumns';
+import { onStagedPasteKey } from './stagedPasteKeys';
+import { stageKey } from './model/stagedPaste';
+import { DraftRowLabel } from './DraftRowLabel';
 import type { DataNav } from './useDataNavigation';
 import type { DataTint } from './useDataTint';
 import { buildGridColumns } from './dataGridColumns';
@@ -47,7 +63,7 @@ export const DATA_GRID_PREFIX = 'data-grid';
  * first row of the other kind that has one. null when there is no entity row.
  */
 export function initialActiveCell(
-  rows: readonly DataRow[],
+  rows: readonly DataGridRow[],
   orderedColumns: readonly Pick<DataColumnDef, 'key' | 'appliesTo'>[],
   hidden: readonly DataColumnKey[],
 ): { row: number; colKey: DataColumnKey | undefined } | null {
@@ -55,7 +71,7 @@ export function initialActiveCell(
   if (first < 0) return null;
   const hiddenSet = new Set(hidden);
   const shown = orderedColumns.filter((c) => !hiddenSet.has(c.key));
-  const pickFor = (kind: DataRow['kind']) => shown.find((c) => c.appliesTo === 'both' || c.appliesTo === kind)?.key;
+  const pickFor = (kind: DataGridRow['kind']) => shown.find((c) => c.appliesTo === 'both' || c.appliesTo === kind)?.key;
   const firstKind = rows[first]!.kind;
   const own = pickFor(firstKind);
   if (own !== undefined) return { row: first, colKey: own };
@@ -63,20 +79,6 @@ export function initialActiveCell(
   const otherCol = other >= 0 ? pickFor(rows[other]!.kind) : undefined;
   if (otherCol !== undefined) return { row: other, colKey: otherCol };
   return { row: first, colKey: shown[0]?.key };
-}
-
-/** FNV-1a over the row keys: changes whenever the rows or their order do. */
-export function rowsVersionOf(rows: readonly DataRow[]): string {
-  let h = 0x811c9dc5;
-  for (const r of rows) {
-    const k = r.key;
-    for (let i = 0; i < k.length; i++) {
-      h ^= k.charCodeAt(i);
-      h = Math.imul(h, 0x01000193);
-    }
-    h ^= 0x7c;
-  }
-  return `${rows.length}:${(h >>> 0).toString(36)}`;
 }
 
 /**
@@ -88,7 +90,7 @@ export function rowsVersionOf(rows: readonly DataRow[]): string {
  */
 export function focusTargetKey(
   rowKey: string,
-  rows: readonly DataRow[],
+  rows: readonly DataGridRow[],
   rowIndexByKey: ReadonlyMap<string, number>,
 ): string | null {
   if (rowIndexByKey.has(rowKey)) return rowKey;
@@ -97,9 +99,23 @@ export function focusTargetKey(
   return rows.find((r) => r.lineId === parsed.lineId)?.key ?? null;
 }
 
+/**
+ * Where the active row goes when the survey lost it, as undoing new shots does:
+ * the nearest row above of its kind and line, so the table stays where the user
+ * was. undefined when there is none. `lastIdx` is where the row stood.
+ */
+export function rowBeforeLost(rowKey: string, lastIdx: number, rows: readonly DataGridRow[]): number | undefined {
+  const lost = parseRowKey(rowKey);
+  for (let i = Math.min(lastIdx, rows.length) - 1; i >= 0; i--) {
+    if (rows[i]!.lineId === lost?.lineId && rows[i]!.kind === lost.kind) return i;
+  }
+  return undefined;
+}
+
 /** A row named in a toast's sentence, with its line. */
-function rowProse(row: DataRow): string {
+function rowProse(row: DataGridRow): string {
   const prose = currentProse();
+  if (row.kind === 'draft') return row.slot === 'shot' ? `${row.from} → ${row.to}` : row.to;
   if (row.kind === 'line') return prose.line(row.lineId);
   if (row.kind === 'shot') return prose.shotAt(row.lineId, row.shotIndex, true);
   return prose.station({ line_id: row.lineId, station_index: row.stationIndex }, true);
@@ -118,12 +134,13 @@ interface Props {
   narrow?: boolean;
   nav: DataNav;
   editing: DataEditing;
+  staged: StagedPasteControl;
   tint: DataTint;
   partners: ReadonlySet<string>;
   onSelectionSummary: (summary: SelectionSummary | null) => void;
 }
 
-export function DataGrid({ model, view, height, narrow, nav, editing, tint, partners, onSelectionSummary }: Props) {
+export function DataGrid({ model, view, height, narrow, nav, editing, staged, tint, partners, onSelectionSummary }: Props) {
   const { t } = useTranslation();
   const { ctx } = model;
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -177,27 +194,36 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     [nav],
   );
 
-  const columns = useMemo(
-    () =>
-      buildGridColumns(model.columns, {
-        t,
-        ctx,
-        view,
-        onCycleKind: editing.cycleKind,
-        onOpenCredit: editing.openCreditEditor,
-      }),
-    [model.columns, t, ctx, view, editing.cycleKind, editing.openCreditEditor],
-  );
+  const { stage, revealed: stageRevealed, canType } = staged;
+  const columns = useMemo(() => {
+    const own = buildGridColumns(model.columns, {
+      t,
+      ctx,
+      view,
+      stageRevealed,
+      inert: stage !== null,
+      onCycleKind: editing.cycleKind,
+      onOpenCredit: editing.openCreditEditor,
+    });
+    // The rows are the view's own (never a draft) without a stage.
+    return stage ? stagedColumns(own, model.columnByKey, stage, ctx, t, canType) : (own as GridColumn<DataGridRow>[]);
+  }, [model.columns, model.columnByKey, t, ctx, view, stageRevealed, stage, canType, editing.cycleKind, editing.openCreditEditor]);
 
   const gridHidden = useMemo(
-    () => hiddenColumns.filter((k) => !view.revealedColumns.has(k)),
-    [hiddenColumns, view.revealedColumns],
+    () => hiddenColumns.filter((k) => !view.revealedColumns.has(k) && !stageRevealed.includes(k)),
+    [hiddenColumns, view.revealedColumns, stageRevealed],
   );
 
-  const rail = useMemo(() => buildRail(view.rows, ctx, view.surveyOrder), [view.rows, view.surveyOrder, ctx]);
-  const viewRows = view.rows;
+  const viewRows: readonly DataGridRow[] = stage?.rows ?? view.rows;
+  const inserted = stage?.inserted ?? null;
+  const viewRail = useMemo(() => buildRail(view.rows, ctx, view.surveyOrder), [view.rows, view.surveyOrder, ctx]);
+  // The rail runs through the survey's rows only.
+  const rail = useMemo(() => {
+    if (!viewRail || !inserted) return viewRail;
+    const { at, count } = inserted;
+    return [...viewRail.slice(0, at), ...new Array<null>(count).fill(null), ...viewRail.slice(at)];
+  }, [viewRail, inserted]);
   const rowIndexByKey = useMemo(() => new Map(viewRows.map((r, i) => [r.key, i])), [viewRows]);
-  const rowsVersion = useMemo(() => rowsVersionOf(view.rows), [view.rows]);
   const collapsed = useMemo(() => new Set(collapsedLines), [collapsedLines]);
   const navRevealed = useMemo(() => new Set(revealRowKeys), [revealRowKeys]);
 
@@ -241,8 +267,12 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       }
       handledFocusNonce = focusRequest.nonce;
       const colKey = focusRequest.colKey ?? lastActive.current?.colKey;
-      lastActive.current = { key: targetKey, idx, colKey: colKey ?? '' };
-      setActiveRowKey(targetKey);
+      // A draft is no row of the survey: the last one stays the active row, for
+      // the map, "Open in Survey" and the rebuilds below.
+      if (model.rowByKey.has(targetKey)) {
+        lastActive.current = { key: targetKey, idx, colKey: colKey ?? '' };
+        setActiveRowKey(targetKey);
+      }
       setScrollReq({
         row: idx,
         ...(colKey ? { colKey } : {}),
@@ -251,13 +281,18 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         // focus; anything else uses the grid's default (focus only when the grid
         // or the body already has it).
         ...(focusRequest.takeFocus === false ? { focus: false } : focusRequest.takeFocus ? { focus: true } : {}),
+        ...(focusRequest.edit ? { edit: true } : {}),
         nonce: ++scrollNonce,
       });
       return;
     }
     // Keep the active row across rebuilds (filters, sort, data refresh) by key.
-    const key = useDataWorkspaceStore.getState().activeRowKey;
-    const idx = key ? rowIndexByKey.get(key) : undefined;
+    let key = useDataWorkspaceStore.getState().activeRowKey;
+    let idx = key ? rowIndexByKey.get(key) : undefined;
+    if (key && idx === undefined && lastActive.current?.key === key && !model.rowByKey.has(key)) {
+      idx = rowBeforeLost(key, lastActive.current.idx, viewRows);
+      if (idx !== undefined) setActiveRowKey((key = viewRows[idx]!.key));
+    }
     const active = idx === undefined ? undefined : viewRows[idx];
     const appliesTo = sort && model.columnByKey.get(sort.colKey)?.appliesTo;
     // A station has no length, for example. Following it on a new length sort
@@ -294,17 +329,17 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
 
   const onActiveCellChange = useCallback(
     (rowIndex: number, colKey: string) => {
-      const row = view.rows[rowIndex];
-      if (!row) return;
+      const row = viewRows[rowIndex];
+      if (!row || row.kind === 'draft') return;
       lastActive.current = { key: row.key, idx: rowIndex, colKey };
       setActiveRowKey(row.key);
     },
-    [view.rows, setActiveRowKey],
+    [viewRows, setActiveRowKey],
   );
 
   // ── Find highlights ────────────────────────────────────────────────────
   const cellMarks = useCallback(
-    (row: DataRow, _i: number, colKey: string): CellMarks | undefined => {
+    (row: DataGridRow, _i: number, colKey: string): CellMarks | undefined => {
       const ids = view.matchIndex.get(row.key)?.get(colKey as SearchColKey);
       if (!ids || ids.length === 0) return undefined;
       const ranges = ids.map((i) => [view.matches[i]!.start, view.matches[i]!.end] as const);
@@ -316,8 +351,8 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
 
   // ── Row look ───────────────────────────────────────────────────────────
   const rowStyle = useCallback(
-    (row: DataRow): CSSProperties | undefined => {
-      const color = tint.colorOf(row);
+    (row: DataGridRow): CSSProperties | undefined => {
+      const color = row.kind === 'draft' ? null : tint.colorOf(row);
       return color ? ({ '--sg-row-tint': color } as CSSProperties) : undefined;
     },
     [tint],
@@ -327,8 +362,9 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     [navRevealed, view.revealedRowKeys],
   );
   const rowClassName = useCallback(
-    (row: DataRow) => {
+    (row: DataGridRow) => {
       let cls = `dw-row dw-row-${row.kind}`;
+      if (row.kind === 'draft') return cls;
       if (partners.has(row.key)) cls += ' dw-row-partner';
       if (revealReason(row)) cls += ' dw-row-revealed';
       return cls;
@@ -341,7 +377,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     [model.columns, columnOrder, gridHidden],
   );
   const spanCells = useCallback(
-    (row: DataRow, i: number) => {
+    (row: DataGridRow, i: number) => {
       if (row.kind !== 'station' || !shotSpan) return undefined;
       const items = stationLinkItems(ctx, row);
       if (items.length === 0) return undefined;
@@ -362,7 +398,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     [view.surveyOrder, showLineHeaders, viewRows],
   );
   const rowLabel = useCallback(
-    (row: DataRow, i: number) => (
+    (row: DataGridRow, i: number) => row.kind === 'draft' ? <DraftRowLabel row={row} /> : (
       <DataRowLabel
         row={row}
         ctx={ctx}
@@ -394,7 +430,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     [view.surveyOrder, viewRows, ctx],
   );
   const groupRowContent = useCallback(
-    (row: DataRow) =>
+    (row: DataGridRow) =>
       row.kind === 'line' ? (
         <DataLineHeader
           lineId={row.lineId}
@@ -410,12 +446,12 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
   // ── Map hover <-> row hover ──────────────────────────────────────────────
   const onRowHover = useCallback(
     (rowIndex: number | null) => {
-      const row = rowIndex === null ? undefined : view.rows[rowIndex];
+      const row = rowIndex === null ? undefined : viewRows[rowIndex];
       const ui = useUIStore.getState();
       ui.setHoveredShot(row?.kind === 'shot' ? { lineId: row.lineId, shotId: row.shotId } : null);
       ui.setHoveredStation(row?.kind === 'station' ? { line_id: row.lineId, station_index: row.stationIndex } : null);
     },
-    [view.rows],
+    [viewRows],
   );
   useEffect(
     () => () => {
@@ -464,11 +500,16 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
 
   // ── Selection summary ─────────────────────────────────────────────────
   const selRef = useRef<GridSelectionInfo | null>(null);
+  const { active: stageActive } = staged;
+  const staging = stage !== null;
   const onSelectionChange = useCallback(
     (sel: GridSelectionInfo) => {
       selRef.current = sel;
+      const activeRow = viewRows[sel.activeRow];
+      stageActive.current = activeRow ? { rowKey: activeRow.key, colKey: sel.activeColKey } : null;
       const cells = sel.rows * sel.cols;
-      if (cells <= 1) {
+      // Staged values are not data yet: nothing to sum.
+      if (cells <= 1 || staging) {
         onSelectionSummary(null);
         return;
       }
@@ -479,18 +520,24 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         onSelectionSummary(summarizeSelection(view.rows, rect, model.columnByKey, ctx, cells));
       });
     },
-    [onSelectionSummary, view.rows, model.columnByKey, ctx],
+    [onSelectionSummary, view.rows, viewRows, stageActive, staging, model.columnByKey, ctx],
   );
 
+  const { hold } = staged;
   const recordPolicy = useMemo(() => {
     const warn = (message: string) => useUIStore.getState().showToast(message, 'data-record-warning', 'warning');
     return {
-      group: (row: DataRow) => row.lineId,
-      overflow: (row: DataRow, count: number) => warn(t(count ? 'dataWorkspace.overflow' : 'dataWorkspace.tooWide', {
-        line: currentProse().line(row.lineId), count,
-      })),
-      required: () => warn(t('dataWorkspace.required')),
-      invalid: (row: DataRow, key: string, reason: string | null, locked: boolean) => {
+      group: (row: DataGridRow) => row.lineId,
+      overflow: (paste: PasteOverflow) => {
+        if (viewRows[paste.startRow]?.kind === 'draft') warn(t('dataWorkspace.staged.draftOverflow'));
+        else hold(paste);
+      },
+      tooWide: () => warn(t('dataWorkspace.tooWide')),
+      // A reading taken out of a new shot is only missing again.
+      required: () => {
+        if (!staging) warn(t('dataWorkspace.required'));
+      },
+      invalid: (row: DataGridRow, key: string, reason: string | null, locked: boolean) => {
         warn(t('dataWorkspace.rejected', {
           row: t(`dataWorkspace.rejectedRow.${row.kind}`, { name: rowProse(row) }),
           column: t(`dataWorkspace.headers.${key}`),
@@ -498,17 +545,57 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         }));
       },
     };
-  }, [t]);
+  }, [t, viewRows, hold, staging]);
+
+  // ── A staged paste ──────────────────────────────────────────────────────
+  const { paste, cancel, proceed, advance, type } = staged;
+  const gridStaging = useMemo<GridStaging<DataGridRow> | null>(
+    () =>
+      stage && paste
+        ? {
+            cell: (row, _i, colKey) => stagedCellLook(stage.cells.get(stageKey(row.key, colKey)), t),
+            fenceAfterRow: stage.fenceAfterRow,
+            inserted: stage.inserted,
+            reveal: { row: stage.revealRow, nonce: paste.nonce },
+            release: cancel,
+            enter: ({ row, colKey }, corrected) => {
+              const next = corrected ? advance({ rowKey: viewRows[row]!.key, colKey }) : proceed();
+              const at = next ? rowIndexByKey.get(next.rowKey) : undefined;
+              return next && at !== undefined ? { row: at, colKey: next.colKey } : null;
+            },
+          }
+        : null,
+    [stage, paste, t, cancel, proceed, advance, viewRows, rowIndexByKey],
+  );
+  const typeStaged = useCallback(
+    (edits: readonly CellEdit[]) =>
+      type(
+        edits.flatMap(({ row, colKey, value }) => {
+          const target = viewRows[row];
+          return target ? [{ rowKey: target.key, colKey: colKey as DataColumnKey, value }] : [];
+        }),
+      ),
+    [type, viewRows],
+  );
+  const onKeyDownCapture = (event: KeyboardEvent<HTMLElement>) => {
+    editing.onKeyDownCapture(event);
+    if (staging && !event.isPropagationStopped()) {
+      onStagedPasteKey(event, staged, viewRows[rowIndexByKey.get(stageActive.current?.rowKey ?? '') ?? -1]);
+    }
+  };
 
   return (
-    <div ref={containerRef} className="h-full w-full" onKeyDownCapture={editing.onKeyDownCapture}>
+    <div ref={containerRef} className="h-full w-full" onKeyDownCapture={onKeyDownCapture}>
       {editing.creditEditor}
-      <SpreadsheetGrid<DataRow>
+      <SpreadsheetGrid<DataGridRow>
         columns={columns}
-        rows={view.rows}
+        rows={viewRows as DataGridRow[]}
+        staging={gridStaging}
         rowKey={(r) => r.key}
-        rowTestId={dataRowTestId}
-        cellTestId={(r, _i, colKey) => (isEntityRow(r) ? dataCellTestId(r, colKey) : undefined)}
+        rowTestId={(r) => (r.kind === 'draft' ? undefined : dataRowTestId(r))}
+        cellTestId={(r, _i, colKey) =>
+          r.kind === 'draft' ? `data-draft-cell-${r.slot}-${r.step}-${colKey}` : isEntityRow(r) ? dataCellTestId(r, colKey) : undefined
+        }
         testIdPrefix={DATA_GRID_PREFIX}
         locale={ctx.locale}
         height={height}
@@ -530,8 +617,9 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
           ui.openDialog(dialog, data);
           return false;
         }}
-        onEdit={editing.onEdit}
-        onBatchEdit={editing.onBatchEdit}
+        onEdit={staging ? (row, colKey, value) => typeStaged([{ row, colKey, value }]) : editing.onEdit}
+        onBatchEdit={staging ? typeStaged : editing.onBatchEdit}
+        onClearMissing={staging ? (row, colKey) => typeStaged([{ row, colKey, value: undefined }]) : undefined}
         recordPolicy={recordPolicy}
         onPasteReport={editing.onPasteReport}
         onActiveCellChange={onActiveCellChange}
@@ -553,7 +641,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         cellMarks={cellMarks}
         rowStyle={rowStyle}
         rowClassName={rowClassName}
-        rowsVersion={rowsVersion}
+        rowsVersion={staged.viewVersion}
         groupRowContent={groupRowContent}
         spanCells={spanCells}
         groupContentStart="gutter"

@@ -13,6 +13,7 @@ import { isEditRefusalError } from '../../utils/editErrors';
 import { normalizeShortcut, parseKeyEvent } from '../../utils/shortcuts';
 import { defaultConfig } from '../../types/config';
 import { DisabledReason } from '../common/DisabledReason';
+import { takeBackStagedPaste } from '../DataWorkspace/takeBackStagedPaste';
 import { BackendProse } from '../common/Prose';
 import { formatDate, formatRelativeTime, formatNumber } from '../../i18n/format';
 import type { CommandResult, UndoHistoryItem, PreviewData } from '../../types/commands';
@@ -995,6 +996,10 @@ export default function UndoHistoryDropdown({
       void fetchStack().then((stack) => {
         if (hoverTokenRef.current === token && !disabledRef.current && stack.length > 0) setIsOpen(true);
       });
+      return;
+    }
+    if (mode === 'undo' && takeBackStagedPaste()) {
+      hardClose();
       return;
     }
     if (isOpenRef.current) {

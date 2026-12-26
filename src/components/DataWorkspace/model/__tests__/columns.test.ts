@@ -148,7 +148,7 @@ describe('buildColumnDefs', () => {
     const tilted = row('sh:1:103'); // legs 2 and 4
     expect(validationError('inclination', 89.5, tilted, ctx)).toBe('dataTable.validation.pitchRange');
     expect(validationError('inclination', 80, tilted, ctx)).toBeNull();
-    expect(coerceCell('inclination', '', tilted, ctx)).toBeNull();
+    expect(coerceCell('inclination', '', ctx)).toBeNull();
   });
 
   it('accepts the kind spellings of the DataTable', () => {

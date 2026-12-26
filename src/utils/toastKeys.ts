@@ -70,6 +70,8 @@ export const TOAST_KEYS = {
   /** Paste outcome on the Plan-mode Segments/Cylinders grids (#590). */
   PLAN_SEGMENTS_PASTE: 'plan-segments-paste',
   PLAN_CYLINDERS_PASTE: 'plan-cylinders-paste',
+  /** A paste the Data workspace holds back (it runs past its line), or refused. */
+  DATA_STAGED_PASTE: 'data-staged-paste',
   /** Find / replace outcome in the Data workspace (replace one / replace all). */
   DATA_WORKSPACE_REPLACE: 'data-workspace-replace',
   /**

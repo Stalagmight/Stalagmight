@@ -42,6 +42,8 @@ const CREDIT_FIELD: Partial<Record<DataColumnKey, CreditColumnKey>> = {
 export interface DataEditing {
   onEdit: (rowIndex: number, colKey: string, value: unknown) => void | typeof EDIT_HELD;
   onBatchEdit: (edits: CellEdit[]) => void;
+  /** Tell the user which edits of a plan were dropped, and why. */
+  reportSkipped: (plan: DataEditPlan) => void;
   onPasteReport: (info: { written: number; clipped: number; skipped: number }) => void;
   cycleKind: (row: ShotRow, dir: 1 | -1) => void;
   openCreditEditor: (row: DataRow, colKey: DataColumnKey, seed: string) => void;
@@ -189,5 +191,5 @@ export function useDataEditing(model: DataModel | null, view: DataView | null): 
       />
     ) : null;
 
-  return { onEdit, onBatchEdit, onPasteReport: pasteReport, cycleKind, openCreditEditor, creditEditor, onKeyDownCapture };
+  return { onEdit, onBatchEdit, reportSkipped, onPasteReport: pasteReport, cycleKind, openCreditEditor, creditEditor, onKeyDownCapture };
 }

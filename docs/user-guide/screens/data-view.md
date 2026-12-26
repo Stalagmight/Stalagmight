@@ -20,10 +20,42 @@ To remove a shot, select its row label and press **Delete**. Review the
 confirmation before committing. Removing the only shot removes the line.
 Press **Delete** on a cell to clear an optional field. Required readings stay visible.
 
-Paste one line at a time. When pasting lengths, the table skips station rows.
-If the paste would extend beyond the line or a reading is invalid, nothing
-is pasted. Correct the source values and paste again.
+Paste readings from a spreadsheet at the first cell they belong to. Station
+rows are passed over: lengths, or whole shots with their comments, land on
+consecutive shots. A paste that fits on its line is written at once. If a
+reading in it is invalid, nothing is pasted. Correct the source values and
+paste again.
 Small positive lengths that would round to zero show extra digits.
+
+### When a paste is longer than its line
+
+If a paste has more rows than are left on the line, nothing is written yet. The
+table shows what would change, the old value struck through beside the new one,
+with a line under the last row that belongs to the line. A bar above the table
+says how many rows do not fit. Choose where they go:
+
+| Key | Choice | What happens |
+|-----|--------|--------------|
+| **1** | **Fit** | Only the rows that fit are written. The rest are left out. |
+| **2** | **Append shots** | The rest become new shots at the end of the line, shown as draft rows. |
+| **3** | **Spill** | The rest replace readings on the next rows of the table, on other lines. The bar names those lines and how many rows change on each. |
+
+Then press **Enter** to apply, or **Esc** to cancel. A cancelled paste changes
+nothing. An applied one is a single step for **Undo**.
+
+- A new shot needs a length, an azimuth and both depths. Cells still missing
+  one say **req**. **Enter** goes to the next one: type the reading and press
+  **Enter** again. You can also paste a block of readings into the draft rows.
+- To correct any other pasted value first, press **F2** on it or double-click it.
+- Did the paste start on the wrong row? Click the right cell and paste again.
+  That replaces the paste that is waiting.
+- **Append shots** needs the survey order and all shots of the line from that row
+  on, so it is not available in a sorted table or when a filter hides some.
+- **Undo** while a paste is waiting takes back the paste, not your last edit.
+- **Replace** waits until the paste is applied or cancelled.
+- Columns the paste writes into are shown while it waits, also ones you hid.
+- Sorting, filtering or collapsing lines drops a waiting paste, because it was
+  placed on the rows you saw. Switching to Survey and back keeps it.
 
 Station names must contain text. When you edit a station shown from another
 line or a loop end, Data asks which station to change. Applying the edit

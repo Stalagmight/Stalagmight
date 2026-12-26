@@ -577,9 +577,10 @@ pub struct CommandResult {
     ///   batch reversed an even number of times, because such a batch leaves the
     ///   numbering exactly as it found it and there is nothing to mirror. At most
     ///   one entry per line, and `shot_count` is unambiguous because a batch
-    ///   cannot change a SURVIVING line's shot count (`is_batch_allowed` admits
-    ///   no shot create/delete; the `DeleteLine` it does admit removes the whole
-    ///   line, which is then dropped from this report entirely).
+    ///   cannot change the shot count of a SURVIVING line it reverses
+    ///   (`is_batch_allowed` admits no shot delete, a batch that reverses a line
+    ///   and creates shots on it is refused, and the `DeleteLine` it admits
+    ///   removes the whole line, which is then dropped from this report).
     /// * From `undo_to` / `redo_to`, this is an ORDERED PER-STEP LOG: one entry
     ///   per reversing step, in the order the steps ran, repeats intact. It is
     ///   deliberately NOT parity-reduced, because `shot_count` can differ between
@@ -1051,8 +1052,9 @@ impl Command {
     ///
     /// Parity is associative and commutative, so reducing sub-lists and then the
     /// concatenation gives the same answer as reducing once - nested batches are
-    /// safe. Within a batch a SURVIVING line's shot count `N` cannot change
-    /// (`is_batch_allowed` admits no `CreateShot`/`DeleteShot`; `merge_stations`
+    /// safe. Within a batch the shot count `N` of a SURVIVING line it reverses
+    /// cannot change (`is_batch_allowed` admits no `DeleteShot`, a `CreateShot`
+    /// on a line the same batch reverses is refused; `merge_stations`
     /// only records relations and `move_segment` only offsets; the `DeleteLine`
     /// it admits takes the whole line, and `settle_reversed_lines` drops a
     /// line that is gone), so a line reversed
