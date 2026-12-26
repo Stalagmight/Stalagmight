@@ -349,6 +349,38 @@ the **user** visibility flags, not by layer visibility - the renderer hiding
 things must never make the survey non-interactive, but a user "hide stations"
 toggle must.
 
+## Camera moves
+
+Every move the app makes on its own (fit all, fit a line, centre a station or shot,
+reveal the row Data is on) goes through `CameraFraming.frame`
+(`src/components/Map/cameraFraming.ts`), because a bare `easeTo` can miss.
+MapLibre aims an ease at the pixel that is the centre when the ease starts, and
+learns of a new container size later, from a ResizeObserver throttled to 50 ms. A
+move started as a pane opens would end on the centre of the old size.
+
+`frame(duration, move)` does three things:
+
+1. Calls `map.resize()` when the canvas and the container differ, then runs `move`.
+2. Runs `move` again, with the time it has left, each time the map is resized under
+   it. A dock can still be sliding: in a 1024 px window, opening Data's map pane
+   closes Sections, and the pane grows from 360 to 480 px during the move.
+3. Holds the result until the user presses a key or a button, or another move takes
+   the camera. Layout that settles after the move has ended, on a slow machine, is
+   still part of the action that asked for it. There is no timer to tune.
+
+So `move` can run several times. Read the live camera (the current zoom, say) before
+`frame`, and the container size inside `move`.
+
+Any other resize goes through `shiftToKeep`, in Data only: a selection that was on
+the map stays on it. The map pans just far enough, keeping `EDGE_ROOM_PX` for the
+ring and label, and a line that was wholly on the map and no longer fits is fitted
+again. A selection the user had already panned away from is left alone.
+
+`e2e-playwright/data-map-pane-framing.spec.ts` projects the target after the layout
+and the camera are at rest, in both window sizes and with Sections pinned and closed.
+The selection and the pane header are right even when the target is off the map, so
+asserting those proves nothing here.
+
 ## When it fails
 
 There is nothing behind these layers, so failure has to be surfaced rather than
@@ -552,6 +584,7 @@ the Zustand write.
 | Hover / selection emphasis stuck or missing | `controller.refreshHighlight` and the highlight flag in `tessellate.ts` |
 | Originals still visible under a drag preview | `controller.setDragHide` and `CustomRenderExclusion` |
 | A line missing from the map, or a hidden Section still drawn | `store/sectionVisibility.ts` (hidden Sections minus the selected lines), `customRender/visibilityMask.ts` (`a_hide` range sub-uploads), and `geometryIndex.ts` (`hiddenLines` mask) |
+| A target ends off the centre, or off the map | the move does not go through `CameraFraming.frame`, or it reads the container size outside the move |
 | Click or hover misses a feature | `hitProbe.ts` padding, then `geometryIndex.linesIntersectingBox`, then the camera snapshot key |
 | Labels missing entirely | font readiness in `labelController` (the `label-font-unavailable` path) |
 | Labels vanish or flash while zooming | `labelReveal.ts` / `labelDecimation.ts` |
