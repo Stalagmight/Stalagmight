@@ -6,6 +6,7 @@ import { CommitNumberInput, openExternal } from './ProviderFields';
 import { invokeIpc } from '../../../utils/ipc';
 import { formatNumber } from '../../../i18n/format';
 import { formatCacheBytes } from '../../../utils/formatCacheBytes';
+import { formatTileLifetime } from '../../../utils/formatTileLifetime';
 import { providerCacheDays } from '../../../utils/mapProviders';
 import type { CacheStats } from '../../../types/cache';
 import type { CustomTileProviderConfig } from '../../../types/tile';
@@ -14,22 +15,35 @@ import type { CustomTileProviderConfig } from '../../../types/tile';
 interface HeldTiles {
   tiles: number;
   bytes: number;
+  /**
+   * How long the provider let its newest tile stay, in seconds: for a
+   * header-bound provider, how long a tile fetched now stays. `null` when
+   * nothing is held or that tile's response set no expiry.
+   */
+  lifetimeSecs: number | null;
 }
 
 /**
  * Sum the cache namespaces that belong to `providerId`: a built-in provider's
- * own name, or a custom one's `<id>@<revision>` namespaces.
+ * own name, or a custom one's `<id>@<revision>` namespaces. The lifetime is
+ * the newest tile's across them.
  */
 export function heldBy(stats: CacheStats, providerId: string): HeldTiles {
   let tiles = 0;
   let bytes = 0;
+  let newest = -Infinity;
+  let lifetimeSecs: number | null = null;
   for (const [namespace, held] of Object.entries(stats.providers)) {
     if (namespace === providerId || namespace.startsWith(`${providerId}@`)) {
       tiles += Number(held.tiles);
       bytes += Number(held.bytes);
+      if (held.newest_fetched_at > newest) {
+        newest = held.newest_fetched_at;
+        lifetimeSecs = held.newest_lifetime_secs ?? null;
+      }
     }
   }
-  return { tiles, bytes };
+  return { tiles, bytes, lifetimeSecs };
 }
 
 export interface ProviderCacheProps {
@@ -129,6 +143,17 @@ export function ProviderCache({
       : t('settings.map.providers.cache.presetDays', { service, days: limit.days });
   })();
 
+  // A header-bound provider's tiles stay as long as each response says, which
+  // the policy can only describe. What its newest tile was given says how long
+  // that is now: Esri gives a day, far less than the days a preset offers.
+  const lifetime = (() => {
+    if (!limit?.headerBound || !held || held.tiles === 0 || held.lifetimeSecs === null) return null;
+    const duration = formatTileLifetime(held.lifetimeSecs);
+    const days = entry ? providerCacheDays(entry, limit, globalDays) : null;
+    return days !== null && held.lifetimeSecs > days * 86_400
+      ? t('settings.map.providers.cache.lifetimeCapped', { service, duration })
+      : t('settings.map.providers.cache.lifetime', { service, duration });
+  })();
 
   return (
     <div className="space-y-2 rounded border border-border p-3" data-testid="map-provider-cache">
@@ -158,6 +183,11 @@ export function ProviderCache({
           <p className="text-xs text-text-secondary" data-testid="map-provider-cache-policy">
             {policy} {termsLink}
           </p>
+          {lifetime && (
+            <p className="text-xs text-text-primary" data-testid="map-provider-cache-lifetime">
+              {lifetime}
+            </p>
+          )}
           {entry && onChange && limit && (
             <div className="flex items-center gap-2 text-sm">
               <label htmlFor={daysId} className="text-text-primary">

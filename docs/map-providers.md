@@ -116,8 +116,8 @@ On top of that each service has a limit (`ImageryService::cache_limit`):
 | Service | Limit | Why |
 |---------|-------|-----|
 | Mapbox | `Days(30)`: kept up to 30 days, revalidated after `max-age` (12 h), and served stale while offline | Product Terms cl. 2.8.1: up to 30 days on the end user's device |
-| TomTom | `Headers`: kept only while the response's `max-age` lasts, then deleted | Terms cl. 11.4: cached only where the headers allow, never past their maximum age |
-| Esri | `Headers`, as TomTom | the terms set no number of days and rule out offline or bulk storage, so the preset keeps to the headers, conservatively |
+| TomTom | `Headers`: kept only while the response's `max-age` lasts (90 days, checked 2026-12-26), then deleted | Terms cl. 11.4: cached only where the headers allow, never past their maximum age; "Results" include map tiles |
+| Esri | `Headers`, as TomTom (`max-age` 1 day, checked 2026-12-26) | the terms set no number of days and rule out offline or bulk storage, so the preset keeps to the headers, conservatively |
 | Custom endpoint | up to 365 days | the user knows their own terms |
 
 `Headers` is the cache's *header-bound* mode
@@ -146,7 +146,11 @@ header but `Authorization` and `Cookie` to wherever a redirect points, so a
 Retention is applied when the cache opens and again on every settings save or
 reload (`AppState::refresh_tile_retention`), so a change takes effect at once.
 Each provider's panel shows what it holds (`get_cache_stats`, summing `<id>`
-and `<id>@<revision>`) with its own Clear.
+and `<id>@<revision>`) with its own Clear. For a header-bound provider it also
+says how long the provider lets each tile stay right now: the lifetime
+(`expires_at - fetched_at`) of its newest stored tile, rounded down ("Right now
+Esri lets each tile stay 1 day"), and that the days setting decides when it is
+sooner. Nothing is said until a tile is stored, since only a response tells.
 
 ## User-defined providers
 

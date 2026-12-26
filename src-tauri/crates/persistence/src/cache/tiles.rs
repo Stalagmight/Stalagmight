@@ -340,6 +340,21 @@ pub struct CacheStats {
     pub provider_count: u64,
 }
 
+/// What one `tiles.provider` namespace holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderTileStats {
+    /// Tiles stored under the namespace.
+    pub tiles: u64,
+    /// Their total size in bytes.
+    pub bytes: u64,
+    /// When its newest tile was fetched (Unix seconds).
+    pub newest_fetched_at: i64,
+    /// How long its newest tile's response let it be kept (`expires_at -
+    /// fetched_at`), or `None` when that response set no expiry. For a
+    /// header-bound provider this is how long the provider lets a tile stay.
+    pub newest_lifetime_secs: Option<i64>,
+}
+
 /// The provider id of a `tiles.provider` value: the part before `@`, which a
 /// custom provider's stored revision (`<id>@<revision>`) carries and a built-in
 /// name does not. What a per-provider TTL override is keyed by.
@@ -532,7 +547,7 @@ impl TileCache {
     /// Replace the set of providers whose tiles may be kept only while their
     /// response's `max-age` lasts (see the `header_bound` field).
     pub fn set_header_bound_providers(&mut self, providers: &HashSet<String>) {
-        self.header_bound = providers.clone();
+        self.header_bound.clone_from(providers);
     }
 
     /// `true` when `provider`'s tiles leave the cache at their `max-age`.
@@ -544,7 +559,7 @@ impl TileCache {
     /// Replace the set of providers whose tiles are not cached (see the
     /// `uncached` field).
     pub fn set_uncached_providers(&mut self, providers: &HashSet<String>) {
-        self.uncached = providers.clone();
+        self.uncached.clone_from(providers);
     }
 
     /// `true` when `provider`'s tiles may not be stored.
@@ -1261,15 +1276,17 @@ impl TileCache {
         }
     }
 
-    /// Get per-provider statistics.
-    ///
-    /// Returns a map of provider name to (tile_count, total_bytes).
-    pub fn get_provider_stats(&self) -> HashMap<String, (u64, u64)> {
+    /// Get per-provider statistics, keyed by `tiles.provider` namespace.
+    pub fn get_provider_stats(&self) -> HashMap<String, ProviderTileStats> {
         let mut result = HashMap::new();
 
         let query_result: Result<(), rusqlite::Error> = (|| {
+            // The bare `expires_at - fetched_at` comes from the row that holds
+            // `MAX(fetched_at)`: SQLite takes a bare column from the min/max row
+            // when the query has exactly one min() or max() aggregate.
             let mut stmt = self.conn.prepare(
-                "SELECT provider, COUNT(*), COALESCE(SUM(size_bytes), 0) FROM tiles GROUP BY provider",
+                "SELECT provider, COUNT(*), COALESCE(SUM(size_bytes), 0), MAX(fetched_at), \
+                 expires_at - fetched_at FROM tiles GROUP BY provider",
             )?;
             let mut rows = stmt.query([])?;
 
@@ -1277,7 +1294,15 @@ impl TileCache {
                 let provider: String = row.get(0)?;
                 let count: i64 = row.get(1)?;
                 let bytes: i64 = row.get(2)?;
-                result.insert(provider, (count as u64, bytes as u64));
+                result.insert(
+                    provider,
+                    ProviderTileStats {
+                        tiles: count as u64,
+                        bytes: bytes as u64,
+                        newest_fetched_at: row.get(3)?,
+                        newest_lifetime_secs: row.get(4)?,
+                    },
+                );
             }
             Ok(())
         })();
@@ -2053,13 +2078,69 @@ mod tests {
 
         // ESRI: 2 tiles, 300 bytes
         let esri = provider_stats.get("esri").unwrap();
-        assert_eq!(esri.0, 2, "ESRI should have 2 tiles");
-        assert_eq!(esri.1, 300, "ESRI should have 300 bytes");
+        assert_eq!(esri.tiles, 2, "ESRI should have 2 tiles");
+        assert_eq!(esri.bytes, 300, "ESRI should have 300 bytes");
 
         // OSM: 1 tile, 150 bytes
         let osm = provider_stats.get("osm").unwrap();
-        assert_eq!(osm.0, 1, "OSM should have 1 tile");
-        assert_eq!(osm.1, 150, "OSM should have 150 bytes");
+        assert_eq!(osm.tiles, 1, "OSM should have 1 tile");
+        assert_eq!(osm.bytes, 150, "OSM should have 150 bytes");
+    }
+
+    /// The lifetime reported is the newest tile's, whatever older tiles were
+    /// granted: what the provider says now is what a tile fetched now gets.
+    #[test]
+    fn provider_stats_report_the_newest_tiles_lifetime() {
+        let mut cache = TileCache::in_memory(100, 30).unwrap();
+        let tile = make_tile_data(100);
+        let day = parse_cache_control("max-age=86400");
+        let quarter = parse_cache_control("private,max-age=7776000");
+        cache
+            .put("tomtom", 1, 0, 0, &tile, "image/jpeg", quarter, None)
+            .unwrap();
+        cache
+            .put("tomtom", 1, 0, 1, &tile, "image/jpeg", day, None)
+            .unwrap();
+        cache
+            .put("tomtom", 1, 0, 2, &tile, "image/jpeg", quarter, None)
+            .unwrap();
+        let now = TileCache::now();
+        // fetched_at moves with expires_at, so each row keeps its own lifetime.
+        for (x, age) in [(0, 300), (1, 100), (2, 200)] {
+            cache
+                .conn
+                .execute(
+                    "UPDATE tiles SET fetched_at = fetched_at - ?1, expires_at = expires_at - ?1 \
+                     WHERE provider = 'tomtom' AND x = ?2",
+                    params![age, x],
+                )
+                .unwrap();
+        }
+
+        let stats = cache.get_provider_stats();
+        let tomtom = stats.get("tomtom").unwrap();
+        assert_eq!(tomtom.tiles, 3);
+        assert_eq!(
+            tomtom.newest_lifetime_secs,
+            Some(86_400),
+            "x=1 is the newest tile"
+        );
+        assert!((now - 101..=now - 99).contains(&tomtom.newest_fetched_at));
+    }
+
+    #[test]
+    fn provider_stats_report_no_lifetime_for_a_tile_without_an_expiry() {
+        let mut cache = TileCache::in_memory(100, 30).unwrap();
+        cache
+            .put_granted("osm", 1, 0, 0, &make_tile_data(10), "image/png")
+            .unwrap();
+        cache
+            .conn
+            .execute("UPDATE tiles SET expires_at = NULL", [])
+            .unwrap();
+
+        let stats = cache.get_provider_stats();
+        assert_eq!(stats.get("osm").unwrap().newest_lifetime_secs, None);
     }
 
     // === Test 20: get_provider_stats returns empty for empty cache ===

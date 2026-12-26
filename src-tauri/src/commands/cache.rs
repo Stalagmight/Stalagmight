@@ -18,6 +18,13 @@ pub struct ProviderStats {
     pub tiles: u64,
     /// Total size in bytes for this provider
     pub bytes: u64,
+    /// When its newest tile was fetched (Unix seconds)
+    #[ts(type = "number")]
+    pub newest_fetched_at: i64,
+    /// How long its newest tile's response let it be kept, in seconds; `null`
+    /// when that response set no expiry
+    #[ts(type = "number | null")]
+    pub newest_lifetime_secs: Option<i64>,
 }
 
 /// Cache statistics returned by the get_cache_stats command.
@@ -65,8 +72,8 @@ pub(crate) fn get_cache_stats_impl(state: &AppState) -> Result<CacheStats, Strin
     // Derive totals from provider map to ensure internal consistency
     let (total_tiles, total_bytes) = provider_stats
         .values()
-        .fold((0u64, 0u64), |(tiles, bytes), (t, b)| {
-            (tiles + t, bytes + b)
+        .fold((0u64, 0u64), |(tiles, bytes), held| {
+            (tiles + held.tiles, bytes + held.bytes)
         });
 
     Ok(CacheStats {
@@ -74,7 +81,17 @@ pub(crate) fn get_cache_stats_impl(state: &AppState) -> Result<CacheStats, Strin
         total_bytes,
         providers: provider_stats
             .into_iter()
-            .map(|(provider, (tiles, bytes))| (provider, ProviderStats { tiles, bytes }))
+            .map(|(provider, held)| {
+                (
+                    provider,
+                    ProviderStats {
+                        tiles: held.tiles,
+                        bytes: held.bytes,
+                        newest_fetched_at: held.newest_fetched_at,
+                        newest_lifetime_secs: held.newest_lifetime_secs,
+                    },
+                )
+            })
             .collect(),
     })
 }
@@ -498,10 +515,14 @@ mod tests {
         let stats = ProviderStats {
             tiles: 100,
             bytes: 1024 * 1024,
+            newest_fetched_at: 1_700_000_000,
+            newest_lifetime_secs: Some(86_400),
         };
         let json = serde_json::to_string(&stats).unwrap();
         assert!(json.contains("\"tiles\":100"));
         assert!(json.contains("\"bytes\":1048576"));
+        assert!(json.contains("\"newest_fetched_at\":1700000000"));
+        assert!(json.contains("\"newest_lifetime_secs\":86400"));
     }
 
     #[test]
@@ -512,6 +533,8 @@ mod tests {
             ProviderStats {
                 tiles: 50,
                 bytes: 512 * 1024,
+                newest_fetched_at: 1_700_000_000,
+                newest_lifetime_secs: None,
             },
         );
 

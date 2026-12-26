@@ -25,6 +25,7 @@ import { defaultConfig, type Config } from '../../../types/config';
 import { blankCustomProvider } from '../../../utils/mapProviders';
 import { esriPresetEntry } from '../../../test/esriPresetEntry';
 import type { CustomTileProviderConfig, ImageryPresetInfo, TileProviderInfo } from '../../../types/tile';
+import type { CacheStats, ProviderStats } from '../../../types/cache';
 
 function builtin(name: string, label: string, patch: Partial<TileProviderInfo> = {}): TileProviderInfo {
   return {
@@ -79,7 +80,12 @@ function preset(id: string, name: string, days: number, headerBound: boolean): I
 
 const PRESETS = [preset('tomtom', 'TomTom', 365, true), preset('esri', 'Esri', 365, true), preset('mapbox', 'Mapbox', 30, false)];
 
-let stats: { total_tiles: bigint; total_bytes: bigint; providers: Record<string, { tiles: bigint; bytes: bigint }> };
+let stats: CacheStats;
+
+/** One namespace's stats; `lifetime` is its newest tile's, in seconds. */
+function held(tiles: bigint, bytes: bigint, lifetime: number | null = null, fetchedAt = 0): ProviderStats {
+  return { tiles, bytes, newest_fetched_at: fetchedAt, newest_lifetime_secs: lifetime };
+}
 
 function mockBackend() {
   vi.mocked(invokeIpc).mockImplementation(async (cmd: string) => {
@@ -321,8 +327,37 @@ describe('ImageryProviders', () => {
     expect(latest.map.custom_providers[0]!.cache_ttl_days).toBe(7);
   });
 
+  it("says how long a header-bound provider lets each tile stay right now", async () => {
+    const esri = { ...PRESETS[1]!.template, id: 'custom-0a1b2c3d', api_key: '<your_api_key_here>' };
+    stats = { total_tiles: 91n, total_bytes: 9n, providers: { 'custom-0a1b2c3d@1234abcd': held(91n, 9n, 86_400, 10) } };
+    renderProviders({ custom_providers: [esri], satellite_provider: esri.id });
+    expect(await screen.findByTestId('map-provider-cache-lifetime')).toHaveTextContent(
+      'Right now Esri lets each tile stay 1 day.',
+    );
+  });
+
+  it('says the days decide when they are sooner than the provider allows', async () => {
+    const tomtom = { ...PRESETS[0]!.template, id: 'custom-0a1b2c3d', api_key: '<your_api_key_here>', cache_ttl_days: 7 };
+    stats = { total_tiles: 6n, total_bytes: 6n, providers: { 'custom-0a1b2c3d@1234abcd': held(6n, 6n, 7_776_000, 10) } };
+    renderProviders({ custom_providers: [tomtom], satellite_provider: tomtom.id });
+    expect(await screen.findByTestId('map-provider-cache-lifetime')).toHaveTextContent(
+      'Right now TomTom lets each tile stay 90 days. The days below are sooner, so tiles stay that long.',
+    );
+  });
+
+  it("says a built-in header-bound provider's tile lifetime, and none for one that is not header-bound", async () => {
+    stats = { total_tiles: 2n, total_bytes: 2n, providers: { tomtom: held(1n, 1n, 7_776_000, 10), mapbox: held(1n, 1n, 3_600, 10) } };
+    renderProviders({ satellite_provider: 'tomtom' });
+    expect(await screen.findByTestId('map-provider-cache-lifetime')).toHaveTextContent(
+      'Right now TomTom lets each tile stay 90 days.',
+    );
+    await choose('mapbox');
+    expect(await screen.findByTestId('map-provider-cache-held')).toHaveTextContent('Holds 1 tile');
+    expect(screen.queryByTestId('map-provider-cache-lifetime')).toBeNull();
+  });
+
   it("turns a provider's caching off, and says its tiles go on Save", async () => {
-    stats = { total_tiles: 3n, total_bytes: 3072n, providers: { 'custom-0a1b2c3d@1234abcd': { tiles: 3n, bytes: 3072n }, mapbox: { tiles: 9n, bytes: 1n } } };
+    stats = { total_tiles: 3n, total_bytes: 3072n, providers: { 'custom-0a1b2c3d@1234abcd': held(3n, 3072n), mapbox: held(9n, 1n) } };
     renderProviders({ custom_providers: [endpoint()], satellite_provider: 'custom-0a1b2c3d' });
     expect(await screen.findByTestId('map-provider-cache-held')).toHaveTextContent('Holds 3 tiles (3.0 KB).');
     fireEvent.click(screen.getByTestId('map-provider-cache-enabled'));
@@ -333,7 +368,7 @@ describe('ImageryProviders', () => {
   });
 
   it("clears one provider's tiles, logging a custom one only as custom", async () => {
-    stats = { total_tiles: 2n, total_bytes: 2048n, providers: { 'custom-0a1b2c3d@1234abcd': { tiles: 2n, bytes: 2048n } } };
+    stats = { total_tiles: 2n, total_bytes: 2048n, providers: { 'custom-0a1b2c3d@1234abcd': held(2n, 2048n) } };
     renderProviders({ custom_providers: [endpoint()], satellite_provider: 'custom-0a1b2c3d' });
     const clear = await screen.findByTestId('map-provider-cache-clear');
     await waitFor(() => expect(clear).toBeEnabled());
@@ -370,14 +405,19 @@ describe('ImageryProviders', () => {
 describe('heldBy', () => {
   it("sums a provider's namespaces and no one else's", () => {
     const providers = {
-      tomtom: { tiles: 4n, bytes: 40n },
-      'custom-a@00000001': { tiles: 1n, bytes: 10n },
-      'custom-a@00000002': { tiles: 2n, bytes: 20n },
-      'custom-ab@00000001': { tiles: 8n, bytes: 80n },
+      tomtom: held(4n, 40n, 7_776_000, 50),
+      'custom-a@00000001': held(1n, 10n, 3_600, 100),
+      'custom-a@00000002': held(2n, 20n, 86_400, 300),
+      'custom-ab@00000001': held(8n, 80n, 60, 900),
     };
     const all = { total_tiles: 15n, total_bytes: 150n, providers };
-    expect(heldBy(all, 'custom-a')).toEqual({ tiles: 3, bytes: 30 });
-    expect(heldBy(all, 'tomtom')).toEqual({ tiles: 4, bytes: 40 });
-    expect(heldBy(all, 'mapbox')).toEqual({ tiles: 0, bytes: 0 });
+    expect(heldBy(all, 'custom-a')).toEqual({ tiles: 3, bytes: 30, lifetimeSecs: 86_400 });
+    expect(heldBy(all, 'tomtom')).toEqual({ tiles: 4, bytes: 40, lifetimeSecs: 7_776_000 });
+    expect(heldBy(all, 'mapbox')).toEqual({ tiles: 0, bytes: 0, lifetimeSecs: null });
+  });
+
+  it("takes the lifetime from the provider's newest tile, whichever namespace holds it", () => {
+    const providers = { 'custom-a@00000002': held(1n, 1n, 86_400, 100), 'custom-a@00000003': held(1n, 1n, 600, 200) };
+    expect(heldBy({ total_tiles: 2n, total_bytes: 2n, providers }, 'custom-a').lifetimeSecs).toBe(600);
   });
 });

@@ -1,3 +1,3 @@
 pub mod tiles;
 
-pub use tiles::{CacheStats, TileCache, TileEntry};
+pub use tiles::{CacheStats, ProviderTileStats, TileCache, TileEntry};
