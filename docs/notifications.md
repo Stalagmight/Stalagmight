@@ -91,6 +91,10 @@ regions). Read the comment blocks in those two files plus
   buttons by design - do not add them per-callsite.
 - **Keep it to one line** (~60 characters): what happened, then what to do if
   anything. Details belong in a dialog.
+- **Several facts about one event are one toast, a line each**, never a toast
+  each: a window of the minimum size shows two toasts, so the first facts would
+  be pushed out unread. The notes of an Ariane export are the example
+  (`exportTml`, key `export-note`, #782): one toast beside "Exported to ...".
 - Keyboard-shortcut confirmation toasts are additionally gated by the
   `general.shortcut_feedback` preference - go through the existing path in
   `useKeyboardShortcuts.ts`, not a raw `showToast`.

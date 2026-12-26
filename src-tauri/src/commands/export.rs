@@ -8,7 +8,7 @@ use crate::core::loading::{LoadingPhase, ProgressEmitter};
 use crate::core::state::export_views::ExportViews;
 use crate::core::AppState;
 use crate::export::color_scale::{ExportValueKind, ValueHistogram};
-use crate::export::{ExportImageOptions, ProfileFormat};
+use crate::export::{ExportImageOptions, ExportNote, ProfileFormat};
 use crate::models::survey::Project;
 use crate::models::{Cylinder, Diver, LineId, PlanSegment, StationId, StationRef};
 
@@ -84,7 +84,7 @@ fn export_format_impl(
 /// good. They exist because the export is the only moment the user is looking
 /// at this decision, and the alternative - a `tracing::warn` nobody reads - let
 /// a file go out claiming something about its bearings that the project does
-/// not say. The frontend raises one toast per note.
+/// not say. The frontend raises one toast for all of an export's notes.
 ///
 /// The exporter runs on a snapshot of the open survey (one clone, outside the
 /// project lock, so a large export never stalls an edit).
@@ -92,8 +92,8 @@ fn export_format_with_notes(
     state: &AppState,
     path: PathBuf,
     format: &str,
-    export_fn: impl FnOnce(&Project, &Path) -> Result<Vec<String>, anyhow::Error>,
-) -> Result<Vec<String>, String> {
+    export_fn: impl FnOnce(&Project, &Path) -> Result<Vec<ExportNote>, anyhow::Error>,
+) -> Result<Vec<ExportNote>, String> {
     let project = state.get_project_state().ok_or_else(|| {
         tracing::warn!(
             path = ?path,
@@ -169,15 +169,15 @@ pub(crate) fn export_json_impl(state: &AppState, path: PathBuf) -> Result<(), St
 
 /// Export project data to Ariane TML/TMLU.
 ///
-/// Returns the export NOTES (#438): what the single-flag `.tml` format could
-/// not carry about this project's north references. Empty for an ordinary
-/// project; the frontend toasts each one.
+/// Returns the export NOTES: what the `.tml` format could not carry
+/// about this project (its mixed north references, a GPS fix's accuracy, ...).
+/// Empty for an ordinary project; the frontend shows them in one toast.
 #[tauri::command]
-pub fn export_tml(state: State<AppState>, path: PathBuf) -> Result<Vec<String>, String> {
+pub fn export_tml(state: State<AppState>, path: PathBuf) -> Result<Vec<ExportNote>, String> {
     export_tml_impl(state.inner(), path)
 }
 
-pub(crate) fn export_tml_impl(state: &AppState, path: PathBuf) -> Result<Vec<String>, String> {
+pub(crate) fn export_tml_impl(state: &AppState, path: PathBuf) -> Result<Vec<ExportNote>, String> {
     export_format_with_notes(state, path, "tml", crate::export::survey::export_tml)
 }
 
@@ -934,6 +934,38 @@ mod v2_tests {
         let text = std::fs::read_to_string(dir.path().join("cave.tmlu")).unwrap();
         let start = open.lines()[0].start;
         assert!(text.contains(&format!("<ID>{start}</ID>")), "{text}");
+    }
+
+    /// The whole way: Edit Station's accuracy on a GPS fix, the export
+    /// command, and the note as the frontend receives it.
+    #[test]
+    fn tml_notes_the_gps_fixes_whose_accuracy_ariane_ignores() {
+        let (state, _db, _, main) = opened();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("cave.tml");
+        let set_fix = |index: u32, accuracy: Option<f64>| {
+            let gps = GpsCoordinates::new(20.5 + f64::from(index) * 1e-4, -87.25, 0.0).unwrap();
+            let at = StationRef::new(main, index);
+            let result =
+                crate::commands::station::set_zero_datum_impl(&state, at, gps, accuracy, None);
+            assert!(result.success, "{:?}", result.error);
+        };
+        let notes = || serde_json::to_value(export_tml_impl(&state, path.clone()).unwrap());
+
+        set_fix(2, Some(0.0));
+        assert_eq!(notes().unwrap(), serde_json::json!([]), "a hard fix");
+        set_fix(2, Some(500.0));
+        assert_eq!(
+            notes().unwrap(),
+            serde_json::json!([{ "code": "gps-accuracy-not-written", "count": 1 }])
+        );
+        set_fix(3, Some(5.0));
+        assert_eq!(
+            notes().unwrap(),
+            serde_json::json!([{ "code": "gps-accuracy-not-written", "count": 2 }])
+        );
+        assert!(state.undo().success);
+        assert_eq!(notes().unwrap()[0]["count"], 1, "the fix is gone again");
     }
 
     #[test]

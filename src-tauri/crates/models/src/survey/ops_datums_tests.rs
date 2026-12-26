@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::config::ClosureAdjustmentConfig;
 use crate::{gps_to_local, DatumRole, GpsCoordinates, StationId, StationRef, MAX_GPS_ACCURACY_M};
 
 use super::ops_test_helpers::{
@@ -95,6 +96,44 @@ fn re_setting_a_fix_updates_it_in_place_and_moves_nothing() {
     assert_eq!(roles(&p)[1], Some(DatumRole::GpsFix));
     let gap = p.datum_gap(at(&p, b, 5), &p.datums[1].gps).unwrap();
     assert!((gap.gap_m - 10.0_f64.hypot(20.0)).abs() < 0.01);
+}
+
+/// `soft_accuracy_m` is the rule the Ariane export's accuracy note counts by,
+/// so it must say what the solve does: a fix it calls hard ends up on its GPS,
+/// one it calls soft stays short of it. The values no command stores (negative,
+/// not finite) are a crafted file's.
+#[test]
+fn soft_accuracy_says_whether_the_solve_puts_a_fix_on_its_gps() {
+    let cases = [
+        (None, None),
+        (Some(0.0), None),
+        (Some(0.000_9), None),
+        (Some(0.001), Some(0.001)),
+        (Some(5.0), Some(5.0)),
+        (Some(500.0), Some(500.0)),
+        (Some(-3.0), None),
+        (Some(f64::NAN), None),
+        (Some(f64::INFINITY), None),
+    ];
+    for (stored, soft) in cases {
+        let (mut p, _a, b) = two_entrance_traverse();
+        // The survey puts B:5 at (0, 500); its GPS says 40 m east of there.
+        ok(p.set_datum_at(StationRef::new(b, 5), gps_at(40.0, 500.0), None));
+        p.datums[1].accuracy_m = stored;
+        assert_eq!(p.datums[1].soft_accuracy_m(), soft, "{stored:?}");
+
+        let adjusted = p.adjusted_positions(&ClosureAdjustmentConfig::default());
+        assert!(adjusted.failures().is_empty(), "{stored:?}");
+        let [x, y] = adjusted.xy(at(&p, b, 5)).unwrap();
+        let (east, north) = gps_to_local(&p.datums[1].gps, &p.datums[0].gps);
+        let short_of_the_gps = (x - east).hypot(y - north);
+        // 1 mm is soft, but so stiff that it lands within microns of the GPS.
+        match soft {
+            None => assert!(short_of_the_gps < 1e-9, "{stored:?}: {short_of_the_gps}"),
+            Some(a) if a < 1.0 => assert!(short_of_the_gps > 0.0, "{stored:?}"),
+            Some(_) => assert!(short_of_the_gps > 30.0, "{stored:?}: {short_of_the_gps}"),
+        }
+    }
 }
 
 #[test]

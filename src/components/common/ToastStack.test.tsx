@@ -14,6 +14,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import '../../i18n';
 import { ToastStack } from './ToastStack';
 import { useUIStore } from '../../store/uiStore';
+import { TOAST_KEYS } from '../../utils/toastKeys';
 import { MAX_VISIBLE_TOASTS, TOAST_GAP_PX } from '../../utils/toastCapacity';
 
 /**
@@ -1110,6 +1111,31 @@ describe('ToastStack - accessibility', () => {
     expect(text).toContain('recomputed the loops');
     // Announced in the order they happened, not newest-first.
     expect(text.indexOf('saved the line')).toBeLessThan(text.indexOf('recomputed the loops'));
+  });
+
+  it("draws and announces an export's notes a line each", () => {
+    // One toast, so a small window cannot push the first notes out - but still
+    // separate messages to a screen reader, not one run-on sentence.
+    render(<ToastStack />);
+    push('Bearings rotated\nAriane pins 2 GPS fixes', TOAST_KEYS.EXPORT_NOTE, 'warning');
+
+    expect(toasts()).toHaveLength(1);
+    const drawn = toasts()[0]!.querySelectorAll('[aria-hidden="true"] > .block');
+    expect([...drawn].map((line) => line.textContent)).toEqual(['Bearings rotated', 'Ariane pins 2 GPS fixes']);
+    const announced = [...screen.getByRole('alert').children];
+    expect(announced.map((line) => line.textContent)).toEqual(['Bearings rotated', 'Ariane pins 2 GPS fixes']);
+    expect(within(toasts()[0]!).getByRole('button')).toHaveAccessibleName(
+      /Bearings rotated\. Ariane pins 2 GPS fixes$/,
+    );
+  });
+
+  it('keeps a line break in any other message a space, so a server cannot stretch its toast', () => {
+    render(<ToastStack />);
+    push(`refused${'\n'.repeat(200)}by the server`, TOAST_KEYS.EXPORT_FAILED, 'error');
+
+    expect(toasts()[0]!.querySelectorAll('[aria-hidden="true"] > .block')).toHaveLength(1);
+    expect(toasts()[0]!.innerHTML).not.toContain('whitespace-pre');
+    expect(screen.getByRole('alert').children).toHaveLength(1);
   });
 
   it('keeps the two regions apart when one batch fills both', () => {
