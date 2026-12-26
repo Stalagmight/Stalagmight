@@ -139,8 +139,17 @@ describe('Lines menu: Sections', () => {
     act(() => store().setFilters({ scope: { groupIds: [7, 8], lineIds: [], heldLineIds: [] } }));
     // Two of three groups: shorter to name them.
     expect(screen.getByTestId('data-chip-lines')).toHaveTextContent('Upper level, Lower level (3 lines)');
-    act(() => store().setFilters({ scope: { groupIds: [8], lineIds: [1, 4], heldLineIds: [] } }));
-    expect(screen.getByTestId('data-chip-lines')).toHaveTextContent('Lower level, Main +1 (3 lines)');
+    act(() => store().setFilters({ scope: { groupIds: [8], lineIds: [1], heldLineIds: [] } }));
+    expect(screen.getByTestId('data-chip-lines')).toHaveTextContent('Lower level, Main (2 lines)');
+  });
+
+  it('spells out two names, then counts', () => {
+    const lines = ['A', 'B', 'C', 'D', 'E', 'F'].map((name, i) => ({ id: i + 1, name, ...(i < 1 ? { section: 7 } : {}), shots: [{ length: 1 }] }));
+    render(<Harness model={model(lines)} />);
+    act(() => store().setFilters({ scope: { groupIds: [7], lineIds: [2, 3, 4], heldLineIds: [] } }));
+    expect(screen.getByTestId('data-chip-lines')).toHaveTextContent('Upper level, B +2 (4 lines)');
+    act(() => store().setFilters({ scope: linesOnly([2, 3, 4]) }));
+    expect(screen.getByTestId('data-chip-lines')).toHaveTextContent('Lines: B, C +1');
   });
 
   it('"All but" for one Section or line off in a longer list', () => {
