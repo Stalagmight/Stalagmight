@@ -201,18 +201,18 @@ test.describe('Prose pills keep the line pitch', () => {
     // not an inline style, so it survives the re-render between the two levels.
     await page.addStyleTag({
       content:
-        '[data-testid="bulk-delete-summary"] { width: 170px; }' +
+        '[data-testid="delete-shots-lead"] { width: 170px; }' +
         ' [data-testid="warnings-content"] .text-sm { display: inline-block; width: 190px; }',
     });
   });
 
-  test('the Bulk Delete summary has the same line pitch with pills as plain text', async ({ page }) => {
+  test('the Delete Shots sentence has the same line pitch with pills as plain text', async ({ page }) => {
     const ids = await page.evaluate(() => {
       const e2e = (window as unknown as {
         __E2E_TEST__: { projectStore: { getState: () => { project: { lines: Array<{ id: number; name: string; shots: Array<{ id: number }> }> } } } };
       }).__E2E_TEST__;
       const line = e2e.projectStore.getState().project.lines[0]!;
-      return { lineId: line.id, start: line.shots[1]!.id, end: line.shots[2]!.id, name: line.name };
+      return { lineId: line.id, start: line.shots[1]!.id, end: line.shots[2]!.id };
     });
     await page.evaluate((d) => {
       (window as unknown as { __E2E_TEST__: { uiStore: { getState: () => { openDialog: (n: string, x: unknown) => void } } } }).__E2E_TEST__.uiStore
@@ -221,15 +221,10 @@ test.describe('Prose pills keep the line pitch', () => {
           lineId: d.lineId,
           startShotId: d.start,
           endShotId: d.end,
-          shotCount: 2,
-          kind: 'interior',
-          lineName: d.name,
-          startStationIndex: 1,
-          endStationIndex: 3,
         });
     }, ids);
-    await expect(page.getByTestId('bulk-delete-dialog')).toBeVisible();
-    await expectSamePitch(page, page.getByTestId('bulk-delete-summary'));
+    await expect(page.getByTestId('delete-shots-dialog')).toBeVisible();
+    await expectSamePitch(page, page.getByTestId('delete-shots-lead'));
   });
 
   test('a Warnings tab message has the same line pitch with pills as plain text', async ({ page }) => {

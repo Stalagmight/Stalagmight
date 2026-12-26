@@ -95,8 +95,8 @@ with its fix.
 
 Some edits would leave a closure that closes nothing. They remove it instead:
 
-- Deleting shots with shift removes a closure the delete shortens to a single
-  shot. The **Delete Shots** dialog lists it before you confirm.
+- Deleting shots and closing the gap removes a closure the delete shortens to a
+  single shot. The dialog lists it before you confirm.
 - [Combining lines](combining-and-splitting-sections.md) removes a tie that
   would join the two ends of one shot, and splitting a line removes a
   closure whose two stations become one point. Their dialogs list it before

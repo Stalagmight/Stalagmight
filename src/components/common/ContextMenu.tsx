@@ -10,6 +10,7 @@ import { useGasPlanStore } from '../../store/gasPlanStore';
 import { useSpeleoStore, selectSpeleoReadOnly } from '../../store/speleoStore';
 import type { StationRef, LineId, ShotId, ShotKind } from '../../types/project';
 import { getDeleteShotDialog } from '../../utils/contextMenuHelpers';
+import { lockedShotsRefusal } from '../../utils/shotRowsDelete';
 import { canSplitShot } from '../../utils/shotSplit';
 import {
   combinePreview,
@@ -169,13 +170,14 @@ export default function ContextMenu() {
   // A remote SpeleoDB project without the lock is read-only (T2a) - treat it like
   // closure-adjusted for the right-click edit items.
   const speleoReadOnly = useSpeleoStore(selectSpeleoReadOnly);
-  const { project, stations, surveyData, setShotKind, fileReadOnlyReason } = useProjectStore(
+  const { project, stations, surveyData, setShotKind, fileReadOnlyReason, isShotFrozen } = useProjectStore(
     useShallow((s) => ({
       project: s.project,
       stations: s.stations,
       surveyData: s.surveyData,
       setShotKind: s.setShotKind,
       fileReadOnlyReason: s.fileReadOnlyReason,
+      isShotFrozen: s.isShotFrozen,
     })),
   );
   // A file made with a newer Stalagmight refuses every edit (plan 6.4).
@@ -818,22 +820,19 @@ export default function ContextMenu() {
       // Position-aware Delete Shot using shared helper.
       // Disabled when line/shot lookup fails (stale target).
       const canDelete = shotIndex >= 0 && totalShots > 0;
+      const locked = canDelete
+        ? lockedShotsRefusal({ start: shotIndex, end: shotIndex, total: totalShots }, (i) => isShotFrozen(target.lineId, i))
+        : null;
       items.push({
         label: 'Delete Shot',
         action: () => {
           if (!canDelete) return;
-          const { dialog, data } = getDeleteShotDialog(
-            target.lineId,
-            target.shotId,
-            isFirst,
-            isLast,
-            totalShots,
-            lineDisplayName(line?.name),
-          );
+          const { dialog, data } = getDeleteShotDialog(target.lineId, target.shotId, totalShots);
           openDialog(dialog, data);
         },
         danger: true,
-        disabled: !canDelete,
+        disabled: !canDelete || locked !== null,
+        reason: locked ?? undefined,
       });
 
       return items;
@@ -941,14 +940,7 @@ export default function ContextMenu() {
       items.push({
         label: 'Delete Shot',
         action: () => {
-          const { dialog, data } = getDeleteShotDialog(
-            target.lineId,
-            target.shotId,
-            target.isFirst,
-            target.isLast,
-            target.totalShots,
-            target.lineName,
-          );
+          const { dialog, data } = getDeleteShotDialog(target.lineId, target.shotId, target.totalShots);
           openDialog(dialog, data);
         },
         danger: true,

@@ -24,7 +24,10 @@ export function useGridLabels(rowNounKey: RowNounKey): GridLabels {
     () => ({
       copy: (suffix) => t('grid.contextMenu.copy', { suffix }),
       cut: (suffix) => t('grid.contextMenu.cut', { suffix }),
-      clear: (suffix) => t('grid.contextMenu.clear', { suffix }),
+      clearCells: (count) => t('grid.contextMenu.clearCells', { count }),
+      clearInRows: (count) => t('grid.contextMenu.clearInRows', { count }),
+      nothingToClear: t('grid.contextMenu.nothingToClear'),
+      requiredStay: t('grid.contextMenu.requiredStay'),
       paste: t('grid.contextMenu.paste'),
       fillDown: t('grid.contextMenu.fillDown'),
       insertAbove: (rows) => t('grid.contextMenu.insertAbove', { rows }),

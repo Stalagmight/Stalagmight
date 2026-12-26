@@ -242,6 +242,19 @@ fn a_delete_that_splits_a_line_is_refused_when_no_line_id_is_left() {
     assert_split_was_refused(&state, &result, line, 5);
 }
 
+/// The delete dialog reads its choices from the preview: no split there
+/// either, while the gap can still be closed.
+#[test]
+fn the_delete_preview_offers_no_split_when_no_line_id_is_left() {
+    let (state, line, shot_ids) = state_at_full_id_space_with_one_line(5);
+    let one = state.preview_delete_shot(line, shot_ids[2]).unwrap();
+    assert!(one.split.is_none() && one.shift.is_some());
+    let range = state
+        .preview_delete_shot_range(line, shot_ids[1], shot_ids[2])
+        .unwrap();
+    assert!(range.split.is_none() && range.shift.is_some());
+}
+
 /// Same door, the range flavour.
 #[test]
 fn a_range_delete_that_splits_a_line_is_refused_when_no_line_id_is_left() {

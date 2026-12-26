@@ -260,9 +260,9 @@ fn a_collision_a_promotion_merges_away_needs_no_answer() {
 /// interior range leaves the second half joined only by a loop closure,
 /// whose promotion archives the half's first station with its comment. The
 /// range preview ran only the gap-close, so the Split choice hid a comment
-/// it never named. It now carries the split's identities too
-/// (`DeleteRangePreview::split_weld`, the wire's `split_identities`).
-/// Injection: set `split_weld` to `None` in `preview_delete_shot_range`.
+/// it never named. It now carries the split's own outcome too
+/// (`DeleteRangePreview::split`, the wire's `split`). Injection: set
+/// `split` to `None` in `preview_delete_shot_range`.
 #[test]
 fn the_range_preview_names_what_split_would_hide() {
     let mut p = project();
@@ -279,9 +279,9 @@ fn the_range_preview_names_what_split_would_hide() {
         preview.identities.hidden.is_empty(),
         "the gap-close hides nothing"
     );
-    let weld = preview.split_weld.as_ref().unwrap();
-    assert_eq!(weld.promoted.len(), 1);
-    let hidden: Vec<StationId> = weld.identities.hidden.iter().map(|h| h.station).collect();
+    let split = preview.split.as_ref().unwrap();
+    assert_eq!(split.promoted_closures.len(), 1);
+    let hidden: Vec<StationId> = split.identities.hidden.iter().map(|h| h.station).collect();
     let mode = RangeDeleteMode::Split {
         name_a: "LA".to_string(),
         name_b: "LB".to_string(),
@@ -302,7 +302,7 @@ fn the_range_preview_names_what_split_would_hide() {
         "a promoted end's comment is hidden: {hidden:?}"
     );
     let wire = p.delete_range_impact(&preview);
-    let split = wire.split_identities.unwrap();
+    let split = wire.split.unwrap().identities.unwrap();
     assert_eq!(split.hidden.len(), hidden.len());
 }
 

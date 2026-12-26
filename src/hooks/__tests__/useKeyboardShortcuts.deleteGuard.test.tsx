@@ -94,6 +94,41 @@ describe('useKeyboardShortcuts Delete guard (#275)', () => {
   });
 });
 
+describe('Delete on a selected shot asks what its place in the line asks for', () => {
+  const press = (shots: number[], shotId: number) => {
+    useProjectStore.setState({ project: { lines: [{ id: 4, name: 'Main', shots: shots.map((id) => ({ id })) }] } } as never);
+    useUIStore.setState({ selection: { type: 'shot', lineId: 4, shotId } } as never);
+    renderHook(() => useKeyboardShortcuts());
+    pressDelete();
+    const { activeDialog, dialogData } = useUIStore.getState();
+    return [activeDialog, dialogData];
+  };
+  afterEach(() => {
+    useProjectStore.setState({ project: null, frozenShots: [] } as never);
+    useUIStore.getState().clearToast();
+  });
+
+  it('opens Delete Shot, not a plain confirm that would close the gap', () => {
+    expect(press([40, 41, 42], 41)).toEqual(['delete-shot-choice', { lineId: 4, shotId: 41 }]);
+  });
+
+  it('says why a locked shot stays, and opens nothing', () => {
+    useUIStore.getState().clearToast();
+    useProjectStore.setState({ frozenShots: [{ line_id: 4, shot_index: 1 }] } as never);
+    expect(press([40, 41, 42], 41)[0]).toBeNull();
+    expect(useUIStore.getState().toasts.map((t) => t.message)).toEqual([
+      'Its geometry is locked: it is part of an adjusted network',
+    ]);
+    // The backend deletes a line with its locked shots.
+    useProjectStore.setState({ frozenShots: [{ line_id: 4, shot_index: 0 }] } as never);
+    expect(press([40], 40)[0]).toBe('confirm-delete');
+  });
+
+  it("asks about the line for the line's only shot", () => {
+    expect(press([40], 40)).toEqual(['confirm-delete', { type: 'last-shot', lineId: 4, shotId: 40 }]);
+  });
+});
+
 /**
  * Demo finding I-10: in a file a newer Stalagmight made (open read-only) the
  * Delete key on a selection said nothing. It now shows the worded notice

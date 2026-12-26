@@ -17,7 +17,8 @@ import {
  * present, honoring its anchor (afterShotId/beforeShotId). Inserted drafts
  * mark their missing required cells red immediately; the end draft only once
  * it holds a value. Delete (or the "Remove draft row" menu entry) discards a
- * draft without any confirmation; the end draft resets instead.
+ * draft without any confirmation; the end draft resets instead. Drafts picked
+ * together with saved shots stay.
  *
  * Rows are grid-row-{rowIndex}, cells grid-cell-{rowIndex}-{colKey}; draft
  * rows carry the sg-row-draft class, missing cells sg-cell-missing. The mock
@@ -226,6 +227,18 @@ test.describe('Draft shot rows', () => {
     await expect(page.getByTestId('grid-cell-3-depth_in')).not.toHaveClass(/sg-cell-missing/);
     await expect(page.getByTestId('confirm-dialog')).toHaveCount(0);
     expect(await getCreateShotCalls(page)).toHaveLength(0);
+  });
+
+  test('Delete on a shot and a draft asks about the shot, and Cancel keeps the draft', async ({ page }) => {
+    await fillCell(page, 3, 'length', '5');
+    await page.getByTestId('grid-gutter-2').click();
+    await page.getByTestId('grid-gutter-3').click({ modifiers: ['Shift'] });
+    await page.keyboard.press('Delete');
+    await expect(page.getByTestId('delete-shots-dialog')).toBeVisible();
+    await page.getByTestId('delete-shots-cancel').click();
+    await expect(page.getByTestId('delete-shots-dialog')).toHaveCount(0);
+    await expect(page.getByTestId('grid-cell-3-length')).toHaveText('5.0');
+    expect((await getShots(page)).map((s) => s.length)).toEqual([10, 20, 30]);
   });
 
   test('clearing a filled required draft cell drops it from the model (no stale commit)', async ({ page }) => {

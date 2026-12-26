@@ -16,9 +16,17 @@ and **Redo** work as usual.
 Choose **+ Add line** to enter a line. Placement opens the Survey map.
 For an existing line, use **Open in Survey** to add shots or change connections.
 
-To remove a shot, select its row label and press **Delete**. Review the
-confirmation before committing. Removing the only shot removes the line.
-Press **Delete** on a cell to clear an optional field. Required readings stay visible.
+To delete a shot, select its row label (or press **Shift+Space** on its row)
+and press **Delete**. Select several rows to delete the shots between them, or
+a line's header row to delete the line. A dialog shows what each way of
+deleting does before anything changes; see
+[Deleting a shot and splitting](../workflows/combining-and-splitting-sections.md#deleting-a-shot-and-splitting).
+Deleting the only shot deletes the line.
+
+On cells, **Delete** clears optional fields instead. Required readings stay
+visible. The right-click menu puts what **Delete** will do first, and says why
+when something can't be deleted: a station, for example, goes with a shot next
+to it.
 
 Paste one line at a time. When pasting lengths, the table skips station rows.
 If the paste would extend beyond the line or a reading is invalid, nothing
@@ -69,8 +77,7 @@ edit. Choose **Back to edit** to keep it and return to the prompt.
 - The map button on a row shows that station or shot on the map.
 - Rows are tinted like the map: by line colour, by survey issue (errors and
   warnings), by depth, by distance or by row type.
-- Edit a cell as in the data table of the Survey view. **Delete** clears the
-  selected cells.
+- Edit a cell as in the data table of the Survey view.
 
 ## Finding and changing data
 

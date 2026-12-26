@@ -9,7 +9,8 @@ describe('DEFAULT_GRID_LABELS', () => {
     // Plain range → no shape suffix.
     expect(DEFAULT_GRID_LABELS.copy('')).toBe('Copy');
     expect(DEFAULT_GRID_LABELS.cut('')).toBe('Cut');
-    expect(DEFAULT_GRID_LABELS.clear('')).toBe('Clear');
+    expect(DEFAULT_GRID_LABELS.clearCells(1)).toBe('Clear cell');
+    expect(DEFAULT_GRID_LABELS.clearCells(6)).toBe('Clear cells');
     expect(DEFAULT_GRID_LABELS.paste).toBe('Paste');
     expect(DEFAULT_GRID_LABELS.fillDown).toBe('Fill down');
   });
@@ -25,7 +26,10 @@ describe('DEFAULT_GRID_LABELS', () => {
     expect(DEFAULT_GRID_LABELS.copy(` ${rowsLabel(3)}`)).toBe('Copy 3 rows');
     expect(DEFAULT_GRID_LABELS.cut(` ${colsLabel(1)}`)).toBe('Cut column');
     expect(DEFAULT_GRID_LABELS.cut(` ${colsLabel(2)}`)).toBe('Cut 2 columns');
-    expect(DEFAULT_GRID_LABELS.clear(` ${rowsLabel(2)}`)).toBe('Clear 2 rows');
+    // Clearing whole rows empties their cells: never "Clear row", which reads
+    // like Delete.
+    expect(DEFAULT_GRID_LABELS.clearInRows(1)).toBe('Clear cells in row');
+    expect(DEFAULT_GRID_LABELS.clearInRows(2)).toBe('Clear cells in rows');
   });
 
   it('reproduces the legacy insert/delete row entries', () => {

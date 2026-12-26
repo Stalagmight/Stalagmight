@@ -6,7 +6,7 @@ import { findLineById } from '../../utils/findStation';
 import { classifyDeleteRun, isEndRun } from './editLineDeletes';
 import { useProjectStore } from '../../store/projectStore';
 import { useEditingBlocked } from '../../hooks/useEditingBlocked';
-import { invokeIpc, getErrorMessage } from '../../utils/ipc';
+import { getErrorMessage } from '../../utils/ipc';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
 import { getThemeColor } from '../../utils/themeColors';
@@ -17,9 +17,9 @@ import { isBlankNewShot, isShotComplete } from '../common/editableShotStatus';
 import { EDITABLE_AZIMUTH_AVG_KEY } from '../common/editableShotColumns';
 import { LineMetadataForm } from '../common/LineMetadataForm';
 import type { Line, Shot, ShotData, ShotId } from '../../types/project';
-import type { DeleteShotImpact } from '../../types/commands';
 import { defaultConfig } from '../../types/config';
-import DeleteShotImpactDetails from './DeleteShotImpactDetails';
+import { GapOutcome } from './deleteShots/GapOutcome';
+import { useDeletePreview } from './deleteShots/useDeletePreview';
 import { setSource, trackDialogComplete } from '../../utils/telemetry';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { useLineCreditDraft } from './useLineCreditDraft';
@@ -122,10 +122,19 @@ export default function EditLineDialog() {
   const [pendingMidDelete, setPendingMidDelete] = useState<
     { index: number; shotId: number; newKeys: string[] } | null
   >(null);
-  const [pendingImpact, setPendingImpact] = useState<DeleteShotImpact | null>(null);
-  const [pendingImpactError, setPendingImpactError] = useState<string | null>(null);
+  // What closing the gap over it would do; the split is the dialog's to show.
+  const pendingShots = useMemo(
+    () => (pendingMidDelete && lineId !== undefined
+      ? { lineId, startShotId: pendingMidDelete.shotId, endShotId: pendingMidDelete.shotId }
+      : null),
+    [pendingMidDelete, lineId],
+  );
+  const { impact: pendingImpact, error: pendingImpactError } = useDeletePreview(pendingShots);
+  const pendingTarget = useMemo(() => {
+    const index = line?.shots.findIndex((s) => s.id === pendingShots?.startShotId) ?? -1;
+    return line && index >= 0 ? { lineId: line.id, start: index, end: index, total: line.shots.length } : null;
+  }, [line, pendingShots]);
   const shiftBlocked = pendingImpact?.shift_blocked ?? false;
-  const shiftBlockedReasons = pendingImpact?.shift_blocked_reasons ?? [];
 
   // Initialize form with line data
   useEffect(() => {
@@ -325,23 +334,6 @@ export default function EditLineDialog() {
     [handleDeleteShots]
   );
 
-  useEffect(() => {
-    if (pendingMidDelete && lineId !== undefined) {
-      invokeIpc<DeleteShotImpact>('preview_delete_shot', { lineId, shotId: pendingMidDelete.shotId }, { purpose: 'preview mid-shot deletion impact' })
-        .then((result) => {
-          setPendingImpact(result);
-          setPendingImpactError(null);
-        })
-        .catch((e) => {
-          setPendingImpact(null);
-          setPendingImpactError(getErrorMessage(e, 'Failed to load shot impacts'));
-        });
-    } else {
-      setPendingImpact(null);
-      setPendingImpactError(null);
-    }
-  }, [pendingMidDelete, lineId]);
-
   const confirmShiftMidDelete = useCallback(() => {
     if (!pendingMidDelete) return;
     setShots((prev) => {
@@ -370,12 +362,8 @@ export default function EditLineDialog() {
   const confirmSplitMidDelete = useCallback(() => {
     if (!pendingMidDelete || lineId === undefined) return;
     setSource('dialog');
-    openDialog('split-line', {
-      lineId,
-      shotId: pendingMidDelete.shotId,
-      lineName: line?.name ?? null,
-    });
-  }, [pendingMidDelete, lineId, line, openDialog]);
+    openDialog('delete-shot-choice', { lineId, shotId: pendingMidDelete.shotId, choice: 'split' });
+  }, [pendingMidDelete, lineId, openDialog]);
 
   const handleSave = async () => {
     if (lineId === undefined || nameError !== null) return;
@@ -595,32 +583,11 @@ export default function EditLineDialog() {
 
         {pendingMidDelete && (
           <div className="p-3 bg-warning-10 border border-warning-20 rounded text-sm space-y-3">
-            <p className="font-medium text-warning">{t('editSection.midShot')}</p>
+            <p className="font-medium text-warning-text">{t('editSection.midShot')}</p>
             <p className="text-text-secondary">{t('editSection.midShotExplain')}</p>
 
-            {pendingImpactError && (
-              <div className="p-3 bg-warning-10 border border-warning-20 rounded text-warning text-sm">
-                {pendingImpactError}
-              </div>
-            )}
-
-            {shiftBlocked && (
-              <div className="p-3 bg-warning-10 border border-warning-20 rounded text-warning text-sm">
-                <p className="font-medium">{t('editSection.shiftUnavailable')}</p>
-                {shiftBlockedReasons.length > 0 && (
-                  <ul className="list-disc list-inside">
-                    {shiftBlockedReasons.map((reason, index) => (
-                      <li key={`shift-blocked-${index}`}>{reason}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-
-            <DeleteShotImpactDetails
-              impact={pendingImpact}
-              title={t('editSection.shiftImpactTitle')}
-            />
+            {pendingImpactError && <p className="text-warning-text">{pendingImpactError}</p>}
+            {pendingImpact && pendingTarget && <GapOutcome target={pendingTarget} impact={pendingImpact} />}
 
             <div className="flex justify-end gap-2">
               <Button onClick={() => setPendingMidDelete(null)} data-testid="edit-line-delete-cancel">{t('common.actions.cancel')}</Button>

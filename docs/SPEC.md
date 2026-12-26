@@ -2330,41 +2330,62 @@ copy keep its line breaks (demo finding N-9).
 ### 7.7 Deleting Data
 
 **Deleting a Shot:**
-1. Select shot, press Delete (or right-click → Delete)
-2. From the map context menu, the data table or the detail panel, the confirm is
-   position-aware: an edge shot gets "Are you sure you want to delete this
-   shot?" and is deleted without splitting; a mid-line shot opens the Delete
-   Shot dialog offering [Split Line] or [Shift Geometry]; the last remaining
-   shot removes the whole line. Shift Geometry is not offered, and the dialog
-   says why, when the shot is in a loop ("This shot is part of a loop") or the
-   two sides reach different zero datums ("Both sides are anchored to a zero
-   datum."); a shot in a loop gives only the loop reason, even when both
-   sides reach the one datum through it. A range whose two sides reach one
-   datum through a loop closure says "Both sides are tied to the same zero
-   datum through a loop closure." (demo finding I-8; 0.6.0 said "Both sides
-   are anchored" in each case)
-3. On Split Line, the line splits into two, named "<line> A" and
+1. Select the shot and press Delete, or pick Delete from its menu. Every way in
+   (the map, the map menu, Shot details, Survey's table, Data) opens the same
+   **Delete Shot** dialog; several shots next to each other open **Delete
+   Shots**, which asks the same question. A line's only shot opens a confirm
+   that names the shot and says the line goes with it, and every shot of a line
+   opens the Delete Line confirm.
+2. In the middle of a line the dialog draws both results side by side, each
+   with its consequences under it, and nothing is picked: **Split into two
+   lines** (key S) or **Close the gap** (key G). The sketch is a plan of a few
+   stations either side of the shots, with moved and removed stretches dashed
+   and an arrow from where a station was. Both sketches share one scale. The
+   rows under them are the same for both choices, in one order: the stations
+   after the shots (and those before them, when they move), the lines that come
+   along, each connection, loop closure, zero datum and comment either choice
+   changes, a station depth that changes (a depth is the mean of the readings
+   there), names a junction gives back, and the lines left with their lengths.
+   A distance or length never rounds to zero: a 0.04 m tie reads `0.04 m`.
+   The facts are the backend's dry runs of the two deletes
+   (`DeleteOutcome`), not read off the row order: with the only zero datum past
+   the shot, it is the earlier stations that move. Without them (the preview is
+   out, or failed: **Retry**) nothing can be deleted
+3. Cancel has the focus at first in every delete dialog, so Delete then Enter
+   leaves the survey as it was. S or G picks a choice, Enter confirms it, and
+   the button names it (**Delete and Split**, **Delete and Close Gap**)
+4. There is no choice to make, only the consequences and one button, when the
+   shots are at an end of the line, or when the one shot's length is exactly 0,
+   its depth does not change, and closing the gap moves nothing and takes no
+   connection, closure, datum, comment or name with the station. A short
+   positive tie always keeps the choice
+5. **Close the gap** is off, with the reason in place of its sketch, when the
+   shot is in a loop ("This shot is part of a loop") or the two sides reach
+   different zero datums ("Both sides are anchored to a zero datum."); a shot in
+   a loop gives only the loop reason, even when both sides reach the one datum
+   through it (when the loop holds it rigidly the shot is locked, and no dialog
+   opens: see below). A range whose two sides reach one datum through a loop closure
+   says "Both sides are tied to the same zero datum through a loop closure."
+   (demo finding I-8; 0.6.0 said "Both sides are anchored" in each case). A
+   range at an end of the line that would take a zero datum is refused, naming
+   the datum's station
+6. **Split into two lines** names the halves in the same dialog, "<line> A" and
    "<line> B" by default, each made unique against the other lines (both
    editable; an empty name, another line's name or the two names equal is
    refused inline and disables the button). Half A keeps the line's colour;
    half B, a new line, gets the colour a new line gets (the next palette
-   colour no line uses), as Split Line Here gives it; a range split does the
-   same (demo finding I-9: both halves were the line's colour). When the split leaves a loop
-   closure as the only connection between the two halves' pieces, that closure
-   becomes a junction and the piece past it moves onto it by the misclosure (as
-   in 0.6.0); the Delete Shot dialog ("If you choose Split Line, ...") and the
-   Delete & Split dialog say so first: "The loop closure A / 3 - B / 5 becomes
-   a junction; the stations past it move by up to 2.2 m."
-4. A delete with shift (a single shot's Shift Geometry, or a range of shots with
-   shift) that leaves a loop closure spanning a single shot - e.g. closure A:1-A:4
-   after shots 1..2 are gap-closed - removes that closure with the delete. The
-   Delete Shots dialog lists it before you confirm ("Close Gap & Delete removes
-   these loop closures (they would span a single shot)"; Split removes none), and
-   a warning toast says so afterwards ("Removed
+   colour no line uses), as Split Line Here gives it. When the split leaves a
+   loop closure as the only connection between the two halves' pieces, that
+   closure becomes a junction and the piece past it moves onto it by the
+   misclosure (as in 0.6.0); the rows say both
+7. Closing a gap that leaves a loop closure spanning a single shot - e.g. closure
+   A:1-A:4 after shots 1..2 are gone - removes that closure with the delete. The
+   dialog says so before you confirm ("Removed: it would span a single shot"),
+   and a warning toast says so afterwards ("Removed
    loop closure A / 1 to A / 4: closing the gap left its two stations at the two
    ends of one shot."). Both name the closure by its stations before the
    delete. One Undo restores the shots and the closure (#737)
-5. A delete removes one station from the line (station 0 for the first shot,
+8. A delete removes one station from the line (station 0 for the first shot,
    else the shot's end station). If that station is a junction it stays for the
    other lines, with its comment and datums, and the line simply leaves it; if
    the lines left all show it through archived stations (each was merged
@@ -2380,6 +2401,34 @@ copy keep its line breaks (demo finding N-9).
 **Deleting a Station:** Not supported. Selecting a station and pressing Delete
 opens the Delete Station dialog, whose Delete button is disabled; it tells the
 user to delete the connected shots instead.
+
+**Delete and Clear in the tables:** one rule (`deleteActionFor`) decides what
+the Delete key does, which of the two entries comes first in the row menu, and
+which one prints the shortcut:
+
+- **Cells**: Delete clears their values. The menu still offers to delete the
+  shots they are on. Clear is off, with the reason, when nothing there can be
+  cleared (required readings, empty or read-only cells).
+- **Whole rows**, however they were selected (the row label, Shift+Space, both
+  extended with Shift+Arrow, a drag across every column, select-all): Delete
+  deletes, and never empties the row instead. Where a table deletes without
+  asking (the Cylinders table, the shot tables of the Edit Line and Create Line
+  dialogs, unsaved rows of the Survey data table), only the row label and
+  Shift+Space select rows; a drag or select-all there still clears cells. Unsaved
+  rows between saved shots stay when those are deleted. One shot row, or several next to
+  each other on one line, opens the dialogs above; the station rows between them
+  are implied. In Data a line's header row opens the Delete Line confirm.
+- **What can't be deleted** stays in the menu, off, with the reason under it,
+  and Delete says the same in a toast and changes nothing: a station ("A station
+  goes when you delete a shot next to it"), rows of more than one line, shots
+  with others between them (a sorted or filtered table), a shot with locked
+  geometry (`any_shot_frozen`: rigidly held to a zero datum on both sides over
+  shots and snapped or tied closures, unless its whole line goes), a read-only
+  project or view. The map menu, Shot details and the Delete key on
+  the map refuse a locked shot the same way.
+
+After a delete in Data the table stays where it was, on the row that took the
+deleted one's place.
 
 **Deleting a Line:**
 1. Right-click line in Sections Panel → Delete

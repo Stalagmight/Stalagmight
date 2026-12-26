@@ -524,13 +524,29 @@
   border: 0;
   cursor: pointer;
 }
-.sg-context-menu button:hover:not(:disabled) {
+.sg-context-menu button:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--cc-accent);
   color: var(--cc-accent-on);
 }
 .sg-context-menu button:disabled {
   opacity: 0.45;
   cursor: default;
+}
+/* Off, with the reason under the name: the name dims, the reason stays readable. */
+.sg-context-menu button[aria-disabled="true"] {
+  cursor: default;
+  color: color-mix(in srgb, var(--cc-text-primary) 45%, var(--cc-panel));
+}
+.sg-context-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.sg-context-reason {
+  max-width: 200px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--cc-text-secondary);
 }
 .sg-context-menu .sg-shortcut {
   font-size: 11px;

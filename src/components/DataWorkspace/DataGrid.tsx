@@ -1,5 +1,3 @@
-import { getDeleteShotDialog } from '../../utils/contextMenuHelpers';
-import { currentProse } from '../../hooks/useProse';
 /**
  * The Data workspace's SpreadsheetGrid, wired: column defs -> grid columns,
  * visibility (+ columns revealed by search), order / widths / sort from the
@@ -15,8 +13,12 @@ import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { SpreadsheetGrid } from '../common/SpreadsheetGrid';
 import type { CellMarks, GridExtraMenuItem, GridScrollRequest } from '../common/SpreadsheetGrid/types';
+import { editingBlockedNoticeNow, notifyIfEditingBlocked } from '../../hooks/useEditingBlocked';
 import { useGridLabels } from '../../hooks/useGridLabels';
+import { currentProse } from '../../hooks/useProse';
 import { useUIStore } from '../../store/uiStore';
+import { setSource } from '../../utils/telemetry';
+import { TOAST_KEYS } from '../../utils/toastKeys';
 import { useDataWorkspaceStore } from './store';
 import { ROW_ISSUES_KEY, ROW_LINKS_KEY, ROW_NAME_KEY, type DataColumnDef, type DataColumnKey, type DataRow, type DataView, type SearchColKey } from './types';
 import type { DataWorkspaceModel } from './useDataWorkspaceModel';
@@ -30,6 +32,7 @@ import { constrainDataColumnOrder, shotBlockSpan } from './model/columnGroups';
 import { StationLinkChips } from './StationLinkChips';
 import { orderColumns } from './model/search';
 import { isEntityRow, parseRowKey, lineRowKey } from './model/rows';
+import { dataRowDelete } from './model/rowDelete';
 import { DataRowLabel, DATA_GUTTER_WIDTH, GUTTER_RAIL_LANE, type RevealReason } from './DataRowLabel';
 import { DataLineCorner, DataLineHeader } from './DataLineHeader';
 import { DataHeaderMenu, type HeaderMenuState } from './DataHeaderMenu';
@@ -95,6 +98,17 @@ export function focusTargetKey(
   const parsed = parseRowKey(rowKey);
   if (parsed?.kind !== 'line') return rowKey;
   return rows.find((r) => r.lineId === parsed.lineId)?.key ?? null;
+}
+
+/**
+ * The row that stands where a deleted one stood, so the table stays where the
+ * user was: the row now at its place, or the one before it when the place has
+ * gone to the next line. `index` is where the deleted row was.
+ */
+export function rowInPlaceOf(rows: readonly DataRow[], index: number, lineId: number | undefined): number | null {
+  if (rows.length === 0) return null;
+  const at = Math.min(index, rows.length - 1);
+  return rows[at]!.lineId !== lineId && at > 0 && rows[at - 1]!.lineId === lineId ? at - 1 : at;
 }
 
 /** A row named in a toast's sentence, with its line. */
@@ -259,6 +273,17 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     const key = useDataWorkspaceStore.getState().activeRowKey;
     const idx = key ? rowIndexByKey.get(key) : undefined;
     const active = idx === undefined ? undefined : viewRows[idx];
+    // The active row is gone from the survey, not just from the view.
+    const was = lastActive.current;
+    if (key && was?.key === key && !model.rowByKey.has(key)) {
+      const next = rowInPlaceOf(viewRows, was.idx, parseRowKey(key)?.lineId);
+      if (next === null) return;
+      const { colKey } = was;
+      lastActive.current = { key: viewRows[next]!.key, idx: next, colKey };
+      setActiveRowKey(viewRows[next]!.key);
+      setScrollReq({ row: next, ...(colKey ? { colKey } : {}), align: 'auto', nonce: ++scrollNonce });
+      return;
+    }
     const appliesTo = sort && model.columnByKey.get(sort.colKey)?.appliesTo;
     // A station has no length, for example. Following it on a new length sort
     // would scroll past every shot to the block of blank cells at the end.
@@ -459,6 +484,37 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     [view.rows, view.surveyOrder, model.rowByKey, collapsed, nav, t],
   );
 
+  // ── Deleting rows ──────────────────────────────────────────────────────
+  const describeRowDelete = useCallback(
+    (from: number, to: number) => {
+      const row = dataRowDelete(view.rows.slice(from, to + 1), ctx);
+      const blocked = ctx.editingBlocked ? editingBlockedNoticeNow() : null;
+      return { ...row, ...(blocked === null ? {} : { refusal: blocked }), asks: true };
+    },
+    [view.rows, ctx],
+  );
+  const onRowDeleteRefused = useCallback((reason: string) => {
+    if (!notifyIfEditingBlocked()) useUIStore.getState().showToast(reason, TOAST_KEYS.DATA_TABLE_DELETE, 'info');
+  }, []);
+  // Never deletes here: a dialog asks first, so the selection stays.
+  const onDeleteRows = useCallback(
+    (from: number, to: number) => {
+      const rows = view.rows.slice(from, to + 1);
+      const row = dataRowDelete(rows, ctx);
+      if ('request' in row && !notifyIfEditingBlocked()) {
+        // The place to come back to once the rows are gone (`rowInPlaceOf`),
+        // also when they were picked by a right-click.
+        const goes = Math.max(0, rows.findIndex((r) => r.kind === 'shot'));
+        lastActive.current = { key: rows[goes]!.key, idx: from + goes, colKey: lastActive.current?.colKey ?? '' };
+        setActiveRowKey(rows[goes]!.key);
+        setSource('data-table');
+        useUIStore.getState().openDialog(row.request.dialog, row.request.data);
+      }
+      return false;
+    },
+    [view.rows, ctx, setActiveRowKey],
+  );
+
   const [headerMenu, setHeaderMenu] = useState<HeaderMenuState | null>(null);
   const closeHeaderMenu = useCallback(() => setHeaderMenu(null), []);
 
@@ -512,24 +568,9 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         testIdPrefix={DATA_GRID_PREFIX}
         locale={ctx.locale}
         height={height}
-        canDeleteRows={(from, to) => !ctx.editingBlocked && from === to && view.rows[from]?.kind === 'shot'}
-        onDeleteRows={(from, to) => {
-          if (ctx.editingBlocked) return false;
-          const row = view.rows[from];
-          const ui = useUIStore.getState();
-          if (from !== to || row?.kind !== 'shot') {
-            ui.showToast(t('dataWorkspace.selectOneShot'), 'data-select-one-shot', 'info');
-            return false;
-          }
-          // Position in the underlying line, even in a sorted or filtered view.
-          const total = ctx.data.lines[row.lineOrder]!.shotCount;
-          const { dialog, data } = getDeleteShotDialog(
-            row.lineId, row.shotId, row.shotIndex === 0, row.shotIndex === total - 1,
-            total, ctx.lineNames.get(row.lineId) ?? '',
-          );
-          ui.openDialog(dialog, data);
-          return false;
-        }}
+        describeRowDelete={describeRowDelete}
+        onRowDeleteRefused={onRowDeleteRefused}
+        onDeleteRows={onDeleteRows}
         onEdit={editing.onEdit}
         onBatchEdit={editing.onBatchEdit}
         recordPolicy={recordPolicy}
