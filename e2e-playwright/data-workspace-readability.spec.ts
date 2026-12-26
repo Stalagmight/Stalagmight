@@ -123,12 +123,12 @@ const FOUR = ['length', 'azimuth', 'depth_in', 'depth_out'];
 const box = async (page: Page, testId: string) => (await page.getByTestId(testId).boundingBox())!;
 
 test.describe('Data workspace readability', () => {
-  test('the four measurements are whole at common widths, and the notes one key away', async ({ page }) => {
-    await openData(page);
-    for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 800], [1152, 720], [1024, 768], [800, 600]] as const) {
+  for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 800], [1152, 720], [1024, 768], [800, 600]] as const) {
+    test(`the four measurements are whole at ${width} x ${height}, and the notes one key away`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await openData(page);
       for (const map of [false, true]) {
-        const at = `${width} px, map ${map ? 'open' : 'closed'}`;
-        await page.setViewportSize({ width, height });
+        const at = `map ${map ? 'open' : 'closed'}`;
         await freshEntry(page, map);
         // At the smallest window the map leaves room for three.
         const whole = width === 800 && map ? FOUR.slice(0, 3) : FOUR;
@@ -147,8 +147,8 @@ test.describe('Data workspace readability', () => {
         await page.keyboard.press('Home');
         await expect.poll(async () => (await layout(page)).scrollLeft, { message: `${at}, Home` }).toBe(0);
       }
-    }
-  });
+    });
+  }
 
   test('the default columns need no scroll bar at 1440 px', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -157,11 +157,11 @@ test.describe('Data workspace readability', () => {
     await expect(page.getByTestId('data-scroll-bar')).toHaveCount(0);
   });
 
-  test('keeps the widths, order and columns the user chose', async ({ page }) => {
-    await openData(page);
-    const width = (key: string) => page.getByTestId(`data-grid-header-${key}`).evaluate((el) => (el as HTMLElement).offsetWidth);
-    for (const [w, h] of [[1440, 900], [1024, 768]] as const) {
+  for (const [w, h] of [[1440, 900], [1024, 768]] as const) {
+    test(`keeps the widths, order and columns the user chose at ${w} x ${h}`, async ({ page }) => {
       await page.setViewportSize({ width: w, height: h });
+      await openData(page);
+      const width = (key: string) => page.getByTestId(`data-grid-header-${key}`).evaluate((el) => (el as HTMLElement).offsetWidth);
       for (const map of [false, true]) {
         await inStore(page, (s) => s.setColumnWidths({ azimuth: 130, comment: 320 }));
         await freshEntry(page, map);
@@ -178,8 +178,8 @@ test.describe('Data workspace readability', () => {
         expect(await layout(page)).toMatchObject({ scrollLeft: 0, ellipsized: [] });
         await inStore(page, (s) => s.setHiddenColumns([...s.hiddenColumns, 'name']));
       }
-    }
-  });
+    });
+  }
 
   test('the scroll bar drags and pages, and leaves the keyboard in the table', async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
@@ -250,11 +250,11 @@ test.describe('Data workspace readability', () => {
     expect(await activeCell(page)).toBe(cell);
   });
 
-  test('warnings and statistics cover nothing, and the rows do not move for them', async ({ page }) => {
-    const { main } = await openData(page);
-    for (const [width, height, map] of [[1440, 900, false], [1024, 768, true], [800, 600, true]] as const) {
-      const at = `${width} px`;
+  for (const [width, height, map] of [[1440, 900, false], [1024, 768, true], [800, 600, true]] as const) {
+    const at = `${width} x ${height}, map ${map ? 'open' : 'closed'}`;
+    test(`warnings and statistics cover nothing, and the rows do not move for them: ${at}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
+      const { main } = await openData(page);
       await freshEntry(page, map);
       const firstRow = await box(page, `data-row-st-${main}-0`);
       const lengthCell = (n: number) => page.getByTestId(`data-cell-sh-${main}-${n}-length`);
@@ -264,10 +264,10 @@ test.describe('Data workspace readability', () => {
       await lengthCell(4).click({ modifiers: ['Shift'] });
       await expect(page.getByTestId('data-status-selection')).toContainText('Max');
       for (const id of ['data-status-counts', 'data-status-selection']) {
-        expect(await page.getByTestId(id).evaluate((el) => el.scrollWidth <= el.clientWidth || el.clientWidth === 0), at).toBe(true);
+        expect(await page.getByTestId(id).evaluate((el) => el.scrollWidth <= el.clientWidth || el.clientWidth === 0)).toBe(true);
         const [inner, bar] = [await box(page, id), await box(page, 'data-status-bar')];
-        expect(inner.x + inner.width, at).toBeLessThanOrEqual(bar.x + bar.width);
-        expect(inner.y + inner.height, at).toBeLessThanOrEqual(bar.y + bar.height);
+        expect(inner.x + inner.width).toBeLessThanOrEqual(bar.x + bar.width);
+        expect(inner.y + inner.height).toBeLessThanOrEqual(bar.y + bar.height);
       }
 
       // A warning takes a row of its own above them.
@@ -277,11 +277,11 @@ test.describe('Data workspace readability', () => {
       await expect(page.getByTestId('toast')).toHaveCount(0);
       const table = await grid(page).boundingBox();
       const [notice, status, footer] = [await box(page, 'data-notices'), await box(page, 'data-status-bar'), await box(page, 'status-bar')];
-      expect(notice.y, at).toBeGreaterThanOrEqual(table!.y + table!.height);
-      expect(notice.y + notice.height, at).toBeLessThanOrEqual(status.y);
-      expect(status.y + status.height, at).toBeLessThanOrEqual(footer.y);
-      expect((await box(page, `data-row-st-${main}-0`)).y, at).toBe(firstRow.y);
-      await expect(grid(page), at).toBeFocused();
+      expect(notice.y).toBeGreaterThanOrEqual(table!.y + table!.height);
+      expect(notice.y + notice.height).toBeLessThanOrEqual(status.y);
+      expect(status.y + status.height).toBeLessThanOrEqual(footer.y);
+      expect((await box(page, `data-row-st-${main}-0`)).y).toBe(firstRow.y);
+      await expect(grid(page)).toBeFocused();
 
       // Any other toast floats clear of all of it.
       await page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.uiStore.getState().showToast('Saved', 'probe', 'success'));
@@ -289,13 +289,12 @@ test.describe('Data workspace readability', () => {
       await expect.poll(async () => {
         const toast = await box(page, 'toast');
         return toast.y + toast.height;
-      }, { message: at }).toBeLessThanOrEqual(notice.y);
+      }).toBeLessThanOrEqual(notice.y);
       await page.getByTestId('data-notice-dismiss-data-record-warning').click();
       await expect(page.getByTestId('data-notices')).toHaveCount(0);
-      await expect(grid(page), at).toBeFocused();
-      await page.locator('[data-testid^="toast-dismiss-"]').click();
-    }
-  });
+      await expect(grid(page)).toBeFocused();
+    });
+  }
 
   test('a warning never covers the row it is about: the last row on screen moves up for it', async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
@@ -314,6 +313,35 @@ test.describe('Data workspace readability', () => {
     await expect(page.getByTestId('data-notice')).toBeVisible();
     await expect.poll(bottom).toBeLessThanOrEqual(0);
     expect(main).toBeDefined();
+  });
+
+  test('the active row never hides behind the headings, scrolled up to or found by a filter', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await openData(page);
+    // How far the active row reaches under the headings (0 or less: not at all).
+    const hidden = () =>
+      grid(page).evaluate((el) => {
+        const row = el.querySelector('[data-active="true"]');
+        const head = el.querySelector('[role="columnheader"]')!.getBoundingClientRect();
+        return row ? Math.round(head.bottom - row.getBoundingClientRect().top) : Infinity;
+      });
+    await grid(page).focus();
+    await page.keyboard.press('PageDown');
+    await page.keyboard.press('PageDown');
+    for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowUp');
+    await expect.poll(hidden).toBeLessThanOrEqual(0);
+    await page.keyboard.press('Control+Home');
+    await expect.poll(hidden).toBeLessThanOrEqual(0);
+
+    // The filter takes the active shot away while the table is scrolled down.
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await grid(page).evaluate((el) => { el.scrollTop = 600; });
+    await page.getByTestId('data-rowtype-stations').click();
+    await expect.poll(hidden).toBeLessThanOrEqual(0);
+    // Stations have no length, and their Comment is off to the right: the table
+    // stays on the names and shared labels instead of going there.
+    expect(await layout(page)).toMatchObject({ scrollLeft: 0, sharedLabelStarts: true });
   });
 
   test('headings, names, shared labels, counts and warnings reach 4.5:1 in every theme', async ({ page }) => {
