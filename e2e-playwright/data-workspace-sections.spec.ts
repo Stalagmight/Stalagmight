@@ -23,11 +23,13 @@ type Store = {
       createCaveSection: (name: string, color: string, lineIds: number[]) => Promise<unknown>;
       undo: () => Promise<unknown>;
     };
+    setState: (state: unknown) => void;
   };
   uiStore: {
     getState: () => {
       multiSelection: { lineId?: number }[];
       setSectionCollapsed: (projectKey: string, group: number, collapsed: boolean) => void;
+      setGeometryMode: (mode: string, source: string) => void;
     };
   };
 };
@@ -300,7 +302,7 @@ test.describe('Sections dock follows the Data table', () => {
     await expect(header).toHaveAttribute('aria-expanded', 'false');
   });
 
-  test('the dock shows the active line when it comes back from the SpeleoDB tab', async ({ page }) => {
+  test('the dock shows the active line when it comes back, from the SpeleoDB tab or closed', async ({ page }) => {
     const { line } = await setup(page);
     await enterData(page);
     await page.getByTestId('workspace-tab-speleodb').click();
@@ -310,6 +312,44 @@ test.describe('Sections dock follows the Data table', () => {
     await page.getByTestId('workspace-tab-sections').click();
     await expect(inTable(page, line(50))).toBeVisible();
     await expectInDockView(page, page.getByTestId(`line-row-${line(50)}`));
+
+    // And when the dock itself was closed.
+    await page.getByTestId('panel-close-sections').click();
+    await expect(page.getByTestId('sections-list')).toBeHidden();
+    await grid(page).focus();
+    await page.keyboard.press('Control+Home');
+    await page.getByTestId('panel-tab-sections').click();
+    await expect(inTable(page, line(1))).toBeVisible();
+    await expectInDockView(page, page.getByTestId(`line-row-${line(1)}`));
+  });
+
+  test('in the read-only closure view the filter works and the lines stay where they are', async ({ page }) => {
+    const { line } = await setup(page);
+    // The closure-adjusted view only sticks with an eligible loop closure.
+    await page.evaluate((lineId) => {
+      const { projectStore, uiStore } = (window as unknown as E2EWindow).__E2E_TEST__;
+      const project = projectStore.getState().project;
+      const end = (station_index: number) => ({ line_id: lineId, station_index });
+      projectStore.setState({
+        project: {
+          ...project,
+          loop_closures: [{
+            id: 1, station_a: end(0), station_b: end(6), path_length: 45, misclosure_distance: 0.3, error_percentage: 1,
+            horizontal_misclosure: 0.25, vertical_misclosure: 0.15, strategy: 'Batch', is_aligned: false,
+          }],
+        },
+      });
+      uiStore.getState().setGeometryMode('closureAdjusted', 'e2e');
+    }, line(1));
+    await enterData(page);
+    await expect(page.getByTestId('data-workspace')).toHaveAttribute('data-editing-blocked', 'true');
+    await grid(page).focus();
+    await page.keyboard.press('Alt+l');
+    await page.keyboard.type('Section 07');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('data-chip-lines')).toContainText('Section 07 (5 lines)');
+    await expect(inTable(page, line(31))).toBeVisible();
+    await expect(page.getByTestId(`data-line-section-${line(31)}`)).toBeDisabled();
   });
 });
 

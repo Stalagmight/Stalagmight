@@ -514,11 +514,18 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     pendingRevealRef.current = { lineId: tableLineId, open: prev !== null && prev !== tableLineId };
   }, [tableRowKey, tableLineId]);
 
-  // Hidden behind the SpeleoDB tab the list has no height to scroll in: what is
-  // pending is shown when the tab comes back.
-  const tabShown = useUIStore((s) => s.leftWorkspace === 'sections');
+  // Hidden (the dock closed, the SpeleoDB tab in front) the list has no height to
+  // scroll in: a reveal then waits until it is shown again.
+  const [listShown, setListShown] = useState(true);
   useEffect(() => {
-    if (!tabShown) return;
+    const list = listContainerRef.current;
+    if (!list || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => setListShown(list.clientHeight > 0));
+    ro.observe(list);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!listShown) return;
     const last = revealedRef.current;
     if (!pendingRevealRef.current && last && tree.groupOfLine.has(last.lineId) && tree.groupOfLine.get(last.lineId) !== last.group) {
       pendingRevealRef.current = { lineId: last.lineId, open: false };
@@ -550,7 +557,7 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     const above = (rowVirtualizer.measurementsCache[idx]?.start ?? 0) < (listContainerRef.current?.scrollTop ?? 0);
     const first = rows[idx]?.kind === 'line' && rows[idx - 1]?.kind === 'group';
     rowVirtualizer.scrollToIndex(above && first ? idx - 1 : idx, { align: 'auto' });
-  }, [selection, tableRowKey, tabShown, tree, rows, rowVirtualizer, projectKey, setSectionCollapsed]);
+  }, [selection, tableRowKey, listShown, tree, rows, rowVirtualizer, projectKey, setSectionCollapsed]);
 
   // --- Selection ------------------------------------------------------------
 
