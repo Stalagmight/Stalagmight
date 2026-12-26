@@ -354,6 +354,9 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     return () => {
       const { activeRowKey, setGridReturn } = useDataWorkspaceStore.getState();
       const active = lastActive.current;
+      // Gone again before it chose a cell (a quick switch, StrictMode's extra
+      // mount): what was remembered still stands.
+      if (!active && activeRowKey) return;
       setGridReturn(
         el && active && active.key === activeRowKey
           ? { colKey: active.colKey, left: el.scrollLeft, top: el.scrollTop, rowsVersion: rowsShown.current, cellInView: activeInView() }

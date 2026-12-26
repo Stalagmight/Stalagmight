@@ -4,6 +4,7 @@
  * names, rail glyphs, link chips, hover card, edit dispatch, context menu
  * actions, the Back to Data chip and Open in Data.
  */
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 
@@ -752,6 +753,18 @@ describe('Focus requests', () => {
     expect(useDataWorkspaceStore.getState().gridReturn).toMatchObject({ colKey: 'comment' });
     render(<DataWorkspace />);
     expect(active()).toBe('data-grid-cell-5-comment');
+  });
+
+  it('a grid gone before it chose a cell forgets nothing (StrictMode mounts twice)', () => {
+    // With a layout, choosing waits for the measured widths.
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1100);
+    const first = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-5-comment'));
+    fireEvent.mouseUp(window);
+    first.unmount();
+    render(<StrictMode><DataWorkspace /></StrictMode>);
+    expect(document.querySelector('[data-active-cell="true"]')).toHaveAttribute('data-testid', 'data-grid-cell-5-comment');
+    width.mockRestore();
   });
 
   it('a row asked for on the way in keeps the column too; a column asked for wins', () => {
