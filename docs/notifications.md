@@ -95,6 +95,18 @@ regions). Read the comment blocks in those two files plus
   each: a window of the minimum size shows two toasts, so the first facts would
   be pushed out unread. The notes of an Ariane export are the example
   (`exportTml`, key `export-note`, #782): one toast beside "Exported to ...".
+- **In the Data workspace the table's own warnings are a row, not a toast**
+  (#926). A warning or error raised with `showToast` under one of
+  `DATA_NOTICE_KEYS` (`src/utils/toastKeys.ts`) is drawn by `DataNotices` between
+  the table and its counts while Data is mounted, so it covers neither the counts,
+  the selection statistics nor the footer. It is still a toast in every other way:
+  same call, same dwell, paused by hover and focus, announced by `ToastStack`'s live
+  region. It has one place per key, and the next message under that key takes it. A
+  new warning about working in the table gets its key into that list; a success, or
+  anything the table did not cause, stays a toast. Ongoing conditions (read-only, a
+  sort) keep their banners.
+- **An area at the bottom of the window that must stay readable registers its
+  height** with `useToastClearance`, and the stack floats above it.
 - Keyboard-shortcut confirmation toasts are additionally gated by the
   `general.shortcut_feedback` preference - go through the existing path in
   `useKeyboardShortcuts.ts`, not a raw `showToast`.

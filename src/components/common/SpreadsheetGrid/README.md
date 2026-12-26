@@ -27,7 +27,8 @@ drag-to-reorder + `constrainColumnOrder`).
   read-only columns, wraps rows), Enter/Shift+Enter, Home/End, Ctrl+Home/End,
   PageUp/PageDown.
 - **Type-to-edit** (printable key seeds the editor), **F2** / double-click to
-  edit in place, **Esc** cancels, **Enter** commits + advances.
+  edit in place, **Esc** cancels, **Enter** commits + advances. A cell the user
+  has scrolled away from is brought back into view before its editor opens.
 - **Rectangular selection**: click, Shift+click, Shift+Arrow, mouse drag,
   Ctrl/Cmd+A. The selection rectangle is drawn as a single **overlay** computed
   from row height + column-width offsets, so it survives row virtualization
@@ -136,11 +137,13 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
   `14%`) sets how much of it is mixed in. The tint is a translucent layer over
   every cell state (normal, N/A, locked, frozen, hover) and under the find-match
   layer and the selection fill; group bands take it too.
-- **`scrollTo: { row, colKey?, align?: 'auto' | 'center', nonce, focus? }`**:
+- **`scrollTo: { row, colKey?, align?: 'auto' | 'center' | 'none', position?, nonce, focus? }`**:
   acts once per new `nonce` (re-send the same row with a new nonce to re-fire).
   Scrolls the row into view with `align`, the column too when `colKey` names a
   visible column (otherwise the active column is kept), and makes that one cell
-  the active cell and the whole selection. Never calls `onActiveCellChange`. An
+  the active cell and the whole selection. `position: { left, top? }` scrolls
+  there first (clamped by the browser), for a host that remembers where the user
+  left the grid; `align: 'none'` then stays there, whether the cell shows or not. Never calls `onActiveCellChange`. An
   out-of-range row is ignored (the nonce is still consumed). DOM focus moves to
   the grid only when `focus: true`, or (default) when focus is already in the
   grid or on `<body>`; `focus: false` never moves it. A host input (find box)
