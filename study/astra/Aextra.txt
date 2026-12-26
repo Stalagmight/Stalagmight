@@ -1,0 +1,4 @@
+data-add-line|/line-name-input=Pool|new-line-cell-0-length|$6\t40\t1\t1\n7\t50\t1\t2|~350|import-line-create|~550|map-canvas|~600|mode-data|data-row-st-1-2|#Alt+s|~850|@endpoint
+(831=456|@context|!|%Add Shot After|@append|!
+/draw-shot-azimuth-in-input=45|/draw-shot-length-input=8|draw-shot-create|~550|*|!|back-to-data|@afterAppend|*
+done

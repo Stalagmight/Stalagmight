@@ -1,0 +1,22 @@
+*|#Control+f|/data-find-input=beacon|~400|@find|*|!
+data-cell-sh-49-14-length|$16.5\t291|@edit|*|>data-row-sh-49-14|data-row-map-sh-49-14|&1024|@small|data-map-pane-close|&1440|data-cell-sh-49-14-length|#Alt+s|@survey|back-to-data|@back|*|data-filter-button|?
+data-filter-quick-comments|#Escape|@filter|!|data-grid-header-length|@sort|?
+data-chips-clear-all|data-find-clear|@sorted|!|data-grid-header-length|@desc|data-grid-header-length|@reset|line-row-1|@one|*
+data-view-button|!|#Escape|<data-grid-header-length|!|#Escape|data-row-sh-1-2|#Delete|@zero|!
+<data-grid-header-length|%Sort ascending|@ascending|!|#Control+Home|@home|*|data-row-sh-1-2|#Delete|@zero|!
+delete-shot-choice-cancel|*|data-row-sh-1-2|#Delete|delete-shot-choice-shift|~400|*|#Control+z|~450|*|<data-grid-header-length|%Back to survey order|#Control+Home|@restored|data-row-sh-1-3|#Delete|delete-shot-choice-shift|~400|*|#Control+z|~400|*
+data-line-section-1|data-section-create|/sections-new-section-input=Annex|#Enter|@section|*|data-line-section-1|data-section-option-1|~300|*|:data-cell-st-1-1-comment|/data-grid-cell-editor=East|#Enter|data-row-st-1-1|#Alt+s|station-edit-button|/station-name-input=Point|edit-station-save|~350|back-to-data|@station|!
+@picker|?
+data-line-section-1|@pick2|?
+data-section-create|/sections-new-section-input=Annex|#Enter|@section|*|data-line-section-1|data-section-option-1|~300|*|:data-cell-st-1-1-comment|/data-grid-cell-editor=East|#Enter|data-row-st-1-1|#Alt+s|station-edit-button|/station-name-input=Point|edit-station-save|~350|back-to-data|@station|!
+data-add-line|/line-name-input=Spur|new-line-cell-0-length|$3\t40\t1\t1\n5\t50\t1\t1|@paste|import-line-create|~750|@place|map-canvas|~600|*|mode-data|@new|data-filter-button|data-filter-quick-links|#Escape|@links|!
+data-chips-clear-all|data-add-line|/line-name-input=Fork|new-line-cell-0-length|$3\t40\t1\t1|~300|import-line-create|~600|map-canvas|~600|mode-data|data-filter-button|data-filter-quick-links|#Escape|@fork|!
+data-chips-clear-all|data-cell-sh-1-1-length|#Control+End|@last|*|<line-row-1|%Delete Line|%Delete|~350|*
+!|?
+<line-row-52|%Delete Line|%Delete|~350|*|<section-header-9|%Delete Section|~300|*
+!|@tail
+<line-row-52|~300|%Delete Line|%Delete|~350|*|<section-header-9|~250|%Delete Section|~300|*
+?
+data-row-st-52-0|#Alt+s|~550|back-to-data|~500|<line-row-52|%Delete Line|%Delete|~350|*|<section-header-9|%Delete Section|~300|*
+@deleted|*|#ArrowUp|~300|*
+done

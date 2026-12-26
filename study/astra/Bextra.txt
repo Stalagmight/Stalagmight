@@ -1,0 +1,6 @@
+data-row-st-1-1|#Alt+s|~850|back-to-data|data-add-line|/line-name-input=Spur|new-line-cell-0-length|$3\t40\t1\t1|~300|import-line-create|~750|@aim|)831=456|~600|mode-data|data-filter-button|data-filter-quick-links|#Escape|@merge|!
+:data-cell-st-1-1-comment|/data-grid-cell-editor=main|#Enter|~350|data-chip-merge-st-1-1-51-0|:data-cell-st-51-0-comment|/data-grid-cell-editor=branch|#Enter|shown-identity-prompt-proceed|@both|!|:data-cell-st-51-0-comment|/data-grid-cell-editor=fork|#Enter|shown-identity-prompt-detach|unmerge-stations-confirm|@detach|!
+data-chips-clear-all|~350|#Control+End|~250|data-row-st-51-1|#Alt+s|~850|@end|!
+(831=456|@overlap|!
+%Add Shot After|/draw-shot-azimuth-in-input=67|/draw-shot-length-input=9|draw-shot-create|~550|*|back-to-data|@append|!
+done
