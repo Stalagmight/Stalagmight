@@ -769,6 +769,120 @@ fn test_batch_create_lines() {
     assert_round_trip(&state, &before, "batch of creates");
 }
 
+/// A data-table paste that runs past a line's last shot: the shots it covers
+/// are updated and the rest appended, with a name and a comment for the
+/// stations the new shots make, all as one entry.
+#[test]
+fn a_batch_updates_shots_and_appends_the_rest_as_one_entry() {
+    let state = new_state();
+    let line_id = create(
+        &state,
+        "Main",
+        vec![test_shot_data(5.0), test_shot_data(7.0)],
+    );
+    let other = create(&state, "Next", vec![test_shot_data(4.0)]);
+    let before = snapshot(&state);
+    let last = shot_ids(&state, line_id)[1];
+    let append = |length| Command::CreateShot {
+        line_id,
+        shot: test_shot_data(length),
+        after_shot_id: None,
+        before_shot_id: None,
+    };
+    let r = state.execute(Command::Batch {
+        commands: vec![
+            Command::UpdateShot {
+                line_id,
+                shot_id: last,
+                updates: ShotUpdates {
+                    length: Some(1.1),
+                    ..ShotUpdates::default()
+                },
+            },
+            append(2.2),
+            Command::SetStationName {
+                station_ref: StationRef::new(line_id, 3),
+                name: "Restriction".to_string(),
+            },
+            append(3.3),
+            Command::SetStationComment {
+                station_ref: StationRef::new(line_id, 4),
+                comment: Some("end of tape".to_string()),
+            },
+        ],
+        label: None,
+    });
+    assert!(r.success, "{:?}", r.error);
+    assert_eq!(lengths(&state, line_id), vec![5.0, 1.1, 2.2, 3.3]);
+    assert_eq!(
+        lengths(&state, other),
+        vec![4.0],
+        "the next line is as it was"
+    );
+    assert_eq!(r.shot_id, shot_ids(&state, line_id).last().copied());
+    let p = project(&state);
+    assert_eq!(p.stations[&station_at(&p, line_id, 3)].name, "Restriction");
+    assert_eq!(
+        p.stations[&station_at(&p, line_id, 4)].comment.as_deref(),
+        Some("end of tape")
+    );
+    assert_eq!(state.get_undo_stack().len(), 3, "one entry for the batch");
+    assert_round_trip(&state, &before, "update and append");
+}
+
+/// A shot the model refuses leaves nothing behind: not the update before it,
+/// not the shots appended before it.
+#[test]
+fn a_batch_with_a_refused_new_shot_writes_nothing() {
+    let state = new_state();
+    let line_id = create(&state, "Main", vec![test_shot_data(5.0)]);
+    let before = snapshot(&state);
+    let append = |length| Command::CreateShot {
+        line_id,
+        shot: test_shot_data(length),
+        after_shot_id: None,
+        before_shot_id: None,
+    };
+    let r = state.execute(Command::Batch {
+        commands: vec![append(2.0), append(0.0)],
+        label: None,
+    });
+    assert!(!r.success, "a shot of no length is refused");
+    assert_same(&snapshot(&state), &before, "rolled back exactly");
+    assert_eq!(state.get_undo_stack().len(), 1, "no entry for the batch");
+}
+
+/// The reverse report carries one shot count per line, so a batch may not
+/// change the count of a line it reverses; another line's is its own.
+#[test]
+fn a_batch_may_not_reverse_a_line_it_adds_shots_to() {
+    let state = new_state();
+    let a = create(&state, "A", vec![test_shot_data(5.0)]);
+    let b = create(&state, "B", vec![test_shot_data(6.0)]);
+    let batch = |reversed| Command::Batch {
+        commands: vec![
+            Command::ReverseLine {
+                line_id: reversed,
+                swap_left_right: false,
+            },
+            Command::CreateShot {
+                line_id: b,
+                shot: test_shot_data(2.0),
+                after_shot_id: None,
+                before_shot_id: None,
+            },
+        ],
+        label: None,
+    };
+    let before = snapshot(&state);
+    let r = state.execute(batch(b));
+    assert!(!r.success);
+    assert_same(&snapshot(&state), &before, "refused before anything ran");
+    let r = state.execute(batch(a));
+    assert!(r.success, "{:?}", r.error);
+    assert_eq!(lengths(&state, b), vec![6.0, 2.0]);
+}
+
 #[test]
 fn test_batch_fails_on_first_error() {
     let state = new_state();

@@ -117,6 +117,63 @@ fn batch(state: &AppState, commands: Vec<Command>) {
     assert!(r.success, "{:?}", r.error);
 }
 
+/// A data-table paste that appends shots says how many it edited and made.
+#[test]
+fn appended_shots_are_counted_beside_the_edited_ones() {
+    let dir = TempDir::new().unwrap();
+    let state = open(&write(dir.path(), &survey(&[("Main Line", 2)])));
+    let append = || Command::CreateShot {
+        line_id: 0,
+        shot: shot(90.0, 4.0),
+        after_shot_id: None,
+        before_shot_id: None,
+    };
+    let edit = |position| Command::UpdateShot {
+        line_id: 0,
+        shot_id: shot_id(&state, 0, position),
+        updates: ShotUpdates {
+            length: Some(3.0),
+            ..ShotUpdates::default()
+        },
+    };
+    let (first, second) = (edit(0), edit(1));
+
+    batch(&state, vec![append(), append()]);
+    assert_eq!(
+        top(&state).description,
+        "Create 2 shots in line \"Main Line\""
+    );
+    let label = "Edit 2 shots and create 3 in line \"Main Line\"";
+    batch(
+        &state,
+        vec![first.clone(), second, append(), append(), append()],
+    );
+    assert_eq!(top(&state).description, label);
+    assert_label_survives_undo_redo(&state, label);
+
+    // One shot, and the station it made named: still a shot created.
+    let named = StationRef::new(0, 8);
+    batch(
+        &state,
+        vec![
+            append(),
+            Command::SetStationName {
+                station_ref: named,
+                name: "Sump".to_string(),
+            },
+        ],
+    );
+    assert_eq!(
+        top(&state).description,
+        "Create 1 shot in line \"Main Line\""
+    );
+    batch(&state, vec![first, append()]);
+    assert_eq!(
+        top(&state).description,
+        "Edit 1 shot and create 1 in line \"Main Line\""
+    );
+}
+
 #[test]
 fn insert_station_names_the_station_it_made() {
     let dir = TempDir::new().unwrap();

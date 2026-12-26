@@ -14,9 +14,11 @@
 
 use std::collections::BTreeMap;
 
+use super::command_line::push_ref;
 use crate::core::{Command, ValidationWarning, Validator, WarningSeverity};
+use crate::models::survey::changeset::MAX_LISTED_SHOTS;
 use crate::models::survey::{
-    ClosureId, EditReport, LoopClosure, Project, ShotEditRun, ShotPlace, SweepReport,
+    ClosureId, CreatedShot, EditReport, LoopClosure, Project, ShotEditRun, ShotPlace, SweepReport,
 };
 use crate::models::{LineId, CLOSURE_REMOVED_ACROSS_ONE_SHOT, CLOSURE_REMOVED_MERGED_ENDS};
 
@@ -261,6 +263,76 @@ pub(super) fn apply_updates(project: &mut Project, cmds: &[Command]) -> Result<(
     Ok(())
 }
 
+/// How many of the first commands of `cmds` append a shot to one line (a
+/// data-table paste past the end of the line): what [`append_run`] takes.
+pub(super) fn appends(cmds: &[Command]) -> usize {
+    let mut on = None;
+    cmds.iter()
+        .take_while(|c| match c {
+            Command::CreateShot {
+                line_id,
+                after_shot_id: None,
+                before_shot_id: None,
+                ..
+            } => *on.get_or_insert(*line_id) == *line_id,
+            _ => false,
+        })
+        .count()
+}
+
+/// The appends of `cmds` ([`appends`]) as one survey edit: each shot comes
+/// out as its own `create_shot` would leave it. On `Err` the caller rolls
+/// back.
+pub(super) fn append_run(
+    project: &mut Project,
+    record: &mut super::commands::Record,
+    cmds: &[Command],
+) -> Result<super::commands::Applied, String> {
+    let mut applied = super::commands::Applied::default();
+    let mut line = None;
+    let mut shots = Vec::with_capacity(cmds.len());
+    for cmd in cmds {
+        let Command::CreateShot { line_id, shot, .. } = cmd else {
+            continue;
+        };
+        line = Some(*line_id);
+        // Identity is not the caller's to name (see `CreateShot` below).
+        let mut data = shot.clone();
+        data.uuid = None;
+        shots.push(data);
+    }
+    let Some(line) = line else {
+        return Ok(applied);
+    };
+    let created = project
+        .append_shots(line, shots)
+        .map_err(|e| e.to_string())?
+        .value;
+    tracing::debug!(
+        line_id = line,
+        shots = created.len(),
+        purpose = "append shots to line",
+        "Shots appended"
+    );
+    for shot in created {
+        applied
+            .warnings
+            .extend(created_shot_warnings(project, line, shot.index));
+        applied.shot_id = Some(shot.shot);
+        note_created(record, shot);
+    }
+    Ok(applied)
+}
+
+/// Name a created shot and its station in the record, as many as an entry
+/// lists: every uuid of a long paste would weigh more than the edit.
+fn note_created(record: &mut super::commands::Record, created: CreatedShot) {
+    if record.refs.shots.len() < MAX_LISTED_SHOTS {
+        record.refs.shots.push(created.uuid);
+    }
+    push_ref(&mut record.refs.stations, created.station);
+}
+
 /// The execute pipeline's mutation for the shot family (`commands.rs`
 /// dispatches here; plan 9.1). Runs inside `run_recorded`, which snapshots,
 /// validates, captures and records around it; `record` is the entry being
@@ -302,13 +374,13 @@ pub(super) fn apply(
                 purpose = "add shot to line",
                 "Shot created"
             );
-            record.refs.shots.push(created.uuid.clone());
-            record.refs.stations.push(created.station);
-            Ok(super::commands::Applied {
+            let applied = super::commands::Applied {
                 warnings: created_shot_warnings(project, *line_id, created.index),
                 shot_id: Some(created.shot),
                 ..super::commands::Applied::default()
-            })
+            };
+            note_created(record, created);
+            Ok(applied)
         }
         Command::UpdateShot { .. } => {
             apply_updates(project, std::slice::from_ref(cmd))?;

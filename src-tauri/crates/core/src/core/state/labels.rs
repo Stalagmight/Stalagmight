@@ -773,6 +773,7 @@ fn summary_kind(cmd: &Command) -> &'static str {
         Command::DeleteLine { .. } => "delete_line",
         Command::UpdateLineMetadata { .. } => "update_line_metadata",
         Command::ReverseLine { .. } => "reverse_line",
+        Command::CreateShot { .. } => "create_shot",
         Command::UpdateShot { .. } => "update_shot",
         Command::SetShotKind { .. } => "set_shot_kind",
         Command::MoveStation { .. } => "move_station",
@@ -822,6 +823,18 @@ fn shots_of(cmds: &[&Command]) -> (usize, BTreeSet<LineId>) {
     (shots.len(), lines)
 }
 
+/// How many shots `cmds` create, and on which lines.
+fn created_by(cmds: &[&Command]) -> (usize, BTreeSet<LineId>) {
+    let lines: Vec<LineId> = cmds
+        .iter()
+        .filter_map(|c| match c {
+            Command::CreateShot { line_id, .. } => Some(*line_id),
+            _ => None,
+        })
+        .collect();
+    (lines.len(), lines.into_iter().collect())
+}
+
 /// ` in line "Main"`, ` in 2 lines`.
 fn in_lines(lines: &BTreeSet<LineId>, names: &NameBook<'_>) -> String {
     match lines.iter().next() {
@@ -851,6 +864,10 @@ fn summarize_kind(kind: &str, cmds: &[&Command], names: &NameBook<'_>) -> String
                 plural(shots, "shot", "shots"),
                 in_lines(&lines, names)
             )
+        }
+        "create_shot" => {
+            let (created, lines) = created_by(cmds);
+            format!("Create {created} shots{}", in_lines(&lines, names))
         }
         "set_shot_kind" => {
             let (shots, lines) = shots_of(cmds);
@@ -929,6 +946,32 @@ fn summarize(commands: &[Command], names: &NameBook<'_>) -> String {
     }
     // Data-table edits of several kinds (a paste across columns).
     let (shots, lines) = shots_of(&all);
+    let (created, grown) = created_by(&all);
+    if created > 0
+        && all.iter().all(|c| {
+            matches!(
+                c,
+                Command::CreateShot { .. }
+                    | Command::UpdateShot { .. }
+                    | Command::SetShotKind { .. }
+                    | Command::SetStationName { .. }
+                    | Command::SetStationComment { .. }
+                    | Command::EditShotCredit { .. }
+            )
+        })
+    {
+        let created_shots = plural(created, "shot", "shots");
+        let verbs = if shots > 0 {
+            format!(
+                "Edit {} and create {created}",
+                plural(shots, "shot", "shots")
+            )
+        } else {
+            format!("Create {created_shots}")
+        };
+        let lines = lines.union(&grown).copied().collect();
+        return format!("{verbs}{}", in_lines(&lines, names));
+    }
     if shots > 0
         && all.iter().all(|c| {
             matches!(
