@@ -2300,6 +2300,18 @@
     }
   },
   "dataWorkspace": {
+    "section": {
+      "assign": "Assign section",
+      "unassigned": "Unassigned",
+      "search": "Filter or create section...",
+      "forLine": "Section for {{line}}",
+      "options_one": "{{count}} option",
+      "options_other": "{{count}} options",
+      "move": "Move here",
+      "create": "Create new section",
+      "createNamed": "Create \"{{name}}\"",
+      "pick": "Pick"
+    },
     "addLine": "+ Add line",
     "selectOneShot": "Select one shot row to delete it. No cells were cleared.",
     "title": "Data",

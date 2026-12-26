@@ -86,9 +86,39 @@
 }
 
 /* Line header row (its content starts in the gutter, after the rail). */
+/* GridRow caps this sticky band at the visible grid width. Fill the cap
+   so section tags align at the viewport edge even when scrolled sideways. */
+.sg-grid .sg-group-content-gutter:has(> .dw-line-header) {
+  width: 100vw;
+}
+
 .dw-line-header {
   font-size: 12px;
   color: var(--cc-text-primary);
+}
+
+.dw-line-header .dw-section-tag {
+  border-width: 1px;
+  border-style: solid;
+}
+
+.dw-line-header .dw-section-tag.border-dashed {
+  border-style: dashed;
+}
+
+.dw-section-menu kbd {
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid var(--cc-border);
+  background: var(--cc-panel);
+  font: inherit;
+  font-size: 10px;
+}
+
+.dw-section-move {
+  color: color-mix(in srgb, var(--destination) 58%, var(--cc-text-primary));
+  border: 1px solid color-mix(in srgb, var(--destination) 35%, transparent);
+  background: color-mix(in srgb, var(--destination) 14%, transparent);
 }
 
 /* A find match inside a chip or a gutter icon, where no <mark> can show it:

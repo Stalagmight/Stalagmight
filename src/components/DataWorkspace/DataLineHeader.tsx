@@ -11,8 +11,7 @@
  */
 import type { CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useProjectStore } from '../../store/projectStore';
-import { startNewSection } from '../common/caveSectionMenuItems';
+import { LineSectionTag } from './LineSectionTag';
 import { ChevronDownIcon, ChevronRightIcon } from '../common/icons';
 import { formatNumber } from '../../i18n/format';
 import { useDataWorkspaceStore } from './store';
@@ -42,7 +41,7 @@ export function DataLineHeader({
   const parentName = parent ? stationName(ctx, parent.line_id, parent.station_index) : null;
   const fullName = lineFullName(ctx, lineId);
   return (
-    <div className="dw-line-header flex h-full min-w-0 items-center gap-1.5 pr-3" data-testid={`data-line-header-${lineId}`}>
+    <div className="dw-line-header flex h-full w-full min-w-0 items-center gap-1.5" data-testid={`data-line-header-${lineId}`}>
       <button
         type="button"
         className="-ml-1 flex h-5 w-5 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-accent-10 hover:text-text-primary"
@@ -63,9 +62,8 @@ export function DataLineHeader({
         {fullName}
       </span>
       <span className="shrink-0 text-text-secondary">{`#${lineId}`}</span>
-      <LineSection ctx={ctx} lineId={lineId} />
       {stats && (
-        <span className="ml-1.5 shrink-0 tabular-nums text-text-secondary" data-testid={`data-line-counts-${lineId}`}>
+        <span className="ml-1.5 min-w-0 truncate tabular-nums text-text-secondary" data-testid={`data-line-counts-${lineId}`}>
           {t('dataWorkspace.line.counts', {
             stations: formatNumber(stats.stations),
             count: stats.shots,
@@ -76,7 +74,7 @@ export function DataLineHeader({
       )}
       {parent && parentName && (
         <span className="ml-1.5 flex min-w-0 shrink items-center gap-1 text-text-secondary">
-          <span className="shrink-0">{t('dataWorkspace.line.continuesFrom')}</span>
+          <span className="truncate">{t('dataWorkspace.line.continuesFrom')}</span>
           <button
             type="button"
             className="dw-chip sh-pill inline-flex min-w-0 items-center rounded-full px-2 py-0.5 text-xs leading-none text-text-primary"
@@ -93,39 +91,8 @@ export function DataLineHeader({
           </button>
         </span>
       )}
+      <LineSectionTag ctx={ctx} lineId={lineId} lineName={fullName} />
     </div>
-  );
-}
-
-function LineSection({ ctx, lineId }: { ctx: DataModelCtx; lineId: number }) {
-  const { t } = useTranslation();
-  const id = ctx.project.lines.find((line) => line.id === lineId)?.cave_section_id;
-  const sections = ctx.project.cave_sections ?? [];
-  const current = sections.find((section) => section.id === id);
-  const label = t('caveSections.menu.moveTo');
-  return (
-    <select
-      className="mx-1 max-w-40 rounded border border-border bg-panel px-1 py-0.5 text-xs text-text-primary disabled:opacity-70"
-      style={current ? { borderLeft: `3px solid ${current.color}` } : undefined}
-      aria-label={`${label} - ${lineFullName(ctx, lineId)}`}
-      title={current?.name ?? label}
-      data-testid={`data-line-section-${lineId}`}
-      disabled={ctx.editingBlocked}
-      value={id ?? ''}
-      onMouseDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
-      onDoubleClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
-      onChange={(e) => {
-        const value = e.currentTarget.value;
-        if (value === 'new') startNewSection([lineId]);
-        else void useProjectStore.getState().moveLinesToCaveSection([lineId], value === '' ? null : Number(value));
-      }}
-    >
-      <option value="">{t('caveSections.menu.noSection')}</option>
-      {sections.map((section) => <option key={section.id} value={section.id}>{section.name}</option>)}
-      <option value="new">{t('caveSections.menu.newSectionWithLines')}</option>
-    </select>
   );
 }
 

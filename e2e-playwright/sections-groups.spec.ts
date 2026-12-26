@@ -131,13 +131,19 @@ test.describe('Sections (groups of lines)', () => {
     await page.getByTestId('mode-data').click();
     const main = page.getByTestId(`data-line-section-${ids.Main}`);
     const side = page.getByTestId(`data-line-section-${ids.Side}`);
-    await main.selectOption('new');
+    await expect(main).toHaveText('Assign section');
+    await main.click();
+    await page.getByTestId('data-section-create').click();
     const input = page.getByTestId('sections-new-section-input');
     await input.fill('Sump');
     await input.press('Enter');
-    await expect(main.locator('option:checked')).toHaveText('Sump');
-    const id = await main.inputValue();
-    await side.selectOption(id);
+    await expect(main).toHaveText('Sump');
+    const id = await sectionOfLine(page, ids.Main!);
+    await side.click();
+    const search = page.getByTestId('data-section-search');
+    await expect(search).toBeFocused();
+    await search.fill('SuM');
+    await search.press('Enter');
     await expect(page.getByTestId(`line-row-${ids.Side}`)).toHaveAttribute('aria-level', '2');
     const header = page.getByTestId(`section-header-${id}`);
     await header.click();
@@ -145,15 +151,66 @@ test.describe('Sections (groups of lines)', () => {
     const rename = page.getByTestId(`section-rename-input-${id}`);
     await rename.fill('North sump');
     await rename.press('Enter');
-    await expect(side.locator('option:checked')).toHaveText('North sump');
-    await side.selectOption('');
+    await expect(side).toHaveText('North sump');
+    await side.click();
+    await page.getByTestId('data-section-option-none').click();
     await expect.poll(() => sectionOfLine(page, ids.Side!)).toBeNull();
     await header.click({ button: 'right' });
     await page.getByRole('button', { name: 'Delete Section' }).click();
-    await expect(main).toHaveValue('');
+    await expect(main).toHaveText('Assign section');
     await undo(page);
-    await expect(main).toHaveValue(id);
-    await expect(side).toHaveValue('');
+    await expect(main).toHaveText('North sump');
+    await expect(side).toHaveText('Assign section');
+  });
+
+  test('Data keeps section tags aligned and supports keyboard creation, cancellation and move', async ({ page }) => {
+    const ids = await setup(page);
+    const north = await createSection(page, 'North sump', [ids.Main!, ids.Side!]);
+    await page.getByTestId('mode-data').click();
+    const side = page.getByTestId(`data-line-section-${ids.Side}`);
+    const main = page.getByTestId(`data-line-section-${ids.Main}`);
+    const edge = (locator: typeof side) => locator.evaluate((el) => el.getBoundingClientRect().right);
+    await expect(side).toHaveText('North sump');
+    const gridRight = await edge(page.getByTestId('data-workspace'));
+    expect(await edge(side)).toBeGreaterThan(gridRight - 36);
+    expect(await edge(side)).toBeCloseTo(await edge(main), 0);
+    const input = page.getByTestId('data-section-search');
+    await side.click();
+    await expect(page.getByTestId(`data-section-option-${north}`)).toHaveAttribute('aria-selected', 'true');
+    await input.fill('East gallery');
+    await input.press('Escape');
+    await expect(side).toBeFocused();
+    await expect(side).toHaveText('North sump');
+    await side.press('Enter');
+    await input.fill('East gallery');
+    await input.press('Enter');
+    await expect(side).toHaveText('East gallery');
+    await expect(main).toHaveText('North sump');
+    await side.click();
+    await input.fill('East gallery');
+    await expect(page.getByTestId('data-section-create')).toHaveCount(0);
+    await input.fill('');
+    await input.press('ArrowDown');
+    await input.press('ArrowUp');
+    await input.press('Enter');
+    await expect(side).toHaveText('North sump');
+    await undo(page);
+    await expect(side).toHaveText('East gallery');
+    await undo(page);
+    await expect(side).toHaveText('North sump');
+    expect((await sections(page)).map((s) => s.name)).toEqual(['North sump']);
+
+    // The tags stay at the visible edge when measurements scroll underneath.
+    await page.getByTestId('data-map-toggle').click();
+    const grid = page.getByTestId('data-workspace').getByRole('grid');
+    await expect.poll(() => grid.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    await grid.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+    await expect.poll(async () => (await edge(grid)) - (await edge(side))).toBeLessThan(36);
+    expect(await edge(side)).toBeLessThanOrEqual(await edge(grid));
+    await side.click();
+    await expect(input).toBeFocused();
+    await grid.evaluate((el) => { el.scrollLeft = 0; });
+    await expect(input).toHaveCount(0);
   });
 
   test('without Sections the panel is the flat list, plus New Section @smoke', async ({ page }) => {
@@ -593,6 +650,8 @@ test.describe('Sections (groups of lines)', () => {
     // Hiding is a view setting, not an edit: still available.
     await page.getByTestId(`section-toggle-visibility-${upper}`).click();
     await expect(page.getByTestId(`section-header-${upper}`)).toHaveAttribute('data-hidden-on-map', 'true');
+    await page.getByTestId('mode-data').click();
+    await expect(page.getByTestId(`data-line-section-${ids.Upper}`)).toBeDisabled();
   });
 
   test('the New Line dialog puts the new line straight into a Section', async ({ page }) => {
