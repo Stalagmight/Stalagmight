@@ -21,7 +21,11 @@ interface UseDismissableLayerOptions {
    *  holds only the menu, whose own ancestors are just body/html - the scroll that
    *  actually strands it (the grid the header cell lives in) is neither an
    *  ancestor of the menu nor the page. Pass the enclosing panel and that scroll
-   *  is covered, while a scroll outside the panel still is not. */
+   *  is covered, while a scroll outside the panel still is not.
+   *
+   *  When the region is itself the scroller, a scroll event that finds it where it
+   *  was when the layer opened is a late report of an earlier scroll (an arrow key
+   *  right before the menu key) and is ignored. */
   anchorScope?: RefObject<HTMLElement | null>;
   /**
    * Opt OUT of the cursor-pinned default below. Set this only for a layer that
@@ -92,8 +96,11 @@ export function useDismissableLayer({
     const onMouseDown = (e: MouseEvent) => {
       if (!isInside(containsRef.current, e.target as Node)) onDismissRef.current();
     };
+    const anchor = anchorScopeRef.current?.current ?? null;
+    const openedAt = { top: anchor?.scrollTop, left: anchor?.scrollLeft };
     const onScroll = (e: Event) => {
       const target = e.target;
+      if (anchor && target === anchor && anchor.scrollTop === openedAt.top && anchor.scrollLeft === openedAt.left) return;
       if (target instanceof Node && isInside(scrollSafeRef.current, target)) return;
       // Only a scroll that can MOVE this layer should close it. These layers are
       // fixed-position portals pinned to coordinates captured when they opened,

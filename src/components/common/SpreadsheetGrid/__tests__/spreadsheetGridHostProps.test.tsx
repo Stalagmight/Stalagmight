@@ -240,7 +240,7 @@ describe('scrollTo', () => {
 });
 
 describe('rowsVersion', () => {
-  it('drops the copy marquee, cancels the editor and collapses the range', async () => {
+  it('drops the copy marquee, cancels the editor of a row that is gone and collapses the range', async () => {
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: vi.fn().mockResolvedValue(undefined) },
       configurable: true,
@@ -261,7 +261,8 @@ describe('rowsVersion', () => {
 
     fireEvent.doubleClick(cell(3, 'comment'));
     fireEvent.change(screen.getByTestId('grid-cell-editor'), { target: { value: 'typed' } });
-    rerender(<SpreadsheetGrid<Row> {...base({ onEdit, rowsVersion: 3 })} />);
+    // The row being edited is gone: nothing to commit to.
+    rerender(<SpreadsheetGrid<Row> {...base({ onEdit, rowsVersion: 3, rows: ROWS.filter((r) => r.id !== 3) })} />);
     expect(screen.queryByTestId('grid-cell-editor')).toBeNull();
     expect(onEdit).not.toHaveBeenCalled();
     Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });

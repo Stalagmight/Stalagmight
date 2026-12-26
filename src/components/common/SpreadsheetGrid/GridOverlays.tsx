@@ -150,6 +150,8 @@ export interface CellEditorState {
   /** The draft as seeded from the model - committing an unchanged draft is a
    *  no-op (never rewrite stored data with a re-parsed display value). */
   initial: string;
+  /** Something was typed, the same value again included. */
+  typed: boolean;
 }
 
 export interface GridCellEditorProps {
@@ -204,7 +206,7 @@ export function GridCellEditor(p: GridCellEditorProps) {
       wrap={p.multiline ? 'soft' : 'off'}
       style={style}
       value={editing.draft}
-      onChange={(ev) => p.setEditing({ ...editing, draft: ev.target.value })}
+      onChange={(ev) => p.setEditing({ ...editing, draft: ev.target.value, typed: true })}
       onBlur={() => {
         // A blur caused by commitEdit's or cancelEdit's own refocus must NOT
         // commit - the draft is already committed/discarded.

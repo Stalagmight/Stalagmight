@@ -78,6 +78,17 @@ describe('useDismissableLayer', () => {
     panel.remove();
   });
 
+  it('ignores the late report of a scroll that ended before it opened', () => {
+    renderHook(() =>
+      useDismissableLayer({ open: true, onDismiss: onDismiss as unknown as () => void, contains: [ref(dropdown)], anchorScope: ref(panel), survivesUnrelatedScroll: true }),
+    );
+    panel.dispatchEvent(new Event('scroll'));
+    expect(onDismiss).not.toHaveBeenCalled();
+    panel.scrollTop = 33;
+    panel.dispatchEvent(new Event('scroll'));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
   it('survives an unrelated scroll once the host opts in', () => {
     // The map's context menu: it names the scroller that moves it, so a scroll
     // anywhere else leaves it correct. This is the property map right-clicks

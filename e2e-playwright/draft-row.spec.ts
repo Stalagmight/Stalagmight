@@ -103,7 +103,7 @@ async function clickGutterMenuEntry(page: Page, row: number, entry: string | Reg
   await page.getByTestId(`grid-gutter-${row}`).click({ button: 'right' });
   const menu = page.getByTestId('grid-context-menu');
   await expect(menu).toBeVisible();
-  await menu.getByRole('button', { name: entry }).click();
+  await menu.getByRole('menuitem', { name: entry }).click();
   await expect(menu).toHaveCount(0);
 }
 
@@ -273,8 +273,8 @@ test.describe('Draft shot rows', () => {
     await page.getByTestId('grid-gutter-1').click({ button: 'right' });
     const menu = page.getByTestId('grid-context-menu');
     await expect(menu).toBeVisible();
-    await expect(menu.getByRole('button', { name: 'Remove draft row' })).toHaveCount(0);
-    await menu.getByRole('button', { name: 'Insert shot before' }).click();
+    await expect(menu.getByRole('menuitem', { name: 'Remove draft row' })).toHaveCount(0);
+    await menu.getByRole('menuitem', { name: 'Insert shot before' }).click();
 
     await expect(page.getByTestId('grid-row-1')).toHaveClass(/sg-row-draft/);
     await clickGutterMenuEntry(page, 1, 'Remove draft row');

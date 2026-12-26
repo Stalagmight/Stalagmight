@@ -186,6 +186,15 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cc-error) 60%, transparent);
 }
 
+/* GridColumn.placeholder: what an empty cell still needs. */
+.sg-grid .sg-cell-hint {
+  color: var(--cc-text-secondary);
+  font-size: 11px;
+}
+.sg-grid .sg-cell-missing .sg-cell-hint {
+  color: color-mix(in srgb, var(--cc-error) 75%, var(--cc-text-primary));
+}
+
 /* The selection rectangle glides when moved by keyboard; the glide is disabled
    mid-drag (.sg-no-anim) so it tracks the pointer 1:1. */
 .sg-selection-overlay {
@@ -531,6 +540,22 @@
 .sg-context-menu button:disabled {
   opacity: 0.45;
   cursor: default;
+}
+.sg-context-menu:focus {
+  outline: none;
+}
+.sg-context-menu button:focus-visible {
+  outline: none;
+  background: var(--cc-accent);
+  color: var(--cc-accent-on);
+}
+.sg-context-menu .sg-context-danger {
+  color: var(--cc-error);
+}
+.sg-context-menu .sg-context-danger:focus-visible,
+.sg-context-menu .sg-context-danger:hover:not(:disabled) {
+  background: var(--cc-error);
+  color: var(--cc-panel);
 }
 .sg-context-menu .sg-shortcut {
   font-size: 11px;
