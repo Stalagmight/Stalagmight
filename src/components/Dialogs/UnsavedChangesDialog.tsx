@@ -1,6 +1,8 @@
+import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { selectOnlyConversionUnsaved } from '../../store/projectFileStatusActions';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useProject } from '../../hooks/useProject';
 import { abandonUpdateRestart, quitAfterHandingBackLock } from '../../utils/quit';
@@ -10,6 +12,7 @@ import { DialogWrapper } from './DialogWrapper';
 import { trackDialogComplete } from '../../utils/telemetry';
 
 export default function UnsavedChangesDialog() {
+  const { t } = useTranslation();
   const { closeDialog, setView, openDialog, dialogData } = useUIStore(
     useShallow((s) => ({
       closeDialog: s.closeDialog,
@@ -29,6 +32,9 @@ export default function UnsavedChangesDialog() {
   const hasLink = useSpeleoStore((s) => s.link !== null);
   const hasFile = useProjectStore((s) => !!s.project?.file_path);
   const linked = hasLink && hasFile;
+  // Nobody edited anything: opening an old file changed its survey. "Your
+  // changes will be lost" would send the user looking for edits never made.
+  const openedOnly = useProjectStore(selectOnlyConversionUnsaved);
 
   // Set by handleOpenProject when discarding the current project to open another
   // one: on discard we load this project over the dirty one instead of going
@@ -42,6 +48,7 @@ export default function UnsavedChangesDialog() {
   // Save saves then quits, Cancel stays. Unlike the New/Open paths, quit offers a
   // Save option so the user isn't forced to choose between losing work and staying.
   const pendingQuit = dialogData?.pendingQuit === true;
+  const leavingFor = pendingQuit ? 'quit' : pendingNewProject ? 'newProject' : pendingOpenPath ? 'openAnother' : 'close';
   // Set by `openExitPrompt` when this prompt displaced a dialog in the single
   // `activeDialog` slot. Cancelling leaves the app running, so that dialog - which
   // may be a multi-step import wizard whose state lives in its `dialogData` - has to
@@ -123,8 +130,10 @@ export default function UnsavedChangesDialog() {
   return (
     <DialogWrapper title="Unsaved Changes" onClose={handleCancel} size="md" data-testid="unsaved-changes-dialog">
       <div className="space-y-4">
-        <p>
-          {pendingQuit
+        <p data-testid="unsaved-changes-message">
+          {openedOnly
+            ? t(`dialogs.unsaved.opened.${leavingFor}`)
+            : pendingQuit
             ? 'You have unsaved changes. Quit anyway?'
             : pendingNewProject
             ? 'You have unsaved changes. Create a new project anyway?'
@@ -133,7 +142,9 @@ export default function UnsavedChangesDialog() {
             : 'You have unsaved changes. Are you sure you want to go back?'}
         </p>
         <p className="text-text-secondary text-sm">
-          {linked
+          {openedOnly
+            ? t('dialogs.unsaved.opened.consequence')
+            : linked
             ? 'Save them on this computer, or discard them. Saved changes are not uploaded to SpeleoDB yet; they stay in the local copy until you upload them.'
             : pendingQuit ? 'Save your changes, or discard them and quit.' : 'Your changes will be lost.'}
         </p>

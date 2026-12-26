@@ -36,6 +36,7 @@ import {
   toastStackOffsets,
   usableToastHeight,
 } from '../../utils/toastCapacity';
+import { TOAST_KEYS } from '../../utils/toastKeys';
 import { UI_SCALE_EVENT } from '../../utils/uiScale';
 import { AlertCircleIcon, AlertTriangleIcon, CheckCircleIcon, CloseIcon, InfoIcon } from './icons';
 import { Prose } from './Prose';
@@ -285,9 +286,26 @@ function useLiveRegionMessages(items: readonly ToastItem[]): readonly Announceme
     if (unseen.length === 0) return;
     for (const item of unseen) seen.set(item.id, item.revision);
     // Live regions read the plain words of a message that names stations as prose pills (RS-PROSE).
-    setLines(unseen.map((item) => ({ key: `${item.id}:${item.revision}`, message: proseToPlain(item.message) })));
+    setLines(
+      unseen.flatMap((item) =>
+        toastLines(item).map((line, i) => ({
+          key: `${item.id}:${item.revision}:${i}`,
+          message: proseToPlain(line),
+        })),
+      ),
+    );
   });
   return lines;
+}
+
+/**
+ * The lines a toast is drawn and announced as. Only an export's notes are more
+ * than one (`exportTml` joins them): every other message is one line whatever
+ * it holds, so a line break in a text from outside (a server's error) stays a
+ * space and cannot stretch its toast off the screen.
+ */
+function toastLines(item: ToastItem): string[] {
+  return item.key === TOAST_KEYS.EXPORT_NOTE ? item.message.split('\n') : [item.message];
 }
 
 /** Per-toast clock bookkeeping, keyed by toast id. */
@@ -768,7 +786,7 @@ export function ToastStack() {
               paused={paused}
               reducedMotion={reducedMotion}
               measureRef={attach}
-              dismissLabel={t('common.toast.dismiss', { message: proseToPlain(item.message) })}
+              dismissLabel={t('common.toast.dismiss', { message: toastLines(item).map(proseToPlain).join('. ') })}
               onDismiss={() => dismissToast(item.id)}
             />
           ))}
@@ -871,7 +889,11 @@ function Toast({
         <Icon size={16} className={`shrink-0 mt-0.5 ${style.icon}`} />
         {/* aria-hidden: the live regions above already announce this text. */}
         <span className="text-text-primary text-sm leading-5" aria-hidden="true">
-          <Prose text={item.message} />
+          {toastLines(item).map((line, i) => (
+            <span key={i} className="block">
+              <Prose text={line} />
+            </span>
+          ))}
         </span>
         {/* The one part of the stack that opts back INTO pointer events, and only
             while it is visible: the container is click-through so a toast never

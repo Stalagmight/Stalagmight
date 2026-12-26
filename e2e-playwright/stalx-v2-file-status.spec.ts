@@ -292,6 +292,57 @@ test.describe('.stalx v2 file status', () => {
     await expect(banner).toHaveCount(0);
   });
 
+  // The open itself changed the survey (a merge torn between two GPS-placed
+  // pieces became a loop closure): said with both stations, the project reads
+  // as modified, and leaving asks, although nobody edited anything.
+  test('a merge the open turned into a loop closure is said, and the project is modified until a save', async ({ page }) => {
+    await page.evaluate(() => {
+      const w = window as unknown as MockWindow;
+      w.__MOCK_SET_CONVERSION_NOTICE__({
+        source: 'old_format',
+        changes: ['the merge of Main / 4 and Side / 3, 12.04 m apart, is now a loop closure'],
+        change_parts: [
+          [
+            { kind: 'text', text: 'the merge of ' },
+            { kind: 'station', text: 'Main / 4', context: 'Main', name: '4', station_id: 5 },
+            { kind: 'text', text: ' and ' },
+            { kind: 'station', text: 'Side / 3', context: 'Side', name: '3', station_id: 9 },
+            { kind: 'text', text: ', 12.04 m apart, is now a loop closure' },
+          ],
+        ],
+        details: [],
+        brings_back: false,
+        merges_opened: true,
+        unsaved: true,
+        file: 'not_yet_saved',
+      });
+      w.__MOCK_SET_LEGACY_ORIGIN__(true);
+    });
+    await createProject(page, 'Torn Merge');
+
+    await expect(page.getByTestId('conversion-notice-text').locator('.sh-ppill')).toHaveCount(2);
+    await expect(page.getByTestId('conversion-notice-merges-opened')).toContainText('to join them again, use Remove Closure, then Merge Stations');
+    await expect(page.getByTestId('save-status')).toHaveText('Unsaved changes');
+    // Not `isDirty`: that would arm autosave, which converts the file.
+    expect(await isDirty(page)).toBe(false);
+
+    // Dismissing the banner does not make the change saved: closing asks.
+    await page.getByTestId('conversion-notice-dismiss-button').click();
+    await expect(page.getByTestId('save-status')).toHaveText('Unsaved changes');
+    await page.getByTestId('app-menu-trigger').click();
+    await page.getByTestId('back-button').click();
+    await expect(page.getByTestId('unsaved-changes-message')).toContainText('Opening this older file changed its survey');
+    await page.getByTestId('unsaved-changes-cancel').click();
+
+    // A save settles it.
+    await page.keyboard.press('Control+s');
+    await expect(page.getByTestId('save-status')).toHaveText('Saved');
+    await page.getByTestId('app-menu-trigger').click();
+    await page.getByTestId('back-button').click();
+    await expect(page.getByTestId('unsaved-changes-dialog')).toHaveCount(0);
+    await expect(page.getByTestId('save-status')).toHaveCount(0);
+  });
+
   // Demo issue N-6: the status bar said "Saved" while the file on disk was
   // still the 0.6.0 file, here one whose conversion changed nothing a line
   // shows (so no banner either). It says so until the converting save.
@@ -363,7 +414,7 @@ test.describe('.stalx v2 file status', () => {
 
     await expect(page.getByTestId('conversion-notice-text')).toHaveText("30 stations are now shown under another station's name.");
     await expect(page.getByTestId('conversion-notice-brings-back')).toHaveText(
-      'Detach Line from Station or Remove Closure brings each one back.'
+      "Detach Line from Station or Remove Closure brings a station's own name and comment back."
     );
     await expect(page.getByTestId('conversion-notice-details')).toHaveCount(0);
     await page.getByTestId('conversion-notice-details-button').click();

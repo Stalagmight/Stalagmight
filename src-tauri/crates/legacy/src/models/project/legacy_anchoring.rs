@@ -103,7 +103,7 @@ impl Project {
     }
 
     /// Demote every over-constrained merge back to the loop closure it should
-    /// have stayed, returning how many were demoted.
+    /// have stayed, returning the two stations of each, in the order demoted.
     ///
     /// A torn merge bridging two independently zero-datum-anchored halves is
     /// the damage the module doc describes. Left a merge, the load re-solve
@@ -116,7 +116,7 @@ impl Project {
     /// ([`Self::redrive_offsets_after_load_reporting`]): it changes the
     /// topology (a merge becomes a closure between the same two stations) but
     /// never a coordinate, which is the one thing opening a file must not do.
-    pub fn demote_double_anchoring_merges(&mut self) -> usize {
+    pub fn demote_double_anchoring_merges(&mut self) -> Vec<(StationRef, StationRef)> {
         // Legacy files can carry closures with id 0 and a stale counter; normalize
         // once so the demoted closures get unique ids (same convention as
         // `create_loop_closure` / `create_loop_closures_batch`).
@@ -130,7 +130,7 @@ impl Project {
         let local = self.line_local_coords();
         let station_offsets = self.resolved_station_offsets();
 
-        let mut demoted = 0;
+        let mut demoted = Vec::new();
         // Re-scan from scratch after each demotion rather than collecting indices
         // up front: removing a merge shifts every later index AND changes the
         // components the remaining candidates are judged against. A damaged file
@@ -244,10 +244,10 @@ impl Project {
                     is_aligned: false,
                 });
             }
-            demoted += 1;
+            demoted.push((a, b));
         }
 
-        if demoted > 0 {
+        if !demoted.is_empty() {
             self.touch();
         }
         demoted

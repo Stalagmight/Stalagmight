@@ -58,7 +58,7 @@ import type { Config } from '../types/config';
 import type { AzimuthReference } from '../types/ipc/AzimuthReference';
 import type { StationRename } from '../types/ipc/StationRename';
 import type { DiscardAnswer } from '../utils/speleoDiscardConsent';
-import type { CommandResult, CommentHolder, ConnectivityResult, DmpFile, TmlFile, TmlRootPlacement, CompassFile, WallsFile, GpxFile, GpxLinePlacement, ExportImageOptions, ProjectWarning, BatchCommand, UndoHistoryItem, ImportLineConfig, PlacementSuggestion } from '../types/commands';
+import type { CommandResult, CommentHolder, ConnectivityResult, DmpFile, TmlFile, TmlRootPlacement, CompassFile, WallsFile, GpxFile, GpxLinePlacement, ExportImageOptions, ExportNote, ProjectWarning, BatchCommand, UndoHistoryItem, ImportLineConfig, PlacementSuggestion } from '../types/commands';
 
 /** A merge's or a closure's answers in its dialog (RS 4.1, 5.2). */
 export interface KeptStationAnswers {
@@ -2230,31 +2230,30 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   },
 
   exportTml: async (path: string) => {
-    // The command returns NOTES (#438): what the single-flag `.tml` format
-    // could not carry about this project's north references. Empty for an
-    // ordinary project. Raised here rather than in `ExportControls` so every
-    // route reaches the user - the modal, the Export-mode panel and this action
-    // called directly.
-    const notes = await invokeIpc<string[]>('export_tml', { path }, {
+    // The command returns NOTES: what the `.tml` format could not carry
+    // about this project. Empty for an ordinary project. Raised here rather
+    // than in `ExportControls` so every route reaches the user - the modal, the
+    // Export-mode panel and this action called directly.
+    const notes = await invokeIpc<ExportNote[]>('export_tml', { path }, {
       purpose: 'export project as Ariane TML',
       fields: { path },
     });
-    for (const code of notes ?? []) {
+    const messages = (notes ?? []).map(({ code, count }) => {
+      const key = `dialogs.export.notes.${code}`;
+      // `exists` rather than `t`'s defaultValue: a note code this build has no
+      // copy for must show as the code, never as the i18n key path, which is
+      // what a bare `t()` renders for a miss. It needs the count too: a counted
+      // note's copy may only be stored under its `_one` / `_other` forms.
+      const counted = count === null ? {} : { count };
+      return i18n.exists(key, counted) ? i18n.t(key, counted) : code;
+    });
+    if (messages.length > 0) {
       // `warning`, per docs/notifications.md: the export SUCCEEDED, with a
       // caveat about what the file says. The copy is i18n's, never the
       // backend's - the note is a stable code.
-      // `exists` rather than `t`'s defaultValue: a note code this build has no
-      // copy for must show as the code, never as the i18n key path, which is
-      // what a bare `t()` renders for a miss.
-      const key = `dialogs.export.notes.${code}`;
-      // Keyed per CODE: one export can return several notes (#378 added a
-      // second possible code), and a shared key would let the second toast
-      // replace the first inside the burst window.
-      useUIStore.getState().showToast(
-        i18n.exists(key) ? i18n.t(key) : code,
-        `${TOAST_KEYS.EXPORT_NOTE}:${code}`,
-        'warning',
-      );
+      // ONE toast for all of them, a note per line: a small window shows two
+      // toasts, so a toast each would push the first notes out unseen.
+      useUIStore.getState().showToast(messages.join('\n'), TOAST_KEYS.EXPORT_NOTE, 'warning');
     }
   },
 

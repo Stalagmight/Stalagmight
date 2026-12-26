@@ -4,6 +4,7 @@ import { useEffect, useCallback, useState, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
 import { useProjectStore } from './store/projectStore';
+import { selectProjectModified } from './store/projectFileStatusActions';
 import { isDmpImportUnderWay, useUIStore } from './store/uiStore';
 import { useSpeleoStore } from './store/speleoStore';
 import { useGasPlanStore, selectIsPlanDirty } from './store/gasPlanStore';
@@ -48,14 +49,14 @@ import { ZERO_DATUM_CARRY_KEY, readCarriedZeroDatumConfig, carryZeroDatumConfig 
 
 function App() {
   const { t } = useTranslation();
-  const { project, stations, loading, loadConfig, config, isDirty, setConfig } = useProjectStore(
+  const { project, stations, loading, loadConfig, config, isModified, setConfig } = useProjectStore(
     useShallow((s) => ({
       project: s.project,
       stations: s.stations,
       loading: s.loading,
       loadConfig: s.loadConfig,
       config: s.config,
-      isDirty: s.isDirty,
+      isModified: selectProjectModified(s),
       setConfig: s.setConfig,
     })),
   );
@@ -328,14 +329,14 @@ function App() {
         } else {
           title = `Stalagmight - ${project.name} (unsaved)`;
         }
-        if (isDirty) {
+        if (isModified) {
           title = `${title} *`;
         }
       }
       await applyWindowTitle(title);
     };
     updateTitle();
-  }, [project, project?.file_path, project?.name, isDirty]);
+  }, [project, project?.file_path, project?.name, isModified]);
 
   /**
    * Handle file drop events for importable files (DMP/TML/TMLU/Compass/GPX)

@@ -84,13 +84,11 @@ https://github.com/FumblingBarbell/tauri-webdriver tauri-webdriver-automation`
 installs the `tauri-wd` binary onto PATH) against the in-app
 `tauri-plugin-webdriver-automation` server, compiled in by the darwin build arm
 (`pnpm tauri build --debug --no-bundle -- --features e2e`; the E2E build stamp
-records the feature so a plugin-less binary reads as stale). The feature build
-regenerates `src-tauri/gen/schemas/*.json` with the plugin's ACL entries;
-`buildApp` restores them when they were clean before the build, or when their
-only changes are provably the plugin's ACL entries, and warns instead of
-clobbering when the diff carries anything else - never commit them in
-the feature shape. `e2e/mac-app-wrapper.mjs` sits between tauri-wd and the
-binary exactly as in the legacy WDIO suite.
+records the feature so a plugin-less binary reads as stale). The app's build
+script regenerates `src-tauri/gen/schemas/*.json` for the OS and cargo features
+it builds with; the folder is gitignored, so the plugin's permissions never show
+up in `git status` (#802). `e2e/mac-app-wrapper.mjs` sits between tauri-wd and
+the binary exactly as in the legacy WDIO suite.
 
 Platform differences that are contracts, not bugs (full rationale + probe
 evidence: `docs/plans/2026-08-05_macos-agent-harness.md`):

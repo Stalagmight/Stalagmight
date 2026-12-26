@@ -117,7 +117,10 @@ fn every_legacy_builder_migrates_with_every_station_in_place() {
             // The open demoted the merge torn between two datum pieces: the
             // side line's GPS fix now places its own piece, which sits where
             // the tear left it, off that GPS. A correction holds it there.
-            "torn_datum_merge" => assert_eq!(r.corrections_stored, 1, "{name}"),
+            "torn_datum_merge" => {
+                assert_eq!(r.corrections_stored, 1, "{name}");
+                assert_eq!(r.legacy_merges_opened, 1, "{name}");
+            }
             // Every datum piece sits on its GPS: no correction.
             "kitchen_sink" => {
                 assert_eq!(r.corrections_stored, 0, "{name}");
@@ -127,6 +130,113 @@ fn every_legacy_builder_migrates_with_every_station_in_place() {
             _ => {}
         }
     }
+}
+
+fn shown(s: &super::StationShown) -> String {
+    format!("{} / {}", s.line, s.name)
+}
+
+/// The load's own heal is invisible to the verification, which compares with
+/// the project it settled: `load_changes` is what names it. Each station goes
+/// by the line and name the FILE showed, even where the closure's end now
+/// shows the other one.
+#[test]
+fn the_load_changes_are_named_as_the_file_named_them() {
+    let changes = |p: &m::Project| migrated(p).1.extras.load_changes;
+
+    let torn = changes(&builder::torn_datum_merge());
+    let [merge] = &torn.merges_opened[..] else {
+        panic!("one merge opened: {torn:?}");
+    };
+    assert_eq!(
+        (shown(&merge.a), shown(&merge.b)),
+        ("Main / 2".into(), "Side / 0".into())
+    );
+    // Horizontally by the injected drift, and the two stations' depths differ.
+    assert!(merge.apart_m >= 0.5f64.hypot(0.25), "{}", merge.apart_m);
+    assert_eq!(torn.max_apart_m(), merge.apart_m);
+    assert_eq!(torn.len(), 1, "nothing moved, nothing was merged: {torn:?}");
+
+    let healed = changes(&builder::kitchen_sink());
+    let [line] = &healed.lines_moved[..] else {
+        panic!("one line moved: {healed:?}");
+    };
+    assert_eq!(&*line.line, "Loop");
+    assert!((line.moved_m - 0.5f64.hypot(0.25)).abs() < 1e-9);
+    assert_eq!(healed.len(), 1);
+
+    let promoted = changes(&builder::edited());
+    assert_eq!(promoted.closures_merged.len(), 1, "{promoted:?}");
+    assert!(promoted.merges_opened.is_empty());
+
+    // A settled file: many merges, nothing for the load to change.
+    assert!(changes(&builder::hub(4)).is_empty());
+}
+
+/// A name of a hostile file is cleaned and cut where it is first met, so no
+/// entry that names the line again scans it again.
+#[test]
+fn a_huge_name_is_bounded_in_the_load_changes() {
+    let mut p = builder::torn_datum_merge();
+    p.lines[0].name = Some("\u{1}".repeat(200_000) + &"x".repeat(200_000));
+    let changes = migrated(&p).1.extras.load_changes;
+    assert_eq!(&*changes.merges_opened[0].a.line, "x".repeat(120));
+}
+
+/// Every torn merge is named, and one whose pair already had a loop closure
+/// is that closure, once.
+#[test]
+fn each_torn_merge_becomes_one_named_closure() {
+    let mut p = project();
+    let main = line(&mut p, "Main", &[(90.0, 10.0), (90.0, 10.0), (90.0, 10.0)]);
+    let gps = |lat, lon| GpsCoordinates::new(lat, lon, 0.0).unwrap();
+    p.set_zero_datum(at(main, 0), gps(20.0, -87.0)).unwrap();
+    let mut sides = Vec::new();
+    for (i, name) in ["East", "West"].into_iter().enumerate() {
+        let side = line(&mut p, name, &[(180.0, 5.0), (180.0, 6.0)]);
+        p.set_zero_datum(at(side, 0), gps(20.001 + i as f64 * 0.001, -87.0))
+            .unwrap();
+        sides.push(side);
+    }
+    // Merged last: placing a datum would re-solve a merge already there.
+    for (i, &side) in sides.iter().enumerate() {
+        raw_merge(&mut p, at(main, i as u32 + 1), at(side, 2));
+    }
+    // The first pair also holds a closure an old build left on the merge.
+    let closure = m::LoopClosure {
+        id: 7,
+        station_a: p.key_for_ref(at(sides[0], 2)).unwrap(),
+        station_b: p.key_for_ref(at(main, 1)).unwrap(),
+        path_length: 0.0,
+        misclosure_distance: 0.0,
+        error_percentage: 0.0,
+        horizontal_misclosure: 0.0,
+        vertical_misclosure: 0.0,
+        strategy: m::ClosureStrategy::Batch,
+        is_aligned: true,
+    };
+    p.loop_closures.push(closure);
+
+    let (_, out) = migrated(&p);
+    let names: Vec<(String, String)> = out
+        .extras
+        .load_changes
+        .merges_opened
+        .iter()
+        .map(|merge| (shown(&merge.a), shown(&merge.b)))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Main / 1".to_string(), "East / 2".to_string()),
+            ("Main / 2".to_string(), "West / 2".to_string()),
+        ]
+    );
+    assert_eq!(out.project.closures.len(), 2);
+    assert_eq!(out.report.merges_collapsed, 0);
+    // Nothing moved: both pieces sit where their datums place them.
+    assert_eq!(out.report.verification.moved().slots, 0);
+    assert!(out.extras.load_changes.lines_moved.is_empty());
 }
 
 /// RS 8.3: a merge group is one station that shows the member on the longest

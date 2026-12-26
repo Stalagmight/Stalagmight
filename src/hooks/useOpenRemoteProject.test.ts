@@ -613,6 +613,15 @@ describe('useOpenRemoteProject (#218)', () => {
       expect(loadProjectMock).not.toHaveBeenCalled();
     });
 
+    it('says when only the open of an old file changed the survey', async () => {
+      useProjectStore.setState({ conversionUnsaved: true, legacyFileOnDisk: true });
+      invokeIpcMock.mockImplementation(async (cmd: string) => (cmd === 'has_unsaved_changes' ? true : { local_path: '/cache/p1.stalx' }));
+      confirmMock.mockResolvedValue(false);
+      await hook().openRemote(SUMMARY);
+      expect(JSON.stringify(confirmMock.mock.calls[0])).toContain('Opening this older file changed its survey');
+      useProjectStore.setState({ conversionUnsaved: false, legacyFileOnDisk: false });
+    });
+
     it.each(['openRemote', 'takeRemoteDiscardingLocal'] as const)('%s stays put when saving the edits fails', async (action) => {
       useProjectStore.setState({ isDirty: true, saveProject: vi.fn(async () => ({ success: false, error: 'Synthetic disk failure' })) as never });
       useUIStore.setState({ openDialog: vi.fn() });

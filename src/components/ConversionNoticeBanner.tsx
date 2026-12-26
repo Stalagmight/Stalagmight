@@ -60,8 +60,9 @@ function changesSentenceParts(
  * 2026-11-23 RS 8.2 and 8.3): an old-format (SQLite) file, or a version 2
  * file an earlier build wrote, whose conversion changed something a line
  * shows. One short lead for the kind of file, then only what applies (the
- * backend words each change with its count), then, when a station is now
- * shown under another station's name or a comment is hidden, that Detach
+ * backend words each change with its count), then, when a merge became a loop
+ * closure, why nothing moved and which steps join the two again, then, when a station
+ * is now shown under another station's name or a comment is hidden, that Detach
  * Line from Station or Remove Closure brings each back, then ONE sentence on
  * saving that is true for the file now: before the converting save it says
  * the next save writes the new format; after it (the store follows
@@ -95,6 +96,13 @@ export function ConversionNoticeBanner({
         <span className="text-text-secondary" data-testid="conversion-notice-text">
           {sentence ? <ProseParts parts={sentence} /> : changesSentence(notice.changes)}
         </span>{' '}
+        {notice.merges_opened && (
+          <>
+            <span className="text-text-secondary" data-testid="conversion-notice-merges-opened">
+              {t('banners.conversion.mergesOpened')}
+            </span>{' '}
+          </>
+        )}
         {notice.brings_back && (
           <>
             <span className="text-text-secondary" data-testid="conversion-notice-brings-back">

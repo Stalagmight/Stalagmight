@@ -119,12 +119,28 @@ pub(super) struct DatumGps {
     /// `(node id, datum index)` for each datum whose station is an ordinary
     /// row, still owed a START of its own.
     fixes: Vec<(i64, usize)>,
+    /// Indices of the GPS fixes the app weighs by an accuracy.
+    soft_fixes: HashSet<usize>,
+}
+
+/// What the finished file does not say about the project's datums.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct DatumsLeftOut {
+    /// Datums on no START (the `gps-anchors-not-written` note).
+    pub(super) unwritten: usize,
+    /// GPS fixes on a START whose accuracy the file has no field for (the
+    /// `gps-accuracy-not-written` note). An unwritten fix is not counted: Ariane
+    /// does not pin what is not in the file.
+    pub(super) fix_accuracies: usize,
 }
 
 /// The datums as the GPS pass reads them.
 pub(super) struct DatumNodes {
     /// Every datum's GPS, in the project's list order.
     pub(super) gps: Vec<GpsCoordinates>,
+    /// Indices of the GPS fixes the app only pulls the survey toward
+    /// (`ZeroDatum::soft_accuracy_m`).
+    pub(super) soft_fixes: HashSet<usize>,
     /// Each datum's Ariane node (the row or START of its station); `None`
     /// when it does not resolve or its station has no row.
     pub(super) nodes: Vec<Option<i64>>,
@@ -146,6 +162,7 @@ pub(super) fn stamp_starts_at(
 ) -> DatumGps {
     let DatumNodes {
         gps: all_gps,
+        soft_fixes,
         nodes,
         frame,
         frame_xy,
@@ -155,6 +172,7 @@ pub(super) fn stamp_starts_at(
         gps: all_gps,
         written: HashSet::new(),
         fixes: Vec::new(),
+        soft_fixes,
     };
     let Some(frame_index) = frame else {
         return gps;
@@ -252,8 +270,8 @@ fn in_range(latitude: f64, longitude: f64) -> bool {
 
 impl DatumGps {
     /// Append each fix's START (at its GPS) and the zero-length CLOSURE tying
-    /// it to its station, minting ids from `next_id`. Returns how many datums
-    /// ended up on no START (the `gps-anchors-not-written` note).
+    /// it to its station, minting ids from `next_id`. Returns what the file
+    /// ends up not saying about the datums (two of the export notes).
     ///
     /// Call AFTER the geometry repair, so the START sits at the depth its
     /// station is written at: the repair can move a branch onto its parent's
@@ -271,7 +289,7 @@ impl DatumGps {
         mut self,
         shots: &mut Vec<ExportShot>,
         mut next_id: i64,
-    ) -> usize {
+    ) -> DatumsLeftOut {
         if !self.fixes.is_empty() && shots.iter().any(super::is_orphan_root) {
             tracing::warn!(
                 fixes = self.fixes.len(),
@@ -313,7 +331,7 @@ impl DatumGps {
         }
 
         if !self.has_frame {
-            return 0;
+            return DatumsLeftOut::default();
         }
         let unwritten = self.gps.len() - self.written.len();
         if unwritten > 0 {
@@ -328,6 +346,9 @@ impl DatumGps {
                  a file whose frame datum's GPS is not a point on the globe)."
             );
         }
-        unwritten
+        DatumsLeftOut {
+            unwritten,
+            fix_accuracies: self.written.intersection(&self.soft_fixes).count(),
+        }
     }
 }

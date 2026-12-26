@@ -513,6 +513,9 @@ impl Station {
 /// a user who wants a softer fix types an accuracy (#741).
 pub const DEFAULT_GPS_ACCURACY_M: f64 = 0.0;
 
+/// An accuracy under this many metres is a hard pin too.
+pub const HARD_FIX_ACCURACY_M: f64 = 1e-3;
+
 /// Largest horizontal accuracy a zero datum may claim, in metres. A fix worse
 /// than this carries no position worth pulling a survey toward; refusing it
 /// keeps a typo (an extra digit) from entering the solve as a weight.

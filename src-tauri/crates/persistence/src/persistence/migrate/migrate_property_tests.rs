@@ -23,7 +23,7 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use stalagmight_legacy::FileShape;
+use stalagmight_legacy::{open_bytes, write_v18, FileShape, LegacySurvey, OpenOptions};
 
 use super::test_support::{check, random_case};
 use crate::models::config::ClosureAdjustmentConfig;
@@ -56,7 +56,30 @@ fn run_seed(seed: u64) -> Result<(MigrationReport, bool), String> {
     let migrated = migrate(&legacy, &ClosureAdjustmentConfig::default())
         .map_err(|e| format!("migrate: {e}"))?;
     check(&legacy, &migrated).map_err(|e| format!("{e}\n{}", migrated.report.summary()))?;
+    settled_file_reports_nothing(&legacy)?;
     Ok((migrated.report, case.shape == FileShape::Release055))
+}
+
+/// The survey the load settled, saved by the old build and opened again, is
+/// left alone: what the load reports is what it changed, never the state of
+/// an ordinary file (which would open with a notice and as modified).
+fn settled_file_reports_nothing(legacy: &LegacySurvey) -> Result<(), String> {
+    let bytes = write_v18(&legacy.project, &legacy.extras).map_err(|e| format!("resave: {e}"))?;
+    let load = open_bytes(&bytes, &OpenOptions::default())
+        .map_err(|e| format!("reopen: {e}"))?
+        .load;
+    if load.demoted_merges.is_empty()
+        && load.promoted_closures.is_empty()
+        && load.moved_lines.is_empty()
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "a settled file was changed again: {} merges opened, {} closures merged, {:?} moved",
+        load.demoted_merges.len(),
+        load.promoted_closures.len(),
+        load.moved_lines
+    ))
 }
 
 #[test]
@@ -91,7 +114,7 @@ fn migrated_legacy_projects_keep_every_station_in_place() {
     // The kept-stations rules (RS 8.3) are properties of every seed
     // (`check`); the gate makes sure the seeds reach them: archived members,
     // junctions kept by length, archived closure ends, hidden comments.
-    let checks: [(&str, usize); 22] = [
+    let checks: [(&str, usize); 24] = [
         ("merges collapsed", c.total(|r| r.merges_collapsed)),
         ("cycle merges demoted", c.total(|r| r.merges_demoted_cycle)),
         (
@@ -127,6 +150,11 @@ fn migrated_legacy_projects_keep_every_station_in_place() {
             c.total(|r| r.legacy_renamed_shot_uuids),
         ),
         ("ignores re-keyed", c.total(|r| r.ignores_rekeyed)),
+        (
+            "closures merged by the load",
+            c.total(|r| r.legacy_merges_created),
+        ),
+        ("lines moved by the load", c.total(|r| r.legacy_lines_moved)),
         ("closures kept", c.total(|r| r.closures_kept)),
         ("0.5.5 file shape", c.release_055),
         (

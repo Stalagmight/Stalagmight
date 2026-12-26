@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { askOpenProjectUnsaved } from '../../utils/unsavedChanges';
 import { useSpeleoStore, type HeldLock } from '../../store/speleoStore';
 import { useSpeleoActions } from '../../hooks/useSpeleoActions';
 import { useSpeleoOperationBusy } from '../../hooks/useSpeleoOperationBusy';
@@ -212,9 +213,13 @@ export default function HeldLockResumeDialog() {
         // edits or our write lock, and closing it backend-side hands neither back -
         // it just hides the local copy and drops the lock this very prompt is about.
         // Checking only `isDirty` made this a fifth exit that skipped the guard the
-        // other four share, which is the drift that guard was extracted to stop.
+        // other four share, which is the drift that guard was extracted to stop:
+        // the backend's flag also knows changes the frontend did not make.
         const openLink = useSpeleoStore.getState().link;
-        if (useProjectStore.getState().isDirty) {
+        const asked = await askOpenProjectUnsaved();
+        // The project it asked about is gone: nothing here is decided any more.
+        if (!asked.stillOpen) return;
+        if (asked.unsaved) {
           showToast(
             t('speleodb.localEdits.heldLocks.unsavedChanges', { name: lock.projectName }),
             TOAST_KEYS.SPELEODB_CONTINUE_EDITING_DIRTY,

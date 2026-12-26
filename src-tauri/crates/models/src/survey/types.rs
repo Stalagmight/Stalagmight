@@ -14,7 +14,8 @@ use crate::config::ValidationConfig;
 use crate::shot::horizontal_length_from_slope;
 use crate::{
     average_azimuth_of, AzimuthReference, GpsCoordinates, LineData, LineId, SectionId, ShotData,
-    ShotId, ShotKind, StationId, SurveyCredit, SurveyDirection, FEATURE_ID_STRIDE,
+    ShotId, ShotKind, StationId, SurveyCredit, SurveyDirection, DEFAULT_GPS_ACCURACY_M,
+    FEATURE_ID_STRIDE, HARD_FIX_ACCURACY_M,
 };
 
 use super::ClosureEnd;
@@ -476,6 +477,23 @@ impl ZeroDatum {
             entrance: None,
             correction: None,
         }
+    }
+
+    /// The accuracy, in metres, the Closures Computed View weighs this GPS by
+    /// when the datum is a GPS fix: the survey is pulled toward it instead of
+    /// put on it. `None` for a hard pin: no accuracy (the default), one under
+    /// [`HARD_FIX_ACCURACY_M`], or a stored value that is no accuracy.
+    ///
+    /// The solve and the Ariane export's `gps-accuracy-not-written` note both
+    /// read it, so the note counts exactly the fixes the app only pulls toward
+    /// and Ariane pins. Nothing reads a placement datum's accuracy, so
+    /// ask the role first.
+    pub fn soft_accuracy_m(&self) -> Option<f64> {
+        let accuracy = self
+            .accuracy_m
+            .filter(|a| a.is_finite() && *a >= 0.0)
+            .unwrap_or(DEFAULT_GPS_ACCURACY_M);
+        (accuracy >= HARD_FIX_ACCURACY_M).then_some(accuracy)
     }
 
     /// The correction as a vector, zero when there is none.

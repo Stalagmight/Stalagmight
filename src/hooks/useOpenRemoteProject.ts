@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useUIStore, type ToastKind } from '../store/uiStore';
 import { useProjectStore } from '../store/projectStore';
+import { selectOnlyConversionUnsaved } from '../store/projectFileStatusActions';
 import {
   useSpeleoStore,
   speleoProjectSessionIssuedFor,
@@ -311,9 +312,10 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
     // Never discard-only (frontend#6): a project with a file of its own can save
     // its edits on this computer first, then the open goes on.
     const consent = reopening ? readDiscardConsent() : null;
+    const lost = t(selectOnlyConversionUnsaved(useProjectStore.getState()) ? 'dialogs.unsaved.opened.leaving' : 'speleodb.exit.unsavedMessage');
     const choice = await askExitChoice({
       title: t('speleodb.exit.unsavedTitle'),
-      message: drafts ? `${t('speleodb.exit.unsavedMessage')} ${drafts}` : t('speleodb.exit.unsavedMessage'),
+      message: drafts ? `${lost} ${drafts}` : lost,
       confirmLabel: t('speleodb.exit.discardChanges'),
       cancelLabel: t('common.actions.cancel'),
       ...(project.file_path ? { saveLabel: t('speleoExitPrompt.saveLocally') } : {}),

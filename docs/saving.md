@@ -127,8 +127,8 @@ modification time and SHA-256: the save guard below), and sniffs it
   least-squares config, converts it and verifies every slot's position
   against 0.6.0's. Validation thresholds the file never stored are seeded from
   the global config. The history is always dropped, with the
-  "earlier version" banner. When the conversion changed what the user sees, a
-  one-time conversion notice is kept (`AppState::take_conversion_notice`,
+  "earlier version" banner. When the open changed the survey or what the user
+  sees of it, a one-time conversion notice is kept (`AppState::take_conversion_notice`,
   `core/state/conversion_notice.rs`, shown as a banner). It hands the banner a
   `ConversionNoticeView`: one short clause per change, each only when its
   count is not zero and worded in the right number ("1 station moved by 0.40
@@ -153,6 +153,23 @@ modification time and SHA-256: the save guard below), and sniffs it
   depth tie, or an unexplained one; a slot with no finite position is never
   a move "by up to inf m". Computed View differences are logged and kept in
   the migration report, never in the notice (plan C4).
+  - The verification compares with the project the frozen reader's own load
+    settled, so it cannot see what that load changed. The reader reports it
+    (`LoadReport::demoted_merges`, `promoted_closures`, `moved_lines`) and the
+    notice leads with it (`migrate::LoadChanges`): a merge torn between two
+    pieces that each hold their own zero datum became a loop closure ("the
+    merge of Main / 4 and Side / 3, 12.04 m apart, is now a loop closure";
+    nothing moves; Remove Closure, then Merge Stations joins the two again), a loop closure
+    that was the only connection between its stations became a merge, or a
+    line that had drifted from the station it is connected to by more than 5 cm
+    moved back to it.
+    Renamed shot ids, and closures between two stations that were already one,
+    are bookkeeping no line shows: not in the notice.
+  - Any of those, or a station that moved, changed depth or lost its place,
+    is a change to the survey, so the project opens modified
+    (`FileState::conversion_unsaved`, [Unsaved changes](#unsaved-changes)).
+    An Add .stalx that reads such a file carries the note as a warning, so its
+    receipt stays on screen; names shown differently stay a note.
   - A file the conversion refuses although it is not damaged (the migrated
     project breaks an invariant, an id space is exhausted, it is over the
     frozen reader's 1 GiB) opens as `CANNOT_CONVERT`: "This file needs
@@ -687,7 +704,8 @@ So whether a copy has un-uploaded work is decided by the survey it holds
 backend's "changes no save has written": `FileState.dirty`, set by every
 recorded edit, by undo and redo, and by an Ignore or Unignore of a warning
 (ignored warnings are survey content: they ride the next save, and "Don't
-save" discards them); and, on a legacy file not yet upgraded, the local state
+save" discards them); on a legacy file not yet upgraded, a survey the open itself
+changed (`conversion_unsaved`, below); and, on such a file, the local state
 waiting for the upgrading save that a close would lose for good
 (`local_pending_asks`), which 0.6.0 wrote in place at once and which "Don't
 save" now discards. The rule (`FileState::local_pending_asks`): a deferred
@@ -708,7 +726,18 @@ coalesced onto the background writer (best-effort flushed on close, switch, and
 bounded exit); neither marks the survey unsaved. A save clears `dirty` unless
 newer edits arrived mid-save, clears `local_pending_asks`, and clears
 `local_pending` unless newer display toggles arrived mid-save (in which case a
-follow-up display flush is scheduled). The frontend keeps its own `isDirty` for
+follow-up display flush is scheduled). A 0.6.0 file whose survey the open
+changed (a merge opened into a loop closure, a line moved: the conversion
+notice says which) is modified from the start, although every open of that
+file repeats the change: otherwise it would be written with the next unrelated
+save. Until a save writes the project the status bar reads "Unsaved changes",
+the window title has its star, and leaving asks, in words that say the open
+made the change ("You made no edits"). It never arms autosave, which would
+convert a file the user only looked at: the frontend keeps it apart from
+`isDirty` (`conversionUnsaved`, `selectProjectModified`), and the first edit
+starts autosave as usual. A conversion that only shows names differently does
+not count, nor does a SpeleoDB copy, whose file belongs to the sync and which
+may only be open for viewing. The frontend keeps its own `isDirty` for
 the indicator and autosave; it asks the backend after an Ignore, and never
 marks the project unsaved for a display toggle. Every way out of a project
 (quit and the window X, close, opening another project, local or from

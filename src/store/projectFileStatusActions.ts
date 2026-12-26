@@ -35,6 +35,32 @@ export interface ProjectFileStatusState {
    *  "Saved" (demo issue N-6). True for a conversion that raised no notice
    *  too. A converting save clears it (`noteLegacyConverted`). */
   legacyFileOnDisk: boolean;
+  /** Opening the 0.6.0 file changed its survey (a merge became a loop
+   *  closure, a line moved: `ConversionNoticeView.unsaved`), so the project is
+   *  modified although nobody edited it. Read it through
+   *  {@link selectProjectModified}, which ends it with the converting save.
+   *  Kept apart from `isDirty` on purpose: that flag arms autosave, which would
+   *  convert a file the user has only looked at. */
+  conversionUnsaved: boolean;
+}
+
+/**
+ * Whether the open project holds something no save has written: the user's
+ * edits, or a change the open itself made to an old file's survey. For what the
+ * user SEES (status bar, window title); whether an exit asks is
+ * `askOpenProjectUnsaved`'s answer, which knows both.
+ */
+export function selectProjectModified(
+  s: Pick<ProjectStore, 'isDirty' | 'conversionUnsaved' | 'legacyFileOnDisk'>,
+): boolean {
+  return s.isDirty || selectOnlyConversionUnsaved(s);
+}
+
+/** Modified by the open alone: no edit of the user's is unsaved. */
+export function selectOnlyConversionUnsaved(
+  s: Pick<ProjectStore, 'isDirty' | 'conversionUnsaved' | 'legacyFileOnDisk'>,
+): boolean {
+  return !s.isDirty && s.conversionUnsaved && s.legacyFileOnDisk;
 }
 
 export interface ProjectFileStatusActions {
@@ -56,6 +82,7 @@ export const FILE_STATUS_CLEARED = {
   fileReadOnlyReason: null,
   conversionNotice: null,
   legacyFileOnDisk: false,
+  conversionUnsaved: false,
 } as const;
 
 /** Last-issued-wins, as for the other post-load checks. */
@@ -104,7 +131,7 @@ export function createProjectFileStatusActions(
         const notice = await invokeIpc<ConversionNoticeView | null>('take_conversion_notice', undefined, {
           purpose: 'show the old-format conversion notice once',
         });
-        if (notice && !stale()) set({ conversionNotice: notice });
+        if (notice && !stale()) set({ conversionNotice: notice, conversionUnsaved: notice.unsaved === true });
       } catch (e) {
         console.error('Failed to read the conversion notice:', e);
       }

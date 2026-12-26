@@ -3,4 +3,4 @@ import type { ConversionFile } from "./ConversionFile";
 import type { ConversionSource } from "./ConversionSource";
 import type { ProsePart } from "./ProsePart";
 
-export interface ConversionNoticeView { source: ConversionSource, changes: Array<string>, details: Array<string>, change_parts: Array<Array<ProsePart>>, detail_parts: Array<Array<ProsePart>>, brings_back: boolean, file: ConversionFile, }
+export interface ConversionNoticeView { source: ConversionSource, changes: Array<string>, details: Array<string>, change_parts: Array<Array<ProsePart>>, detail_parts: Array<Array<ProsePart>>, brings_back: boolean, merges_opened: boolean, unsaved: boolean, file: ConversionFile, }

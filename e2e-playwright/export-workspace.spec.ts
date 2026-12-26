@@ -33,6 +33,7 @@ interface TestWindow {
   __MOCK_IPC_OVERRIDES__?: Record<string, unknown>;
   __EXPORT_CALLS__?: ExportCall[];
   __E2E_MOCKS__?: {
+    setExportTmlNotes: (notes: { code: string; count: number | null }[]) => void;
     getLastExportImageArgs: () => { options?: Record<string, unknown> } | null;
     clearLastExportImageArgs: () => void;
   };
@@ -280,6 +281,67 @@ test.describe('Export workspace: TML notice', () => {
   test.beforeEach(async ({ page }) => {
     await setupMockedPage(page);
     await createProject(page, 'TML Warning Project');
+  });
+
+  async function exportTmlReturning(page: Page, notes: { code: string; count: number | null }[]) {
+    await createLineViaStore(page, {
+      name: 'Main Line',
+      shots: [{ azimuth_in: 45, azimuth_out: 45, length: 10, depth_in: 0, depth_out: 0 }],
+    });
+    await page.evaluate(async (returned) => {
+      const win = window as unknown as TestWindow;
+      await win.__E2E_TEST__.projectStore.getState().setZeroDatum(
+        { line_id: 1, station_index: 0 },
+        { latitude: 24.55, longitude: -81.78, depth_reference: 0 },
+      );
+      win.__E2E_MOCKS__!.setExportTmlNotes(returned);
+    }, notes);
+    await enterExportWorkspace(page);
+    await answerSavePicker(page, '/mock/out/saved-project.tml');
+    await page.getByTestId('export-type-data').click();
+    await pickOption(page, 'data-format-select', 'TML (Ariane)');
+    await page.getByTestId('export-button').click();
+    await expect(page.locator('[data-toast-key="export-succeeded"]')).toContainText('Exported to saved-project.tml');
+    expect(await appMode(page)).toBe('export');
+  }
+
+  const exportNote = (page: Page) => page.locator('[data-testid="toast"][data-toast-key="export-note"]');
+
+  // Ariane pins every GPS fix, so a fix the app only pulls the survey
+  // toward (it has an accuracy) is held harder there, and the export says so.
+  for (const { count, words } of [
+    { count: 1, words: 'Ariane pins 1 GPS fix exactly, ignoring its accuracy' },
+    { count: 2, words: 'Ariane pins 2 GPS fixes exactly, ignoring their accuracy' },
+  ]) {
+    test(`TML export says how many fixes Ariane pins, ignoring their accuracy: ${count}`, async ({ page }) => {
+      await exportTmlReturning(page, [{ code: 'gps-accuracy-not-written', count }]);
+      await expect(exportNote(page)).toHaveAttribute('data-toast-kind', 'warning');
+      await expect(exportNote(page)).toHaveText(words);
+    });
+  }
+
+  test('TML export with nothing to tell raises no note', async ({ page }) => {
+    await exportTmlReturning(page, []);
+    await expect(exportNote(page)).toHaveCount(0);
+  });
+
+  test('every note of a TML export stays on screen in the smallest window', async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await exportTmlReturning(page, [
+      { code: 'azimuth-rotated-to-true', count: null },
+      { code: 'gps-accuracy-not-written', count: 2 },
+      { code: 'station-comments-not-written', count: 1 },
+    ]);
+    // Two toasts are all this window shows: the notes are one of them, each on
+    // a line of its own.
+    await expect(page.locator('[data-testid="toast"]:not([data-toast-leaving])')).toHaveCount(2);
+    await expect(exportNote(page)).toBeInViewport({ ratio: 1 });
+    const lines = (await exportNote(page).locator('span').first().innerText()).split('\n');
+    expect(lines).toEqual([
+      'Bearings rotated to true north for Ariane',
+      'Ariane pins 2 GPS fixes exactly, ignoring their accuracy',
+      'Comments on entrance stations were left out - Ariane has no place for them',
+    ]);
   });
 
   test('warns when lines are not anchored, and Cancel writes nothing', async ({ page }) => {

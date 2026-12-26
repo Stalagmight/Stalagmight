@@ -75,3 +75,17 @@ fn the_schema_14_fixture_opens_deterministically() {
     let (a, _) = open_twice("naharon.stalx");
     assert_eq!(a.schema_version, 14);
 }
+
+/// The tracked old files are settled as they were saved: the load reports
+/// changing nothing in the survey, so opening one raises no notice about it.
+#[test]
+fn a_settled_old_file_reports_no_change_to_the_survey() {
+    for name in ["fractal_plant_iter3.stalx", "naharon.stalx"] {
+        let load = open_path(&fixture(name), &OpenOptions::default())
+            .unwrap()
+            .load;
+        assert!(load.demoted_merges.is_empty(), "{name}");
+        assert!(load.promoted_closures.is_empty(), "{name}");
+        assert!(load.moved_lines.is_empty(), "{name}");
+    }
+}

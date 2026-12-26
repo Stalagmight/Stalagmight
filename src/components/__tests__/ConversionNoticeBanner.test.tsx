@@ -26,6 +26,8 @@ const notice = (extra: Partial<ConversionNoticeView> = {}): ConversionNoticeView
   change_parts: [],
   detail_parts: [],
   brings_back: false,
+  merges_opened: false,
+  unsaved: false,
   file: 'not_yet_saved',
   ...extra,
 });
@@ -51,6 +53,20 @@ describe('ConversionNoticeBanner', () => {
     expect(screen.getByTestId('conversion-notice-text')).toHaveTextContent('The comment of Side / 0 is hidden.');
   });
 
+  it('says why nothing moved, and what joins the stations again, when a merge became a loop closure', () => {
+    const changes = ['the merge of Main / 4 and Side / 3, 12.04 m apart, is now a loop closure'];
+    const { rerender } = render(<ConversionNoticeBanner notice={notice({ changes, merges_opened: true })} onDismiss={() => {}} />);
+    expect(screen.getByTestId('conversion-notice-text')).toHaveTextContent(
+      'The merge of Main / 4 and Side / 3, 12.04 m apart, is now a loop closure.',
+    );
+    expect(screen.getByTestId('conversion-notice-merges-opened')).toHaveTextContent(
+      'Both sides stay where their own zero datums place them; to join them again, use Remove Closure, then Merge Stations.',
+    );
+    // A line that moved to its merge has nothing to join.
+    rerender(<ConversionNoticeBanner notice={notice()} onDismiss={() => {}} />);
+    expect(screen.queryByTestId('conversion-notice-merges-opened')).toBeNull();
+  });
+
   it('leads an earlier version 2 file with its own lead', () => {
     render(<ConversionNoticeBanner notice={notice({ source: 'earlier_version_2' })} onDismiss={() => {}} />);
     const lead = screen.getByTestId('conversion-notice-lead');
@@ -66,7 +82,7 @@ describe('ConversionNoticeBanner', () => {
       />,
     );
     expect(screen.getByTestId('conversion-notice-brings-back')).toHaveTextContent(
-      'Detach Line from Station or Remove Closure brings each one back.',
+      "Detach Line from Station or Remove Closure brings a station's own name and comment back.",
     );
   });
 

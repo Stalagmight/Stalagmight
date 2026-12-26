@@ -243,6 +243,16 @@ loaded `.stalx` can carry such a value, since persistence builds the struct
 without `GpsCoordinates::new`'s checks. Such a datum claims no node, and an
 entrance it stood on is placed like a datum-less one.
 
+A GPS fix that **is** on a START, with an accuracy of 1 mm or more, is held
+harder in Ariane than in the app: the Closures Computed View pulls the survey
+toward it only as far as that accuracy allows, and Ariane has no field for one
+and pins it. The export returns the `gps-accuracy-not-written` note with the
+number of such fixes (#782). The rule for "has an accuracy" is the solve's own,
+`ZeroDatum::soft_accuracy_m`, so the note counts exactly the fixes the two
+programs treat differently. A fix at accuracy 0 (the default) is held on its GPS
+in both, and neither reads a placement datum's accuracy, so those raise nothing;
+an unwritten fix raises only `gps-anchors-not-written`.
+
 The SpeleoDB sidecar leaves the fix STARTs out. Its converter drops CLOSURE
 rows, so a fix START would reach the map preview as a lone anchor with nothing
 hanging off it. The sidecar counts the fixes as unwritten in its log.
@@ -515,6 +525,23 @@ dropped or capped.
 | Store method | `src/store/projectStore.ts` | `exportTml()` frontend binding |
 | Export workspace | `src/components/SingleSystemView/ExportPanel.tsx`, `src/components/Dialogs/ExportControls.tsx` | UI with the TML format option (Survey Data -> TML) and the unanchored-sections notice |
 
+## Export notes
+
+`export_tml` returns what the file cannot say as a list of `ExportNote`
+(`crates/export/src/export/note.rs`): a stable `code`, and a `count` for a note
+that counts things. The copy is the frontend's, under
+`dialogs.export.notes.<code>` (`_one` / `_other` when it names the count). All
+the notes of one export share one warning toast, a line each.
+
+| Code | Count | When |
+|------|-------|------|
+| `azimuth-rotated-to-true` | - | Lines with different north references: every bearing was rotated to true north |
+| `azimuth-mixed-unresolved` | - | The same, with a line that has no declination, so nothing could be rotated |
+| `gps-anchors-not-written` | zero datums | A datum is on no START |
+| `gps-accuracy-not-written` | GPS fixes | A fix on a START has an accuracy, which Ariane ignores |
+| `station-comments-not-written` | comments | A comment on a station whose only row is a START |
+| `invalid-xml-chars-removed` | characters | See below |
+
 ## XML 1.0 text sanitization
 
 Every text element written into `.tml` and `.tmlu` (cave name, line names,
@@ -543,4 +570,6 @@ export note so the UI surfaces a non-blocking warning toast.
   the GPS of their surveyed position (see Topology); without any datum they
   are `0.0` there too. Only the project-level elevation reference is otherwise set
 - A GPS fix's accuracy is not exported: Ariane has no field for it and pins
-  every START exactly
+  every START exactly. The export says how many fixes this affects (the
+  `gps-accuracy-not-written` note, see
+  [above](#every-datum-is-written-as-a-start-741))

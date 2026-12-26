@@ -146,7 +146,12 @@ pub struct MigrationReport {
     pub legacy_derived_shot_uuids: usize,
     pub legacy_renamed_shot_uuids: usize,
     pub legacy_healed_offsets: usize,
+    /// Loop closures that were a sole connection, merged.
     pub legacy_merges_created: usize,
+    /// Merges torn between two datum-placed pieces, opened into closures.
+    pub legacy_merges_opened: usize,
+    /// Lines moved from where the file stored them.
+    pub legacy_lines_moved: usize,
     pub legacy_integrity_findings: usize,
 
     /// The comparison with the legacy positions (plan 7.2.7).
@@ -470,6 +475,8 @@ impl MigrationReport {
         put("legacy_renamed_shot_uuids", self.legacy_renamed_shot_uuids);
         put("legacy_healed_offsets", self.legacy_healed_offsets);
         put("legacy_merges_created", self.legacy_merges_created);
+        put("legacy_merges_opened", self.legacy_merges_opened);
+        put("legacy_lines_moved", self.legacy_lines_moved);
         put("legacy_integrity_findings", self.legacy_integrity_findings);
         if self.merges_collapsed_torn > 0 {
             let _ = writeln!(

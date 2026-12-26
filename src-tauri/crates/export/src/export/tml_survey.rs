@@ -46,8 +46,9 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::models::survey::{Line, Project, Shot, Topology};
-use crate::models::{comment_split, LineId, StationId, EMPTY_CREDIT};
+use crate::models::{comment_split, DatumRole, LineId, StationId, EMPTY_CREDIT};
 
+use super::super::note::ExportNote;
 use super::super::survey::shot_credit;
 use super::super::xml::sanitize_xml_text;
 use super::datums::{closure_shot, stamp_starts_at, start_shot, DatumNodes};
@@ -60,11 +61,12 @@ use super::{
 
 /// Export a station-graph project to Ariane TML (`.tml` = ZIP) or TMLU
 /// (`.tmlu` = plain XML). Returns the notes the user has to be told about
-/// this document (the azimuth compromises, unwritten GPS anchors). Notes,
+/// this document (the azimuth compromises, unwritten GPS anchors and
+/// accuracies). Notes,
 /// not warnings: nothing failed, but something about the file is not what
 /// the reader would assume, and the export command is the only moment the
 /// user is looking.
-pub fn export_tml(project: &Project, path: &Path) -> Result<Vec<String>> {
+pub fn export_tml(project: &Project, path: &Path) -> Result<Vec<ExportNote>> {
     export_with_profile(project, path, TmlProfile::User)
 }
 
@@ -76,7 +78,11 @@ pub fn export_tml_for_speleodb(project: &Project, path: &Path) -> Result<()> {
     export_with_profile(project, path, TmlProfile::SpeleoDbSidecar).map(|_| ())
 }
 
-fn export_with_profile(project: &Project, path: &Path, profile: TmlProfile) -> Result<Vec<String>> {
+fn export_with_profile(
+    project: &Project,
+    path: &Path,
+    profile: TmlProfile,
+) -> Result<Vec<ExportNote>> {
     let (xml, notes) = build_xml(project, names_for_path(path), profile)?;
     write_output(path, &xml)?;
     Ok(notes)
@@ -86,7 +92,7 @@ pub(super) fn build_xml(
     project: &Project,
     n: &Names,
     profile: TmlProfile,
-) -> Result<(Vec<u8>, Vec<String>)> {
+) -> Result<(Vec<u8>, Vec<ExportNote>)> {
     let azimuth_export = AzimuthExport::decide_from(
         project
             .lines()
@@ -113,6 +119,9 @@ pub(super) fn build_xml(
 pub(super) struct LeftOut {
     /// Datums on no START (the `gps-anchors-not-written` note).
     pub(super) datums: usize,
+    /// Accuracies of the GPS fixes that ARE on a START: Ariane has no field
+    /// for one and pins the fix exactly (the `gps-accuracy-not-written` note).
+    pub(super) fix_accuracies: usize,
     /// Station comments on a station whose only row is a START, which takes
     /// no station comment (the `station-comments-not-written` note).
     pub(super) station_comments: usize,
@@ -179,6 +188,11 @@ pub(super) fn build_rows(
     let with_row: HashSet<i64> = rows.iter().map(|row| row.id).collect();
     let nodes = DatumNodes {
         gps: project.datums.iter().map(|datum| datum.gps).collect(),
+        soft_fixes: project
+            .datums_with_role(DatumRole::GpsFix)
+            .into_iter()
+            .filter(|&fix| project.datums[fix].soft_accuracy_m().is_some())
+            .collect(),
         nodes: project
             .datums
             .iter()
@@ -204,7 +218,8 @@ pub(super) fn build_rows(
     (
         rows,
         LeftOut {
-            datums,
+            datums: datums.unwritten,
+            fix_accuracies: datums.fix_accuracies,
             station_comments,
             xml_illegal_chars,
         },

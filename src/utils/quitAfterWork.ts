@@ -40,6 +40,8 @@ import { saveOpenProjectLocally } from './saveOpenProjectLocally';
 import { useSpeleoExitPrompt } from './speleoExit';
 import { useReleaseFailurePrompt } from './speleoReleaseFailure';
 import { askOpenProjectUnsaved } from './unsavedChanges';
+import { useProjectStore } from '../store/projectStore';
+import { selectOnlyConversionUnsaved } from '../store/projectFileStatusActions';
 import { TOAST_KEYS } from './toastKeys';
 
 /**
@@ -221,7 +223,9 @@ export async function forceQuitNow(): Promise<void> {
   // the user only opened.
   let asked = await askOpenProjectUnsaved();
   while (!asked.stillOpen) asked = await askOpenProjectUnsaved();
-  if (asked.unsaved) {
+  // A change only the open of an old file made is not saved unasked: that would
+  // convert a file nobody edited. Nothing is lost, the next open repeats it.
+  if (asked.unsaved && !selectOnlyConversionUnsaved(useProjectStore.getState())) {
     const saved = await saveOpenProjectLocally();
     if (!saved?.success) {
       useQuitWait.setState({ step: 'force', error: saved?.error ?? i18n.t('quitWait.saveFailed') });

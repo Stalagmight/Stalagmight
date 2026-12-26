@@ -1,5 +1,9 @@
 //! (a) Round trip through the 0.6.0 writer and the frozen open.
-#![expect(clippy::unwrap_used, reason = "test setup and assertions")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test setup and assertions"
+)]
 
 use std::collections::BTreeMap;
 
@@ -275,10 +279,28 @@ fn the_load_heals_are_reported() {
         survey.project.loop_closures.len(),
         torn.loop_closures.len() + 1
     );
+    // It says which merge: Main:2 with Side:0. Nothing moved.
+    let slot = |line: usize, station_index| Slot {
+        line_id: torn.lines[line].id,
+        station_index,
+    };
+    assert_eq!(survey.load.demoted_merges, [(slot(0, 2), slot(1, 0))]);
+    assert!(survey.load.moved_lines.is_empty());
+    assert!(survey.load.promoted_closures.is_empty());
+    // A drifted line meets its merge again: the load moved it, by the drift.
+    let sink = builder::kitchen_sink();
+    let drifted = open(&sink);
+    assert!(drifted.load.demoted_merges.is_empty());
+    let [(line, moved)] = drifted.load.moved_lines[..] else {
+        panic!("one line moved: {:?}", drifted.load.moved_lines);
+    };
+    assert_eq!(line, sink.lines[2].id);
+    assert!((moved - 0.5f64.hypot(0.25)).abs() < 1e-9, "{moved}");
     // A split left a closure as the sole bridge: the load promotes it to a
     // merge, dated by the file rather than the clock.
     let edited = open(&builder::edited());
     assert_eq!(edited.load.merges_created, 1);
+    assert_eq!(edited.load.promoted_closures.len(), 1);
     assert!(edited
         .project
         .station_merges

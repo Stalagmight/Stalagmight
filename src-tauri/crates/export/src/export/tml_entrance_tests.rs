@@ -245,16 +245,21 @@ fn an_orphan_with_a_fix_and_no_closures_still_exports() {
     );
     let nodes = DatumNodes {
         gps: vec![gps(PLACEMENT), gps(FIX_MID_LINE)],
+        soft_fixes: HashSet::from([1]),
         nodes: vec![Some(0), Some(1)],
         frame: Some(0),
         frame_xy: Some((0.0, 0.0)),
     };
     let stamped = stamp_starts_at(nodes, |_| Some((0.0, 0.0)), &mut rows, TmlProfile::User);
-    let unwritten = stamped.append_fix_starts(&mut rows, 10);
+    let left_out = stamped.append_fix_starts(&mut rows, 10);
 
     assert!(rows.iter().all(|s| s.shot_type != "CLOSURE"));
     assert!(start_at(&rows, FIX_MID_LINE).is_empty());
-    assert_eq!(unwritten, 1, "the left-out fix is reported");
+    assert_eq!(left_out.unwritten, 1, "the left-out fix is reported");
+    assert_eq!(
+        left_out.fix_accuracies, 0,
+        "Ariane does not pin a fix the file does not hold"
+    );
     assert!(
         ensure_rooted_chain(&rows, TmlProfile::User).is_ok(),
         "an orphan with no closure must still export, as it did before fixes"
@@ -327,7 +332,7 @@ fn the_fix_shape_round_trips_to_the_same_stations() {
         let path = dir.path().join("cave.tml");
         let notes = export_tml(project, &path).unwrap();
         assert!(
-            !notes.iter().any(|n| n == "gps-anchors-not-written"),
+            !notes.iter().any(|n| n.code == "gps-anchors-not-written"),
             "every datum is written: {notes:?}"
         );
         let parsed = crate::parsers::tml::parse_tml(&path).unwrap();
@@ -687,4 +692,120 @@ fn a_frame_gps_off_the_globe_leaves_the_fixes_out() {
         assert_eq!(starts.len(), 1, "{profile:?}: only the frame's entrance");
         assert_eq!((starts[0].latitude, starts[0].longitude), (0.0, 0.0));
     }
+}
+
+/// The accuracy note's count for `project`, checked against the notes the
+/// export returns: one `gps-accuracy-not-written` note with that count, or none.
+fn accuracy_note(project: &Project) -> usize {
+    let dir = tempfile::TempDir::new().unwrap();
+    let notes = export_tml(project, &dir.path().join("cave.tml")).unwrap();
+    let counts: Vec<usize> = notes
+        .iter()
+        .filter(|n| n.code == "gps-accuracy-not-written")
+        .map(|n| n.count.unwrap())
+        .collect();
+    assert!(counts.len() <= 1, "one note, not one per fix: {counts:?}");
+    assert!(!counts.contains(&0), "nothing to tell is no note");
+    counts.iter().sum()
+}
+
+/// Ariane pins every START, so a GPS fix the app only pulls the survey
+/// toward (it has an accuracy) is a hard pin there, and the export says how
+/// many. A fix the app pins too, and a placement datum (whose accuracy neither
+/// program reads), are the same in both and raise nothing.
+#[test]
+fn a_written_fix_with_an_accuracy_is_noted() {
+    // (placement on M0, fix on the junction S0 = M2, fix part-way on L2)
+    let cases = [
+        ((None, None, None), 0),
+        ((None, Some(0.0), Some(0.0)), 0),
+        ((None, Some(0.000_5), None), 0),
+        ((Some(500.0), None, None), 0),
+        ((Some(500.0), Some(0.0), None), 0),
+        ((None, Some(500.0), None), 1),
+        ((None, None, Some(5.0)), 1),
+        ((None, Some(500.0), Some(0.0)), 1),
+        ((None, Some(500.0), Some(5.0)), 2),
+        ((Some(3.0), Some(500.0), Some(5.0)), 2),
+    ];
+    for ((placement, junction, mid_line), expected) in cases {
+        let mut cave = three_entrance_cave(true);
+        cave.project.datums[0].accuracy_m = placement;
+        cave.project.datums[1].accuracy_m = junction;
+        cave.project.datums[2].accuracy_m = mid_line;
+        assert!(cave.project.validate().is_empty());
+        let label = format!("{placement:?} {junction:?} {mid_line:?}");
+        assert_eq!(accuracy_note(&cave.project), expected, "{label}");
+        assert_eq!(
+            export(&cave.project, TmlProfile::User).1,
+            0,
+            "{label}: every datum is written, so the other GPS note stays quiet"
+        );
+    }
+}
+
+/// What the note says, seen in the file: an accuracy changes no byte of it.
+#[test]
+fn an_accuracy_changes_nothing_in_the_file() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let write = |name: &str, accuracy: Option<f64>| {
+        let mut cave = three_entrance_cave(true);
+        // Shot uuids are minted per project; these make the two files comparable.
+        for line in [cave.main, cave.side, cave.lp] {
+            for (index, shot) in cave
+                .project
+                .line_mut(line)
+                .unwrap()
+                .shots
+                .iter_mut()
+                .enumerate()
+            {
+                shot.uuid = format!("line-{line}-shot-{index}");
+            }
+        }
+        for fix in &mut cave.project.datums[1..] {
+            fix.accuracy_m = accuracy;
+        }
+        let path = dir.path().join(name);
+        export_tml(&cave.project, &path).unwrap();
+        std::fs::read_to_string(&path).unwrap()
+    };
+    let pinned = write("pinned.tmlu", None);
+    assert_eq!(pinned.matches("-shot-").count(), 11, "fixture rot");
+    assert_eq!(write("soft.tmlu", Some(500.0)), pinned);
+}
+
+/// A fix that is not in the file is not pinned by Ariane, whatever its
+/// accuracy: only `gps-anchors-not-written` speaks for it.
+#[test]
+fn an_unwritten_fix_with_an_accuracy_is_not_noted_as_pinned() {
+    // A second GPS position for one point, and a GPS off the globe.
+    let mut cave = three_entrance_cave(true);
+    let m2 = station(&cave.project, cave.main, 2);
+    cave.project.datums.push(ZeroDatum {
+        via: Some(cave.main),
+        accuracy_m: Some(500.0),
+        ..ZeroDatum::new(m2, gps((20.1, -87.1)))
+    });
+    raw_datum(&mut cave.project, cave.lp, 3, 500.0, -87.0);
+    cave.project.datums[4].accuracy_m = Some(500.0);
+    assert_eq!(export(&cave.project, TmlProfile::User).1, 2);
+    assert_eq!(accuracy_note(&cave.project), 0);
+
+    // Beside a written one, only the written one counts.
+    cave.project.datums[2].accuracy_m = Some(5.0);
+    assert_eq!(export(&cave.project, TmlProfile::User).1, 2);
+    assert_eq!(accuracy_note(&cave.project), 1);
+
+    // The sidecar writes no fix at all.
+    let (_, left_out) = build_rows(
+        &cave.project,
+        TmlProfile::SpeleoDbSidecar,
+        AzimuthExport::Magnetic,
+    );
+    assert_eq!(left_out.fix_accuracies, 0);
+
+    // Nor does a file whose frame GPS is off the globe.
+    cave.project.datums[0].gps.latitude = 95.0;
+    assert_eq!(accuracy_note(&cave.project), 0);
 }

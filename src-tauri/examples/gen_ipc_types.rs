@@ -46,7 +46,7 @@ use stalagmight_lib::core::state::{
 use stalagmight_lib::export::color_scale::{
     ExportColorScale, ExportLevels, ExportValueKind, ValueHistogram,
 };
-use stalagmight_lib::export::{ColorMode, ExportImageOptions, ImageFormat};
+use stalagmight_lib::export::{ColorMode, ExportImageOptions, ExportNote, ImageFormat};
 use stalagmight_lib::logging::{LogsSince, RingLogEntry};
 use stalagmight_lib::models::placement_suggest::{
     CrossLineSuggestion, ImportLineForSuggestion, MatchDirection, OrphanPlacementSuggestion,
@@ -432,6 +432,7 @@ fn main() {
 
     // Export/image types
     export::<ExportImageOptions>(&out_dir);
+    export::<ExportNote>(&out_dir);
     export::<ImageFormat>(&out_dir);
     export::<ColorMode>(&out_dir);
     export::<ExportColorScale>(&out_dir);
@@ -781,6 +782,7 @@ fn main() {
         "WallsFile",
         "WallsSurveySummary",
         "ExportImageOptions",
+        "ExportNote",
         "ImageFormat",
         "ColorMode",
         "ExportColorScale",
