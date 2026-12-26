@@ -8,6 +8,7 @@ vi.mock('../../../../hooks/useEditingBlocked', () => ({
 }));
 
 import { UNGROUPED_GROUP_ID as UNASSIGNED } from '../../../../store/sectionsViewSlice';
+import { useProjectStore } from '../../../../store/projectStore';
 import { useUIStore } from '../../../../store/uiStore';
 import { linesOnly } from '../../model/lineScope';
 import { makeProject, SECTIONS, type LineSeed } from '../../model/__tests__/fixtures';
@@ -194,6 +195,10 @@ describe('Lines menu: keyboard', () => {
     fireEvent.keyDown(from, { key: 'l', code: 'KeyL', altKey: true });
     act(() => useUIStore.setState({ activeDialog: null, appMode: 'survey' }));
     fireEvent.keyDown(from, { key: 'l', code: 'KeyL', altKey: true });
+    // Nor on top of another menu.
+    act(() => useUIStore.setState({ appMode: 'data' }));
+    fireEvent.click(screen.getByTestId('data-view-button'));
+    fireEvent.keyDown(from, { key: 'l', code: 'KeyL', altKey: true });
     expect(screen.queryByTestId('data-lines-menu')).toBeNull();
   });
 
@@ -300,6 +305,17 @@ describe('a line that changes Section while the table is filtered', () => {
     expect(screen.getByTestId('data-chip-lines')).toHaveTextContent('Deleted section (0 lines)');
     expect(screen.getByTestId('data-chip-left')).toHaveTextContent('2 lines moved out');
     expect(rowKeys()).toEqual(['sec:1', 'sec:2']);
+  });
+
+  it('the store keeps up with the project: a line that joined, then moved on, stays as well', () => {
+    const at = (section: number) => makeProject(LINES.map((l) => (l.id === 3 ? { ...l, section } : l)), SECTIONS);
+    act(() => useProjectStore.setState({ project: at(8) }));
+    act(() => store().setFilters({ scope: { groupIds: [7], lineIds: [], heldLineIds: [1, 2] } }));
+    act(() => useProjectStore.setState({ project: at(7) }));
+    expect(scope()?.heldLineIds).toEqual([1, 2, 3]);
+    act(() => useProjectStore.setState({ project: at(8) }));
+    expect(scope()?.heldLineIds).toEqual([1, 2, 3]);
+    act(() => useProjectStore.setState({ project: null }));
   });
 });
 

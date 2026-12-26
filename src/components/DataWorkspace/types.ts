@@ -224,8 +224,8 @@ export interface QuickFilters {
 export interface LineScope {
   groupIds: number[];
   lineIds: number[];
-  /** The lines the groups had when the scope was set: one that has left its
-   *  group since still shows, marked, until the scope changes. */
+  /** Every line the groups have held since the scope was set: one that has left
+   *  its group still shows, marked, until the scope changes. */
   heldLineIds: number[];
 }
 
@@ -340,8 +340,9 @@ export interface DataView {
   matchIndex: Map<string, Map<SearchColKey, number[]>>;
   /** Rows shown only because they hold a match (filtered out / collapsed). */
   revealedRowKeys: Set<string>;
-  /** Lines on screen that have left the line scope since it was set. Their
-   *  rows are no filter result: `filteredCount` leaves them out. */
+  /** Lines that show although they have left the line scope since it was set
+   *  (some of their rows pass the other filters). Their rows are no filter
+   *  result: `filteredCount` leaves them out. */
   leftLineIds: Set<number>;
   /** Hidden columns shown only because they hold a match. */
   revealedColumns: Set<DataColumnKey>;

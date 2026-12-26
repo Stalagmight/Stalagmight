@@ -1,10 +1,16 @@
 /**
- * Navigation reveals (`revealRowKeys`) last "until the filters change or the
- * user dismisses them" (store.ts). The store's filter setters don't know about
- * reveals, so this one subscription enforces it for every writer (the toolbar,
- * the chips, "Open in Data"), mounted or not. A single `set` that changes the
- * filters AND the reveals keeps the new reveals.
+ * What keeps the rows shown beyond the filters right, for every writer, with the
+ * toolbar mounted or not:
+ *
+ * - Lines that leave the line scope stay (`heldLineIds`, model/lineScope.ts):
+ *   every project change brings that list up to date.
+ * - Navigation reveals (`revealRowKeys`) last "until the filters change or
+ *   the user dismisses them" (store.ts). The store's filter setters don't know
+ *   about reveals (the toolbar, the chips, "Open in Data" all write). A single
+ *   `set` that changes the filters AND the reveals keeps the new reveals.
  */
+import { useProjectStore } from '../../../store/projectStore';
+import { holdMembers } from '../model/lineScope';
 import { useDataWorkspaceStore } from '../store';
 import type { FilterState, LineScope } from '../types';
 
@@ -37,6 +43,12 @@ export function sameFilters(a: FilterState, b: FilterState): boolean {
 export function installRevealPolicy(): void {
   if (installed) return;
   installed = true;
+  useProjectStore.subscribe((state, prev) => {
+    if (state.project === prev.project || !state.project) return;
+    const { filters, setFilters } = useDataWorkspaceStore.getState();
+    const scope = filters.scope && holdMembers(filters.scope, state.project);
+    if (scope !== filters.scope) setFilters({ scope });
+  });
   useDataWorkspaceStore.subscribe((state, prev) => {
     if (
       state.revealRowKeys.length > 0 &&

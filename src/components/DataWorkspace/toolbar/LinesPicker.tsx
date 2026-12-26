@@ -21,8 +21,8 @@ export const LINES_MENU_WIDTH = 340;
 /** Graphemes of a Section's name on the button before its middle gives way. */
 const BUTTON_NAME_MAX = 20;
 
-/** Open on Alt+L while Data has the screen. A field keeps the key: Option+L
- *  types a character on a Mac. */
+/** Open on Alt+L while Data has the screen and no other menu is open. A field
+ *  keeps the key: Option+L types a character on a Mac. */
 function useLinesShortcut(open: () => void): void {
   const openRef = useRef(open);
   openRef.current = open;
@@ -30,7 +30,7 @@ function useLinesShortcut(open: () => void): void {
     const onKey = (e: KeyboardEvent) => {
       if (e.code !== 'KeyL' || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || isTypingTarget(e.target)) return;
       const ui = useUIStore.getState();
-      if (ui.appMode !== 'data' || isScreenBusy(ui)) return;
+      if (ui.appMode !== 'data' || isScreenBusy(ui) || document.querySelector('[data-dropdown-open]')) return;
       e.preventDefault();
       e.stopPropagation();
       openRef.current();

@@ -309,6 +309,16 @@ describe('DataWorkspace empty state', () => {
     expect(screen.queryByTestId('data-empty-clear-filters')).toBeNull();
   });
 
+  it('blames the search, too, when only lines that moved out of the filter were left', () => {
+    // A picked Section nothing is in any more; its lines are still shown.
+    useDataWorkspaceStore.getState().setFilters({ scope: { groupIds: [77], lineIds: [], heldLineIds: [1] } });
+    narrowTo('zzzz');
+    render(<DataWorkspace />);
+    expect(screen.getByTestId('data-empty-message')).toHaveTextContent('No rows the filters show contain “zzzz”.');
+    fireEvent.click(screen.getByTestId('data-empty-show-all-rows'));
+    expect(screen.queryByTestId('data-empty')).toBeNull();
+  });
+
   it('filters that let nothing through: only Clear filters', () => {
     useDataWorkspaceStore.getState().setFilters({ scope: linesOnly([]) });
     narrowTo('zzzz');

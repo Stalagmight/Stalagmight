@@ -111,7 +111,7 @@ edit. Choose **Back to edit** to keep it and return to the prompt.
 
 The **Sections** panel follows the table: the line you are on is marked **in
 table** and kept in view, whether you got there with the keyboard, with Find or
-with a click. Lines you have selected in the panel stay selected.
+with a click. Several lines selected in the panel stay selected.
 
 ## The map
 

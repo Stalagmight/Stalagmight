@@ -5,8 +5,9 @@
  *
  * Groups are read live: a line that joins a Section in the scope shows at once.
  * A line that LEAVES one while the scope is on is still shown, marked, until
- * the scope changes or the user hides it (`heldLineIds`): assigning a line in a
- * table filtered to Unassigned must not make it vanish under the cursor.
+ * the scope changes or the user hides it: assigning a line in a table filtered
+ * to Unassigned must not make it vanish under the cursor. `heldLineIds` lists
+ * every line the groups have held; `holdMembers` keeps it up with the project.
  *
  * A project without Sections is one group of unassigned lines here, so the
  * same steps work on its flat list; the picker just draws no header for it.
@@ -64,15 +65,35 @@ export function resolveScope(
   scope: LineScope,
   project: Pick<Project, 'lines' | 'cave_sections'>,
 ): { shown: Set<number>; left: Set<number> } {
-  const shown = new Set(scope.lineIds);
+  const picked = new Set(scope.lineIds);
+  const held = new Set(scope.heldLineIds);
+  const shown = new Set<number>();
   const left = new Set<number>();
-  if (scope.groupIds.length > 0) {
-    for (const group of lineGroups(project)) {
-      if (scope.groupIds.includes(group.id)) for (const id of group.lineIds) shown.add(id);
+  // By the project's lines: a picked line may have been deleted since.
+  for (const group of lineGroups(project)) {
+    const whole = scope.groupIds.includes(group.id);
+    for (const id of group.lineIds) {
+      if (whole || picked.has(id)) shown.add(id);
+      else if (held.has(id)) left.add(id);
     }
-    for (const id of scope.heldLineIds) if (!shown.has(id)) left.add(id);
   }
   return { shown, left };
+}
+
+/**
+ * The scope after the project changed: holding on to the lines its groups have
+ * now too (a line that joins and is moved on stays like the others), and letting
+ * go of deleted ones, whose id a new line may get. The same object when there is
+ * nothing to change.
+ */
+export function holdMembers(scope: LineScope, project: Pick<Project, 'lines' | 'cave_sections'>): LineScope {
+  if (scope.groupIds.length === 0) return scope;
+  const held = new Set(scope.heldLineIds);
+  const heldLineIds = lineGroups(project).flatMap((g) =>
+    scope.groupIds.includes(g.id) ? g.lineIds : g.lineIds.filter((id) => held.has(id)),
+  );
+  const same = heldLineIds.length === held.size && heldLineIds.every((id) => held.has(id));
+  return same ? scope : { ...scope, heldLineIds };
 }
 
 /** Stop showing the lines that have left the scope. */
@@ -125,7 +146,8 @@ export function toggleLine(scope: LineScope | null, lineId: number, groups: read
   const next = editable(scope, groups);
   const group = groups.find((g) => g.lineIds.includes(lineId));
   if (group && next.groupIds.delete(group.id)) {
-    for (const id of group.lineIds) if (id !== lineId) next.lineIds.add(id);
+    for (const id of group.lineIds) next.lineIds.add(id);
+    next.lineIds.delete(lineId);
   } else if (!next.lineIds.delete(lineId)) {
     next.lineIds.add(lineId);
   }

@@ -520,14 +520,25 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   useEffect(() => {
     const list = listContainerRef.current;
     if (!list || typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(() => setListShown(list.clientHeight > 0));
+    let seen = false;
+    const ro = new ResizeObserver(() => {
+      const shown = list.clientHeight > 0;
+      // Mounted hidden: a reveal made before this was known went nowhere.
+      if (!shown && !seen && revealedRef.current) {
+        pendingRevealRef.current ??= { lineId: revealedRef.current.lineId, open: false };
+      }
+      seen ||= shown;
+      setListShown(shown);
+    });
     ro.observe(list);
     return () => ro.disconnect();
   }, []);
   useEffect(() => {
     if (!listShown) return;
     const last = revealedRef.current;
-    if (!pendingRevealRef.current && last && tree.groupOfLine.has(last.lineId) && tree.groupOfLine.get(last.lineId) !== last.group) {
+    // In a project without Sections yet every line is unassigned.
+    const lastGroup = last && tree.groupOfLine.get(last.lineId);
+    if (!pendingRevealRef.current && last && lastGroup !== undefined && lastGroup !== (last.group ?? UNGROUPED_GROUP_ID)) {
       pendingRevealRef.current = { lineId: last.lineId, open: false };
     }
     const pending = pendingRevealRef.current;

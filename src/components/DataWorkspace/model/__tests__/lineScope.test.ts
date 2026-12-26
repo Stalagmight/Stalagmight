@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { UNGROUPED_GROUP_ID as UNASSIGNED } from '../../../../store/sectionsViewSlice';
 import type { LineScope } from '../../types';
-import { groupOnly, groupState, lineGroups, linesOnly, releaseLeftLines, resolveScope, toggleGroup, toggleLine } from '../lineScope';
+import { groupOnly, groupState, holdMembers, lineGroups, linesOnly, releaseLeftLines, resolveScope, toggleGroup, toggleLine } from '../lineScope';
 import { makeProject, SECTIONS } from './fixtures';
 
 /** Upper level: 1, 2. Lower level: 3. Unassigned: 4. */
@@ -45,16 +45,44 @@ describe('resolveScope', () => {
     expect(resolveScope(picked, project).left.size).toBe(0);
   });
 
-  it('a line that only joined after the pick is not kept when it leaves again (undo)', () => {
-    const picked = groupOnly(upper);
-    const joined = makeProject([{ id: 1, section: 7 }, { id: 2, section: 7 }, { id: 3, section: 7 }, { id: 4 }], SECTIONS);
-    expect(resolveScope(picked, joined).shown.has(3)).toBe(true);
-    expect(resolveScope(picked, project)).toEqual({ shown: new Set([1, 2]), left: new Set() });
+  it('does not count a picked line that was deleted', () => {
+    expect(covered(linesOnly([1, 99]))).toEqual([1]);
+    expect(resolveScope(scope([], [99]), project)).toEqual({ shown: new Set(), left: new Set() });
   });
 
   it('a deleted Section keeps its lines on screen, as lines that have left', () => {
     const without = makeProject([{ id: 1 }, { id: 2 }, { id: 3, section: 8 }, { id: 4 }], [SECTIONS[1]!]);
     expect(resolveScope(groupOnly(upper), without)).toEqual({ shown: new Set(), left: new Set([1, 2]) });
+  });
+});
+
+describe('holdMembers', () => {
+  const join3 = makeProject([{ id: 1, section: 7 }, { id: 2, section: 7 }, { id: 3, section: 7 }, { id: 4 }], SECTIONS);
+
+  it('a line that joined after the pick stays too when it moves on', () => {
+    const held = holdMembers(groupOnly(upper), join3);
+    expect(held.heldLineIds).toEqual([1, 2, 3]);
+    expect([...resolveScope(held, project).left]).toEqual([3]);
+  });
+
+  it('a hidden line that comes back is held again', () => {
+    const away = makeProject([{ id: 1, section: 8 }, { id: 2, section: 7 }, { id: 3, section: 8 }, { id: 4 }], SECTIONS);
+    const hidden = releaseLeftLines(groupOnly(upper), new Set([1]));
+    expect(resolveScope(holdMembers(hidden, away), away).left.size).toBe(0);
+    expect([...resolveScope(holdMembers(hidden, project), away).left]).toEqual([1]);
+  });
+
+  it('lets go of a deleted line, whose id a new one may get', () => {
+    const without = makeProject([{ id: 1, section: 7 }, { id: 3, section: 8 }, { id: 4 }], SECTIONS);
+    const reused = makeProject([{ id: 1, section: 7 }, { id: 3, section: 8 }, { id: 4 }, { id: 2 }], SECTIONS);
+    expect(resolveScope(holdMembers(groupOnly(upper), without), reused).left.size).toBe(0);
+  });
+
+  it('is the same scope when nothing changes, and for single lines', () => {
+    const picked = groupOnly(upper);
+    expect(holdMembers(picked, project)).toBe(picked);
+    const lines = linesOnly([1]);
+    expect(holdMembers(lines, join3)).toBe(lines);
   });
 });
 
@@ -96,6 +124,10 @@ describe('toggleGroup / toggleLine', () => {
     const without = toggleLine(picked, 2, groups);
     expect(without).toEqual(linesOnly([1]));
     expect(toggleLine(without, 2, groups)).toEqual(picked);
+  });
+
+  it('unchecks a line picked by itself that has joined a picked group since', () => {
+    expect(toggleLine(scope([7], [1], [1, 2]), 1, groups)).toEqual(linesOnly([2]));
   });
 
   it('adds single lines beside a group', () => {

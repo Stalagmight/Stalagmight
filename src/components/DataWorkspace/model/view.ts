@@ -99,10 +99,10 @@ export function buildDataView(
   const sorted = state.sort !== null && sortCol !== undefined;
   const collapsed = new Set(sorted ? [] : state.collapsedLines.filter((id) => headerLines.has(id)));
   const shown = new Uint8Array(n);
-  const leftLines = new Set<number>();
+  const leftLineIds = new Set<number>();
   for (let i = 0; i < n; i++) {
     if (pass[i] && !collapsed.has(rows[i]!.lineId)) shown[i] = 1;
-    if (pass[i] === PASS_LEFT_SCOPE) leftLines.add(rows[i]!.lineId);
+    if (pass[i] === PASS_LEFT_SCOPE) leftLineIds.add(rows[i]!.lineId);
   }
 
   // Navigation reveals (applied before search so a revealed row is searched
@@ -258,7 +258,7 @@ export function buildDataView(
     matches,
     matchIndex,
     revealedRowKeys,
-    leftLineIds: new Set(leftLines.size > 0 ? viewRows.flatMap((r) => (leftLines.has(r.lineId) ? [r.lineId] : [])) : []),
+    leftLineIds,
     revealedColumns,
     filteredCount,
     totalCount,

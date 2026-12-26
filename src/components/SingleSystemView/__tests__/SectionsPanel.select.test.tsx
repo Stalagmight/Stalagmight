@@ -7,6 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 
 const scrollToIndex = vi.fn();
+/** Where the virtualizer has measured the rows; empty = nowhere above the window. */
+const measured: { start: number }[] = [];
 vi.mock('@tanstack/react-virtual', () => {
   // One stable instance, as the real hook returns.
   const measureElement = vi.fn();
@@ -16,7 +18,9 @@ vi.mock('@tanstack/react-virtual', () => {
     getTotalSize: () => rows * 40,
     scrollToIndex: (...args: unknown[]) => scrollToIndex(...args),
     measureElement,
-    measurementsCache: [],
+    get measurementsCache() {
+      return measured;
+    },
   };
   return {
     useVirtualizer: ({ count }: { count: number }) => {
@@ -287,6 +291,70 @@ describe('following the Data table', () => {
     rerender(move(1, 8));
     // North (2, 3) is rows 0-2, South 3, then line 1.
     expect(revealed()).toBe(4);
+  });
+
+  it('going up to the first line of a Section stops at its header', () => {
+    setup('data');
+    tableOn('st:6:0');
+    measured.push(...Array.from({ length: 9 }, (_, i) => ({ start: i * 40 })));
+    screen.getByTestId('sections-list').scrollTop = 300;
+    try {
+      tableOn('st:4:0');
+      expect(revealed()).toBe(4);
+      tableOn('st:3:0');
+      expect(revealed()).toBe(3);
+    } finally {
+      measured.length = 0;
+    }
+  });
+
+  it('stays put when the project gets its first Section', () => {
+    setup('data');
+    const flat = LINES.map(({ id, name, color, shots }) => ({ id, name, color, shots })) as unknown as Line[];
+    const withSections = (cave_sections: object[]) =>
+      act(() => useProjectStore.setState((s) => ({ project: { ...s.project!, lines: flat, cave_sections } as never })));
+    withSections([]);
+    rerender(flat);
+    tableOn('st:6:0');
+    scrollToIndex.mockClear();
+    withSections([{ id: 7, name: 'North', color: '#ff0000' }]);
+    expect(north()).toBeInTheDocument();
+    expect(scrollToIndex).not.toHaveBeenCalled();
+  });
+
+  it('waits while the list is hidden, also when it was mounted hidden', () => {
+    const resize: (() => void)[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize.push(callback); }
+      observe() {}
+      disconnect() {}
+    });
+    let height = 0;
+    const clientHeight = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(() => height);
+    const resized = (to: number) => act(() => { height = to; resize.forEach((cb) => cb()); });
+    try {
+      setup('data');
+      tableOn('st:6:0');
+      // Hidden from the start: that reveal went nowhere, and is made up for.
+      resized(0);
+      scrollToIndex.mockClear();
+      resized(500);
+      expect(revealed()).toBe(8);
+      scrollToIndex.mockClear();
+      resized(0);
+      tableOn('st:4:0');
+      expect(scrollToIndex).not.toHaveBeenCalled();
+      resized(500);
+      expect(revealed()).toBe(5);
+      // Hidden again, nothing new: shown again, the list is as it was.
+      scrollToIndex.mockClear();
+      resized(0);
+      resized(500);
+      expect(scrollToIndex).not.toHaveBeenCalled();
+    } finally {
+      clientHeight.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('a hover from the table scrolling under a resting pointer does not pull the list away', () => {

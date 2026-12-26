@@ -1497,8 +1497,9 @@ it is focused, show it whole.
 - **In Data mode the panel follows the table** (#923). The line of the table's
   active row is marked "in table" (`aria-current`) and scrolled into view each
   time the table moves to another row - by key, click, Find, a link or a filter,
-  with the map pane open or closed. The mark is not the selection: a jump never
-  changes what is selected, so a selection of several lines survives it. A move to
+  with the map pane open or closed. The mark is not the selection, so a selection
+  of several lines survives a jump. (With the map pane open and Follow on, a single
+  selected item still follows the active row, as the map does.) A move to
   another line opens its collapsed group; one the user collapses again stays so,
   and its header carries the mark. Entering Data scrolls without opening groups.
   Only these events scroll the list: an edit, a collapse elsewhere or the table
@@ -1556,9 +1557,9 @@ lines.
   live, so a line that joins a shown Section appears. A line that *leaves* one
   stays on screen, its rows marked and counted in a chip of its own ("1 line moved
   out, still shown", with Hide), until the filter changes: assigning lines in a
-  table filtered to Unassigned must not make them vanish. A line that had only
-  joined since goes with its undo, and a deleted Section's lines stay the same
-  way. Unchecking one line of a Section turns the rest into single lines; checking
+  table filtered to Unassigned must not make them vanish. That goes for lines that
+  joined after the filter was set, and for a deleted Section's lines; an undo that
+  brings a line back makes it a member again. Unchecking one line of a Section turns the rest into single lines; checking
   it again makes it the live Section again.
 - **Search** matches Section and line names, ignoring case: first the Sections it
   names, with all their lines, then the lines that match in the others ("1 match
