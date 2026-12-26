@@ -194,9 +194,10 @@ test.describe('Sections (groups of lines)', () => {
     await input.press('ArrowUp');
     await input.press('Enter');
     await expect(side).toHaveText('North sump');
-    await undo(page);
+    await expect(side).toBeFocused();
+    await page.keyboard.press('Control+z');
     await expect(side).toHaveText('East gallery');
-    await undo(page);
+    await page.keyboard.press('Control+z');
     await expect(side).toHaveText('North sump');
     expect((await sections(page)).map((s) => s.name)).toEqual(['North sump']);
 

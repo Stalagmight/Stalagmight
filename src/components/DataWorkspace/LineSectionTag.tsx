@@ -55,6 +55,9 @@ export function LineSectionTag({ ctx, lineId, lineName }: Props) {
         onClick={(e) => { e.stopPropagation(); setOpen(!open); }}
         onDoubleClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
+          // After a pick, focus returns here. Let application shortcuts
+          // reach the window, while keeping grid edits off the selected cell.
+          if ((e.ctrlKey || e.metaKey) && ['z', 'y', 's', 'f'].includes(e.key.toLowerCase())) return;
           e.stopPropagation();
           if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); }
         }}
