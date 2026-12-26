@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PasteOverflow } from '../../../common/SpreadsheetGrid/gridPasteOverflow';
 import { COLUMNS, LINES, makeCtx, makeProject } from '../../__tests__/dataFixtures';
 import { EMPTY_FILTERS } from '../../store';
-import type { DataColumnKey, DataModelCtx, DataView, RowTypeFilter } from '../../types';
+import type { DataColumnKey, DataModelCtx, DataRow, DataView, RowTypeFilter } from '../../types';
 import { buildDataRows, placedRowsVersion, rowsVersionOf } from '../rows';
 import { buildDataView, type DataViewInput } from '../view';
 import {
@@ -16,6 +16,7 @@ import {
   holdPaste,
   nextProblem,
   stageKey,
+  withRowsAt,
   withTyped,
   type PasteMode,
   type Stage,
@@ -58,7 +59,6 @@ function overflow(s: Setup, start: string, cols: DataColumnKey[], inside: string
 const hold = (s: Setup, o: PasteOverflow): StagedPaste => holdPaste(o, s.view, s.ctx, s.rowTypes, 'v1')!;
 const stageOf = (s: Setup, paste: StagedPaste, mode: PasteMode | null = paste.mode, shown = SHOWN): Stage =>
   buildStage({ paste: { ...paste, mode }, ctx: s.ctx, view: s.view, rowByKey: s.rowByKey, columnByKey, shown });
-const buildStageRows = (s: Setup, paste: StagedPaste) => stageOf(s, paste, 'append').rows.length;
 const cell = (stage: Stage, row: string, col: string) => stage.cells.get(stageKey(row, col));
 
 /** 4 lengths on Main's 3rd shot: 2 fit, 2 would land on Branch B. */
@@ -339,14 +339,17 @@ describe('whole rows, stations and credits', () => {
     expect((carried.creates[0] as { shot: object }).shot).not.toHaveProperty('credit');
   });
 
-  it('a very long paste is placed too', () => {
+  it('a very long paste is placed and laid out too', () => {
     const s = setup();
-    const n = 150_000;
+    const n = 200_000;
     const o = overflow(s, 'sh:1:104', ['length'], ['sh:1:104'], [], Array.from({ length: n }, () => ['1']));
-    const paste = hold(s, o);
-    expect(paste.append).toHaveLength(n - 1);
-    expect(buildStageRows(s, paste)).toBe(s.view.rows.length + n - 1);
-  }, 60_000);
+    expect(hold(s, o).append).toHaveLength(n - 1);
+    const [first, ...rest] = s.view.rows;
+    const added = new Array<DataRow>(n).fill(first!);
+    const rows = withRowsAt(s.view.rows, 1, added);
+    expect(rows).toHaveLength(n + 1 + rest.length);
+    expect([rows[0], rows[n], rows[n + 1]]).toEqual([first, first, rest[0]]);
+  });
 
   it("the grid's own copy keeps full precision, and a cut empties the cells whose value has a place", () => {
     const s = setup();

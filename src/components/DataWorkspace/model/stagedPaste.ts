@@ -370,8 +370,7 @@ export function buildStage({ paste, ctx, view, rowByKey, columnByKey, shown }: S
   let fenceAfterRow = Math.max(startRow, indexOf.get(paste.fit[paste.fit.length - 1]?.rowKey ?? '') ?? 0);
   if (view.surveyOrder) while (view.rows[fenceAfterRow + 1]?.lineId === paste.lineId) fenceAfterRow++;
   const at = fenceAfterRow + 1;
-  const rows: DataGridRow[] =
-    drafts.length > 0 ? (view.rows.slice(0, at) as DataGridRow[]).concat(drafts, view.rows.slice(at)) : view.rows;
+  const rows: DataGridRow[] = drafts.length > 0 ? withRowsAt(view.rows, at, drafts) : view.rows;
 
   const spilled = mode === 'spill' ? paste.spill : [];
   const firstSpill = indexOf.get(spilled[0]?.rowKey ?? '') ?? fenceAfterRow;
@@ -406,6 +405,12 @@ export function buildStage({ paste, ctx, view, rowByKey, columnByKey, shown }: S
     creates,
     cutSources: cutSources(paste, cells, places),
   };
+}
+
+/** `rows` with `added` at `at`. Not a `splice(at, 0, ...added)`: a long paste is
+ *  more arguments than a call can take. */
+export function withRowsAt(rows: readonly DataGridRow[], at: number, added: readonly DataGridRow[]): DataGridRow[] {
+  return rows.slice(0, at).concat(added, rows.slice(at));
 }
 
 /** The new shots, and a station row only where the paste has something for it.
