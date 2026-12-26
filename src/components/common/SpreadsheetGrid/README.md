@@ -16,8 +16,10 @@ Module map: `SpreadsheetGrid.tsx` (state, keyboard, clipboard, drags),
 `headerCorner` content) + `GridSortButton.tsx`, `GridOverlays.tsx` (selection,
 marquees, editor, drop lines), `GridSpanLayer.tsx` (`spanCells`),
 `GridContextMenu.tsx`, `useGridScrollRequests.ts` (`selectedRow` /
-`scrollTo`), `useFirstVisibleRow.ts` (the corner's scroll index), and the pure
-helpers `gridGeometry`, `gridClipboard`, `gridClear`, `gridApplicable`,
+`scrollTo`), `usePasteFallback.ts` (Ctrl+V where no `paste` event comes),
+`useFirstVisibleRow.ts` (the corner's scroll index), and the pure
+helpers `gridGeometry`, `gridNavigation` (Enter, Tab runs, Ctrl+Arrow, rows
+followed by key), `gridClipboard`, `gridClear`, `gridApplicable`,
 `gridMarks`, `gridAutoFit`, `gridActivate`, `gridColumnMove` (header
 drag-to-reorder + `constrainColumnOrder`).
 
@@ -25,7 +27,9 @@ drag-to-reorder + `constrainColumnOrder`).
 
 - Roving **active cell** + keyboard nav: arrows (no wrap), Tab/Shift+Tab (skips
   read-only columns, wraps rows), Enter/Shift+Enter, Home/End, Ctrl+Home/End,
-  PageUp/PageDown.
+  PageUp/PageDown. **Enter** goes to the next row the column applies to, and at
+  the end of a run of Tabs back to the column the run began in. At the last row
+  it waits: when the host then appends a row, the active cell moves there.
 - **Type-to-edit** (printable key seeds the editor), **F2** / double-click to
   edit in place, **Esc** cancels, **Enter** commits + advances.
 - **Rectangular selection**: click, Shift+click, Shift+Arrow, mouse drag,
@@ -67,6 +71,9 @@ drag-to-reorder + `constrainColumnOrder`).
   reset for re-sorted / re-filtered rows (`rowsVersion`).
 - **Memoized rows** (`GridRow.tsx`): a selection, hover or edit move re-renders
   only the rows whose own state changed, not every visible row.
+- **Context menu** by right click, long press, the Menu key or Shift+F10; arrows,
+  Home / End and Escape work in it. The focus is back in the grid before an entry
+  acts. Inserting rows puts the active cell in the first new one.
 
 All edits are **coerced** (locale-aware) and emitted via callbacks; the grid never
 mutates your data. Multi-cell paste/fill/clear go through `onBatchEdit` so the
@@ -141,14 +148,30 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
   Scrolls the row into view with `align`, the column too when `colKey` names a
   visible column (otherwise the active column is kept), and makes that one cell
   the active cell and the whole selection. Never calls `onActiveCellChange`. An
-  out-of-range row is ignored (the nonce is still consumed). DOM focus moves to
+  out-of-range row is ignored (the nonce is still consumed). A request for the
+  cell being edited only scrolls. DOM focus moves to
   the grid only when `focus: true`, or (default) when focus is already in the
   grid or on `<body>`; `focus: false` never moves it. A host input (find box)
   therefore keeps focus by default.
 - **`rowsVersion`**: any change (`Object.is`) clears the copy/cut marquee and
-  stash, cancels an open editor WITHOUT committing, aborts a fill / cell-move /
-  row-move drag, and collapses the selection to the active cell, clamped. Bump
-  it whenever the same row count now means different rows (sort, filter).
+  stash, aborts a fill / cell-move / row-move drag, and collapses the selection
+  to the active cell. The active cell and an open editor (with its draft, caret
+  and focus) follow their row by `rowKey`; when the row is gone the cell is
+  clamped and the editor cancelled WITHOUT committing. Bump it whenever row
+  indexes now mean different rows (sort, filter, a row stored above).
+- **`entry`** (`GridEntryFlow`): how typing runs through the host's rows.
+  `continues(from, to)` false stops Enter before `to` (the end of a record list).
+  `onEnter(at)` is called before Enter moves the active cell, after an open
+  editor committed; `at` says the cell, whether a value was just `edited`,
+  whether Shift was held (`back`) and whether the cell would stay (`end`); return
+  true to take the key. `onInsert(row, where)` gets Insert / Alt+Down (`after`)
+  and Alt+Up (`before`), also from an open editor, which commits first.
+  `isUnsaved(row)` marks a row the host holds but has not stored: Tab cycles
+  inside it, its required cells can be emptied (reported through
+  `onClearMissing`; no `recordPolicy.required`), and a paste begun on stored rows
+  passes over it (and the other way round).
+- **`GridColumn.placeholder(row, i)`**: a hint drawn in an empty cell
+  (`sg-cell-hint`), never a value: it is not copied, edited or found.
 - **`groupRowContent(row, i)`**: non-null / non-false content turns the row into
   one band (`${prefix}-group-${i}`, class `sg-group-band`, row class
   `sg-row-group`) spanning the scroll width, its content sticky just right of
@@ -215,8 +238,10 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
   order). Without the prop the drag behaves as before (line at the pointer,
   release always reports the order).
 - **`GridExtraMenuItem`**: `testId` (default `${prefix}-context-extra-${i}`),
-  `disabled` (rendered, not clickable), `separatorBefore`; duplicate labels are
-  fine.
+  `disabled` (rendered, not clickable), `separatorBefore`, `first` (above the
+  built-in entries), `shortcut` (key hint), `danger` (error colour); duplicate
+  labels are fine. On a group row the built-in cell entries are left out, so the
+  host's are the whole menu. "Delete rows" always comes last.
 - **PageUp / PageDown** page by the measured viewport (scroller height minus the
   header), keeping one row of overlap. Header and gutter MOVE drags arm only
   after 4 px of travel.
@@ -274,6 +299,8 @@ Pure logic is unit-tested (Vitest, node env):
   paste placement (fill/tile/clip, gap rows passed over), fill targets.
 - `__tests__/gridMarksAndApplicable.test.ts` - mark segmentation, applicability,
   N/A-skipping Tab order, fill extent, the sort cycle.
+- `__tests__/gridNavigation.test.ts` - Enter targets, Tab runs, the insert keys,
+  Ctrl+Arrow, following a row by key.
 - `__tests__/gridWorkspaceLayout.test.ts` - the header drop plan with and
   without a constraint, the span-run resolver, the first-visible-row index.
 
@@ -285,6 +312,8 @@ Component tests (jsdom, `@tanstack/react-virtual` mocked to render every row):
   the move-drag threshold.
 - `__tests__/spreadsheetGridWorkspaceProps.test.tsx` - `headerCorner`,
   `spanCells`, `groupContentStart: 'gutter'`, `constrainColumnOrder`.
+- `__tests__/spreadsheetGridEntryFlow.test.tsx` - Enter, Tab runs, unsaved rows,
+  the insert keys, an editor that follows its row, the menu from the keyboard.
 - the other `spreadsheetGrid*.test.tsx` files - commit, open-editor, delete
   rows, long press, column widths, test ids.
 

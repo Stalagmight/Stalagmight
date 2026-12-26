@@ -90,6 +90,8 @@ export interface GridColumn<Row> {
    *  into a non-nullable numeric - never silently write 0). Defaults to a
    *  locale-aware parser based on {@link kind}. */
   parse?: (raw: string, row: Row) => unknown;
+  /** Hint drawn in an empty cell ("req"). Never copied or edited as a value. */
+  placeholder?: (row: Row, rowIndex: number) => string | undefined;
   /** Validate a parsed value before it is committed. Return an error message to
    *  REJECT it, or `null` to accept. Interactive edits flash the cell red and
    *  keep the editor open so the value can be fixed; bulk paste/fill/move skip a
@@ -139,6 +141,41 @@ export interface GridExtraMenuItem {
   disabled?: boolean;
   /** Draw a divider above this item. */
   separatorBefore?: boolean;
+  /** Above the built-in entries instead of below them. */
+  first?: boolean;
+  /** Key hint at the entry's right. */
+  shortcut?: string;
+  /** Destructive: the entry reads in the error colour. */
+  danger?: boolean;
+}
+
+/** An Enter that is about to move the active cell (see {@link GridEntryFlow}). */
+export interface GridEnter {
+  rowIndex: number;
+  colKey: string;
+  /** It just committed a changed value into this cell. */
+  edited: boolean;
+  /** Shift+Enter. */
+  back: boolean;
+  /** No further row of this run takes the column, so the cell would stay. */
+  end: boolean;
+}
+
+/**
+ * How typing runs through a host's rows. The grid knows cells; the host knows
+ * where one record list ends and which rows it has not stored yet.
+ */
+export interface GridEntryFlow<Row> {
+  /** May Enter pass from one row to the other? Default: always. */
+  continues?: (from: Row, to: Row) => boolean;
+  /** A row the host holds but has not stored. Tab stays inside it, its required
+   *  cells can be emptied (reported through `onClearMissing`), and a paste begun
+   *  on stored rows passes over it. */
+  isUnsaved?: (row: Row) => boolean;
+  /** Called before Enter moves the active cell; true = the host took the key. */
+  onEnter?: (at: GridEnter) => boolean;
+  /** Insert or Alt+Down (after), Alt+Up (before). An open editor commits first. */
+  onInsert?: (rowIndex: number, where: 'before' | 'after') => void;
 }
 
 /** A cell identified by data-row index + column key (never DOM/position). */

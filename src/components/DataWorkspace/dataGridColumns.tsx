@@ -9,12 +9,18 @@
  * DataTable). A row's issues and a station's links are no columns: the issue
  * icon sits in the gutter (RowIssueIcon), the link chips span the row's
  * shot-only cells (StationLinkChips).
+ *
+ * An unsaved shot reads and writes its draft instead (`model/draftCells.ts`),
+ * through the same parsers and validators.
  */
 import type { TFunction } from 'i18next';
 import type { GridColumn } from '../common/SpreadsheetGrid/types';
 import { SHOT_KIND_CLASS, SHOT_KIND_LABEL_KEY, nextShotKind } from '../../utils/shotKind';
 import type { DataColumnDef, DataColumnKey, DataModelCtx, DataRow, DataView, ShotRow } from './types';
 import { coerceCell, shotKindOf, validationError } from './model/columns';
+import { draftCellEditable, draftCellText, draftCellValue } from './model/draftCells';
+import { missingColumns } from './model/drafts';
+import { editDraftCells } from './draftActions';
 import { shotCredit } from './model/ctx';
 import { isEntityRow } from './model/rows';
 import { dataRowPart } from './dataTestIds';
@@ -26,15 +32,27 @@ export interface GridColumnDeps {
   t: TFunction;
   ctx: DataModelCtx;
   view: DataView;
+  /** Hidden columns shown because a new shot needs them. */
+  draftColumns: ReadonlySet<DataColumnKey>;
+  /** The columns a new shot cannot be saved without. */
+  requiredKeys: readonly DataColumnKey[];
   onCycleKind: (row: ShotRow, dir: 1 | -1) => void;
   onOpenCredit: (row: DataRow, colKey: DataColumnKey, seed: string) => void;
 }
 
+/** Step a shot's kind, stored or not. */
+function cycleKind(row: DataRow, dir: 1 | -1, deps: GridColumnDeps): void {
+  if (row.kind === 'draft') {
+    if (!draftCellEditable('kind', row, deps.ctx)) return;
+    editDraftCells(row.key, [{ colKey: 'kind', value: nextShotKind(row.draft.data.kind ?? 'Normal', dir) }]);
+  } else if (row.kind === 'shot' && !deps.ctx.editingBlocked) deps.onCycleKind(row, dir);
+}
+
 function KindCell({ row, deps }: { row: DataRow; deps: GridColumnDeps }) {
-  if (row.kind !== 'shot') return null;
+  if (row.kind !== 'shot' && row.kind !== 'draft') return null;
   const { ctx, t } = deps;
-  const kind = shotKindOf(ctx, row);
-  const readOnly = ctx.editingBlocked;
+  const kind = row.kind === 'draft' ? (row.draft.data.kind ?? 'Normal') : shotKindOf(ctx, row);
+  const readOnly = row.kind === 'draft' ? !draftCellEditable('kind', row, ctx) : ctx.editingBlocked;
   const glyph = kind === 'Jump' ? 'J' : kind === 'Reference' ? 'R' : '';
   return (
     <span
@@ -48,7 +66,7 @@ function KindCell({ row, deps }: { row: DataRow; deps: GridColumnDeps }) {
       }`}
       onClick={(e) => {
         e.stopPropagation();
-        if (!readOnly) deps.onCycleKind(row, e.shiftKey ? -1 : 1);
+        cycleKind(row, e.shiftKey ? -1 : 1, deps);
       }}
       title={t('dataTable.columns.kindCycleHint', {
         current: t(SHOT_KIND_LABEL_KEY[kind]),
@@ -61,45 +79,50 @@ function KindCell({ row, deps }: { row: DataRow; deps: GridColumnDeps }) {
 }
 
 export function buildGridColumns(defs: readonly DataColumnDef[], deps: GridColumnDeps): GridColumn<DataRow>[] {
-  const { t, ctx, view } = deps;
+  const { t, ctx, view, draftColumns, requiredKeys } = deps;
   return defs.map((def): GridColumn<DataRow> => {
     const key = def.key;
-    const revealed = view.revealedColumns.has(key);
+    const revealed = view.revealedColumns.has(key) || draftColumns.has(key);
     const col: GridColumn<DataRow> = {
       key,
       header: t(`dataWorkspace.headers.${key}`),
       width: def.width,
       grow: key === 'comment',
       align: def.align,
-      getValue: (row) => (isEntityRow(row) ? def.value(row, ctx) : null),
-      format: (_v, row) => (isEntityRow(row) ? def.text(row, ctx) : ''),
-      isApplicable: (row) => isEntityRow(row) && (def.appliesTo === 'both' || def.appliesTo === row.kind),
+      getValue: (row) => (isEntityRow(row) ? def.value(row, ctx) : row.kind === 'draft' ? draftCellValue(key, row, ctx) : null),
+      format: (_v, row) => (isEntityRow(row) ? def.text(row, ctx) : row.kind === 'draft' ? draftCellText(key, row, ctx) : ''),
+      isApplicable: (row) =>
+        row.kind !== 'line' && (def.appliesTo === 'both' || def.appliesTo === (row.kind === 'draft' ? 'shot' : row.kind)),
       sortable: def.sortable,
-      ...(revealed ? { headerClassName: 'dw-header-revealed', headerTitle: t('dataWorkspace.gutter.revealedColumn') } : {}),
+      ...(revealed ? { headerClassName: 'dw-header-revealed', headerTitle: t(draftColumns.has(key) ? 'dataWorkspace.draft.columnShown' : 'dataWorkspace.gutter.revealedColumn') } : {}),
     };
     if (def.editable) {
       col.editable = true;
-      col.isEditable = (row) => isEntityRow(row) && def.lockReason(row, ctx) === null;
+      col.isEditable = (row) =>
+        row.kind === 'draft' ? draftCellEditable(key, row, ctx) : isEntityRow(row) && def.lockReason(row, ctx) === null;
       col.kind = def.valueType === 'number' ? (NULLABLE_NUMBERS.has(key) ? 'number-nullable' : 'number') : 'text';
-      col.parse = (raw, row) => (isEntityRow(row) ? coerceCell(key, raw, row, ctx) : undefined);
+      col.parse = (raw, row) => (row.kind === 'line' ? undefined : coerceCell(key, raw, row, ctx));
       col.validate = (value, row) => {
-        if (!isEntityRow(row)) return null;
+        if (row.kind === 'line') return null;
         const err = validationError(key, value, row, ctx);
         return err ? t(err) : null;
       };
+    }
+    if (requiredKeys.includes(key)) {
+      col.placeholder = (row) =>
+        row.kind === 'draft' && missingColumns(row, requiredKeys).includes(key) ? t('dataWorkspace.draft.required') : undefined;
     }
     if (key === 'comment') col.multiline = true;
     if (key === 'kind') {
       col.render = (row) => <KindCell row={row} deps={deps} />;
       col.noInlineEdit = true;
-      col.activate = (row, _i, dir) => {
-        if (row.kind === 'shot' && !ctx.editingBlocked) deps.onCycleKind(row, dir);
-      };
+      col.activate = (row, _i, dir) => cycleKind(row, dir, deps);
     }
     if (key === 'surveyors' || key === 'explorers') {
       // The value is the people list (what a fill / move transfers), the text
       // its "Name <email>; Name" form.
-      col.getValue = (row) => (row.kind === 'shot' ? (shotCredit(ctx, row)?.[key] ?? []) : null);
+      col.getValue = (row) =>
+        row.kind === 'shot' ? (shotCredit(ctx, row)?.[key] ?? []) : row.kind === 'draft' ? draftCellValue(key, row, ctx) : null;
     }
     if (CREDIT.has(key)) {
       col.noInlineEdit = true;

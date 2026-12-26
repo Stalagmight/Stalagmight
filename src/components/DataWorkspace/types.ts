@@ -7,6 +7,7 @@
  * toolbar all meet here.
  */
 import type { SurveyData, LineMetadata } from '../../types/survey-data';
+import type { ShotData } from '../../types/project';
 import type { Project } from '../../types/project';
 import type { ProjectWarning, BatchCommand } from '../../types/commands';
 import type { DecimalPrecision } from '../../types/config';
@@ -14,11 +15,12 @@ import type { TFunction } from 'i18next';
 
 // ─── Rows ──────────────────────────────────────────────────────────────────
 
-export type DataRowKind = 'line' | 'station' | 'shot';
+export type DataRowKind = 'line' | 'station' | 'shot' | 'draft';
 
 interface DataRowBase {
   /** Unique across kinds and stable while the topology is unchanged:
-   *  `sec:<lineId>`, `st:<lineId>:<stationIndex>`, `sh:<lineId>:<shotId>`. */
+   *  `sec:<lineId>`, `st:<lineId>:<stationIndex>`, `sh:<lineId>:<shotId>`,
+   *  `new:<n>` for an unsaved shot. */
   key: string;
   kind: DataRowKind;
   lineId: number;
@@ -54,7 +56,62 @@ export interface ShotRow extends DataRowBase {
   g: number;
 }
 
-export type DataRow = LineHeaderRow | StationRow | ShotRow;
+/** Where an unsaved shot goes in its line. The shots beside it are named by id,
+ *  so it keeps its place when others are added or removed. */
+export type DraftPlace =
+  /** Before the line's first station. */
+  | { kind: 'start' }
+  /** After the line's last station. */
+  | { kind: 'end' }
+  /** Between two stored shots; one of the two is enough to find the place. */
+  | { kind: 'between'; after: number | null; before: number | null }
+  /** Right after a new shot that is still being saved, so has no id yet. */
+  | { kind: 'behind'; draft: string };
+
+/** A new shot typed into the grid and not saved yet (model/drafts.ts). */
+export interface ShotDraft {
+  /** Its row key, `new:<n>`; never reused. */
+  key: string;
+  lineId: number;
+  place: DraftPlace;
+  /** What was typed. A field that is absent is still empty. */
+  data: Partial<ShotData>;
+  /** Depth In starts at the depth the shot above ends at: shown muted until the
+   *  user goes past it, gone once they clear it. */
+  carry: 'offered' | 'accepted' | 'cleared';
+  /** Sent to the backend: the row is locked until it comes back. */
+  saving: boolean;
+  /** How many shots the line had when it was sent. Once it has more, the stored
+   *  shot is in the table and this row is no longer drawn. */
+  shotsWhenSent?: number;
+  /** Where the cursor goes back to when the row is given up. */
+  origin: { rowKey: string; colKey?: DataColumnKey } | null;
+}
+
+/** An unsaved shot in the grid. Only a view holds these (`withDrafts`); the
+ *  model, the filters and the find know stored rows only. */
+export interface DraftRow extends DataRowBase {
+  kind: 'draft';
+  draft: ShotDraft;
+  /** The two stations it will run between, named as the backend will name them. */
+  from: string;
+  to: string;
+  /** The depth its Depth In starts at, null when there is no shot above. */
+  carriedDepth: number | null;
+  /** Where the shot below it starts, null when there is none. */
+  nextDepth: number | null;
+  /** The stored shot whose survey credit it will take. */
+  creditFrom: { shotId: number; shotIndex: number } | null;
+  /** First of a run of unsaved rows. */
+  first: boolean;
+  /** Key of the unsaved row this one goes on from, null when it is a stored shot. */
+  follows: string | null;
+}
+
+/** A row of the survey itself: what the model holds. */
+export type StoredRow = LineHeaderRow | StationRow | ShotRow;
+/** A row the grid shows: a stored one, or an unsaved shot. */
+export type DataRow = StoredRow | DraftRow;
 export type DataEntityRow = StationRow | ShotRow;
 
 // ─── Columns ───────────────────────────────────────────────────────────────

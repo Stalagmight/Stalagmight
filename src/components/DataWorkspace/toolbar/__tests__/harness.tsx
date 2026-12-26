@@ -10,7 +10,7 @@ import { DataWorkspaceToolbar } from '../../DataWorkspaceToolbar';
 import { DataSortBar } from '../../DataSortBar';
 import { useDataWorkspaceStore } from '../../store';
 import { buildDataView } from '../../model/view';
-import type { DataColumnKey, DataRow } from '../../types';
+import type { DataColumnKey, StoredRow } from '../../types';
 import {
   makeColumns,
   makeCtx,
@@ -40,7 +40,7 @@ export function makeModel(ctxOpts: CtxOpts = {}, lines = LINES): DataModel {
   const columns = makeColumns();
   return {
     rows,
-    rowByKey: new Map<string, DataRow>(rows.map((r) => [r.key, r])),
+    rowByKey: new Map<string, StoredRow>(rows.map((r) => [r.key, r])),
     columns,
     columnByKey: new Map<DataColumnKey, (typeof columns)[number]>(columns.map((c) => [c.key, c])),
     ctx: makeCtx(data, ctxOpts),

@@ -35,7 +35,7 @@ import type {
   DataColumnMeta,
   DataEntityRow,
   DataModelCtx,
-  DataRow,
+  StoredRow,
   DataValueType,
   FilterCondition,
   FilterOp,
@@ -296,7 +296,7 @@ const all = <R>(preds: readonly ((r: R) => boolean)[], row: R): boolean => {
  * Line headers are always 0 here - the view decides which headers to keep.
  */
 export function applyFilters(
-  rows: readonly DataRow[],
+  rows: readonly StoredRow[],
   columns: readonly DataColumnDef[],
   ctx: DataModelCtx,
   filters: FilterState,
@@ -306,7 +306,7 @@ export function applyFilters(
   quickPredicates(filters.quick, ctx, groups);
   conditionPredicates(filters.conditions, columns, ctx, groups);
   const lines = filters.lineIds === null ? null : new Set(filters.lineIds);
-  const keepKind = (kind: DataRow['kind']) =>
+  const keepKind = (kind: StoredRow['kind']) =>
     filters.rowTypes === 'all' || (filters.rowTypes === 'stations' ? kind === 'station' : kind === 'shot');
 
   const crossKind = groups.station.length > 0 || groups.shot.length > 0;

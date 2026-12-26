@@ -11,7 +11,7 @@ import { useUIStore, type Selection } from '../../store/uiStore';
 import { setSource } from '../../utils/telemetry';
 import { useDataWorkspaceStore } from './store';
 import type { DataModel } from './DataModelContext';
-import type { DataColumnKey, DataRow, DataView } from './types';
+import type { DataColumnKey, DataRow, DataView, StoredRow } from './types';
 import { rowFullName } from './model/rowNames';
 import { parseRowKey, lineRowKey, shotRowKey, stationRowKey, type ParsedRowKey } from './model/rows';
 import { shotKeyAt } from './model/links';
@@ -21,7 +21,7 @@ export interface DataNav {
   goToRow: (rowKey: string, colKey?: DataColumnKey) => void;
   showOnMap: (row: DataRow) => void;
   openInSurvey: (row: DataRow) => void;
-  copyRowNames: (rows: readonly DataRow[]) => void;
+  copyRowNames: (rows: readonly StoredRow[]) => void;
   filterToLine: (lineId: number) => void;
   /** Highlight the rows linked to the hovered station (null clears). */
   setHoveredPartners: (keys: readonly string[] | null) => void;
@@ -57,7 +57,7 @@ export function rowKeyForSelection(sel: Selection | null, model: DataModel | nul
     const lineId = sel.lineId;
     const header = lineRowKey(lineId);
     if (view) {
-      const first = view.rows.find((r) => r.lineId === lineId);
+      const first = view.rows.find((r) => r.lineId === lineId && r.kind !== 'draft');
       if (first) return first.key;
     } else if (model?.rowByKey.has(header)) {
       return header;
@@ -159,7 +159,7 @@ export function useDataNavigation(
     });
   }, []);
 
-  const copyRowNames = useCallback((rows: readonly DataRow[]) => {
+  const copyRowNames = useCallback((rows: readonly StoredRow[]) => {
     const m = modelRef.current;
     if (!m || rows.length === 0) return;
     const text = rows.map((r) => rowFullName(m.ctx, r)).join('\n');

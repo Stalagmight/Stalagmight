@@ -16,6 +16,7 @@ import type {
   DataLockReason,
   DataModelCtx,
   DataRow,
+  StoredRow,
 } from '../../types';
 import type { DataViewInput } from '../view';
 import { EMPTY_FILTERS, EMPTY_SEARCH } from '../../store';
@@ -92,8 +93,8 @@ export function makeData(lines: LineSeed[]): SurveyData {
 }
 
 /** Survey-order rows: optional header, station 0, shot 1, station 1, ... */
-export function makeRows(data: SurveyData, opts: { headers?: boolean } = {}): DataRow[] {
-  const rows: DataRow[] = [];
+export function makeRows(data: SurveyData, opts: { headers?: boolean } = {}): StoredRow[] {
+  const rows: StoredRow[] = [];
   let sg = 0;
   data.lines.forEach((sec, lineOrder) => {
     const lineId = sec.id;

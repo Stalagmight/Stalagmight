@@ -15,6 +15,7 @@ import type {
   FocusRequest,
   QuickFilters,
   SearchState,
+  ShotDraft,
   SortState,
   TintMode,
 } from './types';
@@ -92,6 +93,14 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
    *  filters / collapse would hide: shown anyway, marked as revealed, until
    *  the filters change or the user dismisses them. */
   revealRowKeys: string[];
+  /** New shots typed into the grid and not saved yet (`draftActions.ts` is the
+   *  one writer). They outlive a mode switch, like the active row. */
+  drafts: ShotDraft[];
+  /** Shots just saved from the grid: the ones the filters hide are revealed. */
+  savedRowKeys: string[];
+  /** Line whose section menu is open; `toGrid` when a grid key or menu opened
+   *  it, so closing it gives the keyboard back to the grid. */
+  sectionMenu: { lineId: number; toGrid?: boolean } | null;
   /** Follow the active row in the map pane (centre the map on it). */
   mapFollow: boolean;
   /** Set by "Open in Survey": Survey shows a "Back to Data" chip that
@@ -127,6 +136,7 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   /** Reveal a row the filters hide (see revealRowKeys) and focus it. */
   revealAndFocus: (req: Omit<FocusRequest, 'nonce'>) => void;
   clearRevealed: () => void;
+  setSectionMenu: (menu: { lineId: number; toGrid?: boolean } | null) => void;
   setMapFollow: (on: boolean) => void;
   setReturnToData: (v: { rowKey: string } | null) => void;
   /** Clear everything project-specific (filters, search, sort, collapse,
@@ -147,6 +157,9 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   activeRowKey: null,
   focusRequest: null,
   revealRowKeys: [],
+  drafts: [],
+  savedRowKeys: [],
+  sectionMenu: null,
   mapFollow: true,
   returnToData: null,
 
@@ -193,6 +206,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
       focusRequest: { ...req, nonce: ++focusNonce },
     })),
   clearRevealed: () => set({ revealRowKeys: [] }),
+  setSectionMenu: (sectionMenu) => set({ sectionMenu }),
   setMapFollow: (mapFollow) => set({ mapFollow }),
   setReturnToData: (returnToData) => set({ returnToData }),
   resetForProject: () =>
@@ -205,6 +219,9 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
       activeRowKey: null,
       focusRequest: null,
       revealRowKeys: [],
+      drafts: [],
+      savedRowKeys: [],
+      sectionMenu: null,
       returnToData: null,
     }),
 }));

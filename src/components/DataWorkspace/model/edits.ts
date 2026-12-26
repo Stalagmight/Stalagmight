@@ -50,6 +50,9 @@ const SHOT_FIELD: Partial<Record<DataColumnKey, string>> = {
   temperature: 'temperature',
 };
 
+/** The shot field a column's cell writes; undefined for a column that writes none. */
+export const shotFieldOf = (key: DataColumnKey): string | undefined => SHOT_FIELD[key];
+
 /** Credit columns -> the keys `creditEditForCells` reads. */
 const CREDIT_FIELD: Partial<Record<DataColumnKey, string>> = {
   surveyors: 'surveyors',

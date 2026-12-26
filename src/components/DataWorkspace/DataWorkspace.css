@@ -13,6 +13,139 @@
   opacity: 1;
 }
 
+.dw-row .dw-line-more {
+  opacity: 0;
+}
+.dw-row:hover .dw-line-more,
+.dw-row[data-active='true'] .dw-line-more,
+.dw-row .dw-line-more:focus-visible {
+  opacity: 1;
+}
+
+/* An unsaved shot: a wash of the accent, a solid line where the unsaved rows
+   start and a dashed one under each, so it never reads as a stored row. */
+.sg-grid .dw-row-draft .sg-cell {
+  background-color: color-mix(in srgb, var(--cc-accent) 7%, var(--cc-panel));
+  border-bottom: 1px dashed color-mix(in srgb, var(--cc-accent) 55%, transparent);
+}
+.sg-grid .dw-row-draft .sg-gutter {
+  background: color-mix(in srgb, var(--cc-accent) 14%, var(--cc-panel));
+  border-bottom: 1px dashed color-mix(in srgb, var(--cc-accent) 55%, transparent);
+}
+.sg-grid .dw-row-draft-first::before {
+  content: '';
+  position: absolute;
+  inset: -1px 0 auto;
+  height: 2px;
+  z-index: 21;
+  background: var(--cc-accent);
+  pointer-events: none;
+}
+.dw-draft-label {
+  font-weight: 600;
+  color: var(--cc-text-primary);
+}
+.dw-draft-label > svg:not(.dw-rail) {
+  flex: none;
+  color: var(--cc-accent);
+}
+.dw-draft-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--cc-accent) 24%, var(--cc-panel));
+  color: var(--cc-text-primary);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 16px;
+}
+/* The depth carried down from the shot above, until the user goes past it. */
+.sg-grid .dw-row-draft .dw-cell-carried {
+  color: var(--cc-text-secondary);
+  font-style: italic;
+}
+
+/* The bar over the table while a new shot is typed. */
+.dw-draft-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--cc-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--cc-accent) 10%, var(--cc-panel));
+  color: var(--cc-text-primary);
+  font-size: 12px;
+  container: draft-bar / inline-size;
+}
+.dw-draft-bar-icon {
+  flex: none;
+  color: var(--cc-accent);
+}
+/* One line, whatever it says: a bar that grew and shrank with its text would
+   move the rows while the user types. */
+.dw-draft-bar-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* What the row and the header say too goes first when there is little room. */
+@container draft-bar (max-width: 900px) {
+  .dw-draft-line { display: none; }
+}
+@container draft-bar (max-width: 720px) {
+  .dw-draft-depth { display: none; }
+}
+@container draft-bar (max-width: 560px) {
+  .dw-draft-name { display: none; }
+}
+.dw-draft-fact {
+  color: var(--cc-text-secondary);
+}
+.dw-draft-fact::before {
+  content: '\00b7';
+  margin: 0 6px;
+}
+.dw-draft-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--cc-border);
+  border-radius: 4px;
+  background: var(--cc-panel);
+  white-space: nowrap;
+}
+.dw-draft-button:has(kbd) {
+  padding-left: 5px;
+}
+.dw-draft-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cc-accent) 14%, var(--cc-panel));
+}
+.dw-draft-button:disabled {
+  opacity: 0.5;
+}
+.dw-draft-button-primary {
+  border-color: var(--cc-accent);
+  background: var(--cc-accent);
+  color: var(--cc-accent-on);
+}
+.dw-draft-button-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cc-accent) 88%, var(--cc-text-primary));
+}
+.dw-draft-button kbd {
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  background: transparent;
+  font: inherit;
+  font-size: 10px;
+  line-height: 14px;
+  opacity: 0.8;
+}
+
 /* Station rows read as the anchors of the chain. */
 .dw-row-station .dw-row-name {
   font-weight: 600;

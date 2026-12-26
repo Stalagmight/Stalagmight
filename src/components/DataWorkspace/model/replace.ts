@@ -17,7 +17,7 @@ import type {
   DataColumnKey,
   DataEntityRow,
   DataModelCtx,
-  DataRow,
+  StoredRow,
   SearchMatch,
 } from '../types';
 import { isPseudoSearchKey } from '../types';
@@ -56,7 +56,7 @@ export interface ReplacePlan {
 }
 
 export interface ReplaceModel {
-  rowByKey: ReadonlyMap<string, DataRow>;
+  rowByKey: ReadonlyMap<string, StoredRow>;
   columnByKey: ReadonlyMap<DataColumnKey, DataColumnDef>;
 }
 

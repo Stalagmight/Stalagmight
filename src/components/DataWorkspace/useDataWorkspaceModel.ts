@@ -21,7 +21,7 @@ import { lineDisplayName } from '../../utils/stationIdentity';
 import { shotKindFromFlags } from '../../types/survey-data';
 import { useDataWorkspaceStore } from './store';
 import type { DataModel } from './DataModelContext';
-import type { DataColumnDef, DataColumnKey, DataModelCtx, DataRow } from './types';
+import type { DataColumnDef, DataColumnKey, DataModelCtx, StoredRow } from './types';
 import { buildColumnDefs } from './model/columns';
 import { buildDataRows } from './model/rows';
 
@@ -79,7 +79,7 @@ export function useDataWorkspaceModel(): DataWorkspaceModel | null {
     };
   }, [data]);
 
-  const rows = useMemo<DataRow[]>(() => (data ? buildDataRows(data, { showLineHeaders }) : []), [data, showLineHeaders]);
+  const rows = useMemo<StoredRow[]>(() => (data ? buildDataRows(data, { showLineHeaders }) : []), [data, showLineHeaders]);
   const rowByKey = useMemo(() => new Map(rows.map((r) => [r.key, r])), [rows]);
 
   const warningsByShot = useMemo(() => {

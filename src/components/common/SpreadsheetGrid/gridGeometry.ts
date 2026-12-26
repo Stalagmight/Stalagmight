@@ -243,6 +243,13 @@ export function placePaste(
   return { targets, clipped, clippedRows: single || tiles ? 0 : ch - lines.length };
 }
 
+export interface FillTarget {
+  row: number;
+  colIdx: number;
+  srcRow: number;
+  srcColIdx: number;
+}
+
 /**
  * Fill targets: copy the leading edge of the rect across the rest.
  * Copy-fill only (NO numeric auto-series - deliberate for survey data).
@@ -253,8 +260,8 @@ export function placePaste(
 export function fillTargets(
   rect: Rect,
   down: boolean,
-): { row: number; colIdx: number; srcRow: number; srcColIdx: number }[] {
-  const out: { row: number; colIdx: number; srcRow: number; srcColIdx: number }[] = [];
+): FillTarget[] {
+  const out: FillTarget[] = [];
   if (down) {
     for (let c = rect.c0; c <= rect.c1; c++) {
       for (let r = rect.r0 + 1; r <= rect.r1; r++) {
@@ -266,6 +273,45 @@ export function fillTargets(
       for (let c = rect.c0 + 1; c <= rect.c1; c++) {
         out.push({ row: r, colIdx: c, srcRow: r, srcColIdx: rect.c0 });
       }
+    }
+  }
+  return out;
+}
+
+/**
+ * The cells a fill-handle drag from `rect` to `preview` writes: the source block
+ * tiled across the extension along its one direction, in order away from the
+ * source. No series extrapolation (deliberate for survey data).
+ */
+export function fillDragTargets(rect: Rect, preview: Rect): FillTarget[] {
+  const out: FillTarget[] = [];
+  const srcH = rect.r1 - rect.r0 + 1;
+  const srcW = rect.c1 - rect.c0 + 1;
+  if (preview.r1 > rect.r1 || preview.r0 < rect.r0) {
+    const below = preview.r1 > rect.r1;
+    const count = below ? preview.r1 - rect.r1 : rect.r0 - preview.r0;
+    for (let c = rect.c0; c <= rect.c1; c++) {
+      for (let i = 0; i < count; i++) {
+        out.push({
+          row: below ? rect.r1 + 1 + i : rect.r0 - 1 - i,
+          colIdx: c,
+          srcRow: below ? rect.r0 + (i % srcH) : rect.r1 - (i % srcH),
+          srcColIdx: c,
+        });
+      }
+    }
+    return out;
+  }
+  const right = preview.c1 > rect.c1;
+  const count = right ? preview.c1 - rect.c1 : rect.c0 - preview.c0;
+  for (let r = rect.r0; r <= rect.r1; r++) {
+    for (let i = 0; i < count; i++) {
+      out.push({
+        row: r,
+        colIdx: right ? rect.c1 + 1 + i : rect.c0 - 1 - i,
+        srcRow: r,
+        srcColIdx: right ? rect.c0 + (i % srcW) : rect.c1 - (i % srcW),
+      });
     }
   }
   return out;

@@ -7685,6 +7685,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             if (!line) {
               return { success: false, error: `Line ${lineId} not found` };
             }
+            if (win.__E2E_MOCK_UNDO_EDITS__) {
+              structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins, comments: mockStationComments }));
+            }
             const shotData = (args?.shot ?? {}) as Record<string, unknown>;
             const afterShotId = (args?.afterShotId ?? args?.after_shot_id ?? null) as number | null;
             const beforeShotId = (args?.beforeShotId ?? args?.before_shot_id ?? null) as number | null;

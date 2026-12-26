@@ -1282,6 +1282,12 @@ the test ids) but are never shown:
   line with the headers off. Text that leaves the table (Copy row name, the
   Back to Data chip, toasts) always has the line, and Find matches a copied
   row name.
+- A **new shot typed into the Data workspace** is a row of its own until Enter
+  saves it: a plus, the two stations it will run between by the names the
+  creation rules (4.1) will give them, and a `draft` badge. It is no row of the
+  project: counts, filters, Find and exports leave it out, and it is always
+  shown at its place in survey order, whatever the filters hide. Close, project
+  switches and Quit ask before one with a reading in it is dropped.
 
 **Shot Detail - Connected Line:**
 ```
