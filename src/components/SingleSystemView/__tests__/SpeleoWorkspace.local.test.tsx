@@ -26,6 +26,8 @@ it('the local SpeleoDB tab, opened outside Survey, offers conversion without lin
     act(() => useUIStore.getState().setAppMode(mode));
     act(() => useUIStore.getState().openSpeleoWorkspace());
     expect(screen.getByRole('button', { name: 'Convert to a SpeleoDB project' })).toBeVisible();
-    expect(screen.queryByRole('tab', { name: 'Sections' })).toBeNull();
+    expect(screen.getByText('Sections content')).not.toBeVisible();
+    if (mode === 'data') expect(screen.getByRole('tab', { name: 'Sections' })).toBeVisible();
+    else expect(screen.queryByRole('tab', { name: 'Sections' })).toBeNull();
   }
 });

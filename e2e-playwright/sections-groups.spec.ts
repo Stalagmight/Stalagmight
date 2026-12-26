@@ -126,6 +126,36 @@ test.describe('Sections (groups of lines)', () => {
     await setupMockedPage(page);
   });
 
+  test('Data line headers create, move and ungroup lines alongside the Sections panel', async ({ page }) => {
+    const ids = await setup(page);
+    await page.getByTestId('mode-data').click();
+    const main = page.getByTestId(`data-line-section-${ids.Main}`);
+    const side = page.getByTestId(`data-line-section-${ids.Side}`);
+    await main.selectOption('new');
+    const input = page.getByTestId('sections-new-section-input');
+    await input.fill('Sump');
+    await input.press('Enter');
+    await expect(main.locator('option:checked')).toHaveText('Sump');
+    const id = await main.inputValue();
+    await side.selectOption(id);
+    await expect(page.getByTestId(`line-row-${ids.Side}`)).toHaveAttribute('aria-level', '2');
+    const header = page.getByTestId(`section-header-${id}`);
+    await header.click();
+    await page.keyboard.press('F2');
+    const rename = page.getByTestId(`section-rename-input-${id}`);
+    await rename.fill('North sump');
+    await rename.press('Enter');
+    await expect(side.locator('option:checked')).toHaveText('North sump');
+    await side.selectOption('');
+    await expect.poll(() => sectionOfLine(page, ids.Side!)).toBeNull();
+    await header.click({ button: 'right' });
+    await page.getByRole('button', { name: 'Delete Section' }).click();
+    await expect(main).toHaveValue('');
+    await undo(page);
+    await expect(main).toHaveValue(id);
+    await expect(side).toHaveValue('');
+  });
+
   test('without Sections the panel is the flat list, plus New Section @smoke', async ({ page }) => {
     const ids = await setup(page);
     const tree = page.getByTestId('sections-tree');
@@ -573,7 +603,7 @@ test.describe('Sections (groups of lines)', () => {
     const dialog = page.getByTestId('import-line-dialog');
     await expect(dialog).toBeVisible();
     await page.getByTestId('import-line-section-select').click();
-    await page.getByRole('option', { name: 'Upper level' }).click();
+    await page.getByTestId(`import-line-section-select-option-${upper}`).click();
     await page.getByTestId('line-name-input').fill('Fresh');
     for (const [key, value] of [['length', '5'], [AZIMUTH_AVG_KEY, '90'], ['depth_in', '0'], ['depth_out', '-1']]) {
       await page.getByTestId(`new-line-cell-0-${key}`).dblclick();

@@ -147,11 +147,10 @@ export default function ContextMenu() {
     syntacticLevel: s.syntacticLevel,
   })));
   const { t } = useTranslation();
-  // The survey (editing) menu belongs to the editable workspaces that show a map:
-  // Survey, and Data while its map pane is open. Data with the pane closed has no
-  // map to right-click, so nothing there may open the map's mutation menu.
+  // The Sections dock has its own line and section menus even when
+  // Data's map is closed. Keep map-only targets gated by pane visibility.
   const dataMapPaneOpen = useDataWorkspaceStore((s) => s.mapPaneOpen);
-  const surveyMenu = appMode === 'survey' || (appMode === 'data' && dataMapPaneOpen);
+  const surveyMenu = appMode === 'survey' || (appMode === 'data' && (dataMapPaneOpen || dialogData.source === 'sections-panel'));
   // How many stage drops the CURRENT rig produces (#298) - the backend's own count, so the menu
   // can never offer a slot the engine would ignore (All-thirds and a stage-short rig report none).
   //

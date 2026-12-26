@@ -49,22 +49,22 @@ describe('Left workspace', () => {
     act(() => useUIStore.getState().setAppMode('survey'));
     expect(screen.getByRole('tab', { name: 'Sections' })).toHaveAttribute('aria-selected', 'true');
   });
-  it('treats Data like Plan: SpeleoDB on request, no Sections tab, Survey tab restored', () => {
-    render(<LeftWorkspace sections={<div />} />);
+  it('shares Sections between Survey and Data and restores the active tab after Plan', () => {
+    render(<LeftWorkspace sections={<div>Survey lines</div>} />);
     act(() => useUIStore.getState().setAppMode('data'));
-    expect(screen.queryByRole('tab', { name: 'Sections' })).toBeNull();
-    expect(useUIStore.getState().speleoOutsideSurvey).toBe(false);
-    act(() => useUIStore.getState().openSpeleoWorkspace('history'));
-    expect(useUIStore.getState().speleoOutsideSurvey).toBe(true);
-    // Choosing a tab outside Survey never rewrites Survey's own choice.
-    act(() => useUIStore.getState().selectLeftWorkspace('speleodb'));
-    expect(useUIStore.getState().surveyLeftWorkspace).toBe('sections');
-    // Data -> Plan keeps the requested SpeleoDB dock up.
-    act(() => useUIStore.getState().setAppMode('plan'));
-    expect(useUIStore.getState().speleoOutsideSurvey).toBe(true);
-    act(() => useUIStore.getState().setAppMode('survey'));
-    expect(useUIStore.getState().speleoOutsideSurvey).toBe(false);
     expect(screen.getByRole('tab', { name: 'Sections' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('Survey lines')).toBeVisible();
+    act(() => useUIStore.getState().openSpeleoWorkspace('history'));
+    expect(screen.getByText('Survey lines')).not.toBeVisible();
+    act(() => useUIStore.setState({ leftWorkspaceVisible: true }));
+    act(() => useUIStore.getState().setAppMode('plan'));
+    expect(screen.queryByRole('tab', { name: 'Sections' })).toBeNull();
+    expect(useUIStore.getState().speleoOutsideSurvey).toBe(true);
+    act(() => useUIStore.getState().setAppMode('data'));
+    expect(useUIStore.getState().leftWorkspace).toBe('speleodb');
+    act(() => useUIStore.getState().selectLeftWorkspace('sections'));
+    act(() => useUIStore.getState().setAppMode('survey'));
+    expect(screen.getByText('Survey lines')).toBeVisible();
   });
   it('exits fullscreen without clearing selection', () => {
     useUIStore.setState({ dataTableFullScreen: true, selection: { type: 'line', lineId: 42 } });

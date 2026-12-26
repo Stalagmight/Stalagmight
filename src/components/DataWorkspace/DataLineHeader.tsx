@@ -11,6 +11,8 @@
  */
 import type { CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useProjectStore } from '../../store/projectStore';
+import { startNewSection } from '../common/caveSectionMenuItems';
 import { ChevronDownIcon, ChevronRightIcon } from '../common/icons';
 import { formatNumber } from '../../i18n/format';
 import { useDataWorkspaceStore } from './store';
@@ -61,6 +63,7 @@ export function DataLineHeader({
         {fullName}
       </span>
       <span className="shrink-0 text-text-secondary">{`#${lineId}`}</span>
+      <LineSection ctx={ctx} lineId={lineId} />
       {stats && (
         <span className="ml-1.5 shrink-0 tabular-nums text-text-secondary" data-testid={`data-line-counts-${lineId}`}>
           {t('dataWorkspace.line.counts', {
@@ -91,6 +94,38 @@ export function DataLineHeader({
         </span>
       )}
     </div>
+  );
+}
+
+function LineSection({ ctx, lineId }: { ctx: DataModelCtx; lineId: number }) {
+  const { t } = useTranslation();
+  const id = ctx.project.lines.find((line) => line.id === lineId)?.cave_section_id;
+  const sections = ctx.project.cave_sections ?? [];
+  const current = sections.find((section) => section.id === id);
+  const label = t('caveSections.menu.moveTo');
+  return (
+    <select
+      className="mx-1 max-w-40 rounded border border-border bg-panel px-1 py-0.5 text-xs text-text-primary disabled:opacity-70"
+      style={current ? { borderLeft: `3px solid ${current.color}` } : undefined}
+      aria-label={`${label} - ${lineFullName(ctx, lineId)}`}
+      title={current?.name ?? label}
+      data-testid={`data-line-section-${lineId}`}
+      disabled={ctx.editingBlocked}
+      value={id ?? ''}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+      onChange={(e) => {
+        const value = e.currentTarget.value;
+        if (value === 'new') startNewSection([lineId]);
+        else void useProjectStore.getState().moveLinesToCaveSection([lineId], value === '' ? null : Number(value));
+      }}
+    >
+      <option value="">{t('caveSections.menu.noSection')}</option>
+      {sections.map((section) => <option key={section.id} value={section.id}>{section.name}</option>)}
+      <option value="new">{t('caveSections.menu.newSectionWithLines')}</option>
+    </select>
   );
 }
 

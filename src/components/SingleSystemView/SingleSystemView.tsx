@@ -10,7 +10,7 @@ import { useAutoSave } from '../../hooks/useAutoSave';
 import { SaveStatus } from './SaveStatus';
 import { useProjectStore } from '../../store/projectStore';
 import { useGasPlanStore } from '../../store/gasPlanStore';
-import { PANEL_FIELDS, useUIStore, type PanelId, type PanelMode } from '../../store/uiStore';
+import { isEditableMode, PANEL_FIELDS, useUIStore, type PanelId, type PanelMode } from '../../store/uiStore';
 import type { LineId } from '../../types/project';
 import { useShallow } from 'zustand/react/shallow';
 import { ErrorBoundary } from '../common/ErrorBoundary';
@@ -257,9 +257,7 @@ export default function SingleSystemView() {
   // and there is no circular dependency between "am I collapsed" and "am I open".
   const sectionsPinnedOpen = useUIStore((s) => s.sectionsPanelMode === 'pin' && s.sectionsPanelOpen);
   const detailPinnedOpen = useUIStore((s) => s.detailPanelMode === 'pin' && s.detailPanelOpen);
-  // Sections is Survey-only; Data, Plan and Export don't render it at all (unless
-  // SpeleoDB was asked for), so it costs nothing there (not even an opener bar).
-  const sectionsPresent = appMode === 'survey' || outsideSurvey;
+  const sectionsPresent = isEditableMode(appMode) || outsideSurvey;
   const squeezeSections = useMemo(
     () => ({
       width: Math.max(workspaceMin, sectionsPanelWidth),
@@ -809,8 +807,6 @@ export default function SingleSystemView() {
           side Docks' overlays + tabs. Each Dock renders a flow spacer (the only
           thing that reflows the map) plus a single absolute panel instance. */}
       <div ref={setMainEl} className="relative flex-1 flex overflow-hidden">
-        {/* Sections (left) - Survey only. Data, Plan and Export show the left dock
-            only for SpeleoDB on request (speleoOutsideSurvey), never the Sections tab. */}
         <div className="contents" style={!sectionsPresent ? { display: 'none' } : undefined}>
         <Dock
           reveal={sectionsReveal}
@@ -833,7 +829,7 @@ export default function SingleSystemView() {
           // When the Data panel is open (pinned OR hover-floating), compress this
           // bar (if minimized) so it stops at the Data panel's top instead of
           // running alongside it.
-          closedBottomInset={dataReveal.isOpen ? dataDisplayHeight : 0}
+          closedBottomInset={appMode !== 'data' && dataReveal.isOpen ? dataDisplayHeight : 0}
           suspendSiblingTransition={dataResizing}
           onResizingChange={onSectionsResizing}
         >

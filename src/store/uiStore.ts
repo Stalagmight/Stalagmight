@@ -1348,13 +1348,13 @@ export const useUIStore = create<UIStore>((set) => ({
   speleoOutsideSurvey: false,
   leftWorkspaceVisible: false,
   resetLeftWorkspace: () => set({ leftWorkspace: 'sections', surveyLeftWorkspace: 'sections', speleoWorkspaceSection: null, speleoOutsideSurvey: false }),
-  selectLeftWorkspace: (tab) => set({ leftWorkspace: tab, ...(useUIStore.getState().appMode === 'survey' ? { surveyLeftWorkspace: tab } : {}) }),
+  selectLeftWorkspace: (tab) => set({ leftWorkspace: tab, ...(isEditableMode(useUIStore.getState().appMode) ? { surveyLeftWorkspace: tab } : {}) }),
   openSpeleoWorkspace: (section) => {
     const state = useUIStore.getState();
     state.exitDataTableFullScreen();
     set({
       leftWorkspace: 'speleodb',
-      ...(state.appMode === 'survey' ? { surveyLeftWorkspace: 'speleodb' } : { speleoOutsideSurvey: true }),
+      ...(isEditableMode(state.appMode) ? { surveyLeftWorkspace: 'speleodb' } : { speleoOutsideSurvey: true }),
       ...(section ? { speleoWorkspaceSection: section } : {}),
       speleoRevealNonce: state.speleoRevealNonce + 1,
     });
@@ -1826,15 +1826,13 @@ export const useUIStore = create<UIStore>((set) => ({
     if (exportRunning()) return;
     const fromEditable = isEditableMode(s.appMode);
     const toEditable = isEditableMode(mode);
-    // Left dock: Sections is a Survey-only tab. Leaving Survey remembers whether
-    // SpeleoDB was showing (it then stays up) and points the dock at SpeleoDB, which
-    // Data, Plan and Export otherwise show only on request. Returning to Survey
-    // brings back the tab Survey had.
-    if (s.appMode === 'survey') {
+    // Survey and Data share the Sections and SpeleoDB tabs. Plan and
+    // Export only carry over SpeleoDB if it was actually visible.
+    if (fromEditable && !toEditable) {
       set({ speleoOutsideSurvey: s.leftWorkspace === 'speleodb' && s.leftWorkspaceVisible, leftWorkspace: 'speleodb' });
     }
     const leftRestore: Partial<UIStore> =
-      mode === 'survey' ? { leftWorkspace: s.surveyLeftWorkspace, speleoOutsideSurvey: false } : {};
+      toEditable ? { leftWorkspace: s.surveyLeftWorkspace, speleoOutsideSurvey: false } : {};
     // Every mode but Survey drops the Survey-only sub-states that assume the
     // docked survey layout: section focus and the fullscreen data table. Done
     // before any snapshot below, because both exits may restore the user's real

@@ -108,6 +108,7 @@ function Toolbar({ model, view }: { model: DataModel; view: DataView }) {
           <TintMenu ctx={model.ctx} />
           <ViewMenu ctx={model.ctx} />
           <Button
+            className="shrink-0 whitespace-nowrap"
             size="sm"
             disabled={model.ctx.editingBlocked}
             onClick={() => useUIStore.getState().openDialog('import')}
