@@ -79,6 +79,8 @@ const HOVER_SCROLL_DEBOUNCE_MS = 120;
 // line estimate is kept in step with the warnings list estimate in DetailPanel.
 const LINE_ROW_ESTIMATED_HEIGHT = 56;
 const GROUP_ROW_ESTIMATED_HEIGHT = 50;
+/** The `py-1` of the list around the rows. */
+const LIST_PADDING_PX = 4;
 
 /**
  * Which row index owns the list's default keyboard Tab stop while no row
@@ -355,6 +357,9 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     // Measurements follow the row, not its slot, across a collapse.
     getItemKey: (i) => rows[i]?.key ?? i,
     overscan: 8,
+    // The rows sit LIST_PADDING_PX lower than the virtualizer thinks: a row
+    // scrolled to at the bottom would lose that much of its last line.
+    scrollPaddingEnd: LIST_PADDING_PX,
   });
 
   // Reveal a row by index, then move keyboard focus to it. When the target is
@@ -508,7 +513,11 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tableRowKey, tableLineId]);
 
+  // Hidden behind the SpeleoDB tab the list has no height to scroll in: what is
+  // pending is shown when the tab comes back.
+  const tabShown = useUIStore((s) => s.leftWorkspace === 'sections');
   useEffect(() => {
+    if (!tabShown) return;
     const last = revealedRef.current;
     if (!pendingRevealRef.current && last && tree.groupOfLine.has(last.lineId) && tree.groupOfLine.get(last.lineId) !== last.group) {
       pendingRevealRef.current = { lineId: last.lineId, open: false };
@@ -536,7 +545,7 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     // Mounts the row if virtualization has it unmounted, and settles on it once
     // its neighbours are measured; align:'auto' leaves a visible row alone.
     rowVirtualizer.scrollToIndex(idx, { align: 'auto' });
-  }, [selection, tableRowKey, tree, rows, rowVirtualizer, projectKey, setSectionCollapsed]);
+  }, [selection, tableRowKey, tabShown, tree, rows, rowVirtualizer, projectKey, setSectionCollapsed]);
 
   // --- Selection ------------------------------------------------------------
 
