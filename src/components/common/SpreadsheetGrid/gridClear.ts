@@ -1,21 +1,30 @@
 /**
- * What a Delete over a selection rectangle should do, decided before any state
- * moves. Pure so the rule is readable and testable on its own, and so the grid
- * component - which sits at its size ratchet - only has to apply the result.
+ * What a Delete over a selection rectangle should do, decided before anything
+ * moves, and what the context menu says about it. Pure so the rule is readable
+ * and testable on its own, and so the grid component - which sits at its size
+ * ratchet - only has to apply the result.
+ *
+ * A REQUIRED cell (its column has no value for an empty cell) is never blanked
+ * on a stored row: the record still holds the reading, so an empty cell would
+ * hide it from the reader while totals, the map and Undo go on using it (#918).
+ * One such cell opens the replacement editor instead (`beginEdit`); in a range
+ * it is `kept`, and the host says so. Only a DRAFT row can really lose the
+ * field, so only there is it `dropped`.
  */
-import type { GridColumn } from './types';
+import type { CellCoord, CellEdit, GridColumn } from './types';
+import type { GridLabels } from './gridLabels';
+import type { Rect } from './gridGeometry';
 
 export interface ClearPlan {
   /** Cells that take a real empty value (nullable number -> null, text -> ''). */
-  edits: { row: number; colKey: string; value: unknown }[];
-  /** Missing-cell keys to add: a required cell cleared to nothing. */
-  missing: string[];
-  /** Missing-cell keys to remove: Delete on an already-missing cell restores it,
-   *  because the model still holds the value and unmarking re-reveals it. */
-  restored: string[];
-  /** The present -> missing transitions only, for a provisional host to drop the
-   *  field. Never a restore. */
-  cleared: { row: number; colKey: string }[];
+  edits: CellEdit[];
+  /** Required cells of draft rows that hold a value: the host drops the field. */
+  dropped: CellCoord[];
+  /** Required cells of stored rows: they keep their value. */
+  kept: CellCoord[];
+  /** Cells a range clear passes over although they could be cleared
+   *  ({@link GridColumn.keepInRangeClear}). */
+  passedOver: CellCoord[];
 }
 
 /**
@@ -24,7 +33,7 @@ export interface ClearPlan {
  * empty and the cell's current value are BOTH blank has nothing to do, whatever
  * spelling of empty each of them picked.
  */
-function isBlank(value: unknown): boolean {
+export function isBlank(value: unknown): boolean {
   return (
     value === null ||
     value === undefined ||
@@ -33,33 +42,38 @@ function isBlank(value: unknown): boolean {
   );
 }
 
-export function planClear<Row>(opts: {
-  rect: { r0: number; r1: number; c0: number; c1: number };
+export interface ClearPlanInput<Row> {
+  rect: Rect;
   colAt: (c: number) => GridColumn<Row> | undefined;
   cellEditable: (row: number, col: GridColumn<Row>) => boolean;
-  /** Route through the column's coercion: a required number yields `undefined`
-   *  (mark missing - NEVER write 0), nullable yields null, text its empty. */
+  /** Does the column apply to the row at all (a locked cell still does). */
+  cellApplicable: (row: number, col: GridColumn<Row>) => boolean;
+  /** Route through the column's coercion: a required column yields `undefined`
+   *  (NEVER write 0), nullable yields null, text its empty. */
   parseForColumn: (col: GridColumn<Row>, raw: string, row: number) => unknown;
   /** The cell's current value, to tell a real clear from a no-op one. */
   valueAt: (row: number, col: GridColumn<Row>) => unknown;
-  missKey: (row: number, colKey: string) => string | null;
-  missingCells: ReadonlySet<string>;
-}): ClearPlan {
-  const { rect, colAt, cellEditable, parseForColumn, valueAt, missKey, missingCells } = opts;
-  const plan: ClearPlan = { edits: [], missing: [], restored: [], cleared: [] };
+  /** A row that is no stored record yet: its required cells can be emptied. */
+  isDraft: (row: number) => boolean;
+}
+
+export function planClear<Row>(opts: ClearPlanInput<Row>): ClearPlan {
+  const { rect, colAt, cellEditable, cellApplicable, parseForColumn, valueAt, isDraft } = opts;
+  const plan: ClearPlan = { edits: [], dropped: [], kept: [], passedOver: [] };
+  const range = rect.c1 > rect.c0;
+  let writable = false;
   for (let r = rect.r0; r <= rect.r1; r++) {
     for (let c = rect.c0; c <= rect.c1; c++) {
       const col = colAt(c);
-      if (!col || !cellEditable(r, col)) continue;
+      if (!col || !(col.editable || col.isEditable) || !cellApplicable(r, col)) continue;
+      const editable = cellEditable(r, col);
+      writable ||= editable;
+      const current = valueAt(r, col);
       const value = parseForColumn(col, '', r);
       if (value === undefined) {
-        const k = missKey(r, col.key);
-        if (k === null) continue;
-        if (missingCells.has(k)) plan.restored.push(k);
-        else {
-          plan.missing.push(k);
-          plan.cleared.push({ row: r, colKey: col.key });
-        }
+        if (isBlank(current)) continue;
+        if (!isDraft(r)) plan.kept.push({ row: r, colKey: col.key });
+        else if (editable) plan.dropped.push({ row: r, colKey: col.key });
         continue;
       }
       // Writing back what the cell already holds is not an edit. It cost more
@@ -67,10 +81,67 @@ export function planClear<Row>(opts: {
       // value (comment -> null, kind -> 'Normal'), so Delete anywhere on a
       // host's trailing blank row - or a column-wide clear that reached it -
       // handed that host an edit and grew the table by one empty row.
-      const current = valueAt(r, col);
-      if (Object.is(value, current) || (isBlank(value) && isBlank(current))) continue;
-      plan.edits.push({ row: r, colKey: col.key, value });
+      if (!editable || Object.is(value, current) || (isBlank(value) && isBlank(current))) continue;
+      if (range && col.keepInRangeClear && !isDraft(r)) plan.passedOver.push({ row: r, colKey: col.key });
+      else plan.edits.push({ row: r, colKey: col.key, value });
     }
   }
-  return plan;
+  // Nothing in the range takes an edit (a read-only table): nothing was refused
+  // on account of being required, so there is nothing to report about it.
+  return writable ? plan : { ...plan, kept: [] };
+}
+
+/** The columns of `cells` in display order, by the name `nameOf` gives them. */
+export function columnNames<Row>(
+  cells: readonly CellCoord[],
+  columns: readonly GridColumn<Row>[],
+  nameOf: (col: GridColumn<Row>) => string,
+): string[] {
+  const keys = new Set(cells.map((c) => c.colKey));
+  return columns.filter((c) => keys.has(c.key)).map(nameOf);
+}
+
+/** The name a sentence uses for a column ("Length", not the header "Len (m)"). */
+export const fieldNameOf = <Row,>(col: GridColumn<Row>): string => col.fieldName ?? col.header;
+
+export interface ClearMenuEntry {
+  label: string;
+  /** Second line: what the entry leaves alone, or why it is off. */
+  detail?: string;
+  disabled: boolean;
+}
+
+/** Up to this many cleared columns are named; more are counted. */
+const NAMED_COLUMNS = 6;
+
+/**
+ * The menu's Clear entry for a planned clear. It says what will happen before
+ * it does: which cells go, and which readings stay because a stored row must
+ * have them. A clear that touches every cell of the selection keeps the plain
+ * "Clear row".
+ */
+export function clearMenuEntry<Row>(
+  plan: ClearPlan,
+  rect: Rect,
+  columns: readonly GridColumn<Row>[],
+  suffix: string,
+  labels: GridLabels,
+): ClearMenuEntry {
+  const stays = columnNames([...plan.kept, ...plan.passedOver], columns, fieldNameOf);
+  const count = plan.edits.length + plan.dropped.length;
+  if (rect.r0 === rect.r1 && rect.c0 === rect.c1 && plan.kept.length === 1) {
+    return { label: labels.replaceValue(stays[0] ?? ''), disabled: false };
+  }
+  if (count === 0) {
+    const detail = stays.length > 0 ? labels.clearKeeps(stays) : labels.clearNothing;
+    return { label: labels.clear(suffix), detail, disabled: true };
+  }
+  if (stays.length === 0) return { label: labels.clear(suffix), disabled: false };
+  const goes = columnNames([...plan.edits, ...plan.dropped], columns, (c) => c.header);
+  const named = rect.r0 === rect.r1 && goes.length <= NAMED_COLUMNS;
+  return {
+    label: named ? labels.clearFields(goes) : labels.clearCount(count),
+    detail: labels.clearKeeps(stays),
+    disabled: false,
+  };
 }

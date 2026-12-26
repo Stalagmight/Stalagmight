@@ -172,8 +172,9 @@
   background-color: color-mix(in srgb, var(--cc-text-primary) 3%, var(--cc-panel));
 }
 
-/* A required cell the user emptied: the model keeps its value, the cell shows
-   blank with an error tint until a replacement value is committed.
+/* A required cell with no value: a draft row's field still to be filled in, or a
+   stored record that never had one. Red is the app's colour for a missing or
+   wrong value; the open editor uses it too (.sg-editor-issue).
 
    Declared LAST of the tints and at a higher specificity (.sg-cell.sg-cell-missing
    is 3 classes to a row tint's 2) so it wins over every row background. It used
@@ -262,6 +263,47 @@
   resize: none;
   outline: none;
   overflow: hidden;
+}
+
+/* The editor of a cell that cannot close on a value: a required reading left
+   empty, or a refused draft. Same red as .sg-cell-missing. */
+.sg-grid .sg-editor.sg-editor-issue {
+  border-color: var(--cc-error);
+  background: color-mix(in srgb, var(--cc-error) 14%, var(--cc-input-bg));
+}
+/* The stored value of an emptied required cell, still there to read. */
+.sg-grid .sg-editor::placeholder {
+  color: var(--cc-text-secondary);
+  opacity: 0.75;
+}
+/* What the keys do to the open cell. Text only: the pointer reaches the cells
+   underneath. */
+.sg-grid .sg-editor-note {
+  position: absolute;
+  z-index: 21;
+  box-sizing: border-box;
+  width: max-content;
+  padding: 5px 9px;
+  border: 1px solid var(--cc-border);
+  border-radius: 6px;
+  background: var(--cc-panel);
+  color: var(--cc-text-primary);
+  box-shadow: 0 2px 10px var(--cc-overlay);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+.sg-grid .sg-editor-note.sg-editor-note-issue {
+  border-color: color-mix(in srgb, var(--cc-error) 60%, var(--cc-border));
+}
+.sg-grid .sg-editor-note kbd {
+  margin: 0 1px;
+  padding: 1px 5px;
+  border: 1px solid var(--cc-border);
+  border-radius: 3px;
+  background: var(--cc-input-bg);
+  font: inherit;
+  font-size: 11px;
 }
 
 /* Grabbable edges of the selection for cut-and-drop move (open-hand cursor). */
@@ -535,6 +577,15 @@
 .sg-context-menu .sg-shortcut {
   font-size: 11px;
   opacity: 0.55;
+}
+/* An entry with a second line (what Clear leaves alone). */
+.sg-context-menu .sg-menu-label {
+  max-width: 260px;
+}
+.sg-context-menu .sg-menu-detail {
+  display: block;
+  font-size: 11px;
+  opacity: 0.7;
 }
 .sg-context-menu button:hover .sg-shortcut {
   opacity: 0.85;

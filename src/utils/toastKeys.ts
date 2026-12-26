@@ -58,6 +58,8 @@ export const TOAST_KEYS = {
   SHOT_EDITOR_PASTE: 'shot-editor-paste',
   DATA_TABLE_PASTE: 'data-table-paste',
   DATA_TABLE_DELETE: 'data-table-delete',
+  /** A clear, a cut or a drag in a table left required readings as they were (#918). */
+  REQUIRED_KEPT: 'required-kept',
   DATA_TABLE_VIEW_SAVE: 'data-table-view-save',
   MAP_PALETTE_SAVE: 'map-palette-save',
   NEW_LINE_VIEW_SAVE: 'new-line-view-save',

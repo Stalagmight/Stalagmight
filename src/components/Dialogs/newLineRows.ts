@@ -38,8 +38,8 @@ const isUnmeasured = (data: Partial<ShotData>): boolean =>
   Object.entries(data).every(([key, value]) => key === 'kind' || isDefaultCell(key, value));
 
 /** A fresh blank row. Keys come from a monotonic counter and are NEVER reused:
- *  the grid keys per-cell state (missing-cell marks) by row identity, so a
- *  recycled key would leak one row's red cells onto a later one. */
+ *  the grid tells rows apart by it, so a recycled key would pass a later row off
+ *  as the one it replaced. */
 export const blankRow = (key: number): ShotDraft => endDraft(key);
 
 /**

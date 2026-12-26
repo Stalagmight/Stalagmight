@@ -21,6 +21,11 @@ export interface GridColumn<Row> {
    *  never by position, so hiding/reordering never desyncs a selection. */
   key: string;
   header: string;
+  /** The column's name inside a sentence ("Length is required"), where the
+   *  short {@link header} ("Len (m)") would not read. Defaults to the header. */
+  fieldName?: string;
+  /** What a value of this column carries after it in a sentence (" m", "°"). */
+  unitSuffix?: string;
   /** Width in px (default {@link DEFAULT_COL_WIDTH}). Fixed widths keep the
    *  selection-overlay geometry exact. */
   width?: number;
@@ -87,7 +92,9 @@ export interface GridColumn<Row> {
   openEditor?: (row: Row, rowIdx: number, seed: string) => void;
   /** Parse a raw typed/pasted string into the value to commit. Return
    *  `undefined` to SKIP the write (e.g. a non-finite number, or an empty string
-   *  into a non-nullable numeric - never silently write 0). Defaults to a
+   *  into a non-nullable numeric - never silently write 0). `undefined` for an
+   *  EMPTY string is what makes a column required: a stored row's cell then
+   *  always keeps a value (see README "Required cells"). Defaults to a
    *  locale-aware parser based on {@link kind}. */
   parse?: (raw: string, row: Row) => unknown;
   /** Validate a parsed value before it is committed. Return an error message to
@@ -101,6 +108,12 @@ export interface GridColumn<Row> {
    *  as '' and is skipped by Tab. Defaults to applicable. For grids that mix
    *  row kinds (the Data workspace's station / shot rows). */
   isApplicable?: (row: Row, rowIdx: number) => boolean;
+  /** Leave this column alone when a clear covers other columns too ("Clear
+   *  row"): emptying it is a decision of its own, not the absence of a value -
+   *  a shot kind parses '' to "Normal", so clearing a row's readings turned a
+   *  Jump into a normal shot. A clear of this column alone still works, and so
+   *  does a clear of a draft row. */
+  keepInRangeClear?: boolean;
   /** Can the header be clicked to sort (the grid shows the sort affordance;
    *  the host owns the order through `sort` / `onSortChange`). */
   sortable?: boolean;
@@ -139,6 +152,16 @@ export interface GridExtraMenuItem {
   disabled?: boolean;
   /** Draw a divider above this item. */
   separatorBefore?: boolean;
+}
+
+/** Required cells of stored rows that a clear, or the source side of a cut or
+ *  a drag, left as they were. */
+export interface RequiredKept {
+  how: 'clear' | 'move';
+  /** How many other cells the same gesture did clear. */
+  cleared: number;
+  /** The columns that kept their value, by {@link GridColumn.fieldName}. */
+  fields: string[];
 }
 
 /** A cell identified by data-row index + column key (never DOM/position). */

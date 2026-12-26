@@ -150,8 +150,8 @@ export function buildCylinderColumns(ctx: CylinderColumnContext): GridColumn<Cyl
       getValue: (cyl) => pressureToDisplay(cyl.fill_bar, units),
       format: (value) => (typeof value === 'number' ? formatFixed(value, undefined, 0) : ''),
       editable: true,
-      // An emptied fill cell writes nothing (the grid marks it missing and the
-      // store keeps its last value) - `Cylinder::new` has no notion of a tank
+      // An emptied fill cell writes nothing (the column is required, so the
+      // cell keeps its last value) - `Cylinder::new` has no notion of a tank
       // with no pressure in it.
       validate: negativePressure,
     },

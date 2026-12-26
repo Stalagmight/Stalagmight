@@ -9,7 +9,8 @@
  * into a brand-new empty shot. On a real row it put a no-op on the undo stack.
  */
 import { describe, expect, it } from 'vitest';
-import { planClear } from '../gridClear';
+import { clearMenuEntry, planClear } from '../gridClear';
+import { DEFAULT_GRID_LABELS } from '../gridLabels';
 import type { GridColumn } from '../types';
 
 interface Row {
@@ -31,8 +32,8 @@ const columns: GridColumn<Row>[] = [
     parse: (raw) => (raw.trim() === '' ? null : raw),
   },
   { key: 'left', header: 'L', kind: 'number-nullable', getValue: (r) => r.left, editable: true },
-  // Required: '' parses to undefined, so it takes the missing-mark route.
-  { key: 'length', header: 'Len', kind: 'number', getValue: (r) => r.length, editable: true },
+  // Required: '' parses to undefined, so a stored row keeps it.
+  { key: 'length', header: 'Len (m)', fieldName: 'Length', kind: 'number', getValue: (r) => r.length, editable: true },
   // A click-only badge whose empty parse is a real value, not a blank.
   {
     key: 'kind',
@@ -41,6 +42,7 @@ const columns: GridColumn<Row>[] = [
     getValue: (r) => r.kind,
     editable: true,
     noInlineEdit: true,
+    keepInRangeClear: true,
     parse: (raw) => (raw.trim() === '' ? 'Normal' : raw),
   },
 ];
@@ -51,14 +53,19 @@ const rows: Row[] = [
   { comment: null, left: null, length: NaN, kind: 'Normal' },
 ];
 
-const run = (
-  rect: { r0: number; r1: number; c0: number; c1: number },
-  missingCells: ReadonlySet<string> = new Set()
-) =>
+interface Host {
+  /** Rows that are no stored record (default: none). */
+  isDraft?: (row: number) => boolean;
+  cellEditable?: (row: number, col: GridColumn<Row>) => boolean;
+}
+
+const run = (rect: { r0: number; r1: number; c0: number; c1: number }, host: Host = {}) =>
   planClear<Row>({
     rect,
     colAt: (c) => columns[c],
-    cellEditable: () => true,
+    cellEditable: host.cellEditable ?? (() => true),
+    cellApplicable: () => true,
+    isDraft: host.isDraft ?? (() => false),
     parseForColumn: (col, raw, row) => {
       if (col.parse) return col.parse(raw, rows[row]!);
       if (col.kind === 'number' || col.kind === 'number-nullable') {
@@ -70,8 +77,6 @@ const run = (
       const data = rows[row];
       return data === undefined ? undefined : col.getValue(data, row);
     },
-    missKey: (row, colKey) => `${row}:${colKey}`,
-    missingCells,
   });
 
 const cols = (plan: { edits: { colKey: string }[] }) => plan.edits.map((e) => e.colKey);
@@ -90,10 +95,10 @@ describe('planClear no-op suppression', () => {
     expect(run({ r0: 1, r1: 1, c0: 3, c1: 3 }).edits).toEqual([]);
   });
 
-  it('still clears every filled cell on a real row', () => {
+  it('still clears every filled optional cell on a real row', () => {
     const plan = run({ r0: 0, r1: 0, c0: 0, c1: 3 });
-    expect(cols(plan)).toEqual(['comment', 'left', 'kind']);
-    expect(plan.edits.map((e) => e.value)).toEqual([null, null, 'Normal']);
+    expect(cols(plan)).toEqual(['comment', 'left']);
+    expect(plan.edits.map((e) => e.value)).toEqual([null, null]);
   });
 
   it('a column-wide clear that includes the blank row clears only the real one', () => {
@@ -101,16 +106,81 @@ describe('planClear no-op suppression', () => {
     expect(plan.edits).toEqual([{ row: 0, colKey: 'comment', value: null }]);
   });
 
-  it('leaves the required-cell missing route alone on a real row', () => {
+});
+
+/**
+ * #918: a required reading of a stored row is never blanked. Injection: emit
+ * `dropped` for a stored row and the host would lose a saved measurement;
+ * drop the `keepInRangeClear` test and Clear row turns a Jump into a normal shot.
+ */
+describe('planClear on required cells', () => {
+  it('keeps the reading of a stored row, and says which', () => {
     const plan = run({ r0: 0, r1: 0, c0: 2, c1: 2 });
-    expect(plan.edits).toEqual([]);
-    expect(plan.missing).toEqual(['0:length']);
-    expect(plan.cleared).toEqual([{ row: 0, colKey: 'length' }]);
+    expect(plan).toEqual({ edits: [], dropped: [], kept: [{ row: 0, colKey: 'length' }], passedOver: [] });
   });
 
-  it('still restores a required cell that is already marked missing', () => {
-    const plan = run({ r0: 0, r1: 0, c0: 2, c1: 2 }, new Set(['0:length']));
-    expect(plan.restored).toEqual(['0:length']);
-    expect(plan.missing).toEqual([]);
+  it('drops the field of a draft row, once: a blank one has nothing to drop', () => {
+    const plan = run({ r0: 0, r1: 1, c0: 2, c1: 2 }, { isDraft: () => true });
+    expect(plan.dropped).toEqual([{ row: 0, colKey: 'length' }]);
+    expect(plan.kept).toEqual([]);
+  });
+
+  it('decides per row on a table that mixes stored and draft rows', () => {
+    const plan = run({ r0: 0, r1: 1, c0: 1, c1: 2 }, { isDraft: (r) => r === 1 });
+    expect(plan.kept).toEqual([{ row: 0, colKey: 'length' }]);
+    expect(plan.dropped).toEqual([]); // row 1 is blank already
+    expect(cols(plan)).toEqual(['left']);
+  });
+
+  it('counts a locked required cell as kept, but reports nothing for a read-only table', () => {
+    const frozen = run({ r0: 0, r1: 0, c0: 0, c1: 3 }, { cellEditable: (_r, col) => col.key !== 'length' });
+    expect(frozen.kept).toEqual([{ row: 0, colKey: 'length' }]);
+    const readOnly = run({ r0: 0, r1: 0, c0: 0, c1: 3 }, { cellEditable: () => false });
+    expect(readOnly).toEqual({ edits: [], dropped: [], kept: [], passedOver: [] });
+  });
+});
+
+describe('planClear on a column that is not cleared along with others', () => {
+  it('passes over the shot kind in a row clear', () => {
+    const plan = run({ r0: 0, r1: 0, c0: 0, c1: 3 });
+    expect(cols(plan)).not.toContain('kind');
+    expect(plan.passedOver).toEqual([{ row: 0, colKey: 'kind' }]);
+  });
+
+  it('clears it when it is all that is selected, and on a draft row', () => {
+    expect(run({ r0: 0, r1: 1, c0: 3, c1: 3 }).edits).toEqual([{ row: 0, colKey: 'kind', value: 'Normal' }]);
+    expect(cols(run({ r0: 0, r1: 0, c0: 0, c1: 3 }, { isDraft: () => true }))).toContain('kind');
+  });
+});
+
+describe('clearMenuEntry', () => {
+  const entry = (rect: Parameters<typeof run>[0], host?: Host, suffix = '') =>
+    clearMenuEntry(run(rect, host), rect, columns, suffix, DEFAULT_GRID_LABELS);
+
+  it('names what a row clear takes and what it leaves', () => {
+    expect(entry({ r0: 0, r1: 0, c0: 0, c1: 3 }, {}, ' row')).toEqual({
+      label: 'Clear Comment, L',
+      detail: 'Keeps Length, J/R',
+      disabled: false,
+    });
+  });
+
+  it('counts the cells of several rows', () => {
+    expect(entry({ r0: 0, r1: 1, c0: 0, c1: 3 }, {}, ' 2 rows')).toMatchObject({ label: 'Clear 2 cells', disabled: false });
+  });
+
+  it('offers to replace a single required reading', () => {
+    expect(entry({ r0: 0, r1: 0, c0: 2, c1: 2 })).toEqual({ label: 'Replace Length', disabled: false });
+  });
+
+  it('keeps the plain label when everything selected is cleared', () => {
+    expect(entry({ r0: 0, r1: 0, c0: 0, c1: 1 })).toEqual({ label: 'Clear', disabled: false });
+    expect(entry({ r0: 0, r1: 0, c0: 0, c1: 3 }, { isDraft: () => true }, ' row')).toEqual({ label: 'Clear row', disabled: false });
+  });
+
+  it('is off, with the reason, when nothing would change', () => {
+    const lengths = entry({ r0: 0, r1: 1, c0: 2, c1: 2 }, {}, ' column');
+    expect(lengths).toEqual({ label: 'Clear column', detail: 'Keeps Length', disabled: true });
+    expect(entry({ r0: 1, r1: 1, c0: 0, c1: 0 })).toEqual({ label: 'Clear', detail: 'Nothing to clear', disabled: true });
   });
 });

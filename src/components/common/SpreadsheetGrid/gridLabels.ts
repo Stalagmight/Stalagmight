@@ -34,6 +34,21 @@ export interface GridLabels {
   sortAscending: (columnHeader: string) => string;
   sortDescending: (columnHeader: string) => string;
   sortClear: (columnHeader: string) => string;
+  /** Context-menu Clear entry when some of the selection stays (see
+   *  `clearMenuEntry`): one required cell, the cleared columns by name, or
+   *  their number of cells; then what stays, and "nothing to clear". */
+  replaceValue: (field: string) => string;
+  clearFields: (fields: string[]) => string;
+  clearCount: (count: number) => string;
+  clearKeeps: (fields: string[]) => string;
+  clearNothing: string;
+  /** The note under the open cell editor; `<k>` marks a key, `<b>` a value.
+   *  `value` is the stored value with its unit, '' when the cell has none. */
+  editorRequired: (field: string, value: string) => string;
+  editorInvalid: (reason: string, value: string) => string;
+  editorReplaces: (value: string) => string;
+  /** The `reason` for text the column cannot read at all. */
+  editorUnreadable: (numeric: boolean) => string;
 }
 
 export const DEFAULT_GRID_LABELS: GridLabels = {
@@ -56,4 +71,17 @@ export const DEFAULT_GRID_LABELS: GridLabels = {
   sortAscending: (columnHeader) => `Sort by ${columnHeader}, ascending`,
   sortDescending: (columnHeader) => `Sort by ${columnHeader}, descending`,
   sortClear: (columnHeader) => `Clear sort by ${columnHeader}`,
+  replaceValue: (field) => `Replace ${field}`,
+  clearFields: (fields) => `Clear ${fields.join(', ')}`,
+  clearCount: (count) => (count === 1 ? 'Clear 1 cell' : `Clear ${count} cells`),
+  clearKeeps: (fields) => `Keeps ${fields.join(', ')}`,
+  clearNothing: 'Nothing to clear',
+  editorRequired: (field, value) =>
+    value === ''
+      ? `${field} is required. Type a value.`
+      : `${field} is required. Type a new value, or <k>Enter</k> / <k>Esc</k> keeps <b>${value}</b>.`,
+  editorInvalid: (reason, value) =>
+    value === '' ? `${reason}.` : `${reason}. <k>Esc</k> keeps <b>${value}</b>.`,
+  editorReplaces: (value) => `was <b>${value}</b> <k>Enter</k> replaces it <k>Esc</k> keeps ${value}`,
+  editorUnreadable: (numeric) => (numeric ? 'This is not a number' : 'This is not a valid value'),
 };

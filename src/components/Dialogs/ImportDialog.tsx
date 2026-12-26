@@ -145,8 +145,8 @@ export default function ImportDialog() {
   const [caveSectionId, setCaveSectionId] = useState<number | null>(restored?.caveSectionId ?? null);
 
   // Row keys are handed out from a monotonic counter and NEVER reused: the grid
-  // keys per-cell state (missing-cell marks) by row identity, so a recycled key
-  // would leak one row's red cells onto a later one.
+  // tells rows apart by them, so a recycled key would pass a later row off as
+  // the one it replaced.
   const keyCounterRef = useRef<number>(restored?.nextKey ?? 0);
   const nextKey = useCallback(() => keyCounterRef.current++, []);
   const [drafts, setDrafts] = useState<ShotDraft[]>(
