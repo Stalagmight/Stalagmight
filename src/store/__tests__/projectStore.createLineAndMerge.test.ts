@@ -44,6 +44,14 @@ describe('projectStore.createLineAndMerge', () => {
     expect(argsOf('move_lines_to_cave_section')).toBeNull();
   });
 
+  it('createLine sends where the line goes with the create, not as a second move (#920)', async () => {
+    await useProjectStore.getState().createLine(DATA, 3, { x: 40.5, y: -3 });
+    expect(argsOf('create_line')).toMatchObject({ caveSectionId: 3, placement: [40.5, -3] });
+    expect(argsOf('move_line')).toBeNull();
+    await useProjectStore.getState().createLine({ ...DATA, name: 'Plain' });
+    expect(invokeIpcMock.mock.calls.filter((c) => c[0] === 'create_line')[1]![1]).toMatchObject({ caveSectionId: null, placement: null });
+  });
+
   it('sends null when there is no Section', async () => {
     await useProjectStore.getState().createLineAndMerge(DATA, 0, TARGET, 'Move');
     expect(argsOf('create_line_and_merge')?.caveSectionId).toBeNull();

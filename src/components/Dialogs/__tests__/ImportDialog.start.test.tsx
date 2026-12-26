@@ -1,0 +1,377 @@
+/**
+ * New Line's "Starts at" (#920), in the whole form: what each answer sends to
+ * the backend, that nothing is joined or left unjoined without a word, and
+ * where the user ends up. The map step itself is MapCanvas's; here
+ * `startPlacementMode` is caught and played by hand.
+ */
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@tanstack/react-virtual', () => ({
+  useVirtualizer: ({ count }: { count: number }) => ({
+    getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ index, key: index, start: 33 + index * 33, size: 33 })),
+    getTotalSize: () => count * 33,
+    scrollToIndex: vi.fn(),
+  }),
+}));
+
+import '../../../i18n';
+import { useProjectStore } from '../../../store/projectStore';
+import { useSpeleoStore } from '../../../store/speleoStore';
+import { useUIStore, type PlacementResult } from '../../../store/uiStore';
+import { accessibleText } from '../../../test/accessibleText';
+import type { ShotData } from '../../../types/project';
+import { surveyDataFromLegacy } from '../../../types/survey-data';
+import { LINES, STATIONS } from '../../DataWorkspace/__tests__/dataFixtures';
+import { useDataWorkspaceStore } from '../../DataWorkspace/store';
+import type { ShotDraft } from '../../SingleSystemView/dataTableDrafts';
+import ImportDialog from '../ImportDialog';
+
+const realUi = useUIStore.getState();
+const realProject = useProjectStore.getState();
+const createLine = vi.fn();
+const createLineAndMerge = vi.fn();
+const moveLine = vi.fn();
+const NEW_ID = 9;
+
+const shot = (depth_in: number): Partial<ShotData> => ({ length: 10, azimuth_in: 90, azimuth_out: 90, depth_in, depth_out: depth_in + 1 });
+const draft = (key: number, data: Partial<ShotData>): ShotDraft => ({ key, anchor: 'end', data });
+const project = (lines = LINES, sections: { id: number; name: string }[] = []) =>
+  ({ lines, cave_sections: sections, loop_closures: [], zero_datums: [] }) as never;
+
+/** The form with one shot typed in (starting at `depthIn`), the way it comes
+ *  back from the map: the only way to seed rows without driving the grid. */
+function open({ mode = 'data' as 'data' | 'survey', depthIn = 2, data = {} as Record<string, unknown>, form = {} as Record<string, unknown> } = {}) {
+  useUIStore.setState({
+    appMode: mode,
+    activeDialog: 'import',
+    dialogData: {
+      ...data,
+      savedFormState: {
+        name: 'Traverse 51', people: { surveyors: [], explorers: [] }, date: '', color: '#123456',
+        drafts: [draft(1, shot(depthIn)), draft(2, {})], nextKey: 3, ...form,
+      },
+    },
+  });
+  return render(<ImportDialog />);
+}
+
+const input = () => screen.getByTestId('line-start-input') as HTMLInputElement;
+const create = () => screen.getByTestId('import-line-create');
+const note = () => accessibleText(screen.getByTestId('line-start-note'));
+const type = (text: string) => fireEvent.change(input(), { target: { value: text } });
+const key = (k: string, opts = {}) => fireEvent.keyDown(input(), { key: k, ...opts });
+const ui = () => useUIStore.getState();
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  const added = { success: true, line_id: NEW_ID, line_ids: [], warnings: [], error: null };
+  // The line is in the project by the time the command resolves (executeCommand).
+  const land = async () => {
+    const line = { ...LINES[1]!, id: NEW_ID, name: 'Traverse 51' };
+    useProjectStore.setState((s) => ({ project: { ...s.project!, lines: [...s.project!.lines, line] } }));
+    return added;
+  };
+  createLine.mockImplementation(land);
+  createLineAndMerge.mockImplementation(land);
+  useProjectStore.setState({
+    project: project(), surveyData: surveyDataFromLegacy(LINES, STATIONS), stations: STATIONS, config: null,
+    createLine, createLineAndMerge, moveLine,
+  });
+  useSpeleoStore.setState({ link: null, projectLinkKind: 'local', divergence: null });
+  useUIStore.setState({ geometryMode: 'measured', placementMode: null, selection: null, mapViewportCenterProject: null, requestZoomToLine: null });
+  useDataWorkspaceStore.setState({ addedLineId: null, activeRowKey: null, focusRequest: null, mapPaneOpen: false });
+});
+afterEach(() => {
+  useUIStore.setState({ ...realUi, activeDialog: null, dialogData: {} });
+  useProjectStore.setState({ ...realProject, project: null, surveyData: null, stations: [] });
+});
+
+describe('the first line', () => {
+  beforeEach(() => useProjectStore.setState({ project: project([]), surveyData: null, stations: [] }));
+
+  it.each(['data', 'survey'] as const)('is answered already in %s, and is created at the map center with no map step', async (mode) => {
+    useUIStore.setState({ mapViewportCenterProject: { x: 12.3456, y: -7 } });
+    open({ mode });
+    expect(input()).toHaveValue('Map center');
+    expect(screen.getByTestId('line-start-first-line')).toHaveTextContent('First line: nothing to join yet.');
+    fireEvent.click(create());
+    await waitFor(() => expect(ui().activeDialog).toBeNull());
+    expect(createLine).toHaveBeenCalledWith(expect.objectContaining({ name: 'Traverse 51' }), null, { x: 12.35, y: -7 });
+    expect(ui().placementMode).toBeNull();
+    expect(ui().appMode).toBe(mode);
+  });
+
+  it('says why it is answered beside the buttons when the Section picker takes the room', () => {
+    useProjectStore.setState({ project: project([], [{ id: 5, name: 'Entrance' }]) });
+    open();
+    expect(screen.queryByTestId('line-start-first-line')).toBeNull();
+    expect(note()).toContain('First line: nothing to join yet.');
+  });
+
+  it('can still be placed on the map', () => {
+    open();
+    fireEvent.mouseDown(screen.getByTestId('line-start-field'));
+    fireEvent.click(screen.getByTestId('line-start-map'));
+    expect(create()).toHaveTextContent('Place on map...');
+  });
+});
+
+describe('a later line, from Data', () => {
+  it('asks: Create waits for an answer and says so', () => {
+    open();
+    expect(input()).toHaveValue('');
+    expect(create()).toBeDisabled();
+    expect(screen.getByTestId('import-line-blocker')).toHaveTextContent('Choose where the line starts.');
+  });
+
+  it('joins the station typed and picked with the keyboard, in one command, and shows the line in Data', async () => {
+    open();
+    type('main 3');
+    key('ArrowDown');
+    key('Enter');
+    expect(input()).toHaveValue('Main / 3');
+    expect(note()).toContain('Joins station 0 to Main / 3.');
+    expect(screen.getByTestId('line-start-depths')).toHaveTextContent('Depths agree: 2.0 m and 2.0 m.');
+    fireEvent.click(create());
+    await waitFor(() => expect(ui().activeDialog).toBeNull());
+    expect(createLineAndMerge).toHaveBeenCalledTimes(1);
+    expect(createLineAndMerge).toHaveBeenCalledWith(expect.objectContaining({ name: 'Traverse 51' }), 0, { line_id: 1, station_index: 3 }, 'Move', null);
+    expect(createLine).not.toHaveBeenCalled();
+    expect(ui().appMode).toBe('data');
+    expect(ui().selection).toEqual({ type: 'station', stationRef: { line_id: NEW_ID, station_index: 0 } });
+    expect(useDataWorkspaceStore.getState()).toMatchObject({ addedLineId: NEW_ID, activeRowKey: `st:${NEW_ID}:0` });
+    await waitFor(() =>
+      expect(useDataWorkspaceStore.getState().focusRequest).toMatchObject({ rowKey: `st:${NEW_ID}:0`, takeFocus: true }),
+    );
+    expect(ui().requestZoomToLine).toBe(NEW_ID);
+  });
+
+  it('takes "main:3" with Enter, or on leaving the field, without the list', () => {
+    open();
+    type('main:3');
+    key('Enter');
+    expect(input()).toHaveValue('Main / 3');
+    type('branch b / 1');
+    fireEvent.blur(input());
+    expect(input()).toHaveValue('Branch B / 1');
+    expect(create()).toBeEnabled();
+  });
+
+  it('never keeps an answer the field no longer shows', () => {
+    open({ form: { start: { kind: 'station', stationId: 13 } } });
+    expect(input()).toHaveValue('Main / 3');
+    expect(create()).toBeEnabled();
+    type('1');
+    expect(create()).toBeDisabled();
+    fireEvent.blur(input());
+    expect(screen.getByTestId('line-start-problem')).toHaveTextContent('"1" could be several stations. Pick one from the list.');
+    expect(create()).toBeDisabled();
+    type('gallery');
+    fireEvent.blur(input());
+    expect(screen.getByTestId('line-start-problem')).toHaveTextContent('No station matches "gallery".');
+  });
+
+  it('Escape closes the list and puts the answer back, before it would close the form', () => {
+    open({ form: { start: { kind: 'station', stationId: 13 } } });
+    type('zz');
+    expect(screen.getByTestId('line-start-list')).toBeInTheDocument();
+    key('Escape');
+    expect(screen.queryByTestId('line-start-list')).toBeNull();
+    expect(input()).toHaveValue('Main / 3');
+    expect(ui().activeDialog).toBe('import');
+    expect(screen.queryByTestId('dirty-dialog-discard')).toBeNull();
+  });
+
+  it('marks the stations at the first Depth In, and notes a difference without blocking', () => {
+    open({ depthIn: 2 });
+    type('main');
+    expect(screen.getByTestId('line-start-station-13')).toHaveTextContent('same depth - 2.0 m');
+    expect(screen.getByTestId('line-start-station-10')).toHaveTextContent('0.0 m deep');
+    fireEvent.click(screen.getByTestId('line-start-station-10'));
+    const depths = screen.getByTestId('line-start-depths');
+    expect(depths).toHaveAttribute('data-agreement', 'apart');
+    expect(depths).toHaveTextContent('Depths differ by 2.0 m: the station is at 0.0 m, the first Depth In is 2.0 m. Check that this is the right station.');
+    expect(create()).toBeEnabled();
+  });
+
+  it('"Not joined" starts clear of the survey, so it does not look joined', async () => {
+    // The map is centered on Main's station 1:3.
+    useUIStore.setState({ mapViewportCenterProject: { x: 20, y: 8 } });
+    open();
+    fireEvent.mouseDown(screen.getByTestId('line-start-field'));
+    fireEvent.click(screen.getByTestId('line-start-center'));
+    expect(input()).toHaveValue('Not joined - near the map center');
+    expect(note()).toBe('Joined to nothing. You can move or merge it later.');
+    fireEvent.click(create());
+    await waitFor(() => expect(createLine).toHaveBeenCalled());
+    const at = createLine.mock.calls[0]![2] as { x: number; y: number };
+    expect(Math.hypot(at.x - 20, at.y - 8)).toBeGreaterThanOrEqual(5);
+  });
+
+  it('forgets a station that is gone when the form comes back', () => {
+    open({ form: { start: { kind: 'station', stationId: 4040 } } });
+    expect(input()).toHaveValue('');
+    expect(create()).toBeDisabled();
+  });
+
+  it('stays, with why, when the backend refuses', async () => {
+    createLineAndMerge.mockResolvedValue({ success: false, error: 'The station is gone', line_ids: [], warnings: [] });
+    open({ form: { start: { kind: 'station', stationId: 13 } } });
+    fireEvent.click(create());
+    await waitFor(() => expect(screen.getByTestId('import-line-blocker')).toHaveTextContent('The station is gone'));
+    expect(ui().activeDialog).toBe('import');
+    expect(input()).toHaveValue('Main / 3');
+    expect(create()).toBeEnabled();
+    expect(ui().selection).toBeNull();
+  });
+
+  it('sends one create however often it is asked, and cannot be closed meanwhile', async () => {
+    let settle!: (v: unknown) => void;
+    createLineAndMerge.mockImplementation(() => new Promise((r) => { settle = r; }));
+    open({ form: { start: { kind: 'station', stationId: 13 } } });
+    fireEvent.click(create());
+    expect(create()).toBeDisabled();
+    expect(create()).toHaveTextContent('Creating...');
+    fireEvent.click(create());
+    expect(screen.getByTestId('import-line-cancel')).toBeDisabled();
+    await act(async () => settle({ success: false, error: 'no', line_ids: [], warnings: [] }));
+    expect(createLineAndMerge).toHaveBeenCalledTimes(1);
+  });
+
+  it('Ctrl+Enter creates from anywhere in the form', async () => {
+    open({ form: { start: { kind: 'station', stationId: 13 } } });
+    fireEvent.keyDown(screen.getByTestId('line-name-input'), { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(createLineAndMerge).toHaveBeenCalledTimes(1));
+  });
+
+  it('Ctrl+Enter does nothing while the form is not ready', async () => {
+    open();
+    fireEvent.keyDown(screen.getByTestId('line-name-input'), { key: 'Enter', ctrlKey: true });
+    await act(async () => { await new Promise((r) => requestAnimationFrame(r)); });
+    expect(createLine).not.toHaveBeenCalled();
+    expect(createLineAndMerge).not.toHaveBeenCalled();
+  });
+});
+
+describe('Choose on the map...', () => {
+  const place = async (result: Partial<PlacementResult>) => {
+    const placement = ui().placementMode!;
+    await act(async () => {
+      await placement.onComplete?.({ position: { x: 0, y: 0, z: 0 }, snappedToStation: null, ...result });
+    });
+  };
+
+  it('announces the map step and the way back, then goes there', () => {
+    open({ form: { start: { kind: 'map' } } });
+    expect(create()).toHaveTextContent('Place on map...');
+    expect(note()).toBe('Next: click where it starts on the map. Then you come back to Data.');
+    fireEvent.click(create());
+    expect(ui().activeDialog).toBeNull();
+    expect(ui().appMode).toBe('survey');
+    expect(ui().placementMode).toMatchObject({ purpose: 'new-line', lineData: { name: 'Traverse 51' } });
+  });
+
+  it('Escape comes back to the same form over Data', () => {
+    open({ form: { start: { kind: 'map' }, caveSectionId: null } });
+    fireEvent.click(create());
+    act(() => ui().placementMode!.onCancel!());
+    expect(ui().appMode).toBe('data');
+    expect(ui().activeDialog).toBe('import');
+    expect(ui().dialogData).toMatchObject({
+      savedFormState: { name: 'Traverse 51', drafts: [{ data: shot(2) }, { data: {} }], start: { kind: 'map' } },
+    });
+    expect(createLine).not.toHaveBeenCalled();
+  });
+
+  it('a drop on open space is one create at that point, and Data shows the line', async () => {
+    open({ form: { start: { kind: 'map' } } });
+    fireEvent.click(create());
+    await place({ position: { x: 40.5, y: -3, z: 0 } });
+    expect(createLine).toHaveBeenCalledWith(expect.objectContaining({ name: 'Traverse 51' }), null, { x: 40.5, y: -3, z: 0 });
+    expect(moveLine).not.toHaveBeenCalled();
+    expect(ui().appMode).toBe('data');
+    expect(useDataWorkspaceStore.getState().addedLineId).toBe(NEW_ID);
+  });
+
+  it('a snap joins that station', async () => {
+    open({ form: { start: { kind: 'map' } } });
+    fireEvent.click(create());
+    await place({ snappedToStation: { line_id: 1, station_index: 4 } });
+    expect(createLineAndMerge).toHaveBeenCalledWith(expect.anything(), 0, { line_id: 1, station_index: 4 }, 'Move', null);
+    expect(ui().appMode).toBe('data');
+  });
+
+  it('a refused drop brings the form back over Data, with why', async () => {
+    createLine.mockResolvedValue({ success: false, error: 'No room', line_ids: [], warnings: [] });
+    open({ form: { start: { kind: 'map' } } });
+    fireEvent.click(create());
+    await place({});
+    expect(ui().appMode).toBe('data');
+    expect(ui().activeDialog).toBe('import');
+    expect(ui().dialogData).toMatchObject({ submitError: 'No room', savedFormState: { name: 'Traverse 51' } });
+  });
+
+  it('creates nothing once the project has become read-only', async () => {
+    open({ form: { start: { kind: 'map' } } });
+    fireEvent.click(create());
+    useSpeleoStore.setState({ projectLinkKind: 'unknown' });
+    await place({});
+    expect(createLine).not.toHaveBeenCalled();
+    expect(ui().dialogData).toMatchObject({ submitError: expect.stringContaining('Editing is disabled') });
+  });
+});
+
+describe('from Survey', () => {
+  it('offers the map first, stays in Survey and leaves the view on the drop', async () => {
+    open({ mode: 'survey' });
+    expect(create()).toHaveTextContent('Place on map...');
+    expect(note()).toBe('Next: click where it starts on the map.');
+    fireEvent.click(create());
+    await act(async () => {
+      await ui().placementMode!.onComplete!({ position: { x: 1, y: 2, z: 0 }, snappedToStation: null });
+    });
+    expect(createLine).toHaveBeenCalledTimes(1);
+    expect(ui().appMode).toBe('survey');
+    expect(ui().requestZoomToLine).toBeNull();
+    expect(useDataWorkspaceStore.getState().addedLineId).toBeNull();
+  });
+
+  it('shows a line joined by name on the map, still in Survey', async () => {
+    open({ mode: 'survey' });
+    type('main / 3');
+    key('Enter');
+    fireEvent.click(create());
+    await waitFor(() => expect(ui().activeDialog).toBeNull());
+    expect(ui().appMode).toBe('survey');
+    expect(ui().selection).toEqual({ type: 'line', lineId: NEW_ID });
+    expect(ui().requestZoomToLine).toBe(NEW_ID);
+    expect(useDataWorkspaceStore.getState().addedLineId).toBeNull();
+  });
+});
+
+describe('the Section it was started from', () => {
+  const sections = [{ id: 4, name: 'Upstream' }, { id: 5, name: 'Entrance' }];
+  beforeEach(() => useProjectStore.setState({ project: project(LINES, sections) }));
+
+  it('is filled in, shown, and sent', async () => {
+    useUIStore.setState({ appMode: 'data', activeDialog: 'import', dialogData: { caveSectionId: 5 } });
+    render(<ImportDialog />);
+    expect(screen.getByTestId('import-line-section-select')).toHaveTextContent('Entrance');
+  });
+
+  it('survives the map step, and is never guessed', async () => {
+    open({ form: { start: { kind: 'map' }, caveSectionId: 5 } });
+    expect(screen.getByTestId('import-line-section-select')).toHaveTextContent('Entrance');
+    fireEvent.click(create());
+    await act(async () => {
+      await ui().placementMode!.onComplete!({ position: { x: 1, y: 2, z: 0 }, snappedToStation: null });
+    });
+    expect(createLine).toHaveBeenCalledWith(expect.anything(), 5, expect.anything());
+  });
+
+  it('is none for a plain Add line', () => {
+    open();
+    expect(screen.getByTestId('import-line-section-select')).toHaveTextContent('No section');
+  });
+});

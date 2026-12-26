@@ -61,7 +61,9 @@ function byTestId(id: string): HTMLElement {
 const draft = (key: number, data: Partial<ShotData>): ShotDraft => ({ key, anchor: 'end', data });
 
 /** Open the dialog with a given set of grid rows, via the placement-cancel
- *  restore path (the only way to seed rows without driving the grid). */
+ *  restore path (the only way to seed rows without driving the grid): its
+ *  start is the map, which is where such a form comes back from. The other
+ *  starts are in ImportDialog.start.test.tsx. */
 function renderWithDrafts(drafts: ShotDraft[]) {
   useUIStore.setState({
     dialogData: {
@@ -72,6 +74,7 @@ function renderWithDrafts(drafts: ShotDraft[]) {
         color: LINE_COLORS[0]!,
         drafts,
         nextKey: drafts.length + 1,
+        start: { kind: 'map' },
       },
     },
     resolvedTheme: 'dark',

@@ -2558,7 +2558,7 @@
       "typeTitle": "Type in a survey",
       "typeText": "Enter shots by hand, or paste them from a spreadsheet.",
       "fileTitle": "Open a survey file",
-      "fileText": "MNemo dives are added to this project. An Ariane, Compass, Walls or GPX file opens as a new one.",
+      "fileText": "MNemo dives are added to this project. An Ariane, Compass, Walls or GPX file becomes a project of its own.",
       "importFile": "Import file...",
       "importFailed": "Import Failed",
       "noRows": "No rows match the current filters.",
@@ -3555,7 +3555,7 @@
       "newLine": "click a station to join it, or open space.",
       "backToForm": "Back to the form (shots are kept)",
       "committing": "Adding to the project...",
-      "joins": "Snapped to {{station}}"
+      "joins": "click to join {{station}}."
     },
     "merge": {
       "title": "Merge",
@@ -3817,7 +3817,7 @@
       "more_one": "{{count}} more. Keep typing.",
       "more_other": "{{count}} more. Keep typing.",
       "deep": "{{depth}} m deep",
-      "sameDepth": "same depth - {{depth}}",
+      "sameDepth": "same depth - {{depth}} m",
       "noMatch": "No station matches \"{{query}}\".",
       "pickOne": "\"{{query}}\" could be several stations. Pick one from the list.",
       "missing": "Choose where the line starts.",

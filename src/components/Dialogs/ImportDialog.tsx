@@ -167,7 +167,16 @@ export default function ImportDialog() {
   );
   // A station that went while the form was away (an undo) is no answer.
   const start = chosenStart?.kind === 'station' && !stations?.byId.has(chosenStart.stationId) ? null : chosenStart;
+  // The Section picker shares its row, once the project has Sections.
+  const wideStart = !project?.cave_sections?.length;
   const [busy, setBusy] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   // Row keys are handed out from a monotonic counter and NEVER reused: the grid
   // keys per-cell state (missing-cell marks) by row identity, so a recycled key
@@ -230,7 +239,7 @@ export default function ImportDialog() {
 
   // --- Grid height ----------------------------------------------------------
   // Virtualization needs an explicit pixel height, and the box is either a fixed
-  // 300px or (expanded) whatever the window leaves, so it has to be measured.
+  // 300px (less in a short window) or (expanded) whatever the window leaves, so it has to be measured.
   // The box holds nothing but the grid - the chrome row is its sibling.
   const gridBoxRef = useRef<HTMLDivElement | null>(null);
   const [gridHeight, setGridHeight] = useState(FALLBACK_GRID_HEIGHT);
@@ -558,8 +567,11 @@ export default function ImportDialog() {
     void create(spot, setSubmitError).then((lineId) => {
       setBusy(false);
       if (lineId === null) return;
-      trackDialogComplete('import');
-      closeDialog();
+      // Another dialog may have taken the slot meanwhile (a quit prompt).
+      if (mounted.current) {
+        trackDialogComplete('import');
+        closeDialog();
+      }
       showNewLine(lineId, fromData ? 'data' : 'survey');
     });
   };
@@ -656,7 +668,7 @@ export default function ImportDialog() {
               </div>
             </div>
           </div>
-          <div className={`grid gap-4 ${project?.cave_sections?.length ? 'grid-cols-2' : ''}`}>
+          <div className={`grid gap-4 ${wideStart ? '' : 'grid-cols-2'}`}>
             <NewLineSectionSelect value={caveSectionId} onChange={setCaveSectionId} disabled={editingBlocked} />
             <LineStartField
               value={start}
@@ -666,6 +678,7 @@ export default function ImportDialog() {
               }}
               stations={stations}
               depthIn={firstDepthIn}
+              wide={wideStart}
               disabled={editingBlocked}
             />
           </div>
@@ -719,7 +732,9 @@ export default function ImportDialog() {
           </div>
           <div
             ref={gridBoxRef}
-            className={expanded ? 'min-h-0 flex-1 overflow-hidden' : 'h-[300px] overflow-hidden'}
+            // Shorter in a short window, so the buttons and what they will do
+            // stay on screen under it.
+            className={expanded ? 'min-h-0 flex-1 overflow-hidden' : 'h-[clamp(140px,calc(90vh-420px),300px)] overflow-hidden'}
           >
           <SpreadsheetGrid<Shot>
             columns={columns}
@@ -759,7 +774,7 @@ export default function ImportDialog() {
         {/* Actions */}
         <div className="flex shrink-0 items-center justify-between gap-4 border-t border-border pt-4">
           <div className="min-w-0 space-y-1">
-            <LineStartNote start={start} stations={stations} depthIn={firstDepthIn} returnsToData={fromData} />
+            <LineStartNote start={start} stations={stations} depthIn={firstDepthIn} wide={wideStart} returnsToData={fromData} />
             <p className="text-sm text-error empty:hidden" data-testid="import-line-blocker">
               {blocker}
             </p>

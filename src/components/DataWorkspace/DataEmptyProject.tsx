@@ -16,7 +16,6 @@ import { openOrImportFilters } from '../../utils/fileDialogs';
 import { pickAndRoute } from '../../utils/openOrImport';
 import { setProjectActionSource, setSource } from '../../utils/telemetry';
 import { Button } from '../common/Button';
-import { PlusIcon } from '../common/icons';
 
 function Card({ title, text, primary = false, children }: { title: string; text: string; primary?: boolean; children: ReactNode }) {
   return (
@@ -44,7 +43,6 @@ export function DataEmptyProject() {
             <Button
               variant="primary"
               size="sm"
-              icon={<PlusIcon size={14} />}
               onClick={() => {
                 setSource('data-table');
                 useUIStore.getState().openDialog('import');

@@ -29,7 +29,10 @@ import { Prose } from '../common/Prose';
 /** Rows built for one search; the rest are counted ("12 more. Keep typing."). */
 const LIST_LIMIT = 50;
 const LIST_MAX_HEIGHT = 380;
-const LIST_MIN_WIDTH = 300;
+/** Room for a line name beside "same depth - 12.6 m", wider than the field. */
+const LIST_MIN_WIDTH = 380;
+/** Above the dialog, as `PeopleInput`'s list is. */
+const LIST_Z_INDEX = 9999;
 
 const labelOf = (s: StationEntry): string => `${s.lineName} / ${s.name}`;
 
@@ -42,10 +45,13 @@ interface LineStartFieldProps {
   stations: StationIndex | null;
   /** The first shot's Depth In, once typed: stations at that depth are marked. */
   depthIn: number | undefined;
+  /** The field has the form's whole width: room to say why the first line is
+   *  answered already. Otherwise `LineStartNote` says it. */
+  wide: boolean;
   disabled?: boolean;
 }
 
-export function LineStartField({ value, onChange, stations, depthIn, disabled = false }: LineStartFieldProps) {
+export function LineStartField({ value, onChange, stations, depthIn, wide, disabled = false }: LineStartFieldProps) {
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
   const colorOf = useLineColorOf();
@@ -160,11 +166,14 @@ export function LineStartField({ value, onChange, stations, depthIn, disabled = 
     align: 'right', gap: 4, width, maxHeightCap: LIST_MAX_HEIGHT, scrollRef: list, remeasureKey: `${query}:${options.length}`,
   });
   useDismissableLayer({ open, onDismiss: close, contains: [field, menu], scrollSafe: [menu], survivesUnrelatedScroll: true });
+  // An answer shows selected, so typing replaces it instead of adding to it.
+  useEffect(() => {
+    if (text === null && document.activeElement === input.current) input.current?.select();
+  }, [text, shown]);
   useEffect(() => {
     if (active !== null) document.getElementById(`${id}-option-${active}`)?.scrollIntoView?.({ block: 'nearest' });
   }, [active, id]);
 
-  const depthOf = (depth: number) => `${formatFixed(depth, undefined, precision.depth)}`;
   const problem =
     left && text !== null && query.trim() && !open
       ? t(matches?.total ? 'newSection.start.pickOne' : 'newSection.start.noMatch', { query: query.trim() })
@@ -205,7 +214,9 @@ export function LineStartField({ value, onChange, stations, depthIn, disabled = 
         className={`flex min-h-[38px] w-full items-center gap-2 rounded border border-border bg-background px-3 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent ${disabled ? 'opacity-50' : 'cursor-text'}`}
         onMouseDown={(e) => {
           if (disabled) return;
-          if (e.target !== input.current) e.preventDefault();
+          // The first click takes the focus, with the answer selected; the next
+          // ones put the caret where they land.
+          if (e.target !== input.current || document.activeElement !== input.current) e.preventDefault();
           input.current?.focus();
           if (open && e.target !== input.current) close();
           else show();
@@ -245,14 +256,14 @@ export function LineStartField({ value, onChange, stations, depthIn, disabled = 
             if (text !== null && !settle() && !query.trim()) setText(null);
           }}
           onKeyDown={onKeyDown}
-          className={`rounded-none border-0 bg-transparent p-0 focus:outline-none focus-visible:outline-none ${
+          className={`rounded-none border-0 bg-transparent p-0 placeholder:text-text-secondary focus:outline-none focus-visible:outline-none ${
             stations ? 'min-w-0 flex-1 truncate' : 'shrink-0'
           }`}
-          style={stations ? undefined : { width: `${shown.length + 1}ch` }}
+          style={stations ? undefined : { width: `${shown.length}ch` }}
           data-testid="line-start-input"
         />
-        {!stations && value?.kind === 'center' && (
-          <span className="min-w-0 flex-1 truncate text-sm text-text-secondary" title={t('newSection.start.firstLine')} data-testid="line-start-first-line">
+        {wide && !stations && value?.kind === 'center' && (
+          <span className="min-w-0 flex-1 truncate text-sm text-text-secondary" data-testid="line-start-first-line">
             {t('newSection.start.firstLine')}
           </span>
         )}
@@ -274,7 +285,7 @@ export function LineStartField({ value, onChange, stations, depthIn, disabled = 
             role="listbox"
             aria-label={t('newSection.labels.start')}
             data-dropdown-open
-            style={style}
+            style={{ ...style, zIndex: LIST_Z_INDEX }}
             className="flex flex-col overflow-hidden rounded border border-border bg-panel text-sm shadow-lg"
             // Keep the focus (and the typed text) in the field while picking.
             onMouseDown={(e) => e.preventDefault()}
@@ -285,7 +296,6 @@ export function LineStartField({ value, onChange, stations, depthIn, disabled = 
                 const station = option.station!;
                 const same =
                   depthIn !== undefined && compareStartDepth(station.depth, depthIn, precision.depth) === 'same';
-                const depth = t('newSection.start.deep', { depth: depthOf(station.depth) });
                 return row(option, i, (
                   <>
                     <LineDot color={colorOf(station.lineId)} />
@@ -296,7 +306,9 @@ export function LineStartField({ value, onChange, stations, depthIn, disabled = 
                       <span className="ml-1.5 shrink-0 text-xs text-text-secondary">{`#${station.id}`}</span>
                     </span>
                     <span className={`ml-auto shrink-0 pl-2 text-xs ${same ? 'text-success' : 'text-text-secondary'}`}>
-                      {same ? t('newSection.start.sameDepth', { depth }) : depth}
+                      {t(same ? 'newSection.start.sameDepth' : 'newSection.start.deep', {
+                        depth: formatFixed(station.depth, undefined, precision.depth),
+                      })}
                     </span>
                   </>
                 ));
@@ -340,25 +352,28 @@ export function LineStartNote({
   start,
   stations,
   depthIn,
+  wide,
   returnsToData,
 }: {
   start: LineStart | null;
   stations: StationIndex | null;
   depthIn: number | undefined;
+  /** As the field's: false when the first line's reason has to go here. */
+  wide: boolean;
   returnsToData: boolean;
 }) {
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
   const prose = useProse();
-  if (start === null || (start.kind === 'center' && !stations)) return null;
+  if (start === null || (start.kind === 'center' && !stations && wide)) return null;
   if (start.kind !== 'station') {
+    const key =
+      start.kind === 'map'
+        ? returnsToData ? 'mapNoteFromData' : 'mapNote'
+        : stations ? 'centerNote' : 'firstLine';
     return (
       <p className="text-sm text-text-secondary" data-testid="line-start-note">
-        {t(
-          start.kind === 'center'
-            ? 'newSection.start.centerNote'
-            : returnsToData ? 'newSection.start.mapNoteFromData' : 'newSection.start.mapNote',
-        )}
+        {t(`newSection.start.${key}`)}
       </p>
     );
   }

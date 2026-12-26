@@ -12,7 +12,7 @@
 import type { StationRef } from '../types/project';
 import type { SurveyData } from '../types/survey-data';
 import { displayStationName } from './formatters';
-import { lineNameOf, type IdentityLine } from './stationIdentity';
+import { lineDisplayName, type IdentityLine } from './stationIdentity';
 
 export interface StationEntry {
   /** The slot on the station's own line. */
@@ -34,7 +34,7 @@ interface IndexedLine {
 
 interface IndexedStation {
   entry: StationEntry;
-  /** `name`, folded for matching. */
+  /** `name` as typed words are compared: folded, its separators as spaces. */
   key: string;
   /** Every line through the station, its own first (indices into `lines`). */
   lines: number[];
@@ -47,7 +47,7 @@ export interface StationIndex {
 }
 
 /** What separates a line from a station in typed text: `23:12`, `Main / 12`, `Main 12`. */
-const SEPARATORS = /[\s/:>,]+/;
+const SEPARATORS = /[\s/:;>,]+/;
 
 const fold = (text: string): string => text.trim().toLocaleLowerCase();
 const wordsOf = (text: string): string[] => fold(text).split(SEPARATORS).filter(Boolean);
@@ -59,12 +59,16 @@ export function stationIndexOf(data: SurveyData, projectLines?: readonly Identit
   const cached = cache.get(data);
   if (cached && cached.lines === projectLines) return cached.index;
 
+  // A map, not `lineNameOf` per line: that looks each one up from the start.
+  const nameOf = new Map<number, string | null>();
+  for (const line of data.lines) nameOf.set(line.id, line.name);
+  for (const line of projectLines ?? []) nameOf.set(line.id, line.name);
   const lines: IndexedLine[] = [];
   const lineAt = new Map<number, number>();
   const lineIndex = (id: number): number => {
     let at = lineAt.get(id);
     if (at === undefined) {
-      const name = lineNameOf({ surveyData: data, lines: projectLines ?? null }, id);
+      const name = lineDisplayName(nameOf.get(id));
       at = lines.push({ id, name, words: wordsOf(name) }) - 1;
       lineAt.set(id, at);
     }
@@ -99,7 +103,7 @@ export function stationIndexOf(data: SurveyData, projectLines?: readonly Identit
       lineName: lines[line]!.name,
       depth: data.stationCoords[g * 3 + 2]!,
     };
-    const station = { entry, key: fold(name), lines: [line] };
+    const station = { entry, key: wordsOf(name).join(' '), lines: [line] };
     stations.push(station);
     foundById.set(id, station);
     byId.set(id, entry);
@@ -141,9 +145,6 @@ export interface StationMatches {
 
 const NOTHING: StationMatches = { entries: [], total: 0, exact: null };
 
-/** Ranks below this name both the station and its line (or its ID) outright. */
-const OUTRIGHT = 10;
-
 /**
  * The stations `text` could mean, best first, `limit` at most. Equal matches
  * keep the survey's order: by line, then along the line.
@@ -161,55 +162,88 @@ export function searchStations(index: StationIndex, text: string, limit: number)
 
   const words = wordsOf(trimmed);
   if (words.length === 0) return NOTHING;
-  // Every way to read the words as "line, then station": the first `at` name
-  // the line, the rest the station (a station name may hold spaces itself).
-  const splits = words.map((_, at) => ({ station: words.slice(at).join(' '), ranks: ranksOf(index, words.slice(0, at)) }));
-  const wholeLine = ranksOf(index, words);
-
-  const hits: { entry: StationEntry; rank: number }[] = [];
-  for (const { entry, key, lines } of index.stations) {
-    let best = Infinity;
-    const name = key.split(SEPARATORS).join(' ');
-    splits.forEach(({ station, ranks }, at) => {
-      const part = name === station ? 0 : name.startsWith(station) ? 1 : name.includes(station) ? 2 : null;
-      if (part === null) return;
-      if (at === 0) {
-        best = Math.min(best, [12, 30, 50][part]!);
-        return;
-      }
-      const line = bestOf(lines, ranks);
-      if (line !== null) best = Math.min(best, [0, 20, 40][part]! + line);
-    });
-    // The line alone: all of it, along the line. Its whole name beats a
-    // station name that merely ends the same ("Traverse 2" is that line first,
-    // then station 2 of every Traverse).
-    const line = bestOf(lines, wholeLine);
-    if (line !== null) best = Math.min(best, line === 0 ? -1 : 60 + line);
-    if (best < Infinity) hits.push({ entry, rank: best });
+  const asStation = { line: [], station: words.join(' ') };
+  // "23:12" and "Main / 12" say which part is the line (the whole may still be
+  // a station named "A/7"); "Main 12" could be the line "Main 12" as well as
+  // its station 12, so every way to cut it is read.
+  const said = [...trimmed.matchAll(/[/:;]/g)].map(({ index: at }) => ({
+    line: wordsOf(trimmed.slice(0, at)),
+    station: wordsOf(trimmed.slice(at + 1)).join(' '),
+  }));
+  let hits = said.length > 0 ? rank(index, [asStation, ...said]) : [];
+  if (hits.length === 0) {
+    const cuts = words.map((_, at) => ({ line: words.slice(0, at + 1), station: words.slice(at + 1).join(' ') }));
+    hits = rank(index, [asStation, ...cuts]);
   }
   if (hits.length === 0) return NOTHING;
-  hits.sort((a, b) => a.rank - b.rank);
 
   const [first, second] = hits;
-  const outright = first!.rank >= 0 && (first!.rank < OUTRIGHT || first!.rank === 12);
   return {
     entries: hits.slice(0, limit).map((h) => h.entry),
     total: hits.length,
     // "Main 12" with a Main and a Main North: the line named best wins.
-    exact: outright && second?.rank !== first!.rank ? first!.entry : null,
+    exact: first!.outright && second?.rank !== first!.rank ? first!.entry : null,
   };
 }
 
-/** {@link lineRank} of every line for `words`. */
-function ranksOf(index: StationIndex, words: readonly string[]): (number | null)[] {
-  return words.length === 0 ? [] : index.lines.map((line) => lineRank(line, words));
+interface Hit {
+  entry: StationEntry;
+  /** Lower is better. */
+  rank: number;
+  /** The text names this station whole, not the start of it or its line only. */
+  outright: boolean;
 }
 
-function bestOf(lines: readonly number[], ranks: readonly (number | null)[]): number | null {
-  let best: number | null = null;
-  for (const line of lines) {
-    const rank = ranks[line] ?? null;
-    if (rank !== null && (best === null || rank < best)) best = rank;
+/** One way to read the text: these words name the line, the rest the station. */
+interface Reading {
+  line: string[];
+  station: string;
+}
+
+/** Every station a reading fits, best first (equal ones in survey order). */
+function rank(index: StationIndex, readings: readonly Reading[]): Hit[] {
+  const read = readings
+    .filter((r) => r.line.length > 0 || r.station !== '')
+    .map((r) => ({ ...r, ranks: r.line.length > 0 ? index.lines.map((l) => lineRank(l, r.line)) : null }));
+  const hits: Hit[] = [];
+  for (const { entry, key, lines } of index.stations) {
+    let best: Hit | null = null;
+    for (const { station, ranks } of read) {
+      let line = 0;
+      if (ranks !== null) {
+        const found = bestOf(lines, ranks, station !== '');
+        if (found === null) continue;
+        line = found;
+      }
+      let value: number;
+      let outright = false;
+      if (station === '') {
+        // The line alone lists all of it. Its whole name beats a station that
+        // merely ends the same ("Traverse 2" is that line first, then station
+        // 2 of every Traverse).
+        value = line === 0 ? -1 : 60 + line;
+      } else if (key === station) {
+        value = ranks === null ? 12 : line;
+        outright = true;
+      } else if (key.startsWith(station)) value = ranks === null ? 30 : 20 + line;
+      else if (key.includes(station)) value = ranks === null ? 50 : 40 + line;
+      else continue;
+      if (best === null || value < best.rank) best = { entry, rank: value, outright };
+    }
+    if (best) hits.push(best);
   }
+  return hits.sort((a, b) => a.rank - b.rank);
+}
+
+/** The best of a station's lines, or null when none is named. With `ownFirst`,
+ *  a shared station found under a line it does not belong to comes after that
+ *  line's own; without, a line is listed as it runs, shared stations included. */
+function bestOf(lines: readonly number[], ranks: readonly (number | null)[], ownFirst: boolean): number | null {
+  let best = null as number | null;
+  lines.forEach((line, at) => {
+    const rank = ranks[line] ?? null;
+    const value = rank === null ? null : rank + (ownFirst && at > 0 ? 0.5 : 0);
+    if (value !== null && (best === null || value < best)) best = value;
+  });
   return best;
 }
