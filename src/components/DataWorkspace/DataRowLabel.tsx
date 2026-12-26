@@ -25,7 +25,7 @@ import { shotEndMarks } from '../common/shotEndMarks';
 import { useUIStore } from '../../store/uiStore';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
 import { SHOT_ARROW } from '../../utils/formatters';
-import type { DataEntityRow, DataModelCtx, DataRow, ShotRow } from './types';
+import type { DataEntityRow, DataModelCtx, ShotRow, StoredRow } from './types';
 import type { RailCell } from './model/links';
 import { linkedRowKeys, stationLinks } from './model/links';
 import { labelsOf, rowName, rowStationId, stationIdText } from './model/rowNames';
@@ -50,7 +50,7 @@ export const LINE_DOT_LEFT = GUTTER_STRIPE + RAIL_LANE - 5;
 export type RevealReason = 'search' | 'nav' | null;
 
 interface Props {
-  row: DataRow;
+  row: StoredRow;
   ctx: DataModelCtx;
   rail: RailCell | null;
   tint: string | null;

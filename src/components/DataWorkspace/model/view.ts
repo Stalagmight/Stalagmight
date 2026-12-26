@@ -36,7 +36,7 @@ import type {
   DataColumnKey,
   DataEntityRow,
   DataModelCtx,
-  DataRow,
+  StoredRow,
   DataView,
   SearchColKey,
   SearchMatch,
@@ -69,7 +69,7 @@ export function linksColumnPosition(ordered: readonly Pick<DataColumnDef, 'appli
 }
 
 export function buildDataView(
-  rows: readonly DataRow[],
+  rows: readonly StoredRow[],
   columns: readonly DataColumnDef[],
   ctx: DataModelCtx,
   state: DataViewInput,
@@ -210,7 +210,7 @@ export function buildDataView(
   }
 
   // 6. Order: survey order with headers, or sorted entity rows.
-  let viewRows: DataRow[];
+  let viewRows: StoredRow[];
   if (sorted && state.sort) {
     const entity: DataEntityRow[] = [];
     for (let i = 0; i < n; i++) if (display[i]) entity.push(rows[i] as DataEntityRow);

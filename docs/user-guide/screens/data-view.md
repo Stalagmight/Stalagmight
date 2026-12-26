@@ -14,7 +14,50 @@ and **Redo** work as usual.
 ## Enter and correct shots
 
 Choose **+ Add line** to enter a line. Placement opens the Survey map.
-For an existing line, use **Open in Survey** to add shots or change connections.
+To change connections, use **Open in Survey**.
+
+### Add a shot you missed
+
+1. Go to the shot before the gap and press **Insert**, or **Alt+Down** on a
+   keyboard without that key. **Alt+Up** opens the new shot before it instead.
+   Both are also in the right-click menu.
+2. Type the readings, with **Tab** between them. **Depth In** already holds the
+   depth the shot above ends at, in grey italics: **Tab** past it to keep it, or
+   type over it. The cells marked `req` are needed.
+3. Press **Enter**. The shot is saved as one step for **Undo**, and the cursor
+   stays on it.
+
+**Enter** in a row that is not complete goes to the next reading it needs.
+**Insert** in a complete row saves it and opens another one right after it.
+**Escape** gives the row up; a row you typed nothing in goes away when you leave
+it.
+
+The new shot shows the names its stations will get: a station added inside a
+line takes the name before it and a letter (`7a`), so the stations after it keep
+their notebook names. The bar above the table says where the shot goes, what it
+still needs and, inside a line, the depth the next shot starts at. If you leave a
+row unfinished, the bar stays and leads back to it, also after a visit to another
+view. An unfinished row is not part of the project, so closing the project asks
+before it is dropped.
+
+### Copy a page of the notebook
+
+Press **Enter** after typing a reading of the last shot of a line, or choose
+**Add shots at end** in the line's menu. Each **Enter** then saves the shot and
+opens the next one. **Enter** on an empty row ends the line.
+
+In the rest of the table **Enter** goes to the next row that has the column you
+are in, so from a length to the next length, and after a run of **Tab** presses
+back to the column the run began in. It never goes on into the next line. The
+arrow keys still move one cell at a time.
+
+### Work on a whole line
+
+Right-click a line's header row, or use the button at its end, to add shots, open
+**Edit Line**, move the line to a section or delete it. On the keyboard, the menu
+key or **Shift+F10** opens the menu of the row you are on.
+
+### Remove and paste
 
 To remove a shot, select its row label and press **Delete**. Review the
 confirmation before committing. Removing the only shot removes the line.

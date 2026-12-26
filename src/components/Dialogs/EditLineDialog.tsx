@@ -22,6 +22,8 @@ import { defaultConfig } from '../../types/config';
 import DeleteShotImpactDetails from './DeleteShotImpactDetails';
 import { setSource, trackDialogComplete } from '../../utils/telemetry';
 import { TOAST_KEYS } from '../../utils/toastKeys';
+import { useDataWorkspaceStore } from '../DataWorkspace/store';
+import { shotRowKey } from '../DataWorkspace/model/rows';
 import { useLineCreditDraft } from './useLineCreditDraft';
 import { isLineNameRefusal, lineNameProblem, lineNameProblemMessage } from '../../utils/nameValidation';
 
@@ -84,7 +86,7 @@ export default function EditLineDialog() {
   const [quality, setQuality] = useState(1);
 
   // Shots state
-  const [shots, setShots] = useState<EditableShot[]>([]);
+  const [shots, setShots] = useState<EditableShot[]>(() => line?.shots.map((s) => ({ ...s })) ?? []);
 
   // Which rows the editor must lock, in the editor's OWN index space.
   //
@@ -113,7 +115,10 @@ export default function EditLineDialog() {
     return indices.size > 0 ? indices : undefined;
   }, [lineId, line, frozenShots, isShotFrozen, shots]);
   const [nextTempId, setNextTempId] = useState(-1);
-  const [selectedShotKey, setSelectedShotKey] = useState<string | null>(null);
+  // Opened from a shot: the table starts at it.
+  const [selectedShotKey, setSelectedShotKey] = useState<string | null>(() =>
+    typeof dialogData.shotId === 'number' ? `i:${dialogData.shotId}` : null
+  );
   // `newKeys` are unsaved rows caught in the same delete range. They need no
   // backend confirm, but they must not be dropped before it either: returning
   // early used to skip them entirely, so confirming took only the saved shot and
@@ -456,6 +461,7 @@ export default function EditLineDialog() {
 
       // Create new shots, each where the user put it (see plannedShotInserts).
       // Rows added and left empty are not shots; they never reach the backend.
+      let lastCreated: ShotId | undefined;
       for (const { shot, beforeShotId } of plannedShotInserts(shots)) {
         const shotData: ShotData = {
           azimuth_in: shot.azimuth_in,
@@ -479,10 +485,15 @@ export default function EditLineDialog() {
           setError(result.error ?? 'Failed to create shot');
           return;
         }
+        lastCreated = result.shot_id;
       }
 
       trackDialogComplete('edit-line');
       closeDialog();
+      // Over the Data table: go on from the shot that was added last.
+      if (lastCreated !== undefined && useUIStore.getState().appMode === 'data') {
+        useDataWorkspaceStore.getState().requestFocus({ rowKey: shotRowKey(lineId, lastCreated), colKey: 'length', takeFocus: true });
+      }
     } catch (e) {
       setError(getErrorMessage(e, 'Failed to update line'));
     } finally {

@@ -11,7 +11,7 @@ import type { LoopClosure, StationRef } from '../../../types/project';
 import type { Project } from '../../../types/project';
 import { STATION_FLAG_IS_ZERO_DATUM } from '../../../types/survey-data';
 import { shotKindFromFlags } from '../../../types/survey-data';
-import type { DataEntityRow, DataModelCtx, DataRow } from '../types';
+import type { DataEntityRow, DataModelCtx, DataRow, StoredRow } from '../types';
 import { lineOrderOf } from './ctx';
 import { lineRunPosition, shotRowKey, stationGlobalIndex, stationRowKey } from './rows';
 
@@ -192,6 +192,37 @@ export function shotLineStyle(flags: number): RailLine {
  */
 export function buildRail(rows: readonly DataRow[], ctx: DataModelCtx, surveyOrder: boolean): (RailCell | null)[] | null {
   if (!surveyOrder) return null;
+  const stored = rows.filter((r): r is StoredRow => r.kind !== 'draft');
+  const rail = buildStoredRail(stored, ctx);
+  if (stored.length === rows.length) return rail;
+
+  // Unsaved shots join the chain with a dashed line, also past its two ends,
+  // where the stored rail stops.
+  let at = 0;
+  const out = rows.map((r) => (r.kind === 'draft' ? null : rail[at++]!));
+  const dashed: RailSegment = { style: 'dashed', edge: 'edge' };
+  rows.forEach((row, i) => {
+    if (row.kind !== 'draft') return;
+    const joins = (r: DataRow | undefined) => r !== undefined && r.kind !== 'line' && r.lineId === row.lineId;
+    const above = out[i - 1];
+    const below = out[i + 1];
+    out[i] = {
+      color: ctx.linesById.get(row.lineId)?.color ?? 'var(--cc-text-secondary)',
+      kind: 'shot',
+      node: null,
+      zeroDatum: false,
+      closure: false,
+      above: joins(rows[i - 1]) || above?.elbow?.down ? dashed : null,
+      below: joins(rows[i + 1]) ? dashed : null,
+      elbow: null,
+    };
+    if (joins(rows[i - 1]) && rows[i - 1]!.kind === 'station' && above?.below === null) out[i - 1] = { ...above, below: dashed };
+    if (joins(rows[i + 1]) && rows[i + 1]!.kind === 'station' && below?.above === null) out[i + 1] = { ...below, above: dashed };
+  });
+  return out;
+}
+
+function buildStoredRail(rows: readonly StoredRow[], ctx: DataModelCtx): (RailCell | null)[] {
   const data = ctx.data;
   const out: (RailCell | null)[] = new Array(rows.length).fill(null);
   const colorOf = (id: number) => ctx.linesById.get(id)?.color ?? 'var(--cc-text-secondary)';

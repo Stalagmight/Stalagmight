@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useAnchoredFixedMenu } from '../../hooks/useAnchoredFixedMenu';
@@ -12,6 +12,7 @@ import { setSource } from '../../utils/telemetry';
 import { createNamedSection, startNewSection } from '../common/caveSectionMenuItems';
 import { CheckIcon, ChevronDownIcon, PlusIcon } from '../common/icons';
 import { sectionNameProblem, sectionNameProblemMessage } from '../SingleSystemView/sectionsTree';
+import { useDataWorkspaceStore } from './store';
 import type { DataModelCtx } from './types';
 import { SearchIcon } from './toolbar/toolbarIcons';
 
@@ -27,15 +28,20 @@ function Dot({ color }: { color?: string | undefined }) {
 
 export function LineSectionTag({ ctx, lineId, lineName }: Props) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  // In the store, so the line's right-click menu can open it too.
+  const open = useDataWorkspaceStore((s) => s.sectionMenu?.lineId === lineId);
+  const setOpen = useCallback(
+    (on: boolean) => useDataWorkspaceStore.getState().setSectionMenu(on ? { lineId } : null),
+    [lineId],
+  );
   const trigger = useRef<HTMLButtonElement>(null);
   const id = ctx.project.lines.find((line) => line.id === lineId)?.cave_section_id ?? null;
   const current = ctx.project.cave_sections?.find((section) => section.id === id);
   const name = current?.name ?? t(ctx.editingBlocked ? 'dataWorkspace.section.unassigned' : 'dataWorkspace.section.assign');
   const label = t('dataWorkspace.section.forLine', { line: lineName });
   useEffect(() => {
-    if (ctx.editingBlocked) setOpen(false);
-  }, [ctx.editingBlocked]);
+    if (ctx.editingBlocked && open) setOpen(false);
+  }, [ctx.editingBlocked, open, setOpen]);
 
   return (
     <>
@@ -118,8 +124,11 @@ function SectionMenu({ ctx, lineId, current, label, trigger, close }: MenuProps)
   }, [active, query]);
 
   const finish = () => {
+    const back = useDataWorkspaceStore.getState().sectionMenu?.toGrid
+      ? trigger.current?.closest<HTMLElement>('[role="grid"]')
+      : trigger.current;
     close();
-    trigger.current?.focus({ preventScroll: true });
+    back?.focus({ preventScroll: true });
   };
   const pick = (index: number) => {
     if (isEditingBlockedNow()) return close();

@@ -178,9 +178,10 @@ function blockedNotice(
     return READ_ONLY_EDIT_NOTICE();
   }
   if (mapReadOnly) {
-    return appMode !== 'survey'
-      ? i18n.t('editGate.readOnlyModeNotice')
-      : i18n.t('editGate.readOnlyViewNotice');
+    // Survey and Data both edit: there it is the Closures Computed View.
+    return appMode === 'survey' || appMode === 'data'
+      ? i18n.t('editGate.readOnlyViewNotice')
+      : i18n.t('editGate.readOnlyModeNotice');
   }
   return null;
 }

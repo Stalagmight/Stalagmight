@@ -10,7 +10,7 @@
  * the gutter stripe and washed out under the row by the grid.
  */
 import type { DistanceField } from '../../../types/project';
-import type { DataModelCtx, DataRow, TintMode } from '../types';
+import type { DataModelCtx, StoredRow, TintMode } from '../types';
 
 /** Station distance by `lineId:stationIndex` (null = unreachable). */
 export type DistanceIndex = Map<string, number | null>;
@@ -51,7 +51,7 @@ function shotDistance(inputs: TintInputs, lineId: number, shotIndex: number): nu
 }
 
 /** A row's tint colour, or null for no tint. */
-export function rowTint(row: DataRow, inputs: TintInputs): string | null {
+export function rowTint(row: StoredRow, inputs: TintInputs): string | null {
   const { mode, ctx } = inputs;
   if (mode === 'none') return null;
   const lineColor = ctx.linesById.get(row.lineId)?.color ?? null;

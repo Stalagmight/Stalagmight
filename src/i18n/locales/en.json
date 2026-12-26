@@ -2512,7 +2512,45 @@
       "copyRowName": "Copy row name",
       "filterToLine": "Filter to this line",
       "collapseLine": "Collapse line",
-      "expandLine": "Expand line"
+      "expandLine": "Expand line",
+      "addShots": "Add shots at end",
+      "editLine": "Edit Line...",
+      "moveToSection": "Move to section...",
+      "deleteLine": "Delete Line...",
+      "lineActions": "Line actions",
+      "insertBefore": "Insert shot before",
+      "insertAfter": "Insert shot after",
+      "insertFromStation": "Insert shot from this station",
+      "insertBeforeStation": "Insert shot before this station",
+      "saveDraft": "Save shot",
+      "discardDraft": "Discard shot"
+    },
+    "draft": {
+      "title": "New shot",
+      "unfinished_one": "Unsaved shot",
+      "unfinished_other": "{{count}} unsaved shots, the last",
+      "onLine": "on line {{line}}",
+      "needs": "Still needed: {{columns}}",
+      "carried": "Depth In {{depth}} carried from station {{station}}",
+      "nextStarts": "The next shot starts at {{depth}}",
+      "save": "Save",
+      "saveNext": "Save and next",
+      "done": "Done",
+      "close": "Close",
+      "discard": "Discard",
+      "goTo": "Go to it",
+      "badge": "draft",
+      "saving": "saving",
+      "required": "req",
+      "rowTitle": "{{name}}: not saved yet",
+      "columnShown": "Shown while a new shot needs it",
+      "surveyOrder": "Back to survey order to add the shot.",
+      "lost": "The new shot was discarded: the shots beside it are gone.",
+      "aboveFirst": "Save the new shot above it first.",
+      "exitLabel_one": "a new shot in the Data table",
+      "exitLabel_other": "{{count}} new shots in the Data table",
+      "failed": "The shot could not be saved.",
+      "oneRow": "Nothing pasted. A new shot takes one row."
     },
     "headerMenu": {
       "sortAsc": "Sort ascending",
@@ -2597,7 +2635,11 @@
     },
     "shortcuts": {
       "showOnMap": "Alt+M",
-      "openInSurvey": "Alt+S"
+      "openInSurvey": "Alt+S",
+      "insertAfter": "Ins / Alt+Down",
+      "insertBefore": "Alt+Up",
+      "save": "Enter",
+      "discard": "Esc"
     }
   },
   "grid": {
@@ -5137,10 +5179,10 @@
     },
     "drafts": {
       "title": "Discard what you typed?",
-      "message": "You have not sent {{items}} to SpeleoDB yet. If you continue, it is lost.",
+      "message": "You have not finished {{items}} yet. If you continue, what you typed is lost.",
       "confirm": "Discard and continue",
-      "alsoLost": "You have also not sent {{items}} to SpeleoDB yet. If you continue, it is lost, whichever you choose.",
-      "lostWithDiscard": "You have also not sent {{items}} to SpeleoDB yet. Discarding the changes discards that too.",
+      "alsoLost": "You have also not finished {{items}} yet. If you continue, what you typed is lost, whichever you choose.",
+      "lostWithDiscard": "You have also not finished {{items}} yet. Discarding the changes discards that too.",
       "upload": "the description of your upload",
       "publish": "the SpeleoDB project form"
     },
