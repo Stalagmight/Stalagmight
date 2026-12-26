@@ -543,8 +543,12 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     }
     preHoverScrollTopRef.current = null;
     // Mounts the row if virtualization has it unmounted, and settles on it once
-    // its neighbours are measured; align:'auto' leaves a visible row alone.
-    rowVirtualizer.scrollToIndex(idx, { align: 'auto' });
+    // its neighbours are measured; align:'auto' leaves a visible row alone. Going
+    // up to the first line of a group stops at the group's header instead, so the
+    // list never starts with a line whose Section is just out of sight.
+    const above = (rowVirtualizer.measurementsCache[idx]?.start ?? 0) < (listContainerRef.current?.scrollTop ?? 0);
+    const first = rows[idx]?.kind === 'line' && rows[idx - 1]?.kind === 'group';
+    rowVirtualizer.scrollToIndex(above && first ? idx - 1 : idx, { align: 'auto' });
   }, [selection, tableRowKey, tabShown, tree, rows, rowVirtualizer, projectKey, setSectionCollapsed]);
 
   // --- Selection ------------------------------------------------------------
@@ -1282,6 +1286,7 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
                       meta={lineMetaById.get(line.id)}
                       surveyData={surveyData}
                       isSelected={selectedLineId === line.id || selectedLineIds.has(line.id)}
+                      inMultiSelection={selectedLineIds.size > 1 && selectedLineIds.has(line.id)}
                       isHovered={effectiveHoveredLineId === line.id}
                       inTable={tableLineId === line.id}
                       precision={precision.length}

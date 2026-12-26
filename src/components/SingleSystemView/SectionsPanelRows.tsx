@@ -291,6 +291,8 @@ interface LineRowProps extends RowBaseProps {
   meta: LineMetadata | undefined;
   surveyData: SurveyData | null;
   isSelected: boolean;
+  /** One of several selected lines: framed like the others, clicked or not. */
+  inMultiSelection: boolean;
   isHovered: boolean;
   /** The Data table is on this line: marked, whether or not it is selected. */
   inTable: boolean;
@@ -312,6 +314,13 @@ interface LineRowProps extends RowBaseProps {
   onLongPress: (lineId: number, x: number, y: number) => void;
 }
 
+/** The frame of a row in a selection of several. Not the ring: a click takes that
+ *  off the row it focuses (index.css, keyboard-only focus rings), and the last
+ *  line picked would look unlike the rest of the selection. The row the keyboard
+ *  is on is a shade stronger, for Ctrl+Space. */
+const MULTI_SELECTED_FRAME =
+  "focus-visible:bg-accent-30 after:pointer-events-none after:absolute after:inset-0 after:border-2 after:border-accent after:content-['']";
+
 export const LineRow = memo(function LineRow({
   line,
   level,
@@ -324,6 +333,7 @@ export const LineRow = memo(function LineRow({
   meta,
   surveyData,
   isSelected,
+  inMultiSelection,
   isHovered,
   inTable,
   isFocused,
@@ -388,7 +398,7 @@ export const LineRow = memo(function LineRow({
       style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${virtualStart}px)` }}
       className={`${level === 2 ? 'pl-7 pr-3' : 'px-3'} py-2 border-l-2 ${inTable ? 'border-accent' : 'border-transparent'} cursor-pointer group transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
         isSelected
-          ? 'bg-accent-20 ring-2 ring-accent ring-inset'
+          ? `bg-accent-20 ${inMultiSelection ? MULTI_SELECTED_FRAME : 'ring-2 ring-accent ring-inset'}`
           : (isHovered || inTable ? 'bg-accent-10 border-accent' : (inDropTarget ? 'bg-accent-10' : 'hover:bg-accent-10'))
       }`}
       onMouseDown={(e) => onMouseDown(line, e)}
