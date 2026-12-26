@@ -159,8 +159,11 @@ test.describe('Data workspace', () => {
   });
 
   test('shows every line interleaved, with row names', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     const [main, branch] = await seed(page);
     await enterData(page);
+    const grid = page.getByTestId('data-workspace').getByRole('grid');
+    await expect(grid).toHaveJSProperty('scrollLeft', 0);
     const ids = await page
       .locator('[data-testid^="data-row-st-"], [data-testid^="data-row-sh-"]')
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')));

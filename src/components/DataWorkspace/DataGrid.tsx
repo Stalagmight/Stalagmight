@@ -120,6 +120,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
   const { t } = useTranslation();
   const { ctx } = model;
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const gutterWidth = narrow ? 148 : DATA_GUTTER_WIDTH;
   const {
     hiddenColumns,
     columnOrder,
@@ -252,7 +253,20 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     // A station has no length, for example. Following it on a new length sort
     // would scroll past every shot to the block of blank cells at the end.
     if (idx === undefined || (sortChanged && appliesTo && appliesTo !== 'both' && appliesTo !== active?.kind)) {
-      const start = initialActiveCell(viewRows, orderColumns(model.columns, columnOrder), gridHidden);
+      // Prefer a cell that fits without scrolling the first readings behind the
+      // sticky gutter. In a narrow table this starts on Length instead of Comment.
+      const ordered = orderColumns(model.columns, columnOrder);
+      const width = containerRef.current?.querySelector('[role="grid"]')?.clientWidth;
+      let right = gutterWidth;
+      const visible = ordered.filter((col) => {
+        if (gridHidden.includes(col.key)) return false;
+        right += columnWidths[col.key] ?? col.width;
+        return !width || right <= width;
+      });
+      const fit = initialActiveCell(viewRows, visible, []);
+      const start = fit && isEntityRow(viewRows[fit.row]) && visible.some((col) =>
+        col.appliesTo === 'both' || col.appliesTo === viewRows[fit.row]!.kind)
+        ? fit : initialActiveCell(viewRows, ordered, gridHidden);
       if (!start) return;
       const startKey = viewRows[start.row]!.key;
       lastActive.current = { key: startKey, idx: start.row, colKey: start.colKey ?? '' };
@@ -266,7 +280,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     const align = lastActive.current ? 'auto' : 'center';
     lastActive.current = { key, idx, colKey: colKey ?? '' };
     setScrollReq({ row: idx, ...(colKey ? { colKey } : {}), align, nonce: ++scrollNonce });
-  }, [sort, model.columnByKey, focusRequest, viewRows, rowIndexByKey, setActiveRowKey, model.rowByKey, model.columns, columnOrder, gridHidden]);
+  }, [sort, model.columnByKey, focusRequest, viewRows, rowIndexByKey, setActiveRowKey, model.rowByKey, model.columns, columnOrder, columnWidths, gutterWidth, gridHidden]);
 
   const onActiveCellChange = useCallback(
     (rowIndex: number, colKey: string) => {
@@ -507,7 +521,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         onRowHover={onRowHover}
         onSelectionChange={onSelectionChange}
         rowLabel={rowLabel}
-        gutterWidth={narrow ? 148 : DATA_GUTTER_WIDTH}
+        gutterWidth={gutterWidth}
         labels={labels}
         hiddenColumns={gridHidden}
         columnOrder={columnOrder}
