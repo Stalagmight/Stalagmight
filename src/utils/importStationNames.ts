@@ -67,7 +67,7 @@ function nextFreeInteger(taken: ReadonlySet<string>): string {
 }
 
 /** End: the station after `previous` - its number plus one, while taken. */
-function nameAfterEnd(previous: string, taken: ReadonlySet<string>): string {
+export function nameAfterEnd(previous: string, taken: ReadonlySet<string>): string {
   const split = trailingNumber(previous);
   return split ? nextNumbered(split.prefix, split.number, split.width, taken) : nextFreeInteger(taken);
 }

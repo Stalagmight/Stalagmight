@@ -185,3 +185,73 @@
 [data-narrow] .dw-tool-count {
   display: none;
 }
+
+/* A staged paste (DataPasteBar): the bar over the table. */
+.dw-paste-bar {
+  flex: none;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--cc-warning);
+  background: var(--cc-warning-10);
+  color: var(--cc-text-primary);
+  font-size: 12px;
+}
+.dw-paste-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-top: 4px;
+  line-height: 18px;
+  color: var(--cc-text-secondary);
+}
+.dw-paste-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 18rem;
+  padding: 3px 8px;
+  border: 1px solid var(--cc-border);
+  border-radius: 4px;
+  background: var(--cc-panel);
+  color: var(--cc-text-secondary);
+}
+.dw-paste-mode:hover:not([aria-disabled]) {
+  color: var(--cc-text-primary);
+  border-color: var(--cc-accent);
+}
+.dw-paste-mode[aria-pressed='true'] {
+  border-color: var(--cc-accent);
+  box-shadow: inset 0 0 0 1px var(--cc-accent);
+  color: var(--cc-text-primary);
+  font-weight: 600;
+}
+.dw-paste-mode[aria-disabled] {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.dw-paste-mode:focus-visible {
+  outline: 2px solid var(--cc-focus-ring);
+  outline-offset: 1px;
+}
+.dw-paste-bar .dw-paste-action {
+  font-size: 12px;
+  gap: 6px;
+}
+.dw-paste-key {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+  border-radius: 3px;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 14px;
+}
+
+/* A row the paste would add: dashed edges, on the accent's lightest wash. */
+.sg-grid .dw-row-draft .sg-cell,
+.sg-grid .dw-row-draft .sg-gutter {
+  border-bottom: 1px dashed color-mix(in srgb, var(--cc-accent) 60%, transparent);
+}
+.sg-grid .dw-row-draft .sg-cell:not(.sg-cell-staged) {
+  background-color: color-mix(in srgb, var(--cc-accent) 6%, var(--cc-panel));
+}

@@ -70,7 +70,7 @@ const creditFreeCache = new WeakMap<object, boolean>();
  * loader) - and skips even that for a lazy line that credits nobody. Only
  * visible credit cells, or a search / filter over a credit column, call it.
  */
-export function shotCredit(ctx: DataModelCtx, row: ShotRow): SurveyCredit | undefined {
+export function shotCredit(ctx: DataModelCtx, row: Pick<ShotRow, 'lineId' | 'shotIndex' | 'shotId'>): SurveyCredit | undefined {
   const line = lineObject(ctx.project, row.lineId);
   if (!line) return undefined;
   let free = creditFreeCache.get(line);

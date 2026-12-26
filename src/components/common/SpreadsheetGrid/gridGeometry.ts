@@ -156,6 +156,21 @@ export interface PasteTarget {
   raw: string;
 }
 
+/** Where {@link placePaste} puts a clipboard. */
+export interface PastePlacement {
+  targets: PasteTarget[];
+  /** Grid row `r` takes clipboard line `i`, in paste order. */
+  lines: { r: number; i: number }[];
+  /** Cells past the last row or column. */
+  clipped: number;
+  /** Clipboard lines with no row left. */
+  clippedRows: number;
+  /** Columns each line covers. */
+  destCols: number;
+  /** The clipboard fills or tiles the selection instead of running down from it. */
+  fills: boolean;
+}
+
 /**
  * Place a parsed clipboard matrix onto the grid at a selection rect.
  *
@@ -177,7 +192,17 @@ export interface PasteTarget {
  * still consumes a line (positional within the row). Rows past the end (a
  * growing paste) always take. The grid passes it for an EXTERNAL paste only:
  * its own copy stash already carries the gaps (`NOT_APPLICABLE`) and maps 1:1.
+ *
+ * `lineFits(row, line)` (optional, with it): every value of the line falls in a
+ * column the row has. A line that does not fit a row goes to the next one it
+ * does fit, a few rows down at most: whole shots, Length to Comment, land on
+ * the shots although each station row between them takes a comment too. A line
+ * that fits none stays where it is, for the caller to flag.
+ *
+ * `lines` is the same placement by row: which clipboard line each row takes.
  */
+const FIT_LOOKAHEAD = 50;
+
 export function placePaste(
   clip: string[][],
   rect: Rect,
@@ -188,10 +213,11 @@ export function placePaste(
    *  clipped either way - the column set is fixed. */
   growRows = false,
   rowTakes?: (row: number, c0: number, c1: number) => boolean,
-): { targets: PasteTarget[]; clipped: number; clippedRows: number } {
+  lineFits?: (row: number, line: readonly string[]) => boolean,
+): PastePlacement {
   const ch = clip.length;
   const cw = clip.reduce((m, r) => Math.max(m, r.length), 0);
-  if (ch === 0 || cw === 0) return { targets: [], clipped: 0, clippedRows: 0 };
+  if (ch === 0 || cw === 0) return { targets: [], lines: [], clipped: 0, clippedRows: 0, destCols: 0, fills: false };
 
   const takes = (r: number, c1: number): boolean =>
     !rowTakes || r >= rowCount || rowTakes(r, rect.c0, Math.min(c1, colCount - 1));
@@ -210,6 +236,13 @@ export function placePaste(
     (selH > ch || selW > cw);
   const destCols = single || tiles ? selW : cw;
 
+  const fitsBelow = (r: number, line: readonly string[]): boolean => {
+    if (!lineFits || r >= rowCount || lineFits(r, line)) return false;
+    const last = Math.min(rowCount - 1, r + FIT_LOOKAHEAD);
+    for (let k = r + 1; k <= last; k++) if (lineFits(k, line)) return true;
+    return false;
+  };
+
   // Grid row -> clipboard line, in paste order.
   const lines: { r: number; i: number }[] = [];
   let clipped = 0;
@@ -223,6 +256,7 @@ export function placePaste(
         break;
       }
       if (!takes(r, rect.c0 + destCols - 1)) continue; // a gap row: no line
+      if (fitsBelow(r, clip[i]!)) continue; // the line belongs further down
       lines.push({ r, i });
       i++;
     }
@@ -240,7 +274,8 @@ export function placePaste(
       targets.push({ row: r, colIdx: c, raw });
     }
   }
-  return { targets, clipped, clippedRows: single || tiles ? 0 : ch - lines.length };
+  const fills = single || tiles;
+  return { targets, lines, clipped, clippedRows: fills ? 0 : ch - lines.length, destCols, fills };
 }
 
 /**

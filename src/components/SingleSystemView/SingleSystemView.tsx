@@ -128,6 +128,8 @@ export default function SingleSystemView() {
   // mode. The left Sections Dock is Survey-only (the other modes show SpeleoDB on request).
   const appMode = useUIStore((s) => s.appMode);
   const splitData = useDataWorkspaceStore((s) => appMode === 'data' && s.mapPaneOpen);
+  // Undo takes a staged paste back (`takeBackStagedPaste`), history or not.
+  const pasteStaged = useDataWorkspaceStore((s) => appMode === 'data' && s.stagedPaste !== null);
   const workspace = useUIStore((s) => s.leftWorkspace);
   const outsideSurvey = useUIStore((s) => s.speleoOutsideSurvey);
   const revealNonce = useUIStore((s) => s.speleoRevealNonce);
@@ -801,7 +803,7 @@ export default function SingleSystemView() {
         onImport={handleImportDmp}
         onUndo={undo}
         onRedo={redo}
-        canUndo={canUndo}
+        canUndo={canUndo || pasteStaged}
         canRedo={canRedo}
         placementModeActive={placementModeActive}
         dataTableFullScreen={dataTableFullScreen}

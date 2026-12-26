@@ -92,6 +92,10 @@ export type BatchCommand =
   // (paste/fill) as one undo unit. Nested payload uses snake_case (it bypasses
   // Tauri's top-level camelCase conversion). ShotUpdates fields are all optional.
   | { type: 'update_shot'; line_id: LineId; shot_id: ShotId; updates: ShotUpdates }
+  // A new shot, at the end of its line unless an anchor is given: a paste past a
+  // line's last shot appends the rest in the same step. A batch may not also
+  // reverse that line.
+  | { type: 'create_shot'; line_id: LineId; shot: ShotData; after_shot_id?: ShotId; before_shot_id?: ShotId }
   // Per-shot survey credit (surveyors / explorers / date), batchable so a grid
   // edit that also touches credit columns stays one undo unit.
   | { type: 'edit_shot_credit'; targets: CreditTargets; edit: CreditEdit }

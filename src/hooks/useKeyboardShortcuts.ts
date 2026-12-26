@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { selectEffectiveColorMode } from '../store/displaySelectors';
 import { isEditableMode, useUIStore } from '../store/uiStore';
 import { useDataWorkspaceStore } from '../components/DataWorkspace/store';
+import { takeBackStagedPaste } from '../components/DataWorkspace/takeBackStagedPaste';
 import { useProjectStore } from '../store/projectStore';
 import { useGasPlanStore } from '../store/gasPlanStore';
 import { useExportStore } from '../store/exportStore';
@@ -737,6 +738,7 @@ export function useKeyboardShortcuts() {
         case 'redo': {
           event.preventDefault();
           if (!isEditableMode(useUIStore.getState().appMode)) break;
+          if (action === 'undo' && takeBackStagedPaste()) break;
           const restriction = projectEditRestrictionNow();
           if (restriction !== null) {
             const reason = projectRestrictionReason(restriction, t);

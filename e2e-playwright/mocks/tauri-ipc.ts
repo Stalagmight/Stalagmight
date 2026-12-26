@@ -4932,6 +4932,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const projectBefore = structuredClone(currentProject);
             const joinsBefore = structuredClone(colocatedJoins);
             const commentsBefore = { ...mockStationComments };
+            const namesBefore = { ...mockStationNames };
+            const nameSteps = mockNameUndo.length;
+            let createdShotId: number | undefined;
             // #24: entries accumulate ACROSS sub-commands, in step order and with repeats -
             // each carries the shot count in force at its own step, which is what lets the
             // frontend compose rather than replay. A batch reversing the same line twice
@@ -4956,6 +4959,18 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   shotId: command.shot_id,
                   updates: command.updates,
                 }) as typeof result;
+              } else if (command?.type === 'create_shot') {
+                // A data-table paste past a line's last shot appends the rest.
+                const created = mockHandler('create_shot', {
+                  lineId: command.line_id,
+                  shot: command.shot,
+                  afterShotId: command.after_shot_id ?? null,
+                  beforeShotId: command.before_shot_id ?? null,
+                }) as typeof result & { shot_id?: number };
+                createdShotId = created?.shot_id ?? createdShotId;
+                result = created;
+              } else if (command?.type === 'set_station_name') {
+                result = mockHandler('set_station_name', { stationRef: command.station_ref, name: command.name }) as typeof result;
               } else if (command?.type === 'set_station_comment') {
                 result = mockHandler('set_station_comment', { stationRef: command.station_ref, comment: command.comment }) as typeof result;
               } else if (command?.type === 'untrack_import') {
@@ -5008,14 +5023,18 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   delete mockStationComments[key];
                 }
                 Object.assign(mockStationComments, commentsBefore);
+                for (const key of Object.keys(mockStationNames)) delete mockStationNames[key];
+                Object.assign(mockStationNames, namesBefore);
+                mockNameUndo.length = nameSteps;
                 return result;
               }
             }
             mockCreditBatchStep = null;
             // Shot and comment handlers capture individual snapshots when called
             // directly. A batch has one pre-edit snapshot for the whole range.
-            if (commands.some(c => c.type === 'update_shot' || (c.type === 'set_station_comment' && win.__E2E_MOCK_UNDO_EDITS__))) {
-              structuralUndo.push({ project: projectBefore, joins: joinsBefore, comments: commentsBefore });
+            if (commands.some(c => c.type === 'update_shot' || c.type === 'create_shot' || (c.type === 'set_station_comment' && win.__E2E_MOCK_UNDO_EDITS__))) {
+              structuralUndo.push({ project: projectBefore, joins: joinsBefore, comments: commentsBefore, names: namesBefore });
+              mockNameUndo.length = nameSteps;
             }
             if (creditStep.length > 0) {
               mockCreditUndo.push(creditStep);
@@ -5024,6 +5043,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return {
               success: true,
               line_ids: [],
+              ...(createdShotId !== undefined ? { shot_id: createdShotId } : {}),
               ...(reversedLines.length > 0 ? { reversed_lines: reversedLines } : {}),
             };
           }
@@ -5652,6 +5672,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               if (snapshot.comments) {
                 for (const key of Object.keys(mockStationComments)) delete mockStationComments[key];
                 Object.assign(mockStationComments, snapshot.comments);
+              }
+              if (snapshot.names) {
+                for (const key of Object.keys(mockStationNames)) delete mockStationNames[key];
+                Object.assign(mockStationNames, snapshot.names);
               }
               currentProject = restored.project;
               colocatedJoins = restored.joins;

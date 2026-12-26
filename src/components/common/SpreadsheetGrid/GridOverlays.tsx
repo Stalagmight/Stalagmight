@@ -39,6 +39,10 @@ export interface GridRangeOverlaysProps {
   cutRect: Rect | null;
   fillPreview: Rect | null;
   cellMoveDrop: Rect | null;
+  /** The staged paste's fence sits under this row, over the gutter too. */
+  fenceAfterRow?: number | null;
+  /** Full content width, for the fence. */
+  width?: number;
   /** The rejected-edit flash, as a single-cell rect. */
   invalidRect: Rect | null;
   /** A drag is in progress: the selection rectangle tracks 1:1, no glide. */
@@ -86,6 +90,14 @@ export function GridRangeOverlays(p: GridRangeOverlaysProps) {
       {/* Cut-and-drop move target outline. */}
       {p.cellMoveDrop && (
         <div className="sg-move-target" data-testid="grid-move-target" style={{ ...box(p.cellMoveDrop), zIndex: 5 }} />
+      )}
+
+      {p.fenceAfterRow != null && (
+        <div
+          className="sg-stage-fence"
+          data-testid={`${p.testIdPrefix}-stage-fence`}
+          style={{ top: (p.fenceAfterRow + 1) * ROW_HEIGHT - 1, width: p.width }}
+        />
       )}
 
       {/* Selection rectangle overlay (survives row virtualization). */}

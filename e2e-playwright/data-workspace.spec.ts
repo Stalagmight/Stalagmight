@@ -238,7 +238,8 @@ test.describe('Data workspace', () => {
     await page.getByTestId('data-rowtype-shots').click();
     const first = page.getByTestId(`data-cell-sh-${sump}-2-length`);
     await pasteInto(first, '10\n11');
-    await expect(page.getByTestId('toast')).toContainText('One row falls outside Sump');
+    await expect(page.getByTestId('data-paste-fit')).toHaveText(/Fit Sump \(1\)/);
+    await page.keyboard.press('Escape');
     await expect(first).toHaveText('3.0');
   });
 
@@ -253,8 +254,10 @@ test.describe('Data workspace', () => {
       .getState().project!.lines.map(line => line.shots.map(s => [s.length, s.azimuth_in])));
     const before = await readings();
     const paste = (text: string) => pasteInto(cell(4), text);
+    // Past the line's end it is staged (data-paste-overflow.spec.ts).
     await paste('1.1\n2.2\n3.3\n4.4');
-    await expect(page.getByTestId('toast').getByText(/2 rows fall outside Main/)).toBeVisible();
+    await expect(page.getByTestId('data-paste-bar')).toBeVisible();
+    await page.keyboard.press('Escape');
     expect(await readings()).toEqual(before);
     await paste('3.2\t80\n0\t90');
     await expect(page.getByTestId('toast').getByText(/Length must be greater than 0/)).toBeVisible();

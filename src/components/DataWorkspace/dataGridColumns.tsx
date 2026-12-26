@@ -26,6 +26,10 @@ export interface GridColumnDeps {
   t: TFunction;
   ctx: DataModelCtx;
   view: DataView;
+  /** Hidden columns shown because new shots need them. */
+  stageRevealed?: readonly DataColumnKey[];
+  /** A paste is staged: a click changes nothing. */
+  inert?: boolean;
   onCycleKind: (row: ShotRow, dir: 1 | -1) => void;
   onOpenCredit: (row: DataRow, colKey: DataColumnKey, seed: string) => void;
 }
@@ -34,7 +38,7 @@ function KindCell({ row, deps }: { row: DataRow; deps: GridColumnDeps }) {
   if (row.kind !== 'shot') return null;
   const { ctx, t } = deps;
   const kind = shotKindOf(ctx, row);
-  const readOnly = ctx.editingBlocked;
+  const readOnly = ctx.editingBlocked || !!deps.inert;
   const glyph = kind === 'Jump' ? 'J' : kind === 'Reference' ? 'R' : '';
   return (
     <span
@@ -44,7 +48,7 @@ function KindCell({ row, deps }: { row: DataRow; deps: GridColumnDeps }) {
       tabIndex={readOnly ? undefined : -1}
       aria-label={t(SHOT_KIND_LABEL_KEY[kind])}
       className={`group flex h-full w-full items-center justify-center font-semibold ${SHOT_KIND_CLASS[kind]} ${
-        readOnly ? 'cursor-default opacity-60' : 'cursor-pointer'
+        !readOnly ? 'cursor-pointer' : ctx.editingBlocked ? 'cursor-default opacity-60' : 'cursor-default'
       }`}
       onClick={(e) => {
         e.stopPropagation();
@@ -64,7 +68,8 @@ export function buildGridColumns(defs: readonly DataColumnDef[], deps: GridColum
   const { t, ctx, view } = deps;
   return defs.map((def): GridColumn<DataRow> => {
     const key = def.key;
-    const revealed = view.revealedColumns.has(key);
+    const forStage = !!deps.stageRevealed?.includes(key);
+    const revealed = forStage || view.revealedColumns.has(key);
     const col: GridColumn<DataRow> = {
       key,
       header: t(`dataWorkspace.headers.${key}`),
@@ -75,13 +80,13 @@ export function buildGridColumns(defs: readonly DataColumnDef[], deps: GridColum
       format: (_v, row) => (isEntityRow(row) ? def.text(row, ctx) : ''),
       isApplicable: (row) => isEntityRow(row) && (def.appliesTo === 'both' || def.appliesTo === row.kind),
       sortable: def.sortable,
-      ...(revealed ? { headerClassName: 'dw-header-revealed', headerTitle: t('dataWorkspace.gutter.revealedColumn') } : {}),
+      ...(revealed ? { headerClassName: 'dw-header-revealed', headerTitle: t(forStage ? 'dataWorkspace.staged.revealedColumn' : 'dataWorkspace.gutter.revealedColumn') } : {}),
     };
     if (def.editable) {
       col.editable = true;
       col.isEditable = (row) => isEntityRow(row) && def.lockReason(row, ctx) === null;
       col.kind = def.valueType === 'number' ? (NULLABLE_NUMBERS.has(key) ? 'number-nullable' : 'number') : 'text';
-      col.parse = (raw, row) => (isEntityRow(row) ? coerceCell(key, raw, row, ctx) : undefined);
+      col.parse = (raw, row) => (isEntityRow(row) ? coerceCell(key, raw, ctx) : undefined);
       col.validate = (value, row) => {
         if (!isEntityRow(row)) return null;
         const err = validationError(key, value, row, ctx);

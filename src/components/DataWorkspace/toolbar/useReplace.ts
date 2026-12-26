@@ -81,7 +81,12 @@ export function useReplace(view: DataView, model: DataModel, nav: FindNavigation
   );
 
   const blocked = useCallback(() => {
-    if (!modelRef.current.ctx.editingBlocked && !isEditingBlockedNow()) return false;
+    if (!modelRef.current.ctx.editingBlocked && !isEditingBlockedNow()) {
+      // Written now, it would be the step a later Undo takes the paste for.
+      if (!useDataWorkspaceStore.getState().stagedPaste) return false;
+      toast(t('dataWorkspace.staged.finishFirst'), 'warning');
+      return true;
+    }
     toast(t('dataToolbar.replace.blocked'), 'warning');
     return true;
   }, [t, toast]);
@@ -175,7 +180,7 @@ export function useReplace(view: DataView, model: DataModel, nav: FindNavigation
    *  handles every outcome itself (blocked, locked, invalid, nothing to do). */
   const previewOne = useCallback((): RoundedOnePreview | null => {
     const { ctx, rowByKey, columnByKey } = modelRef.current;
-    if (busy || ctx.editingBlocked || isEditingBlockedNow()) return null;
+    if (busy || ctx.editingBlocked || isEditingBlockedNow() || useDataWorkspaceStore.getState().stagedPaste) return null;
     const m = viewRef.current.matches[useDataWorkspaceStore.getState().currentMatch];
     if (!m || m.lockReason !== null) return null;
     const plan = planReplace([m], { rowByKey, columnByKey }, ctx, spec());
