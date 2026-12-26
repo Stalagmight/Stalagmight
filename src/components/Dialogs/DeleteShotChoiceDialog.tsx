@@ -274,7 +274,7 @@ export default function DeleteShotChoiceDialog() {
         <SplitWeldNotice impact={impact} prefix="If you choose Split Line, " />
 
         <div className="flex justify-end gap-2">
-          <Button onClick={closeDialog} disabled={isLoading} data-testid="delete-shot-choice-cancel">
+          <Button data-autofocus onClick={closeDialog} disabled={isLoading} data-testid="delete-shot-choice-cancel">
             Cancel
           </Button>
           <Button

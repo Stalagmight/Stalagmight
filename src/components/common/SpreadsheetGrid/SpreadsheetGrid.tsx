@@ -141,11 +141,19 @@ export interface SpreadsheetGridProps<Row> {
    *  (including `void`) counts as done. Without that the grid would clear a
    *  selection the user still has rows for, and clear it BEFORE they answer a
    *  confirm about those very rows. */
+  canDeleteRows?: (fromRow: number, toRow: number) => boolean;
   onDeleteRows?: (fromRow: number, toRow: number) => boolean | void;
   /** Called after a paste that couldn't be applied in full: `written` cells were
    *  committed, `clipped` fell past the grid's last row/column, `skipped` landed
    *  on read-only/unparseable cells. Let the host surface a notice. */
   onPasteReport?: (info: { written: number; clipped: number; skipped: number }) => void;
+  /** Stored records can require atomic, group-bounded paste and forbid visual blanks. */
+  recordPolicy?: {
+    group: (row: Row) => number;
+    overflow: (row: Row, count: number) => void;
+    invalid: (row: Row, column: string, reason: string | null, locked: boolean) => void;
+    required: () => void;
+  };
   /** A key meant to edit a cell the grid will not write (typing, F2, a
    *  double-click, Delete) - for a host whose whole grid is read-only to say
    *  why instead of swallowing the key. */
@@ -287,8 +295,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     onMoveRows,
     onInsertRows, pasteGrowsRows,
     trailingPlaceholderRows = 0,
-    onDeleteRows,
-    onPasteReport, onLockedEdit,
+    onDeleteRows, canDeleteRows,
+    recordPolicy, onPasteReport, onLockedEdit,
     onRowHover,
     selectedRow,
     hoveredRow,
@@ -532,9 +540,10 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   );
   const markMissing = useCallback(
     (keys: string[]) => {
+      if (recordPolicy) return recordPolicy.required();
       if (keys.length) setMissingCells((prev) => new Set([...prev, ...keys]));
     },
-    [],
+    [recordPolicy],
   );
 
   const columnByKey = useMemo(() => new Map(columns.map((c) => [c.key, c])), [columns]);
@@ -783,6 +792,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         ? cur.draft.trim() !== ''
         : !!(row !== undefined && col.validate?.(value, row)));
       if (rejected) {
+        if (row !== undefined && col) recordPolicy?.invalid(row, col.key, col.validate?.(value, row) ?? null, false);
         flashInvalid({ row: cur.row, colKey: cur.colKey });
         if (refocus) return false;
         setEditing(null);
@@ -823,7 +833,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       }
       return true;
     },
-    [editing, colIndexOf, colAt, parseForColumn, rows, flashInvalid, onEdit, onClearMissing, rowCount, colCount, moveFocusTo, missKey, markMissing, missingCells],
+    [recordPolicy, editing, colIndexOf, colAt, parseForColumn, rows, flashInvalid, onEdit, onClearMissing, rowCount, colCount, moveFocusTo, missKey, markMissing, missingCells],
   );
 
   // Refocusing the scroller (from commitEdit or cancelEdit) blurs the still-
@@ -980,10 +990,20 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         }
         return false;
       };
-      const { targets, clipped } = placePaste(clip, rect, rowCount, colCount, !!pasteGrowsRows, internal ? undefined : rowTakes);
+      const { targets, clipped, clippedRows } = placePaste(clip, rect, rowCount, colCount, !!pasteGrowsRows, internal ? undefined : rowTakes);
       const ch = clip.length;
       const cw = clip.reduce((m, r) => Math.max(m, r.length), 0);
       const single = ch === 1 && cw === 1;
+      const start = rows[rect.r0];
+      if (recordPolicy && start !== undefined) {
+        const group = recordPolicy.group(start);
+        const outside = new Set<number>();
+        for (const { row } of targets) {
+          if (recordPolicy.group(rows[row]!) !== group) outside.add(row);
+        }
+        const overflow = outside.size + clippedRows;
+        if (overflow || clipped) return recordPolicy.overflow(start, overflow);
+      }
       const edits: CellEdit[] = [];
       // Stash cells (by stash-relative coords) whose value actually produced a
       // destination edit. A cut may only clear sources that LANDED somewhere -
@@ -992,7 +1012,11 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       const landed = new Set<string>();
       for (const t of targets) {
         const col = colAt(t.colIdx);
-        if (!col || !cellEditable(t.row, col)) continue;
+        if (!col) continue;
+        if (!cellEditable(t.row, col)) {
+          if (recordPolicy && t.raw.trim()) return recordPolicy.invalid(rows[t.row]!, col.key, null, true);
+          continue;
+        }
         let value: unknown;
         let stashCell: string | null = null;
         if (internal) {
@@ -1002,7 +1026,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
           if (srcKey === undefined) {
             value = coerce(col, t.raw, t.row);
           } else if (internal.values[si]?.[sj] === NOT_APPLICABLE) {
-            value = undefined; // an N/A source has nothing to move: skip
+            continue; // an N/A source has nothing to move
           } else {
             value = transferValue(internal.values[si]?.[sj], srcKey, col, t.row);
             stashCell = `${si}:${sj}`;
@@ -1013,6 +1037,10 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         if (value !== undefined) {
           edits.push({ row: t.row, colKey: col.key, value });
           if (stashCell !== null) landed.add(stashCell);
+        } else if (recordPolicy) {
+          const row = rows[t.row]!;
+          const reason = col.validate?.(parseForColumn(col, t.raw, t.row), row);
+          return recordPolicy.invalid(row, col.key, reason ?? null, false);
         }
       }
       const written = edits.length;
@@ -1068,7 +1096,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         onPasteReport?.({ written, clipped, skipped: targets.length - written });
       }
     },
-    [rect, rowCount, colCount, colAt, cellApplicable, cellEditable, coerce, transferValue, parseForColumn, cutRect, applyEdits, onPasteReport, markMissing, missKey, onClearMissing, pasteGrowsRows],
+    [recordPolicy, rows, rect, rowCount, colCount, colAt, cellApplicable, cellEditable, coerce, transferValue, parseForColumn, cutRect, applyEdits, onPasteReport, markMissing, missKey, onClearMissing, pasteGrowsRows],
   );
 
   // Context-menu paste: a synthetic (untrusted) `paste` event can't carry
@@ -1206,7 +1234,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       rect, colAt, cellEditable, parseForColumn, missKey, missingCells,
       valueAt: (r, col) => { const data = rows[r]; return data === undefined ? undefined : col.getValue(data, r); },
     });
-    if (missing.length || restored.length) {
+    if (recordPolicy && missing.length) recordPolicy.required();
+    else if (missing.length || restored.length) {
       setMissingCells((prev) => {
         const next = new Set(prev);
         for (const k of missing) next.add(k);
@@ -1216,7 +1245,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     }
     if (onClearMissing) for (const c of cleared) onClearMissing(c.row, c.colKey);
     applyEdits(edits);
-  }, [rect, colAt, cellEditable, parseForColumn, rows, applyEdits, missKey, missingCells, onClearMissing]);
+  }, [recordPolicy, rect, colAt, cellEditable, parseForColumn, rows, applyEdits, missKey, missingCells, onClearMissing]);
 
   // --- Keyboard -------------------------------------------------------------
   // Tab order: writable columns, minus the cells that don't apply to their row.
@@ -2364,7 +2393,9 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
           onClear={doClear}
           onFillDown={() => doFill(true)}
           {...(onInsertRows ? { onInsertRows } : {})}
-          {...(onDeleteRows ? { onDeleteRows: deleteRowsCollapsing } : {})}
+          deleteKeyRemovesRows={!!onDeleteRows && ctxFullRows && rowSelectIntent.current}
+          {...(onDeleteRows && (canDeleteRows?.(rect.r0, ctxLastRow) ?? true)
+            ? { onDeleteRows: deleteRowsCollapsing } : {})}
           extraItems={ctxExtraItems}
           onClose={() => setCtxMenu(null)}
         />

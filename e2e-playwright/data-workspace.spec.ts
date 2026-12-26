@@ -21,7 +21,7 @@ type Stores = {
   __E2E_TEST__: {
     projectStore: {
       getState: () => {
-        project: { lines: Array<{ id: number; shots: Array<{ id: number; length: number }> }> } | null;
+        project: { lines: Array<{ id: number; shots: Array<{ id: number; length: number; azimuth_in: number }> }> } | null;
         stations: Array<{ station_ref: StationRef; comment?: string }>;
         mergeStations: (a: StationRef, b: StationRef) => Promise<unknown>;
         createLoopClosure: (a: StationRef, b: StationRef, strategy: string) => Promise<unknown>;
@@ -197,6 +197,60 @@ test.describe('Data workspace', () => {
     await expect(corner).toBeVisible();
     await expect(corner).toContainText('Main');
     await expect(corner).toContainText(`#${main}`);
+  });
+
+  test('gutter Delete offers shot removal and Enter defaults to Cancel', async ({ page }) => {
+    const [main] = await seed(page);
+    await enterData(page);
+    const row = page.getByTestId(`data-row-sh-${main}-3`);
+    await row.click({ button: 'right' });
+    await expect(page.getByTestId('data-grid-context-delete-rows')).toContainText('Del');
+    await expect(page.getByTestId('data-grid-context-clear')).not.toContainText('Del');
+    await page.keyboard.press('Escape');
+    await row.click();
+    await page.keyboard.press('Delete');
+    await expect(page.getByTestId('delete-shot-choice-cancel')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('delete-shot-choice-dialog')).toBeHidden();
+    await expect(row).toBeVisible();
+  });
+
+  test('paste stays within one line and rejects a bad measurement before writing', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as Record<string, unknown>).__E2E_MOCK_UNDO_EDITS__ = true;
+    });
+    const [main] = await seed(page);
+    await enterData(page);
+    const cell = (shot: number) => page.getByTestId(`data-cell-sh-${main}-${shot}-length`);
+    const readings = () => page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.projectStore
+      .getState().project!.lines.map(line => line.shots.map(s => [s.length, s.azimuth_in])));
+    const before = await readings();
+    const paste = async (text: string) => {
+      await cell(4).click();
+      await cell(4).evaluate((el, data) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', data);
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+      }, text);
+    };
+    await paste('1.1\n2.2\n3.3\n4.4');
+    await expect(page.getByTestId('toast').getByText(/2 rows fall outside Main/)).toBeVisible();
+    expect(await readings()).toEqual(before);
+    await paste('3.2\t80\n0\t90');
+    await expect(page.getByTestId('toast').getByText(/Length must be greater than 0/)).toBeVisible();
+    expect(await readings()).toEqual(before);
+    await expect(cell(4)).toHaveText('7.0');
+    await paste('11\n12');
+    await expect(cell(4)).toHaveText('11.0');
+    await expect(cell(5)).toHaveText('12.0');
+    await cell(5).click();
+    await page.keyboard.press('Delete');
+    await expect(page.getByTestId('toast').getByText(/Required readings cannot be cleared/)).toBeVisible();
+    await expect(cell(5)).toHaveText('12.0');
+    expect((await readings())[0]!.slice(-2)).toEqual([[11, 180], [12, 250]]);
+    await page.keyboard.press('Control+z');
+    await expect.poll(readings).toEqual(before);
+    await expect(cell(5)).toHaveText('9.0');
   });
 
   test('edits a shot length and a station comment, and undoes both', async ({ page }) => {

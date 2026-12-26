@@ -2310,6 +2310,13 @@
     }
   },
   "dataWorkspace": {
+    "overflow_one": "Nothing pasted. One row falls outside {{line}}. Paste one line at a time.",
+    "overflow_other": "Nothing pasted. {{count}} rows fall outside {{line}}. Paste one line at a time.",
+    "tooWide": "Nothing pasted. The selection extends past the last column.",
+    "required": "Required readings cannot be cleared. Only optional fields can be cleared.",
+    "rejected": "No changes made. {{row}}, {{column}}: {{reason}}",
+    "lockedTarget": "This cell is read-only or does not apply to this row.",
+    "invalidValue": "Enter a valid value.",
     "section": {
       "assign": "Assign section",
       "unassigned": "Unassigned",

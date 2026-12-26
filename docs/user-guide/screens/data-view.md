@@ -18,7 +18,11 @@ For an existing line, use **Open in Survey** to add shots or change connections.
 
 To remove a shot, select its row label and press **Delete**. Review the
 confirmation before committing. Removing the only shot removes the line.
-Selecting a cell and pressing **Delete** clears its value where allowed.
+Press **Delete** on a cell to clear an optional field. Required readings stay visible.
+
+Paste one line at a time. When pasting lengths, the table skips station rows.
+If the paste would extend beyond the line or a reading is invalid, nothing
+is pasted. Correct the source values and paste again.
 Small positive lengths that would round to zero show extra digits.
 
 Station names must contain text. For a station shown from another line or a

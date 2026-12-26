@@ -1,4 +1,5 @@
 import { getDeleteShotDialog } from '../../utils/contextMenuHelpers';
+import { rowIdLabel } from './model/rowIds';
 import { lineLabelOf } from './model/ctx';
 /**
  * The Data workspace's SpreadsheetGrid, wired: column defs -> grid columns,
@@ -444,6 +445,25 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     [onSelectionSummary, view.rows, model.columnByKey, ctx],
   );
 
+  const recordPolicy = useMemo(() => {
+    const warn = (message: string) => useUIStore.getState().showToast(message, 'data-record-warning', 'warning');
+    return {
+      group: (row: DataRow) => row.lineId,
+      overflow: (row: DataRow, count: number) => warn(t(count ? 'dataWorkspace.overflow' : 'dataWorkspace.tooWide', {
+        line: lineLabelOf(ctx, row.lineId), count,
+      })),
+      required: () => warn(t('dataWorkspace.required')),
+      invalid: (row: DataRow, key: string, reason: string | null, locked: boolean) => {
+        const line = lineLabelOf(ctx, row.lineId);
+        warn(t('dataWorkspace.rejected', {
+          row: isEntityRow(row) ? `${line} ${rowIdLabel(row)}` : line,
+          column: t(`dataWorkspace.headers.${key}`),
+          reason: reason ?? t(locked ? 'dataWorkspace.lockedTarget' : 'dataWorkspace.invalidValue'),
+        }));
+      },
+    };
+  }, [ctx, t]);
+
   return (
     <div ref={containerRef} className="h-full w-full" onKeyDownCapture={editing.onKeyDownCapture}>
       {editing.creditEditor}
@@ -456,6 +476,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         testIdPrefix={DATA_GRID_PREFIX}
         locale={ctx.locale}
         height={height}
+        canDeleteRows={(from, to) => !ctx.editingBlocked && from === to && view.rows[from]?.kind === 'shot'}
         onDeleteRows={(from, to) => {
           if (ctx.editingBlocked) return false;
           const row = view.rows[from];
@@ -475,6 +496,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         }}
         onEdit={editing.onEdit}
         onBatchEdit={editing.onBatchEdit}
+        recordPolicy={recordPolicy}
         onPasteReport={editing.onPasteReport}
         onActiveCellChange={onActiveCellChange}
         onRowHover={onRowHover}

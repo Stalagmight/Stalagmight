@@ -188,10 +188,10 @@ export function placePaste(
    *  clipped either way - the column set is fixed. */
   growRows = false,
   rowTakes?: (row: number, c0: number, c1: number) => boolean,
-): { targets: PasteTarget[]; clipped: number } {
+): { targets: PasteTarget[]; clipped: number; clippedRows: number } {
   const ch = clip.length;
   const cw = clip.reduce((m, r) => Math.max(m, r.length), 0);
-  if (ch === 0 || cw === 0) return { targets: [], clipped: 0 };
+  if (ch === 0 || cw === 0) return { targets: [], clipped: 0, clippedRows: 0 };
 
   const takes = (r: number, c1: number): boolean =>
     !rowTakes || r >= rowCount || rowTakes(r, rect.c0, Math.min(c1, colCount - 1));
@@ -240,7 +240,7 @@ export function placePaste(
       targets.push({ row: r, colIdx: c, raw });
     }
   }
-  return { targets, clipped };
+  return { targets, clipped, clippedRows: single || tiles ? 0 : ch - lines.length };
 }
 
 /**

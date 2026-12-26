@@ -29,6 +29,7 @@ export interface GridContextMenuProps {
   onClear: () => void;
   onFillDown: () => void;
   onInsertRows?: (beforeIndex: number, count: number) => void;
+  deleteKeyRemovesRows?: boolean;
   onDeleteRows?: (fromRow: number, toRow: number) => boolean | void;
   /** Host entries appended after the built-in ones. */
   extraItems: GridExtraMenuItem[];
@@ -52,6 +53,7 @@ export function GridContextMenu({
   onFillDown,
   onInsertRows,
   onDeleteRows,
+  deleteKeyRemovesRows,
   extraItems,
   onClose,
   menuRef,
@@ -112,12 +114,13 @@ export function GridContextMenu({
           onClick={act(() => onDeleteRows(fromRow, toRow))}
         >
           {labels.deleteRows(rowsLabel)}
+          {deleteKeyRemovesRows && <span className="sg-shortcut">{labels.shortcutClear}</span>}
         </button>
       )}
       <div className="sg-context-sep" />
       <button type="button" data-testid={`${testIdPrefix}-context-clear`} onClick={act(onClear)}>
         {labels.clear(shapeSuffix)}
-        <span className="sg-shortcut">{labels.shortcutClear}</span>
+        {!deleteKeyRemovesRows && <span className="sg-shortcut">{labels.shortcutClear}</span>}
       </button>
       <button
         type="button"
