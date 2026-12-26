@@ -145,7 +145,8 @@ They compose three terms:
 
 `notifyIfFileReadOnly()` (the same module) is how a frontend-side refusal
 says why when the file term blocks: the `READ_ONLY_FILE` notice, not stacked
-while it is on screen (the Delete key, the data table's `onLockedEdit`); the
+while it is on screen (the Delete key, `onLockedEdit` of the data table and the
+Data workspace, where a frozen reading says it is locked too); the
 other terms have their badge or banner and stay silent there.
 
 `useEditingBlockedReason()` / `editingBlockedReasonNow()` say which term

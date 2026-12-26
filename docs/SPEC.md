@@ -2309,6 +2309,15 @@ had) reads `Detach line "North Passage" from Main Line / 3`, and on a hub
 4. Map updates in real-time
 5. Auto-saved
 
+A saved shot always has a length, an azimuth and two depths, and a station a
+name, so no table (Survey's data table, the Data workspace) ever shows one of
+them empty (#918). Delete on such a cell opens its editor to replace the value:
+red, with the old value as a hint, and Escape, Enter, an arrow key or Undo keeps
+it. Undo resolves an open cell editor before it touches the history. Delete on
+several cells, and the row menu's Clear entry, clear the optional fields in one
+undo step and name the readings they keep; the shot kind is left alone, since
+"Normal" is a kind and not an empty value.
+
 A comment of several lines (typed so, imported, or the two comments Combine
 Lines' "Both" joins) shows its lines separated by " / " in its one-line cell
 ("T-junction, line arrow points out / Silt bank, low visibility"); hovering

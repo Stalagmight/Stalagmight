@@ -14,10 +14,13 @@ It backs the survey data table (`DataTable.tsx`), the raw table view
 Module map: `SpreadsheetGrid.tsx` (state, keyboard, clipboard, drags),
 `GridRow.tsx` (memoized row / group band), `GridHeaderRow.tsx` (+ the
 `headerCorner` content) + `GridSortButton.tsx`, `GridOverlays.tsx` (selection,
-marquees, editor, drop lines), `GridSpanLayer.tsx` (`spanCells`),
+marquees, flashes, drop lines), `GridCellEditor.tsx` (the in-place editor and
+the note under it), `GridSpanLayer.tsx` (`spanCells`),
 `GridContextMenu.tsx`, `useGridScrollRequests.ts` (`selectedRow` /
-`scrollTo`), `useFirstVisibleRow.ts` (the corner's scroll index), and the pure
-helpers `gridGeometry`, `gridClipboard`, `gridClear`, `gridApplicable`,
+`scrollTo`), `useFirstVisibleRow.ts` (the corner's scroll index),
+`openCellEdit.ts` (the open editor, for the history buttons), and the pure
+helpers `gridGeometry`, `gridClipboard`, `gridClear` (what a clear does, and the
+menu entry that says it), `gridDraft` (what a draft means), `gridApplicable`,
 `gridMarks`, `gridAutoFit`, `gridActivate`, `gridColumnMove` (header
 drag-to-reorder + `constrainColumnOrder`).
 
@@ -40,8 +43,8 @@ drag-to-reorder + `constrainColumnOrder`).
 - **Fill** down (Ctrl/Cmd+D), right (Ctrl/Cmd+R), and via the drag fill-handle -
   copy-fill only (the selection block is tiled across the extension; no numeric
   auto-series, deliberate for survey data).
-- **Delete/Backspace** clears the selection (never writes 0 into a required
-  numeric column).
+- **Delete/Backspace** clears the selection. A required cell is never blanked:
+  see "Required cells" below.
 - **Column hiding** (controlled `hiddenColumns`, read-only to the grid - hosts
   own the Columns menu) and **reordering** (controlled `columnOrder`, header
   drag).
@@ -84,6 +87,48 @@ Survey-specific behaviour plugs in through `GridColumn`, keeping the grid generi
   return `undefined` to **skip** a write.
 - `format(value, row)` / `render(row, i)` - display + clipboard text, and rich
   cells (badges, dropdowns, icons).
+
+## Required cells
+
+A column is **required** when it has no value for an empty cell: its `parse('')`
+returns `undefined`, as the default parser of `kind: 'number'` does. What an
+empty cell can mean then depends on the row:
+
+- **Stored rows** (the default) hold a reading there, so the grid never draws
+  the cell empty while the record keeps its value: the user could not tell, the
+  totals would still count it, and Undo would step past it to an older edit
+  (#918). There is no "cleared" state to keep or to undo.
+  - **Delete / Backspace on one such cell** (and the menu's **Replace ...**)
+    opens the editor empty, the stored value as its placeholder. The editor is
+    red (`sg-editor-issue`) and a note under it says what the keys do
+    (`${prefix}-cell-editor-note`). A typed value commits through `onEdit` like
+    any other. Enter, Tab, Escape, an arrow key or a click elsewhere on the
+    empty editor keep the reading. So does emptying an editor opened any other
+    way.
+  - **Ctrl/Cmd+Z** in that editor takes back the typing, then closes it, and goes
+    no further, held down or not. The toolbar's Undo / Redo close an open editor
+    of any kind instead of stepping the history (`cancelOpenCellEdit`).
+  - **A clear of several cells** clears the optional ones in one batch and
+    leaves the required ones, which flash; `onRequiredKept` tells the host to
+    say so. The menu entry names both beforehand (`clearMenuEntry`), and is off
+    when nothing would change. A `keepInRangeClear` column (the shot kind, whose
+    '' parses to "Normal") is left alone too, unless it is all that is selected.
+  - **Cut and drag-move** copy the value: the source keeps it, reported the same
+    way.
+  - A stored row that has **no value** for a required cell is drawn
+    `sg-cell-missing`.
+- **Draft rows** are no record yet, so their field can go: the grid calls
+  `onClearMissing` and the host drops it. Every row is a draft when the host
+  passes `onClearMissing` alone; one that mixes both says which with
+  `isDraftRow` (Survey's table: saved shots and draft rows). Which blank cells of
+  a draft are red is the host's call (`cellClassName`).
+
+A draft text the cell cannot hold (`parse` gives `undefined`, or `validate` an
+error) keeps the editor open on Enter / Tab, red until it is fixed, with the
+reason in the note. On blur it is dropped.
+
+`fieldName` and `unitSuffix` word the notes ("Length is required ... keeps
+7.9 m"); without them the header stands in.
 
 ## Mixed-row / workspace props (exact semantics)
 
@@ -224,7 +269,8 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
 ### Cell class contract
 
 State colours are `background-color` only (never the `background` shorthand,
-which would wipe the layers): `sg-cell-locked`, `sg-cell-missing`, and the row classes `sg-row-frozen`, `sg-row-hover`,
+which would wipe the layers): `sg-cell-locked`, `sg-cell-missing` (red: a
+required cell without a value; the open editor's `sg-editor-issue` matches it), and the row classes `sg-row-frozen`, `sg-row-hover`,
 `sg-row-draft`. Overlays are `background-image` layers driven by variables,
 bottom to top: `--sg-l-tint` (row tint), `--sg-l-match` (`sg-cell-match`), and
 `--sg-l-sel` (`sg-cell-sel`, every selected cell but the active one). `<mark>`
@@ -285,8 +331,11 @@ Component tests (jsdom, `@tanstack/react-virtual` mocked to render every row):
   the move-drag threshold.
 - `__tests__/spreadsheetGridWorkspaceProps.test.tsx` - `headerCorner`,
   `spanCells`, `groupContentStart: 'gutter'`, `constrainColumnOrder`.
+- `__tests__/spreadsheetGridRequired.test.tsx` - required cells: the replacement
+  editor, its keys, undo, refused drafts, range clears, cut, draft rows.
 - the other `spreadsheetGrid*.test.tsx` files - commit, open-editor, delete
   rows, long press, column widths, test ids.
 
 Playwright covers the grid through its hosts (`grid-editing.spec.ts`,
+`required-readings.spec.ts`,
 `draft-row.spec.ts`, `column-prefs.spec.ts`, ...).
