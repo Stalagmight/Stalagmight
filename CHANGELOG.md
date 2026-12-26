@@ -42,6 +42,7 @@ Update this file every time a new version is tagged.
 
 ### Fixed
 
+- **The Sections panel stays on the line you just selected** - when the Data table scrolled under a mouse pointer at rest, as when moving through it with the arrow keys, the panel could jump to the line that slid under the pointer
 - **Dropping a new line on open map space is one step to undo** - it took two, the first of which left the line at the origin
 - **The placement banner says what Escape does** - for a line you typed in it promised "more placement options"; it goes back to the form with your shots kept, and now says so. On a snap it names the station you are about to join
 - **Opening an older project says when it changed your survey, and marks the project as modified** - a merge between two pieces that each have their own zero datum, but whose stations no longer meet, opens as a loop closure, so neither piece moves off its GPS position. That happened without a word, and the next unrelated save made it permanent. Now a notice names the two stations and how far apart they are, the status bar says "Unsaved changes", and closing asks, until you save. Auto-save waits for your first edit, so looking at an old file does not convert it. The same goes for a line the open moved back to the station it is connected to, and for a loop closure it turned into a merge. Adding such a file to another project lists the change in the import summary ([#783](https://github.com/Stalagmight/Stalagmight/issues/783))

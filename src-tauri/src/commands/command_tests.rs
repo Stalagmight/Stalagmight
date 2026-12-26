@@ -170,6 +170,7 @@ fn create_line_with_shots(app: &tauri::App<MockRuntime>, shots: Vec<ShotData>) -
         Some(SurveyDirection::In),
         shots,
         None,
+        None,
     );
     assert_success(&result);
     result.line_id.expect("line id")
@@ -4173,6 +4174,7 @@ fn test_create_line_fails_without_project() {
         None,
         vec![shot_data(1.0)],
         None,
+        None,
     );
     assert_failure_contains(&result, "No project open");
 }
@@ -4197,6 +4199,7 @@ fn test_create_line_defaults_direction() {
         "#4ecdc4".to_string(),
         None,
         vec![shot_data(1.0)],
+        None,
         None,
     );
     assert_success(&result);
@@ -4356,6 +4359,7 @@ fn test_create_line_with_validation_warnings() {
         "#4ecdc4".to_string(),
         None,
         vec![shot_data(0.05)],
+        None,
         None,
     );
     assert!(result.success);
@@ -6785,6 +6789,7 @@ fn test_create_line_with_date_roundtrip() {
         "#4ecdc4".to_string(),
         Some(SurveyDirection::Out),
         vec![shot_data(1.0)],
+        None,
         None,
     );
     assert_success(&result);

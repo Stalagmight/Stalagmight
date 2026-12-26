@@ -56,6 +56,40 @@ async function start(page: Page, lines: LineSeed[] = []): Promise<void> {
   });
 }
 
+/** `count` lines in one refresh: a create command each takes most of the
+ *  test's time. Clones of the one line there is, with ids the mock's own
+ *  counter does not reach. */
+async function cloneLines(page: Page, count: number): Promise<void> {
+  await page.evaluate(async (n) => {
+    type Line = { id: number; name: string; shots: Array<{ id: number; uuid: string }> };
+    const w = window as unknown as {
+      __E2E_MOCKS__: { setCurrentProject: (project: unknown) => void };
+      __E2E_TEST__: {
+        projectStore: {
+          getState: () => { project: { lines: Line[] }; refreshProjectState: () => Promise<void> };
+          setState: (partial: unknown) => void;
+        };
+      };
+    };
+    const store = w.__E2E_TEST__.projectStore;
+    const project = store.getState().project;
+    const first = project.lines[0]!;
+    const lines = Array.from({ length: n }, (_, i) => {
+      const id = i === 0 ? first.id : 1000 + i;
+      return {
+        ...first,
+        id,
+        name: `Traverse ${String(i + 1).padStart(2, '0')}`,
+        shots: first.shots.map((s, k) => ({ ...s, id: i === 0 ? s.id : id * 100 + k, uuid: `${s.uuid}-${id}` })),
+      };
+    });
+    const next = { ...project, lines };
+    w.__E2E_MOCKS__.setCurrentProject(next);
+    store.setState({ project: next });
+    await store.getState().refreshProjectState();
+  }, count);
+}
+
 const enterData = (page: Page) => page.getByTestId('mode-data').click();
 const appMode = (page: Page) => page.evaluate(() => (window as unknown as E2E).__E2E_TEST__.uiStore.getState().appMode);
 const createCalls = (page: Page) => page.evaluate(() => (window as unknown as E2E).__MOCK_CREATE_LINE_CALLS__ ?? []);
@@ -132,7 +166,8 @@ test.describe('Adding a line from Data', () => {
   });
 
   test('a 51st line joins the station typed, with the keyboard only', async ({ page }) => {
-    await start(page, Array.from({ length: 50 }, (_, i) => lineSeed(`Traverse ${String(i + 1).padStart(2, '0')}`)));
+    await start(page, [lineSeed('Traverse 01')]);
+    await cloneLines(page, 50);
     const target = (await lineId(page, 'Traverse 23'))!;
     await enterData(page);
     await page.getByTestId('data-add-line').click();

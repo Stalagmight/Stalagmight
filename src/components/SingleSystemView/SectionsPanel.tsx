@@ -366,6 +366,22 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   // not set the hover, so `lastHoveredIdRef` is null) we remember the scroll
   // position before the first auto-scroll and restore it once nothing is hovered
   // anywhere, so skimming other surfaces doesn't permanently move the list.
+  //
+  // Only a pointer that has moved since the last selection is skimming. One at
+  // rest is "over" whatever slides under it (a dialog closes over the Data
+  // table, the arrow keys scroll it), and following that would take the line
+  // just selected out of view again (#920).
+  const pointerMovedRef = useRef(true);
+  useEffect(() => {
+    let last: { x: number; y: number } | null = null;
+    const onMove = (e: PointerEvent) => {
+      if (last && last.x === e.clientX && last.y === e.clientY) return;
+      last = { x: e.clientX, y: e.clientY };
+      pointerMovedRef.current = true;
+    };
+    window.addEventListener('pointermove', onMove, { capture: true, passive: true });
+    return () => window.removeEventListener('pointermove', onMove, { capture: true });
+  }, []);
   useEffect(() => {
     const container = listContainerRef.current;
     if (effectiveHoveredLineId === null) {
@@ -386,6 +402,7 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     // line many times in quick succession; only scroll once it settles.
     hoverScrollTimerRef.current = setTimeout(() => {
       hoverScrollTimerRef.current = null;
+      if (isExternalHover && !pointerMovedRef.current) return;
       // Skip while a DATA-TABLE dropdown is open (e.g. the line picker, whose
       // own option hovers drive this scroll): the move is invisible behind the
       // dropdown and the resulting scroll event would trip its outside-scroll
@@ -462,6 +479,7 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     // the list was before the hover.
     if (selectionEvent) {
       preHoverScrollTopRef.current = null;
+      pointerMovedRef.current = false;
     }
   }, [selection, selectedLineId, tree, rows, rowVirtualizer, projectKey, setSectionCollapsed]);
 
