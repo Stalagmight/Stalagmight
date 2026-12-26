@@ -27,7 +27,7 @@ import type { DataEntityRow, DataModelCtx, DataRow, ShotRow } from './types';
 import type { RailCell } from './model/links';
 import { linkedRowKeys, stationLinks } from './model/links';
 import { labelsOf, rowName, rowStationId, stationIdText } from './model/rowNames';
-import { splitForEllipsis } from './model/elideMiddle';
+import { graphemes, splitForEllipsis } from './model/elideMiddle';
 import { DataRail, GUTTER_STRIPE, RAIL_LANE, RAIL_WIDTH } from './DataRail';
 import { DataHoverCard } from './DataHoverCard';
 import { GutterLinks, matchClass } from './StationLinkChips';
@@ -153,8 +153,10 @@ function RowName({ row, ctx, marks }: { row: DataEntityRow; ctx: DataModelCtx; m
  *  ("... Passage A", "... Passage B"), so it is their middle that gives way. */
 function LinePrefix({ name }: { name: string }) {
   const { head, tail } = splitForEllipsis(name);
+  // Never less than a few letters, the kept end and the colon: a bare ":" says nothing.
+  const minWidth = `${Math.min(tail ? 2 : 4, graphemes(head).length) + graphemes(tail).length + 1}ch`;
   return (
-    <span className="dw-line-prefix">
+    <span className="dw-line-prefix" style={{ minWidth }}>
       <span className="truncate">{head}</span>
       <span className="shrink-0 whitespace-pre">{`${tail}:`}</span>
     </span>
@@ -243,8 +245,10 @@ function DataRowLabelImpl({ row, ctx, rail, tint, revealed, nav, nameMarks, gutt
       </div>
     );
   }
+  // Sorted rows are a flat list: no rail, and no shots between their stations.
+  const sorted = withLine && !rail;
   const name = (
-    <span className={`dw-row-name flex min-w-0 items-baseline gap-1.5 truncate${row.kind === 'shot' ? ' pl-3' : ''}`} data-testid={`data-row-name-${part}`}>
+    <span className={`dw-row-name flex min-w-0 items-baseline gap-1.5 truncate${row.kind === 'shot' && !sorted ? ' pl-3' : ''}`} data-testid={`data-row-name-${part}`}>
       {withLine && <LinePrefix name={labelsOf(ctx).lineName(row.lineId)} />}
       <RowName row={row} ctx={ctx} marks={nameMarks} />
     </span>
@@ -254,7 +258,7 @@ function DataRowLabelImpl({ row, ctx, rail, tint, revealed, nav, nameMarks, gutt
     <div ref={gutterRef} className="relative flex h-full w-full min-w-0 items-center text-left text-xs">
       {tint && <span className="absolute inset-y-0 left-0 w-[3px]" style={{ backgroundColor: tint }} aria-hidden="true" />}
       {rail && <DataRail cell={rail} />}
-      {withLine && !rail && (
+      {sorted && (
         <span
           className="absolute h-2.5 w-2.5 rounded-full"
           style={{ left: LINE_DOT_LEFT, backgroundColor: ctx.linesById.get(row.lineId)?.color }}

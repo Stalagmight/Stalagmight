@@ -12,7 +12,7 @@ import type { StationRef } from '../../../types/project';
 import type { DataModelCtx, StationRow } from '../types';
 import { displayStationName, formatStationLabel } from '../../../utils/formatters';
 import { tr } from './ctx';
-import { labelsOf } from './rowNames';
+import { labelsOf, stationIdText } from './rowNames';
 import { misclosureText } from './columns';
 import { stationLinks, type ClosureLink } from './links';
 
@@ -83,9 +83,12 @@ export function proseAround(ctx: Pick<DataModelCtx, 't'>, key: string, fallback:
   return at < 0 ? [text, ''] : [text.slice(0, at), text.slice(at + NAME_SLOT.length)];
 }
 
-/** The chip's full text: what the "+N" list shows and what find searches. */
+/** A chip in words, the Station ID it shows included: `Closes to Main Line / 3
+ *  #3 · Δ 0.7 m · 1.2 %`. What the "+N" list shows and what find searches. */
 export function linkItemLabel(item: LinkItem): string {
-  const main = `${item.before}${item.partner?.text ?? ''}${item.after}`;
+  const { partner } = item;
+  const name = partner ? [partner.text, stationIdText(partner.stationId)].filter(Boolean).join(' ') : '';
+  const main = `${item.before}${name}${item.after}`;
   return item.misclosure ? `${main} · ${item.misclosure}` : main;
 }
 

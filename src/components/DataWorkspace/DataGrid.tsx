@@ -127,7 +127,8 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
   const { t } = useTranslation();
   const { ctx } = model;
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const gutterWidth = narrow ? 148 : DATA_GUTTER_WIDTH;
+  // Sorted rows carry their line's name too.
+  const gutterWidth = !narrow ? DATA_GUTTER_WIDTH : view.surveyOrder ? 148 : 196;
   const {
     hiddenColumns,
     columnOrder,

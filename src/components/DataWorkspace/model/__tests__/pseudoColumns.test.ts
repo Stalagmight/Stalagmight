@@ -30,7 +30,7 @@ describe('stationLinkItems', () => {
     expect(text('st:1:0')).toBe('Zero datum');
     expect(text('st:1:2')).toBe('Shared with Branch B');
     expect(text('st:2:0')).toBe('Shared with Main');
-    expect(text('st:1:4')).toBe('Closes to Downstream sump 1A / 3 · Δ 0.70 m · 1.3 %');
+    expect(text('st:1:4')).toBe('Closes to Downstream sump 1A / 3 #33 · Δ 0.70 m · 1.3 %');
     expect(text('st:1:3')).toBe('');
   });
 

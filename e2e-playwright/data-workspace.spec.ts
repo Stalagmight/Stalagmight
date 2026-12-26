@@ -360,8 +360,8 @@ test.describe('Data workspace', () => {
     await page.keyboard.press('Alt+s');
     await expect.poll(() => appMode(page)).toBe('survey');
     const chip = page.getByTestId('back-to-data');
-    // The row ID the gutter shows, with the line for context.
-    await expect(chip).toContainText(`${main}:3 (Main)`);
+    // The row by name, with its line.
+    await expect(chip).toContainText('Main: 2 → 3');
     await chip.click();
     await expect.poll(() => appMode(page)).toBe('data');
     await expect.poll(() => activeRowKey(page)).toMatch(new RegExp(`^sh:${main}:`));

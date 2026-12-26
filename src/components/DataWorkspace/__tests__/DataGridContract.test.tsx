@@ -195,7 +195,7 @@ describe("station link chips span the shot-only columns", () => {
     const linksOf = (part: string) => screen.getByTestId(['data', 'row', 'links', part].join('-'));
     const closure = linksOf('st-1-4');
     expect(closure).toHaveTextContent('1');
-    expect(closure).toHaveAttribute('title', 'Closes to Downstream sump 1A / 3 · Δ 0.7 m · 1.3 %');
+    expect(closure).toHaveAttribute('title', 'Closes to Downstream sump 1A / 3 #33 · Δ 0.7 m · 1.3 %');
     closure.click();
     expect(useDataWorkspaceStore.getState().focusRequest).toMatchObject({ rowKey: 'st:3:3' });
     // A zero datum alone goes nowhere: no button.

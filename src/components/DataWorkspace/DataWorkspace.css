@@ -39,7 +39,7 @@
 .dw-line-prefix {
   display: flex;
   flex: 0 100000 auto;
-  min-width: 0;
+  overflow: hidden;
   font-weight: 400;
   color: var(--cc-text-secondary);
 }
