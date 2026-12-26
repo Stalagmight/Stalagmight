@@ -24,7 +24,7 @@ vi.mock('@tanstack/react-virtual', () => ({
 
 import { SpreadsheetGrid } from '../SpreadsheetGrid';
 import { cancelOpenCellEdit, hasOpenCellEdit } from '../openCellEdit';
-import type { CellEdit, GridColumn, RequiredKept } from '../types';
+import type { CellEdit, GridColumn, KeptCells } from '../types';
 
 interface Row {
   id: number;
@@ -80,7 +80,7 @@ type Props = Partial<Parameters<typeof SpreadsheetGrid<Row>>[0]>;
 function renderGrid(props: Props = {}) {
   const onEdit = vi.fn();
   const onBatchEdit = vi.fn<(edits: CellEdit[]) => void>();
-  const onRequiredKept = vi.fn<(info: RequiredKept) => void>();
+  const onCellsKept = vi.fn<(info: KeptCells) => void>();
   const outer = vi.fn(); // what the app's window-level shortcuts would receive
   const view = render(
     <div onKeyDown={outer}>
@@ -90,13 +90,13 @@ function renderGrid(props: Props = {}) {
         rowKey={(r) => r.id}
         onEdit={onEdit}
         onBatchEdit={onBatchEdit}
-        onRequiredKept={onRequiredKept}
+        onCellsKept={onCellsKept}
         height={200}
         {...props}
       />
     </div>,
   );
-  return { onEdit, onBatchEdit, onRequiredKept, outer, ...view };
+  return { onEdit, onBatchEdit, onCellsKept, outer, ...view };
 }
 
 const cell = (row: number, col: string) => screen.getByTestId(`grid-cell-${row}-${col}`);
@@ -115,7 +115,7 @@ function openReplacement(k = 'Delete') {
 
 describe('Delete on one required cell of a stored row', () => {
   it.each(['Delete', 'Backspace'])('%s opens an empty, red editor that still shows the reading', (k) => {
-    const { onEdit, onBatchEdit, onRequiredKept } = renderGrid();
+    const { onEdit, onBatchEdit, onCellsKept } = renderGrid();
     openReplacement(k);
 
     expect(editor()).toHaveValue('');
@@ -128,7 +128,7 @@ describe('Delete on one required cell of a stored row', () => {
     expect(within(note()!).getAllByText(/Enter|Esc/).map((el) => el.tagName)).toEqual(['KBD', 'KBD']);
     expect(onEdit).not.toHaveBeenCalled();
     expect(onBatchEdit).not.toHaveBeenCalled();
-    expect(onRequiredKept).not.toHaveBeenCalled();
+    expect(onCellsKept).not.toHaveBeenCalled();
   });
 
   it('saves the typed value as one edit and moves down', () => {
@@ -207,12 +207,12 @@ describe('Delete on one required cell of a stored row', () => {
   it('leaves a locked reading alone and names the cell to the host', () => {
     const onLockedEdit = vi.fn();
     const locked = columns.map((c) => (c.key === 'length' ? { ...c, isEditable: () => false } : c));
-    const { onRequiredKept } = renderGrid({ columns: locked, onLockedEdit });
+    const { onCellsKept } = renderGrid({ columns: locked, onLockedEdit });
     openReplacement();
     expect(editor()).toBeNull();
     expect(cell(1, 'length')).toHaveTextContent('7.0');
     expect(onLockedEdit).toHaveBeenCalledWith({ row: 1, colKey: 'length' });
-    expect(onRequiredKept).not.toHaveBeenCalled();
+    expect(onCellsKept).not.toHaveBeenCalled();
   });
 });
 
@@ -296,6 +296,7 @@ describe('a draft the cell cannot hold', () => {
     openReplacement();
     type('0');
     expect(editor()).not.toHaveClass('sg-editor-issue'); // still typing: 0 may become 0.5
+    expect(note()).toHaveTextContent(/^was 7.0 m · Esc keeps 7.0 m$/); // but Enter is not offered
     key({ key: 'Enter' });
     act(() => void vi.advanceTimersByTime(2000));
     expect(screen.queryByTestId('grid-invalid-flash')).toBeNull();
@@ -306,6 +307,15 @@ describe('a draft the cell cannot hold', () => {
     expect(editor()).not.toHaveClass('sg-editor-issue');
     key({ key: 'Enter' });
     expect(onEdit).toHaveBeenCalledWith(1, 'length', 0.5);
+  });
+
+  it('does not end the sentence twice when the reason is a full message', () => {
+    const wordy = columns.map((c) => (c.key === 'length' ? { ...c, validate: () => 'Too long.' } : c));
+    renderGrid({ columns: wordy });
+    openReplacement();
+    type('9');
+    key({ key: 'Enter' });
+    expect(note()).toHaveTextContent('Too long. Esc keeps 7.0 m.');
   });
 
   it('says so for text that is no number, in an ordinary edit too', () => {
@@ -359,7 +369,7 @@ describe('a clear over several cells', () => {
   };
 
   it('clears the optional ones in one batch, keeps the rest, and reports it', () => {
-    const { onBatchEdit, onRequiredKept } = renderGrid();
+    const { onBatchEdit, onCellsKept } = renderGrid();
     selectRow(1);
     key({ key: 'Delete' });
 
@@ -368,12 +378,31 @@ describe('a clear over several cells', () => {
       { row: 1, colKey: 'left', value: null },
       { row: 1, colKey: 'comment', value: null },
     ]);
-    expect(onRequiredKept).toHaveBeenCalledWith({ how: 'clear', cleared: 2, fields: ['Length', 'Depth'] });
+    expect(onCellsKept).toHaveBeenCalledWith({ how: 'clear', cleared: 2, required: ['Length', 'Depth'], passedOver: ['J/R'] });
     expect(editor()).toBeNull();
     expect(cell(1, 'length')).toHaveTextContent('7.0');
     expect(cell(1, 'kind')).toHaveTextContent('Jump');
-    // The two kept readings are neighbours: one flash over both.
-    expect(screen.getAllByTestId('grid-invalid-flash')).toHaveLength(1);
+    // The two kept readings are neighbours: one flash over both, one for J/R.
+    expect(screen.getAllByTestId('grid-invalid-flash')).toHaveLength(2);
+  });
+
+  it('says so when a shot kind is all it passed over', () => {
+    const { onBatchEdit, onCellsKept } = renderGrid({ rows: [rows[0]!, { ...rows[1]!, comment: null }] });
+    select(1, 'kind');
+    fireEvent.mouseDown(cell(1, 'comment'), { shiftKey: true });
+    key({ key: 'Delete' });
+    expect(onBatchEdit).not.toHaveBeenCalled();
+    expect(onCellsKept).toHaveBeenCalledWith({ how: 'clear', cleared: 0, required: [], passedOver: ['J/R'] });
+  });
+
+  it('starts from a locked cell without calling the whole clear refused', () => {
+    const onLockedEdit = vi.fn();
+    const locked = columns.map((c) => (c.key === 'length' ? { ...c, isEditable: () => false } : c));
+    const { onBatchEdit } = renderGrid({ columns: locked, onLockedEdit });
+    selectRow(1);
+    key({ key: 'Delete' });
+    expect(onBatchEdit).toHaveBeenCalledTimes(1);
+    expect(onLockedEdit).not.toHaveBeenCalled();
   });
 
   it('says beforehand in the menu what goes and what stays', () => {
@@ -396,14 +425,14 @@ describe('a clear over several cells', () => {
 
 describe('moving a required reading', () => {
   it('copies it: the source keeps its value and the host is told', () => {
-    const { onBatchEdit, onRequiredKept } = renderGrid();
+    const { onBatchEdit, onCellsKept } = renderGrid();
     select(1, 'length');
     key({ key: 'x', ctrlKey: true });
     select(2, 'length');
     fireEvent.paste(scroller(), { clipboardData: { getData: () => '7.0' } });
 
     expect(onBatchEdit).toHaveBeenCalledWith([{ row: 2, colKey: 'length', value: 7.04 }]);
-    expect(onRequiredKept).toHaveBeenCalledWith({ how: 'move', cleared: 0, fields: ['Length'] });
+    expect(onCellsKept).toHaveBeenCalledWith({ how: 'move', cleared: 0, required: ['Length'], passedOver: [] });
     expect(cell(1, 'length')).toHaveTextContent('7.0');
   });
 });

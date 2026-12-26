@@ -133,11 +133,16 @@ export function editorNote(
     return { tone: 'issue', text: labels.editorRequired(cell.field, value) };
   }
   if (editing.refused && cell.verdict.kind === 'invalid') {
-    return { tone: 'issue', text: labels.editorInvalid(cell.verdict.reason ?? labels.editorUnreadable(cell.numeric), value) };
+    // The host's reasons are messages of their own; some end in a full stop.
+    const reason = (cell.verdict.reason ?? labels.editorUnreadable(cell.numeric)).replace(/\.$/, '');
+    return { tone: 'issue', text: labels.editorInvalid(reason, value) };
   }
   // Only after Delete: the value the user took out of sight is worth repeating.
   // Typing over a cell needs no running commentary.
-  if (editing.replacing && value !== '') return { tone: 'info', text: labels.editorReplaces(value) };
+  if (editing.replacing && value !== '') {
+    // Not red while still typing (0 may become 0.5), but no promise either.
+    return { tone: 'info', text: labels.editorReplaces(value, cell.verdict.kind !== 'invalid') };
+  }
   return null;
 }
 

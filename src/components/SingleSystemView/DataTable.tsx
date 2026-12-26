@@ -17,7 +17,7 @@ import { getDeleteShotDialog, deriveRangeDeleteParams } from '../../utils/contex
 import { getNumberFormatLocale } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useGridLabels } from '../../hooks/useGridLabels';
-import { useRequiredKeptToast } from '../../hooks/useRequiredKeptToast';
+import { useKeptCellsToast } from '../../hooks/useKeptCellsToast';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { useCursorMenuPosition } from '../../hooks/useCursorMenuPosition';
 import { ShotColumnsMenu } from '../common/ShotColumnsMenu';
@@ -1079,7 +1079,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
   );
 
   // Surface partially-applied pastes (only the non-zero parts).
-  const onRequiredKept = useRequiredKeptToast();
+  const onCellsKept = useKeptCellsToast();
   const onShotPasteReport = useCallback(
     ({ written, clipped, skipped }: { written: number; clipped: number; skipped: number }) => {
       const parts: string[] = [];
@@ -1829,7 +1829,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
                 {...(editingBlocked ? {} : { pasteGrowsRows: shotGrowRows })}
                 onClearMissing={onShotClearMissing}
                 isDraftRow={isDraftShot}
-                onRequiredKept={onRequiredKept}
+                onCellsKept={onCellsKept}
                 onActiveCellChange={onShotActiveCellChange}
                 onRowHover={onShotRowHover}
                 onPasteReport={onShotPasteReport}
@@ -1870,7 +1870,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
                 height={gridHeight}
                 onEdit={onStationEdit}
                 onBatchEdit={onStationBatchEdit}
-                onRequiredKept={onRequiredKept}
+                onCellsKept={onCellsKept}
                 allowCellMove={false}
                 onLockedEdit={notifyIfFileReadOnly}
                 onActiveCellChange={onStationActiveCellChange}

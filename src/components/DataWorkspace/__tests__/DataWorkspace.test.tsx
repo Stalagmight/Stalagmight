@@ -752,6 +752,18 @@ describe('DataWorkspace required readings', () => {
     nothingSent();
   });
 
+  it('a row clear on a frozen shot takes its open fields, and never says nothing changed', () => {
+    render(<DataWorkspace />);
+    press('data-cell-sh-3-1-length');
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-3-1-comment'), { shiftKey: true });
+    fireEvent.mouseUp(window);
+    del();
+    expect(actions.executeBatch.mock.calls).toEqual([
+      [[{ type: 'update_shot', line_id: 3, shot_id: 301, updates: { left: null, right: null, down: null } }]],
+    ]);
+    expect(toastText()).toEqual(['Cleared 3 cells. Kept required Length, Azimuth, Depth in, Depth out.']);
+  });
+
   it('a read-only workspace opens nothing, clears nothing and offers no Clear', () => {
     blocked.value = true;
     render(<DataWorkspace />);

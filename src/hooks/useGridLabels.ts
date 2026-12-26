@@ -51,7 +51,7 @@ export function useGridLabels(rowNounKey: RowNounKey): GridLabels {
         value === '' ? t('grid.editor.requiredUnset', { field }) : t('grid.editor.required', { field, value }),
       editorInvalid: (reason, value) =>
         value === '' ? t('grid.editor.invalidUnset', { reason }) : t('grid.editor.invalid', { reason, value }),
-      editorReplaces: (value) => t('grid.editor.replaces', { value }),
+      editorReplaces: (value, ready) => t(ready ? 'grid.editor.replaces' : 'grid.editor.was', { value }),
       editorUnreadable: (numeric) => t(numeric ? 'grid.editor.notANumber' : 'grid.editor.notAValue'),
     }),
     [t, rowNounKey]

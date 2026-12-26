@@ -25,6 +25,9 @@ export interface ClearPlan {
   /** Cells a range clear passes over although they could be cleared
    *  ({@link GridColumn.keepInRangeClear}). */
   passedOver: CellCoord[];
+  /** Optional cells with a value that take no edit (a frozen shot's
+   *  inclination) in a selection where others do. */
+  locked: CellCoord[];
 }
 
 /**
@@ -60,7 +63,7 @@ export interface ClearPlanInput<Row> {
 
 export function planClear<Row>(opts: ClearPlanInput<Row>): ClearPlan {
   const { rect, colAt, cellEditable, cellApplicable, isRequired, parseForColumn, valueAt, isDraft } = opts;
-  const plan: ClearPlan = { edits: [], dropped: [], kept: [], passedOver: [] };
+  const plan: ClearPlan = { edits: [], dropped: [], kept: [], passedOver: [], locked: [] };
   const range = rect.c1 > rect.c0;
   let writable = false;
   for (let r = rect.r0; r <= rect.r1; r++) {
@@ -82,14 +85,15 @@ export function planClear<Row>(opts: ClearPlanInput<Row>): ClearPlan {
       // value (comment -> null, kind -> 'Normal'), so Delete anywhere on a
       // host's trailing blank row - or a column-wide clear that reached it -
       // handed that host an edit and grew the table by one empty row.
-      if (!editable || value === undefined || Object.is(value, current) || (isBlank(value) && isBlank(current))) continue;
-      if (range && col.keepInRangeClear && !isDraft(r)) plan.passedOver.push({ row: r, colKey: col.key });
+      if (value === undefined || Object.is(value, current) || (isBlank(value) && isBlank(current))) continue;
+      if (!editable) plan.locked.push({ row: r, colKey: col.key });
+      else if (range && col.keepInRangeClear && !isDraft(r)) plan.passedOver.push({ row: r, colKey: col.key });
       else plan.edits.push({ row: r, colKey: col.key, value });
     }
   }
-  // Nothing in the range takes an edit (a read-only table): nothing was refused
-  // on account of being required, so there is nothing to report about it.
-  return writable ? plan : { ...plan, kept: [] };
+  // Nothing in the range takes an edit (a read-only table): that is the one
+  // reason for all of it, and the host has its own way to say so.
+  return writable ? plan : { ...plan, kept: [], locked: [] };
 }
 
 /** The columns of `cells` in display order, by the name `nameOf` gives them. */
@@ -128,7 +132,7 @@ export function clearMenuEntry<Row>(
   suffix: string,
   labels: GridLabels,
 ): ClearMenuEntry {
-  const stays = columnNames([...plan.kept, ...plan.passedOver], columns, fieldNameOf);
+  const stays = columnNames([...plan.kept, ...plan.passedOver, ...plan.locked], columns, fieldNameOf);
   const count = plan.edits.length + plan.dropped.length;
   if (rect.r0 === rect.r1 && rect.c0 === rect.c1 && plan.kept.length === 1) {
     return { label: labels.replaceValue(stays[0] ?? ''), disabled: false };

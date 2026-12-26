@@ -107,13 +107,15 @@ in a paste). What an empty cell can mean then depends on the row:
     empty editor keep the reading. So does emptying an editor opened any other
     way.
   - **Ctrl/Cmd+Z** in that editor takes back the typing, then closes it, and goes
-    no further, held down or not. The toolbar's Undo / Redo close an open editor
-    of any kind instead of stepping the history (`cancelOpenCellEdit`).
+    no further, held down or not. The toolbar's Undo closes an open editor of any
+    kind, unwritten, instead of stepping the history (`cancelOpenCellEdit`); Redo
+    saves it like a click anywhere else.
   - **A clear of several cells** clears the optional ones in one batch and
-    leaves the required ones, which flash; `onRequiredKept` tells the host to
-    say so. The menu entry names both beforehand (`clearMenuEntry`), and is off
-    when nothing would change. A `keepInRangeClear` column (the shot kind, whose
-    '' parses to "Normal") is left alone too, unless it is all that is selected.
+    leaves the required ones, which flash; `onCellsKept` tells the host to
+    say so. `onLockedEdit` speaks up only when the clear did nothing at all. The
+    menu entry names both beforehand (`clearMenuEntry`), and is off when nothing
+    would change. A `keepInRangeClear` column (the shot kind, whose '' parses to
+    "Normal") is left alone too, unless it is all that is selected.
   - **Cut and drag-move** copy the value: the source keeps it, reported the same
     way.
   - A stored row that has **no value** for a required cell is drawn

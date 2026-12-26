@@ -13,7 +13,7 @@ import { isEditRefusalError } from '../../utils/editErrors';
 import { normalizeShortcut, parseKeyEvent } from '../../utils/shortcuts';
 import { defaultConfig } from '../../types/config';
 import { DisabledReason } from '../common/DisabledReason';
-import { cancelOpenCellEdit, hasOpenCellEdit } from '../common/SpreadsheetGrid/openCellEdit';
+import { cancelOpenCellEdit, hasOpenCellEdit, isHeldUndoRepeat } from '../common/SpreadsheetGrid/openCellEdit';
 import { BackendProse } from '../common/Prose';
 import { formatDate, formatRelativeTime, formatNumber } from '../../i18n/format';
 import type { CommandResult, UndoHistoryItem, PreviewData } from '../../types/commands';
@@ -41,8 +41,9 @@ import {
  */
 export const HISTORY_TOGGLE_ATTR = 'data-history-toggle';
 
-/** A press here must not take the focus from an open table cell editor: the
- *  blur would close it (writing its draft) before the click says what to undo. */
+/** A press on Undo must not take the focus from an open table cell editor: the
+ *  blur would close it (writing its draft) before the click says what to undo.
+ *  Redo is no way back out of a cell, so there the blur saves what was typed. */
 function keepCellEditOpen(event: React.MouseEvent): void {
   if (hasOpenCellEdit()) event.preventDefault();
 }
@@ -812,7 +813,7 @@ export default function UndoHistoryDropdown({
     }
     // Going back to a named step leaves an open cell editor's draft behind;
     // committing it first would shift every index in this list by one.
-    cancelOpenCellEdit();
+    if (mode === 'undo') cancelOpenCellEdit();
     // Find the item to get context for error messages
     const item = items.find(i => i.index === index);
     const context = item
@@ -1008,8 +1009,8 @@ export default function UndoHistoryDropdown({
       return;
     }
     // A table cell is still being edited (`keepCellEditOpen` left it open for
-    // this click): that is what the click takes back, not the edit before it.
-    if (cancelOpenCellEdit()) return;
+    // this click): that is what Undo takes back, not the edit before it.
+    if (mode === 'undo' && cancelOpenCellEdit()) return;
     if (isOpenRef.current) {
       // Dropdown is open: perform single undo/redo and refresh (stay open)
       const action = mode === 'undo' ? undo : redo;
@@ -1062,6 +1063,8 @@ export default function UndoHistoryDropdown({
       if (event.defaultPrevented) {
         return;
       }
+      // The held Ctrl+Z that just closed a table cell editor: the table swallows it.
+      if (isHeldUndoRepeat(event)) return;
 
       // Don't intercept when focus is in a text input - let native text undo/redo work
       if (
@@ -1283,7 +1286,7 @@ export default function UndoHistoryDropdown({
       className="relative"
       onMouseEnter={openDropdown}
       onMouseLeave={closeDropdown}
-      onMouseDown={keepCellEditOpen}
+      onMouseDown={mode === 'undo' ? keepCellEditOpen : undefined}
     >
       {explained ? (
         <DisabledReason reason={reason} placement="below" testId={`${testId}-reason`}>

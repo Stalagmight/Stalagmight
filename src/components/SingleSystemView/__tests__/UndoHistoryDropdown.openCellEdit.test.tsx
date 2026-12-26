@@ -12,7 +12,7 @@ vi.mock('../../../utils/ipc', () => ({ invokeIpc: vi.fn(), getErrorMessage: Stri
 
 import '../../../i18n';
 import UndoHistoryDropdown from '../UndoHistoryDropdown';
-import { trackOpenCellEdit } from '../../common/SpreadsheetGrid/openCellEdit';
+import { holdUndoRepeats, trackOpenCellEdit } from '../../common/SpreadsheetGrid/openCellEdit';
 import { useProjectStore } from '../../../store/projectStore';
 import type { UndoHistoryItem } from '../../../types/ipc.generated';
 
@@ -25,13 +25,14 @@ const ITEMS: UndoHistoryItem[] = [0, 1].map((index) => ({
 }));
 
 const undoTo = vi.fn(async () => ({ success: true }));
+const undo = vi.fn(async () => ({ success: true }));
 const single = vi.fn();
 const cancelEdit = vi.fn();
 let release: () => void = () => {};
 
 beforeEach(() => {
-  for (const fn of [undoTo, single, cancelEdit]) fn.mockClear();
-  useProjectStore.setState({ getUndoStack: vi.fn(async () => ITEMS), canUndo: true, undoTo } as never);
+  for (const fn of [undoTo, undo, single, cancelEdit]) fn.mockClear();
+  useProjectStore.setState({ getUndoStack: vi.fn(async () => ITEMS), canUndo: true, undoTo, undo } as never);
   render(
     <UndoHistoryDropdown mode="undo" disabled={false} onSingleAction={single} testId="undo" chevronTestId="chevron" ariaLabel="Undo">
       Undo
@@ -79,4 +80,33 @@ it('a step picked from the list is undone as listed, without the draft', async (
   expect(await click('undo-item-1')).toBe(false);
   expect(cancelEdit).toHaveBeenCalledTimes(1);
   expect(undoTo).toHaveBeenCalledWith(1);
+});
+
+it('with the list open, a held Ctrl+Z that closed an editor steps nothing; a new press does', async () => {
+  await click('chevron');
+  await screen.findByTestId('undo-dropdown');
+  holdUndoRepeats();
+  const ctrlZ = async (repeat: boolean) => {
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true, repeat });
+    });
+  };
+  await ctrlZ(true);
+  await ctrlZ(true);
+  expect(undo).not.toHaveBeenCalled();
+  await ctrlZ(false);
+  expect(undo).toHaveBeenCalledTimes(1);
+});
+
+it('Redo leaves the editor to its blur, so what was typed is saved', async () => {
+  useProjectStore.setState({ canRedo: true } as never);
+  render(
+    <UndoHistoryDropdown mode="redo" disabled={false} onSingleAction={single} testId="redo" ariaLabel="Redo">
+      Redo
+    </UndoHistoryDropdown>,
+  );
+  release = trackOpenCellEdit(cancelEdit);
+  expect(await click('redo')).toBe(true);
+  expect(cancelEdit).not.toHaveBeenCalled();
+  expect(single).toHaveBeenCalledTimes(1);
 });

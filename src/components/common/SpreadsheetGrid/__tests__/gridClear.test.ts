@@ -117,7 +117,7 @@ describe('planClear no-op suppression', () => {
 describe('planClear on required cells', () => {
   it('keeps the reading of a stored row, and says which', () => {
     const plan = run({ r0: 0, r1: 0, c0: 2, c1: 2 });
-    expect(plan).toEqual({ edits: [], dropped: [], kept: [{ row: 0, colKey: 'length' }], passedOver: [] });
+    expect(plan).toEqual({ edits: [], dropped: [], kept: [{ row: 0, colKey: 'length' }], passedOver: [], locked: [] });
   });
 
   it('drops the field of a draft row, once: a blank one has nothing to drop', () => {
@@ -137,7 +137,20 @@ describe('planClear on required cells', () => {
     const frozen = run({ r0: 0, r1: 0, c0: 0, c1: 3 }, { cellEditable: (_r, col) => col.key !== 'length' });
     expect(frozen.kept).toEqual([{ row: 0, colKey: 'length' }]);
     const readOnly = run({ r0: 0, r1: 0, c0: 0, c1: 3 }, { cellEditable: () => false });
-    expect(readOnly).toEqual({ edits: [], dropped: [], kept: [], passedOver: [] });
+    expect(readOnly).toEqual({ edits: [], dropped: [], kept: [], passedOver: [], locked: [] });
+  });
+});
+
+describe('planClear on a locked optional cell', () => {
+  it('names it as staying, on a row where others can be cleared', () => {
+    const cellEditable = (_r: number, col: GridColumn<Row>) => col.key !== 'left';
+    const rect = { r0: 0, r1: 0, c0: 0, c1: 2 };
+    expect(run(rect, { cellEditable }).locked).toEqual([{ row: 0, colKey: 'left' }]);
+    expect(clearMenuEntry(run(rect, { cellEditable }), rect, columns, ' row', DEFAULT_GRID_LABELS)).toEqual({
+      label: 'Clear Comment',
+      detail: 'Keeps L, Length',
+      disabled: false,
+    });
   });
 });
 

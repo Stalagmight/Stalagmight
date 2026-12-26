@@ -16,7 +16,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { SpreadsheetGrid } from '../common/SpreadsheetGrid';
 import type { CellCoord, CellMarks, GridExtraMenuItem, GridScrollRequest } from '../common/SpreadsheetGrid/types';
 import { useGridLabels } from '../../hooks/useGridLabels';
-import { useRequiredKeptToast } from '../../hooks/useRequiredKeptToast';
+import { useKeptCellsToast } from '../../hooks/useKeptCellsToast';
 import { notifyIfFileReadOnly } from '../../hooks/useEditingBlocked';
 import { useUIStore } from '../../store/uiStore';
 import { useDataWorkspaceStore } from './store';
@@ -501,7 +501,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     };
   }, [t]);
 
-  const onRequiredKept = useRequiredKeptToast();
+  const onCellsKept = useKeptCellsToast();
   // A key on a cell that takes no edit. The read-only banner says it for a whole
   // blocked workspace (a read-only file has its own notice); only a frozen
   // reading looks like any other cell the user could correct.
@@ -549,7 +549,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         onEdit={editing.onEdit}
         onBatchEdit={editing.onBatchEdit}
         recordPolicy={recordPolicy}
-        onRequiredKept={onRequiredKept}
+        onCellsKept={onCellsKept}
         onLockedEdit={onLockedEdit}
         onPasteReport={editing.onPasteReport}
         onActiveCellChange={onActiveCellChange}

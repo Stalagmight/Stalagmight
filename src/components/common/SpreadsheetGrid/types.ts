@@ -156,14 +156,17 @@ export interface GridExtraMenuItem {
   separatorBefore?: boolean;
 }
 
-/** Required cells of stored rows that a clear, or the source side of a cut or
- *  a drag, left as they were. */
-export interface RequiredKept {
+/** Cells of stored rows that a clear, or the source side of a cut or a drag,
+ *  left as they were although the user could have edited them. Columns are named
+ *  by {@link GridColumn.fieldName}. */
+export interface KeptCells {
   how: 'clear' | 'move';
   /** How many other cells the same gesture did clear. */
   cleared: number;
-  /** The columns that kept their value, by {@link GridColumn.fieldName}. */
-  fields: string[];
+  /** Columns whose cells must have a value. */
+  required: string[];
+  /** {@link GridColumn.keepInRangeClear} columns. */
+  passedOver: string[];
 }
 
 /** A cell identified by data-row index + column key (never DOM/position). */

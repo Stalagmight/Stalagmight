@@ -46,7 +46,8 @@ export interface GridLabels {
    *  `value` is the stored value with its unit, '' when the cell has none. */
   editorRequired: (field: string, value: string) => string;
   editorInvalid: (reason: string, value: string) => string;
-  editorReplaces: (value: string) => string;
+  /** `ready`: Enter would save the draft as it stands. */
+  editorReplaces: (value: string, ready: boolean) => string;
   /** The `reason` for text the column cannot read at all. */
   editorUnreadable: (numeric: boolean) => string;
 }
@@ -82,6 +83,7 @@ export const DEFAULT_GRID_LABELS: GridLabels = {
       : `${field} is required. Type a new value, or <k>Enter</k> / <k>Esc</k> keeps <b>${value}</b>.`,
   editorInvalid: (reason, value) =>
     value === '' ? `${reason}.` : `${reason}. <k>Esc</k> keeps <b>${value}</b>.`,
-  editorReplaces: (value) => `was <b>${value}</b> · <k>Enter</k> replaces it · <k>Esc</k> keeps ${value}`,
+  editorReplaces: (value, ready) =>
+    `was <b>${value}</b>${ready ? ' · <k>Enter</k> replaces it' : ''} · <k>Esc</k> keeps ${value}`,
   editorUnreadable: (numeric) => (numeric ? 'This is not a number' : 'This is not a valid value'),
 };

@@ -5,7 +5,7 @@ import { useGasPlanStore } from '../../store/gasPlanStore';
 import { SpreadsheetGrid, type CellEdit } from '../common/SpreadsheetGrid';
 import { Select } from '../common/Select';
 import { useGridLabels } from '../../hooks/useGridLabels';
-import { useRequiredKeptToast } from '../../hooks/useRequiredKeptToast';
+import { useKeptCellsToast } from '../../hooks/useKeptCellsToast';
 import { getNumberFormatLocale } from '../../i18n/format';
 import { isBudgetRole } from '../../utils/gasRoles';
 import { TANK_PRESETS, cylinderFromPreset } from '../../utils/tankPresets';
@@ -144,7 +144,7 @@ export function CylindersTable() {
   );
 
   const labels = useGridLabels('gasPanel.tanks.tankNoun');
-  const onRequiredKept = useRequiredKeptToast();
+  const onCellsKept = useKeptCellsToast();
   const onPasteReport = usePasteReportToast(TOAST_KEYS.PLAN_CYLINDERS_PASTE);
   const onEdit = useCallback(
     (row: number, colKey: string, value: unknown) => applyEdits([{ row, colKey, value }]),
@@ -199,7 +199,7 @@ export function CylindersTable() {
         onEdit={onEdit}
         onBatchEdit={applyEdits}
         onPasteReport={onPasteReport}
-        onRequiredKept={onRequiredKept}
+        onCellsKept={onCellsKept}
         onDeleteRows={removeRows}
         // Replaces the row `title`/`data-enabled` the <tr> carried: a row that doesn't count
         // toward the penetration budget reads as dimmed, and the reason is the Tank cell's

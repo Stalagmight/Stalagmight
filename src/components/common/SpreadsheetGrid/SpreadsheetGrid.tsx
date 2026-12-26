@@ -21,7 +21,7 @@ import {
   type CellMarks,
   type GridExtraMenuItem,
   type GridScrollRequest,
-  type RequiredKept,
+  type KeptCells,
   ROW_HEIGHT, EDIT_HELD,
 } from './types';
 import { parseLocaleNumber, parseTSV, serializeRangeToTSV } from './gridClipboard';
@@ -39,7 +39,7 @@ import { activateCellIn, directTypedValue, openEditorIn } from './gridActivate';
 import { measureColumnWidth, fillExtent } from './gridAutoFit';
 import { clearMenuEntry, columnNames, fieldNameOf, isBlank, planClear } from './gridClear';
 import { judgeDraft } from './gridDraft';
-import { trackOpenCellEdit } from './openCellEdit';
+import { holdUndoRepeats, isHeldUndoRepeat, trackOpenCellEdit } from './openCellEdit';
 import { NOT_APPLICABLE, columnApplies, groupFlagCache } from './gridApplicable';
 import { GridRow, type GridRowHandlers } from './GridRow';
 import { useGridScrollRequests } from './useGridScrollRequests';
@@ -92,12 +92,12 @@ export interface SpreadsheetGridProps<Row> {
    *  with {@link onClearMissing}, none without it; a host that mixes the two
    *  says which. On a stored row a required cell is never shown empty while the
    *  record holds its value (#918): Delete on it opens the editor to replace
-   *  the reading, and a range clear leaves it and reports
-   *  {@link onRequiredKept}. Keep the function's identity stable. */
+   *  the reading, and a range clear leaves it and reports {@link onCellsKept}.
+   *  Keep the function's identity stable. */
   isDraftRow?: (row: Row) => boolean;
-  /** Required cells of stored rows were left as they were by a clear, or by a
-   *  cut or a drag that could only copy them. Let the host say so. */
-  onRequiredKept?: (info: RequiredKept) => void;
+  /** A clear left cells of stored rows as they were, or a cut or a drag could
+   *  only copy them. Let the host say so. */
+  onCellsKept?: (info: KeptCells) => void;
 
   /** Locale for number parsing/formatting (default: 'en-US'). At integration
    *  pass the app's active locale so comma-decimals parse correctly. */
@@ -296,7 +296,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     columns, rows, rowKey, rowTestId, cellTestId, onEdit,
     onBatchEdit,
     allowCellMove = true,
-    onClearMissing, isDraftRow, onRequiredKept,
+    onClearMissing, isDraftRow, onCellsKept,
     locale = 'en-US',
     height = 400,
     hiddenColumns,
@@ -633,21 +633,23 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     invalidTimer.current = window.setTimeout(() => setInvalidCells([]), 900);
   }, []);
   useEffect(() => () => { if (invalidTimer.current) window.clearTimeout(invalidTimer.current); }, []);
-  // Required readings a clear / cut / drag could not take away: say so.
+  // What a clear / cut / drag left alone: say so. False when there is nothing to say.
   const reportKept = useCallback(
-    (kept: CellCoord[], how: RequiredKept['how'], cleared: number) => {
-      if (kept.length === 0) return;
-      flashInvalid(kept);
-      onRequiredKept?.({ how, cleared, fields: columnNames(kept, visibleColumns, fieldNameOf) });
+    (how: KeptCells['how'], cleared: number, required: CellCoord[], passedOver: CellCoord[] = []): boolean => {
+      if (required.length + passedOver.length === 0) return false;
+      flashInvalid([...required, ...passedOver]);
+      const names = (cells: CellCoord[]) => columnNames(cells, visibleColumns, fieldNameOf);
+      onCellsKept?.({ how, cleared, required: names(required), passedOver: names(passedOver) });
+      return true;
     },
-    [flashInvalid, onRequiredKept, visibleColumns],
+    [flashInvalid, onCellsKept, visibleColumns],
   );
   // The source cells of a cut or a drag whose required value landed elsewhere:
   // a draft row loses the field, a stored one keeps it (the value was copied).
   const settleMovedRequired = useCallback(
     (sources: CellCoord[], cleared: number) => {
       for (const c of sources) if (isDraft(c.row)) onClearMissing?.(c.row, c.colKey);
-      reportKept(sources.filter((c) => !isDraft(c.row)), 'move', cleared);
+      reportKept('move', cleared, sources.filter((c) => !isDraft(c.row)));
     },
     [isDraft, onClearMissing, reportKept],
   );
@@ -854,9 +856,6 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   }, []);
   const isEditing = editing !== null;
   useEffect(() => (isEditing ? trackOpenCellEdit(cancelEdit) : undefined), [isEditing, cancelEdit]);
-  // The Ctrl+Z that closed an editor must not go on, held down, into the
-  // project's history: its repeats are swallowed until another key press.
-  const undoClosedEditor = useRef(false);
 
   // Focus + caret-to-end when the editor OPENS (keyed on the cell, not the
   // editing object - draft keystrokes must not snap the caret back to the end).
@@ -1222,15 +1221,20 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     }),
     [rect, colAt, cellEditable, cellApplicable, isRequired, parseForColumn, isDraft, rows],
   );
-  const doClear = useCallback(() => {
+  // Returns whether it did, or said, anything.
+  const doClear = useCallback((): boolean => {
     // One required reading: "clear" can only mean "replace it", so open the
     // editor for the new value. The blank exists while it is open and no longer.
     const only = rectIsSingleCell(rect) ? colAt(rect.c0) : undefined;
-    if (only && cellEditable(rect.r0, only) && isRequiredStored(rect.r0, only)) return beginEdit(rect.r0, rect.c0, '', true);
-    const { edits, dropped, kept } = planSelectionClear();
+    if (only && cellEditable(rect.r0, only) && isRequiredStored(rect.r0, only)) {
+      beginEdit(rect.r0, rect.c0, '', true);
+      return true;
+    }
+    const { edits, dropped, kept, passedOver } = planSelectionClear();
     for (const c of dropped) onClearMissing?.(c.row, c.colKey);
     applyEdits(edits);
-    reportKept(kept, 'clear', edits.length + dropped.length);
+    const cleared = edits.length + dropped.length;
+    return reportKept('clear', cleared, kept, passedOver) || cleared > 0;
   }, [rect, colAt, cellEditable, isRequiredStored, beginEdit, planSelectionClear, applyEdits, onClearMissing, reportKept]);
 
   // --- Keyboard -------------------------------------------------------------
@@ -1259,7 +1263,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
           e.preventDefault();
           e.stopPropagation();
           if (editing.draft !== '') return setEditing({ ...editing, draft: '', refused: false });
-          undoClosedEditor.current = true;
+          holdUndoRepeats();
           cancelEdit();
         } else if (e.key === 'Enter') {
           e.preventDefault();
@@ -1292,12 +1296,11 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         return;
       }
 
-      if (e.repeat && undoClosedEditor.current) {
+      if (isHeldUndoRepeat(e)) {
         e.preventDefault();
         e.stopPropagation();
         return;
       }
-      undoClosedEditor.current = false;
 
       // Most operations originate at the ACTIVE cell; only shift-extension moves
       // the FOCUS (the opposite corner).
@@ -1493,9 +1496,10 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
           const activeCol = colAt(colIdx);
           if (onDeleteRows && rowSelectIntent.current && fullRows) deleteRowsCollapsing(rect.r0, rect.r1);
           else {
-            // Still clears the writable cells of a range whose active cell is locked.
-            if (!(activeCol && cellEditable(row, activeCol))) onLockedEdit?.(selection.active);
-            doClear();
+            // Still clears the writable cells of a range whose active cell is
+            // locked; the lock is the news only when nothing else happened.
+            const acted = doClear();
+            if (!acted && !(activeCol && cellEditable(row, activeCol))) onLockedEdit?.(selection.active);
           }
           return;
         }

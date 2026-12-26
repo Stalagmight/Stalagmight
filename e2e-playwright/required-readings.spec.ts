@@ -65,7 +65,7 @@ const lengths = (page: Page) =>
     (window as unknown as Stores).__E2E_TEST__.projectStore.getState().project.lines[0]!.shots.map((s) => Number(s.length.toFixed(4))),
   );
 
-const keptToast = (page: Page) => page.locator('[data-toast-key="required-kept"]');
+const keptToast = (page: Page) => page.locator('[data-toast-key="cells-kept"]');
 
 interface Table {
   /** The grid cell of a shot (by its index in the line). */
@@ -251,6 +251,18 @@ for (const where of ['Data', 'Survey'] as const) {
       await expect(table.cell(TARGET, 'length')).toHaveText('7.9');
       await expect(keptToast(page)).toContainText('Copied, not moved: required Length.');
       expect(await lengths(page)).toEqual([7.9, 7.8, 7.9, 10.3]);
+
+      // The same by the selection's edge: shot 4's length dropped on shot 3's.
+      await table.cell(3, 'length').click();
+      const from = (await table.cell(3, 'length').boundingBox())!;
+      const to = (await table.cell(TARGET, 'length').boundingBox())!;
+      await page.mouse.move(from.x + from.width / 2, from.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x + to.width / 2, to.y + 8, { steps: 6 });
+      await page.mouse.up();
+      await expect(table.cell(TARGET, 'length')).toHaveText('10.3');
+      await expect(table.cell(3, 'length')).toHaveText('10.3');
+      expect(await lengths(page)).toEqual([7.9, 7.8, 10.3, 10.3]);
     });
   });
 }
