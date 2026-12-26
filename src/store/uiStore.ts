@@ -521,6 +521,11 @@ export interface UIStore extends SectionsViewSlice {
   requestPanToShot: { lineId: LineId; shotId: ShotId } | null;
   triggerPanToShot: (lineId: LineId, shotId: ShotId) => void;
   clearPanToShotRequest: () => void;
+  /** Bring a selection onto the map without zooming in: Data's map pane does
+   *  this for the row the table is on. */
+  requestReveal: Selection | null;
+  triggerReveal: (sel: Selection) => void;
+  clearRevealRequest: () => void;
   requestCenterOnStation: StationRef | null;
   triggerCenterOnStation: (ref: StationRef) => void;
   clearCenterOnStationRequest: () => void;
@@ -1644,6 +1649,14 @@ export const useUIStore = create<UIStore>((set) => ({
     set({ requestPanToShot: { lineId, shotId } });
   },
   clearPanToShotRequest: () => set({ requestPanToShot: null }),
+  requestReveal: null,
+  triggerReveal: (sel: Selection) => {
+    // A line usually does not move the map, so it is not counted as navigation.
+    if (sel.type === 'station') trackNav('center-on-station');
+    else if (sel.type === 'shot') trackNav('pan-to-shot');
+    set({ requestReveal: sel });
+  },
+  clearRevealRequest: () => set({ requestReveal: null }),
   requestCenterOnStation: null,
   triggerCenterOnStation: (ref: StationRef) => {
     trackNav('center-on-station');

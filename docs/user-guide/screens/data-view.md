@@ -91,9 +91,13 @@ edit. Choose **Back to edit** to keep it and return to the prompt.
 
 ## The map
 
-- Open the **map pane** to see the map beside the table. It follows the row you
-  are on. Drag the divider, or focus it and use the arrow keys, to resize it;
-  double-click it to reset its width.
+- Open the **map pane** to see the map beside the table. It opens on the row you
+  are on and follows it. Turn **Follow** off to look around the map on your own.
+- **Show on map** (the pin on a row, its menu, or Alt+M) opens the pane if needed
+  and zooms to that station or shot, or to the whole line from a line's header.
+- Drag the divider, or focus it and use the arrow keys, to resize the pane;
+  double-click it to reset its width. If what you have selected is on the map, it
+  stays there.
 - The map tools and the [Display menu](display-menu.md) appear in the top bar
   while the map pane is open.
 - **Open in Survey** switches to the Survey view at that station or shot. A
