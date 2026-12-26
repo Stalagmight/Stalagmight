@@ -91,6 +91,51 @@ async function editCell(page: Page, testId: string, value: string): Promise<void
 }
 
 test.describe('Data workspace', () => {
+  test('table actions fit beside the map through resize, search and dock changes', async ({ page }) => {
+    const [main] = await seed(page);
+    await enterData(page);
+    const id = (name: string) => page.getByTestId(name);
+    await id('data-map-toggle').click();
+    await expect(id('data-map-pane-header')).toBeVisible();
+
+    const checkToolbar = async (rows: number) => {
+      await expect.poll(() => id('data-toolbar-row').evaluate((row) => {
+        const add = row.querySelector<HTMLElement>('[data-testid="data-add-line"]')!;
+        // A fixed-height button can still wrap its text out of bounds.
+        const range = document.createRange();
+        range.selectNodeContents(add);
+        const box = add.getBoundingClientRect();
+        const text = range.getBoundingClientRect();
+        return {
+          contained: row.scrollWidth <= row.clientWidth && text.top >= box.top && text.bottom <= box.bottom,
+          rows: new Set([...row.children].map((el) => Math.round(el.getBoundingClientRect().top))).size,
+        };
+      })).toEqual({ contained: true, rows });
+      await id('data-add-line').click({ trial: true });
+      await id('data-map-toggle').click({ trial: true });
+    };
+    for (const width of [1920, 1440, 1280, 1024, 800]) {
+      await page.setViewportSize({ width, height: width < 1280 ? 600 : 900 });
+      await checkToolbar(width >= 1440 ? 1 : 2);
+    }
+    await expect.poll(() => id('data-workspace').evaluate((el) => el.clientWidth)).toBeGreaterThan(380);
+    await expect(id(`data-line-header-${main}`).locator('[title="Main"]')).toBeVisible();
+    await id('data-find-input').fill('Main');
+    await id('data-find-replace-toggle').click();
+    await expect(id('data-find-locked')).toBeVisible();
+    await checkToolbar(2);
+    await id('data-replace-all').click({ trial: true });
+    await id('data-find-clear').click();
+    await id('data-find-replace-toggle').click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await id('data-map-pane-close').click();
+    await id('panel-close-sections').click();
+    await id('data-map-toggle').click();
+    await checkToolbar(1);
+    await id('data-add-line').click();
+    await expect(id('line-name-input')).toBeVisible();
+  });
+
   test('shows every line interleaved, with row names', async ({ page }) => {
     const [main, branch] = await seed(page);
     await enterData(page);
