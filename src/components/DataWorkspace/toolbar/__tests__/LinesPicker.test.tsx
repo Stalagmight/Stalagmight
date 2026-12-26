@@ -143,11 +143,14 @@ describe('Lines menu: Sections', () => {
     expect(screen.getByTestId('data-chip-lines')).toHaveTextContent('Lower level, Main +1 (3 lines)');
   });
 
-  it('"All but" for one Section off in a longer list', () => {
+  it('"All but" for one Section or line off in a longer list', () => {
     const more = [...SECTIONS, { id: 9, name: 'Far end', color: '#0000ff' }];
     render(<Harness model={model(LINES, more)} />);
     act(() => store().setFilters({ scope: { groupIds: [7, 9, UNASSIGNED], lineIds: [], heldLineIds: [] } }));
     expect(screen.getByTestId('data-chip-lines')).toHaveTextContent('All but Lower level (3 lines)');
+    // One line of a Section off reads the same.
+    act(() => store().setFilters({ scope: { groupIds: [8, 9, UNASSIGNED], lineIds: [1], heldLineIds: [] } }));
+    expect(screen.getByTestId('data-chip-lines')).toHaveTextContent('All but Side (3 lines)');
   });
 
   it('long names give way in the middle on the button and the chip, the count stays', () => {

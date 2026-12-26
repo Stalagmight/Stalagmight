@@ -42,15 +42,21 @@ export function scopeText(
     const more = names.length - NAMES_SHOWN;
     return more > 0 ? t('dataToolbar.chips.namesMore', { names: shown, count: more }) : shown;
   };
-  if (groupIds.length === 0) {
-    return lineIds.length === 0 ? t('dataToolbar.chips.linesNone') : t('dataToolbar.chips.lines', { names: list(lineNames) });
-  }
+  if (groupIds.length === 0 && lineIds.length === 0) return t('dataToolbar.chips.linesNone');
   const lines = lineCountText(t, resolveScope(scope, ctx.project).shown.size);
-  const out = groups.filter((g) => !groupIds.includes(g.id));
-  // One Section switched off in a longer list: say which, not the other nine.
-  if (lineIds.length === 0 && out.length === 1 && groups.length > NAMES_SHOWN + 1) {
-    return t('dataToolbar.chips.scope', { names: t('dataToolbar.chips.allBut', { name: list([groupName(t, out[0]!)]) }), lines });
+  // One Section or line switched off in a longer list: say which, not the others.
+  if (groupIds.length + lineIds.length > NAMES_SHOWN) {
+    const picked = new Set(lineIds);
+    const off = groups.flatMap((g) => {
+      if (groupIds.includes(g.id)) return [];
+      const rest = g.lineIds.filter((id) => !picked.has(id));
+      return rest.length === g.lineIds.length ? [groupName(t, g)] : rest.map((id) => ctx.lineNames.get(id) ?? String(id));
+    });
+    if (off.length === 1) {
+      return t('dataToolbar.chips.scope', { names: t('dataToolbar.chips.allBut', { name: list(off) }), lines });
+    }
   }
+  if (groupIds.length === 0) return t('dataToolbar.chips.lines', { names: list(lineNames) });
   const groupNames = groupIds.map((id) => {
     const group = groups.find((g) => g.id === id);
     return group ? groupName(t, group) : t('dataToolbar.lines.deletedSection');
