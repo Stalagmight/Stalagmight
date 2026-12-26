@@ -658,6 +658,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       // Section commands (#327) record one: every other mocked mutation stays
       // a no-op under undo, as before.
       const structuralUndo: Array<Record<string, unknown>> = [];
+      // What those undos took back, for `redo`. Valid while no new snapshot was
+      // recorded since the undo, i.e. while `structuralUndo` is as deep as then.
+      const structuralRedo: Array<Record<string, unknown>> = [];
+      let structuralRedoDepth = 0;
       // Ends left co-located but unmerged, `[a, b]`: what the real backend finds
       // by position. (A split no longer leaves one: its halves share the split
       // station, recorded as a merge.)
@@ -5645,8 +5649,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // Split/combine record whole-project snapshots; credit edits record
             // per-shot steps. The specs never interleave the two, so a pending
             // structural step is undone first.
-            const snapshot = cmd === 'undo' ? structuralUndo.pop() : undefined;
+            if (structuralUndo.length !== structuralRedoDepth) structuralRedo.length = 0;
+            const snapshot = (cmd === 'undo' ? structuralUndo : structuralRedo).pop();
             if (snapshot && currentProject) {
+              const current = structuredClone({ project: currentProject, joins: colocatedJoins, comments: mockStationComments });
+              (cmd === 'undo' ? structuralRedo : structuralUndo).push(current);
+              structuralRedoDepth = structuralUndo.length;
               // structuredClone, not JSON: loop closure ids are BigInts.
               const restored = structuredClone(snapshot) as { project: typeof currentProject; joins: typeof colocatedJoins };
               if (snapshot.comments) {
@@ -5679,7 +5687,11 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return mockCreditUndo.length > 0 || structuralUndo.length > 0 || mockNameUndo.length > 0;
 
           case 'can_redo':
-            return mockCreditRedo.length > 0 || mockNameRedo.length > 0;
+            return (
+              mockCreditRedo.length > 0 ||
+              mockNameRedo.length > 0 ||
+              (structuralRedo.length > 0 && structuralUndo.length === structuralRedoDepth)
+            );
 
           case 'get_undo_state':
             return { can_undo: false, can_redo: false };

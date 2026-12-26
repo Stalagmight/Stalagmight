@@ -318,3 +318,30 @@ export function reconcileSelection<S extends { anchor: CellCoord; focus: CellCoo
     ? prev
     : { anchor, focus, active };
 }
+
+/** Cells as one-row rects of adjacent columns, for drawing: only rows from
+ *  `firstRow` to `lastRow` (what is on screen), hidden columns left out. */
+export function cellRuns(
+  cells: readonly { row: number; colKey: string }[],
+  colIndexOf: (key: string) => number,
+  firstRow: number,
+  lastRow: number,
+): Rect[] {
+  const cols = new Map<number, number[]>();
+  for (const { row, colKey } of cells) {
+    const c = colIndexOf(colKey);
+    if (c < 0 || row < firstRow || row > lastRow) continue;
+    const list = cols.get(row);
+    if (list) list.push(c);
+    else cols.set(row, [c]);
+  }
+  const runs: Rect[] = [];
+  for (const [row, list] of cols) {
+    let run: Rect | null = null;
+    for (const c of list.sort((a, b) => a - b)) {
+      if (run && c <= run.c1 + 1) run.c1 = c;
+      else runs.push((run = { r0: row, r1: row, c0: c, c1: c }));
+    }
+  }
+  return runs;
+}

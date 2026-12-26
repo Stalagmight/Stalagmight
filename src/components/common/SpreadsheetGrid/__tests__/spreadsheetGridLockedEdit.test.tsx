@@ -79,12 +79,12 @@ describe('SpreadsheetGrid onLockedEdit', () => {
     expect(onEdit).not.toHaveBeenCalled();
   });
 
-  it('still clears the writable cells of a range that starts on a locked one', () => {
+  it('still clears the writable cells of a range that starts on a locked one, which is no refusal', () => {
     const { onEdit, onLockedEdit } = renderGrid();
     fireEvent.mouseDown(screen.getByTestId('grid-cell-0-comment'));
     fireEvent.keyDown(scroller(), { key: 'ArrowRight', shiftKey: true });
     fireEvent.keyDown(scroller(), { key: 'Delete' });
-    expect(onLockedEdit).toHaveBeenCalledTimes(1);
+    expect(onLockedEdit).not.toHaveBeenCalled();
     expect(onEdit).toHaveBeenCalledWith(0, 'note', expect.anything());
     expect(onEdit).not.toHaveBeenCalledWith(0, 'comment', expect.anything());
   });

@@ -21,6 +21,11 @@ export interface GridColumn<Row> {
    *  never by position, so hiding/reordering never desyncs a selection. */
   key: string;
   header: string;
+  /** The column's name inside a sentence ("Length is required"), where the
+   *  short {@link header} ("Len (m)") would not read. Defaults to the header. */
+  fieldName?: string;
+  /** What a value of this column carries after it in a sentence (" m", "°"). */
+  unitSuffix?: string;
   /** Width in px (default {@link DEFAULT_COL_WIDTH}). Fixed widths keep the
    *  selection-overlay geometry exact. */
   width?: number;
@@ -101,6 +106,16 @@ export interface GridColumn<Row> {
    *  as '' and is skipped by Tab. Defaults to applicable. For grids that mix
    *  row kinds (the Data workspace's station / shot rows). */
   isApplicable?: (row: Row, rowIdx: number) => boolean;
+  /** The cell must have a value: on a stored row it is never emptied (README
+   *  "Required cells"). Defaults to whether {@link parse} has no value for an
+   *  empty string, as `kind: 'number'` has none. */
+  required?: boolean;
+  /** Leave this column alone when a clear covers other columns too ("Clear
+   *  row"): emptying it is a decision of its own, not the absence of a value -
+   *  a shot kind parses '' to "Normal", so clearing a row's readings turned a
+   *  Jump into a normal shot. A clear of this column alone still works, and so
+   *  does a clear of a draft row. */
+  keepInRangeClear?: boolean;
   /** Can the header be clicked to sort (the grid shows the sort affordance;
    *  the host owns the order through `sort` / `onSortChange`). */
   sortable?: boolean;
@@ -139,6 +154,19 @@ export interface GridExtraMenuItem {
   disabled?: boolean;
   /** Draw a divider above this item. */
   separatorBefore?: boolean;
+}
+
+/** Cells of stored rows that a clear, or the source side of a cut or a drag,
+ *  left as they were although the user could have edited them. Columns are named
+ *  by {@link GridColumn.fieldName}. */
+export interface KeptCells {
+  how: 'clear' | 'move';
+  /** How many other cells the same gesture did clear. */
+  cleared: number;
+  /** Columns whose cells must have a value. */
+  required: string[];
+  /** {@link GridColumn.keepInRangeClear} columns. */
+  passedOver: string[];
 }
 
 /** A cell identified by data-row index + column key (never DOM/position). */

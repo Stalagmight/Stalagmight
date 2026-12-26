@@ -535,8 +535,8 @@ export function ShotTableEditor({
   );
 
   /**
-   * A required cell cleared back to empty. The grid marks it missing and writes
-   * NOTHING (it will never put a 0 in a survey), so without this the host's shot
+   * A required cell cleared back to empty. The grid itself writes NOTHING (it
+   * will never put a 0 in a survey), so without this the host's shot
    * keeps its old value and a row emptied by the user still looks filled - and
    * still blocks Save. Writing NaN is how "no measurement" is spelled here.
    */
@@ -799,8 +799,7 @@ export function ShotTableEditor({
           // imported ids are both small integers drawn from separate counters,
           // so a bare `tempId ?? id` collides the moment the MNemo wizard shows
           // a fresh row beside an imported one. React then reuses one row's DOM
-          // for the other, and the grid's missing-cell marks - keyed off this
-          // very value - paint on the twin.
+          // for the other.
           rowKey={(s, i) =>
             s.tempId != null ? `t:${s.tempId}` : s.id != null ? `i:${s.id}` : `x:${i}`
           }

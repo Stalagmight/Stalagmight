@@ -21,6 +21,7 @@ const blocked = vi.hoisted(() => ({ value: false }));
 vi.mock('../../../hooks/useEditingBlocked', () => ({
   useEditingBlocked: () => blocked.value,
   isEditingBlockedNow: () => blocked.value,
+  notifyIfFileReadOnly: () => blocked.value,
 }));
 
 import '../../../i18n';
@@ -603,6 +604,176 @@ describe('DataWorkspace editing', () => {
     expect(screen.getByTestId('data-readonly-banner')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('data-kind-sh-2-1'));
     expect(actions.setShotKind).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * #918: a saved reading is never drawn as an empty cell. Delete on one opens
+ * its editor; a row clear takes the optional fields only and names the rest.
+ */
+describe('DataWorkspace required readings', () => {
+  const grid = () => document.querySelector('[role="grid"]')!;
+  const press = (testId: string) => {
+    fireEvent.mouseDown(screen.getByTestId(testId));
+    fireEvent.mouseUp(window);
+  };
+  const del = () => fireEvent.keyDown(grid(), { key: 'Delete' });
+  const editor = () => screen.queryByTestId('data-grid-cell-editor');
+  const note = () => screen.getByTestId('data-grid-cell-editor-note');
+  const toastText = () => useUIStore.getState().toasts.map((toast) => toast.message);
+  const nothingSent = () => {
+    for (const fn of Object.values(actions)) expect(fn).not.toHaveBeenCalled();
+  };
+
+  it.each([
+    ['length', 'Length', ' m'],
+    ['azimuth', 'Azimuth', '°'],
+    ['azimuth_in', 'Azimuth in', '°'],
+    ['azimuth_out', 'Azimuth out', '°'],
+    ['depth_in', 'Depth in', ' m'],
+    ['depth_out', 'Depth out', ' m'],
+  ])('Delete on %s opens a red editor that names the reading', (key, field, unit) => {
+    useDataWorkspaceStore.setState({ hiddenColumns: [] });
+    render(<DataWorkspace />);
+    const cell = `data-cell-sh-1-1-${key}`;
+    const before = screen.getByTestId(cell).textContent!;
+    expect(before).toMatch(/^\d+\.\d$/);
+    press(cell);
+    del();
+    expect(editor()).toHaveValue('');
+    expect(editor()).toHaveAttribute('placeholder', before);
+    expect(editor()).toHaveClass('sg-editor-issue');
+    expect(note()).toHaveTextContent(`${field} is required. Type a new value, or Enter / Esc keeps ${before}${unit}.`);
+    fireEvent.keyDown(editor()!, { key: 'Escape' });
+    expect(screen.getByTestId(cell)).toHaveTextContent(before);
+    expect(toastText()).toEqual([]);
+    nothingSent();
+  });
+
+  it('a station keeps its name the same way', () => {
+    useDataWorkspaceStore.setState({ hiddenColumns: [] });
+    render(<DataWorkspace />);
+    press('data-cell-st-1-1-name');
+    del();
+    expect(note()).toHaveTextContent('Station name is required. Type a new value, or Enter / Esc keeps A1.');
+    fireEvent.keyDown(editor()!, { key: 'Enter' });
+    expect(screen.getByTestId('data-cell-st-1-1-name')).toHaveTextContent('A1');
+    nothingSent();
+  });
+
+  it('a blank name in a paste is still passed over, not a reason to refuse the rest', () => {
+    useDataWorkspaceStore.setState({ hiddenColumns: [] });
+    render(<DataWorkspace />);
+    press('data-cell-st-3-1-name');
+    fireEvent.paste(grid(), { clipboardData: { getData: () => '\nB7' } });
+    expect(actions.executeBatch.mock.calls).toEqual([
+      [[{ type: 'set_station_name', station_ref: { line_id: 3, station_index: 2 }, name: 'B7' }]],
+    ]);
+  });
+
+  it('the replacement is one ordinary shot edit', () => {
+    render(<DataWorkspace />);
+    press('data-cell-sh-1-1-length');
+    del();
+    fireEvent.change(editor()!, { target: { value: '7.4' } });
+    fireEvent.keyDown(editor()!, { key: 'Enter' });
+    expect(actions.updateShot).toHaveBeenCalledTimes(1);
+    expect(actions.updateShot).toHaveBeenCalledWith(1, 101, { length: 7.4 });
+  });
+
+  it('a refused value says why beside the cell; the toast is for one that was dropped', () => {
+    render(<DataWorkspace />);
+    press('data-cell-sh-1-1-length');
+    del();
+    fireEvent.change(editor()!, { target: { value: '0' } });
+    fireEvent.keyDown(editor()!, { key: 'Enter' });
+    expect(editor()).toHaveClass('sg-editor-issue');
+    expect(note()).toHaveTextContent('Length must be greater than 0. Esc keeps 8.3 m.');
+    expect(toastText()).toEqual([]);
+    fireEvent.blur(editor()!);
+    expect(editor()).toBeNull();
+    expect(screen.getByTestId('data-cell-sh-1-1-length')).toHaveTextContent('8.3');
+    expect(toastText()).toEqual([expect.stringContaining('Length must be greater than 0')]);
+    nothingSent();
+  });
+
+  it('an optional field still clears at once', () => {
+    render(<DataWorkspace />);
+    press('data-cell-sh-1-1-comment');
+    del();
+    expect(editor()).toBeNull();
+    expect(actions.executeBatch.mock.calls).toEqual([
+      [[{ type: 'update_shot', line_id: 1, shot_id: 101, updates: { comment: null } }]],
+    ]);
+  });
+
+  it('Clear row says what it takes and what it keeps, then does that in one batch', () => {
+    render(<DataWorkspace />);
+    fireEvent.contextMenu(screen.getByTestId('data-row-sh-1-1'));
+    const entry = screen.getByTestId('data-grid-context-clear');
+    expect(entry).toHaveTextContent('Clear L, R, D, CommentKeeps Length, Azimuth, Depth in, Depth out');
+    fireEvent.click(entry);
+    expect(actions.executeBatch.mock.calls).toEqual([
+      [[{ type: 'update_shot', line_id: 1, shot_id: 101, updates: { left: null, right: null, down: null, comment: null } }]],
+    ]);
+    expect(toastText()).toEqual(['Cleared 4 cells. Kept required Length, Azimuth, Depth in, Depth out.']);
+    expect(screen.getByTestId('data-cell-sh-1-1-length')).toHaveTextContent('8.3');
+  });
+
+  it('Clear row leaves a Jump a Jump', () => {
+    render(<DataWorkspace />);
+    fireEvent.contextMenu(screen.getByTestId('data-row-sh-2-2'));
+    const entry = screen.getByTestId('data-grid-context-clear');
+    expect(entry).toHaveTextContent('Keeps Length, Azimuth, Depth in, Depth out, J/R');
+    fireEvent.click(entry);
+    expect(actions.executeBatch.mock.calls).toEqual([
+      [[{ type: 'update_shot', line_id: 2, shot_id: 202, updates: { left: null, right: null, down: null } }]],
+    ]);
+  });
+
+  it('a range of readings only: nothing goes, and the toast says so', () => {
+    render(<DataWorkspace />);
+    press('data-cell-sh-1-1-length');
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-3-length'), { shiftKey: true });
+    fireEvent.mouseUp(window);
+    del();
+    expect(editor()).toBeNull();
+    expect(toastText()).toEqual(['Nothing cleared. Kept required Length.']);
+    nothingSent();
+  });
+
+  it('a frozen reading stays and says it is locked', () => {
+    render(<DataWorkspace />);
+    press('data-cell-sh-3-1-length');
+    del();
+    expect(editor()).toBeNull();
+    expect(screen.getByTestId('data-cell-sh-3-1-length')).toHaveTextContent('5.0');
+    expect(toastText()).toEqual([expect.stringContaining('Geometry locked')]);
+    nothingSent();
+  });
+
+  it('a row clear on a frozen shot takes its open fields, and never says nothing changed', () => {
+    render(<DataWorkspace />);
+    press('data-cell-sh-3-1-length');
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-3-1-comment'), { shiftKey: true });
+    fireEvent.mouseUp(window);
+    del();
+    expect(actions.executeBatch.mock.calls).toEqual([
+      [[{ type: 'update_shot', line_id: 3, shot_id: 301, updates: { left: null, right: null, down: null } }]],
+    ]);
+    expect(toastText()).toEqual(['Cleared 3 cells. Kept required Length, Azimuth, Depth in, Depth out.']);
+  });
+
+  it('a read-only workspace opens nothing, clears nothing and offers no Clear', () => {
+    blocked.value = true;
+    render(<DataWorkspace />);
+    press('data-cell-sh-1-1-length');
+    del();
+    expect(editor()).toBeNull();
+    fireEvent.contextMenu(screen.getByTestId('data-row-sh-1-1'));
+    expect(screen.getByTestId('data-grid-context-clear')).toBeDisabled();
+    expect(toastText()).toEqual([]);
+    nothingSent();
   });
 });
 

@@ -12,8 +12,8 @@ import {
  * E2E tests for core SpreadsheetGrid editing in the shots view.
  *
  * Covers type-to-edit, rejected-draft handling (unparseable input is fixed in
- * place; only an emptied cell goes missing-red, then recovers),
- * the Delete clear/restore toggle on a required cell, the clipboard round trip
+ * place), the replacement editor Delete opens on a required cell of a saved
+ * shot (required-readings.spec.ts has its whole contract), the clipboard round trip
  * (display TSV out, external TSV in), cut-completes-on-paste as ONE
  * execute_batch (one undo unit), and Ctrl+D fill-down.
  *
@@ -169,47 +169,31 @@ test.describe('Grid editing', () => {
   });
 
   // Kept separate from the rejection test above so a regression in one branch
-  // cannot mask the other: emptying is the ONE draft that still clears.
-  test('an emptied required cell goes missing-red and recovers on a valid commit', async ({ page }) => {
+  // cannot mask the other. A saved shot must have the reading, so emptying it
+  // (in the editor, or with Delete) never leaves a blank cell behind (#918).
+  test('emptying a required cell keeps its reading, and says so while the editor is open', async ({ page }) => {
     const cell = page.getByTestId('grid-cell-0-length');
     const editor = page.getByTestId('grid-cell-editor');
+    const note = page.getByTestId('grid-cell-editor-note');
 
-    // An EMPTIED draft is a real clear: the cell goes red-empty while the model
-    // keeps its value (a survey never stores 0 for "not measured").
     await cell.dblclick();
+    await expect(note).toHaveCount(0);
     await editor.fill('');
+    await expect(editor).toHaveClass(/sg-editor-issue/);
+    await expect(note).toHaveText('Length is required. Type a new value, or Enter / Esc keeps 10.0 m.');
     await page.keyboard.press('Enter');
     await expect(editor).toHaveCount(0);
-    await expect(cell).toHaveClass(/sg-cell-missing/);
-    await expect(cell).toHaveText('');
-    expect((await getShots(page))[0]!.length).toBe(10);
-
-    // Re-edit: a missing cell seeds an EMPTY editor (not the hidden old value),
-    // and a valid commit clears the mark.
-    await cell.dblclick();
-    await expect(editor).toHaveValue('');
-    await editor.fill('7.5');
-    await page.keyboard.press('Enter');
+    await expect(cell).toHaveText('10.0');
     await expect(cell).not.toHaveClass(/sg-cell-missing/);
-    await expect(cell).toHaveText('7.5');
-    expect((await getShots(page))[0]!.length).toBe(7.5);
-  });
 
-  test('Delete on a required cell toggles missing-red without touching the model', async ({ page }) => {
-    const cell = page.getByTestId('grid-cell-0-length');
     await cell.click();
     await page.keyboard.press('Delete');
-
-    // Required number: never write 0 - display empties, model keeps the value.
-    await expect(cell).toHaveClass(/sg-cell-missing/);
-    await expect(cell).toHaveText('');
-    expect((await getShots(page))[0]!.length).toBe(10);
-
-    // Delete again restores: the model still holds 10, so unmarking re-reveals it.
-    await page.keyboard.press('Delete');
-    await expect(cell).not.toHaveClass(/sg-cell-missing/);
-    await expect(cell).toHaveText('10.0');
-    expect((await getShots(page))[0]!.length).toBe(10);
+    await expect(editor).toHaveValue('');
+    await expect(editor).toHaveAttribute('placeholder', '10.0');
+    await editor.fill('7.5');
+    await page.keyboard.press('Enter');
+    await expect(cell).toHaveText('7.5');
+    expect((await getShots(page))[0]!.length).toBe(7.5);
     expect(await getBatchCalls(page)).toHaveLength(0);
   });
 

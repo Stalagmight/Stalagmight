@@ -21,6 +21,16 @@ import { dataRowPart } from './dataTestIds';
 
 const NULLABLE_NUMBERS = new Set<DataColumnKey>(['inclination', 'pitch_in', 'pitch_out', 'left', 'right', 'up', 'down', 'temperature']);
 const CREDIT = new Set<DataColumnKey>(['surveyors', 'explorers', 'date']);
+/** The readings a saved shot must have, as a sentence names them ("Length is
+ *  required"), with the unit a value carries there. */
+const REQUIRED_READING: Partial<Record<DataColumnKey, { name: string; unit: string }>> = {
+  length: { name: 'dataTable.columnsMenu.length', unit: ' m' },
+  azimuth: { name: 'dataTable.columnsMenu.azimuth', unit: '°' },
+  azimuth_in: { name: 'dataWorkspace.columns.azimuth_in', unit: '°' },
+  azimuth_out: { name: 'dataWorkspace.columns.azimuth_out', unit: '°' },
+  depth_in: { name: 'dataWorkspace.columns.depth_in', unit: ' m' },
+  depth_out: { name: 'dataWorkspace.columns.depth_out', unit: ' m' },
+};
 
 export interface GridColumnDeps {
   t: TFunction;
@@ -88,8 +98,19 @@ export function buildGridColumns(defs: readonly DataColumnDef[], deps: GridColum
         return err ? t(err) : null;
       };
     }
+    const reading = REQUIRED_READING[key];
+    if (reading) {
+      col.fieldName = t(reading.name);
+      col.unitSuffix = reading.unit;
+    }
+    if (key === 'name') {
+      col.fieldName = t('dataWorkspace.columns.name');
+      // A station always has a name; a blank one in a paste is just passed over.
+      col.required = true;
+    }
     if (key === 'comment') col.multiline = true;
     if (key === 'kind') {
+      col.keepInRangeClear = true;
       col.render = (row) => <KindCell row={row} deps={deps} />;
       col.noInlineEdit = true;
       col.activate = (row, _i, dir) => {

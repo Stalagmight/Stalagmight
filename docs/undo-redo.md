@@ -499,6 +499,11 @@ an insert or a reopen.
   is the same changeset step `undo()`/`redo()` takes, and nothing derived is
   re-measured in between (the undo fuzzer's JUMPS oracle pins it)
 - **Click main button while open**: performs single undo/redo, refreshes the list, stays open
+- **While a table cell is being edited**, a click on Undo closes that editor
+  without writing it and steps nothing; the next click steps. The press
+  keeps the focus in the editor (`keepCellEditOpen`), or its blur would close it
+  first and the click would undo an older edit (#918). Picking a listed step
+  drops the open draft and jumps to that step
 - **Keyboard**: Arrow keys navigate, Enter selects (and closes), Escape closes;
   global undo/redo shortcuts while open execute a step and keep the dropdown
   open unless the stack empties or becomes unavailable

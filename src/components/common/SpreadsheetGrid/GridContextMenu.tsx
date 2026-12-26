@@ -8,6 +8,7 @@
  */
 import { Fragment, type MutableRefObject } from 'react';
 import type { GridLabels } from './gridLabels';
+import type { ClearMenuEntry } from './gridClear';
 import type { GridExtraMenuItem } from './types';
 import { useCursorMenuPosition } from '../../../hooks/useCursorMenuPosition';
 
@@ -27,6 +28,8 @@ export interface GridContextMenuProps {
   onCut: () => void;
   onPaste: () => void;
   onClear: () => void;
+  /** What Clear would do to the selection: its label, what it leaves alone. */
+  clear: ClearMenuEntry;
   onFillDown: () => void;
   onInsertRows?: (beforeIndex: number, count: number) => void;
   deleteKeyRemovesRows?: boolean;
@@ -50,6 +53,7 @@ export function GridContextMenu({
   onCut,
   onPaste,
   onClear,
+  clear,
   onFillDown,
   onInsertRows,
   onDeleteRows,
@@ -65,7 +69,7 @@ export function GridContextMenu({
   const rowCount = toRow - fromRow + 1;
   const menuStyle = useCursorMenuPosition(pos, menuRef, {
     zIndex: 60,
-    remeasureKey: `${Boolean(onInsertRows)}:${Boolean(onDeleteRows)}:${extraItems.length}`,
+    remeasureKey: `${Boolean(onInsertRows)}:${Boolean(onDeleteRows)}:${extraItems.length}:${clear.label}:${clear.detail ?? ''}`,
   });
   return (
     <div
@@ -118,9 +122,18 @@ export function GridContextMenu({
         </button>
       )}
       <div className="sg-context-sep" />
-      <button type="button" data-testid={`${testIdPrefix}-context-clear`} onClick={act(onClear)}>
-        {labels.clear(shapeSuffix)}
-        {!deleteKeyRemovesRows && <span className="sg-shortcut">{labels.shortcutClear}</span>}
+      <button
+        type="button"
+        data-testid={`${testIdPrefix}-context-clear`}
+        disabled={clear.disabled}
+        aria-disabled={clear.disabled || undefined}
+        onClick={clear.disabled ? undefined : act(onClear)}
+      >
+        <span className="sg-menu-label">
+          {clear.label}
+          {clear.detail && <span className="sg-menu-detail">{clear.detail}</span>}
+        </span>
+        {!deleteKeyRemovesRows && !clear.disabled && <span className="sg-shortcut">{labels.shortcutClear}</span>}
       </button>
       <button
         type="button"

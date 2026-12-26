@@ -1,21 +1,14 @@
 /**
  * Everything the grid draws OVER its rows: the selection rectangle (with the
  * move edges and fill handle), the copy/cut marquees, the fill preview, the
- * cut-and-drop target, the rejected-edit flash, the cell editor and the
- * column/row move drop lines.
+ * cut-and-drop target, the rejected-edit flash and the column/row move drop
+ * lines. The cell editor is in `GridCellEditor.tsx`.
  *
  * Split out of `SpreadsheetGrid` (#157-style): props in, JSX out, no state of
  * its own. All of it is positioned from row height + column offsets (the data
  * model), never from rendered cells, so it survives row virtualization.
  */
-import type {
-  CSSProperties,
-  Dispatch,
-  MouseEvent as ReactMouseEvent,
-  MutableRefObject,
-  RefObject,
-  SetStateAction,
-} from 'react';
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { ROW_HEIGHT } from './types';
 import type { Rect } from './gridGeometry';
 
@@ -39,8 +32,9 @@ export interface GridRangeOverlaysProps {
   cutRect: Rect | null;
   fillPreview: Rect | null;
   cellMoveDrop: Rect | null;
-  /** The rejected-edit flash, as a single-cell rect. */
-  invalidRect: Rect | null;
+  /** The refused-edit flash: the cell whose draft was rejected, or the cells a
+   *  clear left alone because they are required. */
+  invalidRects: readonly Rect[];
   /** A drag is in progress: the selection rectangle tracks 1:1, no glide. */
   interacting: boolean;
   /** The selection is on one group-header row: its band is a single
@@ -117,107 +111,16 @@ export function GridRangeOverlays(p: GridRangeOverlaysProps) {
         </div>
       )}
 
-      {/* Rejected-edit flash (validate returned an error). Above the editor. */}
-      {p.invalidRect && (
+      {/* Refused-edit flash. Above the editor. */}
+      {p.invalidRects.map((r) => (
         <div
+          key={`${r.r0}:${r.c0}`}
           className="sg-invalid-flash"
           data-testid={`${p.testIdPrefix}-invalid-flash`}
-          style={{ ...box(p.invalidRect), zIndex: 25 }}
+          style={{ ...box(r), zIndex: 25 }}
         />
-      )}
+      ))}
     </>
-  );
-}
-
-let editorMeasureCtx: CanvasRenderingContext2D | null = null;
-/** Width of the widest line at the editor's font - drives the GS-style
- *  grow-rightward single-line editor. */
-function measureEditorText(text: string): number {
-  if (!editorMeasureCtx) editorMeasureCtx = document.createElement('canvas').getContext('2d');
-  if (!editorMeasureCtx) return 0;
-  editorMeasureCtx.font = '13px Arial, Roboto, sans-serif';
-  let max = 0;
-  for (const line of text.split('\n')) {
-    max = Math.max(max, editorMeasureCtx.measureText(line).width);
-  }
-  return max;
-}
-
-export interface CellEditorState {
-  row: number;
-  colKey: string;
-  draft: string;
-  /** The draft as seeded from the model - committing an unchanged draft is a
-   *  no-op (never rewrite stored data with a re-parsed display value). */
-  initial: string;
-}
-
-export interface GridCellEditorProps {
-  editing: CellEditorState;
-  setEditing: Dispatch<SetStateAction<CellEditorState | null>>;
-  colIdx: number;
-  multiline: boolean;
-  ariaLabel: string;
-  editorRef: RefObject<HTMLTextAreaElement>;
-  scrollRef: RefObject<HTMLDivElement | null>;
-  /** Set by the grid's own refocus: the blur it causes must not commit. */
-  suppressBlurCommitRef: MutableRefObject<boolean>;
-  onBlurCommit: () => void;
-  gutterWidth: number;
-  offsets: number[];
-  testIdPrefix: string;
-}
-
-/** The in-place editor: overlays the active cell so it fills the whole cell
- *  and sits above the selection overlay. */
-export function GridCellEditor(p: GridCellEditorProps) {
-  const { editing } = p;
-  const cellRect = rectOverlay(
-    { r0: editing.row, r1: editing.row, c0: p.colIdx, c1: p.colIdx },
-    p.gutterWidth,
-    p.offsets,
-  );
-  let style: CSSProperties;
-  if (p.multiline) {
-    // Multiline columns (comments) get a roomy wrap box anchored at the cell
-    // instead of one squeezed into it.
-    cellRect.width = Math.max(Number(cellRect.width) || 0, 280);
-    cellRect.height = Math.max(Number(cellRect.height) || 0, 110);
-    style = { ...cellRect, pointerEvents: 'auto', zIndex: 20 };
-  } else {
-    // Single-line editors never wrap: like Google Sheets they grow rightward
-    // over the neighbours as the draft gets longer, capped at the scroller's
-    // right edge.
-    const el = p.scrollRef.current;
-    const left = Number(cellRect.left) || 0;
-    const maxWidth = el ? el.scrollLeft + el.clientWidth - left - 2 : Infinity;
-    const wanted = measureEditorText(editing.draft) + 20;
-    cellRect.width = Math.max(Number(cellRect.width) || 0, Math.min(wanted, maxWidth));
-    style = { ...cellRect, pointerEvents: 'auto', zIndex: 20, whiteSpace: 'pre' };
-  }
-  return (
-    <textarea
-      ref={p.editorRef}
-      data-testid={`${p.testIdPrefix}-cell-editor`}
-      aria-label={p.ariaLabel}
-      className="sg-editor"
-      wrap={p.multiline ? 'soft' : 'off'}
-      style={style}
-      value={editing.draft}
-      onChange={(ev) => p.setEditing({ ...editing, draft: ev.target.value })}
-      onBlur={() => {
-        // A blur caused by commitEdit's or cancelEdit's own refocus must NOT
-        // commit - the draft is already committed/discarded.
-        if (p.suppressBlurCommitRef.current) {
-          p.suppressBlurCommitRef.current = false;
-          return;
-        }
-        p.onBlurCommit();
-      }}
-      onKeyDown={(ev) => {
-        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) ev.stopPropagation();
-      }}
-    />
   );
 }
 

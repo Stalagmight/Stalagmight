@@ -44,8 +44,8 @@ export type RowEntry =
 export const END_DRAFT_KEY = -1;
 
 /** A fresh, empty end draft. Callers allocate keys from a monotonic counter so
- *  a key is NEVER reused - grid-internal per-cell state (missing-cell marks)
- *  is keyed by row identity and must not leak onto a later draft. */
+ *  a key is NEVER reused - the grid and the pending commit tell drafts apart by
+ *  it, so a later draft must not answer to an earlier one's key. */
 export const endDraft = (key: number = END_DRAFT_KEY): ShotDraft => ({ key, anchor: 'end', data: {} });
 
 /** An end row for pasted overflow - see {@link ShotDraft.ephemeral}. */

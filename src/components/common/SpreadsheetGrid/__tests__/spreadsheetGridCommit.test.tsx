@@ -2,8 +2,8 @@
  * What a committed draft is allowed to do to the model.
  *
  * Three rules meet in `commitEdit`, and they used to be one:
- *  - an EMPTIED cell is a clear: mark it missing and tell a provisional host to
- *    drop the field;
+ *  - an EMPTIED required cell of a draft row tells the host to drop the field
+ *    (on a stored row it keeps its value: spreadsheetGridRequired.test.tsx);
  *  - a NON-EMPTY draft the column cannot parse ("15.2m", "1o5") is a typo, and
  *    gets the same treatment as a value `validate` rejects - flash, keep the
  *    editor open, touch nothing. Lumping it in with the clear meant a host that

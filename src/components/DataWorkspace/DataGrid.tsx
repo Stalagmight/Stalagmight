@@ -14,8 +14,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { SpreadsheetGrid } from '../common/SpreadsheetGrid';
-import type { CellMarks, GridExtraMenuItem, GridScrollRequest } from '../common/SpreadsheetGrid/types';
+import type { CellCoord, CellMarks, GridExtraMenuItem, GridScrollRequest } from '../common/SpreadsheetGrid/types';
 import { useGridLabels } from '../../hooks/useGridLabels';
+import { useKeptCellsToast } from '../../hooks/useKeptCellsToast';
+import { notifyIfFileReadOnly } from '../../hooks/useEditingBlocked';
 import { useUIStore } from '../../store/uiStore';
 import { useDataWorkspaceStore } from './store';
 import { ROW_ISSUES_KEY, ROW_LINKS_KEY, ROW_NAME_KEY, type DataColumnDef, type DataColumnKey, type DataRow, type DataView, type SearchColKey } from './types';
@@ -489,7 +491,6 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       overflow: (row: DataRow, count: number) => warn(t(count ? 'dataWorkspace.overflow' : 'dataWorkspace.tooWide', {
         line: currentProse().line(row.lineId), count,
       })),
-      required: () => warn(t('dataWorkspace.required')),
       invalid: (row: DataRow, key: string, reason: string | null, locked: boolean) => {
         warn(t('dataWorkspace.rejected', {
           row: t(`dataWorkspace.rejectedRow.${row.kind}`, { name: rowProse(row) }),
@@ -499,6 +500,21 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       },
     };
   }, [t]);
+
+  const onCellsKept = useKeptCellsToast();
+  // A key on a cell that takes no edit. The read-only banner says it for a whole
+  // blocked workspace (a read-only file has its own notice); only a frozen
+  // reading looks like any other cell the user could correct.
+  const onLockedEdit = useCallback(
+    ({ row: index, colKey }: CellCoord) => {
+      const row = view.rows[index];
+      if (!isEntityRow(row)) return;
+      const reason = model.columnByKey.get(colKey as DataColumnKey)?.lockReason(row, ctx);
+      if (reason === 'blocked') notifyIfFileReadOnly();
+      if (reason === 'frozen') recordPolicy.invalid(row, colKey, t('dataTable.frozen'), true);
+    },
+    [view.rows, model.columnByKey, ctx, recordPolicy, t],
+  );
 
   return (
     <div ref={containerRef} className="h-full w-full" onKeyDownCapture={editing.onKeyDownCapture}>
@@ -533,6 +549,8 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         onEdit={editing.onEdit}
         onBatchEdit={editing.onBatchEdit}
         recordPolicy={recordPolicy}
+        onCellsKept={onCellsKept}
+        onLockedEdit={onLockedEdit}
         onPasteReport={editing.onPasteReport}
         onActiveCellChange={onActiveCellChange}
         onRowHover={onRowHover}

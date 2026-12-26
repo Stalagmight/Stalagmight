@@ -2339,7 +2339,6 @@
     "overflow_one": "Nothing pasted. One row falls outside {{line}}. Paste one line at a time.",
     "overflow_other": "Nothing pasted. {{count}} rows fall outside {{line}}. Paste one line at a time.",
     "tooWide": "Nothing pasted. The selection extends past the last column.",
-    "required": "Required readings cannot be cleared. Only optional fields can be cleared.",
     "rejected": "No changes made. {{row}}, {{column}}: {{reason}}",
     "rejectedRow": {
       "station": "Station {{name}}",
@@ -2609,7 +2608,30 @@
       "fillDown": "Fill down",
       "insertAbove": "Insert {{rows}} before",
       "insertBelow": "Insert {{rows}} after",
-      "deleteRows": "Delete {{rows}}"
+      "deleteRows": "Delete {{rows}}",
+      "replaceValue": "Replace {{field}}",
+      "clearFields": "Clear {{fields}}",
+      "clearCount_one": "Clear {{countFormatted}} cell",
+      "clearCount_other": "Clear {{countFormatted}} cells",
+      "clearKeeps": "Keeps {{fields}}",
+      "clearNothing": "Nothing to clear"
+    },
+    "editor": {
+      "required": "{{field}} is required. Type a new value, or <k>Enter</k> / <k>Esc</k> keeps <b>{{value}}</b>.",
+      "requiredUnset": "{{field}} is required. Type a value.",
+      "invalid": "{{reason}}. <k>Esc</k> keeps <b>{{value}}</b>.",
+      "invalidUnset": "{{reason}}.",
+      "was": "was <b>{{value}}</b> · <k>Esc</k> keeps {{value}}",
+      "replaces": "was <b>{{value}}</b> · <k>Enter</k> replaces it · <k>Esc</k> keeps {{value}}",
+      "notANumber": "This is not a number",
+      "notAValue": "This is not a valid value"
+    },
+    "kept": {
+      "cleared_one": "Cleared {{countFormatted}} cell. Kept required {{fields}}.",
+      "cleared_other": "Cleared {{countFormatted}} cells. Kept required {{fields}}.",
+      "nothing": "Nothing cleared. Kept required {{fields}}.",
+      "copied": "Copied, not moved: required {{fields}}.",
+      "passedOver": "{{fields}} was kept. Select it alone to clear it."
     },
     "sort": {
       "ascending": "Sort by {{column}}, ascending",
