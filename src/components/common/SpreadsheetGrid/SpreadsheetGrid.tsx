@@ -20,6 +20,7 @@ import {
   type CellEdit,
   type CellMarks,
   type GridExtraMenuItem,
+  type GridScrollAlign,
   type GridScrollRequest,
   ROW_HEIGHT, EDIT_HELD,
 } from './types';
@@ -470,6 +471,10 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     estimateSize: () => ROW_HEIGHT,
     overscan: 8,
     scrollMargin: HEADER_HEIGHT,
+    // The sticky header covers the top of the viewport, a horizontal scrollbar
+    // its bottom: a row scrolled to stops clear of both.
+    scrollPaddingStart: HEADER_HEIGHT,
+    scrollPaddingEnd: scrollRef.current ? scrollRef.current.offsetHeight - scrollRef.current.clientHeight : 0,
   });
 
   // --- Derived rectangle ----------------------------------------------------
@@ -2136,8 +2141,12 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   }, [rowsVersion]);
 
   const scrollRowIntoView = useCallback(
-    (row: number, align: 'auto' | 'center') => virtualizer.scrollToIndex(row, { align }),
-    [virtualizer],
+    (row: number, align: GridScrollAlign) => {
+      if (align !== 'top') return virtualizer.scrollToIndex(row, { align });
+      const viewport = (scrollRef.current?.clientHeight || height) - HEADER_HEIGHT;
+      virtualizer.scrollToIndex((row + 1) * ROW_HEIGHT <= viewport ? 0 : row, { align: 'start' });
+    },
+    [virtualizer, height],
   );
   const clearRowIntent = useCallback(() => {
     rowSelectIntent.current = false;

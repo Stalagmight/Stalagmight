@@ -194,7 +194,10 @@ test.describe('Data workspace - filters, sort, columns', () => {
     await expect(page.getByTestId('data-chip-quick-comments')).toHaveCount(0);
     await page.getByTestId('data-chips-clear-all').click();
     await expect(page.getByTestId('data-chips')).toHaveCount(0);
-    await expect(page.getByTestId('data-workspace').getByText('sump entrance')).toBeVisible();
+    // The whole table again, on the row that was found, with what is around it.
+    await expect(page.getByTestId('data-workspace').getByText('Sump pool')).toBeInViewport();
+    await expect(page.getByTestId('data-workspace').getByText('Main', { exact: true })).toBeInViewport();
+    await expect(page.getByTestId('data-status-filtered')).toHaveCount(0);
   });
 
   test('sorting shows the sort bar; Back to survey order resets it', async ({ page }) => {

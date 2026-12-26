@@ -1,8 +1,9 @@
 /**
  * The active-filter chips row: one removable chip per thing that narrows the
  * view (row type, lines, each quick filter, each condition, the find's
- * "Show only rows with matches" while it narrows), a chip for rows / columns
- * shown only temporarily (search or navigation) with [Hide], and "Clear all".
+ * "Show only rows with matches" while it narrows), a chip for edited rows that
+ * no longer match, with [Reapply filter], a chip for rows / columns shown only
+ * temporarily (search or navigation) with [Hide], and "Clear all".
  * Hidden when nothing is active. The sort is not a chip: the sort
  * bar right under the toolbar already says it and undoes it.
  */
@@ -15,6 +16,8 @@ import type { DataView } from '../types';
 import { CloseIcon } from '../../common/icons';
 import { testIdPart } from '../../../utils/testId';
 import { QUICK_FILTER_KEYS } from './FilterMenu';
+import { unmatchedText } from '../editedRows';
+import { keepKeyboardInData } from '../keepKeyboard';
 import { conditionText, tCount } from './labels';
 
 const LINE_NAMES_SHOWN = 2;
@@ -47,9 +50,12 @@ function Chip({
       {action && (
         <button
           type="button"
-          className="rounded-full px-1.5 font-medium text-accent hover:bg-accent-20"
+          className="shrink-0 rounded-full px-1.5 font-medium text-accent hover:bg-accent-20"
           title={action.title}
-          onClick={action.onClick}
+          onClick={() => {
+            action.onClick();
+            keepKeyboardInData();
+          }}
           data-testid={action.testId}
         >
           {action.label}
@@ -61,7 +67,10 @@ function Chip({
           className="rounded-full p-0.5 text-text-secondary hover:bg-accent-10 hover:text-text-primary"
           title={removeLabel}
           aria-label={removeLabel ? `${removeLabel}: ${label}` : label}
-          onClick={onRemove}
+          onClick={() => {
+            onRemove();
+            keepKeyboardInData();
+          }}
           data-testid={`${testId}-remove`}
         >
           <CloseIcon size={9} />
@@ -85,7 +94,8 @@ export function FilterChips({ model, view }: { model: DataModel; view: DataView 
   const revealedCols = view.revealedColumns.size;
 
   const narrowing = view.searchNarrowing === true;
-  const anything = filtersActive(filters) || narrowing || view.revealedRowKeys.size > 0 || revealedCols > 0;
+  const edited = unmatchedText(t, view);
+  const anything = filtersActive(filters) || narrowing || edited !== null || view.revealedRowKeys.size > 0 || revealedCols > 0;
   if (!anything) return null;
 
   const remove = t('dataToolbar.chips.remove');
@@ -156,6 +166,22 @@ export function FilterChips({ model, view }: { model: DataModel; view: DataView 
       />,
     );
   }
+  if (edited !== null) {
+    chips.push(
+      <Chip
+        key="edited"
+        tone="reveal"
+        label={edited}
+        testId="data-chip-edited"
+        action={{
+          label: t('dataToolbar.chips.reapply'),
+          title: t('dataToolbar.chips.reapplyTitle'),
+          testId: 'data-chip-edited-reapply',
+          onClick: () => store().reapplyFilters(),
+        }}
+      />,
+    );
+  }
   if (view.revealedRowKeys.size > 0) {
     const key = byNav > 0 && bySearch > 0 ? 'revealedBoth' : byNav > 0 ? 'revealedNav' : 'revealedSearch';
     chips.push(
@@ -195,13 +221,13 @@ export function FilterChips({ model, view }: { model: DataModel; view: DataView 
 
   const clearAll = () => {
     const s = store();
-    // Start the full table at the top after leaving a narrow result set.
-    s.setActiveRowKey(null);
+    // The active row stays: the full table opens on it, among its neighbours.
     s.clearFilters();
     s.clearRevealed();
     if (s.search.rowScope === 'all' || s.search.columnScope !== 'visible' || s.search.onlyMatchingRows) {
       s.setSearch({ rowScope: 'visible', columnScope: 'visible', onlyMatchingRows: false });
     }
+    keepKeyboardInData();
   };
 
   return (

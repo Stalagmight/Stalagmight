@@ -460,8 +460,8 @@
   opacity: 0.55;
 }
 
-/* Header sort affordance: after the label, shown on hover / focus, always on
-   the sorted column. */
+/* Header sort affordance: after the label, faint until the header is hovered
+   or the button focused, full on the sorted column. */
 .sg-grid .sg-sort-btn,
 .sg-grid .sg-sort-indicator {
   display: inline-flex;
@@ -479,7 +479,7 @@
 }
 .sg-grid .sg-sort-btn {
   cursor: pointer;
-  opacity: 0;
+  opacity: 0.45;
   transition: opacity 90ms ease-out;
 }
 .sg-grid .sg-header:hover .sg-sort-btn,

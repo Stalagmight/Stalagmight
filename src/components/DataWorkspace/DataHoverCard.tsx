@@ -10,7 +10,8 @@ import { useTranslation } from 'react-i18next';
 import type { StationRef } from '../../types/project';
 import { SHOT_KIND_LABEL_KEY } from '../../utils/shotKind';
 import { normalizeName } from '../../utils/people';
-import { useDataModel } from './DataModelContext';
+import { useDataModel, useDataView } from './DataModelContext';
+import { editedTitle } from './editedRows';
 import { useDataNav } from './useDataNavigation';
 import type { DataColumnKey, DataEntityRow, DataModelCtx } from './types';
 import { displayStationName } from '../../utils/formatters';
@@ -36,6 +37,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 export function DataHoverCard({ row }: { row: DataEntityRow }) {
   const { t } = useTranslation();
   const model = useDataModel();
+  const edited = useDataView()?.editedRows.get(row.key);
   const nav = useDataNav();
   const prose = useProse();
   if (!model || !nav) return null;
@@ -194,6 +196,11 @@ export function DataHoverCard({ row }: { row: DataEntityRow }) {
   return (
     <div className="flex flex-col" data-testid={`data-hover-card-${part}`} onMouseDown={(e) => e.stopPropagation()}>
       {header}
+      {edited && (
+        <p className="mb-1.5 text-xs text-text-secondary" data-testid={`data-hover-edited-${part}`}>
+          {editedTitle(t, edited)}
+        </p>
+      )}
       {body}
       <div className="mt-2 flex gap-2 border-t border-border pt-1.5 text-xs">
         <button

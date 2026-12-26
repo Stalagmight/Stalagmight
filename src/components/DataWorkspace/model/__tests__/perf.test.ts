@@ -11,6 +11,9 @@ import { rowNameSearchText } from '../search';
 import { buildColumnDefs } from '../columns';
 import { buildRail } from '../links';
 import type { DataModelCtx } from '../../types';
+import { buildDataView } from '../view';
+import { EMPTY_FILTERS } from '../../store';
+import { viewState } from './fixtures';
 
 const LINES = 500;
 const SHOTS_PER = 100;
@@ -89,6 +92,41 @@ function bigData(): SurveyData {
 }
 
 describe('Data workspace model at scale', () => {
+  it('carries a filtered and sorted list over an edit and a deleted shot quickly', () => {
+    const columns = buildColumnDefs();
+    const ctxOf = (data: SurveyData): DataModelCtx => ({
+      data,
+      project: { lines: [], loop_closures: [], zero_datums: [] } as unknown as Project,
+      linesById: new Map(data.lines.map((s) => [s.id, s])),
+      lineNames: new Map(data.lines.map((s) => [s.id, s.name ?? ''])),
+      warningsByShot: new Map(),
+      frozenShots: new Set(),
+      precision: 1,
+      locale: 'en-US',
+      editingBlocked: false,
+    });
+    // A filter nearly every shot passes, so nearly every row has a verdict to carry.
+    const state = viewState({
+      filters: { ...EMPTY_FILTERS, conditions: [{ id: 'c', colKey: 'length', op: 'gt', value: '1' }] },
+      sort: { colKey: 'length', dir: 'desc' },
+    });
+    const before = bigData();
+    const first = buildDataView(buildDataRows(before, { showLineHeaders: true }), columns, ctxOf(before), state);
+    const after = bigData();
+    after.shotLength[4] = 0.5;
+    const rows = buildDataRows(after, { showLineHeaders: true });
+
+    const t0 = performance.now();
+    const edited = buildDataView(rows, columns, ctxOf(after), state, first.applied);
+    const gone = buildDataView(rows.filter((r) => r.order !== 100_000), columns, ctxOf(after), state, edited.applied);
+    const elapsed = performance.now() - t0;
+    expect(edited.rows.length).toBe(first.rows.length);
+    expect([...edited.editedRows.values()].filter((r) => r.unmatched === 'self')).toHaveLength(1);
+    expect(gone.editedRows.size).toBe(edited.editedRows.size);
+    // Generous, as below (typically a few hundred milliseconds).
+    expect(elapsed).toBeLessThan(10_000);
+  }, 30_000);
+
   it('builds rows, row names, every cell text and the rail for 50k shots quickly', () => {
     const data = bigData();
     const before = shotMaterialization.count;

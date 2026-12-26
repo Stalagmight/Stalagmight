@@ -117,13 +117,16 @@ export interface CellMarks {
   current?: readonly [number, number];
 }
 
+export type GridScrollAlign = 'auto' | 'center' | 'top';
+
 /** Host request to bring a cell into view and make it active. A new `nonce`
  *  re-fires the same target. */
 export interface GridScrollRequest {
   row: number;
   colKey?: string;
-  /** 'auto' = minimum scroll (default); 'center' = centre the row. */
-  align?: 'auto' | 'center';
+  /** 'auto' = minimum scroll (default); 'center' = centre the row; 'top' = the
+   *  start of the grid, or the row under the header when it is further down. */
+  align?: GridScrollAlign;
   nonce: number;
   /** Move DOM focus to the grid: `true` always, `false` never. Default: only
    *  when focus is already inside the grid or on <body>, so a host input the

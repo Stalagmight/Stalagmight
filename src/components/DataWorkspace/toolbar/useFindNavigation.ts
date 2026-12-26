@@ -3,7 +3,7 @@
  * grid to a match (`requestFocus`), and keeping the current match on the same
  * text when the matches are recomputed (typing, edits, filters, replace).
  */
-import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useDataWorkspaceStore } from '../store';
 import { orderColumns } from '../model/search';
 import { linksColumnPosition } from '../model/view';
@@ -125,7 +125,21 @@ export function useFindNavigation(
     );
   }, []);
 
-  const lastRef = useRef<{ matches: readonly SearchMatch[]; pattern: string }>({ matches: [], pattern: '' });
+  // Coming back to Data with the find open is not a new search: it goes on from
+  // the match it was on, and the cell the user left stays the active one.
+  const [leftAt] = useState(() => useDataWorkspaceStore.getState().findLeftAt);
+  const lastRef = useRef<{ matches: readonly SearchMatch[] | null; pattern: string }>({
+    matches: null,
+    pattern: leftAt?.pattern ?? '',
+  });
+  useEffect(
+    () => () => {
+      const st = useDataWorkspaceStore.getState();
+      const at = lastRef.current.matches?.[st.currentMatch];
+      useDataWorkspaceStore.setState({ findLeftAt: { pattern: patternKey(st.search), spot: at ? spotOf(at) : null } });
+    },
+    [],
+  );
   const anchorRef = useRef<{ spot: MatchSpot; pattern: string } | null>(null);
 
   useEffect(() => {
@@ -133,7 +147,8 @@ export function useFindNavigation(
     const last = lastRef.current;
     if (last.matches === view.matches) return;
     const pattern = patternKey(st.search);
-    const prevMatch = last.matches[st.currentMatch];
+    const prevMatch = last.matches?.[st.currentMatch];
+    const previous = prevMatch ? spotOf(prevMatch) : last.matches === null ? (leftAt?.spot ?? null) : null;
     // A replace anchor applies to the first recompute after it was set, and
     // only for the same pattern (a new query starts from the active row).
     const anchor = anchorRef.current && anchorRef.current.pattern === pattern ? anchorRef.current.spot : null;
@@ -141,7 +156,7 @@ export function useFindNavigation(
     const patternChanged = pattern !== last.pattern;
     const idx = reconcileCurrent({
       matches: view.matches,
-      previous: prevMatch ? spotOf(prevMatch) : null,
+      previous,
       anchor,
       patternChanged,
       activeRowKey: st.activeRowKey,
@@ -151,7 +166,7 @@ export function useFindNavigation(
     if (idx !== st.currentMatch) st.setCurrentMatch(idx);
     const target = view.matches[idx];
     if (target && (patternChanged || anchor)) reveal(target);
-  }, [view.matches, order, reveal]);
+  }, [view.matches, order, reveal, leftAt]);
 
   const go = useCallback(
     (delta: 1 | -1) => {
