@@ -808,6 +808,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         if (k !== null) markMissing([k]);
         onClearMissing?.(cur.row, cur.colKey);
       }
+      let held = false;
       if (col && value !== undefined) {
         const k = missKey(cur.row, cur.colKey);
         if (k !== null && missingCells.has(k)) {
@@ -818,9 +819,9 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
           });
         }
         // A held edit keeps the cursor on its cell while the host asks.
-        if (onEdit(cur.row, cur.colKey, value) === EDIT_HELD) advance = null;
+        held = onEdit(cur.row, cur.colKey, value) === EDIT_HELD;
       }
-      if (advance) {
+      if (advance && !held) {
         const t = arrowTarget(cur.row, colIdx, advance === 'down' ? 1 : -1, 0, rowCount, colCount);
         moveFocusTo(t.row, t.colIdx, false);
       }
@@ -831,7 +832,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         suppressBlurCommitRef.current = true;
         scrollRef.current?.focus({ preventScroll: true });
       }
-      return true;
+      return !held; // Tab also waits for the owner prompt.
     },
     [recordPolicy, editing, colIndexOf, colAt, parseForColumn, rows, flashInvalid, onEdit, onClearMissing, rowCount, colCount, moveFocusTo, missKey, markMissing, missingCells],
   );

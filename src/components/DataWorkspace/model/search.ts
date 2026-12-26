@@ -16,8 +16,7 @@
  *   looped on.
  */
 import type { DataColumnDef, DataColumnKey, DataEntityRow, DataModelCtx, SearchState } from '../types';
-import { lineLabelOf } from './ctx';
-import { rowIdLabel } from './rowIds';
+import { rowFullName, rowName, rowStationId, stationIdText } from './rowNames';
 
 /** Hard cap on the matches one search collects (memory and highlight cost). */
 export const MAX_SEARCH_MATCHES = 100_000;
@@ -198,38 +197,49 @@ export function searchColumnsInScope(
   });
 }
 
-/** The gutter's row name: the row's ID ("0:5" / "0:6", see `rowIdLabel`). */
-export function rowNameText(row: DataEntityRow): string {
-  return rowIdLabel(row);
+/** The parts of a row's searched name, in the order a match is looked for. */
+function rowNameParts(ctx: DataModelCtx, row: DataEntityRow): [name: string, stationId: string, full: string] {
+  return [rowName(ctx, row), stationIdText(rowStationId(ctx, row)), rowFullName(ctx, row)];
 }
 
-/** The row-name pseudo-column's text (`ROW_NAME_KEY`): the row name, a line
- *  break (no literal query spans it), then the line's full name. */
+/** The row name pseudo-column's text (`ROW_NAME_KEY`): the name, the Station
+ *  ID and the name with its line, a line break between them (no literal query
+ *  spans one). */
 export function rowNameSearchText(ctx: DataModelCtx, row: DataEntityRow): string {
-  return `${rowNameText(row)}\n${ctx.lineNames.get(row.lineId) ?? lineLabelOf(ctx, row.lineId)}`;
+  return rowNameParts(ctx, row).join('\n');
+}
+
+/** Where the parts of `rowNameSearchText` start: the Station ID, the name with
+ *  its line, and, inside that one, the name itself. */
+export function rowNameOffsets(ctx: DataModelCtx, row: DataEntityRow): { id: number; full: number; nameInFull: number } {
+  const [name, stationId, full] = rowNameParts(ctx, row);
+  const id = name.length + 1;
+  const fullAt = id + stationId.length + 1;
+  return { id, full: fullAt, nameInFull: fullAt + full.length - name.length };
 }
 
 /**
- * The row-name match of a row, or null: the first match in its row name, else
- * in its line's full name (offsets into `rowNameSearchText`). One per row,
- * so next / previous never step twice through the same gutter name.
- * `lineHit` caches the full-name test per line (it is the same for every
- * row of the line).
+ * The match of a row's name, or null: the first one in the name the gutter
+ * shows, else in its Station ID, else in the name with its line (offsets into
+ * `rowNameSearchText`). One per row, so next / previous never step twice
+ * through the same gutter name.
+ *
+ * The table does not show the separator between line and name (the "/" of
+ * `Main Line / 5`), so a search for it alone finds nothing there; one inside
+ * the line's own name ("A/B") is found.
  */
-export function rowNameMatch(
-  ctx: DataModelCtx,
-  row: DataEntityRow,
-  compiled: CompiledSearch,
-  lineHit: Map<number, [number, number] | null>,
-): [number, number] | null {
+export function rowNameMatch(ctx: DataModelCtx, row: DataEntityRow, compiled: CompiledSearch): [number, number] | null {
+  const [name, stationId, full] = rowNameParts(ctx, row);
+  const at = rowNameOffsets(ctx, row);
   const spans: number[] = [];
-  const name = rowNameText(row);
   if (findInText(name, compiled, spans, 1) > 0) return [spans[0]!, spans[1]!];
-  let hit = lineHit.get(row.lineId);
-  if (hit === undefined) {
-    const full = ctx.lineNames.get(row.lineId) ?? lineLabelOf(ctx, row.lineId);
-    hit = findInText(full, compiled, spans, 1) > 0 ? [spans[0]!, spans[1]!] : null;
-    lineHit.set(row.lineId, hit);
-  }
-  return hit ? [name.length + 1 + hit[0], name.length + 1 + hit[1]] : null;
+  if (findInText(stationId, compiled, spans, 1) > 0) return [at.id + spans[0]!, at.id + spans[1]!];
+  if (findInText(full, compiled, spans, 1) === 0) return null;
+  const [start, end] = [spans[0]!, spans[1]!];
+  const lineLength = full.slice(0, at.nameInFull - at.full).replace(LINE_SEPARATOR, '').length;
+  if (start >= lineLength && end <= at.nameInFull - at.full) return null;
+  return [at.full + start, at.full + end];
 }
+
+/** What stands between the line and the name: `Main Line / 5`, `Main Line: 4 → 5`. */
+const LINE_SEPARATOR = /(?: \/|:) $/;

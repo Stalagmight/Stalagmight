@@ -1084,8 +1084,8 @@ the SpeleoDB left workspace on request in every mode. Selection, inspection and
 measurement stay available in all four.
 
 Survey is the map with the Sections, Details and docked data-table panels. Data is
-one full-window spreadsheet of every section's stations and shots, interleaved per
-section, with an optional map pane on its right (resizable, following the active
+one full-window spreadsheet of every line's stations and shots, interleaved per
+line, with an optional map pane on its right (resizable, following the active
 row) and neither the Details nor the bottom dock; it edits the same project, so
 Survey <-> Data keeps the geometry mode, the Display settings and the selection as
 they are. Plan is dive and gas planning: the gas reach field over the survey,
@@ -1270,6 +1270,18 @@ the test ids) but are never shown:
   `ValidationWarning.parts`, `UndoHistoryItem.descriptionParts`,
   `ConversionNoticeView.change_parts` / `detail_parts`; `models::prose`).
   Below `full` prose is plain text.
+- The **Data workspace** names its rows in plain text, so its long table stays
+  calm: a station by its name and its Station ID (muted and raised, `5 #512`),
+  a shot by its two stations. Only a row that shows a foreign station or a loop
+  end draws its pill. Its links are pills: "Shared with" names the other
+  *line* (a junction is one station, which the row already names, as on the
+  "Also on" rows), "Closes to" the other line and station; the station at a
+  loop end is named by its own archived name there, since the loop end shows
+  the name of the row it closes to. Where no header row names the line, the
+  row carries it before its name: every row while sorted, the first of each
+  line with the headers off. Text that leaves the table (Copy row name, the
+  Back to Data chip, toasts) always has the line, and Find matches a copied
+  row name.
 
 **Shot Detail - Connected Line:**
 ```

@@ -285,6 +285,7 @@ export const defaultConfig: Config = {
       "type",
       "line",
       "name",
+      "stationId",
       "fromTo",
       "azimuth_in",
       "azimuth_out",

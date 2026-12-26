@@ -1,8 +1,8 @@
 /**
  * Small cached lookups over a `DataModelCtx` shared by the column, link and
- * edit logic: per-category precision, row names, the line objects (for the
- * per-shot survey credit), the GPS origin, and a translator with English
- * fallbacks so the pure model works without i18n.
+ * edit logic: per-category precision, the line objects (for the per-shot
+ * survey credit), the GPS origin, and a translator with English fallbacks so
+ * the pure model works without i18n. Names are in `rowNames.ts`.
  *
  * Every cache is a WeakMap keyed by an object the store replaces on change
  * (SurveyData, Project), so nothing here can go stale or leak.
@@ -13,8 +13,7 @@ import type { Project } from '../../../types/project';
 import type { SurveyData } from '../../../types/survey-data';
 import { lazyLineHasNoCredits } from '../../../utils/projectPeople';
 import { formatFixed } from '../../../i18n/format';
-import type { DataModelCtx, DataRow, ShotRow } from '../types';
-import { rowIdLabel } from './rowIds';
+import type { DataModelCtx, ShotRow } from '../types';
 
 export function decimalsOf(ctx: DataModelCtx): DecimalPrecision {
   if (ctx.decimals) return ctx.decimals;
@@ -41,28 +40,6 @@ export function tr(ctx: Pick<DataModelCtx, 't'>, key: string, fallback: string, 
   if (ctx.t) return String(ctx.t(key, opts ?? {}));
   if (!opts) return fallback;
   return fallback.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(opts[k] ?? ''));
-}
-
-export function lineLabelOf(ctx: DataModelCtx, lineId: number): string {
-  return ctx.lineLabels.get(lineId) ?? String(lineId);
-}
-
-/** "<label>:<index>" for a station. */
-export function stationName(ctx: DataModelCtx, lineId: number, stationIndex: number): string {
-  return `${lineLabelOf(ctx, lineId)}:${stationIndex}`;
-}
-
-/** "<label>:<position>" for a shot (1-based position). */
-export function shotName(ctx: DataModelCtx, lineId: number, position: number): string {
-  return `${lineLabelOf(ctx, lineId)}:${position}`;
-}
-
-/** What "Copy row name" copies: a station / shot row's canonical ID ("0:5",
- *  whatever `ROW_ID_MODE` the gutter shows - a bare index would lose the
- *  line once pasted elsewhere); a header row its line's full name. */
-export function rowName(ctx: DataModelCtx, row: DataRow): string {
-  if (row.kind !== 'line') return rowIdLabel(row, 'canonical');
-  return ctx.lineNames.get(row.lineId) ?? lineLabelOf(ctx, row.lineId);
 }
 
 const lineOrderCache = new WeakMap<SurveyData, Map<number, number>>();

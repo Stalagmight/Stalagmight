@@ -68,5 +68,3 @@ export function displayStationName(name: string | null | undefined): string {
   return out;
 }
 
-export const formatStationId = (line: number, position: number) => `${line}:${position}`;
-export const formatShotId = formatStationId;

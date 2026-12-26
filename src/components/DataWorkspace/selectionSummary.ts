@@ -84,7 +84,10 @@ export function summarizeSelection(
   ctx: DataModelCtx,
   cells: number,
 ): SelectionSummary {
-  const numericCols = rect.colKeys.filter((k) => columnByKey.get(k as DataColumnKey)?.valueType === 'number');
+  // A Station ID is a number but no quantity: a sum of IDs means nothing.
+  const numericCols = rect.colKeys.filter(
+    (k) => k !== 'stationId' && columnByKey.get(k as DataColumnKey)?.valueType === 'number',
+  );
   if (numericCols.length !== 1 || cells > MAX_SUMMARY_CELLS) return { cells, numeric: null };
   const colKey = numericCols[0] as DataColumnKey;
   const def = columnByKey.get(colKey)!;

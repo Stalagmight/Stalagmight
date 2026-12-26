@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import '../../../i18n';
 import { fitChips, LinkChipRow, type LinkChip } from '../LinkChipRow';
+import { useUIStore } from '../../../store/uiStore';
 
 describe('fitChips', () => {
   it('keeps every chip when they all fit', () => {
@@ -26,7 +27,7 @@ describe('fitChips', () => {
 describe('<LinkChipRow>', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  const chips: LinkChip[] = ['Closes to Main:3 · Δ 0.7 m · 1.2 %', '⇄ Branch:0', '⇄ Side:4'].map((label, i) => ({
+  const chips: LinkChip[] = ['Closes to Main / 3 #3 · Δ 0.7 m · 1.2 %', 'Shared with Branch', 'Shared with Side'].map((label, i) => ({
     key: `c${i}`,
     label,
     node: (
@@ -69,6 +70,22 @@ describe('<LinkChipRow>', () => {
     expect(screen.getByTestId('chip-0')).toHaveClass('shrink');
     expect(screen.getByTestId('chip-0')).not.toHaveClass('shrink-0');
     expect(screen.getByTestId('more')).toHaveTextContent('+2');
+  });
+
+  it('measures again when the highlighting level turns the chips into pills', () => {
+    let width = 60;
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid?.startsWith('chip-') ? width : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === 'row' ? 250 : 0;
+    });
+    useUIStore.setState({ syntacticLevel: 'icons' });
+    render(<LinkChipRow chips={chips} testId="row" moreTestId="more" />);
+    expect(screen.queryByTestId('more')).toBeNull();
+    width = 100;
+    act(() => useUIStore.setState({ syntacticLevel: 'full' }));
+    expect(screen.getByTestId('more')).toHaveTextContent('+1');
   });
 
   it('shows everything when nothing has been laid out (no measurements)', () => {

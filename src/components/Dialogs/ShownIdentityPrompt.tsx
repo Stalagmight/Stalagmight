@@ -83,6 +83,7 @@ export function ShownIdentityPrompt({
   stationRef,
   edit,
   newName,
+  confirmDiscard = false,
   onProceed,
   onCancel,
   busy = false,
@@ -91,6 +92,7 @@ export function ShownIdentityPrompt({
   edit: ShownEdit;
   /** The name the edit sets, said on the go-on button. */
   newName?: string | undefined;
+  confirmDiscard?: boolean;
   /** Go on with the edit: it changes the shown station on every line. */
   onProceed: () => void;
   /** Back to editing (the Edit Station dialog) or drop the edit (the table). */
@@ -130,6 +132,7 @@ export function ShownIdentityPrompt({
   const line = labels.lineName(stationRef.line_id);
   const lines = owner && owner.lines.length > 0 ? listNames(owner.lines.map(labels.lineName), t) : null;
 
+  const [discardFor, setDiscardFor] = useState<'detach' | 'removeClosure' | null>(null);
   const detach = () => {
     const station = findStation(stations, stationRef.line_id, stationRef.station_index);
     useUIStore.getState().openDialog('unmerge-stations', {
@@ -143,6 +146,28 @@ export function ShownIdentityPrompt({
     useUIStore.getState().closeDialog();
     void removeClosureAsking(BigInt(loopClosure), stationRef);
   };
+
+  // These actions replace the edit dialog. Ask before abandoning the draft,
+  // while going back can still apply the original edit to the shown station.
+  if (discardFor) {
+    return (
+      <div className="space-y-3 text-sm">
+        <p>{t(`dialogs.shownIdentity.discard.${discardFor}`)}</p>
+        <div className="flex justify-end gap-2">
+          <Button autoFocus onClick={() => setDiscardFor(null)} data-testid="shown-identity-keep-edit">
+            {t('dialogs.shownIdentity.discard.back')}
+          </Button>
+          <Button
+            disabled={busy || editingBlocked}
+            onClick={discardFor === 'detach' ? detach : removeClosure}
+            data-testid="shown-identity-discard-edit"
+          >
+            {t('dialogs.shownIdentity.discard.continue')}
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3 text-sm" data-testid="shown-identity-prompt">
@@ -176,7 +201,7 @@ export function ShownIdentityPrompt({
         </Button>
         {loopEnd && loopClosure !== undefined && (
           <Button
-            onClick={removeClosure}
+            onClick={confirmDiscard ? () => setDiscardFor('removeClosure') : removeClosure}
             disabled={busy || editingBlocked}
             data-testid="shown-identity-prompt-remove-closure"
           >
@@ -184,7 +209,7 @@ export function ShownIdentityPrompt({
           </Button>
         )}
         {!loopEnd && owner?.own_station && (
-          <Button onClick={detach} disabled={busy || editingBlocked} data-testid="shown-identity-prompt-detach">
+          <Button onClick={confirmDiscard ? () => setDiscardFor('detach') : detach} disabled={busy || editingBlocked} data-testid="shown-identity-prompt-detach">
             {t('dialogs.shownIdentity.detach', {
               line,
               name: displayStationName(owner.own_station.name),

@@ -32,6 +32,7 @@ export const DATA_COLUMNS: readonly DataColumnMeta[] = [
   m('type', 'identity', 'both', 'enum', 72),
   m('line', 'identity', 'both', 'text', 160),
   m('name', 'station', 'station', 'text', 96, { editable: true }),
+  m('stationId', 'station', 'station', 'number', 100),
   // The shot-only block: one contiguous run, other columns only before or
   // after it (model/columnGroups.ts constrainDataColumnOrder).
   m('fromTo', 'identity', 'shot', 'text', 110),
@@ -72,6 +73,7 @@ export const DATA_DEFAULT_HIDDEN: readonly DataColumnKey[] = [
   'type',
   'line',
   'name',
+  'stationId',
   'fromTo',
   'azimuth_in',
   'azimuth_out',

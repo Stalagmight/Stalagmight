@@ -111,14 +111,68 @@ describe('DataWorkspace rows and gutter', () => {
     expect(rowIds()).toHaveLength(24);
   });
 
-  it('names rows by their canonical IDs only: stations with their name, shots with from -> to', () => {
+  it('names a station by its name and Station ID, a shot by its two stations', () => {
     render(<DataWorkspace />);
-    expect(rowNameEl('st-1-1')).toHaveTextContent('1:1A1');
-    expect(rowNameEl('sh-1-2')).toHaveTextContent('1:21→2');
-    expect(rowNameEl('st-3-3')).toHaveTextContent('3:3');
-    // The line is named by its header, not repeated on every row.
-    expect(rowNameEl('st-3-3')).not.toHaveTextContent('Downstre');
-    expect(rowNameEl('sh-1-2')).not.toHaveTextContent('Main');
+    expect(rowNameEl('st-1-1')).toHaveTextContent(/^A1Station ID #11$/);
+    expect(rowNameEl('sh-1-2')).toHaveTextContent(/^A1 → 2$/);
+    expect(rowNameEl('st-3-1')).toHaveTextContent(/^1Station ID #31$/);
+    // The line is named by its header, not repeated on every row, and a plain row has no pill.
+    expect(rowNameEl('st-3-1')).not.toHaveTextContent('Downstream');
+    expect(rowNameEl('st-1-1').querySelector('.sh-lpill')).toBeNull();
+    expect(rowNameEl('sh-1-2').querySelector('.sh-lpill')).toBeNull();
+  });
+
+  it("draws a station of another line, a loop end, and the shots at them, as pills in that line's colour", () => {
+    render(<DataWorkspace />);
+    const pill = (part: string) => rowNameEl(part).querySelector<HTMLElement>('.sh-lpill');
+    // Branch B starts at Main's station 2.
+    expect(pill('st-2-0')).toHaveTextContent('2 (Main) Station ID #12');
+    expect(pill('st-2-0')).toHaveAttribute('data-owner-line', '1');
+    expect(pill('sh-2-1')).toHaveTextContent('2 (Main) → 1');
+    expect(pill('sh-2-1')).toHaveClass('sh-lpill--split');
+    // The loop end shows the station it closes to, Main's 4.
+    expect(pill('st-3-3')).toHaveTextContent('4 (Main) loop end Station ID #14');
+    expect(pill('sh-3-3')).toHaveTextContent('2 → 4 (Main) loop end');
+    // On its own line the shared station is an ordinary row.
+    expect(pill('st-1-2')).toBeNull();
+  });
+
+  it('below the Full highlighting level the same rows say it in words', () => {
+    useUIStore.setState({ syntacticLevel: 'icons' });
+    try {
+      render(<DataWorkspace />);
+      expect(document.querySelector('.sh-lpill')).toBeNull();
+      expect(rowNameEl('st-2-0')).toHaveTextContent('2 (Main)Station ID #12');
+      expect(rowNameEl('sh-3-3')).toHaveTextContent('2 → 4 (loop end on Downstream sump 1A)');
+      expect(screen.getByTestId('data-chip-branch-st-2-0-1-2')).toHaveTextContent('Shared withMain');
+      expect(screen.getByTestId('data-chip-closure-st-1-4-7-3-3')).toHaveTextContent('Downstream sump 1A / 3#33');
+    } finally {
+      useUIStore.setState({ syntacticLevel: 'full' });
+    }
+  });
+
+  it('rows say their line where no header row does: every row while sorted, the first of a line with headers off', () => {
+    const prefix = (part: string) => rowNameEl(part).querySelector('.dw-line-prefix')?.textContent ?? null;
+    render(<DataWorkspace />);
+    expect(prefix('st-1-0')).toBeNull();
+    act(() => useDataWorkspaceStore.getState().setSort({ colKey: 'length', dir: 'asc' }));
+    expect([prefix('st-1-0'), prefix('sh-1-2'), prefix('sh-3-1')]).toEqual(['Main:', 'Main:', 'Downstream sump 1A:']);
+    act(() => useDataWorkspaceStore.setState({ sort: null, showLineHeaders: false }));
+    expect([prefix('st-1-0'), prefix('sh-1-1'), prefix('st-2-0'), prefix('sh-2-1')]).toEqual(['Main:', null, 'Branch B:', null]);
+  });
+
+  it('never shows a positional handle: no line:index, no line number', () => {
+    useDataWorkspaceStore.setState({ hiddenColumns: [] });
+    render(<DataWorkspace />);
+    fireEvent.click(screen.getByTestId('data-lines-button'));
+    const texts = [document.body.textContent ?? ''];
+    for (const el of document.querySelectorAll('[title], [aria-label]')) {
+      texts.push(el.getAttribute('title') ?? '', el.getAttribute('aria-label') ?? '');
+    }
+    for (const text of texts) expect(text).not.toMatch(/(^|[^\d])[123]:\d/);
+    // "#" is only ever a Station ID.
+    const ids = new Set(makeData().stationIds);
+    for (const [, id] of (document.body.textContent ?? '').matchAll(/#(\d+)/g)) expect(ids).toContain(Number(id));
   });
 
   it('draws the rail: dot, zero datum, junction ring, closure, dashed Jump line, branch elbow', () => {
@@ -164,23 +218,57 @@ describe('Find in row names', () => {
   const find = (query: string) =>
     useDataWorkspaceStore.setState({ search: { ...useDataWorkspaceStore.getState().search, open: true, query } });
 
-  it('marks a match inside the shown ID like a cell match', () => {
-    find('3:1');
+  const marksIn = (part: string) => [...nameOf(part).querySelectorAll('mark.sg-mark')].map((m) => m.textContent);
+
+  it('marks a match inside the shown name like a cell match, in the station and the shots at it', () => {
+    find('a1');
     render(<DataWorkspace />);
-    const marks = nameOf('st-3-1').querySelectorAll('mark.sg-mark');
-    expect([...marks].map((m) => m.textContent)).toEqual(['3:1']);
-    expect(nameOf('st-1-1').querySelector('mark, .dw-name-match')).toBeNull();
+    expect([marksIn('st-1-1'), marksIn('sh-1-1'), marksIn('sh-1-2')]).toEqual([['A1'], ['A1'], ['A1']]);
+    expect(nameOf('st-1-3').querySelector('mark, .dw-name-match')).toBeNull();
   });
 
-  it('highlights the whole ID when the match is in the full line name', () => {
+  it('marks a Station ID, and a match across a shot name', () => {
+    find('#31');
+    render(<DataWorkspace />);
+    expect(marksIn('st-3-1')).toEqual(['#31']);
+    act(() => find('1 → 2'));
+    expect(marksIn('sh-3-2')).toEqual(['1', '→', '2']);
+  });
+
+  it('marks the rows of a station of another line below the Full highlighting level too', () => {
+    useUIStore.setState({ syntacticLevel: 'icons' });
+    try {
+      find('#12');
+      render(<DataWorkspace />);
+      expect([marksIn('st-1-2'), marksIn('st-2-0')]).toEqual([['#12'], ['#12']]);
+      act(() => find('(main)'));
+      expect([marksIn('st-2-0'), marksIn('sh-2-1')]).toEqual([['(Main)'], ['(Main)']]);
+    } finally {
+      useUIStore.setState({ syntacticLevel: 'full' });
+    }
+  });
+
+  it('marks the line where the row spells it out, not the name after it', () => {
+    find('main');
+    useDataWorkspaceStore.setState({ sort: { colKey: 'length', dir: 'asc' } });
+    render(<DataWorkspace />);
+    const row = nameOf('sh-1-2');
+    expect(row.querySelector('.dw-name-match')).toHaveTextContent('Main:');
+    act(() => find('main: a1'));
+    expect([...row.querySelectorAll('.dw-name-match')].map((e) => e.textContent)).toEqual(['Main:', 'A1 → 2']);
+  });
+
+  it('highlights the whole name when the match is in the name of the line', () => {
     find('downstream');
     render(<DataWorkspace />);
     const hit = nameOf('sh-3-2').querySelector('.dw-name-match');
-    expect(hit).not.toBeNull();
-    expect(hit).toHaveTextContent('3:2');
-    // The first match is the current one: the strong look.
+    expect(hit).toHaveTextContent('1 → 2');
+    // The current match has the strong look (the first one is Main's link to this line).
+    act(() => useDataWorkspaceStore.getState().setCurrentMatch(1));
     expect(nameOf('st-3-0').querySelector('.dw-name-match-current')).not.toBeNull();
     expect(nameOf('sh-3-2').querySelector('.dw-name-match-current')).toBeNull();
+    // A pill is outlined instead.
+    expect(nameOf('st-3-3').querySelector('.sh-lpill')).toHaveClass('dw-match-outline');
     // Rows of other lines do not match.
     expect(nameOf('st-1-1').querySelector('mark, .dw-name-match')).toBeNull();
   });
@@ -272,7 +360,7 @@ describe('DataLineHeader', () => {
     expect(screen.getByTestId('data-line-counts-2')).toHaveTextContent('3 stations · 2 shots · 10.50 m');
     fireEvent.click(screen.getByTestId('data-line-toggle-2'));
     expect(useDataWorkspaceStore.getState().collapsedLines).toEqual([2]);
-    expect(within(screen.getByTestId('data-line-continues-2')).getByText('Main:2')).toHaveClass('font-semibold');
+    expect(screen.getByTestId('data-line-continues-2')).toHaveTextContent('Main: 2 Station ID #12');
     fireEvent.click(screen.getByTestId('data-line-continues-2'));
     expect(nav.goToRow).toHaveBeenCalledWith('st:1:2');
   });
@@ -327,11 +415,10 @@ describe('DataWorkspace hover card', () => {
       vi.advanceTimersByTime(400);
     });
     const card = screen.getByTestId('data-hover-card-st-1-2');
-    // The title names the line; the ID row adds the chips' "Label:index".
-    expect(card).toHaveTextContent('Main');
-    expect(card).toHaveTextContent('1:2 (Main:2)');
-    // The linked station's name is bold, as in the chips.
-    expect(within(screen.getByTestId('data-hover-merges-st-1-2')).getByText('Branch B:0')).toHaveClass('font-semibold');
+    // The title names the line, then the station's name and Station ID.
+    expect(card).toHaveTextContent(/^MainStation2Station ID12X \/ Y/);
+    expect(screen.getByTestId('data-hover-merges-st-1-2')).toHaveTextContent(/^Branch B$/);
+    expect(card).toHaveTextContent('A1 → 2 · 6.5 m');
     // The partner row is highlighted while the junction is hovered.
     expect(screen.getByTestId('data-grid-row-11')).toHaveClass('dw-row-partner');
 
@@ -339,6 +426,19 @@ describe('DataWorkspace hover card', () => {
     expect(useDataWorkspaceStore.getState().mapPaneOpen).toBe(true);
     expect(useUIStore.getState().selection).toEqual({ type: 'station', stationRef: { line_id: 1, station_index: 2 } });
     expect(useUIStore.getState().requestCenterOnStation).toEqual({ line_id: 1, station_index: 2 });
+  });
+
+  it('says whose station a shared row shows, and which one a loop end hides', () => {
+    vi.useFakeTimers();
+    render(<DataWorkspace />);
+    fireEvent.mouseEnter(trigger('st-2-0'));
+    wait();
+    expect(screen.getByTestId('data-hover-card-st-2-0')).toHaveTextContent('Belongs toMain');
+    fireEvent.mouseLeave(trigger('st-2-0'));
+    fireEvent.mouseEnter(trigger('st-3-3'));
+    wait();
+    expect(screen.getByTestId('data-hover-loop-end-st-3-3')).toHaveTextContent('Its own, 3 (Station ID 33), is hidden');
+    expect(screen.getByTestId('data-hover-closures-st-3-3')).toHaveTextContent('Main: 4');
   });
 
   const trigger = (part: string) => screen.getByTestId(`data-row-name-${part}`).parentElement!;
@@ -839,8 +939,8 @@ describe('Back to Data, map pane header and Open in Data', () => {
     useUIStore.setState({ appMode: 'survey' });
     useDataWorkspaceStore.setState({ returnToData: { rowKey: 'sh:1:102' } });
     render(<BackToDataChip />);
-    // The row ID the gutter shows, with the line for context.
-    expect(screen.getByTestId('back-to-data')).toHaveTextContent('Back to Data· 1:2 (Main)');
+    // The row's name, with its line: the table is not there to say it.
+    expect(screen.getByTestId('back-to-data')).toHaveTextContent('Back to Data· Main: A1 → 2');
     fireEvent.click(screen.getByTestId('back-to-data'));
     expect(useUIStore.getState().appMode).toBe('data');
     expect(useDataWorkspaceStore.getState().focusRequest).toMatchObject({ rowKey: 'sh:1:102' });
@@ -862,7 +962,7 @@ describe('Back to Data, map pane header and Open in Data', () => {
     expect(follow).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(follow);
     expect(useDataWorkspaceStore.getState().mapFollow).toBe(false);
-    expect(screen.getByTestId('data-map-pane-open-in-survey')).toHaveTextContent('2:1 (Branch B)');
+    expect(screen.getByTestId('data-map-pane-open-in-survey')).toHaveTextContent('Branch B / 1');
     fireEvent.click(screen.getByTestId('data-map-pane-open-in-survey'));
     expect(useUIStore.getState().appMode).toBe('survey');
     expect(useDataWorkspaceStore.getState().returnToData).toEqual({ rowKey: 'st:2:1' });

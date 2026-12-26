@@ -19,7 +19,7 @@ import { useUIStore } from '../../store/uiStore';
 import { setSource } from '../../utils/telemetry';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { nextShotKind } from '../../utils/shotKind';
-import type { CellEdit } from '../common/SpreadsheetGrid/types';
+import { EDIT_HELD, type CellEdit } from '../common/SpreadsheetGrid/types';
 import type { CreditEdit, Shot } from '../../types/ipc.generated';
 import { CREDIT_EDITOR_FIELD, CREDIT_EDITOR_TEST_ID, CreditCellEditor } from '../SingleSystemView/CreditCellEditor';
 import type { CreditColumnKey } from '../SingleSystemView/dataTableCreditColumns';
@@ -40,7 +40,7 @@ const CREDIT_FIELD: Partial<Record<DataColumnKey, CreditColumnKey>> = {
 };
 
 export interface DataEditing {
-  onEdit: (rowIndex: number, colKey: string, value: unknown) => void;
+  onEdit: (rowIndex: number, colKey: string, value: unknown) => void | typeof EDIT_HELD;
   onBatchEdit: (edits: CellEdit[]) => void;
   onPasteReport: (info: { written: number; clipped: number; skipped: number }) => void;
   cycleKind: (row: ShotRow, dir: 1 | -1) => void;
@@ -74,27 +74,33 @@ export function useDataEditing(model: DataModel | null, view: DataView | null): 
   );
 
   const run = useCallback(
-    async (edits: DataCellEdit[], single: boolean) => {
+    (edits: DataCellEdit[], single: boolean): void | typeof EDIT_HELD => {
       if (!model || model.ctx.editingBlocked || edits.length === 0) return;
       const plan = buildEditCommands(edits, model.ctx);
       reportSkipped(plan);
       if (plan.commands.length === 0) return;
       const confirmation = confirmSharedEdits(plan, model.ctx);
-      if (confirmation && (!(await confirmation) || isEditingBlockedNow())) return;
-      setSource('data-table');
-      const store = useProjectStore.getState();
-      const only = single && plan.commands.length === 1 ? plan.commands[0]! : null;
-      if (only?.type === 'update_shot') {
-        void store.updateShot(only.line_id, only.shot_id, only.updates);
-      } else if (only?.type === 'set_station_comment') {
-        void store.updateStationComment(only.station_ref, only.comment);
-      } else if (only?.type === 'set_station_name') {
-        void store.setStationName(only.station_ref, only.name);
-      } else if (only?.type === 'edit_shot_credit') {
-        void store.editShotCredit(only.targets, only.edit);
-      } else {
-        void store.executeBatch(plan.commands);
-      }
+      const commit = () => {
+        setSource('data-table');
+        const store = useProjectStore.getState();
+        const only = single && plan.commands.length === 1 ? plan.commands[0]! : null;
+        if (only?.type === 'update_shot') {
+          void store.updateShot(only.line_id, only.shot_id, only.updates);
+        } else if (only?.type === 'set_station_comment') {
+          void store.updateStationComment(only.station_ref, only.comment);
+        } else if (only?.type === 'set_station_name') {
+          void store.setStationName(only.station_ref, only.name);
+        } else if (only?.type === 'edit_shot_credit') {
+          void store.editShotCredit(only.targets, only.edit);
+        } else {
+          void store.executeBatch(plan.commands);
+        }
+      };
+      if (!confirmation) return commit();
+      void confirmation.then((accepted) => {
+        if (accepted && !isEditingBlockedNow()) commit();
+      });
+      return EDIT_HELD;
     },
     [model, reportSkipped],
   );
@@ -105,7 +111,7 @@ export function useDataEditing(model: DataModel | null, view: DataView | null): 
     (rowIndex: number, colKey: string, value: unknown) => {
       const row = rowAt(rowIndex);
       if (!isEntityRow(row)) return;
-      run([{ row, colKey: colKey as DataColumnKey, value }], true);
+      return run([{ row, colKey: colKey as DataColumnKey, value }], true);
     },
     [rowAt, run],
   );

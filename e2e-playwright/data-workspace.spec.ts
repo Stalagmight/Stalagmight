@@ -175,10 +175,10 @@ test.describe('Data workspace', () => {
       `data-row-st-${main}-2`,
     ]);
     expect(ids).toContain(`data-row-st-${branch}-0`);
-    // Row names are the canonical IDs only; the line is named by its header.
-    await expect(page.getByTestId(`data-row-name-st-${main}-1`)).toHaveText(new RegExp(`^${main}:1`));
-    await expect(page.getByTestId(`data-row-name-sh-${main}-2`)).toHaveText(new RegExp(`^${main}:2`));
-    // The junction (Main:2) draws a ring on the rail; a Jump shot a dashed line.
+    // A station is its name and Station ID, a shot its two stations; the line is named by its header.
+    await expect(page.getByTestId(`data-row-name-st-${main}-1`)).toHaveText(/^1Station ID #\d+$/);
+    await expect(page.getByTestId(`data-row-name-sh-${main}-2`)).toHaveText(/^1 → 2$/);
+    // The junction (Main / 2) draws a ring on the rail; a Jump shot a dashed line.
     await expect(page.getByTestId(`data-row-st-${main}-2`).locator('.dw-rail-ring')).toHaveCount(1);
     await expect(page.getByTestId(`data-row-sh-${branch}-2`).locator('.dw-rail-line-dashed')).toHaveCount(2);
     await expect(page.getByTestId('data-status-counts')).toContainText('23 rows');
@@ -195,7 +195,7 @@ test.describe('Data workspace', () => {
     await enterData(page);
     const header = page.getByTestId(`data-line-header-${main}`);
     await expect(header).toContainText('Main');
-    await expect(header).toContainText(`#${main}`);
+    await expect(header).not.toContainText(/^[^·]*#/);
     // The header's name starts in the gutter, left of the first column.
     const headerBox = await header.boundingBox();
     const firstColumn = await page.getByTestId('data-grid-header-length').boundingBox();
@@ -207,8 +207,7 @@ test.describe('Data workspace', () => {
     });
     const corner = page.getByTestId(`data-line-corner-${main}`);
     await expect(corner).toBeVisible();
-    await expect(corner).toContainText('Main');
-    await expect(corner).toContainText(`#${main}`);
+    await expect(corner).toHaveText('Main');
   });
 
   test('gutter Delete offers shot removal and Enter defaults to Cancel', async ({ page }) => {
@@ -310,15 +309,60 @@ test.describe('Data workspace', () => {
     await enterData(page);
     // Needs the grid's spanCells: the chips span the station's shot-only cells.
     const chip = page.getByTestId(`data-chip-merge-st-${main}-2-${branch}-0`);
-    await expect(chip).toContainText('Branch B:0');
-    // The station name is bold, the prose is not.
-    await expect(chip.locator('.font-semibold')).toHaveText('Branch B:0');
+    // One station on two lines: the chip names the other line only.
+    await expect(chip).toHaveText('Shared withBranch B');
+    await expect(chip.locator('.sh-lpill')).toHaveText('Branch B');
     await chip.click();
     await expect.poll(() => activeRowKey(page)).toBe(`st:${branch}:0`);
     await expect(page.getByTestId(`data-row-st-${branch}-0`)).toBeInViewport();
-    // The branch start names its parent; the closure carries its misclosure.
-    await expect(page.getByTestId(`data-chip-branch-st-${branch}-0-${main}-2`)).toContainText('Main:2');
+    // The branch start names its parent line; the closure carries its misclosure.
+    await expect(page.getByTestId(`data-chip-branch-st-${branch}-0-${main}-2`)).toHaveText('Shared withMain');
     await expect(page.locator(`[data-testid^="data-chip-misclosure-st-${main}-5-"]`)).toContainText('%');
+  });
+
+  test('a shared comment stays on its station and Detach asks before discarding it', async ({ page }) => {
+    const [main, branch] = await seed(page);
+    await enterData(page);
+    const id = (key: string) => page.getByTestId(key);
+    const comment = `data-cell-st-${branch}-0-comment`;
+    const selected = id(comment).locator('xpath=ancestor::*[@role="gridcell"][1]');
+    await editCell(page, comment, 'Check knot');
+    await id('shown-identity-prompt-detach').click();
+    await expect(id('unmerge-stations-dialog')).toHaveCount(0);
+    await expect(selected).toHaveAttribute('aria-selected', 'true');
+    await id('shown-identity-keep-edit').click();
+    await id('shown-identity-prompt-proceed').click();
+    await expect(id(comment)).toHaveText('Check knot');
+    await expect(id(`data-cell-st-${main}-2-comment`)).toHaveText('Check knot');
+
+    await id(comment).dblclick();
+    await id('data-grid-cell-editor').fill('Discard this');
+    await id('data-grid-cell-editor').press('Tab');
+    await id('shown-identity-prompt-detach').click();
+    await expect(selected).toHaveAttribute('aria-selected', 'true');
+    await id('shown-identity-discard-edit').click();
+    await expect(id('unmerge-stations-dialog')).toBeVisible();
+    await expect(id(comment)).toHaveText('Check knot');
+  });
+
+  test('sorted rows say their line, and a copied row name finds its row', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const [main, branch] = await seed(page);
+    await enterData(page);
+    const row = page.getByTestId(`data-row-sh-${branch}-2`);
+    await expect(row).not.toContainText('Branch B');
+    await row.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Copy row name' }).or(page.getByText('Copy row name')).first().click();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toBe('Branch B: 1 → 2');
+    await page.getByTestId('data-find-input').fill(copied);
+    await expect.poll(() => activeRowKey(page)).toMatch(new RegExp(`^sh:${branch}:`));
+    await page.getByTestId('data-find-input').fill('');
+
+    await page.getByTestId('data-grid-header-length').click({ button: 'right' });
+    await page.getByText('Sort ascending').click();
+    await expect(row).toContainText('Branch B:');
+    await expect(page.getByTestId(`data-row-sh-${main}-1`)).toContainText('Main:');
   });
 
   test('"Show on map" opens the map pane on the row', async ({ page }) => {
@@ -341,8 +385,8 @@ test.describe('Data workspace', () => {
     await page.keyboard.press('Alt+s');
     await expect.poll(() => appMode(page)).toBe('survey');
     const chip = page.getByTestId('back-to-data');
-    // The row ID the gutter shows, with the line for context.
-    await expect(chip).toContainText(`${main}:3 (Main)`);
+    // The row by name, with its line.
+    await expect(chip).toContainText('Main: 2 → 3');
     await chip.click();
     await expect.poll(() => appMode(page)).toBe('data');
     await expect.poll(() => activeRowKey(page)).toMatch(new RegExp(`^sh:${main}:`));

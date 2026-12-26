@@ -307,6 +307,7 @@ pub(super) fn default_data_workspace_hidden_columns() -> Vec<String> {
         "type",
         "line",
         "name",
+        "stationId",
         "fromTo",
         "azimuth_in",
         "azimuth_out",

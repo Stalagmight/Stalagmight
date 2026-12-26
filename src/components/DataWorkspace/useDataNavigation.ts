@@ -12,7 +12,7 @@ import { setSource } from '../../utils/telemetry';
 import { useDataWorkspaceStore } from './store';
 import type { DataModel } from './DataModelContext';
 import type { DataColumnKey, DataRow, DataView } from './types';
-import { rowName } from './model/ctx';
+import { rowFullName } from './model/rowNames';
 import { parseRowKey, lineRowKey, shotRowKey, stationRowKey, type ParsedRowKey } from './model/rows';
 import { shotKeyAt } from './model/links';
 
@@ -162,7 +162,7 @@ export function useDataNavigation(
   const copyRowNames = useCallback((rows: readonly DataRow[]) => {
     const m = modelRef.current;
     if (!m || rows.length === 0) return;
-    const text = rows.map((r) => rowName(m.ctx, r)).join('\n');
+    const text = rows.map((r) => rowFullName(m.ctx, r)).join('\n');
     void navigator.clipboard?.writeText(text).catch(() => undefined);
   }, []);
 

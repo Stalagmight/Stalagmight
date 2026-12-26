@@ -30,7 +30,7 @@ import { xyToGps } from '../../../utils/coordinates';
 import { parseLocaleNumber } from '../../common/SpreadsheetGrid/gridClipboard';
 import { formatPeopleCell, parseDateCell, parsePeopleCell } from '../../SingleSystemView/dataTableCreditColumns';
 import { decimalsOf, fmt, formatLength, gpsOriginOf, shotCredit, tr } from './ctx';
-import { stationGlobalIndex } from './rows';
+import { labelsOf, rowStationId } from './rowNames';
 
 // ─── Shared value readers ─────────────────────────────────────────────────
 
@@ -307,17 +307,9 @@ const nameText = (row: DataEntityRow, ctx: DataModelCtx) => {
   return s ? stationDisplayName(ctx, s.g) : '';
 };
 
-/** "2 → 3", or the station names when the endpoints have them. */
+/** The shot's two stations, `4 → 5`, as its row name says it. */
 export function fromToText(row: DataEntityRow, ctx: DataModelCtx): string {
-  const s = asShot(row);
-  if (!s) return '';
-  const names = ctx.data.stationNames;
-  const end = (index: number) => {
-    const g = stationGlobalIndex(ctx.data).get(s.lineId)?.get(index);
-    const name = g === undefined ? '' : displayStationName(names.get(g));
-    return name !== '' ? name : String(index);
-  };
-  return `${end(s.shotIndex)} → ${end(s.shotIndex + 1)}`;
+  return row.kind === 'shot' ? labelsOf(ctx).shotAt(row.lineId, row.shotIndex) : '';
 }
 
 const commentText = (row: DataEntityRow, ctx: DataModelCtx) =>
@@ -332,6 +324,11 @@ const LOGIC: Record<DataColumnKey, Logic> = {
   type: { text: typeText, value: textValue(typeText) },
   line: { text: lineText, value: textValue(lineText) },
   name: { text: nameText, value: textValue(nameText), coerce: (raw) => parseOptionalText(raw.trim()) },
+  // An identifier, not a quantity: no digit grouping, no decimals.
+  stationId: {
+    value: (row, ctx) => rowStationId(ctx, row),
+    text: (row, ctx) => String(rowStationId(ctx, row) ?? ''),
+  },
   fromTo: { text: fromToText, value: textValue(fromToText) },
   length: shotNumber('shotLength', (c) => decimalsOf(c).length, false),
   azimuth: {
