@@ -261,7 +261,8 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         const back = useDataWorkspaceStore.getState().gridReturn;
         left = back?.left ?? 0;
         const seen = inViewRef.current(left);
-        colKey = (seen.find((c) => c.key === back?.colKey) ?? seen.find((c) => c.appliesTo === 'both' || c.appliesTo === viewRows[idx]!.kind) ?? seen[0])?.key;
+        const used = seen.find((c) => c.key === back?.colKey);
+        colKey = used?.key ?? initialActiveCell([viewRows[idx]!], seen)?.colKey ?? seen[0]?.key;
       }
       lastActive.current = { key: targetKey, idx, colKey: colKey ?? '' };
       setActiveRowKey(targetKey);
@@ -291,8 +292,11 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       // and prefers the column in use, or the one just sorted by.
       const fresh = !key;
       const seen = inViewRef.current(fresh ? 0 : (gridScroller(containerRef.current)?.scrollLeft ?? 0));
-      const lead = sortChanged ? sort && model.columnByKey.get(sort.colKey) : !fresh && seen.find((c) => c.key === lastActive.current?.colKey);
-      const start = initialActiveCell(viewRows, lead ? [lead, ...seen] : seen, rowsPerPage(gridScroller(containerRef.current)));
+      const lead = sortChanged
+        ? sort && model.columnByKey.get(sort.colKey)
+        : !fresh && seen.find((c) => c.key === lastActive.current?.colKey);
+      const page = rowsPerPage(gridScroller(containerRef.current));
+      const start = initialActiveCell(viewRows, lead ? [lead, ...seen] : seen, page);
       if (!start) return;
       const startKey = viewRows[start.row]!.key;
       lastActive.current = { key: startKey, idx: start.row, colKey: start.colKey ?? '' };
