@@ -320,6 +320,31 @@ test.describe('Data workspace', () => {
     await expect(page.locator(`[data-testid^="data-chip-misclosure-st-${main}-5-"]`)).toContainText('%');
   });
 
+  test('a shared comment stays on its station and Detach asks before discarding it', async ({ page }) => {
+    const [main, branch] = await seed(page);
+    await enterData(page);
+    const id = (key: string) => page.getByTestId(key);
+    const comment = `data-cell-st-${branch}-0-comment`;
+    const selected = id(comment).locator('xpath=ancestor::*[@role="gridcell"][1]');
+    await editCell(page, comment, 'Check knot');
+    await id('shown-identity-prompt-detach').click();
+    await expect(id('unmerge-stations-dialog')).toHaveCount(0);
+    await expect(selected).toHaveAttribute('aria-selected', 'true');
+    await id('shown-identity-keep-edit').click();
+    await id('shown-identity-prompt-proceed').click();
+    await expect(id(comment)).toHaveText('Check knot');
+    await expect(id(`data-cell-st-${main}-2-comment`)).toHaveText('Check knot');
+
+    await id(comment).dblclick();
+    await id('data-grid-cell-editor').fill('Discard this');
+    await id('data-grid-cell-editor').press('Tab');
+    await id('shown-identity-prompt-detach').click();
+    await expect(selected).toHaveAttribute('aria-selected', 'true');
+    await id('shown-identity-discard-edit').click();
+    await expect(id('unmerge-stations-dialog')).toBeVisible();
+    await expect(id(comment)).toHaveText('Check knot');
+  });
+
   test('sorted rows say their line, and a copied row name finds its row', async ({ page, context }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     const [main, branch] = await seed(page);

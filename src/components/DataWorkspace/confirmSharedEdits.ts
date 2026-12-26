@@ -33,7 +33,7 @@ export function confirmSharedEdits(plan: DataEditPlan, ctx: DataModelCtx): Promi
       queueMicrotask(() => resolve(false));
     });
     useUIStore.getState().openDialog(dialog, {
-      ...(edits.length === 1 ? first : { edits }),
+      ...(plan.commands.length === 1 ? { ...first, confirmDiscard: true } : { edits }),
       onProceed: () => resolve(true),
     });
   });

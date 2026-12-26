@@ -2123,6 +2123,12 @@
       "titleName": "Rename Station",
       "titleComment": "Station Comment",
       "titleBatch": "Edit Stations",
+      "discard": {
+        "detach": "Detaching the line will discard your pending station edit. Continue to Detach?",
+        "removeClosure": "Removing the closure will discard your pending station edit. Continue to Remove Closure?",
+        "back": "Back to edit",
+        "continue": "Discard edit and continue"
+      },
       "batchLead_one": "One station this edit changes is shown on other lines too:",
       "batchLead_other": "{{count}} stations this edit changes are shown on other lines too:",
       "batchBelongs": "On {{line}}, {{name}} belongs to {{home}}.",

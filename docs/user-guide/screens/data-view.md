@@ -25,8 +25,11 @@ If the paste would extend beyond the line or a reading is invalid, nothing
 is pasted. Correct the source values and paste again.
 Small positive lengths that would round to zero show extra digits.
 
-Station names must contain text. For a station shown from another line or a
-loop end, use Survey to confirm which station a name or comment edit affects.
+Station names must contain text. When you edit a station shown from another
+line or a loop end, Data asks which station to change. Applying the edit
+updates the shared station everywhere it appears. To detach the line or
+remove the closure instead, confirm that you want to discard the pending
+edit. Choose **Back to edit** to keep it and return to the prompt.
 
 ## The table
 

@@ -97,6 +97,7 @@ export default function ShownIdentityEditDialog() {
           <ShownIdentityPrompt
             stationRef={stationRef}
             edit={kind}
+            confirmDiscard={dialogData.confirmDiscard === true}
             newName={kind === 'name' && typeof value === 'string' ? value : undefined}
             onProceed={() => void proceed()}
             onCancel={closeDialog}
