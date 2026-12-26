@@ -322,14 +322,15 @@ test.describe('Dialog Coverage - Edit Line', () => {
     await dialog.getByTestId('shot-editor-cell-1-length').click({ button: 'right' });
     await dialog.getByTestId('shot-editor-context-delete-rows').click();
 
-    const warning = dialog.locator('text=This is a mid-line shot.');
+    const warning = dialog.locator('text=This shot is in the middle of the line.');
     await expect(warning).toBeVisible();
 
     const saveButton = dialog.getByRole('button', { name: 'Save' });
     await expect(saveButton).toBeDisabled();
 
-    const shiftButton = dialog.getByRole('button', { name: 'Shift Geometry' });
-    await shiftButton.click();
+    // What closing the gap does, as Delete Shot words it.
+    await expect(dialog.getByTestId('edit-line-delete-rows')).toContainText('Moves 10.0 m west');
+    await dialog.getByRole('button', { name: 'Close the Gap' }).click();
 
     await expect(warning).not.toBeVisible({ timeout: 3000 });
     await expect(saveButton).toBeEnabled();
@@ -351,59 +352,6 @@ test.describe('Dialog Coverage - Confirm Delete', () => {
 
     const deleteButton = dialog.getByRole('button', { name: 'Delete' });
     await expect(deleteButton).toBeDisabled();
-  });
-
-  test('deletes a shot and clears selection', async ({ page }) => {
-    const { lineId, shotId } = await setupProjectWithShots(page, 2);
-
-    await page.evaluate(({ lineId: sId, shotId: shId }) => {
-      (window as any).__E2E_TEST__.uiStore.getState().setSelection({
-        type: 'shot',
-        lineId: sId,
-        shotId: shId,
-      });
-    }, { lineId, shotId });
-
-    await openDialog(page, 'confirm-delete', {
-      type: 'shot',
-      lineId,
-      shotId,
-      totalShots: 2,
-    });
-
-    const dialog = page.getByTestId('confirm-dialog');
-    await expect(dialog).toBeVisible();
-
-    await dialog.getByRole('button', { name: 'Delete' }).click();
-    await expect(dialog).not.toBeVisible({ timeout: 5000 });
-
-    const selection = await page.evaluate(() => {
-      return (window as any).__E2E_TEST__.uiStore.getState().selection;
-    });
-    expect(selection).toBeNull();
-  });
-
-  test('shows split name inputs when split is required', async ({ page }) => {
-    const { lineId, shotId } = await setupProjectWithShots(page, 2);
-
-    await openDialog(page, 'confirm-delete', {
-      type: 'shot',
-      lineId,
-      shotId,
-      totalShots: 3,
-      splitRequired: true,
-      lineName: 'SplitTarget',
-    });
-
-    const dialog = page.getByTestId('confirm-dialog');
-    await expect(dialog).toBeVisible();
-
-    const splitA = dialog.getByTestId('split-name-a');
-    const splitB = dialog.getByTestId('split-name-b');
-
-    // From the project's own name for the line, not the opener's copy.
-    await expect(splitA).toHaveValue('Dialog Line A');
-    await expect(splitB).toHaveValue('Dialog Line B');
   });
 });
 
@@ -523,204 +471,48 @@ test.describe('Dialog Coverage - Edit Station', () => {
   });
 });
 
-test.describe('Dialog Coverage - Delete Shot Choice', () => {
-  test('renders impact details and shifts geometry', async ({ page }) => {
-    const { lineId, shotId } = await setupProjectWithShots(page, 3);
+test.describe('Dialog Coverage - Delete Shot', () => {
+  const selection = (page: Page) => page.evaluate(() => (window as any).__E2E_TEST__.uiStore.getState().selection);
+  const selectShot = (page: Page, lineId: number, shotId: number) =>
+    page.evaluate(
+      ([line, shot]) => (window as any).__E2E_TEST__.uiStore.getState().setSelection({ type: 'shot', lineId: line, shotId: shot }),
+      [lineId, shotId],
+    );
 
-    await page.evaluate(({ lineId: sId, shotId: shId }) => {
-      (window as any).__E2E_TEST__.uiStore.getState().setSelection({
-        type: 'shot',
-        lineId: sId,
-        shotId: shId,
-      });
-    }, { lineId, shotId });
-
-    await openDialog(page, 'delete-shot-choice', {
-      lineId,
-      shotId,
-      lineName: 'Impact Line',
-    });
-
-    const dialog = page.getByTestId('delete-shot-choice-dialog');
-    await expect(dialog).toBeVisible();
-    await expect(dialog.locator('text=No longer shared with another line')).toBeVisible();
-    await expect(dialog.locator('text=Removed closures')).toBeVisible();
-
-    const shiftButton = dialog.getByRole('button', { name: 'Shift Geometry' });
-    await expect(shiftButton).toBeEnabled();
-    await shiftButton.click();
-
+  test('deletes a shot at the end of a line and clears the selection', async ({ page }) => {
+    const { lineId, shotId } = await setupProjectWithShots(page, 2);
+    await selectShot(page, lineId, shotId);
+    await openDialog(page, 'delete-shot-choice', { lineId, shotId });
+    const dialog = page.getByTestId('delete-shots-dialog');
+    await expect(dialog.getByTestId('delete-shots-rows-shift')).toBeVisible();
+    await dialog.getByTestId('delete-shots-confirm').click();
     await expect(dialog).not.toBeVisible({ timeout: 5000 });
-
-    const selection = await page.evaluate(() => {
-      return (window as any).__E2E_TEST__.uiStore.getState().selection;
-    });
-    expect(selection).toBeNull();
+    expect(await selection(page)).toBeNull();
   });
 
-  test('opens split line dialog from split action', async ({ page }) => {
-    const { lineId, shotId } = await setupProjectWithShots(page, 3);
-
-    await openDialog(page, 'delete-shot-choice', {
-      lineId,
-      shotId,
-      lineName: 'SplitTarget',
-    });
-
-    const dialog = page.getByTestId('delete-shot-choice-dialog');
-    await expect(dialog).toBeVisible();
-
-    await dialog.getByRole('button', { name: 'Split Line' }).click();
-
+  test('closes the gap from the middle of a line and clears the selection', async ({ page }) => {
+    const { lineId, midShotId } = await setupProjectWithShots(page, 3);
+    await selectShot(page, lineId, midShotId);
+    await openDialog(page, 'delete-shot-choice', { lineId, shotId: midShotId });
+    const dialog = page.getByTestId('delete-shots-dialog');
+    await expect(dialog.getByTestId('delete-shots-rows-shift')).toContainText('Moves 10.0 m west');
+    await dialog.getByRole('radio', { name: 'Close the gap' }).check();
+    await dialog.getByRole('button', { name: 'Delete and Close Gap' }).click();
     await expect(dialog).not.toBeVisible({ timeout: 5000 });
-    await expect(page.getByTestId('split-line-dialog')).toBeVisible({ timeout: 5000 });
+    expect(await selection(page)).toBeNull();
   });
 
-  test('disables Shift Geometry while preview is delayed, ignores stale replies, and recovers via Retry', async ({ page }) => {
-    const { lineId, shotId, midShotId } = await setupProjectWithShots(page, 4);
-
-    // Queue deferred controls for preview_delete_shot keyed by shotId so both
-    // dev StrictMode (double-invoked mount effects) and prod builds pass reliably.
-    await page.evaluate(() => {
-      const w = window as unknown as {
-        __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
-        __PREVIEW_QUEUE__?: Array<{
-          shotId: unknown;
-          resolve: (value: unknown) => void;
-          reject: (reason: unknown) => void;
-          original: () => Promise<unknown>;
-        }>;
-      };
-      const originalInvoke = w.__TAURI_INTERNALS__.invoke.bind(w.__TAURI_INTERNALS__);
-      w.__PREVIEW_QUEUE__ = [];
-      w.__TAURI_INTERNALS__.invoke = (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === 'preview_delete_shot') {
-          return new Promise((resolve, reject) => {
-            w.__PREVIEW_QUEUE__!.push({
-              shotId: args?.shotId,
-              resolve,
-              reject,
-              original: () => originalInvoke(cmd, args),
-            });
-          });
-        }
-        return originalInvoke(cmd, args);
-      };
-    });
-
-    await openDialog(page, 'delete-shot-choice', {
-      lineId,
-      shotId,
-      lineName: 'Dialog Line',
-    });
-
-    const dialog = page.getByTestId('delete-shot-choice-dialog');
-    const shiftButton = dialog.getByTestId('delete-shot-choice-shift');
-    const splitButton = dialog.getByTestId('delete-shot-choice-split');
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByTestId('delete-shot-choice-loading')).toBeVisible();
-    await expect(shiftButton).toBeDisabled();
-    await expect(splitButton).toBeEnabled();
-
-    // Switch target to another shot before the first preview resolves.
-    await openDialog(page, 'delete-shot-choice', {
-      lineId,
-      shotId: midShotId,
-      lineName: 'Dialog Line',
-    });
-    await expect
-      .poll(() =>
-        page.evaluate(
-          (target) => (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === target).length,
-          midShotId,
-        ),
-      )
-      .toBeGreaterThanOrEqual(1);
-
-    // Resolve all stale first-shot requests; Shift Geometry must remain disabled while midShotId is pending.
-    await page.evaluate(async (staleShotId) => {
-      const stale = (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === staleShotId);
-      for (const entry of stale) {
-        entry.resolve(await entry.original());
-      }
-    }, shotId);
-    await expect(dialog.getByTestId('delete-shot-choice-loading')).toBeVisible();
-    await expect(shiftButton).toBeDisabled();
-
-    // Reject the latest current-shot preview; Shift Geometry stays disabled and Retry is offered.
-    const midCountBeforeRetry = await page.evaluate((target) => {
-      const entries = (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === target);
-      entries[entries.length - 1].reject(new Error('Simulated preview failure'));
-      return entries.length;
-    }, midShotId);
-    const errorBox = dialog.getByTestId('delete-shot-choice-impact-error');
-    await expect(errorBox).toBeVisible();
-    await expect(errorBox).toContainText('Simulated preview failure');
-    await expect(shiftButton).toBeDisabled();
-    await expect(splitButton).toBeEnabled();
-
-    // Retry and resolve the fresh preview; Shift Geometry enables and displays impact details.
-    await dialog.getByTestId('delete-shot-choice-retry-preview').click();
-    await expect
-      .poll(() =>
-        page.evaluate(
-          (target) => (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === target).length,
-          midShotId,
-        ),
-      )
-      .toBeGreaterThan(midCountBeforeRetry);
-    await expect(dialog.getByTestId('delete-shot-choice-loading')).toBeVisible();
-    await expect(shiftButton).toBeDisabled();
-
-    await page.evaluate(async (target) => {
-      const entries = (window as any).__PREVIEW_QUEUE__.filter((e: any) => e.shotId === target);
-      const latest = entries[entries.length - 1];
-      latest.resolve(await latest.original());
-    }, midShotId);
-    await expect(errorBox).toHaveCount(0);
-    await expect(dialog.getByTestId('delete-shot-choice-loading')).toHaveCount(0);
-    await expect(shiftButton).toBeEnabled();
-    await expect(dialog.locator('text=No longer shared with another line')).toBeVisible();
-  });
-});
-
-test.describe('Dialog Coverage - Split Line', () => {
-  test('validates split names and selects the original line', async ({ page }) => {
-    const { lineId, shotId } = await setupProjectWithShots(page, 3);
-
-    await openDialog(page, 'split-line', {
-      lineId,
-      shotId,
-      lineName: 'SplitTarget',
-    });
-
-    const dialog = page.getByTestId('split-line-dialog');
-    await expect(dialog).toBeVisible();
-
-    const nameA = dialog.getByTestId('split-name-a');
-    const nameB = dialog.getByTestId('split-name-b');
-    // From the project's own name for the line, not the opener's copy.
-    await expect(nameA).toHaveValue('Dialog Line A');
-    await expect(nameB).toHaveValue('Dialog Line B');
-
-    await nameA.fill('');
-    await nameB.fill('');
-
-    const confirmButton = dialog.getByTestId('split-confirm');
-    await expect(confirmButton).toBeDisabled();
-
-    await nameA.fill('Split A');
-    await nameB.fill('Split B');
-    await expect(confirmButton).toBeEnabled();
-
-    await confirmButton.click();
+  test('splitting selects the line that keeps its place', async ({ page }) => {
+    const { lineId, midShotId } = await setupProjectWithShots(page, 3);
+    await openDialog(page, 'delete-shot-choice', { lineId, shotId: midShotId });
+    const dialog = page.getByTestId('delete-shots-dialog');
+    await dialog.getByRole('radio', { name: 'Split into two lines' }).check();
+    // From the project's own name for the line.
+    await expect(dialog.getByTestId('split-name-a')).toHaveValue('Dialog Line A');
+    await expect(dialog.getByTestId('split-name-b')).toHaveValue('Dialog Line B');
+    await dialog.getByRole('button', { name: 'Delete and Split' }).click();
     await expect(dialog).not.toBeVisible({ timeout: 5000 });
-
-    const selection = await page.evaluate(() => {
-      return (window as any).__E2E_TEST__.uiStore.getState().selection;
-    });
-    expect(selection?.type).toBe('line');
-    expect(selection?.lineId).toBe(lineId);
+    expect(await selection(page)).toEqual({ type: 'line', lineId });
   });
 });
 

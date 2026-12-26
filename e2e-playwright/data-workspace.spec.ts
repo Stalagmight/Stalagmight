@@ -210,20 +210,155 @@ test.describe('Data workspace', () => {
     await expect(corner).toHaveText('Main');
   });
 
-  test('gutter Delete offers shot removal and Enter defaults to Cancel', async ({ page }) => {
+  /** The menu's two removal entries, top first; `*` marks the one with Del. */
+  const removals = (page: Page) =>
+    page.getByTestId('data-grid-context-menu').evaluate((menu) =>
+      [...menu.querySelectorAll('[data-testid="data-grid-context-delete-rows"],[data-testid="data-grid-context-clear"]')].map(
+        (el) => `${el.querySelector('.sg-context-label > span')!.textContent}${el.querySelector('.sg-shortcut') ? '*' : ''}`,
+      ),
+    );
+  const lengths = (page: Page, line: number) =>
+    page.evaluate(
+      (id) => (window as unknown as Stores).__E2E_TEST__.projectStore.getState().project!.lines.find((l) => l.id === id)!.shots.map((s) => s.length),
+      line,
+    );
+
+  test('Delete does what the menu says it does: a cell, a shot, a station, a line and a run', async ({ page }) => {
+    const [main, branch] = await seed(page);
+    await enterData(page);
+    const id = (name: string) => page.getByTestId(name);
+    const menuOn = async (testId: string) => {
+      await id(testId).click({ button: 'right' });
+      const entries = await removals(page);
+      await page.keyboard.press('Escape');
+      return entries;
+    };
+    const dialog = id('delete-shots-dialog');
+    const before = await lengths(page, main!);
+
+    // A cell clears; its shot can be deleted from the same menu.
+    await id(`data-cell-sh-${main}-3-left`).click();
+    expect(await menuOn(`data-cell-sh-${main}-3-left`)).toEqual(['Clear cell*', 'Delete shot 2 → 3...']);
+
+    // The shot's row deletes it, after asking. Cancel has the focus.
+    expect(await menuOn(`data-row-sh-${main}-3`)).toEqual(['Delete shot 2 → 3...*', 'Clear cells in row']);
+    await page.keyboard.press('Delete');
+    await expect(dialog).toBeVisible();
+    await expect(id('delete-shots-cancel')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeHidden();
+
+    // From the menu too, and the keyboard is back in the table after Cancel.
+    await id(`data-row-sh-${main}-3`).click({ button: 'right' });
+    await id('data-grid-context-delete-rows').click();
+    await expect(dialog).toBeVisible();
+    await id('delete-shots-cancel').click();
+    await expect(dialog).toBeHidden();
+    await page.keyboard.press('Delete');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // A station is refused with the reason, in the menu and on the key.
+    expect(await menuOn(`data-row-st-${main}-3`)).toEqual(['Delete station', 'Clear cells in row']);
+    await id(`data-row-st-${main}-3`).click({ button: 'right' });
+    await expect(id('data-grid-context-delete-rows-reason')).toHaveText('A station goes when you delete a shot next to it');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Delete');
+    await expect(page.getByText('A station goes when you delete a shot next to it').first()).toBeVisible();
+
+    // A line's header asks about the line, by name.
+    await id(`data-line-header-${branch}`).click({ button: 'right' });
+    expect(await removals(page)).toEqual(['Delete line Branch B...*', 'Clear cells in row']);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Delete');
+    await expect(id('confirm-dialog-message')).toContainText('Branch B');
+    await expect(id('confirm-dialog-cancel')).toBeFocused();
+    await page.keyboard.press('Escape');
+
+    // A run of rows is its shots; the stations between them are implied.
+    await id(`data-row-sh-${main}-2`).click();
+    await id(`data-row-sh-${main}-4`).click({ modifiers: ['Shift'] });
+    expect(await menuOn(`data-row-sh-${main}-3`)).toEqual(['Delete 3 shots...*', 'Clear cells in rows']);
+    await page.keyboard.press('Delete');
+    await expect(id('delete-shots-lead')).toContainText('3 shots, stations');
+    await page.keyboard.press('Escape');
+
+    // Into the next line: refused, and nothing is cleared.
+    await id(`data-row-sh-${main}-5`).click();
+    await id(`data-row-sh-${branch}-1`).click({ modifiers: ['Shift'] });
+    await page.keyboard.press('Delete');
+    await expect(page.getByText('Delete from one line at a time').first()).toBeVisible();
+    expect(await lengths(page, main!)).toEqual(before);
+  });
+
+  test('a row selected with Shift+Space is deleted, never emptied', async ({ page }) => {
     const [main] = await seed(page);
     await enterData(page);
-    const row = page.getByTestId(`data-row-sh-${main}-3`);
-    await row.click({ button: 'right' });
-    await expect(page.getByTestId('data-grid-context-delete-rows')).toContainText('Del');
-    await expect(page.getByTestId('data-grid-context-clear')).not.toContainText('Del');
-    await page.keyboard.press('Escape');
-    await row.click();
+    const cell = page.getByTestId(`data-cell-sh-${main}-3-left`);
+    await cell.click();
+    await page.keyboard.press('Shift+Space');
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Shift+ArrowDown');
     await page.keyboard.press('Delete');
-    await expect(page.getByTestId('delete-shot-choice-cancel')).toBeFocused();
+    await expect(page.getByTestId('delete-shots-lead')).toContainText('2 shots, stations');
+    await page.keyboard.press('Escape');
+    await expect(cell).toHaveText('0.5');
+  });
+
+  test('sorted: shots with others between them are refused, neighbours are not', async ({ page }) => {
+    const [main] = await seed(page);
+    await enterData(page);
+    await page.getByTestId('data-grid-header-length').click({ button: 'right' });
+    await page.getByText('Sort ascending').click();
+    // By length: Sump 3, Branch 4.5, Sump 5, Branch 6, Main 6.5 (1 → 2), Main 7 (3 → 4), Main 8 (0 → 1), ...
+    await page.getByTestId(`data-row-sh-${main}-2`).click();
+    await page.getByTestId(`data-row-sh-${main}-4`).click({ modifiers: ['Shift'] });
+    await page.getByTestId(`data-row-sh-${main}-4`).click({ button: 'right' });
+    await expect(page.getByTestId('data-grid-context-delete-rows-reason')).toHaveText('The line has other shots between these');
+    await page.keyboard.press('Escape');
+    // With 0 → 1 the run is still broken; alone, a shot is fine.
+    await page.getByTestId(`data-row-sh-${main}-4`).click();
+    await page.keyboard.press('Delete');
+    await expect(page.getByTestId('delete-shots-dialog')).toBeVisible();
+  });
+
+  test('read-only: the menu says why nothing can be removed, and so does the key', async ({ page }) => {
+    const [main] = await seed(page);
+    await enterData(page);
+    await page.evaluate(() => {
+      const e2e = (window as unknown as { __E2E_TEST__: { projectStore: { setState: (s: object) => void } } }).__E2E_TEST__;
+      e2e.projectStore.setState({ fileReadOnlyReason: 'requires zz-future' });
+    });
+    await page.getByTestId(`data-row-sh-${main}-3`).click({ button: 'right' });
+    await expect(page.getByTestId('data-grid-context-delete-rows')).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.getByTestId('data-grid-context-delete-rows-reason')).not.toBeEmpty();
+    await expect(page.getByTestId('data-grid-context-clear')).toHaveAttribute('aria-disabled', 'true');
+    // Off, but still there to read: a click on it does nothing.
+    await page.getByTestId('data-grid-context-delete-rows').click({ force: true });
+    await expect(page.getByTestId('delete-shots-dialog')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Delete');
+    await expect(page.getByTestId('delete-shots-dialog')).toHaveCount(0);
+    await expect(page.getByTestId('toast').first()).toBeVisible();
+  });
+
+  test('after a delete the table stays on the next shot', async ({ page }) => {
+    const [main] = await seed(page);
+    await enterData(page);
+    await page.getByTestId(`data-row-sh-${main}-3`).click();
+    const next = await page.evaluate(
+      (line) => {
+        const shots = (window as unknown as Stores).__E2E_TEST__.projectStore.getState().project!.lines.find((l) => l.id === line)!.shots;
+        return `sh:${line}:${shots[3]!.id}`;
+      },
+      main,
+    );
+    await page.keyboard.press('Delete');
+    await expect(page.getByTestId('delete-shots-drawing-shift')).toBeVisible();
+    await page.keyboard.press('g');
     await page.keyboard.press('Enter');
-    await expect(page.getByTestId('delete-shot-choice-dialog')).toBeHidden();
-    await expect(row).toBeVisible();
+    await expect(page.getByTestId('delete-shots-dialog')).toBeHidden();
+    await expect.poll(() => activeRowKey(page)).toBe(next);
   });
 
   test('sorting lengths from a station focuses the first shot and respects sorted line boundaries', async ({ page }) => {
@@ -417,19 +552,9 @@ test('Data gutter Delete confirms a zero-length shot and Cancel preserves its fi
     shots: [shot(45, 0, 0, 0, { comment: 'Check zero' }), shot(45, 0.001, 0, 0)],
   }]);
   const [main] = await lineIds(page);
-  // The generic preview demonstrates a junction and a closure. This line has neither.
-  await page.evaluate((lineId) => {
-    const win = window as unknown as { __MOCK_IPC_OVERRIDES__?: Record<string, unknown> };
-    const overrides = (win.__MOCK_IPC_OVERRIDES__ ??= {});
-    overrides.preview_delete_shot = {
-      removed_station: { line_id: lineId, station_index: 0 },
-      removed_merges: [], removed_closures: [], closure_to_merge: [],
-      shift_blocked: false, shift_blocked_reasons: [], split_closure_to_merge: [], split_max_move_m: 0,
-    };
-  }, main);
   await enterData(page);
   const row = page.getByTestId(`data-row-sh-${main}-1`);
-  const dialog = page.getByTestId('confirm-dialog');
+  const dialog = page.getByTestId('delete-shots-dialog');
   await row.click();
   await page.keyboard.press('Delete');
   await expect(dialog).toBeVisible();
@@ -437,8 +562,41 @@ test('Data gutter Delete confirms a zero-length shot and Cancel preserves its fi
   await expect(page.getByTestId(`data-cell-sh-${main}-1-comment`)).toHaveText('Check zero');
   await row.click();
   await page.keyboard.press('Delete');
-  await dialog.getByRole('button', { name: 'Delete' }).click();
+  await dialog.getByRole('button', { name: 'Delete Shot' }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.projectStore
     .getState().project!.lines[0]!.shots.map((s) => s.length))).toEqual([expect.closeTo(0.001, 7)]);
   await expect(page.getByTestId(`data-line-counts-${main}`)).toContainText('1 shot · 0.001 m');
+});
+
+test('a shot of exactly 0 m needs no choice; a short tie keeps it and shows its length', async ({ page }) => {
+  await setupMockedPage(page);
+  await createProject(page, 'Zero and tie inside');
+  await seedProjectWithLines(page, [{ name: 'Main', shots: [shot(45, 8, 0, 0), shot(45, 0, 0, 0), shot(60, 0.04, 0, 0), shot(45, 9, 0, 0)] }]);
+  // The mock lays every shot out 10 m long: say what the backend says of a zero.
+  await page.evaluate(() => {
+    const win = window as unknown as Stores & { __MOCK_IPC_OVERRIDES__?: Record<string, unknown> };
+    const line = win.__E2E_TEST__.projectStore.getState().project!.lines[0]!.id;
+    const none = {
+      moves: [], depth_changes: [], removed_merges: [], removed_closures: [], closures_across_one_shot: [],
+      closure_to_merge: [], removed_datums: [], removed_comments: [],
+    };
+    (win.__MOCK_IPC_OVERRIDES__ ??= {}).preview_delete_shot = {
+      shift: { ...none, removed_stations: [{ line_id: line, station_index: 2 }] },
+      split: { ...none, removed_stations: [] },
+      shift_blocked: false,
+      shift_blocked_reasons: [],
+    };
+  });
+  const [main] = await lineIds(page);
+  await enterData(page);
+  await page.getByTestId(`data-row-sh-${main}-2`).click();
+  await page.keyboard.press('Delete');
+  await expect(page.getByTestId('delete-shots-lead')).toContainText('has a length of exactly 0');
+  await expect(page.getByTestId('delete-shots-dialog').getByRole('radio')).toHaveCount(0);
+  await expect(page.getByTestId('delete-shots-cancel')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.getByTestId(`data-row-sh-${main}-3`).click();
+  await page.keyboard.press('Delete');
+  await expect(page.getByTestId('delete-shots-lead')).toContainText('0.04 m');
+  await expect(page.getByTestId('delete-shots-dialog').getByRole('radio')).toHaveCount(2);
 });

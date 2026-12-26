@@ -1503,6 +1503,67 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         const lines = (currentProject?.lines ?? []) as Array<{ id: number }>;
         return mockJunctions(lines, merges).get(mockSlotKey(ref)) ?? [ref];
       };
+      /**
+       * What deleting shots `firstId..=lastId` of a line does, per choice, as
+       * the backend's dry runs shape it, on the mock's own layout (a station
+       * every 10 m, due east). Datums, comments, depths and blocked gaps are
+       * the backend's to work out: a spec that needs them overrides the answer.
+       */
+      const mockDeleteOutcomes = (lineId: number, firstId: number, lastId: number) => {
+        const lines = (currentProject?.lines ?? []) as Array<{ id: number; shots: Array<{ id: number }> }>;
+        const shots = lines.find((l) => l.id === lineId)?.shots ?? [];
+        const ends = [firstId, lastId].map((id) => shots.findIndex((s) => s.id === id)).sort((a, b) => a - b);
+        const [start, end] = ends as [number, number];
+        if (start < 0) throw new Error('That shot no longer exists.');
+        const total = shots.length;
+        const slot = (index: number): MockStationRef => ({ line_id: lineId, station_index: index });
+        const closures = (currentProject?.loop_closures ?? []) as Array<{
+          id: bigint;
+          station_a: MockStationRef;
+          station_b: MockStationRef;
+        }>;
+        /** The outcome of taking stations `from..=to` off the line. */
+        const leaving = (from: number, to: number) => {
+          const removed = Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => slot(from + i));
+          const goes = (ref: MockStationRef) => removed.some((r) => mockSlotKey(r) === mockSlotKey(ref));
+          return {
+            removed_stations: removed,
+            moves: [] as unknown[],
+            depth_changes: [],
+            removed_merges: removed.flatMap((a) =>
+              mockJunctionSlots(a).filter((b) => b.line_id !== lineId).map((b) => ({ station_a: a, station_b: b })),
+            ),
+            removed_closures: closures
+              .filter((c) => goes(c.station_a) || goes(c.station_b))
+              .map((c) => ({ closure_id: c.id, station_a: c.station_a, station_b: c.station_b })),
+            closures_across_one_shot: [],
+            closure_to_merge: [],
+            removed_datums: [],
+            removed_comments: [],
+          };
+        };
+        const [atStart, atEnd] = [start === 0, end === total - 1];
+        const kind = atStart && atEnd ? 'whole_line' : atStart ? 'prefix' : atEnd ? 'suffix' : 'interior';
+        const place = { line_id: lineId, start_pos: start, end_pos: end, kind };
+        const shift =
+          kind === 'prefix' ? leaving(0, end) : kind === 'suffix' ? leaving(start + 1, total) : leaving(start + 1, end + 1);
+        if (kind === 'interior') {
+          shift.moves.push({
+            east_m: -10 * (end - start + 1),
+            north_m: 0,
+            stations: [{ line_id: lineId, first: end + 2, last: total }],
+          });
+        }
+        return {
+          place,
+          impact: {
+            ...(kind === 'whole_line' ? {} : { shift }),
+            ...(kind === 'interior' ? { split: leaving(start + 1, end) } : {}),
+            shift_blocked: false,
+            shift_blocked_reasons: [],
+          },
+        };
+      };
       /** Detach `ref`'s line from its junction (plan 5.2). When `ref` is an
        *  archived member, the member it was archived under that sits under
        *  the junction's kept station comes back with every member under it,
@@ -7007,32 +7068,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'preview_delete_shot': {
             console.log('[Mock IPC] preview_delete_shot called with:', args);
-            const lineId = (args?.lineId as number | undefined) ?? 1;
-            // The station graph's preview (plan W6): the removed slot leaves the
-            // junction it shared with another line, and what cannot happen any
-            // more (replacement merges, re-wired closures, a skipped re-wire)
-            // comes back empty.
-            return {
-              removed_station: { line_id: lineId, station_index: 0 },
-              removed_merges: [
-                {
-                  station_a: { line_id: lineId, station_index: 0 },
-                  station_b: { line_id: lineId + 1, station_index: 0 },
-                },
-              ],
-              removed_closures: [
-                {
-                  closure_id: 1n,
-                  station_a: { line_id: lineId, station_index: 0 },
-                  station_b: { line_id: lineId, station_index: 2 },
-                },
-              ],
-              closure_to_merge: [],
-              shift_blocked: false,
-              shift_blocked_reasons: [],
-              split_closure_to_merge: [],
-              split_max_move_m: 0,
-            };
+            return mockDeleteOutcomes(args?.lineId as number, args?.shotId as number, args?.shotId as number).impact;
           }
 
           case 'delete_shot_and_split': {
@@ -7405,26 +7441,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'preview_delete_shot_range': {
             console.log('[Mock IPC] preview_delete_shot_range called with:', args);
-            const lineId = (args?.lineId as number | undefined) ?? 1;
-            return {
-              line_id: lineId,
-              start_pos: 1,
-              end_pos: 2,
-              kind: 'interior',
-              removed_stations: [{ line_id: lineId, station_index: 2 }],
-              removed_merges: [
-                {
-                  station_a: { line_id: lineId, station_index: 1 },
-                  station_b: { line_id: lineId, station_index: 2 },
-                },
-              ],
-              removed_closures: [],
-              closure_to_merge: [],
-              shift_blocked: false,
-              shift_blocked_reasons: [],
-              removed_datums: [],
-              removed_comments: [],
-            };
+            const { impact, place } = mockDeleteOutcomes(
+              args?.lineId as number,
+              args?.startShotId as number,
+              args?.endShotId as number,
+            );
+            return { ...place, ...impact, blocking_datums: [] };
           }
 
           case 'delete_shot_range_split':

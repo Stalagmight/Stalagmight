@@ -9,10 +9,9 @@ import {
 } from './helpers/app';
 
 /**
- * E2E tests for the line split workflow.
- *
- * Tests the Split Line dialog which opens when a mid-line shot is deleted,
- * allowing the user to name the two resulting lines.
+ * E2E tests for the line split workflow: Delete Shot on a shot in the middle
+ * of its line, with "Split into two lines" picked, names the two halves in the
+ * same dialog.
  */
 
 const lineSeeds: LineSeed[] = [
@@ -29,7 +28,7 @@ const lineSeeds: LineSeed[] = [
 ];
 
 /** Get line and shot IDs from the project store. */
-async function getIds(page: Page): Promise<{ lineId: number; shotId: number; lineName: string }> {
+async function getIds(page: Page): Promise<{ lineId: number; shotId: number }> {
   const ids = await page.evaluate(() => {
     const e2e = (window as any).__E2E_TEST__;
     if (!e2e) return null;
@@ -40,24 +39,22 @@ async function getIds(page: Page): Promise<{ lineId: number; shotId: number; lin
     return {
       lineId: line?.id ?? 0,
       shotId: shot?.id ?? 0,
-      lineName: line?.name ?? '',
     };
   });
   if (!ids) throw new Error('Could not retrieve line/shot IDs');
   return ids;
 }
 
-/** Open split-line dialog programmatically via UI store. */
-async function openSplitDialog(page: Page, lineId: number, shotId: number, lineName: string): Promise<void> {
+/** Open Delete Shot on the shot with the split picked. */
+async function openSplitDialog(page: Page, lineId: number, shotId: number): Promise<void> {
   await page.evaluate(
-    ({ lineId, shotId, lineName }) => {
-      const e2e = (window as any).__E2E_TEST__;
-      if (!e2e) return;
-      e2e.uiStore.getState().openDialog('split-line', { lineId, shotId, lineName });
+    ({ lineId, shotId }) => {
+      (window as any).__E2E_TEST__.uiStore.getState().openDialog('delete-shot-choice', { lineId, shotId });
     },
-    { lineId, shotId, lineName },
+    { lineId, shotId },
   );
-  await expect(page.getByTestId('split-line-dialog')).toBeVisible({ timeout: 5000 });
+  await expect(page.getByTestId('delete-shots-drawing-split')).toBeVisible({ timeout: 5000 });
+  await page.getByTestId('delete-shots-card-split').click();
 }
 
 test.describe('Line Split Dialog', () => {
@@ -70,8 +67,8 @@ test.describe('Line Split Dialog', () => {
   });
 
   test('dialog renders with correct default names', async ({ page }) => {
-    const { lineId, shotId, lineName } = await getIds(page);
-    await openSplitDialog(page, lineId, shotId, lineName);
+    const { lineId, shotId } = await getIds(page);
+    await openSplitDialog(page, lineId, shotId);
 
     const nameA = page.getByTestId('split-name-a');
     const nameB = page.getByTestId('split-name-b');
@@ -81,8 +78,8 @@ test.describe('Line Split Dialog', () => {
   });
 
   test('both name inputs are pre-filled from line name', async ({ page }) => {
-    const { lineId, shotId, lineName } = await getIds(page);
-    await openSplitDialog(page, lineId, shotId, lineName);
+    const { lineId, shotId } = await getIds(page);
+    await openSplitDialog(page, lineId, shotId);
 
     const nameA = page.getByTestId('split-name-a');
     const nameB = page.getByTestId('split-name-b');
@@ -93,11 +90,11 @@ test.describe('Line Split Dialog', () => {
   });
 
   test('empty name A disables confirm button', async ({ page }) => {
-    const { lineId, shotId, lineName } = await getIds(page);
-    await openSplitDialog(page, lineId, shotId, lineName);
+    const { lineId, shotId } = await getIds(page);
+    await openSplitDialog(page, lineId, shotId);
 
     const nameA = page.getByTestId('split-name-a');
-    const confirmBtn = page.getByTestId('split-confirm');
+    const confirmBtn = page.getByTestId('delete-shots-confirm');
 
     await nameA.fill('');
     await expect(confirmBtn).toBeDisabled();
@@ -105,11 +102,11 @@ test.describe('Line Split Dialog', () => {
   });
 
   test('empty name B disables confirm button', async ({ page }) => {
-    const { lineId, shotId, lineName } = await getIds(page);
-    await openSplitDialog(page, lineId, shotId, lineName);
+    const { lineId, shotId } = await getIds(page);
+    await openSplitDialog(page, lineId, shotId);
 
     const nameB = page.getByTestId('split-name-b');
-    const confirmBtn = page.getByTestId('split-confirm');
+    const confirmBtn = page.getByTestId('delete-shots-confirm');
 
     await nameB.fill('');
     await expect(confirmBtn).toBeDisabled();
@@ -117,12 +114,12 @@ test.describe('Line Split Dialog', () => {
   });
 
   test('the same name twice disables confirm and says why; the line gives its own name up', async ({ page }) => {
-    const { lineId, shotId, lineName } = await getIds(page);
-    await openSplitDialog(page, lineId, shotId, lineName);
+    const { lineId, shotId } = await getIds(page);
+    await openSplitDialog(page, lineId, shotId);
 
     const nameA = page.getByTestId('split-name-a');
     const nameB = page.getByTestId('split-name-b');
-    const confirmBtn = page.getByTestId('split-confirm');
+    const confirmBtn = page.getByTestId('delete-shots-confirm');
 
     await nameA.fill('Upstream');
     await nameB.fill('Upstream');
@@ -137,8 +134,8 @@ test.describe('Line Split Dialog', () => {
   });
 
   test('custom names can be entered', async ({ page }) => {
-    const { lineId, shotId, lineName } = await getIds(page);
-    await openSplitDialog(page, lineId, shotId, lineName);
+    const { lineId, shotId } = await getIds(page);
+    await openSplitDialog(page, lineId, shotId);
 
     const nameA = page.getByTestId('split-name-a');
     const nameB = page.getByTestId('split-name-b');
@@ -150,11 +147,11 @@ test.describe('Line Split Dialog', () => {
     await expect(nameB).toHaveValue('South Passage');
 
     // Confirm should be enabled with valid names
-    await expect(page.getByTestId('split-confirm')).toBeEnabled();
+    await expect(page.getByTestId('delete-shots-confirm')).toBeEnabled();
   });
 
   test('confirm triggers IPC and closes dialog', async ({ page }) => {
-    const { lineId, shotId, lineName } = await getIds(page);
+    const { lineId, shotId } = await getIds(page);
 
     // Set up mock override for delete_shot_and_split
     await page.evaluate(() => {
@@ -163,18 +160,18 @@ test.describe('Line Split Dialog', () => {
       (window as any).__MOCK_IPC_OVERRIDES__ = overrides;
     });
 
-    await openSplitDialog(page, lineId, shotId, lineName);
-    await page.getByTestId('split-confirm').click();
+    await openSplitDialog(page, lineId, shotId);
+    await page.getByTestId('delete-shots-confirm').click();
 
     // Dialog should close on success
-    await expect(page.getByTestId('split-line-dialog')).toBeHidden({ timeout: 5000 });
+    await expect(page.getByTestId('delete-shots-dialog')).toBeHidden({ timeout: 5000 });
   });
 
   test('the second half gets a new colour, as Split Line Here gives it (I-9)', async ({ page }) => {
-    const { lineId, shotId, lineName } = await getIds(page);
-    await openSplitDialog(page, lineId, shotId, lineName);
-    await page.getByTestId('split-confirm').click();
-    await expect(page.getByTestId('split-line-dialog')).toBeHidden({ timeout: 5000 });
+    const { lineId, shotId } = await getIds(page);
+    await openSplitDialog(page, lineId, shotId);
+    await page.getByTestId('delete-shots-confirm').click();
+    await expect(page.getByTestId('delete-shots-dialog')).toBeHidden({ timeout: 5000 });
 
     const sent = await page.evaluate((id) => {
       const win = window as any;
@@ -193,7 +190,7 @@ test.describe('Line Split Dialog', () => {
   });
 
   test('IPC error shows error message in dialog', async ({ page }) => {
-    const { lineId, shotId, lineName } = await getIds(page);
+    const { lineId, shotId } = await getIds(page);
 
     // Set up mock override to throw error
     await page.evaluate(() => {
@@ -202,30 +199,30 @@ test.describe('Line Split Dialog', () => {
       (window as any).__MOCK_IPC_OVERRIDES__ = overrides;
     });
 
-    await openSplitDialog(page, lineId, shotId, lineName);
-    await page.getByTestId('split-confirm').click();
+    await openSplitDialog(page, lineId, shotId);
+    await page.getByTestId('delete-shots-confirm').click();
 
     // Error should display in the dialog
-    const dialog = page.getByTestId('split-line-dialog');
+    const dialog = page.getByTestId('delete-shots-dialog');
     await expect(dialog).toContainText('too few shots', { timeout: 5000 });
   });
 
   test('cancel closes without action', async ({ page }) => {
-    const { lineId, shotId, lineName } = await getIds(page);
-    await openSplitDialog(page, lineId, shotId, lineName);
+    const { lineId, shotId } = await getIds(page);
+    await openSplitDialog(page, lineId, shotId);
 
     // Click Cancel
-    const dialog = page.getByTestId('split-line-dialog');
+    const dialog = page.getByTestId('delete-shots-dialog');
     await dialog.getByRole('button', { name: /Cancel/i }).click();
 
     await expect(dialog).toBeHidden({ timeout: 3000 });
   });
 
-  test('dialog renders Delete & Split button text', async ({ page }) => {
-    const { lineId, shotId, lineName } = await getIds(page);
-    await openSplitDialog(page, lineId, shotId, lineName);
+  test('the button says what it will do', async ({ page }) => {
+    const { lineId, shotId } = await getIds(page);
+    await openSplitDialog(page, lineId, shotId);
 
-    const confirmBtn = page.getByTestId('split-confirm');
-    await expect(confirmBtn).toContainText('Delete & Split');
+    const confirmBtn = page.getByTestId('delete-shots-confirm');
+    await expect(confirmBtn).toHaveText('Delete and Split');
   });
 });
