@@ -2,6 +2,7 @@
 import type { TFunction } from 'i18next';
 import { formatNumber } from '../../../i18n/format';
 import type { DataModelCtx, LineScope } from '../types';
+import { elideMiddle } from '../model/elideMiddle';
 import { resolveScope, type LineGroup } from '../model/lineScope';
 
 /** Names spelled out before "+N". */
@@ -24,12 +25,20 @@ export function soleGroup(scope: LineScope | null, groups: readonly LineGroup[])
 }
 
 /** "Section 03 (5 lines)", "Section 03, Section 04 +2 (18 lines)", "All but
- *  Section 05 (45 lines)", "Lines: Main, Side". */
-export function scopeText(t: TFunction, ctx: DataModelCtx, scope: LineScope, groups: readonly LineGroup[]): string {
+ *  Section 05 (45 lines)", "Lines: Main, Side". With `room`, the names share
+ *  that many graphemes, each giving way in its middle. */
+export function scopeText(
+  t: TFunction,
+  ctx: DataModelCtx,
+  scope: LineScope,
+  groups: readonly LineGroup[],
+  room = Infinity,
+): string {
   const { groupIds, lineIds } = scope;
   const lineNames = lineIds.map((id) => ctx.lineNames.get(id) ?? String(id));
   const list = (names: readonly string[]) => {
-    const shown = names.slice(0, NAMES_SHOWN).join(', ');
+    const each = Math.floor(room / Math.min(names.length, NAMES_SHOWN));
+    const shown = names.slice(0, NAMES_SHOWN).map((name) => elideMiddle(name, each)).join(', ');
     const more = names.length - NAMES_SHOWN;
     return more > 0 ? t('dataToolbar.chips.namesMore', { names: shown, count: more }) : shown;
   };
@@ -40,7 +49,7 @@ export function scopeText(t: TFunction, ctx: DataModelCtx, scope: LineScope, gro
   const out = groups.filter((g) => !groupIds.includes(g.id));
   // One Section switched off in a longer list: say which, not the other nine.
   if (lineIds.length === 0 && out.length === 1 && groups.length > NAMES_SHOWN + 1) {
-    return t('dataToolbar.chips.scope', { names: t('dataToolbar.chips.allBut', { name: groupName(t, out[0]!) }), lines });
+    return t('dataToolbar.chips.scope', { names: t('dataToolbar.chips.allBut', { name: list([groupName(t, out[0]!)]) }), lines });
   }
   const groupNames = groupIds.map((id) => {
     const group = groups.find((g) => g.id === id);

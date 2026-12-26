@@ -22,8 +22,12 @@ import { conditionText, tCount } from './labels';
 import { scopeText, soleGroup } from './scopeText';
 import { SectionDot } from '../SectionDot';
 
+/** Graphemes of the scope's names on its chip, so the line count fits after them. */
+const SCOPE_NAMES_MAX = 40;
+
 function Chip({
   label,
+  title = label,
   onRemove,
   removeLabel,
   testId,
@@ -32,6 +36,8 @@ function Chip({
   icon,
 }: {
   label: string;
+  /** The label in full, where the chip shortens it. */
+  title?: string;
   icon?: ReactNode;
   onRemove?: () => void;
   removeLabel?: string;
@@ -47,7 +53,7 @@ function Chip({
       data-testid={testId}
     >
       {icon}
-      <span className="truncate" title={label}>
+      <span className="truncate" title={title}>
         {label}
       </span>
       {action && (
@@ -66,7 +72,7 @@ function Chip({
           type="button"
           className="rounded-full p-0.5 text-text-secondary hover:bg-accent-10 hover:text-text-primary"
           title={removeLabel}
-          aria-label={removeLabel ? `${removeLabel}: ${label}` : label}
+          aria-label={removeLabel ? `${removeLabel}: ${title}` : title}
           onClick={onRemove}
           data-testid={`${testId}-remove`}
         >
@@ -115,7 +121,8 @@ export function FilterChips({ model, view }: { model: DataModel; view: DataView 
     chips.push(
       <Chip
         key="lines"
-        label={scopeText(t, model.ctx, scope, groups)}
+        label={scopeText(t, model.ctx, scope, groups, SCOPE_NAMES_MAX)}
+        title={scopeText(t, model.ctx, scope, groups)}
         icon={sole && <SectionDot color={sole.section?.color} />}
         onRemove={() => store().setFilters({ scope: null })}
         removeLabel={remove}

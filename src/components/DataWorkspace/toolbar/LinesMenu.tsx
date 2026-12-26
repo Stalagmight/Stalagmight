@@ -225,7 +225,7 @@ export function LinesMenu({ ctx, groups, scope, shown, listRef, onRowCount, clos
     }`;
 
   return (
-    <div className="flex min-h-0 flex-col" onKeyDown={onKeyDown}>
+    <div className="dw-lines-menu flex min-h-0 flex-col" onKeyDown={onKeyDown}>
       <div className="shrink-0 px-1 pb-1 pt-0.5">
         <input
           ref={searchRef}
@@ -289,6 +289,7 @@ export function LinesMenu({ ctx, groups, scope, shown, listRef, onRowCount, clos
               const state = groupState(scope, group, shown ?? new Set());
               const part = group.section ? testIdPart(group.id) : 'unassigned';
               const lines = lineCountText(t, group.lineIds.length);
+              const hits = hitsIn(name, query);
               return (
                 <div
                   key={row.key}
@@ -317,7 +318,11 @@ export function LinesMenu({ ctx, groups, scope, shown, listRef, onRowCount, clos
                   <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-0.5" title={name}>
                     <Check state={state} onChange={() => toggle(row)} testId={`data-lines-group-${part}`} />
                     <SectionDot color={group.section?.color} />
-                    <MiddleEllipsis name={name} marks={{ ranges: hitsIn(name, query) }} testId={`data-lines-group-name-${part}`} />
+                    {hits.length > 0 ? (
+                      <FoundName name={name} hits={hits} testId={`data-lines-group-name-${part}`} />
+                    ) : (
+                      <MiddleEllipsis name={name} testId={`data-lines-group-name-${part}`} />
+                    )}
                   </label>
                   <span className="shrink-0 text-text-secondary tabular-nums" data-testid={`data-lines-group-count-${part}`}>
                     {row.hits === null ? lines : t('dataToolbar.lines.hits', { count: row.hits, lines })}
@@ -328,7 +333,7 @@ export function LinesMenu({ ctx, groups, scope, shown, listRef, onRowCount, clos
             }
             const id = row.lineId;
             const name = names.line(id);
-            const text = elideMiddle(name, PICKER_NAME_MAX);
+            const hits = hitsIn(name, query);
             const on = shown === null || shown.has(id);
             const color = ctx.linesById.get(id)?.color;
             return (
@@ -346,9 +351,13 @@ export function LinesMenu({ ctx, groups, scope, shown, listRef, onRowCount, clos
                 <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-0.5">
                   <Check state={on ? 'on' : 'off'} onChange={() => toggle(row)} testId={`data-lines-item-${testIdPart(id)}`} />
                   <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} aria-hidden="true" />
-                  <span className="truncate" title={name} data-testid={`data-lines-name-${testIdPart(id)}`}>
-                    <MarkedText text={text} marks={{ ranges: hitsIn(text, query) }} />
-                  </span>
+                  {hits.length > 0 ? (
+                    <FoundName name={name} hits={hits} testId={`data-lines-name-${testIdPart(id)}`} />
+                  ) : (
+                    <span className="truncate" title={name} data-testid={`data-lines-name-${testIdPart(id)}`}>
+                      {elideMiddle(name, PICKER_NAME_MAX)}
+                    </span>
+                  )}
                 </label>
                 {onlyButton(row, name, `data-lines-only-${testIdPart(id)}`)}
               </div>
@@ -357,6 +366,16 @@ export function LinesMenu({ ctx, groups, scope, shown, listRef, onRowCount, clos
         </div>
       </div>
     </div>
+  );
+}
+
+/** A name the search matched: in full, on two lines if need be, so what it
+ *  matched is never in the part left out. */
+function FoundName({ name, hits, testId }: { name: string; hits: readonly [number, number][]; testId: string }) {
+  return (
+    <span className="min-w-0 break-words" title={name} data-testid={testId}>
+      <MarkedText text={name} marks={{ ranges: hits }} />
+    </span>
   );
 }
 
