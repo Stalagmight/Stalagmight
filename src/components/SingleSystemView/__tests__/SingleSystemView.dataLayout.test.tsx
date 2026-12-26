@@ -227,7 +227,7 @@ describe('SingleSystemView in Data', () => {
       expect(sep).toHaveAttribute('aria-valuenow', String(MAP_PANE_DEFAULT_WIDTH));
       // End jumps to the widest the table allows.
       fireEvent.keyDown(sep, { key: 'End' });
-      expect(sep).toHaveAttribute('aria-valuenow', String(1600 - DATA_WORKSPACE_MIN_WIDTH));
+      expect(sep).toHaveAttribute('aria-valuenow', String(1600 - DATA_WORKSPACE_MIN_WIDTH - 1));
     } finally {
       clientWidth.mockRestore();
       vi.useRealTimers();
@@ -265,7 +265,7 @@ describe('the splitter drag', () => {
 
 describe('mapPaneMaxWidth', () => {
   it('leaves the table its minimum width, never below the pane floor', () => {
-    expect(mapPaneMaxWidth(1600, 480)).toBe(1600 - DATA_WORKSPACE_MIN_WIDTH);
+    expect(mapPaneMaxWidth(1600, 480)).toBe(1600 - DATA_WORKSPACE_MIN_WIDTH - 1);
     expect(mapPaneMaxWidth(700, 480)).toBe(MAP_PANE_MIN_WIDTH);
   });
 

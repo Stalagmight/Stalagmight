@@ -29,7 +29,8 @@ import ExportPreview from '../Dialogs/ExportPreview';
 import { useExportStore } from '../../store/exportStore';
 import DataTable from './DataTable';
 import MapCanvas from '../Map/MapCanvas';
-import { DataModeLayout } from './DataModeLayout';
+import { useDataWorkspaceStore } from '../DataWorkspace/store';
+import { DATA_SPLIT_MIN_WIDTH, DATA_WORKSPACE_MIN_WIDTH, DataModeLayout } from './DataModeLayout';
 import { BackToDataChip } from '../DataWorkspace/BackToDataChip';
 import { useDataWorkspaceViewPersistence } from '../DataWorkspace/useDataWorkspaceViewPersistence';
 import {
@@ -59,6 +60,9 @@ import { useSatelliteImagery } from '../../hooks/useSatelliteImagery';
 // and MapLibre's ResizeObserver has resized the map (a couple of frames). This
 // lives here rather than in SectionsPanel, which unmounts when it collapses.
 const LINE_FOCUS_REFIT_DELAY_MS = 180;
+
+// The left dock tab extends one min-w-7 beyond its spacer.
+const DATA_TAB_RAIL = 28;
 
 // Top offsets (px) for the side opener tabs, aligning each tab with its panel's
 // header/content divider. These track the panel header layout - revisit if the
@@ -123,6 +127,7 @@ export default function SingleSystemView() {
   // bottom table. The carousel owns Survey/Data/Plan; setView()/setColorMode leave a read-only
   // mode. The left Sections Dock is Survey-only (the other modes show SpeleoDB on request).
   const appMode = useUIStore((s) => s.appMode);
+  const splitData = useDataWorkspaceStore((s) => appMode === 'data' && s.mapPaneOpen);
   const workspace = useUIStore((s) => s.leftWorkspace);
   const outsideSurvey = useUIStore((s) => s.speleoOutsideSurvey);
   const revealNonce = useUIStore((s) => s.speleoRevealNonce);
@@ -280,7 +285,10 @@ export default function SingleSystemView() {
     [detailPanelWidth, detailPinnedOpen, detailPresent],
   );
   const squeeze = useSidePanelSqueeze(mainEl, {
-    mapMinWidth: MAP_MIN_WIDTH,
+    // Squeeze the dock before it takes the space needed by the table and map.
+    mapMinWidth: appMode === 'data'
+      ? DATA_TAB_RAIL + (splitData ? DATA_SPLIT_MIN_WIDTH : DATA_WORKSPACE_MIN_WIDTH)
+      : MAP_MIN_WIDTH,
     barWidth: BAR,
     sections: squeezeSections,
     detail: squeezeDetail,
@@ -841,6 +849,8 @@ export default function SingleSystemView() {
         </Dock>
         </div>
 
+        {/* Keep the Sections tab clear of the grid and search controls. */}
+        {appMode === 'data' && <div className="shrink-0 bg-panel" style={{ width: DATA_TAB_RAIL }} />}
         {/* Map + data table. `min-w-0` lets this column shrink when both side
             panels dock (otherwise flex refuses and push behavior breaks). */}
         <div className="relative flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -848,7 +858,7 @@ export default function SingleSystemView() {
               stable tree position in every mode - MapCanvas is never remounted by a
               mode or Data map-pane change - and, in Data, lays the Data workspace out
               to its left. The children keep their indentation so diffs stay small. */}
-          <div ref={mapAreaRef} className="flex-1 relative min-h-0">
+          <div ref={mapAreaRef} className={`flex-1 relative min-h-0 ${appMode === 'data' ? 'isolate' : ''}`}>
           <DataModeLayout>
             <ErrorBoundary panelName="Map">
               <MapCanvas />

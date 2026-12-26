@@ -46,6 +46,8 @@ import { useResizeHandle } from './useResizeHandle';
 
 /** The narrowest the Data table may be squeezed by the map pane (px). */
 export const DATA_WORKSPACE_MIN_WIDTH = 480;
+const SPLITTER_WIDTH = 1;
+export const DATA_SPLIT_MIN_WIDTH = DATA_WORKSPACE_MIN_WIDTH + SPLITTER_WIDTH + MAP_PANE_MIN_WIDTH;
 
 /** Arrow-key resize step (px), and the Shift+Arrow step. Same as WizardMapPanel. */
 const KEY_STEP = 16;
@@ -61,7 +63,7 @@ const KEY_PERSIST_DELAY_MS = 300;
  */
 export function mapPaneMaxWidth(areaWidth: number, storedWidth: number): number {
   if (areaWidth <= 0) return Math.max(MAP_PANE_MIN_WIDTH, storedWidth);
-  return Math.max(MAP_PANE_MIN_WIDTH, Math.floor(areaWidth - DATA_WORKSPACE_MIN_WIDTH));
+  return Math.max(MAP_PANE_MIN_WIDTH, Math.floor(areaWidth - DATA_WORKSPACE_MIN_WIDTH - SPLITTER_WIDTH));
 }
 
 /** `children` is the map and its overlays (MapCanvas first). */
