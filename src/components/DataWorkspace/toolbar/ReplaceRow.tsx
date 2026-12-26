@@ -6,7 +6,7 @@
  * decimals go: the value is written as shown).
  * Disabled, with the reason, while the workspace is read-only.
  */
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDataWorkspaceStore } from '../store';
 import { MAX_SEARCH_MATCHES } from '../model/search';
@@ -63,6 +63,7 @@ export function ReplaceRow({
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
   const okRef = useRef<HTMLButtonElement | null>(null);
 
+  const lockedCount = useMemo(() => matches.filter((m) => m.lockReason !== null).length, [matches]);
   const hasMatches = matches.length > 0;
   // Any change to what would be replaced invalidates the confirmation.
   useEffect(() => setConfirm(null), [replacement, query, regex, matches]);
@@ -137,6 +138,11 @@ export function ReplaceRow({
           </span>
         ) : (
           <>
+            {lockedCount > 0 && (
+              <span className="shrink-0 whitespace-nowrap text-text-secondary" title={t('dataToolbar.find.readOnlyTitle')} data-testid="data-find-locked">
+                {t('dataToolbar.find.readOnly', { n: formatNumber(lockedCount) })}
+              </span>
+            )}
             <button
               type="button"
               className={BOX_BUTTON}

@@ -44,7 +44,7 @@ export function DataWorkspaceToolbar() {
 function Toolbar({ model, view }: { model: DataModel; view: DataView }) {
   const { t } = useTranslation();
   const rowRef = useRef<HTMLDivElement>(null);
-  const compact = useToolbarCompact(rowRef);
+  const { compact, stacked } = useToolbarCompact(rowRef);
   const findRef = useRef<HTMLInputElement>(null);
   const replaceRef = useRef<HTMLInputElement>(null);
   const replaceOpen = useDataWorkspaceStore((s) => s.search.replaceOpen);
@@ -75,15 +75,14 @@ function Toolbar({ model, view }: { model: DataModel; view: DataView }) {
             narrow even for the icons wraps. */}
         <div
           ref={rowRef}
-          className={`flex items-start gap-x-2 gap-y-1 px-3 py-1.5 ${compact ? 'flex-wrap' : 'flex-nowrap'}`}
+          className={`flex items-start gap-y-1 py-1.5 ${compact ? 'flex-wrap gap-x-0.5 px-1.5' : 'gap-x-2 px-3'}`}
           data-testid="data-toolbar-row"
         >
-          <div className="flex max-w-[360px] flex-[1_1_260px] flex-col gap-1" data-toolbar-shrink>
+          <div className={`flex flex-col gap-1 ${stacked ? 'basis-full' : 'max-w-[420px] flex-1'}`} data-toolbar-shrink>
             <FindBar
               view={view}
               nav={nav}
               inputRef={findRef}
-              editingBlocked={model.ctx.editingBlocked}
               onClosed={onFindClosed}
             />
             {replaceOpen && (

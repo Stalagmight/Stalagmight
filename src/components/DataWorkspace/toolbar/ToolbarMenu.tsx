@@ -23,7 +23,7 @@ export const FIELD_BOX_CLASS =
  *  count toward the box's narrowest size, so the find box can shrink to its
  *  controls plus a short input before the toolbar drops its labels. */
 export const FIELD_INPUT_CLASS =
-  'h-full w-0 min-w-[40px] flex-1 border-0 bg-transparent px-1 py-0 text-xs text-text-primary outline-none placeholder:text-text-secondary focus:border-0 disabled:cursor-not-allowed';
+  'h-full w-0 min-w-[54px] placeholder-shown:min-w-[80px] flex-1 border-0 bg-transparent px-1 py-0 text-xs text-text-primary outline-none placeholder:text-text-secondary focus:border-0 disabled:cursor-not-allowed';
 
 /** Classes for a flat toolbar button: open (accent fill), active (it narrows
  *  the view right now) or idle. */
@@ -134,7 +134,7 @@ export function ToolbarMenu({
       <button
         ref={btnRef}
         type="button"
-        className={iconOnly ? iconButtonClass(open || active) : toolbarButtonClass({ open, active })}
+        className={iconOnly ? iconButtonClass(open || active) : `${toolbarButtonClass({ open, active })} ${compact ? 'min-w-7 justify-center !px-1' : ''}`}
         onClick={() => setOpen((v) => !v)}
         title={title}
         aria-label={ariaLabel ?? (!showLabel && typeof label === 'string' ? label : undefined)}
@@ -146,7 +146,7 @@ export function ToolbarMenu({
         {icon}
         {showLabel && label}
         {!iconOnly && !showLabel && compactLabel}
-        {!iconOnly && <ChevronDownIcon size={10} />}
+        {showLabel && <ChevronDownIcon size={10} />}
       </button>
       {open && (
         <div ref={menuRef} className={MENU_SURFACE_CLASS} style={style} data-dropdown-open data-testid={menuTestId}>

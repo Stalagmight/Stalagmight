@@ -63,7 +63,7 @@ export function DataLineHeader({
       </span>
       <span className="shrink-0 text-text-secondary">{`#${lineId}`}</span>
       {stats && (
-        <span className="ml-1.5 min-w-0 truncate tabular-nums text-text-secondary" data-testid={`data-line-counts-${lineId}`}>
+        <span className="dw-line-counts ml-1.5 min-w-0 truncate tabular-nums text-text-secondary" data-testid={`data-line-counts-${lineId}`}>
           {t('dataWorkspace.line.counts', {
             stations: formatNumber(stats.stations),
             count: stats.shots,
@@ -74,7 +74,7 @@ export function DataLineHeader({
       )}
       {parent && parentName && (
         <span className="ml-1.5 flex min-w-0 shrink items-center gap-1 text-text-secondary">
-          <span className="truncate">{t('dataWorkspace.line.continuesFrom')}</span>
+          <span className="dw-parent-label truncate">{t('dataWorkspace.line.continuesFrom')}</span>
           <button
             type="button"
             className="dw-chip sh-pill inline-flex min-w-0 items-center rounded-full px-2 py-0.5 text-xs leading-none text-text-primary"

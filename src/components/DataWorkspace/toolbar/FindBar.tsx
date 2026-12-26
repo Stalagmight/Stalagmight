@@ -32,13 +32,11 @@ interface FindBarProps {
   view: DataView;
   nav: FindNavigation;
   inputRef: RefObject<HTMLInputElement>;
-  /** The workspace is read-only (the read-only count is then noise). */
-  editingBlocked: boolean;
   /** Find was closed with Escape: hand focus back to the grid. */
   onClosed: () => void;
 }
 
-export function FindBar({ view, nav, inputRef, editingBlocked, onClosed }: FindBarProps) {
+export function FindBar({ view, nav, inputRef, onClosed }: FindBarProps) {
   const { t } = useTranslation();
   const search = useDataWorkspaceStore((s) => s.search);
   const currentMatch = useDataWorkspaceStore((s) => s.currentMatch);
@@ -119,7 +117,6 @@ export function FindBar({ view, nav, inputRef, editingBlocked, onClosed }: FindB
     () => compileSearch({ query: search.query, matchCase: search.matchCase, wholeWord: search.wholeWord, regex: search.regex }),
     [search.query, search.matchCase, search.wholeWord, search.regex],
   );
-  const lockedCount = useMemo(() => view.matches.reduce((n, m) => n + (m.lockReason !== null ? 1 : 0), 0), [view.matches]);
   const total = view.matches.length;
 
   let count: { text: string; tone: 'normal' | 'error'; title?: string } | null = null;
@@ -136,7 +133,6 @@ export function FindBar({ view, nav, inputRef, editingBlocked, onClosed }: FindB
       count = { text: t(key, { current: formatNumber(currentMatch + 1), total: formatNumber(total) }), tone: 'normal' };
     }
   }
-  const showLocked = count !== null && count.tone === 'normal' && search.replaceOpen && !editingBlocked && lockedCount > 0;
 
   const toggleButton = (key: Toggle, glyph: ReactNode, title: string, testId: string) => (
     <button
@@ -210,12 +206,6 @@ export function FindBar({ view, nav, inputRef, editingBlocked, onClosed }: FindB
         data-testid={compiled.error ? 'data-find-error' : 'data-find-count'}
       >
         {count?.text ?? ''}
-        {showLocked && (
-          <span title={t('dataToolbar.find.readOnlyTitle')} data-testid="data-find-locked">
-            {' · '}
-            {t('dataToolbar.find.readOnly', { n: formatNumber(lockedCount) })}
-          </span>
-        )}
       </span>
       <button
         type="button"

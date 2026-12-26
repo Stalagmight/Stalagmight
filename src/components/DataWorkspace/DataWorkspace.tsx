@@ -131,14 +131,15 @@ export function DataWorkspace() {
 
   // The grid must fit its body exactly (it scrolls internally).
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [narrow, setNarrow] = useState(false);
   const [height, setHeight] = useState(400);
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return undefined;
-    const measure = () => setHeight((prev) => {
-      const h = Math.max(MIN_GRID_HEIGHT, Math.floor(el.clientHeight));
-      return Math.abs(prev - h) > 0.5 ? h : prev;
-    });
+    const measure = () => {
+      setHeight(Math.max(MIN_GRID_HEIGHT, Math.floor(el.clientHeight)));
+      setNarrow(el.clientWidth > 0 && el.clientWidth < 600);
+    };
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     measure();
@@ -213,6 +214,7 @@ export function DataWorkspace() {
         model={model}
         view={view}
         height={height}
+        narrow={narrow}
         nav={nav}
         editing={editing}
         tint={tint}

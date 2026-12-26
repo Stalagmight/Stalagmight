@@ -107,6 +107,7 @@ interface Props {
   model: DataWorkspaceModel;
   view: DataView;
   height: number;
+  narrow?: boolean;
   nav: DataNav;
   editing: DataEditing;
   tint: DataTint;
@@ -114,7 +115,7 @@ interface Props {
   onSelectionSummary: (summary: SelectionSummary | null) => void;
 }
 
-export function DataGrid({ model, view, height, nav, editing, tint, partners, onSelectionSummary }: Props) {
+export function DataGrid({ model, view, height, narrow, nav, editing, tint, partners, onSelectionSummary }: Props) {
   const { t } = useTranslation();
   const { ctx } = model;
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -479,7 +480,7 @@ export function DataGrid({ model, view, height, nav, editing, tint, partners, on
         onRowHover={onRowHover}
         onSelectionChange={onSelectionChange}
         rowLabel={rowLabel}
-        gutterWidth={DATA_GUTTER_WIDTH}
+        gutterWidth={narrow ? 148 : DATA_GUTTER_WIDTH}
         labels={labels}
         hiddenColumns={gridHidden}
         columnOrder={columnOrder}

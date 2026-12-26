@@ -14,6 +14,7 @@ const ROW_TYPES: readonly RowTypeFilter[] = ['all', 'stations', 'shots'];
 /** All / Stations / Shots, styled like the data table's Shots / Stations
  *  switch. A radio group: one tab stop, arrow keys move the choice. */
 export function RowTypeControl() {
+  const compact = useContext(ToolbarCompactContext);
   const { t } = useTranslation();
   const rowTypes = useDataWorkspaceStore((s) => s.filters.rowTypes);
   const setFilters = useDataWorkspaceStore((s) => s.setFilters);
@@ -40,7 +41,7 @@ export function RowTypeControl() {
           role="radio"
           aria-checked={rowTypes === type}
           tabIndex={rowTypes === type ? 0 : -1}
-          className={`h-full whitespace-nowrap px-2 ${
+          className={`h-full whitespace-nowrap ${compact ? 'px-1' : 'px-2'} ${
             rowTypes === type ? 'bg-accent-20 text-text-primary' : 'text-text-secondary hover:bg-accent-10'
           }`}
           onClick={() => setFilters({ rowTypes: type })}
@@ -117,7 +118,7 @@ export function MapToggle() {
     <button
       type="button"
       // Pushed to the row's end (the toolbar's last control).
-      className={`${toolbarButtonClass({ active: open })} ml-auto`}
+      className={`${toolbarButtonClass({ active: open })} ml-auto ${compact ? '!px-1.5' : ''}`}
       aria-pressed={open}
       aria-label={compact ? t('dataToolbar.map.button') : undefined}
       title={open ? t('dataToolbar.map.hide') : t('dataToolbar.map.show')}

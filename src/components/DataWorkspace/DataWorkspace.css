@@ -90,6 +90,15 @@
    so section tags align at the viewport edge even when scrolled sideways. */
 .sg-grid .sg-group-content-gutter:has(> .dw-line-header) {
   width: 100vw;
+  container: line-band / inline-size;
+}
+
+/* Leave space for the name, parent link and editable section tag first. */
+@container line-band (max-width: 610px) {
+  .dw-line-counts { display: none; }
+}
+@container line-band (max-width: 450px) {
+  .dw-parent-label { display: none; }
 }
 
 .dw-line-header {

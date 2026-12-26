@@ -48,7 +48,8 @@ export function rowNeed(row: HTMLElement): number {
 /** Sub-pixel slack, so a row that fits exactly does not flip. */
 const EPS = 0.5;
 
-export function useToolbarCompact(rowRef: RefObject<HTMLElement>): boolean {
+export function useToolbarCompact(rowRef: RefObject<HTMLElement>) {
+  const [stacked, setStacked] = useState(false);
   const [compact, setCompact] = useState(false);
   const state = useRef({ compact: false, labelExtra: 0, labelledNeed: null as number | null });
 
@@ -60,6 +61,8 @@ export function useToolbarCompact(rowRef: RefObject<HTMLElement>): boolean {
       if (avail <= 0) return; // not laid out (hidden, a test DOM)
       const s = state.current;
       const need = rowNeed(row);
+      // Move the entire search column above the actions as one unit.
+      setStacked(s.compact && need > avail + EPS);
       if (!s.compact) {
         if (need <= avail + EPS) return;
         s.compact = true;
@@ -90,5 +93,5 @@ export function useToolbarCompact(rowRef: RefObject<HTMLElement>): boolean {
     // Re-observe and re-measure after a flip: the children re-rendered.
   }, [rowRef, compact]);
 
-  return compact;
+  return { compact, stacked };
 }
