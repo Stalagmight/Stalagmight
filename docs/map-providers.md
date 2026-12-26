@@ -7,6 +7,14 @@ users add their own in **Settings > Map > Imagery provider**: Mapbox, TomTom or
 Esri with their own key (a *preset*), or any XYZ tile service by its URL (a
 *custom endpoint*).
 
+**TomTom is currently hidden in Settings**, both the built-in and the preset,
+until its licence for this app is settled
+([#915](https://github.com/Stalagmight/Stalagmight/issues/915)). The code below
+is all still there: `HIDDEN_SERVICES` in `src/utils/mapProviders.ts` is the one
+switch. A config that already selects TomTom, or has a TomTom entry, keeps
+working. Do not set the `TOMTOM_API_KEY` secret meanwhile: hiding the provider
+does not keep the key out of the binary.
+
 | Piece | Where |
 |-------|-------|
 | The known services: endpoints, credits, cache limits, terms | `src-tauri/crates/core/src/config/imagery_services.rs` |

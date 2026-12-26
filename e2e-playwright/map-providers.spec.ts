@@ -13,7 +13,7 @@ import {
  * it, the Add dialog's presets, and each provider's own cache settings.
  *
  * The mocked backend lists Mapbox (with a key) and TomTom (without one, as in
- * a build that has none), answers `test_tile_provider` with a 1x1 PNG and
+ * a build that has none, and not offered: #915), answers `test_tile_provider` with a 1x1 PNG and
  * serves every `stalagmight-tiles` URL, so these cover the frontend's half:
  * the draft-until-Save contract, and that the map then asks for the selected
  * provider's tiles under its own id.
@@ -39,7 +39,7 @@ async function satelliteTileUrl(page: Page): Promise<string | null> {
 }
 
 /** Add provider... > `preset` (or `custom`). */
-async function addProvider(page: Page, preset: 'tomtom' | 'esri' | 'mapbox' | 'custom'): Promise<void> {
+async function addProvider(page: Page, preset: 'esri' | 'mapbox' | 'custom'): Promise<void> {
   await selectDropdownOption(page, 'select-satellite-provider', ADD);
   await expect(page.getByTestId('map-provider-add-dialog')).toBeVisible();
   await page.getByTestId(`map-provider-preset-${preset}`).click();
@@ -65,19 +65,25 @@ test.describe('Imagery providers', () => {
     await expect(panel.getByTestId('map-provider-key')).toHaveCount(0);
   });
 
-  test('offers TomTom with your own key when the build has no TomTom key', async ({ page }) => {
+  test('does not offer TomTom, built in or with your own key', async ({ page }) => {
     await openMapSettings(page);
-    await selectDropdownOption(page, 'select-satellite-provider', 'tomtom');
-    const builtin = page.getByTestId('map-provider-panel-tomtom');
-    await expect(builtin.getByTestId('map-provider-unavailable')).toContainText('no TomTom key');
-    await expect(builtin.getByTestId('map-provider-cache-policy')).toContainText("until each tile's response says it expires");
-    await builtin.getByTestId('map-provider-add-own-key').click();
+    await page.getByTestId('select-satellite-provider').click();
+    await expect(page.getByTestId('select-satellite-provider-option-mapbox')).toBeVisible();
+    await expect(page.getByTestId('select-satellite-provider-option-tomtom')).toHaveCount(0);
+    await page.getByTestId(`select-satellite-provider-option-${ADD}`).click();
+    await expect(page.getByTestId('map-provider-preset-esri')).toBeVisible();
+    await expect(page.getByTestId('map-provider-preset-tomtom')).toHaveCount(0);
+  });
+
+  test('adds a known service with your own key, tests it, and draws its tiles once saved', async ({ page }) => {
+    await openMapSettings(page);
+    await addProvider(page, 'esri');
 
     const panel = page.locator('[data-testid^="map-provider-panel-custom-"]');
-    await expect(panel.getByTestId('map-provider-panel-kind')).toHaveText('TomTom, with your own key');
-    // Named apart from the built-in TomTom Satellite, which stays in the dropdown.
-    await expect(page.getByTestId('select-satellite-provider')).toContainText('TomTom Satellite (your key)');
-    await expect(panel.getByTestId('map-provider-preset-endpoint')).toContainText('api.tomtom.com');
+    await expect(panel.getByTestId('map-provider-panel-kind')).toHaveText('Esri, with your own key');
+    await expect(panel.getByTestId('map-provider-cache-policy')).toContainText("until each tile's response says it expires");
+    await expect(page.getByTestId('select-satellite-provider')).toContainText('Esri World Imagery (your key)');
+    await expect(panel.getByTestId('map-provider-preset-endpoint')).toContainText('ibasemaps-api.arcgis.com');
     await expect(panel.getByTestId('map-provider-url')).toHaveCount(0);
     await expect(panel.getByTestId('map-provider-test')).toBeDisabled();
     await panel.getByTestId('map-provider-key').fill('<your_api_key_here>');
@@ -88,7 +94,7 @@ test.describe('Imagery providers', () => {
     await page.getByTestId('settings-save-button').click();
     await expect(page.getByTestId('settings-dialog')).toBeHidden();
     await expect.poll(() => satelliteTileUrl(page), { timeout: 5000 }).toMatch(/custom-[0-9a-f]{8}\/\{z\}\/\{y\}\/\{x\}\?r=[0-9a-f]{8}$/);
-    await expect(page.getByTestId('map-attribution-text')).toContainText('TomTom');
+    await expect(page.getByTestId('map-attribution-text')).toContainText('Esri');
   });
 
   test('adds a custom endpoint, tests it, and draws its tiles once saved', async ({ page }) => {

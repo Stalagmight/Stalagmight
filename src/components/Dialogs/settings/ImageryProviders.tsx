@@ -14,6 +14,7 @@ import {
   blankCustomProvider,
   customProviderProblem,
   DEFAULT_PROVIDER,
+  isServiceOffered,
   MAX_CUSTOM_PROVIDERS,
   newCustomProviderId,
   presetProvider,
@@ -41,6 +42,9 @@ export function ImageryProviders({
 }: Pick<SettingsCategoryProps, 'config' | 'onChange' | 'changedFields'> & { builtins: TileProviderInfo[] | null }) {
   const { t } = useTranslation();
   const presets = useImageryPresets();
+  // `presets` stays whole for the panels: an entry already added needs its
+  // service's cache limit and terms, offered or not.
+  const offeredPresets = useMemo(() => presets?.filter((p) => isServiceOffered(p.id)) ?? null, [presets]);
   const [adding, setAdding] = useState(false);
   const zeroDatumGps = useProjectStore((s) => s.project?.zero_datums?.[0]?.gps ?? null);
   const custom = useMemo(() => config.map.custom_providers ?? [], [config.map.custom_providers]);
@@ -51,7 +55,10 @@ export function ImageryProviders({
     : { ...config.map.satellite_gps_origin, source: 'origin' as const };
 
   const options = useMemo<SelectOption[]>(() => {
-    const list: SelectOption[] = (builtins ?? []).map((p) => ({
+    // A service that is not offered is still listed while it is the one in use,
+    // so the dropdown never shows a blank selection.
+    const listed = (builtins ?? []).filter((p) => isServiceOffered(p.service) || p.name === selected);
+    const list: SelectOption[] = listed.map((p) => ({
       value: p.name,
       label: p.available ? p.display_label : t('settings.map.satellite.providerUnavailable', { provider: p.display_label }),
       icon: <ProviderIcon kind={providerIconKind(p.service)} />,
@@ -77,7 +84,7 @@ export function ImageryProviders({
       disabled: atLimit,
     });
     return list;
-  }, [builtins, custom, atLimit, t]);
+  }, [builtins, custom, selected, atLimit, t]);
 
   const setMap = (patch: Partial<typeof config.map>) => onChange({ map: { ...config.map, ...patch } });
 
@@ -148,7 +155,7 @@ export function ImageryProviders({
           <BuiltinProviderPanel
             key={selectedBuiltin.name}
             info={selectedBuiltin}
-            onAddOwnKey={atLimit ? null : addPreset}
+            onAddOwnKey={atLimit || !isServiceOffered(selectedBuiltin.service) ? null : addPreset}
             {...panelBase}
           />
         ) : (
@@ -156,7 +163,7 @@ export function ImageryProviders({
         )}
       </div>
 
-      {adding && <AddProviderDialog presets={presets} onPick={pick} onCancel={() => setAdding(false)} />}
+      {adding && <AddProviderDialog presets={offeredPresets} onPick={pick} onCancel={() => setAdding(false)} />}
     </>
   );
 }

@@ -17,6 +17,19 @@ export const MAPBOX_PROVIDER = 'mapbox';
 /** Id of the built-in TomTom Satellite provider. */
 export const TOMTOM_PROVIDER = 'tomtom';
 
+/**
+ * Known services Settings does not offer, as a built-in or as a preset. TomTom
+ * is hidden until its licence for this app is settled (#915); delete it here to
+ * offer it again. Only the offer goes: the backend still knows the service, and
+ * a config that already uses it keeps working and stays editable.
+ */
+const HIDDEN_SERVICES: ReadonlySet<string> = new Set([TOMTOM_PROVIDER]);
+
+/** `false` for a known service Settings must not offer. */
+export function isServiceOffered(service: string | null | undefined): boolean {
+  return !service || !HIDDEN_SERVICES.has(service);
+}
+
 /** Mirrors `MAX_CACHE_DAYS` in `imagery_services.rs`: the most days any provider's tiles are kept. */
 export const MAX_CACHE_DAYS = 365;
 

@@ -161,10 +161,29 @@ describe('ImageryProviders', () => {
     renderProviders({ custom_providers: [endpoint()] });
     fireEvent.click(screen.getByTestId('select-satellite-provider'));
     const options = await screen.findAllByRole('option');
-    expect(options.map((o) => o.getAttribute('data-value'))).toEqual(['mapbox', 'tomtom', 'custom-0a1b2c3d', ADD_PROVIDER_OPTION]);
-    expect(within(options[1]!).getByTestId('provider-icon-tomtom')).toBeInTheDocument();
-    expect(within(options[2]!).getByTestId('provider-icon-custom')).toBeInTheDocument();
-    expect(options[1]).toHaveTextContent('TomTom Satellite (unavailable)');
+    expect(options.map((o) => o.getAttribute('data-value'))).toEqual(['mapbox', 'custom-0a1b2c3d', ADD_PROVIDER_OPTION]);
+    expect(within(options[0]!).getByTestId('provider-icon-mapbox')).toBeInTheDocument();
+    expect(within(options[1]!).getByTestId('provider-icon-custom')).toBeInTheDocument();
+  });
+
+  it('does not offer TomTom, built in or with your own key (#915)', async () => {
+    renderProviders({}, [MAPBOX, { ...TOMTOM_NO_KEY, available: true, problem: null }]);
+    fireEvent.click(screen.getByTestId('select-satellite-provider'));
+    await screen.findByTestId('select-satellite-provider-option-mapbox');
+    expect(screen.queryByTestId('select-satellite-provider-option-tomtom')).toBeNull();
+    fireEvent.click(screen.getByTestId(`select-satellite-provider-option-${ADD_PROVIDER_OPTION}`));
+    // The presets have loaded, so TomTom's absence is not just an empty list.
+    expect(await screen.findByTestId('map-provider-preset-esri')).toBeInTheDocument();
+    expect(screen.queryByTestId('map-provider-preset-tomtom')).toBeNull();
+  });
+
+  it('keeps showing TomTom where a config already uses it, without offering a key for it', async () => {
+    renderProviders({ satellite_provider: 'tomtom' });
+    expect(screen.getByTestId('select-satellite-provider')).toHaveTextContent('TomTom Satellite (unavailable)');
+    const panel = screen.getByTestId('map-provider-panel-tomtom');
+    // The presets, which the offer needs, have loaded once the service is named.
+    await waitFor(() => expect(within(panel).getByTestId('map-provider-unavailable')).toHaveTextContent('no TomTom key'));
+    expect(within(panel).queryByTestId('map-provider-add-own-key')).toBeNull();
   });
 
   it('marks an incomplete entry in the list, and in its panel rather than the trigger', async () => {
@@ -180,18 +199,18 @@ describe('ImageryProviders', () => {
   });
 
   it('offers to add an unavailable built-in with your own key', async () => {
-    renderProviders();
-    await choose('tomtom');
-    const panel = screen.getByTestId('map-provider-panel-tomtom');
-    expect(within(panel).getByTestId('map-provider-unavailable')).toHaveTextContent('no TomTom key');
+    renderProviders({}, [{ ...MAPBOX, available: false, problem: 'no_token' }]);
+    const panel = screen.getByTestId('map-provider-panel-mapbox');
+    // The service's own name arrives with the presets.
+    await waitFor(() => expect(within(panel).getByTestId('map-provider-unavailable')).toHaveTextContent('no Mapbox key'));
     fireEvent.click(await within(panel).findByTestId('map-provider-add-own-key'));
     const added = lastProvider();
-    expect(added.preset).toBe('tomtom');
-    // Not "TomTom Satellite", which the built-in above it in the dropdown is called.
-    expect(added.name).toBe('TomTom Satellite (your key)');
+    expect(added.preset).toBe('mapbox');
+    // Not "Mapbox Satellite", which the built-in above it in the dropdown is called.
+    expect(added.name).toBe('Mapbox Satellite (your key)');
     expect(added.id).toMatch(/^custom-[0-9a-f]{8}$/);
     expect(latest.map.satellite_provider).toBe(added.id);
-    expect(screen.getByTestId(`map-provider-panel-${added.id}`)).toHaveTextContent('TomTom, with your own key');
+    expect(screen.getByTestId(`map-provider-panel-${added.id}`)).toHaveTextContent('Mapbox, with your own key');
   });
 
   it('adds a preset from the picker: only its name and key are editable', async () => {
@@ -199,7 +218,7 @@ describe('ImageryProviders', () => {
     await choose(ADD_PROVIDER_OPTION);
     const dialog = await screen.findByTestId('map-provider-add-dialog');
     expect(within(dialog).getAllByRole('button').map((b) => b.getAttribute('data-testid'))).toEqual(
-      expect.arrayContaining(['map-provider-preset-tomtom', 'map-provider-preset-esri', 'map-provider-preset-mapbox', 'map-provider-preset-custom']),
+      expect.arrayContaining(['map-provider-preset-esri', 'map-provider-preset-mapbox', 'map-provider-preset-custom']),
     );
     fireEvent.click(within(dialog).getByTestId('map-provider-preset-esri'));
     expect(screen.queryByTestId('map-provider-add-dialog')).toBeNull();
